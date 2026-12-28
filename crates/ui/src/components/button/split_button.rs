@@ -1,11 +1,11 @@
 use gpui::AnyElement;
 
-use crate::{GLASS_RADIUS_SMALL, OPEN_FILL_OPACITY, PRESSED_FILL_OPACITY, light_fill, prelude::*};
+use crate::{GLASS_RADIUS_MEDIUM, OPEN_FILL_OPACITY, light_fill, prelude::*, separator_color};
 
 use super::ButtonLike;
 
 /// The line between the two parts, shorter than they are.
-const LINE_HEIGHT: Pixels = px(14.);
+const LINE_HEIGHT: Pixels = px(16.);
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum SplitButtonStyle {
@@ -69,12 +69,16 @@ impl RenderOnce for SplitButton {
             .flex_none()
             .w_px()
             .h(LINE_HEIGHT)
-            .bg(light_fill(PRESSED_FILL_OPACITY, cx));
+            .bg(separator_color(cx));
 
         h_flex()
-            .rounded(GLASS_RADIUS_SMALL)
-            .when(self.style != SplitButtonStyle::Transparent, |this| {
-                this.bg(light_fill(OPEN_FILL_OPACITY, cx))
+            .rounded(GLASS_RADIUS_MEDIUM)
+            .overflow_hidden()
+            .map(|this| match self.style {
+                SplitButtonStyle::Transparent => this,
+                SplitButtonStyle::Filled | SplitButtonStyle::Outlined => {
+                    this.bg(light_fill(OPEN_FILL_OPACITY, cx))
+                }
             })
             .child(div().flex_grow_1().child(left))
             .child(line)

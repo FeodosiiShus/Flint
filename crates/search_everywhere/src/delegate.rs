@@ -3,7 +3,8 @@
     expect(file_too_long, reason = "at most 1524 lines")
 )]
 use std::{
-    path::Path,
+    cell::Cell,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -13,12 +14,11 @@ use std::{
 
 use editor::Editor;
 use file_finder::{FileSearchQuery, FoundPath};
-use file_icons::FileIcons;
 use futures::future::join_all;
 use fuzzy_nucleo::{PathMatch, StringMatchCandidate};
 use gpui::{
-    Action, AnyElement, App, Context, DismissEvent, Div, Entity, FocusHandle, MouseButton, Role,
-    Stateful, Task, WeakEntity, Window,
+    Action, App, Context, DismissEvent, Div, Entity, FocusHandle, Role, Stateful, Task, WeakEntity,
+    Window,
 };
 use language::Point;
 use picker::{Direction, ErasedEditor, Picker, PickerDelegate, PreviewUpdate};
@@ -26,15 +26,12 @@ use project::{Project, ProjectPath, Symbol};
 use search::text_finder::{SearchMatch, TextFinder};
 use settings::Settings;
 use ui::{
-    CloseButton, CloseButtonSize, GLASS_RADIUS_MEDIUM, KeyBinding, LabelLike, SIDE_TAB_GAP,
-    SideTab, Tooltip, prelude::*, window_fills,
+    Divider, GLASS_RADIUS_MEDIUM, KeyBinding, LoadingGate, PRESSED_FILL_OPACITY, light_fill,
+    prelude::*, window_fills,
 };
-use util::{ResultExt, paths::PathMatcher, post_inc, rel_path::RelPath};
-use workspace::{
-    Workspace,
-    item::{ItemSettings, PreviewTabsSettings},
-};
-use zed_actions::search_everywhere::{Tab, ToggleNonProjectItems};
+use util::{ResultExt, paths::PathMatcher, post_inc};
+use workspace::{Workspace, item::PreviewTabsSettings};
+use zed_actions::search_everywhere::Tab;
 
 use crate::{
     SearchEverywhere, actions, files,
@@ -44,7 +41,10 @@ use crate::{
 use query_field::query_row;
 
 pub(crate) const SEARCH_DEBOUNCE: Duration = Duration::from_millis(100);
+mod labels;
 mod query_field;
+mod rows;
+mod toggles;
 
 const ALL_TAB_CLASS_LIMIT: usize = 4;
 const ALL_TAB_FILE_LIMIT: usize = 6;
@@ -52,15 +52,14 @@ const ALL_TAB_SYMBOL_LIMIT: usize = 6;
 const ALL_TAB_ACTION_LIMIT: usize = 6;
 const ALL_TAB_TEXT_LIMIT: usize = 6;
 const TEXT_INSET: Pixels = px(16.);
-const TABS_PADDING_BOTTOM: Pixels = px(6.);
+const TABS_HEIGHT: Pixels = px(36.);
+const TABS_PADDING_BOTTOM: Pixels = px(8.);
+const TABS_FREE_MIN_WIDTH: Pixels = px(16.);
 const ROW_HEIGHT: Pixels = px(30.);
 const ROW_INSET: Pixels = px(6.);
 const ROW_PADDING: Pixels = px(10.);
 const ROW_GAP: Pixels = px(8.);
-const CHECKBOX_SIZE: Pixels = px(13.);
-const CHECKBOX_RADIUS: Pixels = px(3.);
-const CHECKBOX_GAP: Pixels = px(6.);
-const CHECKBOX_ROW_HEIGHT: Pixels = px(24.);
+const CHECKBOX_ROW_HEIGHT: Pixels = px(28.);
 
 pub(crate) const TABS: [Tab; 6] = [
     Tab::All,
@@ -219,9 +218,18 @@ pub(crate) struct Command {
     pub(crate) action: Box<dyn Action>,
 }
 
+pub(crate) struct FileRow {
+    pub(crate) file_name: SharedString,
+    pub(crate) file_name_positions: Vec<usize>,
+    pub(crate) directory: SharedString,
+    pub(crate) directory_positions: Vec<usize>,
+    pub(crate) icon: Option<SharedString>,
+}
+
 #[derive(Default)]
 pub(crate) struct Results {
     pub(crate) files: Vec<PathMatch>,
+    pub(crate) file_rows: Vec<FileRow>,
     pub(crate) symbols: Vec<Symbol>,
     pub(crate) classes: Vec<fuzzy::StringMatch>,
     pub(crate) other_symbols: Vec<fuzzy::StringMatch>,
@@ -271,6 +279,12 @@ pub(crate) struct SearchEverywhereDelegate {
     searching: bool,
     /// Empty answers that would blank the list while other sources are still searching.
     held_updates: Vec<(Source, ResultsUpdate)>,
+    pub(crate) panel_side: bool,
+    header_measurement: Rc<Cell<Option<(Pixels, Pixels, Pixels)>>>,
+    presentation: Presentation,
+    loading: LoadingGate,
+    scan_watching: bool,
+    _scan_watch: Task<()>,
 }
 
 impl SearchEverywhereDelegate {
@@ -282,6 +296,7 @@ impl SearchEverywhereDelegate {
         recent_files: Vec<FoundPath>,
         actions: Vec<(SharedString, Box<dyn Action>)>,
         tab: Tab,
+        presentation: Presentation,
         focus_handle: FocusHandle,
     ) -> Self {
         let (commands, action_candidates) = Self::build_commands(actions);
@@ -312,6 +327,12 @@ impl SearchEverywhereDelegate {
             search_in_flight: Arc::new(AtomicBool::new(false)),
             searching: false,
             held_updates: Vec::new(),
+            panel_side: false,
+            header_measurement: Rc::new(Cell::new(None)),
+            presentation,
+            loading: LoadingGate::new(),
+            scan_watching: false,
+            _scan_watch: Task::ready(()),
         }
     }
 
@@ -333,6 +354,58 @@ impl SearchEverywhereDelegate {
 
     pub(crate) fn set_focus_handle(&mut self, focus_handle: FocusHandle) {
         self.focus_handle = focus_handle;
+    }
+
+    pub(crate) fn set_panel_side(&mut self, side: bool) -> bool {
+        let changed = self.panel_side != side;
+        self.panel_side = side;
+        changed
+    }
+
+    fn text_inset(&self) -> Pixels {
+        match self.presentation {
+            Presentation::Modal => TEXT_INSET - px(1.),
+            Presentation::Panel => TEXT_INSET,
+        }
+    }
+
+    fn row_inset(&self) -> Pixels {
+        match self.presentation {
+            Presentation::Modal => ROW_INSET - px(1.),
+            Presentation::Panel => ROW_INSET,
+        }
+    }
+
+    fn scan_running(&self, cx: &App) -> bool {
+        !self.query.is_empty()
+            && !self
+                .project
+                .read(cx)
+                .worktree_store()
+                .read(cx)
+                .initial_scan_completed()
+    }
+
+    fn sync_loading(&mut self, cx: &mut Context<Picker<Self>>) {
+        let loading = self.searching || self.scan_running(cx);
+        self.loading.set_loading(loading, cx);
+    }
+
+    fn watch_project_scan(&mut self, cx: &mut Context<Picker<Self>>) {
+        if self.scan_watching || !self.scan_running(cx) {
+            return;
+        }
+        self.scan_watching = true;
+        let scan_complete = self.project.read(cx).wait_for_initial_scan(cx);
+        self._scan_watch = cx.spawn(async move |picker, cx| {
+            scan_complete.await;
+            picker
+                .update(cx, |picker, cx| {
+                    picker.delegate.scan_watching = false;
+                    picker.delegate.sync_loading(cx);
+                })
+                .ok();
+        });
     }
 
     pub(crate) fn set_previous_focus_handle(&mut self, previous_focus_handle: FocusHandle) {
@@ -404,8 +477,11 @@ impl SearchEverywhereDelegate {
             self.held_updates.push((source, Box::new(update)));
             return;
         }
-        self.apply_held_updates();
+        self.apply_held_updates(cx);
         self.apply_update(source, Box::new(update));
+        if source == Source::Files {
+            self.rebuild_file_rows(cx);
+        }
         self.rebuild_entries();
         cx.notify();
     }
@@ -418,9 +494,14 @@ impl SearchEverywhereDelegate {
         self.latest_search_has_results = true;
     }
 
-    fn apply_held_updates(&mut self) {
+    fn apply_held_updates(&mut self, cx: &App) {
+        let mut files_updated = false;
         for (source, update) in std::mem::take(&mut self.held_updates) {
             self.apply_update(source, update);
+            files_updated |= source == Source::Files;
+        }
+        if files_updated {
+            self.rebuild_file_rows(cx);
         }
     }
 
@@ -429,7 +510,9 @@ impl SearchEverywhereDelegate {
             return;
         }
         self.searching = false;
-        self.apply_held_updates();
+        self.sync_loading(cx);
+        self.watch_project_scan(cx);
+        self.apply_held_updates(cx);
         self.latest_search_has_results = true;
         self.rebuild_entries();
         cx.notify();
@@ -501,7 +584,8 @@ impl SearchEverywhereDelegate {
                 entries.push(Entry::More(section));
             }
         }
-        if self.tab == Tab::Text && !self.query.is_empty() {
+        if matches!(self.tab, Tab::All | Tab::Text) && !self.query.is_empty() && !entries.is_empty()
+        {
             entries.push(Entry::OpenInTextFinder);
         }
         self.entries = entries;
@@ -557,6 +641,7 @@ impl SearchEverywhereDelegate {
     fn clear_inactive_results(&mut self) {
         if !searches_files(self.tab) {
             self.results.files.clear();
+            self.results.file_rows.clear();
         }
         if symbol_scope(self.tab).is_none() {
             self.results.symbols.clear();
@@ -850,302 +935,6 @@ impl SearchEverywhereDelegate {
             TextFinder::open_with_query(workspace, query, window, cx).detach();
         });
     }
-
-    fn render_header(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Picker<Self>>,
-    ) -> impl IntoElement {
-        let tabs = TABS
-            .into_iter()
-            .enumerate()
-            .map(|(index, tab)| {
-                SideTab::new(("search-everywhere-tab", index), tab_label(tab))
-                    .toggle_state(tab == self.tab)
-                    .debug_selector(move || format!("search_everywhere_tab-{index}"))
-                    .on_click(cx.listener(move |picker, _, window, cx| {
-                        activate_tab(picker, tab, window, cx)
-                    }))
-            })
-            .collect::<Vec<_>>();
-        // The tabs wrap in the row itself: a wrapping box of their own is measured too narrow
-        // for tabs whose focus outlines take no room.
-        h_flex()
-            .id("search-everywhere-tabs")
-            .debug_selector(|| "search_everywhere_tabs".into())
-            .role(Role::TabList)
-            .w_full()
-            .flex_none()
-            .flex_wrap()
-            .gap_x(SIDE_TAB_GAP)
-            .px(TEXT_INSET)
-            .pb(TABS_PADDING_BOTTOM)
-            .children(tabs)
-            .child(
-                h_flex()
-                    .ml_auto()
-                    .min_w_0()
-                    .children(self.searchbar_trailer(window, cx)),
-            )
-    }
-
-    fn render_text_scope(&self, cx: &mut Context<Picker<Self>>) -> Option<AnyElement> {
-        let scope = self.text_scope.as_ref()?;
-        Some(
-            h_flex()
-                .min_w_0()
-                .gap_1()
-                .child(
-                    Label::new(format!("Text in {}", scope.directory))
-                        .size(LabelSize::Small)
-                        .color(Color::Accent)
-                        .single_line()
-                        .truncate(),
-                )
-                .child(
-                    CloseButton::new(
-                        "search-everywhere-clear-text-scope",
-                        CloseButtonSize::Inline,
-                    )
-                    .tooltip(Tooltip::text("Clear Text Scope"))
-                    .on_click(cx.listener(|picker, _, window, cx| {
-                        picker.delegate.set_text_scope(None);
-                        picker.refresh(window, cx);
-                    })),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// A bare outlined box, as the design draws it: the shared checkbox is larger and filled.
-    fn render_non_project_checkbox(
-        &self,
-        focus_handle: FocusHandle,
-        cx: &mut Context<Picker<Self>>,
-    ) -> impl IntoElement {
-        let checked = self.include_non_project_items;
-        let colors = cx.theme().colors();
-        let (outline, focus_color) = (colors.text_placeholder, colors.border_focused);
-        h_flex()
-            .id("search-everywhere-include-non-project-items")
-            .debug_selector(|| "search_everywhere_non_project_items".into())
-            .tab_index(0)
-            .h(CHECKBOX_ROW_HEIGHT)
-            .gap(CHECKBOX_GAP)
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .rounded(CHECKBOX_RADIUS)
-            .cursor_pointer()
-            .focus_visible(move |style| style.border_color(focus_color))
-            .role(Role::CheckBox)
-            .aria_label("Include non-project items")
-            .aria_toggled(checked.into())
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(CHECKBOX_SIZE)
-                    .rounded(CHECKBOX_RADIUS)
-                    .border_1()
-                    .border_color(outline)
-                    .when(checked, |this| {
-                        this.child(
-                            Icon::new(IconName::Check)
-                                .size(IconSize::Indicator)
-                                .color(Color::Default),
-                        )
-                    }),
-            )
-            .child(
-                Label::new("Include non-project items")
-                    .size(LabelSize::Small)
-                    .color(Color::Placeholder),
-            )
-            .tooltip(move |_window, cx| {
-                Tooltip::for_action_in(
-                    "Include Non-Project Items",
-                    &ToggleNonProjectItems,
-                    &focus_handle,
-                    cx,
-                )
-            })
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(cx.listener(|picker, _, window, cx| {
-                picker.delegate.toggle_non_project_items();
-                picker.refresh(window, cx);
-            }))
-    }
-
-    fn render_file_row(
-        &self,
-        file_name: String,
-        directory: String,
-        icon: Option<SharedString>,
-    ) -> Div {
-        h_flex()
-            .w_full()
-            .min_w_0()
-            .gap(ROW_GAP)
-            .children(icon.map(|icon| {
-                Icon::from_path(icon)
-                    .color(Color::Muted)
-                    .size(IconSize::Medium)
-            }))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_shrink_0()
-                    .max_w_full()
-                    .child(Label::new(file_name).single_line().truncate()),
-            )
-            .child(
-                Label::new(directory)
-                    .single_line()
-                    .size(LabelSize::Small)
-                    .color(Color::Placeholder)
-                    .flex_1()
-                    .truncate_start(),
-            )
-    }
-
-    /// The folder of a row as its path in the project. With several folders open it starts
-    /// with the name of its own.
-    fn folder_label(&self, root_name: &RelPath, path: &RelPath, cx: &App) -> String {
-        let project = self.project.read(cx);
-        let parent = path.parent().unwrap_or(RelPath::empty());
-        if project.visible_worktrees(cx).count() > 1 {
-            root_name
-                .join(parent)
-                .display(project.path_style(cx))
-                .into_owned()
-        } else {
-            parent.display(project.path_style(cx)).into_owned()
-        }
-    }
-
-    fn render_item(&self, section: Section, index: usize, cx: &App) -> Option<AnyElement> {
-        let show_file_icons = ItemSettings::get_global(cx).file_icons;
-        match section {
-            Section::RecentFiles => {
-                let found_path = self.recent_files.get(index)?;
-                let file_name = found_path
-                    .absolute
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let directory = self
-                    .project
-                    .read(cx)
-                    .worktree_for_id(found_path.project.worktree_id, cx)
-                    .map(|worktree| {
-                        let root_name = worktree.read(cx).root_name();
-                        self.folder_label(root_name, &found_path.project.path, cx)
-                    })
-                    .unwrap_or_default();
-                let icon = show_file_icons
-                    .then(|| FileIcons::get_icon(&found_path.absolute, cx))
-                    .flatten();
-                Some(
-                    self.render_file_row(file_name, directory, icon)
-                        .into_any_element(),
-                )
-            }
-            Section::Files => {
-                let path_match = self.results.files.get(index)?;
-                // A folder that is itself a root of the project has no path below it.
-                let full_path = path_match.path_prefix.join(&path_match.path);
-                let file_name = full_path.file_name().unwrap_or_default().to_string();
-                let directory = self.folder_label(&path_match.path_prefix, &path_match.path, cx);
-                let icon_path = Path::new(&file_name);
-                let icon = if path_match.is_dir {
-                    FileIcons::get_folder_icon(false, icon_path, cx)
-                } else if show_file_icons {
-                    FileIcons::get_icon(icon_path, cx)
-                } else {
-                    None
-                };
-                Some(
-                    self.render_file_row(file_name, directory, icon)
-                        .into_any_element(),
-                )
-            }
-            Section::Classes | Section::Symbols => {
-                let string_match = match section {
-                    Section::Classes => self.results.classes.get(index),
-                    _ => self.results.other_symbols.get(index),
-                }?;
-                let symbol = self.results.symbols.get(string_match.candidate_id)?;
-                let show_worktree_root_name =
-                    self.project.read(cx).visible_worktrees(cx).count() > 1;
-                let location = format!(
-                    "{}:{}",
-                    project_symbols::symbol_path_label(
-                        symbol,
-                        self.project.read(cx),
-                        show_worktree_root_name,
-                        cx,
-                    ),
-                    symbol.range.start.0.row + 1
-                );
-                Some(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap(ROW_GAP)
-                        .child(div().flex_none().child(
-                            LabelLike::new().child(project_symbols::symbol_label(symbol, &[], cx)),
-                        ))
-                        .child(
-                            Label::new(location)
-                                .size(LabelSize::Small)
-                                .color(Color::Placeholder)
-                                .single_line()
-                                .truncate_start(),
-                        )
-                        .into_any_element(),
-                )
-            }
-            Section::Actions => {
-                let action_match = self.results.actions.get(index)?;
-                let command = self.commands.get(action_match.candidate_id)?;
-                Some(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .justify_between()
-                        .gap_2()
-                        .child(Label::new(command.name.clone()).single_line().truncate())
-                        .child(KeyBinding::for_action_in(
-                            &*command.action,
-                            &self.previous_focus_handle,
-                            cx,
-                        ))
-                        .into_any_element(),
-                )
-            }
-            Section::Text => {
-                let search_match = self.results.text.get(index)?;
-                let location = crate::text::location(self.project.read(cx), search_match, cx);
-                Some(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(search::text_finder::render_matched_line(search_match, cx)),
-                        )
-                        .child(crate::text::render_location(location))
-                        .into_any_element(),
-                )
-            }
-        }
-    }
 }
 
 impl PickerDelegate for SearchEverywhereDelegate {
@@ -1168,7 +957,11 @@ impl PickerDelegate for SearchEverywhereDelegate {
     }
 
     fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
-        (!self.query.is_empty() && !self.searching).then(|| "Nothing found".into())
+        if self.searching {
+            Some("Searching…".into())
+        } else {
+            (!self.query.is_empty()).then(|| "Nothing found".into())
+        }
     }
 
     fn match_count(&self) -> usize {
@@ -1219,6 +1012,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
         self.cancel_flag = Arc::new(AtomicBool::new(false));
         self.held_updates.clear();
         self.searching = !self.query.is_empty();
+        self.sync_loading(cx);
         self.clear_inactive_results();
 
         if self.query.is_empty() {
@@ -1330,7 +1124,25 @@ impl PickerDelegate for SearchEverywhereDelegate {
                     .detach_and_log_err(cx);
                     self.dismiss(cx);
                 }
-                Section::Actions => self.run_action(index, secondary, window, cx),
+                Section::Actions => {
+                    let Some(command) = self.selected_command(index) else {
+                        return;
+                    };
+                    let action = command.action.boxed_clone();
+                    let is_toggle = toggles::toggle_state(self, &*action, cx).is_some();
+                    if !secondary && is_toggle {
+                        toggles::dispatch_toggle(
+                            &*action,
+                            &self.previous_focus_handle,
+                            &self.focus_handle,
+                            window,
+                            cx,
+                        );
+                        cx.notify();
+                        return;
+                    }
+                    self.run_action(index, secondary, window, cx);
+                }
                 Section::Text => {
                     if let Some(search_match) = self.results.text.get(index).cloned() {
                         self.open_text_match(&search_match, secondary, window, cx);
@@ -1408,29 +1220,15 @@ impl PickerDelegate for SearchEverywhereDelegate {
     ) -> Option<Div> {
         Some(
             v_flex()
-                .child(query_row(editor, window, cx))
-                .child(self.render_header(window, cx))
-                .child(div().h_px().w_full().bg(cx.theme().colors().border_variant)),
-        )
-    }
-
-    fn searchbar_trailer(
-        &self,
-        _window: &mut Window,
-        cx: &mut Context<Picker<Self>>,
-    ) -> Option<AnyElement> {
-        let focus_handle = self.focus_handle.clone();
-        Some(
-            h_flex()
-                .gap_2()
-                .children(self.render_text_scope(cx))
-                .child(self.render_non_project_checkbox(focus_handle, cx))
-                .children(picker::parts::project_scan_indicator(
-                    !self.query.is_empty(),
-                    &self.project,
+                .child(query_row(
+                    editor,
+                    self.loading.indicator_visible(),
+                    self.text_inset(),
+                    window,
                     cx,
                 ))
-                .into_any_element(),
+                .child(self.render_header(window, cx))
+                .child(Divider::horizontal()),
         )
     }
 
@@ -1442,6 +1240,8 @@ impl PickerDelegate for SearchEverywhereDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         let entry = self.entries.get(index).copied()?;
+        let is_header = matches!(entry, Entry::Header(_));
+        let selected = selected && !is_header;
         let content = match entry {
             Entry::Header(section) => Label::new(section.title())
                 .size(LabelSize::Small)
@@ -1466,20 +1266,24 @@ impl PickerDelegate for SearchEverywhereDelegate {
                     cx,
                 ))
                 .into_any_element(),
-            Entry::Item(section, item_index) => self.render_item(section, item_index, cx)?,
+            Entry::Item(section, item_index) => {
+                self.render_item(section, item_index, selected, cx)?
+            }
         };
-        let selected = selected && !matches!(entry, Entry::Header(_));
+        let fills = window_fills(cx);
+        let pressed = light_fill(PRESSED_FILL_OPACITY, cx);
         Some(
             div()
                 .id(("search-everywhere-row", index))
                 .w_full()
                 .h(ROW_HEIGHT)
-                .px(ROW_INSET)
+                .px(self.row_inset())
                 .role(Role::ListBoxOption)
                 .aria_selected(selected)
                 .debug_selector(move || format!("search_everywhere_row-{index}"))
                 .child(
                     h_flex()
+                        .id(("search-everywhere-row-fill", index))
                         .debug_selector(move || {
                             if selected {
                                 "search_everywhere_selected_row".into()
@@ -1491,7 +1295,11 @@ impl PickerDelegate for SearchEverywhereDelegate {
                         .min_w_0()
                         .px(ROW_PADDING)
                         .rounded(GLASS_RADIUS_MEDIUM)
-                        .when(selected, |this| this.bg(window_fills(cx).open))
+                        .when(selected, |this| this.bg(fills.open))
+                        .when(!selected && !is_header, |this| {
+                            this.hover(move |style| style.bg(fills.hover))
+                                .active(move |style| style.bg(pressed))
+                        })
                         .child(ui::row_content(selected, content)),
                 ),
         )

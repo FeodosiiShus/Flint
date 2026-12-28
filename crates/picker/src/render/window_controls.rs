@@ -61,7 +61,7 @@ use std::{any::type_name, marker::PhantomData};
 use gpui::{
     ClickEvent, Context, CursorStyle, DragMoveEvent, MouseButton, Point, Stateful, Styled, Window,
 };
-use ui::prelude::*;
+use ui::{ResizeHandle, prelude::*};
 
 use crate::shape::{Centered, PositionAndShape, Shape, SizeBounds};
 use crate::{Picker, PickerDelegate, preview::Layout};
@@ -88,19 +88,22 @@ pub(crate) trait Side: Copy + 'static {
     /// The thickness of the grab strip along the picker's edge.
     ///
     /// Expressed in rems so it scales with the user's UI font size.
-    fn handle_width(window: &Window) -> Pixels {
-        rems(0.375).to_pixels(window.rem_size())
+    fn handle_width(_window: &Window) -> Pixels {
+        px(6.)
     }
     fn handle_offset(window: &Window) -> Pixels {
         Self::handle_width(window) / 2.0
     }
     /// How far the grab strip is inset from the top and bottom corners so it doesn't overlap the
     /// corner resize handles.
-    fn corner_clearance(window: &Window) -> Pixels {
-        rems(1.125).to_pixels(window.rem_size())
+    fn corner_clearance(_window: &Window) -> Pixels {
+        px(12.)
     }
     /// The resize cursor for this side's handle.
     fn cursor(&self) -> CursorStyle;
+    fn is_divider(&self) -> bool {
+        false
+    }
     /// Places and sizes the grab strip along this side's edge.
     fn position(
         &self,
@@ -160,6 +163,7 @@ impl Side for Left {
     }
     fn revert_to_default_size(&self, shape: &mut Shape, default: &Centered, _window: &Window) {
         shape.reset_width(default);
+        shape.reset_preview_size(default);
     }
 }
 #[derive(Clone, Copy)]
@@ -202,12 +206,16 @@ impl Side for Right {
     }
     fn revert_to_default_size(&self, shape: &mut Shape, default: &Centered, _window: &Window) {
         shape.reset_width(default);
+        shape.reset_preview_size(default);
     }
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Middle(pub(crate) Layout);
 impl Side for Middle {
+    fn is_divider(&self) -> bool {
+        true
+    }
     fn cursor(&self) -> CursorStyle {
         match self.0 {
             Layout::Hidden => {
@@ -229,13 +237,13 @@ impl Side for Middle {
                 unreachable!("This resize handle is not drawn when the preview is hidden")
             }
             Layout::Below => div
-                .left(Self::corner_clearance(window))
-                .right(Self::corner_clearance(window))
+                .left_0()
+                .right_0()
                 .h(Self::handle_width(window))
                 .bottom(shape.preview - Self::handle_offset(window)),
             Layout::Right => div
                 .top_0()
-                .bottom(Self::corner_clearance(window))
+                .bottom_0()
                 .w(Self::handle_width(window))
                 .right(shape.preview - Self::handle_offset(window)),
         }
@@ -265,8 +273,8 @@ impl Side for Middle {
         // The divider only moves the preview; the outer edges are unchanged.
         bounds.clamp_divider(working, layout, window);
     }
-    fn revert_to_default_size(&self, shape: &mut Shape, _default: &Centered, window: &Window) {
-        shape.center_divider(self.0, window);
+    fn revert_to_default_size(&self, shape: &mut Shape, default: &Centered, _window: &Window) {
+        shape.reset_preview_size(default);
     }
 }
 
@@ -310,6 +318,7 @@ impl Side for Bottom {
     }
     fn revert_to_default_size(&self, shape: &mut Shape, default: &Centered, _window: &Window) {
         shape.reset_height(default);
+        shape.reset_preview_size(default);
     }
 }
 #[derive(Clone, Copy)]
@@ -357,6 +366,7 @@ impl Side for LeftCorner {
     fn revert_to_default_size(&self, shape: &mut Shape, default: &Centered, _window: &Window) {
         shape.reset_width(default);
         shape.reset_height(default);
+        shape.reset_preview_size(default);
     }
 }
 #[derive(Clone, Copy)]
@@ -404,6 +414,7 @@ impl Side for RightCorner {
     fn revert_to_default_size(&self, shape: &mut Shape, default: &Centered, _window: &Window) {
         shape.reset_width(default);
         shape.reset_height(default);
+        shape.reset_preview_size(default);
     }
 }
 
@@ -425,6 +436,26 @@ impl<S: Side> ResizeDrag<S> {
 }
 
 impl<D: PickerDelegate> Picker<D> {
+    fn update_resize<S: Side>(
+        &mut self,
+        side: S,
+        event: &DragMoveEvent<ResizeDrag<S>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let drag = event.drag(cx);
+        let delta = event.event.position - drag.mouse_pos_before;
+        let mut working = side.current_position_and_shape(drag.shape_before, delta);
+        let layout = self.preview_layout_rendered(window);
+        side.clamp(&mut working, &self.size_bounds, layout, window);
+        if self.is_forced_below(layout) {
+            self.forced_below_shape = Shape::Resizing(working);
+        } else {
+            self.shape = Shape::Resizing(working);
+        }
+        cx.notify();
+    }
+
     /// Resizes the picker modal by dragging the handle on the given side or corner
     pub(crate) fn render_resize<S: Side>(
         &self,
@@ -432,31 +463,47 @@ impl<D: PickerDelegate> Picker<D> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        render_resize_handle(
-            side,
-            self.shape,
-            &self.size_bounds,
-            self.preview_layout_rendered(window),
-            window,
-        )
-        .on_drag_move::<ResizeDrag<S>>(cx.listener(
-            move |picker, event: &DragMoveEvent<ResizeDrag<S>>, window, cx| {
-                let drag = event.drag(cx);
-                let delta = event.event.position - drag.mouse_pos_before;
-                let mut working = side.current_position_and_shape(drag.shape_before, delta);
-                side.clamp(
-                    &mut working,
-                    &picker.size_bounds,
-                    picker.preview_layout_rendered(window),
-                    window,
+        let bounds = &self.size_bounds;
+        let layout = self.preview_layout_rendered(window);
+        let shape = self.shape_for_rendered_layout(layout);
+        if side.is_divider() {
+            let clamped = shape.clamped_position_and_size(layout, bounds, window);
+            let divider = match layout {
+                Some(Layout::Right) => ResizeHandle::between_columns("picker-preview-divider"),
+                _ => ResizeHandle::between_rows("picker-preview-divider"),
+            };
+            let divider = divider
+                .block_mouse_except_scroll()
+                .on_mouse_down(MouseButton::Left, do_nothing)
+                .on_drag_move::<ResizeDrag<S>>(cx.listener(
+                    move |picker, event: &DragMoveEvent<ResizeDrag<S>>, window, cx| {
+                        picker.update_resize(side, event, window, cx);
+                    },
+                ))
+                .on_click(cx.listener(move |picker, event: &ClickEvent, window, cx| {
+                    picker.reset_size_to_default_on_double_click(side, event, window, cx)
+                }))
+                .on_drag(
+                    ResizeDrag::<S>::start_new(shape, bounds, layout, window),
+                    |_, _, _, cx| cx.new(|_| DragPreview),
                 );
-                picker.shape = Shape::Resizing(working);
-                cx.notify();
-            },
-        ))
-        .on_click(cx.listener(move |picker, event: &ClickEvent, window, cx| {
-            picker.reset_size_to_default_on_double_click(side, event, window, cx)
-        }))
+            return div()
+                .id(S::id())
+                .absolute()
+                .map(|handle| side.position(handle, clamped, window))
+                .child(divider)
+                .into_any_element();
+        }
+        render_resize_handle(side, shape, bounds, layout, window)
+            .on_drag_move::<ResizeDrag<S>>(cx.listener(
+                move |picker, event: &DragMoveEvent<ResizeDrag<S>>, window, cx| {
+                    picker.update_resize(side, event, window, cx);
+                },
+            ))
+            .on_click(cx.listener(move |picker, event: &ClickEvent, window, cx| {
+                picker.reset_size_to_default_on_double_click(side, event, window, cx)
+            }))
+            .into_any_element()
     }
 
     fn reset_size_to_default_on_double_click<S: Side>(
@@ -469,13 +516,18 @@ impl<D: PickerDelegate> Picker<D> {
         if event.click_count() < 2 {
             return;
         }
-        side.revert_to_default_size(&mut self.shape, &self.default_shape, window);
-        let pos = self.shape.clamped_position_and_size(
-            self.preview_layout_rendered(window),
-            &self.size_bounds,
-            window,
-        );
-        self.shape = Shape::Resizing(pos);
+        let rendered_layout = self.preview_layout_rendered(window);
+        let layout = rendered_layout.unwrap_or(Layout::Hidden);
+        let default = self.default_shape_for_layout(layout);
+        let forced_below = self.is_forced_below(rendered_layout);
+        let shape = if forced_below {
+            &mut self.forced_below_shape
+        } else {
+            &mut self.shape
+        };
+        side.revert_to_default_size(shape, &default, window);
+        let pos = shape.clamped_position_and_size(rendered_layout, &self.size_bounds, window);
+        *shape = Shape::Resizing(pos);
         cx.notify();
     }
 }

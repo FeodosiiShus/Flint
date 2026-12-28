@@ -2566,7 +2566,7 @@ async fn a_lost_session_that_cannot_be_loaded_shows_its_failure_once(cx: &mut Te
             .filter_map(|entry| match entry {
                 ThreadEntry::Notice {
                     text,
-                    is_error: true,
+                    kind: crate::thread::NoticeKind::Error,
                 } if text.contains("the file is gone") => Some(text.to_string()),
                 _ => None,
             })
@@ -4181,7 +4181,7 @@ async fn a_new_session_in_a_deleted_project_starts_nowhere_else(cx: &mut TestApp
     assert_eq!(prompt_text(&window), "fix the build");
 
     window.click("agent-folder");
-    window.click("MENU_ITEM-/code/other");
+    window.click("MENU_ITEM-other");
     assert_eq!(window.bounds("start-session-error"), None);
     window.click("start-agent-session");
     assert_eq!(

@@ -24,7 +24,7 @@ use gpui::{
     Size, Subscription, Window, point,
 };
 use merge_diff::{ComparisonPolicy, MergeInnerDifferences, ThreeSide};
-use ui::{ContextMenu, PopoverMenuHandle};
+use ui::{ContextMenu, PopoverMenuHandle, Severity};
 use util::ResultExt as _;
 
 use self::folding::FoldState;
@@ -62,6 +62,12 @@ impl ViewerNotification {
                 "Unable to calculate diff. File is too big and there are too many changes."
             }
             Self::ReadOnlyFile => "Cannot resolve conflicts in a read-only file",
+        }
+    }
+
+    pub(crate) fn severity(self) -> Severity {
+        match self {
+            Self::DiffTooBig | Self::ReadOnlyFile => Severity::Warning,
         }
     }
 }

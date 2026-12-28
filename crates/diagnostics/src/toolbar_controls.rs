@@ -1,29 +1,11 @@
 use crate::{BufferDiagnosticsEditor, ProjectDiagnosticsEditor, ToggleDiagnosticsRefresh};
-use gpui::{Context, EventEmitter, ParentElement, Render, Window};
+use gpui::{AnyElement, App, Context, ParentElement, WeakEntity, Window};
 use language::DiagnosticEntry;
 use text::{Anchor, BufferId};
-use ui::{Tooltip, prelude::*};
-use workspace::{ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, item::ItemHandle};
+use ui::{Tooltip, danger_color, prelude::*, tab_row_button, waiting_color};
 use zed_actions::buffer_search;
 
-pub struct ToolbarControls {
-    editor: Option<Box<dyn DiagnosticsToolbarEditor>>,
-}
-
 pub(crate) trait DiagnosticsToolbarEditor: Send + Sync {
-    /// Informs the toolbar whether warnings are included in the diagnostics.
-    fn include_warnings(&self, cx: &App) -> bool;
-    /// Toggles whether warning diagnostics should be displayed by the
-    /// diagnostics editor.
-    fn toggle_warnings(&self, window: &mut Window, cx: &mut App);
-    /// Indicates whether the diagnostics editor is currently updating the
-    /// diagnostics.
-    fn is_updating(&self, cx: &App) -> bool;
-    /// Requests that the diagnostics editor stop updating the diagnostics.
-    fn stop_updating(&self, cx: &mut App);
-    /// Requests that the diagnostics editor updates the displayed diagnostics
-    /// with the latest information.
-    fn refresh_diagnostics(&self, window: &mut Window, cx: &mut App);
     /// Returns a list of diagnostics for the provided buffer id.
     fn get_diagnostics_for_buffer(
         &self,
@@ -32,124 +14,112 @@ pub(crate) trait DiagnosticsToolbarEditor: Send + Sync {
     ) -> Vec<DiagnosticEntry<Anchor>>;
 }
 
-impl Render for ToolbarControls {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut include_warnings = false;
-        let mut is_updating = false;
+pub(crate) fn render_controls<T: 'static>(
+    include_warnings: bool,
+    is_updating: bool,
+    cx: &mut Context<T>,
+    on_stop_updating: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+    on_refresh_diagnostics: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+    on_toggle_warnings: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> AnyElement {
+    let warning_color = if include_warnings {
+        waiting_color(cx)
+    } else {
+        Color::Placeholder
+    };
+    let warning_tooltip = if include_warnings {
+        "Exclude Warnings"
+    } else {
+        "Include Warnings"
+    };
+    let stop_color = Color::Custom(danger_color(cx));
 
-        match &self.editor {
-            Some(editor) => {
-                include_warnings = editor.include_warnings(cx);
-                is_updating = editor.is_updating(cx);
-            }
-            None => {}
-        }
-
-        let (warning_tooltip, warning_color) = if include_warnings {
-            ("Exclude Warnings", Color::Warning)
-        } else {
-            ("Include Warnings", Color::Disabled)
-        };
-
-        h_flex()
-            .gap_1()
-            .child({
-                IconButton::new("toggle_search", IconName::MagnifyingGlass)
-                    .icon_size(IconSize::Small)
-                    .tooltip(Tooltip::for_action_title(
-                        "Buffer Search",
-                        &buffer_search::Deploy::find(),
-                    ))
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(buffer_search::Deploy::find()), cx);
-                    })
-            })
-            .map(|div| {
-                if is_updating {
-                    div.child(
+    h_flex()
+        .flex_none()
+        .gap(px(4.))
+        .child(tab_row_button(
+            IconButton::new("toggle_search", IconName::MagnifyingGlass)
+                .tooltip(Tooltip::for_action_title(
+                    "Buffer Search",
+                    &buffer_search::Deploy::find(),
+                ))
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(buffer_search::Deploy::find()), cx);
+                }),
+            cx,
+        ))
+        .map(|div| {
+            if is_updating {
+                div.child(
+                    tab_row_button(
                         IconButton::new("stop-updating", IconName::Stop)
-                            .icon_color(Color::Error)
-                            .icon_size(IconSize::Small)
                             .tooltip(Tooltip::for_action_title(
                                 "Stop Diagnostics Update",
                                 &ToggleDiagnosticsRefresh,
                             ))
-                            .on_click(cx.listener(move |toolbar_controls, _, _, cx| {
-                                if let Some(editor) = toolbar_controls.editor() {
-                                    editor.stop_updating(cx);
-                                    cx.notify();
-                                }
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                on_stop_updating(this, window, cx);
                             })),
+                        cx,
                     )
-                } else {
-                    div.child(
-                        IconButton::new("refresh-diagnostics", IconName::ArrowCircle)
-                            .icon_size(IconSize::Small)
-                            .tooltip(Tooltip::for_action_title(
-                                "Refresh Diagnostics",
-                                &ToggleDiagnosticsRefresh,
-                            ))
-                            .on_click(cx.listener({
-                                move |toolbar_controls, _, window, cx| {
-                                    if let Some(editor) = toolbar_controls.editor() {
-                                        editor.refresh_diagnostics(window, cx)
-                                    }
-                                }
-                            })),
-                    )
-                }
-            })
-            .child(
-                IconButton::new("toggle-warnings", IconName::Warning)
-                    .icon_color(warning_color)
-                    .icon_size(IconSize::Small)
-                    .tooltip(Tooltip::text(warning_tooltip))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(editor) = &this.editor {
-                            editor.toggle_warnings(window, cx)
-                        }
-                    })),
-            )
-    }
-}
-
-impl EventEmitter<ToolbarItemEvent> for ToolbarControls {}
-
-impl ToolbarItemView for ToolbarControls {
-    fn set_active_pane_item(
-        &mut self,
-        active_pane_item: Option<&dyn ItemHandle>,
-        _window: &mut Window,
-        _: &mut Context<Self>,
-    ) -> ToolbarItemLocation {
-        if let Some(pane_item) = active_pane_item.as_ref() {
-            if let Some(editor) = pane_item.downcast::<ProjectDiagnosticsEditor>() {
-                self.editor = Some(Box::new(editor.downgrade()));
-                ToolbarItemLocation::PrimaryRight
-            } else if let Some(editor) = pane_item.downcast::<BufferDiagnosticsEditor>() {
-                self.editor = Some(Box::new(editor.downgrade()));
-                ToolbarItemLocation::PrimaryRight
+                    .icon_color(stop_color),
+                )
             } else {
-                ToolbarItemLocation::Hidden
+                div.child(tab_row_button(
+                    IconButton::new("refresh-diagnostics", IconName::GeneralRefresh)
+                        .tooltip(Tooltip::for_action_title(
+                            "Refresh Diagnostics",
+                            &ToggleDiagnosticsRefresh,
+                        ))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            on_refresh_diagnostics(this, window, cx);
+                        })),
+                    cx,
+                ))
             }
-        } else {
-            ToolbarItemLocation::Hidden
-        }
+        })
+        .child(
+            tab_row_button(
+                IconButton::new("toggle-warnings", IconName::Warning)
+                    .toggle_state(include_warnings)
+                    .tooltip(Tooltip::text(warning_tooltip))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        on_toggle_warnings(this, window, cx);
+                    })),
+                cx,
+            )
+            .icon_color(warning_color)
+            .selected_icon_color(warning_color),
+        )
+        .into_any_element()
+}
+
+impl DiagnosticsToolbarEditor for WeakEntity<ProjectDiagnosticsEditor> {
+    fn get_diagnostics_for_buffer(
+        &self,
+        buffer_id: BufferId,
+        cx: &App,
+    ) -> Vec<DiagnosticEntry<text::Anchor>> {
+        self.read_with(cx, |project_diagnostics_editor, _cx| {
+            project_diagnostics_editor
+                .diagnostics
+                .get(&buffer_id)
+                .cloned()
+                .unwrap_or_default()
+        })
+        .unwrap_or_default()
     }
 }
 
-impl Default for ToolbarControls {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl ToolbarControls {
-    pub fn new() -> Self {
-        ToolbarControls { editor: None }
-    }
-
-    fn editor(&self) -> Option<&dyn DiagnosticsToolbarEditor> {
-        self.editor.as_deref()
+impl DiagnosticsToolbarEditor for WeakEntity<BufferDiagnosticsEditor> {
+    fn get_diagnostics_for_buffer(
+        &self,
+        _buffer_id: text::BufferId,
+        cx: &App,
+    ) -> Vec<language::DiagnosticEntry<text::Anchor>> {
+        self.read_with(cx, |buffer_diagnostics_editor, _cx| {
+            buffer_diagnostics_editor.diagnostics.clone()
+        })
+        .unwrap_or_default()
     }
 }

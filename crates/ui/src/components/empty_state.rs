@@ -7,20 +7,22 @@ use crate::prelude::*;
 #[derive(IntoElement, RegisterComponent)]
 pub struct EmptyState {
     icon: IconName,
-    icon_color: Color,
+    icon_color: Option<Color>,
+    uses_waiting_color: bool,
     message: SharedString,
     detail: Option<SharedString>,
-    action: Option<Button>,
+    actions: Vec<AnyElement>,
 }
 
 impl EmptyState {
     pub fn new(icon: IconName, message: impl Into<SharedString>) -> Self {
         Self {
             icon,
-            icon_color: Color::Muted,
+            icon_color: None,
+            uses_waiting_color: false,
             message: message.into(),
             detail: None,
-            action: None,
+            actions: Vec::new(),
         }
     }
 
@@ -29,28 +31,37 @@ impl EmptyState {
         self
     }
 
-    pub fn action(mut self, action: Button) -> Self {
-        self.action = Some(action);
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
         self
     }
 
-    /// Something failed to load: the warning icon, and "Try again" as the action.
+    pub fn icon_color(mut self, color: Color) -> Self {
+        self.icon_color = Some(color);
+        self.uses_waiting_color = false;
+        self
+    }
+
+    /// Something failed to load: the warning icon, and "Try Again" as the action.
     pub fn error(
         mut self,
         on_retry: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.icon = IconName::Warning;
-        self.icon_color = Color::Warning;
+        self.icon_color = None;
+        self.uses_waiting_color = true;
         self.action(
-            Button::new("empty-state-retry", "Try again")
+            Button::new("empty-state-retry", "Try Again")
                 .style(ButtonStyle::Secondary)
+                .size(ButtonSize::Medium)
+                .start_icon(Icon::new(IconName::GeneralRefresh))
                 .on_click(on_retry),
         )
     }
 }
 
 impl RenderOnce for EmptyState {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let sentence = |selector: &'static str, label: Label| {
             div()
                 .debug_selector(move || selector.into())
@@ -58,35 +69,51 @@ impl RenderOnce for EmptyState {
                 .text_center()
                 .child(label)
         };
+        let icon_color = if self.uses_waiting_color {
+            crate::waiting_color(cx)
+        } else {
+            self.icon_color.unwrap_or(Color::Placeholder)
+        };
 
         v_flex()
             .size_full()
             .items_center()
             .justify_center()
-            .gap_2()
             .p_4()
             .child(
-                div().debug_selector(|| "EMPTY_STATE-icon".into()).child(
-                    Icon::new(self.icon)
-                        .size(IconSize::Custom(rems_from_px(24_f32)))
-                        .color(self.icon_color),
-                ),
+                v_flex()
+                    .max_w(px(360.))
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .debug_selector(|| "EMPTY_STATE-icon".into())
+                            .pb(px(8.))
+                            .child(
+                                Icon::new(self.icon)
+                                    .size(IconSize::Custom(rems_from_px(24_f32)))
+                                    .color(icon_color),
+                            ),
+                    )
+                    .child(sentence("EMPTY_STATE-message", Label::new(self.message)))
+                    .when_some(self.detail, |this, detail| {
+                        this.child(sentence(
+                            "EMPTY_STATE-detail",
+                            Label::new(detail)
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder),
+                        ))
+                    })
+                    .when(!self.actions.is_empty(), |this| {
+                        this.child(
+                            h_flex()
+                                .debug_selector(|| "EMPTY_STATE-action".into())
+                                .pt(px(12.))
+                                .gap(px(8.))
+                                .children(self.actions),
+                        )
+                    }),
             )
-            .child(sentence("EMPTY_STATE-message", Label::new(self.message)))
-            .when_some(self.detail, |this, detail| {
-                this.child(sentence(
-                    "EMPTY_STATE-detail",
-                    Label::new(detail).color(Color::Muted),
-                ))
-            })
-            .when_some(self.action, |this, action| {
-                this.child(
-                    div()
-                        .debug_selector(|| "EMPTY_STATE-action".into())
-                        .mt_1()
-                        .child(action),
-                )
-            })
     }
 }
 
@@ -104,20 +131,40 @@ impl Component for EmptyState {
 
         example_group(vec![
             single_example(
-                "Nothing to show",
+                "Nothing yet",
                 framed(
-                    EmptyState::new(IconName::Blocks, "No extensions.")
-                        .detail("Extensions you add show up here.")
+                    EmptyState::new(IconName::GitCommit, "No changes")
+                        .detail("Files you change show up here."),
+                ),
+            ),
+            single_example(
+                "With an action",
+                framed(
+                    EmptyState::new(IconName::Folder, "No project is open")
+                        .detail("Open a folder to see its files here.")
                         .action(
-                            Button::new("add-extension", "Add Extension")
+                            Button::new("open-folder", "Open Folder…")
+                                .size(ButtonSize::Medium)
                                 .style(ButtonStyle::Secondary),
                         ),
                 ),
             ),
             single_example(
-                "Failed to load",
+                "Nothing found",
                 framed(
-                    EmptyState::new(IconName::Blocks, "The list could not be loaded.")
+                    EmptyState::new(IconName::MagnifyingGlass, "Nothing found for “zzz”")
+                        .detail("Check the spelling or search the whole project.")
+                        .action(crate::ButtonLink::new(
+                            "Search in the project",
+                            "https://zed.dev",
+                        )),
+                ),
+            ),
+            single_example(
+                "Failed",
+                framed(
+                    EmptyState::new(IconName::Warning, "Couldn’t load the commits")
+                        .detail("git log ended with an error.")
                         .error(|_, _, _| {}),
                 ),
             ),

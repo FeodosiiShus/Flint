@@ -202,9 +202,11 @@ impl Render for Tooltip {
         tooltip_container(cx, |el, _| {
             el.child(
                 h_flex()
-                    .gap_4()
+                    .gap(px(12.))
+                    .max_w(TOOLTIP_METRICS.max_text_width)
                     .child(
                         div()
+                            .min_w_0()
                             .max_w(TOOLTIP_METRICS.max_text_width)
                             .child(self.title.clone()),
                     )
@@ -217,7 +219,12 @@ impl Render for Tooltip {
                 this.child(
                     div()
                         .max_w(TOOLTIP_METRICS.max_text_width)
-                        .child(Label::new(meta).size(LabelSize::Small).color(Color::Muted)),
+                        .line_height(px(18.))
+                        .child(
+                            Label::new(meta)
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder),
+                        ),
                 )
             })
         })
@@ -233,12 +240,14 @@ where
     let colors = app.theme().colors();
 
     // Keeps the tooltip clear of the pointer, so it never reads as part of the hovered control.
-    let tooltip = div().pl_2().pt(TOOLTIP_CURSOR_OFFSET).child(
+    let tooltip = div().pl(px(8.)).pt(TOOLTIP_CURSOR_OFFSET).child(
         v_flex()
             .tooltip_surface(app)
             .font(ui_font)
             .text_ui(app)
             .text_color(colors.text)
+            .line_height(px(20.))
+            .gap(px(2.))
             .pt(TOOLTIP_METRICS.padding_top)
             .pb(TOOLTIP_METRICS.padding_bottom)
             .px(TOOLTIP_METRICS.padding_x)

@@ -878,7 +878,7 @@ fn is_command_report_ignores_non_report_commands() {
 fn is_command_report_requires_a_user_entry_before() {
     let entries = vec![ThreadEntry::Notice {
         text: "hello".into(),
-        is_error: false,
+        kind: crate::thread::NoticeKind::Info,
     }];
     assert!(!omp_module::is_command_report(&entries, 1));
     assert!(!omp_module::is_command_report(&entries, 0));

@@ -2,6 +2,8 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1762 lines")
 )]
+mod branch_creation;
+
 use crate::branch_refs::remote_names;
 use anyhow::Result;
 use git::Oid;
@@ -17,7 +19,7 @@ use super::context_menu::MenuCommit;
 use crate::branch_operations::integrate::{
     is_protected_remote_reference, protected_branch_patterns,
 };
-use crate::branch_operations::new_branch_dialog::{self, NewBranchDialogOptions, NewBranchRequest};
+use crate::branch_operations::new_branch_dialog::{self, NewBranchDialogOptions};
 use crate::branch_operations::ongoing::forget_stash_of_previous_operation;
 use crate::branch_operations::{BranchContext, BranchNotice};
 use crate::commit_modal::{CommitModal, ForceMode};
@@ -801,46 +803,26 @@ pub(crate) fn new_branch_from_commit(
     new_branch_dialog::open(
         &context,
         options,
-        move |request, window, cx| create_branch(submit_context, request, start_point, window, cx),
+        move |request, window, cx, completion| {
+            branch_creation::create_branch(
+                submit_context.clone(),
+                request,
+                start_point.clone(),
+                window,
+                cx,
+                completion,
+            )
+        },
         window,
         cx,
     );
 }
 
-fn create_branch(
-    context: BranchContext,
-    request: NewBranchRequest,
-    start_point: String,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let short = short_hash(&start_point);
-    let NewBranchRequest {
-        name,
-        checkout,
-        overwrite,
-    } = request;
-    let receiver = context.repository.update(cx, |repository, _| {
-        repository.create_branch_at(name.clone(), start_point, checkout, overwrite)
-    });
-    window
-        .spawn(cx, async move |cx| {
-            let notice = match receiver.await {
-                Ok(Ok(())) if checkout => {
-                    BranchNotice::info(format!("Checked out new branch {name} from {short}"))
-                }
-                Ok(Ok(())) => BranchNotice::info(format!("Branch {name} was created")),
-                Ok(Err(error)) => BranchNotice::error(error_output(&error))
-                    .title(format!("Could not create new branch {name}")),
-                Err(_) => return,
-            };
-            notify(&context, notice, cx);
-        })
-        .detach();
-}
-
 #[cfg(test)]
 mod tests {
+    mod commit_modal;
+    mod retry;
+
     use super::*;
     use crate::branch_operations::NoticeSeverity;
 
@@ -1122,6 +1104,88 @@ mod tests {
         buffer.read_with(&cx, |buffer, _| buffer.text())
     }
 
+    /// Commits the conflict commit of a batch, closes the dialog while git still works and then
+    /// lets git finish. Returns the commit message the user has afterwards.
+    async fn close_the_dialog_during_the_commit(
+        cx: &mut gpui::TestAppContext,
+        failure: Option<&'static str>,
+    ) -> (std::sync::Arc<project::FakeFs>, String) {
+        use gpui::Focusable as _;
+        let (fs, workspace, _, task, mut cx) =
+            batch_fixture(cx, ApplyOperation::CherryPick, false, true).await;
+        let buffer = commit_message(&workspace, &mut cx);
+        buffer.update(&mut cx, |buffer, cx| buffer.set_text("My draft", cx));
+        let gate = fs::FakeBlobReadGate::default();
+        fs.with_git_state(std::path::Path::new("/project/.git"), false, |state| {
+            state.commit_gate = Some(gate.clone())
+        })
+        .expect("gate commit completion");
+        if let Some(message) = failure {
+            fs.set_simulated_git_failure_for_repo(
+                std::path::Path::new("/project/.git"),
+                fs::FakeGitOperation::Commit,
+                Some((GitFailureKind::Other, message)),
+            );
+        }
+        cx.run_until_parked();
+        let modal = workspace
+            .read_with(&cx, |workspace, cx| {
+                workspace.active_modal::<CommitModal>(cx)
+            })
+            .expect("conflict commit modal");
+        modal.update_in(&mut cx, |modal, window, cx| {
+            modal.focus_handle(cx).focus(window, cx);
+            window.dispatch_action(Box::new(git::Commit), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(gate.waiting(), 1);
+        workspace.update_in(&mut cx, |workspace, window, cx| {
+            workspace.hide_modal(window, cx);
+        });
+        drop(modal);
+        cx.run_until_parked();
+        assert!(applied(&fs, ApplyOperation::CherryPick).is_empty());
+        gate.open();
+        task.await;
+        cx.run_until_parked();
+        let message = buffer.read_with(&cx, |buffer, _| buffer.text());
+        (fs, message)
+    }
+
+    #[gpui::test]
+    async fn batch_waits_for_backend_commit_after_modal_dismissal(cx: &mut gpui::TestAppContext) {
+        let (fs, message) = close_the_dialog_during_the_commit(cx, None).await;
+        assert_batch_requests(
+            &fs,
+            ApplyOperation::CherryPick,
+            Some(fs::FakeGitOperation::Commit),
+            true,
+        );
+        assert_eq!(
+            applied(&fs, ApplyOperation::CherryPick),
+            vec![description(2, "").sha, description(3, "").sha]
+        );
+        assert_eq!(message, "My draft");
+    }
+
+    #[gpui::test]
+    async fn a_commit_that_fails_after_its_dialog_closed_is_reported(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (fs, message) = close_the_dialog_during_the_commit(cx, Some("hook failed")).await;
+        assert!(applied(&fs, ApplyOperation::CherryPick).is_empty());
+        assert_eq!(message, "My draft");
+        cx.read(|cx| {
+            let notices = cx.global::<BatchNotices>().0.borrow();
+            assert!(
+                notices
+                    .iter()
+                    .any(|notice| notice.severity == NoticeSeverity::Error),
+                "the failure is shown"
+            );
+        });
+    }
+
     #[gpui::test]
     async fn the_draft_message_is_back_after_a_conflict_commit(cx: &mut gpui::TestAppContext) {
         use gpui::Focusable as _;
@@ -1215,51 +1279,6 @@ mod tests {
         })
         .expect("cancel preserves user's resolution");
         assert_batch_requests(&fs, operation, None, false);
-    }
-
-    #[gpui::test]
-    async fn batch_does_not_continue_when_conflict_commit_fails(cx: &mut gpui::TestAppContext) {
-        conflict_commit_failed(cx, ApplyOperation::CherryPick).await;
-    }
-
-    #[gpui::test]
-    async fn batch_revert_does_not_continue_when_conflict_commit_fails(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        conflict_commit_failed(cx, ApplyOperation::Revert).await;
-    }
-
-    async fn conflict_commit_failed(cx: &mut gpui::TestAppContext, operation: ApplyOperation) {
-        use gpui::Focusable as _;
-        let (fs, workspace, _, task, mut cx) = batch_fixture(cx, operation, false, true).await;
-        fs.set_simulated_git_failure_for_repo(
-            std::path::Path::new("/project/.git"),
-            fs::FakeGitOperation::Commit,
-            Some((GitFailureKind::Other, "pre-commit hook rejected the commit")),
-        );
-        cx.run_until_parked();
-        let modal = workspace
-            .read_with(&cx, |workspace, cx| {
-                workspace.active_modal::<CommitModal>(cx)
-            })
-            .expect("conflict commit modal");
-        modal.update_in(&mut cx, |modal, window, cx| {
-            modal.focus_handle(cx).focus(window, cx);
-            window.dispatch_action(Box::new(git::Commit), cx);
-        });
-        task.await;
-        assert!(applied(&fs, operation).is_empty());
-        fs.with_git_state(std::path::Path::new("/project/.git"), false, |state| {
-            let marker = match operation {
-                ApplyOperation::CherryPick => "CHERRY_PICK_HEAD",
-                ApplyOperation::Revert => "REVERT_HEAD",
-            };
-            assert!(state.refs.contains_key(marker));
-            assert_ne!(state.index_contents, state.head_contents);
-            assert!(state.commit_history.is_empty());
-        })
-        .expect("failure preserves resolution and does not commit");
-        assert_batch_requests(&fs, operation, Some(fs::FakeGitOperation::Commit), false);
     }
 
     #[gpui::test]
@@ -1394,189 +1413,6 @@ mod tests {
         task.await;
         assert_batch_requests(&fs, ApplyOperation::CherryPick, None, false);
         assert!(applied(&fs, ApplyOperation::CherryPick).is_empty());
-    }
-
-    #[gpui::test]
-    async fn batch_modal_hook_error_on_empty_resolution_is_not_skipped(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use gpui::Focusable as _;
-        let (fs, workspace, _, task, mut cx) =
-            batch_fixture(cx, ApplyOperation::CherryPick, false, true).await;
-        cx.run_until_parked();
-        let head = fs
-            .with_git_state(std::path::Path::new("/project/.git"), false, |state| {
-                state.index_contents = state.head_contents.clone();
-                state
-                    .head_contents
-                    .get(&git::repository::repo_path("file.txt"))
-                    .cloned()
-                    .expect("HEAD file")
-            })
-            .expect("empty resolved index");
-        fs.insert_file(std::path::Path::new("/project/file.txt"), head)
-            .await;
-        fs.set_simulated_git_failure_for_repo(
-            std::path::Path::new("/project/.git"),
-            fs::FakeGitOperation::Commit,
-            Some((GitFailureKind::Other, "hook failed: nothing to commit")),
-        );
-        let modal = workspace
-            .read_with(&cx, |workspace, cx| {
-                workspace.active_modal::<CommitModal>(cx)
-            })
-            .expect("commit modal");
-        modal.update_in(&mut cx, |modal, window, cx| {
-            modal.focus_handle(cx).focus(window, cx);
-            window.dispatch_action(Box::new(git::Commit), cx);
-        });
-        task.await;
-        cx.run_until_parked();
-        assert_batch_requests(
-            &fs,
-            ApplyOperation::CherryPick,
-            Some(fs::FakeGitOperation::Commit),
-            false,
-        );
-        fs.with_git_state(std::path::Path::new("/project/.git"), false, |state| {
-            assert!(state.refs.contains_key("CHERRY_PICK_HEAD"));
-            assert!(state.commit_history.is_empty());
-        })
-        .expect("hook failure preserves stopped operation");
-        cx.read(|cx| {
-            let notices = cx.global::<BatchNotices>().0.borrow();
-            assert_eq!(notices.len(), 1);
-            assert_eq!(notices[0].severity, NoticeSeverity::Error);
-            assert!(
-                notices[0]
-                    .message
-                    .contains("hook failed: nothing to commit")
-            );
-        });
-    }
-
-    #[gpui::test]
-    async fn batch_waits_for_backend_commit_after_modal_dismissal(cx: &mut gpui::TestAppContext) {
-        use gpui::Focusable as _;
-        let (fs, workspace, _, task, mut cx) =
-            batch_fixture(cx, ApplyOperation::CherryPick, false, true).await;
-        let gate = fs::FakeBlobReadGate::default();
-        fs.with_git_state(std::path::Path::new("/project/.git"), false, |state| {
-            state.commit_gate = Some(gate.clone())
-        })
-        .expect("gate commit completion");
-        cx.run_until_parked();
-        let modal = workspace
-            .read_with(&cx, |workspace, cx| {
-                workspace.active_modal::<CommitModal>(cx)
-            })
-            .expect("commit modal");
-        modal.update_in(&mut cx, |modal, window, cx| {
-            modal.focus_handle(cx).focus(window, cx);
-            window.dispatch_action(Box::new(git::Commit), cx);
-        });
-        cx.run_until_parked();
-        assert_eq!(gate.waiting(), 1);
-        assert!(
-            workspace
-                .read_with(&cx, |workspace, cx| workspace
-                    .active_modal::<CommitModal>(cx))
-                .is_none()
-        );
-        assert_batch_requests(
-            &fs,
-            ApplyOperation::CherryPick,
-            Some(fs::FakeGitOperation::Commit),
-            false,
-        );
-        assert!(applied(&fs, ApplyOperation::CherryPick).is_empty());
-        gate.open();
-        task.await;
-        assert_batch_requests(
-            &fs,
-            ApplyOperation::CherryPick,
-            Some(fs::FakeGitOperation::Commit),
-            true,
-        );
-        assert_eq!(
-            applied(&fs, ApplyOperation::CherryPick),
-            vec![description(2, "").sha, description(3, "").sha]
-        );
-    }
-
-    #[gpui::test]
-    async fn batch_later_conflict_commit_failure_preserves_prior_success_and_stops(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use gpui::Focusable as _;
-        let (fs, workspace, _, task, mut cx) =
-            batch_fixture(cx, ApplyOperation::CherryPick, false, false).await;
-        fs.with_git_state(std::path::Path::new("/project/.git"), true, |state| {
-            state
-                .cherry_pick_conflicts
-                .insert(description(2, "").sha, Vec::new());
-            state.index_contents.insert(
-                git::repository::repo_path("file.txt"),
-                b"resolved\n".to_vec(),
-            );
-            state.head_contents.insert(
-                git::repository::repo_path("file.txt"),
-                b"original\n".to_vec(),
-            );
-        })
-        .expect("conflict in B after A succeeds");
-        cx.run_until_parked();
-        assert_eq!(
-            applied(&fs, ApplyOperation::CherryPick),
-            vec![description(1, "").sha]
-        );
-        fs.set_simulated_git_failure_for_repo(
-            std::path::Path::new("/project/.git"),
-            fs::FakeGitOperation::Commit,
-            Some((GitFailureKind::Other, "hook rejected B")),
-        );
-        let modal = workspace
-            .read_with(&cx, |workspace, cx| {
-                workspace.active_modal::<CommitModal>(cx)
-            })
-            .expect("B commit modal");
-        modal.update_in(&mut cx, |modal, window, cx| {
-            modal.focus_handle(cx).focus(window, cx);
-            window.dispatch_action(Box::new(git::Commit), cx);
-        });
-        task.await;
-        assert_eq!(
-            applied(&fs, ApplyOperation::CherryPick),
-            vec![description(1, "").sha]
-        );
-        fs.with_git_state(std::path::Path::new("/project/.git"), false, |state| {
-            assert_eq!(
-                state.sequencer_requests,
-                vec![
-                    (
-                        fs::FakeGitOperation::CherryPick,
-                        vec![description(1, "").sha]
-                    ),
-                    (
-                        fs::FakeGitOperation::CherryPick,
-                        vec![description(2, "").sha]
-                    ),
-                    (fs::FakeGitOperation::Commit, Vec::new()),
-                ]
-            );
-            assert_eq!(
-                state.refs.get("CHERRY_PICK_HEAD"),
-                Some(&description(2, "").sha.to_string())
-            );
-        })
-        .expect("C is not attempted and B remains stopped");
-        cx.read(|cx| {
-            let notices = cx.global::<BatchNotices>().0.borrow();
-            assert_eq!(notices.len(), 1);
-            assert_eq!(notices[0].severity, NoticeSeverity::Error);
-            assert!(notices[0].message.contains("hook rejected B"));
-            assert!(notices[0].message.contains("01010101 Change"));
-        });
     }
 
     fn description(sha_byte: u8, subject: &str) -> CommitDescription {

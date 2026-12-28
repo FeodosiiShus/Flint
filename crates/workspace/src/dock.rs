@@ -24,8 +24,8 @@ use settings::{
 };
 use std::sync::Arc;
 use ui::{
-    ContextMenu, IslandMetrics, PanelEdge, StyledSurface as _, SurfaceMotion, SurfacePresence,
-    prelude::*,
+    ContextMenu, IslandMetrics, PanelEdge, ResizeHandle, StyledSurface as _, SurfaceMotion,
+    SurfacePresence, prelude::*,
 };
 use util::ResultExt as _;
 
@@ -41,41 +41,8 @@ pub enum PanelEvent {
     Close,
 }
 
-pub use proto::PanelId;
-
-pub struct PanelHeaderAction {
-    pub id: &'static str,
-    pub icon: ui::IconName,
-    pub tooltip: &'static str,
-    pub action: Box<dyn Action>,
-}
-
-impl PanelHeaderAction {
-    pub fn new(
-        id: &'static str,
-        icon: ui::IconName,
-        tooltip: &'static str,
-        action: Box<dyn Action>,
-    ) -> Self {
-        Self {
-            id,
-            icon,
-            tooltip,
-            action,
-        }
-    }
-}
-
-impl Clone for PanelHeaderAction {
-    fn clone(&self) -> Self {
-        Self {
-            id: self.id,
-            icon: self.icon,
-            tooltip: self.tooltip,
-            action: self.action.boxed_clone(),
-        }
-    }
-}
+mod panel_action;
+pub use panel_action::PanelHeaderAction;
 
 pub trait Panel: Focusable + EventEmitter<PanelEvent> + Render + Sized {
     fn persistent_name() -> &'static str;
@@ -249,7 +216,7 @@ where
         self.read(cx).pane()
     }
 
-    fn remote_id(&self) -> Option<PanelId> {
+    fn remote_id(&self) -> Option<proto::PanelId> {
         T::remote_id()
     }
 
@@ -357,6 +324,8 @@ pub struct Dock {
     modal_layer: Entity<ModalLayer>,
     resize_dragged: bool,
     tabs_scroll_handle: ScrollHandle,
+    /// The open tab, the row's width and its overflow for which it was last scrolled to the tab.
+    pub(crate) revealed_tab: std::cell::Cell<Option<(usize, Pixels, Pixels)>>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -553,6 +522,7 @@ impl Dock {
                 modal_layer,
                 resize_dragged: false,
                 tabs_scroll_handle: ScrollHandle::new(),
+                revealed_tab: Default::default(),
             }
         });
 
@@ -641,7 +611,7 @@ impl Dock {
             .position(|entry| entry.panel.persistent_name() == ui_name)
     }
 
-    pub fn panel_index_for_proto_id(&self, panel_id: PanelId) -> Option<usize> {
+    pub fn panel_index_for_proto_id(&self, panel_id: proto::PanelId) -> Option<usize> {
         self.panel_entries
             .iter()
             .position(|entry| entry.panel.remote_id() == Some(panel_id))
@@ -1541,104 +1511,100 @@ impl Render for Dock {
             let position_key = position.key();
             let resizable = self.is_open() && self.resizable(cx);
             let island_metrics = IslandMetrics::current(cx);
-            let accent = cx.theme().colors().text_accent;
-            let divider_group = SharedString::new_static("dock-resize-handle");
-
-            let create_resize_handle = || {
-                let divider_inset = (RESIZE_HANDLE_SIZE - DOCK_DIVIDER_WIDTH) / 2.;
-                let divider = div()
-                    .debug_selector(move || format!("dock_divider_{position_key}"))
-                    .debug_selector(move || format!("tool_window_separator_{position_key}"))
-                    .rounded_full()
-                    .id(("dock-divider", position as usize))
-                    .when(resize_dragged, |divider| divider.bg(accent))
-                    .group_hover(divider_group.clone(), move |style| style.bg(accent))
-                    .group_active(divider_group.clone(), move |style| style.bg(accent))
-                    .map(|div| match position {
-                        DockPosition::Left | DockPosition::Right => div
-                            .absolute()
-                            .top(DOCK_DIVIDER_END_INSET)
-                            .bottom(DOCK_DIVIDER_END_INSET)
-                            .left(divider_inset)
-                            .w(DOCK_DIVIDER_WIDTH),
-                        DockPosition::Bottom => div
-                            .absolute()
-                            .left(DOCK_DIVIDER_END_INSET)
-                            .right(DOCK_DIVIDER_END_INSET)
-                            .top(divider_inset)
-                            .h(DOCK_DIVIDER_WIDTH),
-                    });
-                let handle = div()
-                    .id("resize-handle")
-                    .debug_selector(move || format!("dock_resize_handle_{position_key}"))
-                    .group(divider_group.clone())
-                    .on_drag(DraggedDock(position), {
-                        let dock = cx.weak_entity();
-                        move |dragged, _, _, cx| {
-                            cx.stop_propagation();
-                            dock.update(cx, |dock, cx| {
-                                dock.resize_dragged = true;
-                                cx.notify();
-                            })
-                            .log_err();
-                            cx.new(|_| dragged.clone())
-                        }
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|dock, e: &MouseUpEvent, window, cx| {
-                            if e.click_count == 2 {
-                                dock.reset_panel_sizes(window, cx);
-                                dock.workspace
-                                    .update(cx, |workspace, cx| {
-                                        workspace.serialize_workspace(window, cx);
-                                    })
-                                    .ok();
-                                cx.stop_propagation();
-                            }
-                        }),
-                    )
-                    .occlude()
-                    .child(divider)
-                    .map(|handle| match position {
-                        DockPosition::Left => handle
-                            .absolute()
-                            .right(-RESIZE_HANDLE_SIZE / 2.)
-                            .top(px(0.))
-                            .h_full()
-                            .w(RESIZE_HANDLE_SIZE)
-                            .cursor_col_resize(),
-                        DockPosition::Bottom => handle
-                            .absolute()
-                            .top((island_metrics.gap - RESIZE_HANDLE_SIZE) / 2.)
-                            .left(px(0.))
-                            .w_full()
-                            .h(RESIZE_HANDLE_SIZE)
-                            .cursor_row_resize(),
-                        DockPosition::Right => handle
-                            .absolute()
-                            .top(px(0.))
-                            .left((island_metrics.gap - RESIZE_HANDLE_SIZE) / 2.)
-                            .h_full()
-                            .w(RESIZE_HANDLE_SIZE)
-                            .cursor_col_resize(),
-                    });
-                deferred(handle)
+            let position_id = match position {
+                DockPosition::Left => "dock-resize-handle-left",
+                DockPosition::Bottom => "dock-resize-handle-bottom",
+                DockPosition::Right => "dock-resize-handle-right",
             };
-            let resize_handle = resizable.then(create_resize_handle);
+            let divider_inset = (RESIZE_HANDLE_SIZE - DOCK_DIVIDER_WIDTH) / 2.;
+            let resize_handle = resizable.then(|| {
+                let handle = if position == DockPosition::Bottom {
+                    ResizeHandle::between_rows(position_id)
+                } else {
+                    ResizeHandle::between_columns(position_id)
+                }
+                .dragging(resize_dragged)
+                .on_drag(DraggedDock(position), {
+                    let dock = cx.weak_entity();
+                    move |dragged, _, _, cx| {
+                        cx.stop_propagation();
+                        dock.update(cx, |dock, cx| {
+                            dock.resize_dragged = true;
+                            cx.notify();
+                        })
+                        .log_err();
+                        cx.new(|_| dragged.clone())
+                    }
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|dock, e: &MouseUpEvent, window, cx| {
+                        if e.click_count == 2 {
+                            dock.reset_panel_sizes(window, cx);
+                            dock.workspace
+                                .update(cx, |workspace, cx| {
+                                    workspace.serialize_workspace(window, cx);
+                                })
+                                .ok();
+                            cx.stop_propagation();
+                        }
+                    }),
+                );
+                deferred(
+                    div()
+                        .debug_selector(move || format!("dock_resize_handle_{position_key}"))
+                        .map(|this| match position {
+                            DockPosition::Left => this
+                                .absolute()
+                                .right(-RESIZE_HANDLE_SIZE / 2.)
+                                .top(px(0.))
+                                .h_full()
+                                .w(RESIZE_HANDLE_SIZE),
+                            DockPosition::Bottom => this
+                                .absolute()
+                                .top((island_metrics.gap - RESIZE_HANDLE_SIZE) / 2.)
+                                .left(px(0.))
+                                .w_full()
+                                .h(RESIZE_HANDLE_SIZE),
+                            DockPosition::Right => this
+                                .absolute()
+                                .top(px(0.))
+                                .left((island_metrics.gap - RESIZE_HANDLE_SIZE) / 2.)
+                                .h_full()
+                                .w(RESIZE_HANDLE_SIZE),
+                        })
+                        .child(handle)
+                        .child(
+                            div()
+                                .debug_selector(move || format!("dock_divider_{position_key}"))
+                                .debug_selector(move || {
+                                    format!("tool_window_separator_{position_key}")
+                                })
+                                .absolute()
+                                .map(|this| match position {
+                                    DockPosition::Left | DockPosition::Right => this
+                                        .top(DOCK_DIVIDER_END_INSET)
+                                        .bottom(DOCK_DIVIDER_END_INSET)
+                                        .left(divider_inset)
+                                        .w(DOCK_DIVIDER_WIDTH),
+                                    DockPosition::Bottom => this
+                                        .left(DOCK_DIVIDER_END_INSET)
+                                        .right(DOCK_DIVIDER_END_INSET)
+                                        .top(divider_inset)
+                                        .h(DOCK_DIVIDER_WIDTH),
+                                }),
+                        ),
+                )
+            });
             let beside_the_editor = position != DockPosition::Bottom;
             // Navigation lies on the frame, content in islands.
-            let on_frame = match position {
-                DockPosition::Left => true,
-                DockPosition::Bottom => false,
-                DockPosition::Right => entry.panel.pane(cx).is_none(),
-            };
+            let on_frame = position == DockPosition::Left;
             let header = render_tool_window_header(
                 self,
                 entry.panel.clone(),
@@ -1650,7 +1616,7 @@ impl Render for Dock {
             let panel_content = div()
                 .debug_selector(move || format!("tool_window_content_{position_key}"))
                 .flex_1()
-                .min_h_0()
+                .min_h(px(0.))
                 .w_full()
                 .map(|this| {
                     let panel = entry
@@ -1669,7 +1635,10 @@ impl Render for Dock {
                         this.child(panel)
                     }
                 });
+            // A zoomed side is drawn in the editor's island, with its row and nothing around it.
+            let zoomed = entry.panel.is_zoomed(window, cx);
             let search_field = (position == DockPosition::Left
+                && !zoomed
                 && SettingsStore::global(cx)
                     .merged_settings()
                     .title_bar
@@ -1677,7 +1646,7 @@ impl Render for Dock {
                     .and_then(|title_bar| title_bar.show_search_button)
                     .unwrap_or(true))
             .then(|| sidebar_search_field(cx));
-            let footer = (position == DockPosition::Left)
+            let footer = (position == DockPosition::Left && !zoomed)
                 .then(|| self.render_bottom_side_button(window, cx))
                 .flatten();
             let content_inset = if on_frame || !beside_the_editor {
@@ -1694,8 +1663,8 @@ impl Render for Dock {
                 .children(search_field)
                 .child(header)
                 .child(panel_content)
-                .children(footer.map(|footer| div().pt(island_metrics.gap).child(footer)));
-            let surface = if on_frame {
+                .children(footer);
+            let surface = if on_frame || zoomed {
                 div()
                     .size_full()
                     .debug_selector(move || format!("tool_window_{position_key}"))

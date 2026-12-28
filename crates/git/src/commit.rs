@@ -16,6 +16,17 @@ pub struct ParsedCommitMessage {
 }
 
 impl ParsedCommitMessage {
+    pub fn subject(&self) -> &str {
+        self.message.lines().next().unwrap_or_default().trim_end()
+    }
+
+    pub fn body(&self) -> &str {
+        match self.message.split_once('\n') {
+            Some((_, body)) => body.trim_start_matches('\n'),
+            None => "",
+        }
+    }
+
     pub fn parse(
         sha: String,
         message: String,

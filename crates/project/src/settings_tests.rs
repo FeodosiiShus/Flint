@@ -14,8 +14,8 @@ use settings::{
 };
 
 use crate::project_settings::{
-    BlameSettings, BranchPickerSettings, DapBinary, DapSettings, DiagnosticSeverity,
-    GitEnabledSettings, GitPathStyle, GitSettings, GlobalLspSettings, GoToDiagnosticSeverity,
+    BranchPickerSettings, DapBinary, DapSettings, DiagnosticSeverity, GitEnabledSettings,
+    GitPathStyle, GitSettings, GlobalLspSettings, GoToDiagnosticSeverity,
     GoToDiagnosticSeverityFilter, InlineBlameSettings, LspPullDiagnosticsSettings,
     MergeToolSettings, NodeBinarySettings, ProjectSettings, local_settings_kind_from_proto,
     local_settings_kind_to_proto,
@@ -781,7 +781,6 @@ fn git_settings_with_inline_blame(delay_ms: u64, enabled: bool) -> GitSettings {
             min_column: 0,
             show_commit_summary: false,
         },
-        blame: BlameSettings { show_avatar: true },
         branch_picker: BranchPickerSettings {
             show_author_name: true,
         },
@@ -1023,11 +1022,6 @@ fn default_inline_blame_show_commit_summary(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn default_blame_show_avatar(cx: &mut TestAppContext) {
-    with_default_settings(cx, |settings| assert!(settings.git.blame.show_avatar));
-}
-
-#[gpui::test]
 fn default_branch_picker_show_author_name(cx: &mut TestAppContext) {
     with_default_settings(cx, |settings| {
         assert!(settings.git.branch_picker.show_author_name);
@@ -1116,7 +1110,7 @@ fn default_inline_diagnostics(cx: &mut TestAppContext) {
     with_default_settings(cx, |settings| {
         assert!(!settings.diagnostics.inline.enabled);
         assert_eq!(settings.diagnostics.inline.update_debounce_ms, 150);
-        assert_eq!(settings.diagnostics.inline.padding, 4);
+        assert_eq!(settings.diagnostics.inline.padding, None);
         assert_eq!(settings.diagnostics.inline.min_column, 0);
         assert_eq!(settings.diagnostics.inline.max_severity, None);
     });
@@ -1248,7 +1242,7 @@ fn update_inline_diagnostics_fields(cx: &mut TestAppContext) {
         let inline = &ProjectSettings::get_global(cx).diagnostics.inline;
         assert!(inline.enabled);
         assert_eq!(inline.update_debounce_ms, 999);
-        assert_eq!(inline.padding, 12);
+        assert_eq!(inline.padding, Some(12));
         assert_eq!(inline.min_column, 8);
         assert_eq!(inline.max_severity, Some(DiagnosticSeverity::Error));
     });
@@ -1412,19 +1406,6 @@ fn update_inline_blame_custom_delay(cx: &mut TestAppContext) {
             ProjectSettings::get_global(cx).git.inline_blame_delay(),
             Some(Duration::from_millis(750))
         );
-    });
-}
-
-#[gpui::test]
-fn update_git_blame_show_avatar(cx: &mut TestAppContext) {
-    init_test(cx);
-    update_settings(cx, |settings| {
-        settings.git.get_or_insert_default().blame = Some(settings::BlameSettings {
-            show_avatar: Some(false),
-        });
-    });
-    cx.update(|cx| {
-        assert!(!ProjectSettings::get_global(cx).git.blame.show_avatar);
     });
 }
 

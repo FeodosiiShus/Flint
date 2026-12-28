@@ -1,4 +1,3 @@
-pub(crate) mod chrome;
 mod confirmation;
 mod finish;
 pub(crate) mod layout;
@@ -9,17 +8,15 @@ use std::{cell::RefCell, rc::Rc};
 
 use anyhow::Result;
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, Render,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Render,
     SharedString, Subscription, Window, px, size,
 };
 use merge_diff::{Side, ThreeSide};
 use project::git_store::{GitStore, GitStoreEvent};
-use ui::{DialogButton, prelude::*};
+use ui::{CloseButton, CloseButtonSize, IslandMetrics, prelude::*, strong_text};
 use util::ResultExt as _;
 
-use self::chrome::dialog_background;
-pub(crate) use self::chrome::{ThemedImage, themed_image};
-pub(crate) use self::finish::MergeResult;
+pub(crate) use self::{confirmation::AnswerFocus, finish::MergeResult};
 use self::{
     confirmation::render_confirmation,
     finish::{
@@ -33,24 +30,30 @@ use super::{
     conflict_resolution::rich_text::RichText,
     dialog_window::{
         CloseDecision, CloseRequest, DialogOwner, DialogWindow, DialogWindowContent,
-        DialogWindowSpec, close_dialog_window, open_dialog_window,
+        DialogWindowSpec, attach_window_drag, close_dialog_window, open_dialog_window,
     },
     merge_model::MergeConflictModel,
     merge_viewer::{
         MergeViewer, MergeViewerEvent, RediffState,
         actions::{AcceptLeft, AcceptRight, ApplyChanges, SaveAndClose},
     },
-    palette::editor_background,
 };
 
 const MERGE_DIALOG_BOUNDS_KEY: &str = "MergeDialog";
-const INITIAL_WIDTH: f32 = 1000.0;
-const INITIAL_HEIGHT: f32 = 700.0;
+const INITIAL_WIDTH: f32 = 1400.0;
+const INITIAL_HEIGHT: f32 = 640.0;
 const MINIMUM_WIDTH: f32 = 700.0;
 const MINIMUM_HEIGHT: f32 = 450.0;
-const BUTTON_ROW_HORIZONTAL_INSET: f32 = 12.0;
-const BUTTON_ROW_VERTICAL_INSET: f32 = 8.0;
-const BUTTON_GAP: f32 = 12.0;
+const TITLE_ROW_HEIGHT: f32 = 40.0;
+const TITLE_ROW_LEFT_INSET: f32 = 16.0;
+const TITLE_ROW_RIGHT_INSET: f32 = 10.0;
+const TITLE_ROW_GAP: f32 = 8.0;
+pub(crate) const ISLAND_INSET: f32 = 6.0;
+const ISLAND_GAP: f32 = 6.0;
+const BUTTON_ROW_HORIZONTAL_INSET: f32 = 6.0;
+const BUTTON_ROW_TOP_INSET: f32 = 0.0;
+const BUTTON_ROW_BOTTOM_INSET: f32 = 6.0;
+const BUTTON_GAP: f32 = 8.0;
 
 #[derive(Clone)]
 pub(crate) struct MergePaneTitle {
@@ -123,8 +126,9 @@ pub(crate) fn open_merge_window_with(
         on_finished,
     } = request;
     let finish_callback: FinishCallback = Rc::new(RefCell::new(Some(on_finished)));
+    let title: SharedString = window_title(&requested_title).into();
     let spec = DialogWindowSpec {
-        title: window_title(&requested_title).into(),
+        title: title.clone(),
         initial_size: size(px(INITIAL_WIDTH), px(INITIAL_HEIGHT)),
         min_size: size(px(MINIMUM_WIDTH), px(MINIMUM_HEIGHT)),
         bounds_key: MERGE_DIALOG_BOUNDS_KEY,
@@ -138,6 +142,7 @@ pub(crate) fn open_merge_window_with(
             cx.new(|cx| {
                 MergeWindow::new(
                     MergeWindowInit {
+                        title: title.clone(),
                         model,
                         pane_titles,
                         file_name,
@@ -168,6 +173,7 @@ pub(crate) fn open_merge_window_with(
 }
 
 struct MergeWindowInit {
+    title: SharedString,
     model: Entity<MergeConflictModel>,
     pane_titles: [MergePaneTitle; 3],
     file_name: SharedString,
@@ -180,9 +186,11 @@ struct ActiveConfirmation {
     text: finish::ConfirmationText,
     pending: PendingFinish,
     focus_handle: FocusHandle,
+    answers: AnswerFocus,
 }
 
 pub(crate) struct MergeWindow {
+    title: SharedString,
     viewer: Entity<MergeViewer>,
     model: Entity<MergeConflictModel>,
     file_name: SharedString,
@@ -197,6 +205,7 @@ pub(crate) struct MergeWindow {
 impl MergeWindow {
     fn new(init: MergeWindowInit, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let MergeWindowInit {
+            title,
             model,
             pane_titles,
             file_name,
@@ -218,6 +227,7 @@ impl MergeWindow {
             }),
         ];
         Self {
+            title,
             viewer,
             model,
             file_name,
@@ -356,6 +366,7 @@ impl MergeWindow {
             text: confirmation_text(pending, self.iterative),
             pending,
             focus_handle,
+            answers: AnswerFocus::new(cx),
         });
         cx.notify();
     }
@@ -367,6 +378,39 @@ impl MergeWindow {
         let editor_focus = self.viewer.focus_handle(cx);
         window.focus(&editor_focus, cx);
         cx.notify();
+    }
+
+    fn move_answer_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(confirmation) = self.confirmation.as_ref() {
+            confirmation.answers.move_focus(forward, window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Enter presses the answer that has the focus. Without one it never throws work away: on a
+    /// red question it keeps the merge.
+    fn press_default_answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(confirmation) = self.confirmation.as_ref() {
+            if confirmation.answers.yes.is_focused(window) {
+                return self.accept_confirmation(window, cx);
+            }
+            if confirmation.answers.no.is_focused(window) {
+                return self.dismiss_confirmation(window, cx);
+            }
+        }
+        match self
+            .confirmation
+            .as_ref()
+            .map(|confirmation| &confirmation.pending)
+        {
+            Some(PendingFinish::UnprocessedChanges { .. }) => self.accept_confirmation(window, cx),
+            Some(
+                PendingFinish::Discard(_)
+                | PendingFinish::RevertResolution
+                | PendingFinish::RestartMerge(_),
+            )
+            | None => self.dismiss_confirmation(window, cx),
+        }
     }
 
     fn accept_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -467,12 +511,15 @@ impl MergeWindow {
 
     fn render_button_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let apply_enabled = self.apply_enabled(cx);
-        let cancel_button = DialogButton::new("merge-cancel", cancel_button_label(self.iterative))
+        let cancel_button = Button::new("merge-cancel", cancel_button_label(self.iterative))
+            .size(ButtonSize::Medium)
+            .style(ButtonStyle::Secondary)
             .on_click(cx.listener(|merge_window, _, window, cx| {
                 merge_window.cancel_or_save(window, cx);
             }));
-        let apply_button = DialogButton::new("merge-apply-changes", APPLY_CHANGES_LABEL)
-            .default_button(true)
+        let apply_button = Button::new("merge-apply-changes", APPLY_CHANGES_LABEL)
+            .size(ButtonSize::Medium)
+            .style(ButtonStyle::Primary)
             .disabled(!apply_enabled)
             .on_click(cx.listener(|merge_window, _, window, cx| {
                 merge_window.apply_changes(window, cx);
@@ -482,24 +529,26 @@ impl MergeWindow {
             .flex_none()
             .justify_between()
             .px(px(BUTTON_ROW_HORIZONTAL_INSET))
-            .py(px(BUTTON_ROW_VERTICAL_INSET))
-            .bg(dialog_background(cx))
+            .pt(px(BUTTON_ROW_TOP_INSET))
+            .pb(px(BUTTON_ROW_BOTTOM_INSET))
             .child(
                 h_flex()
                     .gap(px(BUTTON_GAP))
                     .child(
-                        DialogButton::new("merge-accept-left", ACCEPT_LEFT_LABEL).on_click(
-                            cx.listener(|merge_window, _, window, cx| {
+                        Button::new("merge-accept-left", ACCEPT_LEFT_LABEL)
+                            .size(ButtonSize::Medium)
+                            .style(ButtonStyle::Secondary)
+                            .on_click(cx.listener(|merge_window, _, window, cx| {
                                 merge_window.accept_side(Side::Left, window, cx);
-                            }),
-                        ),
+                            })),
                     )
                     .child(
-                        DialogButton::new("merge-accept-right", ACCEPT_RIGHT_LABEL).on_click(
-                            cx.listener(|merge_window, _, window, cx| {
+                        Button::new("merge-accept-right", ACCEPT_RIGHT_LABEL)
+                            .size(ButtonSize::Medium)
+                            .style(ButtonStyle::Secondary)
+                            .on_click(cx.listener(|merge_window, _, window, cx| {
                                 merge_window.accept_side(Side::Right, window, cx);
-                            }),
-                        ),
+                            })),
                     ),
             )
             .child(
@@ -544,20 +593,28 @@ impl DialogWindowContent for MergeWindow {
 }
 
 impl Render for MergeWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let button_row = self.render_button_row(cx).into_any_element();
         let confirmation = self.confirmation.as_ref().map(|confirmation| {
-            let accept_listener = cx.listener(|merge_window, _: &menu::Confirm, window, cx| {
-                merge_window.accept_confirmation(window, cx);
+            let confirm_listener = cx.listener(|merge_window, _: &menu::Confirm, window, cx| {
+                merge_window.press_default_answer(window, cx);
             });
             let dismiss_listener = cx.listener(|merge_window, _: &menu::Cancel, window, cx| {
                 merge_window.dismiss_confirmation(window, cx);
             });
             let weak_window = cx.weak_entity();
             let dismiss_window = weak_window.clone();
+            let yes_style = match confirmation.pending {
+                PendingFinish::Discard(_)
+                | PendingFinish::RevertResolution
+                | PendingFinish::RestartMerge(_) => ButtonStyle::Danger,
+                PendingFinish::UnprocessedChanges { .. } => ButtonStyle::Primary,
+            };
             render_confirmation(
                 &confirmation.text,
                 &confirmation.focus_handle,
+                &confirmation.answers,
+                yes_style,
                 move |window, cx| {
                     weak_window
                         .update(cx, |merge_window, cx| {
@@ -572,16 +629,64 @@ impl Render for MergeWindow {
                         })
                         .log_err();
                 },
-                cx,
             )
-            .on_action(accept_listener)
+            .on_action(confirm_listener)
+            .on_action(
+                cx.listener(|merge_window, _: &menu::SelectNext, window, cx| {
+                    merge_window.move_answer_focus(true, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|merge_window, _: &menu::SelectPrevious, window, cx| {
+                    merge_window.move_answer_focus(false, window, cx);
+                }),
+            )
             .on_action(dismiss_listener)
         });
+        let island_radius = IslandMetrics::current(cx).corner_radius;
+        let title_left_inset = if PlatformStyle::platform() == PlatformStyle::Mac
+            && !window.is_fullscreen()
+            && !window.is_simple_fullscreen()
+        {
+            px(ui::utils::TRAFFIC_LIGHT_PADDING)
+        } else {
+            px(TITLE_ROW_LEFT_INSET)
+        };
+        let title_row = attach_window_drag(
+            h_flex()
+                .id("merge-title-row")
+                .w_full()
+                .flex_none()
+                .h(px(TITLE_ROW_HEIGHT))
+                .pl(title_left_inset)
+                .pr(px(TITLE_ROW_RIGHT_INSET))
+                .gap(px(TITLE_ROW_GAP))
+                .items_center()
+                .child(
+                    Icon::new(IconName::GitBranch)
+                        .size(IconSize::Medium)
+                        .color(Color::Muted),
+                )
+                .child(
+                    Label::new(self.title.clone())
+                        .color(Color::Custom(strong_text(cx)))
+                        .weight(FontWeight::SEMIBOLD)
+                        .truncate(),
+                )
+                .child(h_flex().flex_1().min_w_0())
+                .child(
+                    CloseButton::new("merge-close", CloseButtonSize::Header).on_click(cx.listener(
+                        |merge_window, _, window, cx| {
+                            merge_window.request_close(CloseRequest::TitleBarButton, window, cx);
+                        },
+                    )),
+                ),
+        );
         v_flex()
             .size_full()
             .relative()
             .key_context("MergeView")
-            .bg(editor_background(cx))
+            .bg(cx.theme().colors().background)
             .on_action(cx.listener(|merge_window, _: &AcceptLeft, window, cx| {
                 merge_window.accept_side(Side::Left, window, cx);
             }))
@@ -602,8 +707,35 @@ impl Render for MergeWindow {
                     merge_window.request_close(CloseRequest::Escape, window, cx);
                 }),
             )
-            .child(self.viewer.clone())
-            .child(button_row)
+            .child(title_row)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .px(px(ISLAND_INSET))
+                    .pb(px(ISLAND_INSET))
+                    .items_stretch()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .gap(px(ISLAND_GAP))
+                            .child(
+                                v_flex()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .rounded(island_radius)
+                                    .bg(cx.theme().colors().editor_background)
+                                    .overflow_hidden()
+                                    .child(self.viewer.clone()),
+                            )
+                            .child(button_row),
+                    ),
+            )
             .when_some(confirmation, |root, confirmation| root.child(confirmation))
     }
 }

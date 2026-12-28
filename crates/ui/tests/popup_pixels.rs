@@ -143,6 +143,13 @@ fn opaque_pixel(color: Hsla) -> [u8; 3] {
     to_pixel(rgb_channels(color))
 }
 
+fn composite_pixel(color: Hsla, surface: [u8; 3]) -> [u8; 3] {
+    let channels = rgb_channels(color);
+    to_pixel(std::array::from_fn(|index| {
+        channels[index] * color.a + f32::from(surface[index]) / 255. * (1. - color.a)
+    }))
+}
+
 fn hex_pixel(hex: u32) -> [u8; 3] {
     let [_, red, green, blue] = hex.to_be_bytes();
     [red, green, blue]
@@ -240,7 +247,7 @@ fn pixels_context_menu_rows_and_separators_follow_the_intellij_popup_metrics() {
             to_pixel(std::array::from_fn(|index| {
                 fill_channels[index] * fill.a + surface[index] * (1. - fill.a)
             })),
-            opaque_pixel(ui::surface_border(cx)),
+            composite_pixel(ui::surface_border(cx), to_pixel(surface)),
         )
     });
     let window = cx
@@ -383,9 +390,10 @@ fn pixels_tooltip_is_a_bordered_opaque_surface_with_intellij_insets() {
     let mut cx = headless_app_with_popup_overrides();
     let (tooltip_background, border) = cx.update(|cx| {
         let colors = cx.theme().colors();
+        let background = opaque_pixel(colors.elevated_surface_background);
         (
-            opaque_pixel(colors.elevated_surface_background),
-            opaque_pixel(ui::surface_border(cx)),
+            background,
+            composite_pixel(ui::surface_border(cx), background),
         )
     });
 

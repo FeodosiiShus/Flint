@@ -2,10 +2,13 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1614 lines")
 )]
+mod drag_to_blank_area;
+mod git_status_indicator;
+
 use super::*;
 use crate::project_panel_tests::init_test;
 use git::status::TrackedSummary;
-use gpui::{TestAppContext, VisualTestContext, point, size};
+use gpui::{TestAppContext, VisualTestContext, hsla, point, size};
 use project::FakeFs;
 use serde_json::json;
 use settings::SettingsStore;
@@ -30,9 +33,9 @@ macro_rules! content_metrics_tests {
 }
 
 content_metrics_tests! {
-    compact_content_metrics_use_tight_insets: UiDensity::Compact, 2., 2.;
-    default_content_metrics_use_standard_insets: UiDensity::Default, 2., 4.;
-    comfortable_content_metrics_use_standard_insets: UiDensity::Comfortable, 2., 4.;
+    compact_content_metrics_use_tight_insets: UiDensity::Compact, 0., 0.;
+    default_content_metrics_use_standard_insets: UiDensity::Default, 0., 0.;
+    comfortable_content_metrics_use_standard_insets: UiDensity::Comfortable, 0., 0.;
 }
 
 #[test]
@@ -44,15 +47,15 @@ fn compact_content_metrics_are_tighter_than_default() {
 }
 
 #[test]
-fn content_metrics_keep_positive_padding_at_every_density() {
+fn content_metrics_leave_the_tree_flush_at_every_density() {
     for density in [
         UiDensity::Compact,
         UiDensity::Default,
         UiDensity::Comfortable,
     ] {
         let metrics = ProjectPanelContentMetrics::for_density(density);
-        assert!(metrics.inset_top > Pixels::ZERO);
-        assert!(metrics.inset_bottom > Pixels::ZERO);
+        assert_eq!(metrics.inset_top, Pixels::ZERO);
+        assert_eq!(metrics.inset_bottom, Pixels::ZERO);
     }
 }
 
@@ -156,14 +159,14 @@ macro_rules! control_left_tests {
 }
 
 control_left_tests! {
-    compact_control_left_at_root_with_16px_indent: UiDensity::Compact, 16., 0, 15.;
-    compact_control_left_at_depth_1_with_16px_indent: UiDensity::Compact, 16., 1, 31.;
-    compact_control_left_at_depth_2_with_16px_indent: UiDensity::Compact, 16., 2, 47.;
-    compact_control_left_at_depth_3_with_16px_indent: UiDensity::Compact, 16., 3, 63.;
-    default_control_left_at_root_with_16px_indent: UiDensity::Default, 16., 0, 15.;
-    default_control_left_at_depth_1_with_16px_indent: UiDensity::Default, 16., 1, 31.;
-    default_control_left_at_depth_2_with_22px_indent: UiDensity::Default, 22., 2, 59.;
-    default_control_left_at_depth_3_with_22px_indent: UiDensity::Default, 22., 3, 81.;
+    compact_control_left_at_root_with_16px_indent: UiDensity::Compact, 16., 0, 16.;
+    compact_control_left_at_depth_1_with_16px_indent: UiDensity::Compact, 16., 1, 32.;
+    compact_control_left_at_depth_2_with_16px_indent: UiDensity::Compact, 16., 2, 48.;
+    compact_control_left_at_depth_3_with_16px_indent: UiDensity::Compact, 16., 3, 64.;
+    default_control_left_at_root_with_16px_indent: UiDensity::Default, 16., 0, 16.;
+    default_control_left_at_depth_1_with_16px_indent: UiDensity::Default, 16., 1, 32.;
+    default_control_left_at_depth_2_with_22px_indent: UiDensity::Default, 22., 2, 60.;
+    default_control_left_at_depth_3_with_22px_indent: UiDensity::Default, 22., 3, 82.;
 }
 
 #[test]
@@ -185,12 +188,12 @@ fn guide_left_is_centered_on_the_chevron() {
         UiDensity::Comfortable,
     ] {
         let metrics = TreeRowMetrics::for_density(density);
-        assert_eq!(metrics.guide_left(), px(23.));
+        assert_eq!(metrics.guide_left(), px(24.));
         assert_eq!(
             metrics.guide_left(),
             metrics.control_left(px(0.), 0) + TREE_ICON_SIZE / 2.
         );
-        assert_eq!(metrics.end_slot_padding(), px(12.));
+        assert_eq!(metrics.end_slot_padding(), px(16.));
     }
 }
 
@@ -718,83 +721,6 @@ fn index_summary(added: usize, modified: usize, deleted: usize) -> GitSummary {
         },
         ..Default::default()
     }
-}
-
-#[test]
-fn git_status_indicator_reports_conflict_first() {
-    let mut status = GitSummary::CONFLICT;
-    status.untracked = 2;
-    status.worktree = TrackedSummary::MODIFIED;
-    status.index = TrackedSummary::DELETED;
-    assert_eq!(git_status_indicator(status), Some(("!", Color::Conflict)));
-}
-
-#[test]
-fn git_status_indicator_reports_untracked_second() {
-    let mut status = GitSummary::UNTRACKED;
-    status.worktree = TrackedSummary::MODIFIED;
-    status.index = TrackedSummary::DELETED;
-    assert_eq!(git_status_indicator(status), Some(("U", Color::Created)));
-}
-
-#[test]
-fn git_status_indicator_reports_worktree_deleted() {
-    let status = worktree_summary(0, 0, 1);
-    assert_eq!(git_status_indicator(status), Some(("D", Color::Deleted)));
-}
-
-#[test]
-fn git_status_indicator_reports_worktree_modified() {
-    let status = worktree_summary(0, 1, 0);
-    assert_eq!(git_status_indicator(status), Some(("M", Color::Modified)));
-}
-
-#[test]
-fn git_status_indicator_reports_index_deleted() {
-    let status = index_summary(0, 0, 1);
-    assert_eq!(git_status_indicator(status), Some(("D", Color::Deleted)));
-}
-
-#[test]
-fn git_status_indicator_reports_index_modified() {
-    let status = index_summary(0, 1, 0);
-    assert_eq!(git_status_indicator(status), Some(("M", Color::Modified)));
-}
-
-#[test]
-fn git_status_indicator_reports_index_added() {
-    let status = index_summary(1, 0, 0);
-    assert_eq!(git_status_indicator(status), Some(("A", Color::Created)));
-}
-
-#[test]
-fn git_status_indicator_returns_none_for_clean_entry() {
-    assert_eq!(git_status_indicator(GitSummary::UNCHANGED), None);
-}
-
-#[test]
-fn git_status_indicator_worktree_deleted_beats_worktree_modified() {
-    let status = worktree_summary(1, 1, 1);
-    assert_eq!(git_status_indicator(status), Some(("D", Color::Deleted)));
-}
-
-#[test]
-fn git_status_indicator_worktree_modified_beats_index_added() {
-    let mut status = index_summary(1, 0, 0);
-    status.worktree = TrackedSummary::MODIFIED;
-    assert_eq!(git_status_indicator(status), Some(("M", Color::Modified)));
-}
-
-#[test]
-fn git_status_indicator_index_deleted_beats_index_modified() {
-    let status = index_summary(1, 1, 1);
-    assert_eq!(git_status_indicator(status), Some(("D", Color::Deleted)));
-}
-
-#[test]
-fn git_status_indicator_index_modified_beats_index_added() {
-    let status = index_summary(1, 1, 0);
-    assert_eq!(git_status_indicator(status), Some(("M", Color::Modified)));
 }
 
 #[test]
@@ -1571,8 +1497,9 @@ async fn project_panel_context_menu_on_right_dock_opens_towards_the_center(
     });
 }
 
-#[test]
-fn an_open_directory_leaves_its_colour_to_the_rows_below() {
+#[gpui::test]
+async fn an_open_directory_leaves_its_colour_to_the_rows_below(cx: &mut TestAppContext) {
+    init_test(cx);
     let status = GitSummary {
         worktree: git::status::TrackedSummary {
             added: 1,
@@ -1592,14 +1519,17 @@ fn an_open_directory_leaves_its_colour_to_the_rows_below() {
     );
 
     let closed = directory_label_status(status, false);
-    assert_eq!(
-        entry_git_aware_label_color(closed, false, false),
-        Color::Conflict
-    );
+    cx.update(|cx| {
+        assert_eq!(
+            entry_git_aware_label_color(closed, false, false, cx),
+            ui::waiting_color(cx)
+        );
+    });
 }
 
-#[test]
-fn a_closed_directory_with_a_deleted_file_reads_as_changed() {
+#[gpui::test]
+async fn a_closed_directory_with_a_deleted_file_reads_as_changed(cx: &mut TestAppContext) {
+    init_test(cx);
     let status = GitSummary {
         worktree: git::status::TrackedSummary {
             deleted: 1,
@@ -1607,8 +1537,10 @@ fn a_closed_directory_with_a_deleted_file_reads_as_changed() {
         },
         ..GitSummary::default()
     };
-    assert_eq!(
-        entry_git_aware_label_color(directory_label_status(status, false), false, false),
-        Color::Modified
-    );
+    cx.update(|cx| {
+        assert_eq!(
+            entry_git_aware_label_color(directory_label_status(status, false), false, false, cx),
+            Color::Modified
+        );
+    });
 }

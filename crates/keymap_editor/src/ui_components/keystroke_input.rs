@@ -3,12 +3,13 @@
     expect(file_too_long, reason = "at most 1621 lines")
 )]
 use gpui::{
-    Animation, AnimationExt, Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyContext,
-    KeybindingKeystroke, Keystroke, Modifiers, ModifiersChangedEvent, Subscription, Task, actions,
+    Context, EventEmitter, FocusHandle, Focusable, KeyContext, KeybindingKeystroke, Keystroke,
+    Modifiers, ModifiersChangedEvent, Subscription, Task, actions,
 };
 use ui::{
-    ActiveTheme as _, Color, IconButton, IconButtonShape, IconName, IconSize, Label, LabelSize,
-    ParentElement as _, Render, Styled as _, Tooltip, Window, prelude::*,
+    ActiveTheme as _, Color, FIELD_HEIGHT, FIELD_PADDING_X, IconButton, IconButtonShape, IconName,
+    Indicator, Label, LabelSize, ParentElement as _, Render, Styled as _, TextSize, Tooltip,
+    Window, danger_color, field, keyboard_focus_ring, prelude::*, strong_text,
 };
 
 actions!(
@@ -66,8 +67,6 @@ pub struct KeystrokeInput {
     /// stop recording because of the sequence of three escapes making it
     /// impossible to search for anything ending in `esc`
     clear_close_keystrokes_timer: Option<Task<()>>,
-    #[cfg(test)]
-    recording: bool,
     pub actions_slot: Option<AnyElement>,
 }
 
@@ -97,8 +96,6 @@ impl KeystrokeInput {
             close_keystrokes_start: None,
             previous_modifiers: Modifiers::default(),
             clear_close_keystrokes_timer: None,
-            #[cfg(test)]
-            recording: false,
             actions_slot: None,
         }
     }
@@ -363,27 +360,30 @@ impl KeystrokeInput {
         cx.notify();
     }
 
-    fn render_keystrokes(&self, is_recording: bool) -> impl Iterator<Item = Div> {
-        let keystrokes = if let Some(placeholders) = self.placeholder_keystrokes.as_ref()
+    fn render_keystrokes(&self, is_recording: bool, cx: &App) -> Vec<Div> {
+        let keystrokes = if is_recording {
+            self.keystrokes.as_slice()
+        } else if let Some(placeholders) = self.placeholder_keystrokes.as_ref()
             && self.keystrokes.is_empty()
         {
-            if is_recording {
-                &[]
-            } else {
-                placeholders.as_slice()
-            }
+            placeholders.as_slice()
         } else {
-            &self.keystrokes
+            self.keystrokes.as_slice()
         };
-        keystrokes.iter().map(move |keystroke| {
-            h_flex().children(ui::render_keybinding_keystroke(
-                keystroke,
-                Some(Color::Default),
-                Some(rems(0.875).into()),
-                ui::PlatformStyle::platform(),
-                false,
-            ))
-        })
+        let key_color = Color::Custom(strong_text(cx));
+        let key_size = TextSize::Default.pixels(cx);
+        keystrokes
+            .iter()
+            .map(move |keystroke| {
+                h_flex().children(ui::render_keybinding_keystroke(
+                    keystroke,
+                    Some(key_color),
+                    Some(key_size.into()),
+                    ui::PlatformStyle::platform(),
+                    false,
+                ))
+            })
+            .collect()
     }
 
     pub fn start_recording(
@@ -395,10 +395,6 @@ impl KeystrokeInput {
         window.focus(&self.inner_focus_handle, cx);
         self.clear_keystrokes(&ClearKeystrokes, window, cx);
         self.previous_modifiers = window.modifiers();
-        #[cfg(test)]
-        {
-            self.recording = true;
-        }
         cx.stop_propagation();
     }
 
@@ -419,10 +415,6 @@ impl KeystrokeInput {
             self.keystrokes_changed(cx);
         }
         self.end_close_keystrokes_capture();
-        #[cfg(test)]
-        {
-            self.recording = false;
-        }
         cx.notify();
     }
 
@@ -438,18 +430,14 @@ impl KeystrokeInput {
     }
 
     fn is_recording(&self, window: &Window) -> bool {
-        #[cfg(test)]
-        {
-            if true {
-                // in tests, we just need a simple bool that is toggled on start and stop recording
-                return self.recording;
-            }
-        }
-        // however, in the real world, checking if the inner focus handle is focused
-        // is a much more reliable check, as the intercept keystroke handlers are installed
-        // on focus of the inner focus handle, thereby ensuring our recording state does
-        // not get de-synced
+        // Checking if the inner focus handle is focused is reliable, as the
+        // intercept keystroke handlers are installed on focus of the inner focus
+        // handle, thereby ensuring our recording state does not get de-synced
         self.inner_focus_handle.is_focused(window)
+    }
+
+    pub(crate) fn inner_focus_handle(&self) -> FocusHandle {
+        self.inner_focus_handle.clone()
     }
 
     pub fn actions_slot(mut self, action: impl IntoElement) -> Self {
@@ -467,70 +455,41 @@ impl Focusable for KeystrokeInput {
 }
 
 impl Render for KeystrokeInput {
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors();
         let is_focused = self.outer_focus_handle.contains_focused(window, cx);
         let is_recording = self.is_recording(window);
+        let danger = Color::Custom(danger_color(cx));
 
-        let width = rems_from_px(64_f32);
-
-        let recording_bg_color = colors
-            .editor_background
-            .blend(colors.text_accent.opacity(0.1));
-
-        let recording_pulse = |color: Color| {
-            Icon::new(IconName::Circle)
-                .size(IconSize::Small)
-                .color(Color::Error)
-                .with_animation(
-                    "recording-pulse",
-                    Animation::new(std::time::Duration::from_secs(2))
-                        .repeat_synced()
-                        .with_max_fps(ui::SPINNER_MAX_FPS)
-                        .with_easing(gpui::pulsating_between(0.4, 0.8)),
-                    {
-                        let color = color.color(cx);
-                        move |this, delta| this.color(Color::Custom(color.opacity(delta)))
-                    },
-                )
+        let has_keystrokes = if is_recording {
+            !self.keystrokes.is_empty()
+        } else if let Some(placeholders) = self.placeholder_keystrokes.as_ref()
+            && self.keystrokes.is_empty()
+        {
+            !placeholders.is_empty()
+        } else {
+            !self.keystrokes.is_empty()
+        };
+        let rendered_keystrokes = if has_keystrokes {
+            self.render_keystrokes(is_recording, cx)
+        } else {
+            Vec::new()
         };
 
-        let recording_indicator = h_flex()
-            .h_4()
-            .pr_1()
-            .gap_0p5()
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors
-                .editor_background
-                .blend(colors.text_accent.opacity(0.1)))
-            .rounded_sm()
-            .child(recording_pulse(Color::Error))
-            .child(
-                Label::new("REC")
-                    .size(LabelSize::XSmall)
-                    .weight(FontWeight::SEMIBOLD)
-                    .color(Color::Error),
-            );
-
-        let search_indicator = h_flex()
-            .h_4()
-            .pr_1()
-            .gap_0p5()
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors
-                .editor_background
-                .blend(colors.text_accent.opacity(0.1)))
-            .rounded_sm()
-            .child(recording_pulse(Color::Accent))
-            .child(
-                Label::new("SEARCH")
-                    .size(LabelSize::XSmall)
-                    .weight(FontWeight::SEMIBOLD)
-                    .color(Color::Accent),
-            );
+        let recording_indicator = is_recording.then(|| {
+            let (color, word) = if self.search {
+                (Color::Accent, "Searching")
+            } else {
+                (danger, "Recording")
+            };
+            h_flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .pr(px(4.))
+                .child(Indicator::dot().color(color))
+                .child(Label::new(word).size(LabelSize::Small).color(color))
+        });
 
         let record_icon = if self.search {
             IconName::MagnifyingGlass
@@ -538,137 +497,94 @@ impl Render for KeystrokeInput {
             IconName::PlayFilled
         };
 
-        h_flex()
+        field(cx)
             .id("keystroke-input")
             .track_focus(&self.outer_focus_handle)
             .key_context(Self::key_context())
             .on_action(cx.listener(Self::start_recording))
             .on_action(cx.listener(Self::clear_keystrokes))
-            .py_2()
-            .px_3()
-            .gap_2()
-            .min_h_10()
             .w_full()
-            .flex_1()
-            .justify_between()
-            .rounded_md()
-            .overflow_hidden()
-            .map(|this| {
-                if is_recording {
-                    this.bg(recording_bg_color)
-                } else {
-                    this.bg(colors.editor_background)
-                }
+            .h(FIELD_HEIGHT)
+            .pl(FIELD_PADDING_X)
+            .pr(px(3.))
+            .gap(px(4.))
+            .when(is_focused || is_recording, |this| {
+                this.shadow(vec![keyboard_focus_ring(colors.border_focused)])
             })
-            .border_1()
-            .map(|this| {
-                if is_focused {
-                    this.border_color(colors.border_focused)
-                } else {
-                    this.border_color(colors.border_variant)
-                }
-            })
-            .child(
-                h_flex()
-                    .w(width)
-                    .gap_0p5()
-                    .justify_start()
-                    .flex_none()
-                    .when(is_recording, |this| {
-                        this.map(|this| {
-                            if self.search {
-                                this.child(search_indicator)
-                            } else {
-                                this.child(recording_indicator)
-                            }
-                        })
-                    }),
-            )
             .child(
                 h_flex()
                     .id("keystroke-input-inner")
                     .track_focus(&self.inner_focus_handle)
                     .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
-                    .when(!self.search, |this| {
-                        this.focus(|mut style| {
-                            style.border_color = Some(colors.border_focused);
-                            style
-                        })
-                    })
-                    .size_full()
+                    .flex_1()
                     .min_w_0()
-                    .justify_center()
-                    .flex_wrap()
-                    .gap_1()
-                    .children(self.render_keystrokes(is_recording)),
-            )
-            .child(
-                h_flex()
-                    .w(width)
-                    .gap_0p5()
-                    .justify_end()
-                    .flex_none()
-                    .map(|this| {
-                        if is_recording {
-                            this.child(
-                                IconButton::new("stop-record-btn", IconName::Stop)
-                                    .shape(IconButtonShape::Square)
-                                    .map(|this| {
-                                        this.tooltip(Tooltip::for_action_title(
-                                            if self.search {
-                                                "Stop Searching"
-                                            } else {
-                                                "Stop Recording"
-                                            },
-                                            &StopRecording,
-                                        ))
-                                    })
-                                    .icon_color(Color::Error)
-                                    .on_click(cx.listener(|this, _event, window, cx| {
-                                        this.stop_recording(&StopRecording, window, cx);
-                                    })),
-                            )
-                        } else {
-                            this.child(
-                                IconButton::new("record-btn", record_icon)
-                                    .shape(IconButtonShape::Square)
-                                    .map(|this| {
-                                        this.tooltip(Tooltip::for_action_title(
-                                            if self.search {
-                                                "Start Searching"
-                                            } else {
-                                                "Start Recording"
-                                            },
-                                            &StartRecording,
-                                        ))
-                                    })
-                                    .when(!is_focused, |this| this.icon_color(Color::Muted))
-                                    .on_click(cx.listener(|this, _event, window, cx| {
-                                        this.start_recording(&StartRecording, window, cx);
-                                    })),
-                            )
-                        }
-                    })
-                    .when_some(self.actions_slot.take(), |this, action| this.child(action))
-                    .when(is_recording, |this| {
+                    .gap(px(4.))
+                    .overflow_hidden()
+                    .when(has_keystrokes, |this| this.children(rendered_keystrokes))
+                    .when(!has_keystrokes, |this| {
                         this.child(
-                            IconButton::new("clear-btn", IconName::Backspace)
-                                .shape(IconButtonShape::Square)
-                                .tooltip(move |_, cx| {
-                                    Tooltip::with_meta(
-                                        "Clear Keystrokes",
-                                        Some(&ClearKeystrokes),
-                                        "Hit it three times to execute",
-                                        cx,
-                                    )
-                                })
-                                .when(!is_focused, |this| this.icon_color(Color::Muted))
-                                .on_click(cx.listener(|this, _event, window, cx| {
-                                    this.clear_keystrokes(&ClearKeystrokes, window, cx);
-                                })),
+                            Label::new("Press the keys")
+                                .color(Color::Placeholder)
+                                .truncate(),
                         )
                     }),
             )
+            .when_some(recording_indicator, |this, indicator| this.child(indicator))
+            .when(is_recording, |this| {
+                this.child(
+                    IconButton::new("stop-record-btn", IconName::Stop)
+                        .shape(IconButtonShape::Square)
+                        .tooltip(Tooltip::for_action_title(
+                            if self.search {
+                                "Stop Searching"
+                            } else {
+                                "Stop Recording"
+                            },
+                            &StopRecording,
+                        ))
+                        .icon_color(danger)
+                        .on_click(cx.listener(|this, _event, window, cx| {
+                            this.stop_recording(&StopRecording, window, cx);
+                        })),
+                )
+            })
+            .when(!is_recording, |this| {
+                this.child(
+                    IconButton::new("record-btn", record_icon)
+                        .shape(IconButtonShape::Square)
+                        .tooltip(Tooltip::for_action_title(
+                            if self.search {
+                                "Start Searching"
+                            } else {
+                                "Start Recording"
+                            },
+                            &StartRecording,
+                        ))
+                        .when(!is_focused, |this| this.icon_color(Color::Muted))
+                        .on_click(cx.listener(|this, _event, window, cx| {
+                            this.start_recording(&StartRecording, window, cx);
+                        })),
+                )
+            })
+            .when_some(self.actions_slot.take(), |this, action| this.child(action))
+            .when(is_recording, |this| {
+                this.child(
+                    IconButton::new("clear-btn", IconName::Backspace)
+                        .shape(IconButtonShape::Square)
+                        .tooltip(move |_, cx| {
+                            Tooltip::with_meta(
+                                "Clear Keystrokes",
+                                Some(&ClearKeystrokes),
+                                "Hit it three times to execute",
+                                cx,
+                            )
+                        })
+                        .when(!is_focused, |this| this.icon_color(Color::Muted))
+                        .on_click(cx.listener(|this, _event, window, cx| {
+                            this.clear_keystrokes(&ClearKeystrokes, window, cx);
+                        })),
+                )
+            })
     }
 }
 
@@ -677,12 +593,9 @@ mod tests {
     include!("keystroke_input_extra_tests.rs");
 
     use super::*;
-    use fs::FakeFs;
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use itertools::Itertools as _;
-    use project::Project;
     use settings::SettingsStore;
-    use workspace::MultiWorkspace;
 
     pub struct KeystrokeInputTestHelper {
         input: Entity<KeystrokeInput>,
@@ -691,18 +604,13 @@ mod tests {
     }
 
     impl KeystrokeInputTestHelper {
-        /// Creates a new test helper with default settings
-        pub fn new(mut cx: VisualTestContext) -> Self {
-            let input = cx.new_window_entity(|window, cx| KeystrokeInput::new(None, window, cx));
-
-            let mut helper = Self {
-                input,
-                current_modifiers: Modifiers::default(),
-                cx,
-            };
-
-            helper.start_recording();
-            helper
+        fn draw_and_start_recording(&mut self) {
+            self.cx.update(|window, _| window.activate_window());
+            self.cx.run_until_parked();
+            self.cx.update(|window, cx| window.draw(cx).clear(cx));
+            self.start_recording();
+            self.cx.update(|window, cx| window.draw(cx).clear(cx));
+            self.cx.run_until_parked();
         }
 
         /// Sets search mode on the input
@@ -1139,12 +1047,15 @@ mod tests {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
         });
 
-        let fs = FakeFs::new(cx.executor());
-        let project = Project::test(fs, [], cx).await;
-        let window_handle =
-            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
-        let cx = VisualTestContext::from_window(window_handle.into(), cx);
-        KeystrokeInputTestHelper::new(cx)
+        let window = cx.add_window(|window, cx| KeystrokeInput::new(None, window, cx));
+        let input = window.root(cx).expect("keystroke input window");
+        let mut helper = KeystrokeInputTestHelper {
+            input,
+            current_modifiers: Modifiers::default(),
+            cx: VisualTestContext::from_window(window.into(), cx),
+        };
+        helper.draw_and_start_recording();
+        helper
     }
 
     fn init_dispatch_test(cx: &mut TestAppContext, binding: &str) -> KeystrokeInputTestHelper {
@@ -1165,11 +1076,7 @@ mod tests {
             current_modifiers: Modifiers::default(),
             cx: VisualTestContext::from_window(window.into(), cx),
         };
-        helper.cx.update(|window, _| window.activate_window());
-        helper.cx.run_until_parked();
-        helper.cx.update(|window, cx| window.draw(cx).clear(cx));
-        helper.start_recording();
-        helper.cx.update(|window, cx| window.draw(cx).clear(cx));
+        helper.draw_and_start_recording();
         helper.input.read_with(&helper.cx, |input, _| {
             assert!(input.intercept_subscription.is_some());
         });
@@ -1403,6 +1310,14 @@ mod tests {
             .with_search_mode(true)
             .send_events(&["+fn", "f1", "-fn"])
             .expect_keystrokes(&["fn-f1"]);
+    }
+
+    #[gpui::test]
+    async fn test_recording_follows_focus(cx: &mut TestAppContext) {
+        let mut helper = init_test(cx).await;
+        helper.expect_is_recording(true);
+        helper.cx.update(|window, cx| window.blur(cx));
+        helper.expect_is_recording(false);
     }
 
     #[gpui::test]

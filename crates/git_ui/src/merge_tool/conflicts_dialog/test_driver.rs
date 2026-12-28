@@ -61,6 +61,16 @@ impl OpenConflictsDialog {
         self.dispatch(menu::Cancel);
     }
 
+    pub(crate) fn press_red_button(&mut self) {
+        self.cx.update(|window, cx| window.simulate_next_frame(cx));
+        self.cx.run_until_parked();
+        let button = self
+            .debug_bounds("conflicts-confirm-yes")
+            .expect("the red button is drawn");
+        self.cx.simulate_click(button.center(), Modifiers::none());
+        self.cx.run_until_parked();
+    }
+
     pub(crate) fn confirm(&mut self) {
         self.dispatch(menu::Confirm);
     }

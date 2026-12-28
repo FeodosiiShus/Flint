@@ -2,7 +2,7 @@ mod preview;
 
 use crate::{
     CloseButton, CloseButtonSize, DIALOG_METRICS, IconButtonShape, component_corner_radii,
-    prelude::*,
+    prelude::*, strong_text,
 };
 
 use gpui::{prelude::FluentBuilder, *};
@@ -68,12 +68,14 @@ impl ParentElement for Modal {
 
 impl RenderOnce for Modal {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let has_body = !self.children.is_empty();
         crate::fade_hover(v_flex(), cx)
+            .line_height(px(20.))
             .id(self.id.clone())
             .size_full()
             .flex_1()
             .overflow_hidden()
-            .child(self.header)
+            .child(self.header.body_below(has_body))
             .child(
                 v_flex()
                     .id(self.container_id.clone())
@@ -101,6 +103,7 @@ pub struct ModalHeader {
     children: SmallVec<[AnyElement; 2]>,
     show_dismiss_button: bool,
     show_back_button: bool,
+    body_below: bool,
 }
 
 impl Default for ModalHeader {
@@ -118,11 +121,12 @@ impl ModalHeader {
             children: SmallVec::new(),
             show_dismiss_button: false,
             show_back_button: false,
+            body_below: true,
         }
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
-        self.icon = Some(icon);
+        self.icon = Some(icon.size(IconSize::Medium));
         self
     }
 
@@ -149,6 +153,11 @@ impl ModalHeader {
         self.show_back_button = show;
         self
     }
+
+    pub fn body_below(mut self, body_below: bool) -> Self {
+        self.body_below = body_below;
+        self
+    }
 }
 
 impl ParentElement for ModalHeader {
@@ -158,13 +167,14 @@ impl ParentElement for ModalHeader {
 }
 
 impl RenderOnce for ModalHeader {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut children = self.children;
 
         if let Some(headline) = self.headline {
             children.insert(
                 0,
                 Label::new(headline)
+                    .color(Color::Custom(strong_text(cx)))
                     .weight(gpui::FontWeight::SEMIBOLD)
                     .truncate()
                     .into_any_element(),
@@ -178,7 +188,11 @@ impl RenderOnce for ModalHeader {
             .w_full()
             .px(DIALOG_METRICS.padding_x)
             .pt(DIALOG_METRICS.header_padding_top)
-            .pb(DIALOG_METRICS.header_padding_bottom)
+            .pb(if self.body_below {
+                DIALOG_METRICS.header_padding_bottom
+            } else {
+                px(0.)
+            })
             .gap(DIALOG_METRICS.title_icon_gap)
             .when(self.show_back_button, |this| {
                 this.child(
@@ -216,7 +230,7 @@ impl RenderOnce for ModalHeader {
                             }),
                     )
                     .when_some(self.description, |this, description| {
-                        this.child(Label::new(description).color(Color::Muted).mb_2().flex_1())
+                        this.child(Label::new(description).color(Color::Muted).flex_1())
                     }),
             )
     }
@@ -420,8 +434,7 @@ impl RenderOnce for Section {
             v_flex()
                 .w_full()
                 .flex_1()
-                .gap_y(DynamicSpacing::Base04.rems(cx))
-                .pb_2()
+                .gap_y(DIALOG_METRICS.section_gap)
                 .when(self.padded, |this| this.px(DIALOG_METRICS.padding_x))
                 .children(self.children)
         };

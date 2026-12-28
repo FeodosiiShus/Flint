@@ -4,6 +4,7 @@
 )]
 use std::{ops::Range, rc::Rc};
 
+use super::redistributable_columns::{ColumnLine, column_resize_handles};
 use crate::{
     ActiveTheme as _, AnyElement, App, Context, Div, DraggedColumn, ElementId, FluentBuilder as _,
     HeaderResizeInfo, InteractiveElement, IntoElement, LIST_ROW_HEIGHT, ParentElement, Pixels,
@@ -11,8 +12,7 @@ use crate::{
     SELECTED_ROW_RADIUS, ScrollAxes, ScrollableHandle, Scrollbars, SharedString,
     StatefulInteractiveElement, Styled, StyledExt as _, StyledTypography, TableResizeBehavior,
     Window, WithScrollbar, bind_redistributable_columns, div, h_flex, px,
-    redistribute_hidden_widths, render_column_resize_divider,
-    render_redistributable_columns_resize_handles, separator_color,
+    redistribute_hidden_widths, render_column_resize_divider, separator_color,
     table_row::{IntoTableRow as _, TableRow},
     window_fills,
 };
@@ -22,10 +22,13 @@ use gpui::{
     UniformListScrollHandle, WeakEntity, list, uniform_list,
 };
 
+mod cell_layout;
 mod preview;
 pub mod table_row;
 #[cfg(test)]
 mod tests;
+
+use cell_layout::{padded_cell, render_cell};
 
 /// Represents an unchecked table row, which is a vector of elements.
 /// Will be converted into `TableRow<T>` internally
@@ -559,35 +562,6 @@ fn is_pinned_layout(pinned_cols: usize, cols: usize) -> bool {
     pinned_cols > 0 && pinned_cols < cols
 }
 
-fn base_cell_style(width: Option<Length>) -> Div {
-    div()
-        .px_1p5()
-        .when_some(width, |this, width| this.w(width))
-        .when(width.is_none(), |this| this.flex_1())
-        .whitespace_nowrap()
-        .text_ellipsis()
-        .overflow_hidden()
-}
-
-fn base_cell_style_text(width: Option<Length>, use_ui_font: bool, cx: &App) -> Div {
-    base_cell_style(width).when(use_ui_font, |el| el.text_ui(cx))
-}
-
-fn render_cell(width: Option<Length>, cell: AnyElement, ctx: &TableRenderContext, cx: &App) -> Div {
-    if ctx.disable_base_cell_style {
-        div()
-            .when_some(width, |this, width| this.w(width))
-            .when(width.is_none(), |this| this.flex_1())
-            .overflow_hidden()
-            .child(cell)
-    } else {
-        base_cell_style_text(width, ctx.use_ui_font, cx)
-            .px_1()
-            .py_0p5()
-            .child(cell)
-    }
-}
-
 fn render_header_cell(
     header: AnyElement,
     width: Option<Length>,
@@ -595,12 +569,11 @@ fn render_header_cell(
     shared_element_id: &SharedString,
     resize_info: Option<&HeaderResizeInfo>,
     use_ui_font: bool,
+    share_fraction_widths: bool,
     cx: &App,
 ) -> Stateful<Div> {
-    base_cell_style(width)
+    padded_cell(width, share_fraction_widths, header)
         .when(use_ui_font, |cell| cell.text_ui_sm(cx))
-        .px_1()
-        .child(header)
         .id(ElementId::NamedInteger(
             shared_element_id.clone(),
             header_idx as u64,
@@ -753,6 +726,7 @@ pub fn render_table_header(
         .border_color(separator_color(cx));
 
     let use_ui_font = table_context.use_ui_font;
+    let share_fraction_widths = table_context.share_fraction_widths;
     let resize_info_ref = resize_info.as_ref();
     let column_filter = &table_context.column_filter;
 
@@ -792,6 +766,7 @@ pub fn render_table_header(
                         &shared_element_id,
                         resize_info_ref,
                         use_ui_font,
+                        share_fraction_widths,
                         cx,
                     )
                 }));
@@ -805,6 +780,7 @@ pub fn render_table_header(
                     &shared_element_id,
                     resize_info_ref,
                     use_ui_font,
+                    share_fraction_widths,
                     cx,
                 )
             },
@@ -842,6 +818,7 @@ pub fn render_table_header(
                             &shared_element_id,
                             resize_info_ref,
                             use_ui_font,
+                            share_fraction_widths,
                             cx,
                         )
                     }),
@@ -866,6 +843,8 @@ pub struct TableRenderContext {
     /// When `pinned_cols > 0`, each row's scrollable section tracks this handle so all rows
     /// scroll together without requiring per-scroll re-renders.
     pub h_scroll_handle: Option<ScrollHandle>,
+    /// Fractions of `RedistributableColumnsState` take what is left beside fixed widths.
+    pub share_fraction_widths: bool,
 }
 
 impl TableRenderContext {
@@ -883,6 +862,10 @@ impl TableRenderContext {
             pinned_cols: table.pinned_cols,
             column_filter: table.column_filter.clone(),
             h_scroll_handle,
+            share_fraction_widths: matches!(
+                &table.column_width_config,
+                ColumnWidthConfig::Redistributable { .. }
+            ),
         }
     }
 
@@ -897,6 +880,7 @@ impl TableRenderContext {
             pinned_cols: 0,
             column_filter: None,
             h_scroll_handle: None,
+            share_fraction_widths: true,
         }
     }
 
@@ -960,6 +944,7 @@ fn build_resize_dividers(
             entity_id,
             on_reset,
             None,
+            ColumnLine::OnHover,
             window,
             cx,
         ));
@@ -1133,9 +1118,10 @@ impl RenderOnce for Table {
                     ColumnWidthConfig::Redistributable { columns_state, .. } => (
                         Some(columns_state.clone()),
                         None,
-                        Some(render_redistributable_columns_resize_handles(
+                        Some(column_resize_handles(
                             columns_state,
                             self.column_filter.as_ref(),
+                            ColumnLine::OnHover,
                             window,
                             cx,
                         )),

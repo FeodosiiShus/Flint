@@ -5,19 +5,23 @@ use gpui::{AnyElement, App, Entity, Pixels, TextStyle, Window, px, relative};
 use picker::ErasedEditor;
 use settings::Settings as _;
 use theme_settings::ThemeSettings;
-use ui::{TextSize, prelude::*};
-
-use super::TEXT_INSET;
+use ui::{Spinner, TextSize, prelude::*};
 
 const FIELD_HEIGHT: Pixels = px(46.);
-const FIELD_GAP: Pixels = px(10.);
+const FIELD_GAP: Pixels = px(12.);
 
-pub(super) fn query_row(editor: &Arc<dyn ErasedEditor>, window: &mut Window, cx: &App) -> Div {
+pub(super) fn query_row(
+    editor: &Arc<dyn ErasedEditor>,
+    searching: bool,
+    inset: Pixels,
+    window: &mut Window,
+    cx: &App,
+) -> Div {
     h_flex()
         .debug_selector(|| "search_everywhere_field".into())
         .h(FIELD_HEIGHT)
         .flex_none()
-        .px(TEXT_INSET)
+        .px(inset)
         .gap(FIELD_GAP)
         .overflow_hidden()
         .child(
@@ -31,6 +35,14 @@ pub(super) fn query_row(editor: &Arc<dyn ErasedEditor>, window: &mut Window, cx:
                 .min_w_0()
                 .child(query_text(editor, window, cx)),
         )
+        .when(searching, |this| {
+            this.child(
+                div()
+                    .debug_selector(|| "search_everywhere_spinner".into())
+                    .flex_none()
+                    .child(Spinner::new("search-everywhere-spinner")),
+            )
+        })
 }
 
 /// The query is set larger than a shared editor draws its text.

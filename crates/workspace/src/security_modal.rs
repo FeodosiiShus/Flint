@@ -7,7 +7,10 @@ use std::{
 };
 
 use collections::{HashMap, HashSet};
-use gpui::{DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle, WeakEntity};
+use gpui::{
+    ClickEvent, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Pixels, ScrollHandle,
+    WeakEntity,
+};
 
 use project::{
     WorktreeId,
@@ -17,14 +20,18 @@ use project::{
 use smallvec::SmallVec;
 use theme::ActiveTheme;
 use ui::{
-    AlertModal, Checkbox, DialogWidth, FluentBuilder, KeyBinding, ListBulletItem, ModalFooter,
-    ToggleState, WithScrollbar, prelude::*,
+    AlertModal, Checkbox, DialogWidth, FluentBuilder, KeyBinding, ModalFooter, ToggleState,
+    Tooltip, WithScrollbar, prelude::*, waiting_color,
 };
 use ui_input::InputField;
 
 use util::paths::PathStyle;
 
 use crate::{DismissDecision, ModalView, ToggleWorktreeSecurity};
+
+/// The header, the footer and the outline of the dialog.
+const HEADER_AND_FOOTER_HEIGHT: Pixels = px(94.);
+const MIN_BODY_HEIGHT: Pixels = px(64.);
 
 pub struct SecurityModal {
     restricted_paths: HashMap<WorktreeId, RestrictedPath>,
@@ -34,6 +41,7 @@ pub struct SecurityModal {
     remote_host: Option<RemoteHostLocation>,
     focus_handle: FocusHandle,
     project_list_scroll_handle: ScrollHandle,
+    body_scroll_handle: ScrollHandle,
     trusted: Option<bool>,
     /// Editable trust scope shown inline with the checkbox when a single
     /// project is being prompted for; read-only until the checkbox is ticked.
@@ -69,6 +77,23 @@ impl ModalView for SecurityModal {
     }
 }
 
+fn security_bullet(label: &'static str, cx: &App) -> impl IntoElement {
+    h_flex()
+        .h(px(24.))
+        .gap(px(8.))
+        .child(
+            h_flex().w(px(16.)).flex_none().justify_center().child(
+                h_flex()
+                    .w(px(4.))
+                    .h(px(4.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(cx.theme().colors().text_placeholder),
+            ),
+        )
+        .child(Label::new(label).color(Color::Muted))
+}
+
 impl Render for SecurityModal {
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -93,6 +118,146 @@ impl Render for SecurityModal {
             .is_some()
             .then(|| self.trust_path_input.clone());
 
+        let paths = self
+            .restricted_paths
+            .iter()
+            .filter_map(|(worktree_id, restricted_path)| {
+                let abs_path = if restricted_path.is_file {
+                    restricted_path.abs_path.parent()
+                } else {
+                    Some(restricted_path.abs_path.as_ref())
+                }?;
+                let label: SharedString = match &restricted_path.host {
+                    Some(remote_host) => match &remote_host.user_name {
+                        Some(user_name) => format!(
+                            "{} ({}@{})",
+                            self.shorten_path(abs_path).display(),
+                            user_name,
+                            remote_host.host_identifier
+                        ),
+                        None => format!(
+                            "{} ({})",
+                            self.shorten_path(abs_path).display(),
+                            remote_host.host_identifier
+                        ),
+                    },
+                    None => self.shorten_path(abs_path).display().to_string(),
+                }
+                .into();
+                let row_id = worktree_id.to_usize();
+                Some(
+                    h_flex()
+                        .id(("security-path", row_id))
+                        .debug_selector(move || format!("security_path_row_{row_id}"))
+                        .h(px(24.))
+                        .w_full()
+                        .gap(px(8.))
+                        .tooltip(Tooltip::element({
+                            let label = label.clone();
+                            move |_, _| {
+                                let tooltip_label = label.clone();
+                                let tooltip_selector =
+                                    format!("security_path_tooltip_{tooltip_label}");
+                                div()
+                                    .debug_selector(move || tooltip_selector)
+                                    .child(Label::new(tooltip_label))
+                                    .into_any_element()
+                            }
+                        }))
+                        .child(
+                            Icon::new(IconName::Folder)
+                                .size(IconSize::Medium)
+                                .color(Color::Muted),
+                        )
+                        .child(Label::new(label).truncate()),
+                )
+            })
+            .collect::<Vec<_>>();
+
+        let body = v_flex()
+            .w_full()
+            .gap(px(12.))
+            .child(
+                div()
+                    .w_full()
+                    .vertical_scrollbar_for(
+                        &self.project_list_scroll_handle,
+                        window,
+                        cx,
+                    )
+                    .child(
+                        v_flex()
+                            .id("paths_container")
+                            .debug_selector(|| "security_paths".into())
+                            .w_full()
+                            .max_h(px(96.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.project_list_scroll_handle)
+                            .children(paths),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .child(
+                        Label::new(
+                            "Untrusted projects are opened in Restricted Mode to protect your system.",
+                        )
+                        .color(Color::Muted),
+                    )
+                    .child(
+                        Label::new(
+                            "Review .zed/settings.json for any extensions or commands configured by this project.",
+                        )
+                        .color(Color::Muted),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .child(Label::new("Restricted Mode prevents:").color(Color::Muted))
+                    .child(security_bullet(
+                        "Project settings from being applied",
+                        cx,
+                    ))
+                    .child(security_bullet("Language servers from running", cx))
+                    .child(security_bullet(
+                        "MCP Server integrations from installing",
+                        cx,
+                    )),
+            )
+            .map(|this| {
+                let Some(trust_label) = trust_label else {
+                    return this;
+                };
+                match trust_input {
+                    // Single project: the editable scope field replaces
+                    // the static folder name, inline with the checkbox.
+                    Some(input) => this.child(
+                        // Top-aligned so the field's validation error
+                        // grows downward without shifting the checkbox;
+                        // the checkbox sits in a fixed-height box matching
+                        // the input row.
+                        h_flex()
+                            .w_full()
+                            .items_start()
+                            .gap(px(8.))
+                            .child(
+                                self.render_trust_checkbox(
+                                    SharedString::new_static("Trust all projects in"),
+                                    cx,
+                                ),
+                            )
+                            .child(div().flex_1().min_w_0().child(input)),
+                    ),
+                    // Zero or several projects: keep the static label.
+                    None => this.child(
+                        self.render_trust_checkbox(
+                            SharedString::from(trust_label),
+                            cx,
+                        ),
+                    ),
+                }
+            });
+
         AlertModal::new("security-modal")
             .width(DialogWidth::Medium)
             .key_context("SecurityModal")
@@ -100,179 +265,22 @@ impl Render for SecurityModal {
             .on_action(cx.listener(|this, _: &menu::Confirm, _window, cx| {
                 this.trust_and_dismiss(cx);
             }))
-            .on_action(cx.listener(|security_modal, _: &ToggleWorktreeSecurity, _window, cx| {
-                security_modal.trusted = Some(false);
-                security_modal.dismiss(cx);
-            }))
-            .header(
-                v_flex()
-                    .p_3()
-                    .gap_1()
-                    .rounded_t_md()
-                    .bg(cx.theme().colors().editor_background.opacity(0.5))
-                    .border_b_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(Icon::new(IconName::Warning).color(Color::Warning))
-                            .child(Label::new(header_label)),
-                    )
-                    .child(
-                        div()
-                            .size_full()
-                            .vertical_scrollbar_for(&self.project_list_scroll_handle, window, cx)
-                            .child(
-                                v_flex()
-                                    .id("paths_container")
-                                    .max_h_24()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.project_list_scroll_handle)
-                                    .children(
-                                        self.restricted_paths.values().filter_map(
-                                            |restricted_path| {
-                                                let abs_path = if restricted_path.is_file {
-                                                    restricted_path.abs_path.parent()
-                                                } else {
-                                                    Some(restricted_path.abs_path.as_ref())
-                                                }?;
-                                                let label = match &restricted_path.host {
-                                                    Some(remote_host) => {
-                                                        match &remote_host.user_name {
-                                                            Some(user_name) => format!(
-                                                                "{} ({}@{})",
-                                                                self.shorten_path(abs_path)
-                                                                    .display(),
-                                                                user_name,
-                                                                remote_host.host_identifier
-                                                            ),
-                                                            None => format!(
-                                                                "{} ({})",
-                                                                self.shorten_path(abs_path)
-                                                                    .display(),
-                                                                remote_host.host_identifier
-                                                            ),
-                                                        }
-                                                    }
-                                                    None => self
-                                                        .shorten_path(abs_path)
-                                                        .display()
-                                                        .to_string(),
-                                                };
-                                                Some(
-                                                    h_flex()
-                                                        .pl(
-                                                            IconSize::default().rems() + rems(0.5),
-                                                        )
-                                                        .child(
-                                                            Label::new(label).color(Color::Muted),
-                                                        ),
-                                                )
-                                            },
-                                        ),
-                                    ),
-                            ),
-                    ),
+            .on_action(
+                cx.listener(|security_modal, _: &ToggleWorktreeSecurity, _window, cx| {
+                    security_modal.trusted = Some(false);
+                    security_modal.dismiss(cx);
+                }),
             )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(
-                        v_flex()
-                            .child(
-                                Label::new(
-                                    "Untrusted projects are opened in Restricted Mode to protect your system.",
-                                )
-                                .color(Color::Muted),
-                            )
-                            .child(
-                                Label::new(
-                                    "Review .zed/settings.json for any extensions or commands configured by this project.",
-                                )
-                                .color(Color::Muted),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .child(Label::new("Restricted Mode prevents:").color(Color::Muted))
-                            .child(ListBulletItem::new("Project settings from being applied"))
-                            .child(ListBulletItem::new("Language servers from running"))
-                            .child(ListBulletItem::new("MCP Server integrations from installing")),
-                    )
-                    .map(|this| {
-                        let Some(trust_label) = trust_label else {
-                            return this;
-                        };
-                        match trust_input {
-                            // Single project: the editable scope field replaces
-                            // the static folder name, inline with the checkbox.
-                            Some(input) => this.child(
-                                // Top-aligned so the field's validation error
-                                // grows downward without shifting the checkbox;
-                                // the checkbox sits in a fixed-height box matching
-                                // the input row.
-                                h_flex()
-                                    .items_start()
-                                    .gap_1p5()
-                                    .child(
-                                        h_flex().h_8().child(
-                                        Checkbox::new(
-                                            "trust-parents",
-                                            ToggleState::from(self.trust_parents),
-                                        )
-                                        .label("Trust all projects in")
-                                        .on_click(cx.listener(
-                                            |security_modal, state: &ToggleState, _, cx| {
-                                                let trust_parents = state.selected();
-                                                security_modal.trust_parents = trust_parents;
-                                                let input =
-                                                    security_modal.trust_path_input.clone();
-                                                let editor = input.read(cx).editor().clone();
-                                                editor.set_read_only(!trust_parents, cx);
-                                                if !trust_parents {
-                                                    input.update(cx, |input, cx| {
-                                                        input.set_error(None::<SharedString>, cx)
-                                                    });
-                                                }
-                                                cx.notify();
-                                                cx.stop_propagation();
-                                            },
-                                        )),
-                                        ),
-                                    )
-                                    .child(input),
-                            ),
-                            // Zero or several projects: keep the static label.
-                            None => this.child(
-                                Checkbox::new(
-                                    "trust-parents",
-                                    ToggleState::from(self.trust_parents),
-                                )
-                                .label(trust_label)
-                                .on_click(cx.listener(
-                                    |security_modal, state: &ToggleState, _, cx| {
-                                        security_modal.trust_parents = state.selected();
-                                        cx.notify();
-                                        cx.stop_propagation();
-                                    },
-                                )),
-                            ),
-                        }
-                    }),
-            )
+            .icon(Icon::new(IconName::Warning).color(waiting_color(cx)))
+            .title(header_label)
+            .child(self.scrollable_body(body, window, cx))
             .footer(
                 ModalFooter::new()
                     .end_button(
                         Button::new("rm", "Stay in Restricted Mode")
                             .style(ButtonStyle::Secondary)
                             .size(ButtonSize::Medium)
-                            .key_binding(
-                                KeyBinding::for_action(
-                                    &ToggleWorktreeSecurity,
-                                    cx,
-                                )
-                                .map(|kb| kb.size(rems_from_px(12_f32))),
-                            )
+                            .key_binding(KeyBinding::for_action(&ToggleWorktreeSecurity, cx))
                             .on_click(cx.listener(move |security_modal, _, _, cx| {
                                 security_modal.trusted = Some(false);
                                 security_modal.dismiss(cx);
@@ -283,10 +291,7 @@ impl Render for SecurityModal {
                         Button::new("tc", "Trust and Continue")
                             .style(ButtonStyle::Primary)
                             .size(ButtonSize::Medium)
-                            .key_binding(
-                                KeyBinding::for_action(&menu::Confirm, cx)
-                                    .map(|kb| kb.size(rems_from_px(12_f32))),
-                            )
+                            .key_binding(KeyBinding::for_action(&menu::Confirm, cx))
                             .on_click(cx.listener(move |security_modal, _, _, cx| {
                                 security_modal.trust_and_dismiss(cx);
                                 cx.stop_propagation();
@@ -298,6 +303,31 @@ impl Render for SecurityModal {
 }
 
 impl SecurityModal {
+    /// A low window scrolls what the dialog says, so that its answers stay in view.
+    fn scrollable_body(
+        &self,
+        body: impl IntoElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let margin = ui::SurfaceKind::Dialog.standard().viewport_margin;
+        let around = ui::DIALOG_TOP_OFFSET + margin + HEADER_AND_FOOTER_HEIGHT;
+        let height = (window.viewport_size().height - around).max(MIN_BODY_HEIGHT);
+        div()
+            .w_full()
+            .vertical_scrollbar_for(&self.body_scroll_handle, window, cx)
+            .child(
+                div()
+                    .id("security-body")
+                    .debug_selector(|| "security_body".into())
+                    .w_full()
+                    .max_h(height)
+                    .overflow_y_scroll()
+                    .track_scroll(&self.body_scroll_handle)
+                    .child(body),
+            )
+    }
+
     pub fn new(
         worktree_store: WeakEntity<WorktreeStore>,
         remote_host: Option<impl Into<RemoteHostLocation>>,
@@ -311,6 +341,7 @@ impl SecurityModal {
             restricted_paths: HashMap::default(),
             focus_handle: cx.focus_handle(),
             project_list_scroll_handle: ScrollHandle::new(),
+            body_scroll_handle: ScrollHandle::new(),
             trust_parents: false,
             home_dir: std::env::home_dir(),
             trusted: None,
@@ -322,14 +353,51 @@ impl SecurityModal {
         // scope), read-only until the checkbox is ticked.
         if let Some(project) = this.single_trustable_path() {
             let default_scope = project.parent().unwrap_or(&project).to_path_buf();
+            let prefill = this.shorten_path(&default_scope).display().to_string();
             this.trust_path_input.update(cx, |field, cx| {
-                field.set_text(&default_scope.to_string_lossy(), window, cx);
+                field.set_text(&prefill, window, cx);
             });
         }
         let editor = this.trust_path_input.read(cx).editor().clone();
         editor.set_read_only(!this.trust_parents, cx);
 
         this
+    }
+
+    fn render_trust_checkbox(
+        &self,
+        label: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        h_flex()
+            .id("trust-parents-row")
+            .h(px(28.))
+            .flex_none()
+            .gap(px(8.))
+            .cursor_pointer()
+            .on_click(cx.listener(|security_modal, _: &ClickEvent, _, cx| {
+                security_modal.set_trust_parents(!security_modal.trust_parents, cx);
+            }))
+            .child(
+                Checkbox::new("trust-parents", ToggleState::from(self.trust_parents)).on_click(
+                    cx.listener(|security_modal, state: &ToggleState, _, cx| {
+                        security_modal.set_trust_parents(state.selected(), cx);
+                    }),
+                ),
+            )
+            .child(Label::new(label.into()).truncate())
+    }
+
+    fn set_trust_parents(&mut self, trust_parents: bool, cx: &mut Context<Self>) {
+        self.trust_parents = trust_parents;
+        let input = self.trust_path_input.clone();
+        let editor = input.read(cx).editor().clone();
+        editor.set_read_only(!trust_parents, cx);
+        if !trust_parents {
+            input.update(cx, |input, cx| input.set_error(None::<SharedString>, cx));
+        }
+        cx.notify();
+        cx.stop_propagation();
     }
 
     fn build_trust_label(&self) -> Option<Cow<'static, str>> {
@@ -523,7 +591,226 @@ fn validate_trust_scope(
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::{any::Any, time::Duration};
+
+    use fs::FakeFs;
+    use gpui::{
+        AnyElement, App, Bounds, FocusHandle, Modifiers, MouseButton, Pixels, ScrollDelta,
+        ScrollWheelEvent, Subscription, TestAppContext, TouchPhase, VisualTestContext, Window, div,
+        point, px, size,
+    };
+    use parking_lot::Mutex;
+    use project::Project;
+    use ui_input::{ErasedEditor, ErasedEditorEvent};
+
+    use crate::tests::init_test;
+
     use super::*;
+
+    struct FakeEditor {
+        text: Mutex<String>,
+        focus_handle: FocusHandle,
+    }
+
+    impl FakeEditor {
+        fn new(focus_handle: FocusHandle) -> Self {
+            Self {
+                text: Mutex::new(String::new()),
+                focus_handle,
+            }
+        }
+    }
+
+    impl ErasedEditor for FakeEditor {
+        fn text(&self, _: &App) -> String {
+            self.text.lock().clone()
+        }
+
+        fn has_text(&self, _: &App) -> bool {
+            !self.text.lock().is_empty()
+        }
+
+        fn set_text(&self, text: &str, _: &mut Window, _: &mut App) {
+            *self.text.lock() = text.to_owned();
+        }
+
+        fn clear(&self, _: &mut Window, _: &mut App) {
+            self.text.lock().clear();
+        }
+
+        fn set_placeholder_text(&self, _: &str, _: &mut Window, _: &mut App) {}
+
+        fn move_selection_to_end(&self, _: &mut Window, _: &mut App) {}
+
+        fn select_all(&self, _: &mut Window, _: &mut App) {}
+
+        fn set_masked(&self, _: bool, _: &mut Window, _: &mut App) {}
+
+        fn set_read_only(&self, _: bool, _: &mut App) {}
+
+        fn set_multiline(&self, _: Option<usize>, _: &mut Window, _: &mut App) {}
+
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+
+        fn subscribe(
+            &self,
+            _: Box<dyn FnMut(ErasedEditorEvent, &mut Window, &mut App) + 'static>,
+            _: &mut Window,
+            _: &mut App,
+        ) -> Subscription {
+            Subscription::new(|| {})
+        }
+
+        fn render(&self, _: &mut Window, _: &App) -> AnyElement {
+            div().into_any_element()
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    async fn open_security_modal<'a>(
+        cx: &'a mut TestAppContext,
+        paths: &[String],
+    ) -> &'a mut VisualTestContext {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let worktree_store = project.read_with(cx, |project, _| project.worktree_store());
+        let restricted_paths = paths
+            .iter()
+            .enumerate()
+            .map(|(index, path)| {
+                (
+                    WorktreeId::from_usize(index + 1),
+                    RestrictedPath {
+                        abs_path: Arc::from(Path::new(path.as_str())),
+                        is_file: false,
+                        host: None,
+                    },
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let trust_path_input = cx.new(|cx| {
+                let focus_handle = cx.focus_handle();
+                InputField::with_editor(
+                    Arc::new(FakeEditor::new(focus_handle)),
+                    "Folder to trust",
+                    window,
+                    cx,
+                )
+            });
+            SecurityModal {
+                restricted_paths,
+                home_dir: None,
+                trust_parents: false,
+                worktree_store: worktree_store.downgrade(),
+                remote_host: None,
+                focus_handle: cx.focus_handle(),
+                project_list_scroll_handle: ScrollHandle::new(),
+                body_scroll_handle: ScrollHandle::new(),
+                trusted: None,
+                trust_path_input,
+            }
+        });
+        cx.simulate_resize(size(px(900.), px(700.)));
+        cx.run_until_parked();
+        cx
+    }
+
+    fn lowest_row(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+        cx.debug_bounds_with_prefix("security_path_row_")
+            .into_iter()
+            .map(|(_, bounds)| bounds)
+            .reduce(|lowest, row| {
+                if row.bottom() > lowest.bottom() {
+                    row
+                } else {
+                    lowest
+                }
+            })
+            .expect("rows are painted")
+    }
+
+    #[gpui::test]
+    async fn a_low_window_keeps_the_answers_under_the_body(cx: &mut TestAppContext) {
+        let paths = (0..3)
+            .map(|index| format!("/projects/project-{index}"))
+            .collect::<Vec<_>>();
+        let cx = open_security_modal(cx, &paths).await;
+        let height = px(360.);
+        cx.simulate_resize(size(px(600.), height));
+        cx.run_until_parked();
+
+        let body = cx.debug_bounds("security_body").expect("the body is drawn");
+        let dialog = cx
+            .debug_bounds(ui::SurfaceKind::Dialog.debug_selector())
+            .expect("the dialog is drawn");
+        let footer = px(52.);
+        assert!(
+            body.bottom() + footer <= dialog.bottom(),
+            "{body:?} {dialog:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn the_wheel_brings_the_last_restricted_path_into_view(cx: &mut TestAppContext) {
+        let paths = (0..10)
+            .map(|index| format!("/projects/project-{index:02}"))
+            .collect::<Vec<_>>();
+        let cx = open_security_modal(cx, &paths).await;
+        let list = cx
+            .debug_bounds("security_paths")
+            .expect("the list is painted");
+        assert!(
+            lowest_row(cx).bottom() > list.bottom() + px(0.5),
+            "more rows are listed than fit"
+        );
+        cx.simulate_event(ScrollWheelEvent {
+            position: list.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-1000.))),
+            modifiers: Modifiers::none(),
+            touch_phase: TouchPhase::Moved,
+        });
+        cx.run_until_parked();
+        let last = lowest_row(cx);
+        assert!(
+            last.bottom() <= list.bottom() + px(0.5),
+            "the wheel brings the last row into view: {last:?} vs {list:?}"
+        );
+        assert!(
+            last.top() >= list.top() - px(0.5),
+            "the last row is fully visible: {last:?} vs {list:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_cut_off_restricted_path_shows_its_full_path_in_a_tooltip(cx: &mut TestAppContext) {
+        let full_path =
+            "/Users/someone/workspace/an-extremely-long-project-name-that-is-cut-off-in-the-row";
+        let cx = open_security_modal(cx, &[full_path.to_string()]).await;
+        let row = cx
+            .debug_bounds("security_path_row_1")
+            .expect("the row is painted");
+        let outside = point(px(1.), px(1.));
+        for position in [outside, row.center()] {
+            cx.simulate_mouse_move(position, None::<MouseButton>, Modifiers::none());
+            cx.run_until_parked();
+        }
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        let tooltip_selector = format!("security_path_tooltip_{full_path}");
+        assert!(
+            cx.debug_bounds_with_prefix(&tooltip_selector)
+                .iter()
+                .any(|(painted, _)| painted == &tooltip_selector),
+            "the tooltip shows the full path"
+        );
+    }
 
     #[test]
     fn accepts_ancestor_or_equal() {

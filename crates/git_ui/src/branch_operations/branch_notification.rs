@@ -15,12 +15,16 @@ const MINIMUM_RESUME_DELAY: Duration = Duration::from_millis(800);
 const MORE_ACTIONS_LABEL: &str = "More";
 
 fn should_auto_dismiss(notice: &BranchNotice) -> bool {
-    notice.severity == NoticeSeverity::Info && !notice.stays_until_closed
+    matches!(
+        notice.severity,
+        NoticeSeverity::Info | NoticeSeverity::Success
+    ) && !notice.stays_until_closed
 }
 
 fn severity(severity: NoticeSeverity) -> Severity {
     match severity {
         NoticeSeverity::Info => Severity::Info,
+        NoticeSeverity::Success => Severity::Success,
         NoticeSeverity::Warning => Severity::Warning,
         NoticeSeverity::Error => Severity::Error,
     }
@@ -249,6 +253,7 @@ mod tests {
     fn every_info_notice_auto_dismisses() {
         assert_eq!(AUTO_DISMISS_DELAY, Duration::from_secs(5));
         assert!(should_auto_dismiss(&BranchNotice::info("done")));
+        assert!(should_auto_dismiss(&BranchNotice::success("done")));
         assert!(should_auto_dismiss(
             &BranchNotice::info("done").action("Undo", |_, _| {})
         ));
@@ -262,6 +267,7 @@ mod tests {
     #[test]
     fn notice_severities_pick_the_matching_balloon_severity() {
         assert_eq!(severity(NoticeSeverity::Info), Severity::Info);
+        assert_eq!(severity(NoticeSeverity::Success), Severity::Success);
         assert_eq!(severity(NoticeSeverity::Warning), Severity::Warning);
         assert_eq!(severity(NoticeSeverity::Error), Severity::Error);
     }

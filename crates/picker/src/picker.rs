@@ -3,28 +3,18 @@
     clippy::let_underscore_must_use,
     clippy::mod_module_files
 )]
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1768 lines")
-)]
 use anyhow::Result;
 use gpui::Action;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, DismissEvent, EventEmitter, FocusHandle,
-    Focusable, ListOffset, ListSizingBehavior, ListState, MouseButton, MouseUpEvent, Pixels,
-    ScrollStrategy, Task, UniformListScrollHandle, Window, actions, canvas, div, list, prelude::*,
-    uniform_list,
+    AnyElement, App, Bounds, Context, DismissEvent, EventEmitter, FocusHandle, Focusable,
+    ListOffset, ListState, Pixels, ScrollStrategy, Task, UniformListScrollHandle, Window, actions,
+    prelude::*,
 };
 use head::Head;
 use schemars::JsonSchema;
 use serde::Deserialize;
-use std::{
-    cell::Cell, cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc, time::Duration,
-};
-use ui::{
-    Checkbox, ContextMenu, Divider, DocumentationAside, KeyBinding, PopoverMenuHandle, Tooltip,
-    prelude::*,
-};
+use std::{cell::Cell, cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+use ui::{ContextMenu, DocumentationAside, PopoverMenuHandle, prelude::*};
 use ui_input::ErasedEditorEvent;
 use util::ResultExt;
 use workspace::ModalView;
@@ -40,8 +30,6 @@ mod preview;
 mod render;
 mod shape;
 
-use crate::shape::RelativeHeight;
-use crate::shape::RelativeWidth;
 pub use footer::PickerAction;
 pub use language::{HighlightedText, HighlightedTextBuilder};
 pub use preview::Layout as PreviewLayout;
@@ -51,11 +39,22 @@ pub use preview::Preview;
 pub use preview::PreviewBackend;
 pub use preview::PreviewSource;
 pub use preview::Update as PreviewUpdate;
+pub use shape::{RelativeHeight, RelativeWidth};
 pub use ui_input::ErasedEditor;
 
-pub const DEFAULT_MODAL_WIDTH: Rems = Rems(34.0);
-pub const DEFAULT_MODAL_MAX_HEIGHT: Rems = Rems(24.0);
+pub const DEFAULT_MODAL_WIDTH: Rems = Rems(538.0 / 15.0);
+pub const DEFAULT_MODAL_MAX_HEIGHT: Rems = Rems(320.0 / 15.0);
 const ITEMS_SHOWN_ABOVE_SELECTION: usize = 3;
+const PICKER_HEAD_HEIGHT: Pixels = gpui::px(40.);
+const PICKER_FOOT_HEIGHT: Pixels = gpui::px(36.);
+const PICKER_EMPTY_HEIGHT: Pixels = gpui::px(40.);
+const PICKER_LIST_PADDING: Pixels = gpui::px(6.);
+const PICKER_TEXT_INSET: Pixels = gpui::px(14.);
+const PICKER_HEAD_TRAILING_INSET: Pixels = gpui::px(10.);
+const PICKER_FOOT_INSET: Pixels = gpui::px(8.);
+const PICKER_CONTROL_GAP: Pixels = gpui::px(2.);
+const PICKER_ICON_GAP: Pixels = gpui::px(8.);
+const PICKER_SURFACE_BORDER: Pixels = gpui::px(1.);
 const SHELL_RADIUS: Pixels = gpui::px(14.);
 const SHELL_LIST_PADDING: Pixels = gpui::px(6.);
 const SHELL_ROW_HEIGHT: Pixels = gpui::px(30.);
@@ -134,16 +133,6 @@ enum Presentation {
     Panel,
 }
 
-/// The default size for a given preview layout. With the preview hidden the
-/// picker uses its standard size; showing a preview expands it to the larger
-/// "telescope" size so the results pane isn't cramped beside the preview.
-fn default_shape_for_layout(hidden: shape::Centered, layout: preview::Layout) -> shape::Centered {
-    match layout {
-        preview::Layout::Hidden => hidden,
-        preview::Layout::Right | preview::Layout::Below => shape::Centered::default(),
-    }
-}
-
 pub struct Picker<D: PickerDelegate> {
     pub delegate: D,
     element_container: ElementContainer,
@@ -156,6 +145,11 @@ pub struct Picker<D: PickerDelegate> {
     /// The size the picker opens at (and resets to). Defaults depend on whether
     /// the picker has a preview; see [`Picker::initial_width`] / [`Picker::max_height`].
     default_shape: shape::Centered,
+    preview_right_shape: shape::Centered,
+    preview_below_shape: shape::Centered,
+    forced_below_shape: shape::Shape,
+    forced_below_shape_loaded_from_persistence: bool,
+    head_height: Pixels,
     size_bounds: shape::SizeBounds,
     /// An external control to display a scrollbar in the `Picker`.
     show_scrollbar: bool,
@@ -172,6 +166,7 @@ pub struct Picker<D: PickerDelegate> {
     reopenable: bool,
     panel_preview_position: PanelPreviewPosition,
     shell_style: bool,
+    without_list_padding: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -327,6 +322,9 @@ pub trait PickerDelegate: Sized + 'static {
     fn should_dismiss(&self) -> bool {
         true
     }
+    fn cancel(&mut self, _window: &mut Window, _cx: &mut Context<Picker<Self>>) -> bool {
+        true
+    }
     fn confirm_completion(
         &mut self,
         _query: String,
@@ -437,6 +435,10 @@ pub trait PickerDelegate: Sized + 'static {
         _: &mut Context<Picker<Self>>,
     ) -> Option<AnyElement> {
         None
+    }
+
+    fn shows_footer_when_preview_hidden(&self) -> bool {
+        true
     }
 
     /// Make this non-empty to have an `Actions` menu show up in the footer
@@ -629,21 +631,39 @@ impl<D: PickerDelegate> Picker<D> {
             persistence::try_load_shape(D::name(), preview.as_ref().map(|p| p.layout), cx)
                 .log_err()
                 .flatten();
+        let persisted_below_shape = if !has_preview {
+            None
+        } else if preview.as_ref().map(|p| p.layout) == Some(preview::Layout::Below) {
+            persisted_shape
+        } else {
+            persistence::try_load_shape(D::name(), preview::Layout::Below, cx)
+                .log_err()
+                .flatten()
+        };
         // Every picker opens at the standard "simple" size: a fixed width and a
         // standard max height it shrinks below when there's little content.
         // Showing a preview expands it to the larger "telescope" size (see
         // `default_shape_for_layout`).
         let default_shape = shape::Centered::simple();
+        let preview_right_shape = shape::Centered::right();
+        let preview_below_shape = shape::Centered::below();
         let initial_layout = preview
             .as_ref()
             .map(|p| p.layout)
             .unwrap_or(preview::Layout::Hidden);
+        let initial_shape = match initial_layout {
+            preview::Layout::Hidden => default_shape,
+            preview::Layout::Right => preview_right_shape,
+            preview::Layout::Below => preview_below_shape,
+        };
+        let forced_below_shape = persisted_below_shape
+            .unwrap_or_else(|| shape::Shape::HorizontallyCentered(preview_below_shape));
         let mut size_bounds = shape::SizeBounds::default();
         // For a plain picker the whole-picker minimum is just its opening width,
         // so it can't be resized/clamped narrower than it opens. Preview pickers
         // keep the standard per-pane minimums.
-        if !has_preview && let Some(width) = default_shape.width.as_rems() {
-            size_bounds.min_results.width = width;
+        if !has_preview {
+            size_bounds.min_results.width = default_shape.width;
         }
         let mut this = Self {
             delegate,
@@ -654,13 +674,14 @@ impl<D: PickerDelegate> Picker<D> {
             select_instead_of_open: false,
             preview,
             shape_loaded_from_persistence: persisted_shape.is_some(),
-            shape: persisted_shape.unwrap_or_else(|| {
-                shape::Shape::HorizontallyCentered(default_shape_for_layout(
-                    default_shape,
-                    initial_layout,
-                ))
-            }),
+            shape: persisted_shape
+                .unwrap_or_else(|| shape::Shape::HorizontallyCentered(initial_shape)),
             default_shape,
+            preview_right_shape,
+            preview_below_shape,
+            forced_below_shape,
+            forced_below_shape_loaded_from_persistence: persisted_below_shape.is_some(),
+            head_height: PICKER_HEAD_HEIGHT,
             show_scrollbar: false,
             presentation: Presentation::Modal {
                 resizable: has_preview,
@@ -672,6 +693,7 @@ impl<D: PickerDelegate> Picker<D> {
             reopenable: true,
             panel_preview_position: PanelPreviewPosition::default(),
             shell_style: false,
+            without_list_padding: false,
         };
         // give delegate the initial preview layout
         this.delegate
@@ -712,10 +734,8 @@ impl<D: PickerDelegate> Picker<D> {
         }
         // A plain picker's whole-picker minimum tracks its opening width. Preview
         // pickers keep the standard per-pane minimums.
-        if self.preview.is_none()
-            && let Some(rems) = width.as_rems()
-        {
-            self.size_bounds.min_results.width = rems;
+        if self.preview.is_none() {
+            self.size_bounds.min_results.width = width;
         }
         self
     }
@@ -724,6 +744,49 @@ impl<D: PickerDelegate> Picker<D> {
     /// the list's edges and a footer that is one quiet line. The delegate draws rows of 30 px.
     pub fn shell_style(mut self) -> Self {
         self.shell_style = true;
+        self.preview_right_shape = shape::Centered::shell_right();
+        self.preview_below_shape = shape::Centered::shell_below();
+        if !self.shape_loaded_from_persistence {
+            let layout = self.preview_layout().unwrap_or(preview::Layout::Hidden);
+            self.shape = shape::Shape::HorizontallyCentered(self.default_shape_for_layout(layout));
+        }
+        if !self.forced_below_shape_loaded_from_persistence {
+            self.forced_below_shape = shape::Shape::HorizontallyCentered(self.preview_below_shape);
+        }
+        self
+    }
+
+    pub fn head_height(mut self, height: Pixels) -> Self {
+        self.head_height = height;
+        self
+    }
+
+    fn default_shape_for_layout(&self, layout: preview::Layout) -> shape::Centered {
+        match layout {
+            preview::Layout::Hidden => self.default_shape,
+            preview::Layout::Right => self.preview_right_shape,
+            preview::Layout::Below => self.preview_below_shape,
+        }
+    }
+
+    pub(crate) fn shape_for_rendered_layout(
+        &self,
+        layout: Option<preview::Layout>,
+    ) -> shape::Shape {
+        if self.is_forced_below(layout) {
+            self.forced_below_shape
+        } else {
+            self.shape
+        }
+    }
+
+    fn is_forced_below(&self, layout: Option<preview::Layout>) -> bool {
+        self.preview_layout() == Some(preview::Layout::Right)
+            && layout == Some(preview::Layout::Below)
+    }
+
+    pub fn without_list_padding(mut self) -> Self {
+        self.without_list_padding = true;
         self
     }
 
@@ -736,6 +799,9 @@ impl<D: PickerDelegate> Picker<D> {
         self.default_shape.height = height;
         if self.live_shape_is_hidden_default() {
             self.shape.set_initial_height(height);
+        }
+        if self.preview.is_none() {
+            self.size_bounds.min_results.height = height;
         }
         self
     }
@@ -763,6 +829,14 @@ impl<D: PickerDelegate> Picker<D> {
 
     fn is_panel(&self) -> bool {
         matches!(self.presentation, Presentation::Panel)
+    }
+
+    pub(crate) fn surface_border(&self) -> Pixels {
+        if self.draws_own_container() {
+            PICKER_SURFACE_BORDER
+        } else {
+            gpui::px(0.)
+        }
     }
 
     pub fn show_scrollbar(mut self, show_scrollbar: bool) -> Self {
@@ -1066,7 +1140,7 @@ impl<D: PickerDelegate> Picker<D> {
     }
 
     pub fn cancel(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
-        if self.delegate.should_dismiss() {
+        if self.delegate.should_dismiss() && self.delegate.cancel(window, cx) {
             self.select_instead_of_open = false;
             self.delegate.clear_selection(cx);
             self.delegate.dismissed(window, cx);
@@ -1444,217 +1518,6 @@ impl<D: PickerDelegate> Picker<D> {
         }
     }
 
-    fn render_element(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        ix: usize,
-    ) -> impl IntoElement + use<D> {
-        let item_bounds = self.item_bounds.clone();
-        let selectable =
-            ix < self.delegate.match_count() && self.delegate.can_select(ix, window, cx);
-
-        let supports_multi_select = self.delegate.supports_multi_select();
-        let is_multi_selected = supports_multi_select && self.delegate.is_item_selected(ix);
-        let multi_select_active = supports_multi_select && self.select_instead_of_open;
-
-        let item_with_checkbox = if multi_select_active && selectable {
-            let checkbox = self
-                .render_multi_select_indicator(ix, is_multi_selected, cx)
-                .into_any_element();
-            self.delegate.render_match_with_checkbox(
-                ix,
-                ix == self.delegate.selected_index(),
-                checkbox,
-                window,
-                cx,
-            )
-        } else {
-            None
-        };
-
-        let use_fallback_indicator =
-            multi_select_active && selectable && item_with_checkbox.is_none();
-        let focus_handle = self.focus_handle(cx);
-
-        div()
-            .id(("item", ix))
-            .when(selectable, |this| this.cursor_pointer())
-            .when(use_fallback_indicator, |this| {
-                this.hover(|s| s.bg(cx.theme().colors().ghost_element_hover))
-            })
-            .when(multi_select_active && selectable, |this| {
-                this.tooltip(Tooltip::element(move |_window, cx| {
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .child(KeyBinding::for_action_in(
-                                    &MultiSelectNext,
-                                    &focus_handle,
-                                    cx,
-                                ))
-                                .child(Label::new("Select")),
-                        )
-                        .child(Divider::vertical())
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .child(KeyBinding::for_action_in(&menu::Confirm, &focus_handle, cx))
-                                .child(Label::new("Open")),
-                        )
-                        .into_any_element()
-                }))
-            })
-            .child(
-                canvas(
-                    move |bounds, _window, _cx| {
-                        item_bounds.borrow_mut().insert(ix, bounds);
-                    },
-                    |_bounds, _state, _window, _cx| {},
-                )
-                .size_full()
-                .absolute()
-                .top_0()
-                .left_0(),
-            )
-            .when(!self.delegate.select_on_hover(), |this| {
-                this.on_mouse_down(MouseButton::Left, |_, window, _cx| {
-                    window.prevent_default();
-                })
-            })
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.handle_click(ix, event.modifiers().secondary(), window, cx)
-            }))
-            // As of this writing, GPUI intercepts `ctrl-[mouse-event]`s on macOS
-            // and produces right mouse button events. This matches platforms norms
-            // but means that UIs which depend on holding ctrl down (such as the tab
-            // switcher) can't be clicked on. Hence, this handler.
-            .on_mouse_up(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseUpEvent, window, cx| {
-                    // We specifically want to use the platform key here, as
-                    // ctrl will already be held down for the tab switcher.
-                    this.handle_click(ix, event.modifiers.platform, window, cx)
-                }),
-            )
-            .when(self.delegate.select_on_hover(), |this| {
-                this.on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
-                    if *hovered {
-                        this.set_hovered_index(ix, window, cx);
-                        cx.notify();
-                    }
-                }))
-            })
-            .map(|row| {
-                if let Some(item) = item_with_checkbox {
-                    row.child(item)
-                } else if supports_multi_select {
-                    row.child(
-                        h_flex()
-                            // Headers and separators cannot be part of the
-                            // selection, so they get no indicator.
-                            .when(use_fallback_indicator, |this| {
-                                this.child(self.render_multi_select_indicator(
-                                    ix,
-                                    is_multi_selected,
-                                    cx,
-                                ))
-                            })
-                            .children(self.delegate.render_match(
-                                ix,
-                                ix == self.delegate.selected_index(),
-                                window,
-                                cx,
-                            )),
-                    )
-                } else {
-                    row.children(self.delegate.render_match(
-                        ix,
-                        ix == self.delegate.selected_index(),
-                        window,
-                        cx,
-                    ))
-                }
-            })
-            .when(
-                self.delegate.separators_after_indices().contains(&ix),
-                |picker| {
-                    picker
-                        .border_color(cx.theme().colors().border_variant)
-                        .border_b_1()
-                        .py(px(-1.0))
-                },
-            )
-    }
-
-    fn render_multi_select_indicator(
-        &self,
-        ix: usize,
-        is_selected: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        Checkbox::new(("picker-multi-select-checkbox", ix), is_selected.into()).on_click(
-            cx.listener(move |this, _: &ui::ToggleState, window, cx| {
-                // Don't let the row's click handler also toggle the item.
-                cx.stop_propagation();
-                this.delegate.toggle_item_selected(ix, window, cx);
-                cx.notify();
-            }),
-        )
-    }
-
-    fn render_element_container(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        // When the picker shrinks to fit its content, the list infers its size
-        // from its items. When it fills its full height (preview visible), the
-        // list fills the available space.
-        let sizing_behavior = if self.fill_height() {
-            ListSizingBehavior::Auto
-        } else {
-            ListSizingBehavior::Infer
-        };
-        let popup_vertical_padding = if self.shell_style {
-            Some(SHELL_LIST_PADDING)
-        } else {
-            self.draws_own_container()
-                .then_some(ui::POPUP_LIST_METRICS.vertical_padding)
-        };
-
-        match &self.element_container {
-            ElementContainer::UniformList(scroll_handle) => uniform_list(
-                "candidates",
-                self.delegate.match_count(),
-                cx.processor(move |picker, visible_range: Range<usize>, window, cx| {
-                    visible_range
-                        .map(|ix| picker.render_element(window, cx, ix))
-                        .collect()
-                }),
-            )
-            .with_sizing_behavior(sizing_behavior)
-            .flex_grow_1()
-            .map(|this| match popup_vertical_padding {
-                Some(padding) => this.py(padding),
-                None => this.py_1(),
-            })
-            .track_scroll(&scroll_handle)
-            .into_any_element(),
-            ElementContainer::List(state) => list(
-                state.clone(),
-                cx.processor(|this, ix, window, cx| {
-                    this.render_element(window, cx, ix).into_any_element()
-                }),
-            )
-            .with_sizing_behavior(sizing_behavior)
-            .flex_grow_1()
-            .map(|this| match popup_vertical_padding {
-                Some(padding) => this.py(padding),
-                None => this.py(DynamicSpacing::Base04.rems(cx)),
-            })
-            .into_any_element(),
-        }
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub fn logical_scroll_top_index(&self) -> usize {
         match &self.element_container {
@@ -1669,11 +1532,16 @@ impl<D: PickerDelegate> Picker<D> {
         self.preview.as_ref().map(|p| p.layout)
     }
     fn is_auto_vertical(&self, window: &Window) -> bool {
+        let right_default_width = self
+            .default_shape_for_layout(preview::Layout::Right)
+            .width
+            .as_pixels(window)
+            + self.surface_border() * 2.;
         !self.is_panel()
             && self.preview_layout() == Some(preview::Layout::Right)
             && self
                 .size_bounds
-                .would_clamp_width_if_horizontal(&self.shape, window)
+                .would_clamp_width_if_horizontal(right_default_width, window)
     }
     /// To check whether we're rendering vertically instead of
     /// horizontally due to the auto override
@@ -1694,13 +1562,9 @@ impl<D: PickerDelegate> Picker<D> {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn results_width(&self, window: &Window) -> gpui::Pixels {
-        let layout = self
-            .preview_layout_rendered(window)
-            .unwrap_or(preview::Layout::Hidden);
-        let pos = self
-            .shape
-            .results_position_and_size(layout, &self.size_bounds, window);
-        pos.right - pos.left
+        let layout = self.preview_layout_rendered(window);
+        self.shape_for_rendered_layout(layout)
+            .width(layout, &self.size_bounds, window)
     }
 
     fn toggle_preview(&mut self, _: &TogglePreview, window: &mut Window, cx: &mut Context<Self>) {
@@ -1748,10 +1612,7 @@ impl<D: PickerDelegate> Picker<D> {
             .log_err()
             .flatten()
             .unwrap_or_else(|| {
-                shape::Shape::HorizontallyCentered(default_shape_for_layout(
-                    self.default_shape,
-                    layout,
-                ))
+                shape::Shape::HorizontallyCentered(self.default_shape_for_layout(layout))
             });
         self.delegate
             .preview_layout_changed(matches!(layout, preview::Layout::Right));
@@ -1761,6 +1622,9 @@ impl<D: PickerDelegate> Picker<D> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod preview_tests;
 
 impl<D: PickerDelegate> EventEmitter<DismissEvent> for Picker<D> {}
 impl<D: PickerDelegate> ModalView for Picker<D> {}

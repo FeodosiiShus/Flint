@@ -20,7 +20,7 @@ pub const PROGRESS_RING_STROKE: Pixels = px(2.);
 pub const BANNER_FILL_OPACITY: f32 = 0.1;
 pub const BANNER_PADDING_X: Pixels = px(12.);
 pub const BANNER_PADDING_Y: Pixels = px(8.);
-pub const BANNER_ACTION_GAP: Pixels = px(12.);
+pub const BANNER_ACTION_GAP: Pixels = px(8.);
 
 pub const CHIP_HEIGHT: Pixels = px(18.);
 

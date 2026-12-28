@@ -284,17 +284,14 @@ impl<M: ManagedView> PopoverMenu<M> {
             }))
     }
 
-    fn resolved_offset(&self, window: &mut Window) -> Point<Pixels> {
-        self.offset.unwrap_or_else(|| {
-            // Default offset = 4px padding + 1px border
-            let offset = rems_from_px(5_f32) * window.rem_size();
-            match self.anchor {
-                Anchor::TopRight | Anchor::BottomRight | Anchor::RightCenter => {
-                    point(offset, px(0.))
-                }
-                Anchor::TopLeft | Anchor::BottomLeft | Anchor::LeftCenter => point(-offset, px(0.)),
-                Anchor::TopCenter | Anchor::BottomCenter => point(px(0.), px(0.)),
+    fn resolved_offset(&self) -> Point<Pixels> {
+        self.offset.unwrap_or(match self.anchor {
+            Anchor::TopLeft | Anchor::TopCenter | Anchor::TopRight => point(px(0.), px(4.)),
+            Anchor::BottomLeft | Anchor::BottomCenter | Anchor::BottomRight => {
+                point(px(0.), px(-4.))
             }
+            Anchor::LeftCenter => point(px(4.), px(0.)),
+            Anchor::RightCenter => point(px(-4.), px(0.)),
         })
     }
 }
@@ -309,7 +306,7 @@ struct CrampedSideMenu {
 
 impl CrampedSideMenu {
     fn placement(&self, menu_width: Pixels, viewport_width: Pixels) -> (Anchor, Point<Pixels>) {
-        let right_side_start = self.attach_point.x + self.offset.x * 2.;
+        let right_side_start = self.attach_point.x + self.offset.x;
         let room_on_the_right = viewport_width - right_side_start;
         let room_on_the_left = right_side_start - self.left_side_distance;
         if menu_width <= room_on_the_right || room_on_the_left <= room_on_the_right {
@@ -360,7 +357,8 @@ impl Element for CrampedSideMenu {
         let (anchor, position) = self.placement(bounds.size.width, window.viewport_size().width);
         self.anchored = mem::replace(&mut self.anchored, anchored())
             .anchor(anchor)
-            .position(position + self.offset);
+            .offset(self.offset)
+            .position(position);
         self.anchored
             .prepaint(global_id, inspector_id, bounds, request_layout, window, cx)
     }
@@ -524,7 +522,7 @@ impl<M: ManagedView> Element for PopoverMenu<M> {
                     .map(|bounds| bounds.size.width)
                     .unwrap_or(px(0.));
                 let menu_element = element_state.menu.borrow().as_ref().map(|open_menu| {
-                    let offset = self.resolved_offset(window);
+                    let offset = self.resolved_offset();
                     let mut anchored = anchored()
                         .snap_to_window_with_margin(px(8.))
                         .anchor(self.anchor)
@@ -533,12 +531,12 @@ impl<M: ManagedView> Element for PopoverMenu<M> {
                         .child_bounds
                         .map(|child_bounds| child_bounds.corner(self.resolved_attach()));
                     if let Some(attach_point) = attach_point {
-                        anchored = anchored.position(attach_point + offset);
+                        anchored = anchored.position(attach_point);
                     }
                     let menu_container = div()
                         .occlude()
                         .when(self.fits_trigger, |this| {
-                            this.min_w(trigger_width.max(px(200.)))
+                            this.min_w(trigger_width.max(px(180.)))
                         })
                         .child(open_menu.menu.clone());
                     let anchored = anchored.child(menu_container);

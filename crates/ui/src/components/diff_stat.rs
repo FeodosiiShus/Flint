@@ -39,17 +39,21 @@ impl RenderOnce for DiffStat {
 
         h_flex()
             .id(self.id)
-            .gap_1()
-            .child(
-                Label::new(added_text(self.added))
-                    .color(Color::VersionControlAdded)
-                    .size(self.label_size),
-            )
-            .child(
-                Label::new(removed_text(self.removed))
-                    .color(Color::VersionControlDeleted)
-                    .size(self.label_size),
-            )
+            .gap(px(6.))
+            .when(self.added > 0, |this| {
+                this.child(
+                    Label::new(added_text(self.added))
+                        .color(Color::VersionControlAdded)
+                        .size(self.label_size),
+                )
+            })
+            .when(self.removed > 0, |this| {
+                this.child(
+                    Label::new(removed_text(self.removed))
+                        .color(Color::VersionControlDeleted)
+                        .size(self.label_size),
+                )
+            })
             .when_some(tooltip, |this, tooltip| {
                 this.tooltip(Tooltip::text(tooltip))
             })

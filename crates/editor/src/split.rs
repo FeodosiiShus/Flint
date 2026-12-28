@@ -10,7 +10,6 @@ use std::{
 use buffer_diff::{BufferDiff, BufferDiffSnapshot, DiffHunkStatus};
 use collections::HashMap;
 
-use fs::Fs;
 use gpui::{
     Action, AnyElement, Entity, EventEmitter, Focusable, Font, Pixels, Subscription, WeakEntity,
     canvas, prelude::*,
@@ -23,7 +22,7 @@ use multi_buffer::{
 };
 use project::Project;
 use rope::Point;
-use settings::{DiffViewStyle, SeedQuerySetting, Settings, SettingsStore, update_settings_file};
+use settings::{DiffViewStyle, SeedQuerySetting, Settings, SettingsStore};
 use text::{Bias, BufferId, OffsetRangeExt as _, Patch, ToPoint as _};
 
 use crate::{
@@ -31,7 +30,7 @@ use crate::{
     element::SplitSide,
     split_editor_view::{SplitEditorState, SplitEditorView},
 };
-use ui::{Toggleable as _, Tooltip, prelude::*, render_modifiers};
+use ui::prelude::*;
 use workspace::{
     ActivatePaneLeft, ActivatePaneRight, Item, ToolbarItemLocation, Workspace,
     item::{ItemBufferKind, ItemEvent, SaveOptions, TabContentParams},
@@ -44,7 +43,8 @@ use crate::{
     actions::{DisableBreakpoint, EditLogBreakpoint, EnableBreakpoint, ToggleBreakpoint},
     display_map::Companion,
 };
-use zed_actions::OpenSettingsAt;
+mod diff_style_controls;
+pub use diff_style_controls::DiffStyleControls;
 
 pub(crate) fn patches_for_lhs_range(
     rhs_snapshot: &MultiBufferSnapshot,
@@ -416,124 +416,6 @@ fn patch_for_excerpt(
 #[derive(Clone, Copy, PartialEq, Eq, Action, Default)]
 #[action(namespace = editor)]
 pub struct ToggleSplitDiff;
-
-/// Unified/split diff view toggle buttons, shared by the toolbars of every
-/// diff view (project diff, branch diff, solo diff) so they can't drift apart.
-#[derive(gpui::IntoElement)]
-pub struct DiffStyleControls {
-    splittable_editor: Entity<SplittableEditor>,
-}
-
-impl DiffStyleControls {
-    pub fn new(splittable_editor: Entity<SplittableEditor>) -> Self {
-        Self { splittable_editor }
-    }
-
-    fn set_diff_view_style(
-        splittable_editor: &Entity<SplittableEditor>,
-        diff_view_style: DiffViewStyle,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        update_settings_file(<dyn Fs>::global(cx), cx, move |settings, _| {
-            settings.editor.diff_view_style = Some(diff_view_style);
-        });
-
-        splittable_editor.update(cx, |editor, cx| {
-            if editor.diff_view_style() != diff_view_style {
-                editor.toggle_split(&ToggleSplitDiff, window, cx);
-            }
-        });
-    }
-}
-
-impl RenderOnce for DiffStyleControls {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl gpui::IntoElement {
-        let editor = self.splittable_editor.read(cx);
-        let diff_view_style = editor.diff_view_style();
-        let is_split_set = diff_view_style == DiffViewStyle::Split;
-        let is_split_pending = is_split_set && !editor.is_split();
-        let min_columns = EditorSettings::get_global(cx).minimum_split_diff_width as u32;
-
-        let split_icon = if is_split_pending {
-            IconName::DiffSplitAuto
-        } else {
-            IconName::DiffSplit
-        };
-
-        h_flex()
-            .gap_1()
-            .child(
-                IconButton::new("diff-style-unified", IconName::DiffUnified)
-                    .icon_size(IconSize::Small)
-                    .toggle_state(diff_view_style == DiffViewStyle::Unified)
-                    .tooltip(Tooltip::text("Unified"))
-                    .on_click({
-                        let splittable_editor = self.splittable_editor.clone();
-                        move |_, window, cx| {
-                            Self::set_diff_view_style(
-                                &splittable_editor,
-                                DiffViewStyle::Unified,
-                                window,
-                                cx,
-                            );
-                        }
-                    }),
-            )
-            .child(
-                IconButton::new("diff-style-split", split_icon)
-                    .icon_size(IconSize::Small)
-                    .toggle_state(is_split_set)
-                    .tooltip(Tooltip::element(move |_, cx| {
-                        let message = if is_split_pending {
-                            format!("Split when wider than {} columns", min_columns).into()
-                        } else {
-                            SharedString::new_static("Split")
-                        };
-
-                        v_flex()
-                            .child(message)
-                            .child(
-                                h_flex()
-                                    .gap_0p5()
-                                    .text_ui_sm(cx)
-                                    .text_color(Color::Muted.color(cx))
-                                    .children(render_modifiers(
-                                        &gpui::Modifiers::secondary_key(),
-                                        PlatformStyle::platform(),
-                                        None,
-                                        Some(TextSize::Small.pixels(cx).into()),
-                                        false,
-                                    ))
-                                    .child("click to change min width"),
-                            )
-                            .into_any_element()
-                    }))
-                    .on_click({
-                        let splittable_editor = self.splittable_editor.clone();
-                        move |_, window, cx| {
-                            if window.modifiers().secondary() {
-                                window.dispatch_action(
-                                    OpenSettingsAt {
-                                        path: "minimum_split_diff_width".to_string(),
-                                        target: None,
-                                    }
-                                    .boxed_clone(),
-                                    cx,
-                                );
-                            } else {
-                                Self::set_diff_view_style(
-                                    &splittable_editor,
-                                    DiffViewStyle::Split,
-                                    window,
-                                    cx,
-                                );
-                            }
-                        }
-                    }),
-            )
-    }
-}
 
 pub struct SplittableEditor {
     rhs_multibuffer: Entity<MultiBuffer>,
@@ -2704,6 +2586,106 @@ mod tests {
                 editor.check_invariants(quiesced, cx);
             });
         }
+    }
+
+    #[gpui::test]
+    async fn test_split_hairline_is_not_painted_over(cx: &mut gpui::TestAppContext) {
+        use gpui::prelude::*;
+
+        struct SplitEditorTestView {
+            editor: Entity<SplittableEditor>,
+        }
+
+        impl Render for SplitEditorTestView {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                self.editor.clone()
+            }
+        }
+
+        let (editor, cx) = init_test(cx, SoftWrap::None, DiffViewStyle::Split).await;
+        let base_text = "one\ntwo\nthree";
+        let current_text = "one\nTWO\nthree";
+        let (buffer, diff) = buffer_with_diff(base_text, current_text, cx);
+        let buffer_snapshot = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
+        diff.update(cx, |diff, cx| {
+            diff.recalculate_diff_sync(&buffer_snapshot, cx);
+        });
+        let diff_snapshot = diff.read_with(cx, |diff, cx| diff.snapshot(cx));
+        let ranges = diff_snapshot
+            .hunks(&buffer_snapshot)
+            .map(|hunk| hunk.range)
+            .collect::<Vec<_>>();
+        editor.update(cx, |editor, cx| {
+            editor.update_excerpts_for_path(PathKey::sorted(0), buffer, ranges, 1, diff, cx);
+        });
+        cx.run_until_parked();
+        assert!(editor.update(cx, |editor, _| editor.is_split()));
+
+        cx.simulate_resize(gpui::size(px(1200.), px(400.)));
+        let view = cx.replace_root_view(|_, _| SplitEditorTestView { editor });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| {
+            assert!(
+                view.editor.read(cx).is_split(),
+                "the window is wide enough for the split view"
+            );
+        });
+        cx.update(|window, cx| {
+            let scale = window.scale_factor();
+            let unscaled = |bounds: gpui::Bounds<gpui::ScaledPixels>| {
+                gpui::Bounds::new(
+                    gpui::point(
+                        px(bounds.origin.x.as_f32() / scale),
+                        px(bounds.origin.y.as_f32() / scale),
+                    ),
+                    gpui::size(
+                        px(bounds.size.width.as_f32() / scale),
+                        px(bounds.size.height.as_f32() / scale),
+                    ),
+                )
+            };
+            let separator = ui::separator_color(cx);
+            let quads = window.painted_quads();
+            let line_index = quads
+                .iter()
+                .position(|quad| {
+                    let bounds = unscaled(quad.bounds);
+                    quad.background == gpui::Background::from(separator)
+                        && bounds.size.width <= px(2.)
+                        && bounds.size.height > px(100.)
+                        && bounds.origin.x > px(500.)
+                        && bounds.origin.x < px(700.)
+                })
+                .expect("the split line is painted");
+            let line = unscaled(quads[line_index].bounds);
+            let x = line.origin.x + line.size.width * 0.75;
+            let y = line.origin.y + line.size.height * 0.8;
+            for quad in &quads[line_index + 1..] {
+                if !quad
+                    .background
+                    .as_solid()
+                    .is_some_and(|color| color.a >= 1.)
+                {
+                    continue;
+                }
+                let bounds = unscaled(quad.bounds);
+                let covers_x = x >= bounds.origin.x && x < bounds.origin.x + bounds.size.width;
+                let covers_y = y >= bounds.origin.y && y < bounds.origin.y + bounds.size.height;
+                assert!(
+                    !(covers_x && covers_y),
+                    "the split line is painted over by {:?}",
+                    quad.background
+                );
+            }
+        });
     }
 
     #[gpui::test]

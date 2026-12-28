@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use crate::prelude::*;
 use crate::{
-    DialogWidth, GLASS_BLUR_RADIUS, GLASS_TINT, SurfaceKind, SurfaceMaterial, glass_highlight,
+    BAR_BLUR_RADIUS, BAR_TINT, DIALOG_TINT_DARK, DIALOG_TINT_LIGHT, DialogWidth, GLASS_BLUR_RADIUS,
+    POPUP_TINT_DARK, POPUP_TINT_LIGHT, SurfaceKind, SurfaceMaterial, glass_highlight,
+    tooltip_shadow,
 };
 
 /// How far below the window top the modal layer places a centred dialog (`top_20`).
@@ -21,15 +23,13 @@ pub fn bar_is_glass(cx: &App) -> bool {
     !cx.should_reduce_transparency()
 }
 
-/// Fills `this` with the Liquid Glass material: a translucent surface over its blurred backdrop.
-/// Popups, dialogs and balloons all take it through [`glass_surface`], so their glass looks the
-/// same.
-fn glass_material<E: Styled>(this: E, fill: Hsla) -> E {
-    tinted_material(this, fill.opacity(GLASS_TINT))
-}
-
 fn tinted_material<E: Styled>(this: E, fill: Hsla) -> E {
     this.bg(fill).backdrop_blur(GLASS_BLUR_RADIUS)
+}
+
+fn bar_material<E: Styled>(this: E, fill: Hsla) -> E {
+    this.bg(fill.opacity(BAR_TINT))
+        .backdrop_blur(BAR_BLUR_RADIUS)
 }
 
 /// The colours content fills its areas with: a component is written to paint its panel, its
@@ -54,23 +54,36 @@ fn surface_fills(cx: &App) -> Arc<[Hsla]> {
     ])
 }
 
-/// The glass every glass surface shares: [`glass_material`] with the shadows of the surface and
-/// the specular rim along the top edge of Liquid Glass.
+/// The glass every glass surface shares: the translucent surface over its blurred backdrop, the
+/// shadows of the surface and the specular rim along the top edge of Liquid Glass.
 ///
-/// On a dark theme the surface is [`DARK_SURFACE_TINT`] dense, so that text behind it can't be
-/// read. It keeps the blur, which is what shows while the surface fades in.
+/// On a dark theme the surface is dense enough that text behind it can't be read. It keeps the
+/// blur, which is what shows while the surface fades in.
 ///
 /// Everything painted inside leaves the theme's surface colours transparent
 /// ([`Styled::glass_fills`]), so no panel, placeholder or editor has to know it lies on glass; a
 /// fill that has to hide what lies behind it says so with [`Styled::keep_glass_fill`].
-fn glass_surface<E: Styled>(this: E, fill: Hsla, mut shadows: Vec<BoxShadow>, cx: &App) -> E {
-    shadows.push(BoxShadow::new(px(0.), px(1.), glass_highlight()).inset());
-    let this = if cx.theme().appearance().is_light() {
-        glass_material(this, fill)
-    } else {
-        tinted_material(this, fill.opacity(DARK_SURFACE_TINT))
-    };
-    this.shadow(shadows).glass_fills(surface_fills(cx))
+fn glass_surface<E: Styled>(
+    this: E,
+    fill: Hsla,
+    kind: SurfaceKind,
+    mut shadows: Vec<BoxShadow>,
+    cx: &App,
+) -> E {
+    shadows.push(BoxShadow::new(px(0.), px(1.), glass_highlight(cx)).inset());
+    let is_light = cx.theme().appearance().is_light();
+    let tinted = tinted_material(this, fill.opacity(glass_tint(kind, is_light)));
+    tinted.shadow(shadows).glass_fills(surface_fills(cx))
+}
+
+fn glass_tint(kind: SurfaceKind, is_light: bool) -> f32 {
+    match kind {
+        SurfaceKind::Dialog if is_light => DIALOG_TINT_LIGHT,
+        SurfaceKind::Dialog => DARK_DIALOG_TINT,
+        SurfaceKind::Popup | SurfaceKind::Balloon if is_light => POPUP_TINT_LIGHT,
+        SurfaceKind::Popup | SurfaceKind::Balloon => DARK_SURFACE_TINT,
+        SurfaceKind::Tooltip => 1.,
+    }
 }
 
 /// The fill of a window with buttons, which on a dark theme is a shade darker than a menu.
@@ -83,32 +96,40 @@ pub fn dialog_fill(cx: &App) -> Hsla {
     }
 }
 
-/// How much of a floating surface of a dark theme is its own colour. The rest is the blurred
+/// How much of a popup or a balloon of a dark theme is its own colour. The rest is the blurred
 /// backdrop, on the one platform that draws it in a window.
 pub const DARK_SURFACE_TINT: f32 = if cfg!(target_os = "macos") {
-    GLASS_TINT
+    POPUP_TINT_DARK
 } else {
     1.
 };
 
-/// On a dark theme the outline is lighter than the surface itself: the theme's
-/// `border_variant` hardly shows around it.
+const DARK_DIALOG_TINT: f32 = if cfg!(target_os = "macos") {
+    DIALOG_TINT_DARK
+} else {
+    1.
+};
+
+/// The outline of glass and of a card: light over a dark theme, dark over a light one.
 pub fn surface_border(cx: &App) -> Hsla {
-    let colors = cx.theme().colors();
     if cx.theme().appearance().is_light() {
-        colors.border_variant
+        gpui::black().opacity(LIGHT_SURFACE_BORDER)
     } else {
-        colors
-            .elevated_surface_background
-            .blend(gpui::white().opacity(DARK_SURFACE_BORDER_LIGHT))
+        gpui::white().opacity(DARK_SURFACE_BORDER)
     }
 }
 
-const DARK_SURFACE_BORDER_LIGHT: f32 = 0.08;
+const DARK_SURFACE_BORDER: f32 = 0.13;
+const LIGHT_SURFACE_BORDER: f32 = 0.12;
 
 fn surface<E: Styled + InteractiveElement>(this: E, kind: SurfaceKind, cx: &App) -> E {
     let standard = kind.standard();
     let colors = cx.theme().colors();
+    let shadows = if kind == SurfaceKind::Tooltip {
+        tooltip_shadow(cx)
+    } else {
+        standard.elevation.shadow(cx)
+    };
     let this = this
         .debug_selector(|| kind.debug_selector().to_string())
         .rounded(standard.corner_radius)
@@ -121,9 +142,9 @@ fn surface<E: Styled + InteractiveElement>(this: E, kind: SurfaceKind, cx: &App)
         }
     };
     if surface_is_glass(kind, cx) {
-        glass_surface(this, fill, standard.elevation.shadow(cx), cx)
+        glass_surface(this, fill, kind, shadows, cx)
     } else {
-        this.bg(fill).shadow(standard.elevation.shadow(cx))
+        this.bg(fill).shadow(shadows)
     }
 }
 
@@ -142,7 +163,7 @@ pub trait StyledSurface: Styled + InteractiveElement + Sized {
         let margin = SurfaceKind::Dialog.standard().viewport_margin;
         let fitted = SurfaceKind::Dialog.fit_to_viewport(
             gpui::size(
-                width.pixels(window.rem_size()),
+                width.pixels(),
                 (viewport.height - DIALOG_TOP_OFFSET - margin).max(px(0.)),
             ),
             viewport,
@@ -175,7 +196,7 @@ pub trait StyledSurface: Styled + InteractiveElement + Sized {
         if !bar_is_glass(cx) {
             return self.bg(fill);
         }
-        glass_material(self, fill)
+        bar_material(self, fill)
     }
 }
 

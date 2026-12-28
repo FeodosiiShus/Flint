@@ -2,11 +2,14 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 2815 lines")
 )]
+mod git_indicator;
+mod removal_prompt;
+
 use super::*;
 use crate::project_panel_tests::init_test;
 use collections::HashMap;
 use git::status::TrackedSummary;
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{TestAppContext, VisualTestContext, hsla};
 use project::{Entry, EntryKind, FakeFs, GitEntry, Project, ProjectEntryId};
 use serde_json::{Value, json};
 use settings::{ProjectPanelSortMode, ProjectPanelSortOrder, SettingsStore};
@@ -170,19 +173,19 @@ macro_rules! control_left_cases {
 }
 
 control_left_cases! {
-    control_left_compact_depth_four_with_ten_px_indent: UiDensity::Compact, 10., 4, 55.;
-    control_left_compact_depth_five_with_zero_indent: UiDensity::Compact, 0., 5, 15.;
-    control_left_compact_depth_two_with_fractional_indent: UiDensity::Compact, 12.5, 2, 40.;
-    control_left_default_depth_three_with_twelve_px_indent: UiDensity::Default, 12., 3, 51.;
-    control_left_default_depth_four_with_twelve_px_indent: UiDensity::Default, 12., 4, 63.;
-    control_left_default_depth_five_with_six_px_indent: UiDensity::Default, 6., 5, 45.;
-    control_left_comfortable_depth_zero_with_eight_px_indent: UiDensity::Comfortable, 8., 0, 15.;
-    control_left_comfortable_depth_one_with_eight_px_indent: UiDensity::Comfortable, 8., 1, 23.;
-    control_left_comfortable_depth_two_with_eight_px_indent: UiDensity::Comfortable, 8., 2, 31.;
-    control_left_comfortable_depth_three_with_sixteen_px_indent: UiDensity::Comfortable, 16., 3, 63.;
-    control_left_default_depth_zero_with_zero_indent: UiDensity::Default, 0., 0, 15.;
-    control_left_default_depth_one_with_zero_indent: UiDensity::Default, 0., 1, 15.;
-    control_left_compact_depth_ten_with_ten_px_indent: UiDensity::Compact, 10., 10, 115.;
+    control_left_compact_depth_four_with_ten_px_indent: UiDensity::Compact, 10., 4, 56.;
+    control_left_compact_depth_five_with_zero_indent: UiDensity::Compact, 0., 5, 16.;
+    control_left_compact_depth_two_with_fractional_indent: UiDensity::Compact, 12.5, 2, 41.;
+    control_left_default_depth_three_with_twelve_px_indent: UiDensity::Default, 12., 3, 52.;
+    control_left_default_depth_four_with_twelve_px_indent: UiDensity::Default, 12., 4, 64.;
+    control_left_default_depth_five_with_six_px_indent: UiDensity::Default, 6., 5, 46.;
+    control_left_comfortable_depth_zero_with_eight_px_indent: UiDensity::Comfortable, 8., 0, 16.;
+    control_left_comfortable_depth_one_with_eight_px_indent: UiDensity::Comfortable, 8., 1, 24.;
+    control_left_comfortable_depth_two_with_eight_px_indent: UiDensity::Comfortable, 8., 2, 32.;
+    control_left_comfortable_depth_three_with_sixteen_px_indent: UiDensity::Comfortable, 16., 3, 64.;
+    control_left_default_depth_zero_with_zero_indent: UiDensity::Default, 0., 0, 16.;
+    control_left_default_depth_one_with_zero_indent: UiDensity::Default, 0., 1, 16.;
+    control_left_compact_depth_ten_with_ten_px_indent: UiDensity::Compact, 10., 10, 116.;
 }
 
 macro_rules! entry_height_cases {
@@ -207,18 +210,18 @@ entry_height_cases! {
 }
 
 #[test]
-fn guide_left_compact_is_twenty_three() {
-    assert_eq!(metrics_compact().guide_left(), px(23.));
+fn guide_left_compact_is_twenty_four() {
+    assert_eq!(metrics_compact().guide_left(), px(24.));
 }
 
 #[test]
-fn guide_left_default_is_twenty_three() {
-    assert_eq!(metrics_default().guide_left(), px(23.));
+fn guide_left_default_is_twenty_four() {
+    assert_eq!(metrics_default().guide_left(), px(24.));
 }
 
 #[test]
-fn guide_left_comfortable_is_twenty_three() {
-    assert_eq!(metrics_comfortable().guide_left(), px(23.));
+fn guide_left_comfortable_is_twenty_four() {
+    assert_eq!(metrics_comfortable().guide_left(), px(24.));
 }
 
 #[test]
@@ -240,18 +243,18 @@ fn guide_left_matches_half_icon_past_inset_for_comfortable() {
 }
 
 #[test]
-fn end_slot_padding_compact_is_twelve() {
-    assert_eq!(metrics_compact().end_slot_padding(), px(12.));
+fn end_slot_padding_compact_is_sixteen() {
+    assert_eq!(metrics_compact().end_slot_padding(), px(16.));
 }
 
 #[test]
-fn end_slot_padding_default_is_twelve() {
-    assert_eq!(metrics_default().end_slot_padding(), px(12.));
+fn end_slot_padding_default_is_sixteen() {
+    assert_eq!(metrics_default().end_slot_padding(), px(16.));
 }
 
 #[test]
-fn end_slot_padding_comfortable_is_twelve() {
-    assert_eq!(metrics_comfortable().end_slot_padding(), px(12.));
+fn end_slot_padding_comfortable_is_sixteen() {
+    assert_eq!(metrics_comfortable().end_slot_padding(), px(16.));
 }
 
 #[test]
@@ -718,36 +721,6 @@ fn status_summary(
     }
 }
 
-macro_rules! git_indicator_cases {
-    ($($name:ident: $status:expr, $expected:expr;)*) => {
-        $(
-            #[test]
-            fn $name() {
-                assert_eq!(git_status_indicator($status), $expected);
-            }
-        )*
-    };
-}
-
-git_indicator_cases! {
-    git_indicator_empty_is_none: GitSummary::UNCHANGED, None;
-    git_indicator_conflict_only: status_summary(0, 1, TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED), Some(("!", Color::Conflict));
-    git_indicator_untracked_only: status_summary(1, 0, TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED), Some(("U", Color::Created));
-    git_indicator_worktree_added_is_none: status_summary(0, 0, TrackedSummary::ADDED, TrackedSummary::UNCHANGED), None;
-    git_indicator_worktree_modified: status_summary(0, 0, TrackedSummary::MODIFIED, TrackedSummary::UNCHANGED), Some(("M", Color::Modified));
-    git_indicator_worktree_deleted: status_summary(0, 0, TrackedSummary::DELETED, TrackedSummary::UNCHANGED), Some(("D", Color::Deleted));
-    git_indicator_index_added: status_summary(0, 0, TrackedSummary::UNCHANGED, TrackedSummary::ADDED), Some(("A", Color::Created));
-    git_indicator_index_modified: status_summary(0, 0, TrackedSummary::UNCHANGED, TrackedSummary::MODIFIED), Some(("M", Color::Modified));
-    git_indicator_index_deleted: status_summary(0, 0, TrackedSummary::UNCHANGED, TrackedSummary::DELETED), Some(("D", Color::Deleted));
-    git_indicator_conflict_beats_untracked: status_summary(2, 2, TrackedSummary::MODIFIED, TrackedSummary::ADDED), Some(("!", Color::Conflict));
-    git_indicator_untracked_beats_worktree_deleted: status_summary(1, 0, TrackedSummary::DELETED, TrackedSummary::ADDED), Some(("U", Color::Created));
-    git_indicator_worktree_deleted_beats_modified: status_summary(0, 0, TrackedSummary { added: 1, modified: 3, deleted: 1 }, TrackedSummary::ADDED), Some(("D", Color::Deleted));
-    git_indicator_worktree_modified_beats_index_deleted: status_summary(0, 0, TrackedSummary::MODIFIED, TrackedSummary::DELETED), Some(("M", Color::Modified));
-    git_indicator_index_deleted_beats_index_modified: status_summary(0, 0, TrackedSummary::UNCHANGED, TrackedSummary { added: 1, modified: 2, deleted: 1 }), Some(("D", Color::Deleted));
-    git_indicator_index_modified_beats_index_added: status_summary(0, 0, TrackedSummary::UNCHANGED, TrackedSummary { added: 3, modified: 1, deleted: 0 }), Some(("M", Color::Modified));
-    git_indicator_worktree_deleted_ignores_index_added: status_summary(0, 0, TrackedSummary::DELETED, TrackedSummary::ADDED), Some(("D", Color::Deleted));
-}
-
 fn sort_entry(path: &str, kind: EntryKind) -> Entry {
     Entry {
         id: ProjectEntryId::from_usize(0),
@@ -1038,142 +1011,6 @@ fn sort_same_directory_name_ties_match_keyword_order() {
             &ProjectPanelSortOrder::Default
         ),
         Ordering::Equal
-    );
-}
-
-fn prompt_message(kind: RemovalKind, names: &[&str], dirty: usize) -> RemovalPrompt {
-    ProjectPanel::build_removal_prompt(kind, names, dirty)
-}
-
-#[test]
-fn removal_prompt_single_trash_message_and_metadata() {
-    let prompt = prompt_message(RemovalKind::Trash, &["notes.txt"], 0);
-    assert_eq!(prompt.message, "Do you want to trash `notes.txt`?");
-    assert_eq!(prompt.detail, None);
-    assert_eq!(prompt.confirmation_label, "Trash");
-}
-
-#[test]
-fn removal_prompt_single_delete_message_and_metadata() {
-    let prompt = prompt_message(RemovalKind::Delete, &["notes.txt"], 0);
-    assert_eq!(
-        prompt.message,
-        "Are you sure you want to permanently delete `notes.txt`?"
-    );
-    assert_eq!(prompt.detail, Some("This cannot be undone."));
-    assert_eq!(prompt.confirmation_label, "Delete");
-}
-
-#[test]
-fn removal_prompt_two_files_lists_both() {
-    let prompt = prompt_message(RemovalKind::Delete, &["a.txt", "b.txt"], 0);
-    assert_eq!(
-        prompt.message,
-        "Are you sure you want to permanently delete the following 2 files?\n`a.txt`\n`b.txt`"
-    );
-    assert_eq!(prompt.confirmation_label, "Delete");
-}
-
-#[test]
-fn removal_prompt_ten_files_does_not_truncate() {
-    let names = [
-        "f1.txt", "f2.txt", "f3.txt", "f4.txt", "f5.txt", "f6.txt", "f7.txt", "f8.txt", "f9.txt",
-        "f10.txt",
-    ];
-    let prompt = prompt_message(RemovalKind::Trash, &names, 0);
-    assert!(prompt.message.contains("`f10.txt`"));
-    assert!(!prompt.message.contains("file not shown"));
-    assert!(!prompt.message.contains("files not shown"));
-}
-
-#[test]
-fn removal_prompt_eleven_files_truncates_one() {
-    let names = [
-        "f1.txt", "f2.txt", "f3.txt", "f4.txt", "f5.txt", "f6.txt", "f7.txt", "f8.txt", "f9.txt",
-        "f10.txt", "f11.txt",
-    ];
-    let prompt = prompt_message(RemovalKind::Trash, &names, 0);
-    assert!(prompt.message.ends_with(".. 1 file not shown"));
-    assert!(!prompt.message.contains("`f11.txt`"));
-}
-
-#[test]
-fn removal_prompt_twelve_files_truncates_multiple() {
-    let names = [
-        "f1.txt", "f2.txt", "f3.txt", "f4.txt", "f5.txt", "f6.txt", "f7.txt", "f8.txt", "f9.txt",
-        "f10.txt", "f11.txt", "f12.txt",
-    ];
-    let prompt = prompt_message(RemovalKind::Delete, &names, 0);
-    assert!(prompt.message.ends_with(".. 2 files not shown"));
-    assert!(prompt.message.contains("the following 12 files?"));
-}
-
-#[test]
-fn removal_prompt_single_dirty_file_explains_lost_changes() {
-    let prompt = prompt_message(RemovalKind::Trash, &["dirty.rs"], 1);
-    assert_eq!(
-        prompt.message,
-        "Do you want to trash `dirty.rs`?\n\nIt has unsaved changes, which will be lost."
-    );
-}
-
-#[test]
-fn removal_prompt_multiple_files_one_dirty_uses_plural_wording() {
-    let prompt = prompt_message(RemovalKind::Trash, &["a.rs", "b.rs"], 1);
-    assert!(
-        prompt
-            .message
-            .ends_with("\n\n1 of these has unsaved changes, which will be lost.")
-    );
-}
-
-#[test]
-fn removal_prompt_multiple_files_many_dirty_counts_them() {
-    let prompt = prompt_message(RemovalKind::Trash, &["a.rs", "b.rs", "c.rs"], 3);
-    assert!(
-        prompt
-            .message
-            .ends_with("\n\n3 of these have unsaved changes, which will be lost.")
-    );
-}
-
-#[test]
-fn removal_prompt_single_file_with_two_dirty_count_uses_generic_wording() {
-    let prompt = prompt_message(RemovalKind::Trash, &["a.rs"], 2);
-    assert!(
-        prompt
-            .message
-            .ends_with("\n\n2 of these have unsaved changes, which will be lost.")
-    );
-}
-
-#[test]
-fn removal_prompt_single_name_preserves_multiple_spaces_in_code() {
-    let prompt = prompt_message(RemovalKind::Trash, &["two  words.txt"], 0);
-    assert_eq!(prompt.message, "Do you want to trash `two  words.txt`?");
-}
-
-#[test]
-fn removal_prompt_delete_keeps_detail_even_with_multiple_files() {
-    let prompt = prompt_message(RemovalKind::Delete, &["a", "b", "c"], 2);
-    assert_eq!(prompt.detail, Some("This cannot be undone."));
-    assert_eq!(prompt.confirmation_label, "Delete");
-    assert!(prompt.message.contains("2 of these have unsaved changes"));
-}
-
-#[test]
-fn removal_prompt_trash_has_no_detail_for_many_files() {
-    let prompt = prompt_message(RemovalKind::Trash, &["a", "b", "c", "d"], 0);
-    assert_eq!(prompt.detail, None);
-    assert_eq!(prompt.confirmation_label, "Trash");
-}
-
-#[test]
-fn removal_prompt_zero_names_lists_empty_group() {
-    let prompt = prompt_message(RemovalKind::Trash, &[] as &[&str], 0);
-    assert_eq!(
-        prompt.message,
-        "Do you want to trash the following 0 files?\n"
     );
 }
 
@@ -2806,10 +2643,10 @@ async fn deleting_a_folder_warns_about_unsaved_files_inside_it(cx: &mut TestAppC
     panel.update_in(cx, |panel, window, cx| {
         panel.delete(&Delete { skip_prompt: false }, window, cx)
     });
-    let (message, _) = cx.pending_prompt().expect("delete prompt");
+    let (message, detail) = cx.pending_prompt().expect("delete prompt");
+    assert_eq!(message, "Are you sure you want to permanently delete “b”?");
     assert_eq!(
-        message,
-        "Are you sure you want to permanently delete `b`?\n\n\
-         It has unsaved changes, which will be lost."
+        detail,
+        "This cannot be undone.\n\nIt has unsaved changes, which will be lost."
     );
 }

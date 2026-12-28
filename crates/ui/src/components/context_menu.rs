@@ -4,13 +4,13 @@
 )]
 use crate::{
     ButtonCommon, ButtonStyle, IconButtonShape, KeyBinding, ListItem, ListItemSpacing,
-    POPUP_MENU_METRICS, PopupRowMetrics, PopupRowStyle, SurfaceMotion, Tooltip, prelude::*,
+    POPUP_MENU_METRICS, POPUP_SURFACE_METRICS, PopupRowStyle, SurfaceMotion, Tooltip, prelude::*,
     utils::WithRemSize,
 };
 use gpui::{
     Action, Anchor, AnyElement, App, Bounds, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, Role, Size, Subscription, TaskExt, anchored, canvas, prelude::*, px, relative,
+    Focusable, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role,
+    Size, Subscription, TaskExt, anchored, canvas, prelude::*, px, relative,
 };
 use menu::{SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious};
 use std::{
@@ -25,7 +25,9 @@ use web_time::Instant;
 mod parts;
 mod preview;
 
-use parts::{empty_menu_row, entry_label, menu_separator};
+use parts::{
+    empty_menu_row, entry_label, menu_header, menu_row_content, menu_separator, menu_submenu_icon,
+};
 
 const MENU_WINDOW_MARGIN: Pixels = px(8.);
 
@@ -96,6 +98,8 @@ impl ContextMenuItem {
 pub struct ContextMenuEntry {
     toggle: Option<(IconPosition, bool)>,
     label: SharedString,
+    detail: Option<SharedString>,
+    danger: bool,
     icon: Option<IconName>,
     custom_icon_path: Option<SharedString>,
     custom_icon_svg: Option<SharedString>,
@@ -118,11 +122,13 @@ impl ContextMenuEntry {
         ContextMenuEntry {
             toggle: None,
             label: label.into(),
+            detail: None,
+            danger: false,
             icon: None,
             custom_icon_path: None,
             custom_icon_svg: None,
             icon_position: IconPosition::Start,
-            icon_size: IconSize::Small,
+            icon_size: IconSize::Medium,
             icon_color: None,
             handler: Rc::new(|_, _, _| {}),
             secondary_handler: None,
@@ -138,6 +144,16 @@ impl ContextMenuEntry {
 
     pub fn toggleable(mut self, toggle_position: IconPosition, toggled: bool) -> Self {
         self.toggle = Some((toggle_position, toggled));
+        self
+    }
+
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
         self
     }
 
@@ -519,13 +535,15 @@ impl ContextMenu {
         self.items.push(ContextMenuItem::Entry(ContextMenuEntry {
             toggle: None,
             label: label.into(),
+            detail: None,
+            danger: false,
             handler: Rc::new(move |_, window, cx| handler(window, cx)),
             secondary_handler: None,
             icon: None,
             custom_icon_path: None,
             custom_icon_svg: None,
             icon_position: IconPosition::End,
-            icon_size: IconSize::Small,
+            icon_size: IconSize::Medium,
             icon_color: None,
             action,
             disabled: false,
@@ -550,13 +568,15 @@ impl ContextMenu {
         self.items.push(ContextMenuItem::Entry(ContextMenuEntry {
             toggle: None,
             label: label.into(),
+            detail: None,
+            danger: false,
             handler: Rc::new(move |_, window, cx| handler(window, cx)),
             secondary_handler: None,
             icon: None,
             custom_icon_path: None,
             custom_icon_svg: None,
             icon_position: IconPosition::End,
-            icon_size: IconSize::Small,
+            icon_size: IconSize::Medium,
             icon_color: None,
             action,
             disabled: false,
@@ -581,13 +601,15 @@ impl ContextMenu {
         self.items.push(ContextMenuItem::Entry(ContextMenuEntry {
             toggle: None,
             label: label.into(),
+            detail: None,
+            danger: false,
             handler: Rc::new(move |_, window, cx| handler(window, cx)),
             secondary_handler: None,
             icon: None,
             custom_icon_path: None,
             custom_icon_svg: None,
             icon_position: IconPosition::End,
-            icon_size: IconSize::Small,
+            icon_size: IconSize::Medium,
             icon_color: None,
             action,
             disabled: false,
@@ -625,13 +647,15 @@ impl ContextMenu {
         self.items.push(ContextMenuItem::Entry(ContextMenuEntry {
             toggle: Some((position, toggled)),
             label: label.into(),
+            detail: None,
+            danger: false,
             handler: Rc::new(move |_, window, cx| handler(window, cx)),
             secondary_handler: None,
             icon: None,
             custom_icon_path: None,
             custom_icon_svg: None,
             icon_position: position,
-            icon_size: IconSize::Small,
+            icon_size: IconSize::Medium,
             icon_color: None,
             action,
             disabled,
@@ -729,6 +753,8 @@ impl ContextMenu {
                 None
             },
             label: label.into(),
+            detail: None,
+            danger: false,
             action: Some(action.boxed_clone()),
             handler: Rc::new(move |context, window, cx| {
                 if let Some(context) = &context {
@@ -741,7 +767,7 @@ impl ContextMenu {
             custom_icon_path: None,
             custom_icon_svg: None,
             icon_position: IconPosition::End,
-            icon_size: IconSize::Small,
+            icon_size: IconSize::Medium,
             icon_color: None,
             disabled,
             documentation_aside: None,
@@ -762,6 +788,8 @@ impl ContextMenu {
         self.items.push(ContextMenuItem::Entry(ContextMenuEntry {
             toggle: None,
             label: label.into(),
+            detail: None,
+            danger: false,
             action: Some(action.boxed_clone()),
             handler: Rc::new(move |context, window, cx| {
                 if let Some(context) = &context {
@@ -773,7 +801,7 @@ impl ContextMenu {
             icon: None,
             custom_icon_path: None,
             custom_icon_svg: None,
-            icon_size: IconSize::Small,
+            icon_size: IconSize::Medium,
             icon_position: IconPosition::End,
             icon_color: None,
             disabled,
@@ -799,6 +827,8 @@ impl ContextMenu {
         self.items.push(ContextMenuItem::Entry(ContextMenuEntry {
             toggle: None,
             label: label.into(),
+            detail: None,
+            danger: false,
             action: Some(action.boxed_clone()),
             handler: Rc::new(move |_, window, cx| {
                 handler(window, cx);
@@ -808,7 +838,7 @@ impl ContextMenu {
             icon: Some(IconName::ArrowUpRight),
             custom_icon_path: None,
             custom_icon_svg: None,
-            icon_size: IconSize::XSmall,
+            icon_size: IconSize::Medium,
             icon_position: IconPosition::End,
             icon_color: None,
             disabled: false,
@@ -1712,22 +1742,19 @@ impl ContextMenu {
                         menu_row_content(
                             reserve_icon_column,
                             icon.map(|icon_name| {
-                                Icon::new(icon_name)
-                                    .size(IconSize::Small)
-                                    .color(icon_color.unwrap_or(Color::Muted))
-                                    .into_any_element()
+                                menu_submenu_icon(icon_name, icon_color.unwrap_or(Color::Muted))
                             }),
                         )
                         .child(
                             h_flex()
                                 .flex_1()
                                 .min_w_0()
-                                .gap_2()
+                                .gap(px(8.))
                                 .justify_between()
                                 .child(entry_label(ix, label, Color::Default, true))
                                 .child(
                                     Icon::new(IconName::ChevronRight)
-                                        .size(IconSize::Small)
+                                        .size(IconSize::Medium)
                                         .color(Color::Muted),
                                 ),
                         ),
@@ -1775,8 +1802,8 @@ impl ContextMenu {
             .id(("submenu-container", ix))
             .absolute()
             .top(offset)
-            .when(flip_left, |this| this.right_full().mr_neg_0p5())
-            .when(!flip_left, |this| this.left_full().ml_neg_0p5())
+            .when(flip_left, |this| this.right_full().mr(px(4.)))
+            .when(!flip_left, |this| this.left_full().ml(px(4.)))
             .on_hover(cx.listener(|this, hovered, _, _| {
                 if *hovered {
                     this.hover_target = HoverTarget::Submenu;
@@ -1813,6 +1840,8 @@ impl ContextMenu {
         let ContextMenuEntry {
             toggle,
             label,
+            detail,
+            danger,
             handler,
             icon,
             custom_icon_path,
@@ -1845,16 +1874,12 @@ impl ContextMenu {
         let handler = handler.clone();
         let menu = cx.entity().downgrade();
 
-        let icon_color = if *disabled {
-            Color::Muted
-        } else if toggle.is_some() || !cx.theme().appearance().is_light() {
-            icon_color.unwrap_or(Color::Muted)
-        } else {
-            icon_color.unwrap_or(Color::Default)
-        };
+        let icon_color = icon_color.unwrap_or(Color::Muted);
 
         let label_color = if *disabled {
             Color::Disabled
+        } else if *danger {
+            Color::Custom(crate::danger_color(cx))
         } else {
             Color::Default
         };
@@ -1900,14 +1925,28 @@ impl ContextMenu {
             label_color,
             documentation_aside.is_none(),
         );
+        let label_with_detail = match detail {
+            Some(detail) => h_flex()
+                .min_w_0()
+                .gap(px(8.))
+                .child(label_text)
+                .child(
+                    Label::new(detail.clone())
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder)
+                        .truncate(),
+                )
+                .into_any_element(),
+            None => label_text,
+        };
         let label_element = match end_icon {
             Some(end_icon) => h_flex()
                 .min_w_0()
-                .gap_1p5()
-                .child(label_text)
+                .gap(px(8.))
+                .child(label_with_detail)
                 .child(end_icon)
                 .into_any_element(),
-            None => label_text,
+            None => label_with_detail,
         };
 
         let aside_trigger_bounds = self.aside_trigger_bounds.clone();
@@ -2069,7 +2108,7 @@ impl ContextMenu {
 
                                     div()
                                         .flex_none()
-                                        .ml_4()
+                                        .ml(px(16.))
                                         .child(binding.disabled(*disabled))
                                         .when(
                                             *disabled && documentation_aside.is_some(),
@@ -2276,53 +2315,6 @@ fn reserves_icon_column(items: &[ContextMenuItem]) -> bool {
     items.iter().any(ContextMenuItem::has_start_icon)
 }
 
-fn menu_icon_column(icon: Option<AnyElement>) -> Div {
-    h_flex()
-        .flex_none()
-        .w(POPUP_MENU_METRICS.icon_column_width)
-        .justify_center()
-        .children(icon)
-}
-
-fn menu_row_content(reserve_icon_column: bool, icon: Option<AnyElement>) -> Div {
-    h_flex()
-        .w_full()
-        .gap(POPUP_MENU_METRICS.icon_column_gap)
-        .when(reserve_icon_column, |this| {
-            this.child(menu_icon_column(icon))
-        })
-}
-
-fn menu_header(
-    header: SharedString,
-    end_slot: Option<AnyElement>,
-    reserve_icon_column: bool,
-) -> AnyElement {
-    let row = PopupRowMetrics::for_style(PopupRowStyle::Menu);
-    let row_content_inset = row.pill_inset_x + row.content_padding_x;
-    let icon_column_offset = if reserve_icon_column {
-        POPUP_MENU_METRICS.icon_column_width + POPUP_MENU_METRICS.icon_column_gap
-    } else {
-        px(0.)
-    };
-    h_flex()
-        .w_full()
-        .flex_none()
-        .min_h(row.row_height())
-        .pl(row_content_inset + icon_column_offset)
-        .pr(row_content_inset)
-        .gap_1()
-        .justify_between()
-        .child(
-            Label::new(header)
-                .size(LabelSize::Small)
-                .weight(FontWeight::SEMIBOLD)
-                .color(Color::Muted),
-        )
-        .children(end_slot)
-        .into_any_element()
-}
-
 impl Render for ContextMenu {
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2350,9 +2342,12 @@ impl Render for ContextMenu {
                         .or_else(|| self.submenu_trigger_bounds.get());
 
                     match (menu_bounds, trigger_bounds) {
-                        (Some(menu_bounds), Some(trigger_bounds)) => {
-                            Some(trigger_bounds.origin.y - menu_bounds.origin.y)
-                        }
+                        (Some(menu_bounds), Some(trigger_bounds)) => Some(
+                            trigger_bounds.origin.y
+                                - menu_bounds.origin.y
+                                - POPUP_SURFACE_METRICS.border_width
+                                - POPUP_MENU_METRICS.vertical_padding,
+                        ),
                         _ => None,
                     }
                 } else {
@@ -2386,7 +2381,7 @@ impl Render for ContextMenu {
                 .line_height(line_height)
                 .popup_surface(cx)
                 .w_full()
-                .p_2()
+                .p(px(11.))
                 .overflow_hidden()
                 .when(is_wide_window, |this| this.max_w_96())
                 .when(!is_wide_window, |this| this.max_w_48())
@@ -2421,8 +2416,8 @@ impl Render for ContextMenu {
                     v_flex()
                         .id("context-menu")
                         .role(Role::Menu)
-                        .max_h(vh(0.75, window))
-                        .max_w(window_size.width - MENU_WINDOW_MARGIN * 2.)
+                        .max_h(window_size.height - MENU_WINDOW_MARGIN * 2.)
+                        .max_w(px(560.).min(window_size.width - MENU_WINDOW_MARGIN * 2.))
                         .overflow_x_hidden()
                         .flex_shrink_0()
                         .child(menu_bounds_measure)
@@ -2430,7 +2425,7 @@ impl Render for ContextMenu {
                             this.w(width).overflow_x_hidden()
                         })
                         .when(self.fixed_width.is_none(), |this| {
-                            this.min_w(px(200.)).flex_1()
+                            this.min_w(px(180.)).flex_1()
                         })
                         .overflow_y_scroll()
                         .track_focus(&self.focus_handle(cx))
@@ -2540,10 +2535,10 @@ impl Render for ContextMenu {
                         h_flex()
                             .absolute()
                             .when(aside.side == DocumentationSide::Left, |el| {
-                                el.right_full().mr_1()
+                                el.right_full().mr(px(4.))
                             })
                             .when(aside.side == DocumentationSide::Right, |el| {
-                                el.left_full().ml_1()
+                                el.left_full().ml(px(4.))
                             })
                             .top(top)
                             .h(height)
@@ -2585,6 +2580,7 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::PopupRowMetrics;
     use std::time::Duration;
 
     fn focus_menu(menu: &Entity<ContextMenu>, cx: &mut VisualTestContext) {
@@ -2866,16 +2862,18 @@ mod tests {
         );
 
         let row = PopupRowMetrics::for_style(PopupRowStyle::Menu);
-        assert_eq!(row.pill_height, px(26.));
+        assert_eq!(row.pill_height, px(28.));
         assert_eq!(
             POPUP_MENU_METRICS.vertical_padding,
-            px(6.),
-            "PopupMenu.borderInsets top and bottom"
+            px(5.),
+            "5 px inside the 1 px outline"
         );
         assert_eq!(
-            POPUP_MENU_METRICS.vertical_padding + row.pill_inset_y,
-            px(7.),
-            "the first pill still starts 7 px below the border"
+            POPUP_MENU_METRICS.vertical_padding
+                + row.pill_inset_y
+                + POPUP_SURFACE_METRICS.border_width,
+            px(6.),
+            "the first pill starts 6 px from the outer edge"
         );
     }
     #[test]

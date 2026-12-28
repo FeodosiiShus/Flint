@@ -53,6 +53,7 @@ pub mod kiro;
 pub mod mentions;
 pub(crate) mod message_answer;
 pub mod message_queue;
+pub(crate) mod notice;
 pub mod omp;
 mod printed_text;
 mod retry;
@@ -63,6 +64,7 @@ mod text_search;
 mod transcript;
 pub(crate) mod transcript_tail;
 pub(crate) mod working_folder;
+pub use notice::NoticeKind;
 
 use activity::{
     Generated, Loading, MidTurnMessages, RunningTurn, SentMessage, estimated_argument_tokens,
@@ -137,7 +139,7 @@ pub enum ThreadEntry {
     Tool(ToolEntry),
     Notice {
         text: SharedString,
-        is_error: bool,
+        kind: NoticeKind,
     },
     TurnEnd(TurnStats),
     /// A subagent Claude Code or Codex runs as a child session, by its id in
@@ -2775,7 +2777,6 @@ impl AgentThread {
         self.entries.answer_images(index)
     }
 
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn finish_turn(&mut self, response: Result<schema::PromptResponse>, cx: &mut Context<Self>) {
         if response.is_err() && self.is_agent_gone() {
             // The connection's end follows, which says why and ends the rest.
@@ -2802,6 +2803,7 @@ impl AgentThread {
             self.options_have_changed = true;
         }
         let failed = response.is_err();
+        self.end_compacting_notices();
         self.followed_changes.fall_behind();
         self.last_turn_failed = failed;
         let prompt_entry = self.sent_messages.first().and_then(|sent| sent.entry);
@@ -2873,10 +2875,7 @@ impl AgentThread {
                     _ => None,
                 };
                 if let Some(notice) = notice {
-                    self.entries.push(ThreadEntry::Notice {
-                        text: notice.into(),
-                        is_error: false,
-                    });
+                    self.push_notice(notice, false);
                 }
                 if let Some(stats) = self.turn_stats(
                     &turn,
@@ -2888,9 +2887,9 @@ impl AgentThread {
                 }
             }
             Err(error) => {
-                let message = self
-                    .limit_reached(&error)
-                    .unwrap_or_else(|| format!("{error:#}"));
+                let limit = self.limit_reached(&error);
+                let is_limit = limit.is_some();
+                let message = limit.unwrap_or_else(|| format!("{error:#}"));
                 let waits_for_login =
                     sessions::is_auth_error(&message) && !self.features.auth_methods.is_empty();
                 // The next message would most likely fail the same way. A turn
@@ -2907,10 +2906,7 @@ impl AgentThread {
                 } else if !kiro_error_shown {
                     // Kiro already showed why the turn failed; its prompt error
                     // only repeats it as "Internal error".
-                    self.entries.push(ThreadEntry::Notice {
-                        text: message.into(),
-                        is_error: true,
-                    });
+                    self.push_failed_notice(message, is_limit);
                 }
             }
         }
@@ -3601,13 +3597,6 @@ impl AgentThread {
         self.change_option(&option_id, mode, Some("choosing the access mode"), cx)
     }
 
-    pub(crate) fn push_notice(&mut self, text: impl Into<SharedString>, is_error: bool) {
-        self.entries.push(ThreadEntry::Notice {
-            text: text.into(),
-            is_error,
-        });
-    }
-
     pub(crate) fn fail(&mut self, message: String, cx: &mut Context<Self>) {
         // A prompt that waits for a login is sent once the agent signs in.
         if !sessions::is_auth_error(&message) {
@@ -4283,8 +4272,9 @@ impl AgentThread {
                 .filter(|text| !text.is_empty())
         };
         match method {
-            "_omp/compaction/start" => self.push_notice("Compacting the conversation…", false),
+            "_omp/compaction/start" => self.push_compacting_notice(),
             "_omp/compaction/end" => {
+                self.end_compacting_notices();
                 if let Some(error) = text("errorMessage") {
                     self.push_notice(format!("Compacting failed: {error}"), true);
                 } else if params.get("aborted").and_then(Value::as_bool) == Some(true) {

@@ -8,6 +8,7 @@ mod new_tag_dialog;
 mod operations;
 mod presentation;
 mod reset_dialog;
+mod subject;
 #[cfg(test)]
 mod tests;
 
@@ -25,16 +26,18 @@ use git::{
 };
 use gpui::{
     Anchor, AnyElement, App, Bounds, ClickEvent, ClipboardItem, ContentMask, Context, Corners,
-    DismissEvent, DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable, Font, FontWeight,
-    Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollStrategy, SharedString,
-    Subscription, Task, TextAlign, TextRun, UniformListScrollHandle, WeakEntity, Window, actions,
-    anchored, canvas, deferred, fill, point, px, rgb, size, uniform_list,
+    DismissEvent, DragMoveEvent, Edges, Entity, EventEmitter, FocusHandle, Focusable, Font,
+    FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollStrategy,
+    SharedString, Subscription, Task, TextAlign, UniformListScrollHandle, WeakEntity, Window,
+    actions, anchored, canvas, deferred, fill, point, px, size, uniform_list,
 };
 use project::git_store::{CommitDataState, GitGraphEvent, Repository, RepositoryEvent};
 use settings::Settings as _;
-use theme::Appearance;
 use theme_settings::ThemeSettings;
-use ui::{Button, ContextMenu, GatedSurface as _, ReadyGate, Tooltip, WithScrollbar, prelude::*};
+use ui::{
+    Button, ContextMenu, EmptyState, GLASS_RADIUS_SMALL, GLASS_RADIUS_XSMALL, GatedSurface as _,
+    ReadyGate, Spinner, Tooltip, WithScrollbar, prelude::*, strong_text, window_fills,
+};
 use util::ResultExt as _;
 use workspace::Workspace;
 
@@ -48,8 +51,8 @@ use crate::git_log::{
 };
 use columns::{
     ColumnBounds, HASH_WIDTH_SAMPLE, MAX_ROWS_TO_CALCULATE_WIDTH, TEXT_HORIZONTAL_PADDING,
-    TEXT_LEFT_PADDING, column_gaps, data_width, is_dynamic, layout_columns, merge_widths,
-    persisted_width, reset_target, resizable_borders, resize_border, visible_columns,
+    TEXT_LEFT_PADDING, automatic_text_width, column_gaps, data_width, is_dynamic, layout_columns,
+    merge_widths, persisted_width, reset_target, resizable_borders, resize_border, visible_columns,
     without_width,
 };
 use context_menu::{CommitMenuRequest, MenuCommit};
@@ -60,6 +63,7 @@ use presentation::{
     reference_presentation, resolve_current_users, selected_row_type, short_hash,
     single_filtered_branch, subject_text, trim_hash_quotes,
 };
+use subject::{shape_subject, text_width};
 
 actions!(
     git_log_table,
@@ -87,24 +91,36 @@ const KEY_CONTEXT: &str = "GitLogTable";
 const LOG_ORDER: LogOrder = LogOrder::DateOrder;
 const UP_PRELOAD_COUNT: usize = 20;
 const DOWN_PRELOAD_COUNT: usize = 40;
-const MINIMUM_ROW_HEIGHT: Pixels = px(26.);
+const ROW_HEIGHT: Pixels = px(24.);
 // The current branch highlight is opaque; on glass it becomes a tint, or a log whose commits
 // are all on the current branch would cover the glass entirely.
 const GLASS_ROW_HIGHLIGHT_OPACITY: f32 = 0.5;
-const VERTICAL_PADDING: Pixels = px(7.);
-const SELECTION_INSET: Pixels = px(4.);
-const SELECTION_RADIUS: Pixels = px(4.);
+const ROW_HORIZONTAL_INSET: Pixels = px(8.);
+const ROW_BOTTOM_INSET: Pixels = px(8.);
+const SELECTION_RADIUS: Pixels = GLASS_RADIUS_SMALL;
 const SEARCH_MATCH_INSET: Pixels = px(2.);
-const SEARCH_MATCH_RADIUS: Pixels = px(2.5);
+const SEARCH_MATCH_RADIUS: Pixels = GLASS_RADIUS_XSMALL;
 const LABELS_RIGHT_PADDING: Pixels = px(4.);
-const DISPLAYED_MESSAGE_PART: Pixels = px(80.);
+const LABELS_GAP: Pixels = px(8.);
+const FOCUS_RING_WIDTH: Pixels = px(2.);
 const DEFAULT_COLUMN_WIDTH: Pixels = px(75.);
-const PROGRESS_STRIPE_HEIGHT: Pixels = px(2.);
+const SUBJECT_ROOM: Pixels = px(160.);
+const SHORT_SUBJECT_ROOM: Pixels = px(96.);
+/// Enough for one label with the number of the others.
+const LABELS_MINIMUM_ROOM: Pixels = px(40.);
+
+/// A label that overruns its room is left out rather than hiding the subject.
+fn labels_fit(labels_width: Pixels, text_and_labels_width: Pixels) -> bool {
+    labels_width <= labels_room(text_and_labels_width)
+        || text_and_labels_width - labels_width - LABELS_GAP >= SHORT_SUBJECT_ROOM
+}
+
+/// A third of the cell, and less where the subject would get too little.
+fn labels_room(text_and_labels_width: Pixels) -> Pixels {
+    let beside_subject = text_and_labels_width - SUBJECT_ROOM - LABELS_GAP;
+    (text_and_labels_width / 3.).min(beside_subject.max(LABELS_MINIMUM_ROOM))
+}
 const ERROR_TEXT_MAX_LENGTH: usize = 150;
-const SEARCH_MATCH_DARK: u32 = 0xBA9752;
-const SEARCH_MATCH_LIGHT: u32 = 0xFEE6B1;
-const SEARCH_MATCH_TEXT_DARK: u32 = 0x000000;
-const SEARCH_MATCH_TEXT_LIGHT: u32 = 0x323232;
 const LOADING_SUBJECT: &str = "Loading\u{2026}";
 const DEFAULT_STATUS: &str = "Changes log";
 const LOADING_STATUS: &str = "Loading commits\u{2026}";
@@ -135,13 +151,15 @@ struct DisplayedLog {
 struct TableColors {
     background: Hsla,
     foreground: Hsla,
+    strong_foreground: Hsla,
+    muted_foreground: Hsla,
+    placeholder_foreground: Hsla,
     selection: Hsla,
     inactive_selection: Hsla,
     unmatched: Hsla,
     current_branch: Hsla,
     reference: Hsla,
     search_match_background: Hsla,
-    search_match_foreground: Hsla,
     palette: GraphPalette,
 }
 
@@ -149,7 +167,9 @@ struct TableColors {
 struct FrameLayout {
     row_height: Pixels,
     font: Font,
+    buffer_font: Font,
     font_size: Pixels,
+    label_font_size: Pixels,
     columns: Vec<ColumnBounds>,
     colors: TableColors,
     label_style: RefLabelsStyle,
@@ -157,7 +177,7 @@ struct FrameLayout {
 
 #[derive(Clone, Copy)]
 struct RowStyle {
-    /// What the graph's rings and the ref label icons are drawn against.
+    /// What the graph's rings are drawn against.
     background: Hsla,
     /// What the row paints under itself: on glass a plain row leaves the glass showing and a
     /// highlighted one tints it.
@@ -165,12 +185,15 @@ struct RowStyle {
     foreground: Hsla,
     bold_author: bool,
     bold_all: bool,
+    quiet: bool,
+    focus_ring: Option<Hsla>,
     overlay: Option<(Hsla, SelectedRowType)>,
 }
 
 impl RowStyle {
     fn visible_background(&self) -> Hsla {
-        self.overlay.map_or(self.background, |(color, _)| color)
+        self.overlay
+            .map_or(self.background, |(color, _)| self.background.blend(color))
     }
 }
 
@@ -191,12 +214,6 @@ struct ScrollAnchor {
     /// A rebase or an amend can remove any of them.
     candidates: Vec<(Oid, Pixels)>,
     at_top: bool,
-}
-
-#[derive(Clone, Copy)]
-enum StatusAction {
-    Refresh,
-    Commit,
 }
 
 #[derive(Clone)]
@@ -240,7 +257,6 @@ pub(crate) struct CommitTable {
     table_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     cell_bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
     frame: Option<FrameLayout>,
-    labels_height: Cell<Pixels>,
     data_widths: HashMap<LogColumn, Pixels>,
     initialized_columns: HashSet<LogColumn>,
     /// Keeps the rows unseen until the columns that size themselves from the commits have been
@@ -311,7 +327,6 @@ impl CommitTable {
             table_bounds: Rc::new(Cell::new(None)),
             cell_bounds: Rc::new(RefCell::new(HashMap::default())),
             frame: None,
-            labels_height: Cell::new(Pixels::ZERO),
             data_widths: HashMap::default(),
             initialized_columns: HashSet::default(),
             rows_gate: None,
@@ -793,7 +808,7 @@ impl CommitTable {
     fn row_height(&self) -> Pixels {
         self.frame
             .as_ref()
-            .map_or(MINIMUM_ROW_HEIGHT, |frame| frame.row_height)
+            .map_or(ROW_HEIGHT, |frame| frame.row_height)
     }
 
     fn scroll_anchor(&self) -> Option<ScrollAnchor> {
@@ -1609,10 +1624,9 @@ impl CommitTable {
         let Some(column) = frame.columns.get(border) else {
             return;
         };
-        let table_left = self
-            .table_bounds
-            .get()
-            .map_or(Pixels::ZERO, |bounds| bounds.origin.x);
+        let table_left = self.table_bounds.get().map_or(Pixels::ZERO, |bounds| {
+            bounds.origin.x + ROW_HORIZONTAL_INSET
+        });
         self.column_resize = Some(ColumnResize {
             border,
             grab_offset: mouse_x - table_left - column.right(),
@@ -1631,10 +1645,9 @@ impl CommitTable {
         let Some(column) = resize.start_columns.get(resize.border) else {
             return;
         };
-        let table_left = self
-            .table_bounds
-            .get()
-            .map_or(Pixels::ZERO, |bounds| bounds.origin.x);
+        let table_left = self.table_bounds.get().map_or(Pixels::ZERO, |bounds| {
+            bounds.origin.x + ROW_HORIZONTAL_INSET
+        });
         let border_x = event.event.position.x - table_left - resize.grab_offset;
         let updates = resize_border(
             &resize.start_columns,
@@ -1682,37 +1695,31 @@ impl CommitTable {
     fn compute_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> FrameLayout {
         let theme_settings = ThemeSettings::get_global(cx);
         let font = theme_settings.ui_font.clone();
-        // IntelliJ's log table uses the 13 px label font and its reference labels one point less.
+        let buffer_font = theme_settings.buffer_font.clone();
         let font_size = TextSize::Default.pixels(cx);
         let label_font_size = font_size - px(1.);
-        let font_id = window.text_system().resolve_font(&font);
-        let text_height = font_height(window, font_id, font_size);
         let label_style = RefLabelsStyle {
             font: font.clone(),
             font_size: label_font_size,
             compact: self.app_properties.compact_references,
+            current_branch: self.ref_context.current_branch.clone(),
         };
-        if self
-            .frame
-            .as_ref()
-            .is_none_or(|frame| frame.label_style != label_style)
-        {
-            self.labels_height.set(Pixels::ZERO);
-        }
-        let raw_row_height = self
-            .labels_height
-            .get()
-            .max(text_height + VERTICAL_PADDING)
-            .max(MINIMUM_ROW_HEIGHT);
         let scale_factor = window.scale_factor();
-        let row_height = (raw_row_height * scale_factor).round() / scale_factor;
+        let row_height = (ROW_HEIGHT * scale_factor).round() / scale_factor;
         let colors = table_colors(cx);
-        let table_width = self
-            .table_bounds
-            .get()
-            .map_or_else(|| window.viewport_size().width, |bounds| bounds.size.width);
+        let table_width = self.table_bounds.get().map_or_else(
+            || window.viewport_size().width - ROW_HORIZONTAL_INSET * 2.,
+            |bounds| (bounds.size.width - ROW_HORIZONTAL_INSET * 2.).max(Pixels::ZERO),
+        );
         let visible = visible_columns(&self.app_properties.column_order);
-        self.update_data_widths(&visible, &font, font_size, window);
+        self.update_data_widths(
+            &visible,
+            &font,
+            font_size,
+            label_font_size,
+            &buffer_font,
+            window,
+        );
         let widths = self
             .live_widths
             .clone()
@@ -1728,7 +1735,9 @@ impl CommitTable {
         FrameLayout {
             row_height,
             font,
+            buffer_font,
             font_size,
+            label_font_size,
             columns,
             colors,
             label_style,
@@ -1740,6 +1749,8 @@ impl CommitTable {
         visible: &[LogColumn],
         font: &Font,
         font_size: Pixels,
+        label_font_size: Pixels,
+        buffer_font: &Font,
         window: &mut Window,
     ) {
         let mut results: Vec<(LogColumn, Pixels, bool)> = Vec::new();
@@ -1750,13 +1761,8 @@ impl CommitTable {
             let (leading, trailing) = column_gaps(index, visible.len());
             let gaps = leading + trailing;
             if *column == LogColumn::Hash {
-                let bold_font = Font {
-                    weight: FontWeight::BOLD,
-                    ..font.clone()
-                };
-                let width = text_width(HASH_WIDTH_SAMPLE, &bold_font, font_size, window)
-                    + TEXT_HORIZONTAL_PADDING
-                    + gaps;
+                let sample = text_width(HASH_WIDTH_SAMPLE, buffer_font, label_font_size, window);
+                let width = automatic_text_width(*column, sample) + TEXT_HORIZONTAL_PADDING + gaps;
                 results.push((*column, width, true));
                 continue;
             }
@@ -1783,11 +1789,21 @@ impl CommitTable {
                     unloaded += 1;
                     continue;
                 }
-                max_width = max_width.max(text_width(&format!("{text}*"), font, font_size, window));
+                let column_font_size = if *column == LogColumn::Date {
+                    label_font_size
+                } else {
+                    font_size
+                };
+                max_width = max_width.max(text_width(
+                    &format!("{text}*"),
+                    font,
+                    column_font_size,
+                    window,
+                ));
             }
             results.push((
                 *column,
-                data_width(max_width, gaps),
+                data_width(automatic_text_width(*column, max_width), gaps),
                 unloaded * 2 <= checked,
             ));
         }
@@ -1868,6 +1884,8 @@ impl CommitTable {
         let row_count = displayed.graph.row_count();
         let range = range.start.min(row_count)..range.end.min(row_count);
         let focused = self.focus_handle.contains_focused(window, cx);
+        let keyboard_focused = focused && window.last_input_was_keyboard();
+        let focus_ring_color = cx.theme().colors().border_focused;
         let selection_color = if focused {
             frame.colors.selection
         } else {
@@ -1906,9 +1924,14 @@ impl CommitTable {
             let hovered = self.hovered_row == Some(row);
             let on_glass = window.on_glass_surface();
             let mut background = frame.colors.background;
-            let mut row_fill = (!on_glass).then_some(background);
-            let mut foreground = frame.colors.foreground;
+            let mut row_fill = None;
+            let mut foreground = if selected {
+                frame.colors.strong_foreground
+            } else {
+                frame.colors.foreground
+            };
             let mut bold = false;
+            let mut quiet = false;
             if let Some(data) = &data {
                 if !selected
                     && contained_in_head
@@ -1926,12 +1949,15 @@ impl CommitTable {
                     && data.parents.len() >= 2
                 {
                     foreground = frame.colors.unmatched;
+                    quiet = true;
                 }
                 if let Some(identities) = &self.my_identities
                     && is_my_commit(data, identities)
                 {
                     bold = true;
                 }
+            } else {
+                foreground = frame.colors.placeholder_foreground;
             }
             let overlay = if selected {
                 let row_type = selected_row_type(
@@ -1948,12 +1974,16 @@ impl CommitTable {
             } else {
                 None
             };
+            let focus_ring = (keyboard_focused && self.lead.as_ref() == Some(&commit.sha))
+                .then_some(focus_ring_color);
             let style = RowStyle {
                 background,
                 fill: row_fill,
                 foreground,
                 bold_author: bold && author_visible,
                 bold_all: bold && !author_visible,
+                quiet,
+                focus_ring,
                 overlay,
             };
             let arrow_tooltip = hovered
@@ -2001,17 +2031,16 @@ impl CommitTable {
         let row_height = frame.row_height;
         let row_fill = style.fill;
         let overlay = style.overlay;
+        let focus_ring = style.focus_ring;
         let background_layer = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
                 if let Some(row_fill) = row_fill {
-                    window.paint_quad(fill(bounds, row_fill));
+                    let mut quad = fill(bounds, row_fill);
+                    quad.corner_radii = Corners::all(SELECTION_RADIUS);
+                    window.paint_quad(quad);
                 }
                 if let Some((color, row_type)) = overlay {
-                    let overlay_bounds = Bounds::from_corners(
-                        point(bounds.left() + SELECTION_INSET, bounds.top()),
-                        point(bounds.right() - SELECTION_INSET, bounds.bottom()),
-                    );
                     let top = if row_type.rounds_top() {
                         SELECTION_RADIUS
                     } else {
@@ -2022,13 +2051,20 @@ impl CommitTable {
                     } else {
                         Pixels::ZERO
                     };
-                    let mut quad = fill(overlay_bounds, color);
+                    let mut quad = fill(bounds, color);
                     quad.corner_radii = Corners {
                         top_left: top,
                         top_right: top,
                         bottom_right: bottom,
                         bottom_left: bottom,
                     };
+                    window.paint_quad(quad);
+                }
+                if let Some(ring) = focus_ring {
+                    let mut quad = fill(bounds, Hsla::transparent_black());
+                    quad.corner_radii = Corners::all(SELECTION_RADIUS);
+                    quad.border_widths = Edges::all(FOCUS_RING_WIDTH);
+                    quad.border_color = ring;
                     window.paint_quad(quad);
                 }
             },
@@ -2054,22 +2090,36 @@ impl CommitTable {
                 other => {
                     let text = self.column_text(other, &commit.sha, data.as_ref());
                     let bold = style.bold_all || (other == LogColumn::Author && style.bold_author);
-                    cells.push(
-                        div()
-                            .flex_none()
-                            .w(column.width)
-                            .h_full()
-                            .pl(column.leading_gap + TEXT_LEFT_PADDING)
-                            .pr(column.trailing_gap)
-                            .flex()
-                            .items_center()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_color(style.foreground)
-                            .when(bold, |this| this.font_weight(FontWeight::BOLD))
-                            .child(text)
-                            .into_any_element(),
-                    );
+                    let color = match other {
+                        LogColumn::Author if style.quiet => frame.colors.placeholder_foreground,
+                        LogColumn::Author => frame.colors.muted_foreground,
+                        LogColumn::Date | LogColumn::Hash => frame.colors.placeholder_foreground,
+                        _ => style.foreground,
+                    };
+                    let mut cell = div()
+                        .flex_none()
+                        .w(column.width)
+                        .h_full()
+                        .pl(column.leading_gap + TEXT_LEFT_PADDING)
+                        .pr(column.trailing_gap)
+                        .flex()
+                        .items_center()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_color(color)
+                        .when(bold, |this| this.font_weight(FontWeight::SEMIBOLD));
+                    match other {
+                        LogColumn::Date => cell = cell.text_size(frame.label_font_size),
+                        LogColumn::Hash => {
+                            cell = cell
+                                .font(frame.buffer_font.clone())
+                                .text_size(frame.label_font_size);
+                        }
+                        _ => {}
+                    }
+                    // The ellipsis needs a box that can be narrower than its text.
+                    let text = div().flex_1().min_w_0().truncate().child(text);
+                    cells.push(cell.child(text).into_any_element());
                 }
             }
         }
@@ -2123,70 +2173,31 @@ impl CommitTable {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let graph_width = graph_width(&print_elements, recommended_width, frame.row_height);
-        let subject = data
-            .map(|data| subject_text(&data.subject))
-            .unwrap_or_else(|| SharedString::new_static(LOADING_SUBJECT));
-        let match_ranges = data
-            .and_then(|_| self.filter.text_filter())
-            .map(|text_filter| text_filter.matching_ranges(&subject))
-            .unwrap_or_default();
-        let font = if style.bold_all {
-            Font {
-                weight: FontWeight::BOLD,
-                ..frame.font.clone()
-            }
-        } else {
-            frame.font.clone()
-        };
-        let runs = subject_runs(
-            &subject,
-            &font,
-            style.foreground,
-            &match_ranges,
-            frame.colors.search_match_foreground,
-        );
-        let shaped = window
-            .text_system()
-            .shape_line(subject, frame.font_size, &runs, None);
         let labels =
             ref_labels::parse_ref_labels(&commit.ref_names, &self.ref_context.remote_names);
         let groups: Vec<RefLabelGroup> = ref_labels::group_ref_labels(
             &labels,
             &self.ref_context,
-            self.app_properties.compact_references,
             self.app_properties.show_tag_names,
         );
         let column_width = column.width;
         let content_width =
             (column.width - column.leading_gap - column.trailing_gap).max(Pixels::ZERO);
+        let text_and_labels_width = (content_width - graph_width).max(Pixels::ZERO);
         let labels_layout = (!groups.is_empty())
             .then(|| {
-                let text_and_labels_width = column_width - graph_width;
-                let free_space = text_and_labels_width
-                    - (graph_width + shaped.width() + TEXT_HORIZONTAL_PADDING);
-                let available_width = if self.app_properties.compact_references {
-                    free_space.min(text_and_labels_width / 3.)
-                } else {
-                    free_space.max(
-                        (text_and_labels_width / 2.)
-                            .max(text_and_labels_width - DISPLAYED_MESSAGE_PART),
-                    )
-                }
-                .max(Pixels::ZERO);
                 ref_labels::layout_ref_labels(
                     &groups,
-                    available_width,
+                    labels_room(text_and_labels_width),
                     &frame.label_style,
                     frame.colors.reference,
                     window,
                     cx,
                 )
             })
-            .filter(|layout| !layout.is_empty());
-        if let Some(layout) = &labels_layout {
-            self.labels_height
-                .set(self.labels_height.get().max(layout.height()));
-        }
+            .filter(|layout| {
+                !layout.is_empty() && labels_fit(layout.width(), text_and_labels_width)
+            });
         let labels_width = labels_layout
             .as_ref()
             .map_or(Pixels::ZERO, |layout| layout.width());
@@ -2196,6 +2207,32 @@ impl CommitTable {
         } else {
             graph_width
         };
+        let subject_width = if left_aligned {
+            (content_width - text_x).max(Pixels::ZERO)
+        } else {
+            (content_width - text_x - labels_width - LABELS_GAP).max(Pixels::ZERO)
+        };
+        let font = if style.bold_all {
+            Font {
+                weight: FontWeight::SEMIBOLD,
+                ..frame.font.clone()
+            }
+        } else {
+            frame.font.clone()
+        };
+        let subject = data
+            .map(|data| subject_text(&data.subject))
+            .unwrap_or_else(|| SharedString::new_static(LOADING_SUBJECT));
+        let shaped = shape_subject(
+            subject,
+            subject_width,
+            &font,
+            frame.font_size,
+            style.foreground,
+            data.and_then(|_| self.filter.text_filter()),
+            window,
+        );
+        let (shaped, match_ranges) = (shaped.shape, shaped.match_ranges);
         let labels_x = if left_aligned {
             graph_width
         } else {
@@ -2298,7 +2335,6 @@ impl CommitTable {
                                             origin: point(bounds.left() + labels_x, bounds.top()),
                                             size: size(labels_width, bounds.size.height),
                                         },
-                                        visible_background,
                                         window,
                                         cx,
                                     );
@@ -2320,9 +2356,14 @@ impl CommitTable {
             .into_any_element()
     }
 
-    fn status(&self) -> (SharedString, Option<StatusAction>) {
+    fn render_status(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.repository.is_none() {
-            return (SharedString::new_static(DEFAULT_STATUS), None);
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .child(Label::new(DEFAULT_STATUS).color(Color::Muted))
+                .into_any_element();
         }
         if let Some(error) = &self.load_error {
             let message = if error.trim().is_empty() {
@@ -2330,47 +2371,47 @@ impl CommitTable {
             } else {
                 presentation::shorten_with_ellipsis(error, ERROR_TEXT_MAX_LENGTH).replace('\n', " ")
             };
-            return (message.into(), Some(StatusAction::Refresh));
+            let action = Button::new("git-log-status-action", REFRESH_STATUS_ACTION)
+                .style(ButtonStyle::Secondary)
+                .start_icon(Icon::new(IconName::GeneralRefresh))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh(cx)));
+            return div()
+                .size_full()
+                .child(
+                    EmptyState::new(IconName::Warning, ERROR_LOADING_STATUS)
+                        .icon_color(Color::Warning)
+                        .detail(message)
+                        .action(action),
+                )
+                .into_any_element();
         }
         if self.is_loading || self.displayed.is_none() {
-            return (SharedString::new_static(LOADING_STATUS), None);
+            return h_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .child(Spinner::new("git-log-loading-commits").size(IconSize::Medium))
+                .child(Label::new(LOADING_STATUS).color(Color::Muted))
+                .into_any_element();
         }
         if self.filter == LogFilter::default() {
-            (
-                SharedString::new_static(NO_COMMITS_STATUS),
-                Some(StatusAction::Commit),
-            )
-        } else {
-            (SharedString::new_static(NO_MATCHING_COMMITS_STATUS), None)
+            let action = Button::new("git-log-status-action", COMMIT_STATUS_ACTION)
+                .style(ButtonStyle::Secondary)
+                .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
+                    window.dispatch_action(Box::new(git::Commit), cx)
+                }));
+            return div()
+                .size_full()
+                .child(EmptyState::new(IconName::GitCommit, NO_COMMITS_STATUS).action(action))
+                .into_any_element();
         }
-    }
-
-    fn render_status(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (text, action) = self.status();
-        v_flex()
+        div()
             .size_full()
-            .items_center()
-            .justify_center()
-            .gap_1()
-            .child(Label::new(text).color(Color::Muted))
-            .when_some(action, |this, action| {
-                let label = match action {
-                    StatusAction::Refresh => REFRESH_STATUS_ACTION,
-                    StatusAction::Commit => COMMIT_STATUS_ACTION,
-                };
-                this.child(
-                    Button::new("git-log-status-action", label)
-                        .color(Color::Accent)
-                        .on_click(cx.listener(
-                            move |this, _: &ClickEvent, window, cx| match action {
-                                StatusAction::Refresh => this.refresh(cx),
-                                StatusAction::Commit => {
-                                    window.dispatch_action(Box::new(git::Commit), cx)
-                                }
-                            },
-                        )),
-                )
-            })
+            .child(EmptyState::new(
+                IconName::MagnifyingGlass,
+                NO_MATCHING_COMMITS_STATUS,
+            ))
             .into_any_element()
     }
 
@@ -2416,92 +2457,22 @@ impl CommitTable {
     }
 }
 
-fn font_height(window: &Window, font_id: gpui::FontId, font_size: Pixels) -> Pixels {
-    let ascent = window.text_system().ascent(font_id, font_size);
-    let descent = window.text_system().descent(font_id, font_size);
-    let descent = if descent < Pixels::ZERO {
-        -descent
-    } else {
-        descent
-    };
-    ascent + descent
-}
-
-fn text_width(text: &str, font: &Font, font_size: Pixels, window: &Window) -> Pixels {
-    let run = TextRun {
-        len: text.len(),
-        font: font.clone(),
-        color: Hsla::default(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    window
-        .text_system()
-        .shape_line(
-            SharedString::from(text.to_string()),
-            font_size,
-            &[run],
-            None,
-        )
-        .width()
-}
-
-fn subject_runs(
-    subject: &str,
-    font: &Font,
-    color: Hsla,
-    match_ranges: &[Range<usize>],
-    match_color: Hsla,
-) -> Vec<TextRun> {
-    let run = |len: usize, color: Hsla| TextRun {
-        len,
-        font: font.clone(),
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let mut runs = Vec::new();
-    let mut position = 0;
-    for range in match_ranges {
-        if range.start < position || range.end > subject.len() || range.start >= range.end {
-            continue;
-        }
-        if range.start > position {
-            runs.push(run(range.start - position, color));
-        }
-        runs.push(run(range.end - range.start, match_color));
-        position = range.end;
-    }
-    if position < subject.len() {
-        runs.push(run(subject.len() - position, color));
-    }
-    runs
-}
-
 fn table_colors(cx: &App) -> TableColors {
     let theme = cx.theme();
     let colors = theme.colors();
-    let is_light = theme.appearance() == Appearance::Light;
+    let fills = window_fills(cx);
     TableColors {
-        background: colors.panel_background,
+        background: colors.editor_background,
         foreground: colors.text,
-        selection: colors.element_selected,
-        inactive_selection: colors.element_background,
+        strong_foreground: strong_text(cx),
+        muted_foreground: colors.text_muted,
+        placeholder_foreground: colors.text_placeholder,
+        selection: fills.open,
+        inactive_selection: fills.hover,
         unmatched: log_colors::unmatched_foreground(cx),
         current_branch: log_colors::current_branch_background(cx),
         reference: log_colors::reference_foreground(cx),
-        search_match_background: Hsla::from(rgb(if is_light {
-            SEARCH_MATCH_LIGHT
-        } else {
-            SEARCH_MATCH_DARK
-        })),
-        search_match_foreground: Hsla::from(rgb(if is_light {
-            SEARCH_MATCH_TEXT_LIGHT
-        } else {
-            SEARCH_MATCH_TEXT_DARK
-        })),
+        search_match_background: colors.search_match_background,
         palette: GraphPalette::new(theme.appearance(), colors.text),
     }
 }
@@ -2522,7 +2493,6 @@ impl Render for CommitTable {
             });
         }
         let frame = self.compute_frame(window, cx);
-        let background = frame.colors.background;
         let font = frame.font.clone();
         let font_size = frame.font_size;
         self.frame = Some(frame);
@@ -2553,20 +2523,27 @@ impl Render for CommitTable {
             div()
                 .relative()
                 .size_full()
-                .hidden_until(rows_are_revealed)
+                .px(ROW_HORIZONTAL_INSET)
+                .pb(ROW_BOTTOM_INSET)
                 .child(
-                    uniform_list(
-                        "git-log-commits",
-                        row_count,
-                        cx.processor(|this, range: Range<usize>, window, cx| {
-                            this.render_rows(range, window, cx)
-                        }),
-                    )
-                    .size_full()
-                    .track_scroll(&self.scroll_handle),
+                    div()
+                        .relative()
+                        .size_full()
+                        .hidden_until(rows_are_revealed)
+                        .child(
+                            uniform_list(
+                                "git-log-commits",
+                                row_count,
+                                cx.processor(|this, range: Range<usize>, window, cx| {
+                                    this.render_rows(range, window, cx)
+                                }),
+                            )
+                            .size_full()
+                            .track_scroll(&self.scroll_handle),
+                        )
+                        .children(self.render_column_borders(cx))
+                        .vertical_scrollbar_for(&self.scroll_handle, window, cx),
                 )
-                .children(self.render_column_borders(cx))
-                .vertical_scrollbar_for(&self.scroll_handle, window, cx)
                 .into_any_element()
         };
         v_flex()
@@ -2576,7 +2553,6 @@ impl Render for CommitTable {
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(background)
             .font(font)
             .text_size(font_size)
             .on_action(cx.listener(Self::select_previous))
@@ -2613,17 +2589,6 @@ impl Render for CommitTable {
                 cx.listener(|this, _, _, cx| this.finish_column_resize(cx)),
             )
             .child(bounds_tracker)
-            .when(self.is_loading, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .w_full()
-                        .h(PROGRESS_STRIPE_HEIGHT)
-                        .bg(cx.theme().colors().text_accent),
-                )
-            })
             .child(body)
             .children(self.context_menu.as_ref().map(|(menu, position, _)| {
                 deferred(

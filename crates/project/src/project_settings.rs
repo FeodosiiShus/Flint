@@ -313,8 +313,6 @@ pub struct GitSettings {
     ///
     /// Default: on
     pub inline_blame: InlineBlameSettings,
-    /// Git blame settings.
-    pub blame: BlameSettings,
     /// Which information to show in the branch picker.
     ///
     /// Default: on
@@ -408,14 +406,6 @@ pub struct InlineBlameSettings {
     pub show_commit_summary: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct BlameSettings {
-    /// Whether to show the avatar of the author of the commit.
-    ///
-    /// Default: true
-    pub show_avatar: bool,
-}
-
 impl GitSettings {
     pub fn inline_blame_delay(&self) -> Option<Duration> {
         if self.inline_blame.delay_ms.0 > 0 {
@@ -475,8 +465,8 @@ pub struct InlineDiagnosticsSettings {
     /// The amount of padding between the end of the source line and the start
     /// of the inline diagnostic in units of columns.
     ///
-    /// Default: 4
-    pub padding: u32,
+    /// Default: unset, which gives 20 px
+    pub padding: Option<u32>,
     /// The minimum column to display inline diagnostics. This setting can be
     /// used to horizontally align inline diagnostics at some position. Lines
     /// longer than this value will still push diagnostics further to the right.
@@ -527,12 +517,6 @@ impl Settings for ProjectSettings {
                     padding: inline.padding.unwrap(),
                     min_column: inline.min_column.unwrap(),
                     show_commit_summary: inline.show_commit_summary.unwrap(),
-                }
-            },
-            blame: {
-                let blame = git.blame.unwrap();
-                BlameSettings {
-                    show_avatar: blame.show_avatar.unwrap(),
                 }
             },
             branch_picker: {
@@ -631,7 +615,7 @@ impl Settings for ProjectSettings {
                 inline: InlineDiagnosticsSettings {
                     enabled: inline_diagnostics.enabled.unwrap(),
                     update_debounce_ms: inline_diagnostics.update_debounce_ms.unwrap().0,
-                    padding: inline_diagnostics.padding.unwrap(),
+                    padding: inline_diagnostics.padding,
                     min_column: inline_diagnostics.min_column.unwrap(),
                     max_severity: inline_diagnostics.max_severity.map(Into::into),
                 },

@@ -23,8 +23,8 @@ metrics_case!(
     UiDensity::Compact,
     22.,
     22.,
-    Some(px(4.)),
-    Some(px(2.)),
+    Some(px(6.)),
+    Some(px(6.)),
     None
 );
 metrics_case!(
@@ -33,8 +33,8 @@ metrics_case!(
     UiDensity::Default,
     22.,
     22.,
-    Some(px(4.)),
-    Some(px(2.)),
+    Some(px(6.)),
+    Some(px(6.)),
     None
 );
 metrics_case!(
@@ -43,8 +43,8 @@ metrics_case!(
     UiDensity::Comfortable,
     22.,
     22.,
-    Some(px(4.)),
-    Some(px(2.)),
+    Some(px(6.)),
+    Some(px(6.)),
     None
 );
 metrics_case!(
@@ -53,8 +53,8 @@ metrics_case!(
     UiDensity::Compact,
     18.,
     20.,
-    Some(px(4.)),
-    Some(px(2.)),
+    Some(px(6.)),
+    Some(px(6.)),
     None
 );
 metrics_case!(
@@ -63,8 +63,8 @@ metrics_case!(
     UiDensity::Default,
     18.,
     20.,
-    Some(px(4.)),
-    Some(px(2.)),
+    Some(px(6.)),
+    Some(px(6.)),
     None
 );
 metrics_case!(
@@ -73,8 +73,8 @@ metrics_case!(
     UiDensity::Comfortable,
     18.,
     20.,
-    Some(px(4.)),
-    Some(px(2.)),
+    Some(px(6.)),
+    Some(px(6.)),
     None
 );
 metrics_case!(
@@ -84,7 +84,7 @@ metrics_case!(
     24.,
     24.,
     Some(px(14.)),
-    Some(px(4.)),
+    Some(px(6.)),
     Some(px(72.))
 );
 metrics_case!(
@@ -94,7 +94,7 @@ metrics_case!(
     28.,
     28.,
     Some(px(14.)),
-    Some(px(4.)),
+    Some(px(6.)),
     Some(px(72.))
 );
 metrics_case!(
@@ -104,7 +104,7 @@ metrics_case!(
     28.,
     28.,
     Some(px(14.)),
-    Some(px(4.)),
+    Some(px(6.)),
     Some(px(72.))
 );
 metrics_case!(
@@ -443,8 +443,10 @@ fn only_large_and_none_buttons_have_no_icon_gap() {
 fn toolbar_button_padding_is_smaller_than_form_button_padding() {
     let toolbar = ButtonMetrics::for_size(ButtonSize::Default, UiDensity::Default);
     let form = ButtonMetrics::for_size(ButtonSize::Medium, UiDensity::Default);
-    assert!(toolbar.horizontal_padding.unwrap() < form.horizontal_padding.unwrap());
-    assert!(toolbar.icon_gap.unwrap() < form.icon_gap.unwrap());
+    assert_eq!(toolbar.horizontal_padding, Some(px(6.)));
+    assert_eq!(form.horizontal_padding, Some(px(14.)));
+    assert_eq!(toolbar.icon_gap, Some(px(6.)));
+    assert_eq!(form.icon_gap, Some(px(6.)));
 }
 
 #[test]

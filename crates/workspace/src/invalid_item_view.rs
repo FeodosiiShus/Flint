@@ -2,9 +2,9 @@ use std::{path::Path, sync::Arc};
 
 use gpui::{EventEmitter, FocusHandle, Focusable};
 use ui::{
-    App, Button, ButtonCommon, ButtonStyle, Clickable, Context, FluentBuilder, InteractiveElement,
-    KeyBinding, Label, LabelCommon, LabelSize, ParentElement, Render, SharedString, Styled as _,
-    Window, h_flex, v_flex,
+    App, Button, ButtonCommon, ButtonSize, ButtonStyle, Clickable, Context, EmptyState, IconName,
+    InteractiveElement, KeyBinding, ParentElement, Render, SharedString, Styled as _, Window,
+    v_flex, waiting_color,
 };
 use zed_actions::workspace::OpenWithSystem;
 
@@ -78,44 +78,27 @@ impl Focusable for InvalidItemView {
 impl Render for InvalidItemView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         let abs_path = self.abs_path.clone();
+        let empty_state = EmptyState::new(IconName::XCircle, "Could not open file")
+            .icon_color(waiting_color(cx))
+            .detail(self.error.clone());
+        let empty_state = if self.is_local {
+            empty_state.action(
+                Button::new("open-with-system", "Open in Default App")
+                    .size(ButtonSize::Medium)
+                    .style(ButtonStyle::Secondary)
+                    .on_click(move |_, _, cx| {
+                        crate::system_open::open_with_system(&abs_path, cx);
+                    })
+                    .key_binding(KeyBinding::for_action(&OpenWithSystem, cx)),
+            )
+        } else {
+            empty_state
+        };
         v_flex()
             .size_full()
             .track_focus(&self.focus_handle(cx))
-            .flex_none()
-            .justify_center()
-            .overflow_hidden()
             .key_context("InvalidItem")
-            .child(
-                h_flex().size_full().justify_center().child(
-                    v_flex()
-                        .justify_center()
-                        .gap_2()
-                        .child(h_flex().justify_center().child("Could not open file"))
-                        .child(
-                            h_flex()
-                                .justify_center()
-                                .child(Label::new(self.error.clone()).size(LabelSize::Small)),
-                        )
-                        .when(self.is_local, |contents| {
-                            contents.child(
-                                h_flex()
-                                    .justify_center()
-                                    .debug_selector(|| "invalid-item-open-with-system".into())
-                                    .child(
-                                        Button::new("open-with-system", "Open in Default App")
-                                            .on_click(move |_, _, cx| {
-                                                crate::system_open::open_with_system(&abs_path, cx);
-                                            })
-                                            .style(ButtonStyle::Outlined)
-                                            .key_binding(KeyBinding::for_action(
-                                                &OpenWithSystem,
-                                                cx,
-                                            )),
-                                    ),
-                            )
-                        }),
-                ),
-            )
+            .child(empty_state)
     }
 }
 

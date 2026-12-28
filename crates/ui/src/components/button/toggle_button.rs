@@ -3,11 +3,16 @@ use std::rc::Rc;
 use gpui::{AnyView, ClickEvent, relative};
 
 use crate::{
-    ButtonLike, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, HOVER_FILL_OPACITY, light_fill, prelude::*,
+    ButtonLike, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, IconSize, prelude::*, raised_fill,
+    strong_text,
 };
 
-/// Between the field and its parts, and between the parts.
-const GROUP_INSET: Pixels = px(2.);
+const PART_GAP: Pixels = px(6.);
+const FORM_TOOLBAR_HEIGHT: Pixels = px(22.);
+const FORM_FIELD_HEIGHT: Pixels = px(28.);
+const LARGE_FIELD_HEIGHT: Pixels = px(32.);
+const TOOLBAR_SIDE_PADDING: Pixels = px(8.);
+const FORM_SIDE_PADDING: Pixels = px(12.);
 
 pub struct ButtonConfiguration {
     label: SharedString,
@@ -119,13 +124,6 @@ impl ButtonBuilder for ToggleButtonWithIcon {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum ToggleButtonGroupStyle {
-    Transparent,
-    Filled,
-    Outlined,
-}
-
-#[derive(Clone, Copy, PartialEq)]
 pub enum ToggleButtonGroupSize {
     Default,
     Medium,
@@ -140,7 +138,6 @@ where
 {
     group_name: SharedString,
     rows: [[T; COLS]; ROWS],
-    style: ToggleButtonGroupStyle,
     size: ToggleButtonGroupSize,
     label_size: LabelSize,
     group_width: Option<DefiniteLength>,
@@ -154,7 +151,6 @@ impl<T: ButtonBuilder, const COLS: usize> ToggleButtonGroup<T, COLS> {
         Self {
             group_name: group_name.into(),
             rows: [buttons],
-            style: ToggleButtonGroupStyle::Transparent,
             size: ToggleButtonGroupSize::Default,
             label_size: LabelSize::Small,
             group_width: None,
@@ -174,7 +170,6 @@ impl<T: ButtonBuilder, const COLS: usize> ToggleButtonGroup<T, COLS, 2> {
         Self {
             group_name: group_name.into(),
             rows: [first_row, second_row],
-            style: ToggleButtonGroupStyle::Transparent,
             size: ToggleButtonGroupSize::Default,
             label_size: LabelSize::Small,
             group_width: None,
@@ -186,11 +181,6 @@ impl<T: ButtonBuilder, const COLS: usize> ToggleButtonGroup<T, COLS, 2> {
 }
 
 impl<T: ButtonBuilder, const COLS: usize, const ROWS: usize> ToggleButtonGroup<T, COLS, ROWS> {
-    pub fn style(mut self, style: ToggleButtonGroupStyle) -> Self {
-        self.style = style;
-        self
-    }
-
     pub fn size(mut self, size: ToggleButtonGroupSize) -> Self {
         self.size = size;
         self
@@ -237,86 +227,242 @@ impl<T: ButtonBuilder, const COLS: usize, const ROWS: usize> FixedWidth
     }
 }
 
-impl<T: ButtonBuilder, const COLS: usize, const ROWS: usize> RenderOnce
-    for ToggleButtonGroup<T, COLS, ROWS>
-{
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let height = match self.size {
-            ToggleButtonGroupSize::Default => ButtonSize::Default.rems(),
-            ToggleButtonGroupSize::Medium => ButtonSize::Medium.rems(),
-            ToggleButtonGroupSize::Large => ButtonSize::Large.rems(),
-            ToggleButtonGroupSize::Custom(height) => height,
-        };
-        let part_height =
-            DefiniteLength::from(height.to_pixels(window.rem_size()) - GROUP_INSET * 2.);
+#[derive(Clone, Copy)]
+struct ToggleGroupMetrics {
+    height: Pixels,
+    corner_radius: Pixels,
+    horizontal_padding: Pixels,
+}
 
-        let entries = self.rows.into_iter().enumerate().map(|(row_index, row)| {
-            let group_name = self.group_name.clone();
-            row.into_iter().enumerate().map(move |(col_index, button)| {
+fn toggle_group_metrics(size: ToggleButtonGroupSize, rem_size: Pixels) -> ToggleGroupMetrics {
+    match size {
+        ToggleButtonGroupSize::Default => ToggleGroupMetrics {
+            height: FORM_TOOLBAR_HEIGHT,
+            corner_radius: GLASS_RADIUS_SMALL,
+            horizontal_padding: TOOLBAR_SIDE_PADDING,
+        },
+        ToggleButtonGroupSize::Medium => ToggleGroupMetrics {
+            height: FORM_FIELD_HEIGHT,
+            corner_radius: GLASS_RADIUS_MEDIUM,
+            horizontal_padding: FORM_SIDE_PADDING,
+        },
+        ToggleButtonGroupSize::Large => ToggleGroupMetrics {
+            height: LARGE_FIELD_HEIGHT,
+            corner_radius: GLASS_RADIUS_MEDIUM,
+            horizontal_padding: FORM_SIDE_PADDING,
+        },
+        ToggleButtonGroupSize::Custom(height) => ToggleGroupMetrics {
+            height: height.to_pixels(rem_size),
+            corner_radius: GLASS_RADIUS_MEDIUM,
+            horizontal_padding: FORM_SIDE_PADDING,
+        },
+    }
+}
+
+struct ToggleGroupRender {
+    group_name: SharedString,
+    label_size: LabelSize,
+    auto_width: bool,
+    selected_index: usize,
+    tab_index: Option<isize>,
+    group_width: Option<DefiniteLength>,
+    metrics: ToggleGroupMetrics,
+    columns: usize,
+}
+
+fn render_toggle_group<R, E>(render: ToggleGroupRender, rows: R, cx: &App) -> AnyElement
+where
+    R: IntoIterator<Item = E>,
+    E: IntoIterator<Item = ButtonConfiguration>,
+{
+    let ToggleGroupRender {
+        group_name,
+        label_size,
+        auto_width,
+        selected_index,
+        tab_index,
+        group_width,
+        metrics,
+        columns,
+    } = render;
+    let part_height = DefiniteLength::from(metrics.height);
+
+    v_flex()
+        .map(|this| {
+            if let Some(width) = group_width {
+                this.w(width)
+            } else if auto_width {
+                this
+            } else {
+                this.w_full()
+            }
+        })
+        .rounded(metrics.corner_radius)
+        .bg(raised_fill(cx))
+        .children(rows.into_iter().enumerate().map(|(row_index, row)| {
+            h_flex().children(row.into_iter().enumerate().map(|(col_index, button)| {
                 let ButtonConfiguration {
                     label,
                     icon,
                     on_click,
                     selected,
                     tooltip,
-                } = button.into_configuration();
+                } = button;
 
-                let entry_index = row_index * COLS + col_index;
-
-                let chosen = entry_index == self.selected_index || selected;
-                let color = if chosen { Color::Default } else { Color::Muted };
-                ButtonLike::new((group_name.clone(), entry_index))
+                let entry_index = row_index * columns + col_index;
+                let chosen = entry_index == selected_index || selected;
+                let color = if chosen {
+                    Color::Custom(strong_text(cx))
+                } else {
+                    Color::Muted
+                };
+                let entry = ButtonLike::new((group_name.clone(), entry_index))
                     .fades_selection()
-                    .when(!self.auto_width, |this| this.full_width())
-                    .corner_radius(GLASS_RADIUS_SMALL)
+                    .when(!auto_width, |this| this.full_width())
+                    .horizontal_padding(px(0.), px(0.))
+                    .corner_radius(metrics.corner_radius)
                     .height(part_height)
-                    .when_some(self.tab_index, |this, tab_index| {
+                    .when_some(tab_index, |this, tab_index| {
                         this.tab_index(tab_index + entry_index as isize)
                     })
                     .toggle_state(chosen)
                     .child(
                         h_flex()
                             .w_full()
-                            .px_2()
-                            .gap_1p5()
+                            .px(metrics.horizontal_padding)
+                            .gap(PART_GAP)
                             .justify_center()
                             .flex_none()
                             .when_some(icon, |this, icon| {
-                                this.child(
-                                    Icon::new(icon).size(IconSize::Small).color(Color::Muted),
-                                )
+                                this.child(Icon::new(icon).size(IconSize::Medium).color(color))
                             })
-                            .child(Label::new(label).size(self.label_size).color(color)),
+                            .child(Label::new(label).size(label_size).color(color)),
                     )
                     .when_some(tooltip, |this, tooltip| {
                         this.tooltip(move |window, cx| tooltip(window, cx))
                     })
-                    .on_click(on_click)
+                    .on_click(on_click);
+                div()
+                    .when(!auto_width, |this| this.flex_1().min_w_0())
+                    .child(entry)
                     .into_any_element()
-            })
-        });
-
-        v_flex()
-            .map(|this| {
-                if let Some(width) = self.group_width {
-                    this.w(width)
-                } else if self.auto_width {
-                    this
-                } else {
-                    this.w_full()
-                }
-            })
-            .p(GROUP_INSET)
-            .gap(GROUP_INSET)
-            .rounded(GLASS_RADIUS_MEDIUM)
-            .bg(light_fill(HOVER_FILL_OPACITY, cx))
-            .children(entries.map(|row| {
-                h_flex().gap(GROUP_INSET).children(row.map(|item| {
-                    div()
-                        .when(!self.auto_width, |this| this.flex_1().min_w_0())
-                        .child(item)
-                }))
             }))
+        }))
+        .into_any_element()
+}
+
+impl<T: ButtonBuilder, const COLS: usize, const ROWS: usize> RenderOnce
+    for ToggleButtonGroup<T, COLS, ROWS>
+{
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let rows = self
+            .rows
+            .into_iter()
+            .map(|row| row.into_iter().map(ButtonBuilder::into_configuration));
+        render_toggle_group(
+            ToggleGroupRender {
+                group_name: self.group_name,
+                label_size: self.label_size,
+                auto_width: self.auto_width,
+                selected_index: self.selected_index,
+                tab_index: self.tab_index,
+                group_width: self.group_width,
+                metrics: toggle_group_metrics(self.size, window.rem_size()),
+                columns: COLS,
+            },
+            rows,
+            cx,
+        )
+    }
+}
+
+#[derive(IntoElement)]
+pub struct DynamicToggleButtonGroup {
+    group_name: SharedString,
+    buttons: Vec<ToggleButtonSimple>,
+    size: ToggleButtonGroupSize,
+    label_size: LabelSize,
+    group_width: Option<DefiniteLength>,
+    auto_width: bool,
+    selected_index: usize,
+    tab_index: Option<isize>,
+}
+
+impl DynamicToggleButtonGroup {
+    pub fn new(group_name: impl Into<SharedString>, buttons: Vec<ToggleButtonSimple>) -> Self {
+        Self {
+            group_name: group_name.into(),
+            buttons,
+            size: ToggleButtonGroupSize::Default,
+            label_size: LabelSize::Small,
+            group_width: None,
+            auto_width: false,
+            selected_index: 0,
+            tab_index: None,
+        }
+    }
+
+    pub fn size(mut self, size: ToggleButtonGroupSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn selected_index(mut self, index: usize) -> Self {
+        self.selected_index = index;
+        self
+    }
+
+    pub fn auto_width(mut self) -> Self {
+        self.auto_width = true;
+        self
+    }
+
+    pub fn label_size(mut self, label_size: LabelSize) -> Self {
+        self.label_size = label_size;
+        self
+    }
+
+    pub fn tab_index(mut self, tab_index: &mut isize) -> Self {
+        self.tab_index = Some(*tab_index);
+        *tab_index += self.buttons.len() as isize;
+        self
+    }
+}
+
+impl FixedWidth for DynamicToggleButtonGroup {
+    fn width(mut self, width: impl Into<DefiniteLength>) -> Self {
+        self.group_width = Some(width.into());
+        self
+    }
+
+    fn full_width(mut self) -> Self {
+        self.group_width = Some(relative(1.));
+        self
+    }
+}
+
+impl RenderOnce for DynamicToggleButtonGroup {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let columns = self.buttons.len();
+        let rows = std::iter::once(
+            self.buttons
+                .into_iter()
+                .map(ButtonBuilder::into_configuration),
+        );
+        render_toggle_group(
+            ToggleGroupRender {
+                group_name: self.group_name,
+                label_size: self.label_size,
+                auto_width: self.auto_width,
+                selected_index: self.selected_index,
+                tab_index: self.tab_index,
+                group_width: self.group_width,
+                metrics: toggle_group_metrics(self.size, window.rem_size()),
+                columns,
+            },
+            rows,
+            cx,
+        )
     }
 }
 

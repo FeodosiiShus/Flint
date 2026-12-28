@@ -7,15 +7,15 @@ use editor::{Editor, EditorEvent};
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, ScrollStrategy,
-    SharedString, Stateful, Subscription, Task, UniformListScrollHandle, Window, actions, deferred,
-    px, uniform_list,
+    SharedString, Subscription, Task, UniformListScrollHandle, Window, actions, deferred, px,
+    uniform_list,
 };
 use menu::{Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
-use theme::ActiveTheme as _;
 use ui::{
-    ContextMenu, HighlightedLabel, IconPosition, PopoverMenu, PopoverMenuHandle, SurfaceMotion,
-    Tooltip, prelude::*,
+    ContextMenu, IconPosition, ListItem, PopoverMenu, PopoverMenuHandle, SurfaceMotion, Tooltip,
+    prelude::*,
 };
+use ui_input::InputField;
 use util::ResultExt as _;
 
 use super::{
@@ -25,12 +25,11 @@ use super::{
         ModelEntry, candidate_text, matched_entries_ranked, model_button_label, provider_for_value,
     },
     omp_panel::OmpTab,
+    pulse::Pulses,
     suggestions::stepped_selection,
 };
 use crate::{
-    floating_card,
     harness::Harness,
-    text_style::{AgentText, text_field},
     thread::{
         AgentThread, OptionCategory, OptionChoice,
         omp::{
@@ -41,13 +40,14 @@ use crate::{
 };
 
 const MAX_HEIGHT_FRACTION: f32 = 0.6;
-const HUB_HEIGHT: Rems = rems(30.);
-const PROVIDERS_WIDTH: Rems = rems(12.);
-const CONTEXT_WIDTH: Rems = rems(3.5);
-const PRICE_WIDTH: Rems = rems(7.);
-const ROW_PADDING: Pixels = px(8.);
+const HUB_HEIGHT: Pixels = px(420.);
+const PROVIDERS_WIDTH: Pixels = px(180.);
+const CONTEXT_WIDTH: Pixels = px(64.);
+const PRICE_WIDTH: Pixels = px(88.);
 const PAGE_ROWS: usize = 10;
 const MAX_MATCHES: usize = 1000;
+
+mod rows;
 const SAME_AS_MAIN: &str = "Same as the main model";
 /// Without a `:level` each of omp's agents thinks as its own file says.
 const AGENTS_OWN_EFFORT: &str = "Agent's default";
@@ -119,7 +119,8 @@ impl HubTab {
 
 pub(super) struct ModelHub {
     thread: Entity<AgentThread>,
-    search: Entity<Editor>,
+    pulses: Pulses,
+    search: Entity<InputField>,
     tab: HubTab,
     provider: Option<&'static str>,
     catalog: Option<Arc<[CatalogModel]>>,
@@ -128,6 +129,7 @@ pub(super) struct ModelHub {
     providers: Vec<(&'static str, usize)>,
     matches: Vec<ModelEntry>,
     has_inherit_row: bool,
+    has_query: bool,
     selected: usize,
     has_moved: bool,
     is_searching: bool,
@@ -147,33 +149,44 @@ impl Focusable for ModelHub {
     }
 }
 
+fn input_field_editor(field: &Entity<InputField>, cx: &App) -> Option<Entity<Editor>> {
+    field
+        .read(cx)
+        .editor()
+        .as_any()
+        .downcast_ref::<Entity<Editor>>()
+        .cloned()
+}
+
 impl ModelHub {
-    fn new(thread: Entity<AgentThread>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        thread: Entity<AgentThread>,
+        pulses: Pulses,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         thread.update(cx, |thread, cx| {
             thread.refresh_omp_config(cx);
             thread.load_omp_catalog(cx);
         });
-        let search = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Search models…", window, cx);
-            editor
-        });
-        let subscriptions = vec![
-            cx.observe_in(&thread, window, |this, _, window, cx| {
-                this.refresh(window, cx)
-            }),
-            cx.subscribe_in(
-                &search,
+        let search = cx.new(|cx| InputField::new(window, cx, "Search models…").search());
+        let mut subscriptions = vec![cx.observe_in(&thread, window, |this, _, window, cx| {
+            this.refresh(window, cx)
+        })];
+        if let Some(editor) = input_field_editor(&search, cx) {
+            subscriptions.push(cx.subscribe_in(
+                &editor,
                 window,
                 |this, _, event: &EditorEvent, window, cx| {
                     if matches!(event, EditorEvent::BufferEdited) {
                         this.filter(window, cx);
                     }
                 },
-            ),
-        ];
+            ));
+        }
         let mut this = Self {
             thread,
+            pulses,
             search,
             tab: HubTab::Main,
             provider: None,
@@ -183,6 +196,7 @@ impl ModelHub {
             providers: Vec::new(),
             matches: Vec::new(),
             has_inherit_row: false,
+            has_query: false,
             selected: 0,
             has_moved: false,
             is_searching: false,
@@ -337,6 +351,7 @@ impl ModelHub {
         let query = self.query(cx);
         self.has_moved = false;
         self.confirm_when_found = false;
+        self.has_query = !query.is_empty();
         self.has_inherit_row = self.tab == HubTab::Subagents && query.is_empty();
         let pool = (0..self.choices.len()).filter(|index| {
             self.provider.is_none_or(|provider| {
@@ -490,11 +505,20 @@ impl ModelHub {
             .filter(|value| !follows_default(value))
             .or_else(|| config.role("default"))
             .map(|value| split_thinking(value).0);
-        let row = h_flex().flex_none().min_w_0().px_3().py_1().gap_2().child(
-            Label::new("Reasoning effort")
-                .size(LabelSize::Small)
-                .color(Color::Muted),
-        );
+        let row = h_flex()
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .h(px(36.))
+            .px(px(14.))
+            .gap(px(8.))
+            .border_b_1()
+            .border_color(ui::separator_color(cx))
+            .child(
+                Label::new("Reasoning effort")
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            );
         let Some(model) = model else {
             return Some(
                 row.debug_selector(|| "model-hub-effort-needs-main-model".into())
@@ -568,8 +592,8 @@ impl ModelHub {
             })
             .trigger_with_tooltip(
                 Button::new("model-hub-effort-button", label)
-                    .style(ButtonStyle::Subtle)
-                    .size(ButtonSize::Compact)
+                    .style(ButtonStyle::Ghost)
+                    .size(ButtonSize::Medium)
                     .label_size(LabelSize::Small),
                 Tooltip::for_action_title("Reasoning effort of subagents", &ModelHubEffort),
             );
@@ -645,46 +669,86 @@ impl ModelHub {
                 }
                 None => SharedString::default(),
             };
-            hub_row(("model-hub-tab", tab as usize), tab == self.tab, cx)
+            div()
+                .flex_1()
+                .min_w_0()
                 .debug_selector(move || format!("model-hub-tab-{}", tab.id()))
-                .child(div().flex_none().child(Label::new(tab.label())))
                 .child(
-                    Label::new(model)
-                        .size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .truncate(),
+                    ListItem::new(("model-hub-tab", tab as usize))
+                        .horizontal_padding(px(8.), px(8.))
+                        .rounded()
+                        .toggle_state(tab == self.tab)
+                        .aria_label(tab.label())
+                        .child(div().flex_none().child(Label::new(tab.label())))
+                        .child(
+                            Label::new(model)
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .truncate(),
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.show_tab(tab, window, cx)),
+                        ),
                 )
-                .on_click(cx.listener(move |this, _, window, cx| this.show_tab(tab, window, cx)))
         });
         h_flex()
             .flex_none()
-            .p_1()
-            .gap_1()
+            .w_full()
+            .min_w_0()
+            .px(px(5.))
+            .pt(px(5.))
+            .pb(px(5.))
+            .gap(px(4.))
             .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
+            .border_color(ui::separator_color(cx))
             .children(tabs)
     }
 
     fn render_problem(&self, cx: &App) -> Option<AnyElement> {
         let omp = &self.thread.read(cx).omp;
-        let (text, color) = match omp.catalog_error.clone().or_else(|| omp.error.clone()) {
-            Some(error) => (error, Color::Error),
-            None if omp.loading && omp.config.is_none() => (
-                SharedString::new_static("Reading omp's settings…"),
-                Color::Muted,
-            ),
+        let (text, is_error) = match omp.catalog_error.clone().or_else(|| omp.error.clone()) {
+            Some(error) => (error, true),
+            None if omp.loading && omp.config.is_none() => {
+                (SharedString::new_static("Reading omp's settings…"), false)
+            }
             None => return None,
         };
         Some(
-            div()
+            h_flex()
                 .flex_none()
-                .px_3()
-                .py_1()
+                .w_full()
+                .min_w_0()
+                .h(px(36.))
+                .px(px(14.))
+                .gap(px(8.))
+                .border_b_1()
+                .border_color(ui::separator_color(cx))
                 .debug_selector(|| "model-hub-error".into())
+                .when(is_error, |row| {
+                    row.child(
+                        Icon::new(IconName::XCircle)
+                            .size(IconSize::Medium)
+                            .color(Color::Custom(ui::danger_color(cx))),
+                    )
+                })
+                .when(!is_error, |row| {
+                    row.child(
+                        h_flex()
+                            .w(px(16.))
+                            .h(px(16.))
+                            .flex_none()
+                            .justify_center()
+                            .child(self.pulses.spinner(IconSize::Small, Color::Muted, cx)),
+                    )
+                })
                 .child(
                     Label::new(text)
                         .size(LabelSize::Small)
-                        .color(color)
+                        .color(if is_error {
+                            Color::Custom(ui::danger_color(cx))
+                        } else {
+                            Color::Muted
+                        })
                         .truncate(),
                 )
                 .into_any_element(),
@@ -717,10 +781,11 @@ impl ModelHub {
         Some(
             h_flex()
                 .flex_none()
+                .w_full()
                 .min_w_0()
-                .px_3()
-                .py_1()
-                .gap_2()
+                .h(px(36.))
+                .px(px(14.))
+                .gap(px(8.))
                 .debug_selector(|| "model-hub-agents-apart".into())
                 .child(
                     div().min_w_0().child(
@@ -736,8 +801,8 @@ impl ModelHub {
                         .debug_selector(|| "model-hub-task-agents".into())
                         .child(
                             Button::new("model-hub-task-agents", "Task agents")
-                                .style(ButtonStyle::Transparent)
-                                .size(ButtonSize::Compact)
+                                .style(ButtonStyle::Ghost)
+                                .size(ButtonSize::Medium)
                                 .label_size(LabelSize::Small)
                                 .color(Color::Accent)
                                 .on_click(cx.listener(|_, _, _, cx| {
@@ -747,85 +812,6 @@ impl ModelHub {
                 )
                 .into_any_element(),
         )
-    }
-
-    fn render_provider(&self, position: usize, cx: &mut Context<Self>) -> AnyElement {
-        let (label, count) = self
-            .provider_at(position)
-            .unwrap_or(("All", self.choices.len()));
-        hub_row(
-            ("model-hub-provider", position),
-            position == self.provider_position(),
-            cx,
-        )
-        .debug_selector(move || format!("model-hub-provider-{label}"))
-        .child(div().flex_1().min_w_0().child(Label::new(label).truncate()))
-        .child(
-            Label::new(count.to_string())
-                .size(LabelSize::Small)
-                .color(Color::Muted),
-        )
-        .on_click(cx.listener(move |this, _, window, cx| this.show_provider(position, window, cx)))
-        .into_any_element()
-    }
-
-    fn render_model(&self, row: usize, cx: &mut Context<Self>) -> AnyElement {
-        let assigned = self.assigned_model(self.tab, cx);
-        let element = hub_row(("model-hub-model", row), row == self.selected, cx).on_click(
-            cx.listener(move |this, _, window, cx| {
-                window.focus(&this.search.focus_handle(cx), cx);
-                this.select_row(row, cx);
-                this.take_row(row, cx);
-            }),
-        );
-        let Some((choice, index)) = self.choice_at(row).zip(self.choice_index(row)) else {
-            let is_current = assigned.is_none() && self.thread.read(cx).omp.config.is_some();
-            return element
-                .debug_selector(|| "model-hub-inherit".into())
-                .child(check_slot(is_current, "model-hub-current-inherit".into()))
-                .child(Label::new(SAME_AS_MAIN))
-                .into_any_element();
-        };
-        let positions = match self
-            .matches
-            .get(row.saturating_sub(usize::from(self.has_inherit_row)))
-        {
-            Some(ModelEntry::Choice { positions, .. }) => positions.clone(),
-            Some(ModelEntry::Header(_)) | None => Vec::new(),
-        };
-        let value = choice.value.clone();
-        let is_current = assigned.as_ref() == Some(&value);
-        let id: SharedString = match value.split_once('/') {
-            Some((_, id)) if self.provider.is_some() => id.to_string().into(),
-            Some(_) | None => value.clone(),
-        };
-        let model = self.catalog.as_ref().and_then(|catalog| catalog.get(index));
-        let context = model
-            .and_then(|model| model.context_window)
-            .map(format_tokens);
-        let price = model.and_then(|model| {
-            Some(format!(
-                "{} / {}",
-                dollars(model.input_price?),
-                dollars(model.output_price?)
-            ))
-        });
-        let selector = format!("model-hub-model-{value}");
-        element
-            .debug_selector(move || selector)
-            .child(check_slot(is_current, format!("model-hub-current-{value}")))
-            .child(HighlightedLabel::new(choice.name.clone(), positions))
-            .child(
-                div().flex_1().min_w_0().child(
-                    Label::new(id)
-                        .size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .truncate(),
-                ),
-            )
-            .child(fact_column(CONTEXT_WIDTH, context))
-            .child(fact_column(PRICE_WIDTH, price))
-            .into_any_element()
     }
 
     fn details(&self) -> String {
@@ -863,9 +849,8 @@ impl ModelHub {
 
 impl Render for ModelHub {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let height = (window.viewport_size().height * MAX_HEIGHT_FRACTION)
-            .min(HUB_HEIGHT.to_pixels(window.rem_size()));
-        let border = cx.theme().colors().border_variant;
+        let height = (window.viewport_size().height * MAX_HEIGHT_FRACTION).min(HUB_HEIGHT);
+        let border = ui::separator_color(cx);
         let providers = uniform_list(
             "model-hub-providers",
             self.providers.len() + 1,
@@ -889,17 +874,19 @@ impl Render for ModelHub {
         .track_scroll(&self.model_scroll)
         .size_full();
         let empty = (self.row_count() == 0 && !self.is_searching).then(|| {
-            div().flex_none().px_3().py_1().child(
+            div().flex_none().h(px(28.)).px(px(8.)).child(
                 Label::new("No models")
                     .size(LabelSize::Small)
-                    .color(Color::Muted),
+                    .color(Color::Placeholder),
             )
         });
-        floating_card(cx)
+        v_flex()
             .debug_selector(|| "model-hub".into())
+            .w_full()
             .key_context("AgentModelHub")
             .h(height)
             .overflow_hidden()
+            .popup_surface(cx)
             .occlude()
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(ModelHubEvent::Closed)))
@@ -948,10 +935,14 @@ impl Render for ModelHub {
                     .min_h_0()
                     .items_stretch()
                     .child(
-                        div()
+                        v_flex()
                             .flex_none()
                             .w(PROVIDERS_WIDTH)
-                            .p_1()
+                            .h_full()
+                            .pl(px(5.))
+                            .pr(px(6.))
+                            .pt(px(6.))
+                            .pb(px(5.))
                             .border_r_1()
                             .border_color(border)
                             .child(providers),
@@ -961,28 +952,35 @@ impl Render for ModelHub {
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
+                            .pl(px(5.))
+                            .pr(px(5.))
+                            .pt(px(6.))
+                            .pb(px(5.))
+                            .gap(px(6.))
+                            .child(self.search.clone())
                             .child(
-                                div()
-                                    .flex_none()
-                                    .px_3()
-                                    .py_1p5()
-                                    .border_b_1()
-                                    .border_color(border)
-                                    .child(text_field(&self.search, AgentText::Body, cx)),
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .overflow_hidden()
+                                    .when(!self.has_query && !self.choices.is_empty(), |this| {
+                                        this.child(rows::column_headings())
+                                    })
+                                    .children(empty)
+                                    .child(div().flex_1().min_h_0().child(models)),
                             )
-                            .children(empty)
-                            .child(div().flex_1().min_h_0().p_1().child(models))
                             .child(
-                                div()
+                                h_flex()
                                     .flex_none()
-                                    .px_3()
-                                    .py_1()
-                                    .border_t_1()
-                                    .border_color(border)
+                                    .w_full()
+                                    .min_w_0()
+                                    .h(px(24.))
+                                    .px(px(8.))
                                     .child(
                                         Label::new(self.details())
                                             .size(LabelSize::Small)
-                                            .color(Color::Muted)
+                                            .color(Color::Placeholder)
                                             .truncate(),
                                     ),
                             ),
@@ -1009,47 +1007,6 @@ fn effort_name(level: &str) -> &str {
         "auto" => "Auto",
         level => level,
     }
-}
-
-fn hub_row(id: (&'static str, usize), is_selected: bool, cx: &App) -> Stateful<Div> {
-    let colors = cx.theme().colors();
-    let selected = colors.element_selected;
-    let hovered = colors.element_hover;
-    h_flex()
-        .id(id)
-        .w_full()
-        .min_w_0()
-        .h(AgentText::Body.row_height(cx) + ROW_PADDING)
-        .px_2()
-        .gap_2()
-        .rounded_md()
-        .cursor_pointer()
-        .map(|row| {
-            if is_selected {
-                row.bg(selected)
-            } else {
-                row.hover(move |style| style.bg(hovered))
-            }
-        })
-}
-
-fn check_slot(is_current: bool, selector: String) -> Div {
-    div().flex_none().w(rems(1.)).when(is_current, |slot| {
-        slot.child(
-            div().debug_selector(move || selector).child(
-                Icon::new(IconName::Check)
-                    .size(IconSize::Small)
-                    .color(Color::Accent),
-            ),
-        )
-    })
-}
-
-fn fact_column(width: Rems, fact: Option<String>) -> Div {
-    div()
-        .flex_none()
-        .w(width)
-        .children(fact.map(|fact| Label::new(fact).size(LabelSize::Small).color(Color::Muted)))
 }
 
 fn dollars(amount: f64) -> String {
@@ -1084,7 +1041,8 @@ impl ComposerArea {
 
     pub(super) fn open_model_hub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let thread = self.thread.clone();
-        let hub = cx.new(|cx| ModelHub::new(thread, window, cx));
+        let pulses = self.pulses.clone();
+        let hub = cx.new(|cx| ModelHub::new(thread, pulses, window, cx));
         let subscription = cx.subscribe_in(&hub, window, |this, _, event, window, cx| {
             this.close_model_hub(*event, window, cx)
         });
@@ -1122,7 +1080,7 @@ impl ComposerArea {
                     .left_0()
                     .bottom(relative(1.))
                     .w_full()
-                    .pb_2()
+                    .pb(px(8.))
                     .child(SurfaceMotion::MENU.present(
                         ("model-hub", hub.entity_id()),
                         hub.clone(),

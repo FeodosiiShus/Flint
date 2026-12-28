@@ -2,31 +2,102 @@
 //! and the sizes of text and the distances that go with it.
 
 use gpui::{
-    ClipboardItem, ContainerQuery, Entity, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
-    container_query, div, point, relative,
+    AbsoluteLength, App, ClipboardItem, ContainerQuery, DefiniteLength, EdgesRefinement, Entity,
+    Hsla, InteractiveElement as _, IntoElement, Length, ParentElement as _, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, UnderlineStyle, container_query, div, point, px,
+    relative,
 };
-use markdown::{Markdown, MarkdownElement, MarkdownStyle};
+use markdown::{
+    BlockQuoteKindColors, Markdown, MarkdownElement, MarkdownStyle, ReadingBlockQuote,
+    ReadingStyle, ReadingTable,
+};
 use ui::{
-    ContextMenu, FluentBuilder as _, GLASS_RADIUS_LARGE, READING_BLOCK_GAP, READING_CELL_PADDING_X,
-    READING_CELL_PADDING_Y, READING_COLUMN_WIDTH, READING_HEADING_GAPS, READING_HEADING_SCALE,
-    READING_LINE_HEIGHT, READING_LIST_GAP, READING_MARGIN, READING_NARROW_MARGIN,
-    READING_NARROW_TAB_WIDTH, READING_SURFACE_OPACITY, rems, right_click_menu,
+    ActiveTheme as _, Color, ContextMenu, FluentBuilder as _, GLASS_RADIUS_MEDIUM, Label,
+    LabelCommon as _, LabelSize, READING_BLOCK_GAP, READING_CELL_PADDING_X, READING_CELL_PADDING_Y,
+    READING_COLUMN_WIDTH, READING_HEADING_GAPS, READING_HEADING_SCALE, READING_INLINE_CODE_HEIGHT,
+    READING_INLINE_CODE_RESERVE, READING_LARGE_HEADING_GAP, READING_LINE_HEIGHT, READING_LIST_GAP,
+    READING_MARGIN, READING_NARROW_MARGIN, READING_NARROW_TAB_WIDTH, READING_SHEET_RADIUS,
+    READING_SURFACE_OPACITY, danger_color, flat_card_fill, light_fill, raised_fill, rems,
+    right_click_menu, separator_color, strong_text, waiting_color,
 };
+
+const READING_LIST_MARKER_WIDTH: gpui::Pixels = px(24.);
+const READING_WIDE_LIST_MARKER_WIDTH: gpui::Pixels = px(32.);
+const READING_INLINE_CODE_PADDING: gpui::Pixels = px(5.);
+const READING_INLINE_CODE_SCALE: f32 = 13. / 15.;
+const READING_INLINE_CODE_FILL: f32 = 0.09;
+const READING_BOX_PADDING: gpui::Pixels = px(12.);
+const READING_BOX_MARGIN: gpui::Pixels = px(16.);
+const READING_CALLOUT_GAP: gpui::Pixels = px(6.);
+const READING_QUOTE_GAP: gpui::Pixels = px(8.);
+const READING_IMAGE_SPACING: gpui::Pixels = px(16.);
+const READING_RULE_SPACING: gpui::Pixels = px(24.);
+const READING_CALLOUT_FILL_OPACITY: f32 = 0.10;
+const READING_IMPORTANT_CALLOUT_FILL_OPACITY: f32 = 0.13;
 
 /// `style` with the measures of a page that is read. The conversation of an agent and the hints of
 /// the editor are drawn by the same element, and keep theirs.
-pub(crate) fn style(mut style: MarkdownStyle) -> MarkdownStyle {
+pub(crate) fn style(mut style: MarkdownStyle, cx: &App) -> MarkdownStyle {
     let line_height = relative(READING_LINE_HEIGHT);
+    let link = ui::link_color(cx);
+    let separator = separator_color(cx);
     style.base_text_style.line_height = line_height;
     style.paragraph_line_height = line_height;
     style.paragraph_spacing = READING_BLOCK_GAP;
-    style.list_spacing = READING_LIST_GAP;
+    style.list_spacing = READING_BLOCK_GAP;
     style.table_cell_padding = point(READING_CELL_PADDING_X, READING_CELL_PADDING_Y);
+    style.rule_color = separator;
+    style.heading.text.color = Some(strong_text(cx));
     let (above, below) = READING_HEADING_GAPS;
-    style.heading.margin.top = Some(gpui::Length::Definite(above.into()));
-    style.heading.margin.bottom = Some(gpui::Length::Definite(below.into()));
+    style.heading.margin.top = Some(Length::Definite(above.into()));
+    style.heading.margin.bottom = Some(Length::Definite(below.into()));
     style.heading_border_color = None;
+    style.inline_code.color = Some(cx.theme().colors().text);
+    style.inline_code.background_color = Some(light_fill(READING_INLINE_CODE_FILL, cx));
+    style.inline_code.font_size = Some(rems(READING_INLINE_CODE_SCALE).into());
+    style.inline_code_outset = READING_INLINE_CODE_PADDING;
+    style.link.color = Some(link);
+    style.link.background_color = None;
+    style.link.underline = Some(UnderlineStyle {
+        color: Some(link.opacity(0.5)),
+        thickness: px(1.),
+        wavy: false,
+    });
+    style.block_quote.color = Some(cx.theme().colors().text_muted);
+    style.block_quote_kind_colors = BlockQuoteKindColors {
+        note: link,
+        tip: cx.theme().status().created,
+        important: cx.theme().status().modified,
+        warning: waiting_color(cx).color(cx),
+        caution: danger_color(cx),
+    };
+    style.code_block.background = Some(flat_card_fill(cx).into());
+    style.code_block.border_color = Some(gpui::transparent_black());
+    style.code_block.border_widths = EdgesRefinement {
+        top: Some(AbsoluteLength::Pixels(px(0.))),
+        left: Some(AbsoluteLength::Pixels(px(0.))),
+        right: Some(AbsoluteLength::Pixels(px(0.))),
+        bottom: Some(AbsoluteLength::Pixels(px(0.))),
+    };
+    style.code_block.padding = EdgesRefinement {
+        top: Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(px(8.)))),
+        left: Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(
+            READING_BOX_PADDING,
+        ))),
+        right: Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(
+            READING_BOX_PADDING,
+        ))),
+        bottom: Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(px(8.)))),
+    };
+    let code_radius = AbsoluteLength::Pixels(GLASS_RADIUS_MEDIUM);
+    style.code_block.corner_radii.top_left = Some(code_radius);
+    style.code_block.corner_radii.top_right = Some(code_radius);
+    style.code_block.corner_radii.bottom_left = Some(code_radius);
+    style.code_block.corner_radii.bottom_right = Some(code_radius);
+    style.code_block.margin.top = Some(Length::Definite(READING_BOX_MARGIN.into()));
+    style.code_block.margin.bottom = Some(Length::Definite(px(0.).into()));
+    style.code_block.text.font_size = Some(rems(13. / 15.).into());
+    style.code_block.text.line_height = Some(relative(22. / 13.));
     if let Some(levels) = &mut style.heading_level_styles {
         let headings = [
             &mut levels.h1,
@@ -42,6 +113,37 @@ pub(crate) fn style(mut style: MarkdownStyle) -> MarkdownStyle {
             }
         }
     }
+    style.reading = Some(ReadingStyle {
+        list_indent: px(0.),
+        list_item_spacing: READING_LIST_GAP,
+        list_marker_width: READING_LIST_MARKER_WIDTH,
+        list_wide_marker_width: READING_WIDE_LIST_MARKER_WIDTH,
+        table: ReadingTable {
+            separator_color: separator,
+            header_fill: raised_fill(cx),
+            header_text_color: Some(strong_text(cx)),
+            corner_radius: GLASS_RADIUS_MEDIUM,
+            min_wrap_width: Some(px(120.)),
+        },
+        block_quote: ReadingBlockQuote {
+            quote_fill: raised_fill(cx),
+            fill_opacity: READING_CALLOUT_FILL_OPACITY,
+            important_fill_opacity: READING_IMPORTANT_CALLOUT_FILL_OPACITY,
+            corner_radius: GLASS_RADIUS_MEDIUM,
+            padding: READING_BOX_PADDING,
+            margin: READING_BOX_MARGIN,
+            callout_gap: READING_CALLOUT_GAP,
+            quote_gap: READING_QUOTE_GAP,
+        },
+        image_spacing: READING_IMAGE_SPACING,
+        rule_spacing: READING_RULE_SPACING,
+        heading_spacing: above,
+        large_heading_spacing: READING_LARGE_HEADING_GAP,
+        after_heading_spacing: below,
+        code_spacing: READING_BOX_MARGIN,
+        inline_code_padding: READING_INLINE_CODE_RESERVE,
+        inline_code_height: READING_INLINE_CODE_HEIGHT,
+    });
     style
 }
 
@@ -51,6 +153,7 @@ pub(crate) fn scroll_area(
     markdown: Entity<Markdown>,
     scroll_handle: ScrollHandle,
     surface: Hsla,
+    is_empty: bool,
 ) -> ContainerQuery {
     container_query(move |tab, _, _| {
         let is_narrow = tab.width < READING_NARROW_TAB_WIDTH;
@@ -61,17 +164,31 @@ pub(crate) fn scroll_area(
         };
         let text = div()
             .debug_selector(|| "markdown-preview-text".into())
+            .when(is_empty, |this| {
+                this.child(
+                    div()
+                        .debug_selector(|| "markdown-preview-empty".into())
+                        .line_height(px(23.))
+                        .child(
+                            Label::new("No text yet")
+                                .size(LabelSize::Custom(rems(1.0)))
+                                .color(Color::Placeholder),
+                        ),
+                )
+            })
             .child(menu(content, markdown));
         let page = div()
             .debug_selector(|| "markdown-preview-page".into())
             .w_full()
-            .max_w(READING_COLUMN_WIDTH + READING_MARGIN * 2.)
-            .mx_auto()
+            .when(!is_narrow, |page| {
+                page.max_w(READING_COLUMN_WIDTH + READING_MARGIN * 2.)
+                    .mx_auto()
+            })
             .px(margin)
             .py(margin)
             .bg(surface.opacity(READING_SURFACE_OPACITY))
             .when(is_narrow, |page| page.min_h_full())
-            .when(!is_narrow, |page| page.rounded(GLASS_RADIUS_LARGE))
+            .when(!is_narrow, |page| page.rounded(READING_SHEET_RADIUS))
             .child(text);
         div()
             .id("markdown-preview-scroll-container")
@@ -79,7 +196,7 @@ pub(crate) fn scroll_area(
             .overflow_y_scroll()
             .track_scroll(&scroll_handle)
             .restrict_scroll_to_axis()
-            .when(!is_narrow, |area| area.py_4())
+            .when(!is_narrow, |area| area.py(px(16.)))
             .child(page)
     })
 }

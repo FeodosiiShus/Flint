@@ -1,6 +1,6 @@
 use crate::{
-    BANNER_ACTION_GAP, BANNER_FILL_OPACITY, BANNER_PADDING_X, BANNER_PADDING_Y,
-    GLASS_RADIUS_MEDIUM, danger_color, prelude::*,
+    BANNER_ACTION_GAP, BANNER_FILL_OPACITY, BANNER_PADDING_X, BANNER_PADDING_Y, ButtonLink,
+    GLASS_RADIUS_MEDIUM, danger_color, prelude::*, waiting_color,
 };
 use gpui::{AnyElement, IntoElement, ParentElement, Styled};
 
@@ -76,7 +76,7 @@ impl RenderOnce for Banner {
         let (icon, color) = match self.severity {
             Severity::Info => (IconName::Info, cx.theme().colors().text_accent),
             Severity::Success => (IconName::Check, cx.theme().status().success),
-            Severity::Warning => (IconName::Warning, cx.theme().status().warning),
+            Severity::Warning => (IconName::Warning, waiting_color(cx).color(cx)),
             Severity::Error => (IconName::XCircle, danger_color(cx)),
         };
 
@@ -86,6 +86,7 @@ impl RenderOnce for Banner {
             .py(BANNER_PADDING_Y)
             .gap(BANNER_ACTION_GAP)
             .when(self.wrap_content, |this| this.flex_wrap())
+            .items_start()
             .justify_between()
             .rounded(GLASS_RADIUS_MEDIUM)
             .bg(color.opacity(BANNER_FILL_OPACITY))
@@ -97,7 +98,7 @@ impl RenderOnce for Banner {
                     .when(self.wrap_content, |this| {
                         this.flex_basis(gpui::Length::Auto)
                     })
-                    .gap_1p5()
+                    .gap(px(8.))
                     .child(
                         h_flex()
                             .h(window.line_height())
@@ -114,7 +115,16 @@ impl RenderOnce for Banner {
                             .children(self.children),
                     ),
             )
-            .children(self.action_slot)
+            // A control higher than the line must neither move the text nor make the
+            // banner higher, so it is centered on the first line.
+            .children(self.action_slot.map(|action| {
+                v_flex()
+                    .justify_center()
+                    .debug_selector(|| "BANNER_ACTION".into())
+                    .flex_shrink_0()
+                    .when(!self.wrap_content, |this| this.h(window.line_height()))
+                    .child(action)
+            }))
     }
 }
 
@@ -172,9 +182,7 @@ impl Component for Banner {
                             Banner::new()
                                 .severity(Severity::Warning)
                                 .child(Label::new("Your settings are out of date"))
-                                .action_slot(
-                                    Button::new("update", "Update").size(ButtonSize::Medium),
-                                )
+                                .action_slot(ButtonLink::action("update", "Update", |_, _, _| {}))
                                 .into_any_element(),
                         ),
                         single_example(
@@ -189,8 +197,7 @@ impl Component for Banner {
                                 )
                                 .action_slot(
                                     Button::new("open", "Open settings.json")
-                                        .style(ButtonStyle::Secondary)
-                                        .size(ButtonSize::Medium),
+                                        .style(ButtonStyle::Secondary),
                                 )
                                 .into_any_element(),
                         ),

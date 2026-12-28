@@ -1615,19 +1615,38 @@ pub(crate) mod window {
             );
             cx.notify();
         });
-        cx.simulate_resize(gpui::size(px(640.), px(760.)));
-        draw_agents_window(&mut cx);
+        for width in [640., 560.] {
+            cx.simulate_resize(gpui::size(px(width), px(760.)));
+            draw_agents_window(&mut cx);
 
-        let card = cx
-            .debug_bounds("start-session-card")
-            .expect("the card is painted");
-        for selector in ["agent-folder", "start-agent-session"] {
-            let bounds = cx.debug_bounds(selector).expect("it is painted");
-            assert!(
-                bounds.right() <= card.right(),
-                "{selector} {bounds:?} {card:?}"
-            );
+            let card = cx
+                .debug_bounds("start-session-card")
+                .expect("the card is painted");
+            let mode = cx
+                .debug_bounds("start-page-mode-picker")
+                .expect("the mode is painted");
+            assert!(mode.size.width >= px(40.), "the mode is readable: {mode:?}");
+            for selector in ["agent-folder", "start-agent-session"] {
+                let bounds = cx.debug_bounds(selector).expect("it is painted");
+                assert!(
+                    bounds.right() <= card.right(),
+                    "{selector} {bounds:?} {card:?}"
+                );
+            }
         }
+    }
+
+    #[gpui::test]
+    async fn what_is_typed_after_choosing_an_agent_goes_to_the_task(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let launcher = crate::sidebar::tests::silent_agent();
+        let (view, mut cx) = open(app_state, Vec::new(), launcher, cx);
+        cx.run_until_parked();
+        click_painted("harness-pill-codex", &mut cx);
+        cx.simulate_input("fix it");
+        view.read_with(&cx, |this, cx| {
+            assert_eq!(this.prompt_editor.read(cx).text(cx), "fix it");
+        });
     }
 
     #[gpui::test]
@@ -4048,10 +4067,7 @@ pub(crate) mod window {
                             "{case}: {sidebar:?} {conversation:?}"
                         );
                         assert!(
-                            nearly_equal(
-                                inspector.left(),
-                                conversation.right() + metrics.column_gap
-                            ),
+                            nearly_equal(inspector.left(), conversation.right() + metrics.gap),
                             "{case}: {conversation:?} {inspector:?}"
                         );
                         vec![sidebar, conversation, inspector]
@@ -4066,7 +4082,7 @@ pub(crate) mod window {
                     }
                 };
                 assert!(
-                    nearly_equal(inspector.right(), width - metrics.column_gap),
+                    nearly_equal(inspector.right(), width - metrics.gap),
                     "{case}: {inspector:?}"
                 );
                 for island in islands {
@@ -5138,7 +5154,7 @@ pub(crate) mod window {
             window.refresh();
             window.draw(cx).clear(cx);
         });
-        let titlebar = point(px(100.), px(10.));
+        let titlebar = point(px(200.), px(10.));
         cx.simulate_mouse_down(titlebar, gpui::MouseButton::Left, gpui::Modifiers::none());
         assert!(view.read_with(&cx, |this, _| this.should_move_window));
         cx.simulate_mouse_down(
@@ -5712,6 +5728,8 @@ pub(crate) mod window {
 /// Drives the window with the shortcuts of the shipped keymap, so a binding
 /// that another one shadows fails here.
 mod keyboard {
+    mod arrows_in_the_message;
+    mod enter_in_a_new_worktree;
     use super::super::*;
     use super::TestServices;
     use crate::acp::tests::{FakeAgentHandle, FakeLauncher, method};
@@ -6930,11 +6948,11 @@ mod keyboard {
         });
         cx.run_until_parked();
         thread.read_with(cx, |thread, _| {
-            let Some(thread::ThreadEntry::Notice { text, is_error }) = thread.entries.last() else {
+            let Some(thread::ThreadEntry::Notice { text, kind }) = thread.entries.last() else {
                 panic!("the last entry is a notice");
             };
             assert!(text.starts_with("Could not open the file: "), "{text}");
-            assert!(is_error);
+            assert!(kind.is_error());
         });
         assert_shown(agents.into(), cx);
     }
@@ -7635,7 +7653,7 @@ pub(crate) mod shell {
             None,
             "the open menu is not covered by the tooltip of its button"
         );
-        window.click("MENU_ITEM-/code/web");
+        window.click("MENU_ITEM-web");
         assert_eq!(folder(&window), Some(PathBuf::from("/code/web")));
 
         window.click("agent-folder");
@@ -7663,7 +7681,7 @@ pub(crate) mod shell {
         window.expect_bounds("start-session-error");
 
         window.click("agent-folder");
-        window.click("MENU_ITEM-/code/app");
+        window.click("MENU_ITEM-app");
         assert_eq!(window.bounds("start-session-error"), None);
         assert_eq!(window.active(), None, "Start is pressed again to start");
     }
@@ -7785,13 +7803,11 @@ pub(crate) mod shell {
             .map(|(label, _)| label.as_str().to_string())
             .collect::<Vec<_>>();
         assert!(
-            labels
-                .iter()
-                .any(|label| label.contains("/code/trees/topic")),
+            labels.iter().any(|label| label == "MENU_ITEM-topic"),
             "the other worktree is listed: {labels:?}"
         );
         assert!(
-            !labels.iter().any(|label| label.contains("/code/app")),
+            !labels.iter().any(|label| label == "MENU_ITEM-main"),
             "the folder itself is not listed as an existing worktree: {labels:?}"
         );
     }
@@ -8182,39 +8198,6 @@ fn folder_name_handles_relative_path() {
     assert_eq!(folder_name(Path::new("src/app")).as_ref(), "app");
 }
 
-#[test]
-fn worktree_label_shows_branch_and_path() {
-    let worktree = WorktreeEntry {
-        path: PathBuf::from("/code/app-feature"),
-        branch: Some("feature-x".into()),
-        is_main: false,
-    };
-    assert_eq!(
-        worktree_label(&worktree).as_ref(),
-        "feature-x — /code/app-feature"
-    );
-}
-
-#[test]
-fn worktree_label_says_detached_without_branch() {
-    let worktree = WorktreeEntry {
-        path: PathBuf::from("/code/app"),
-        branch: None,
-        is_main: true,
-    };
-    assert_eq!(worktree_label(&worktree).as_ref(), "detached — /code/app");
-}
-
-#[test]
-fn worktree_label_keeps_unicode_paths() {
-    let worktree = WorktreeEntry {
-        path: PathBuf::from("/код/ветка"),
-        branch: Some("ветка".into()),
-        is_main: false,
-    };
-    assert_eq!(worktree_label(&worktree).as_ref(), "ветка — /код/ветка");
-}
-
 pub(crate) fn simple_tool() -> thread::ToolEntry {
     thread::ToolEntry {
         id: "t".into(),
@@ -8257,7 +8240,7 @@ fn unanswered_prompt_skips_leading_notices_for_the_user_message() {
     let entries = [
         thread::ThreadEntry::Notice {
             text: "starting".into(),
-            is_error: false,
+            kind: crate::thread::NoticeKind::Info,
         },
         thread::ThreadEntry::User {
             text: "run tests".into(),
@@ -8323,7 +8306,7 @@ fn unanswered_prompt_is_none_once_a_subagent_started() {
 fn unanswered_prompt_is_none_with_only_notices() {
     let entries = [thread::ThreadEntry::Notice {
         text: "error".into(),
-        is_error: true,
+        kind: crate::thread::NoticeKind::Error,
     }];
     assert_eq!(unanswered_prompt(&entries), None);
 }

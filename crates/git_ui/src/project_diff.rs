@@ -3,15 +3,16 @@
     expect(file_too_long, reason = "at most 2485 lines")
 )]
 use crate::{
-    branch_diff::BranchDiff, diff_multibuffer::DiffMultibuffer, git_panel::GitPanelAddon,
-    staged_diff::StagedDiff, unstaged_diff::UnstagedDiff,
+    branch_diff::BranchDiff,
+    diff_hunk_toolbar::{ToolbarWidth, hunk_arrows, project_diff_more_actions},
+    diff_multibuffer::DiffMultibuffer,
+    git_panel::GitPanelAddon,
+    staged_diff::StagedDiff,
+    unstaged_diff::UnstagedDiff,
 };
 use anyhow::{Context as _, Result};
 use buffer_diff::DiffHunkSecondaryStatus;
-use editor::{
-    DefaultDiffHunkRenderer, Editor, EditorEvent, SplittableEditor,
-    actions::{GoToHunk, GoToPreviousHunk},
-};
+use editor::{DefaultDiffHunkRenderer, Editor, EditorEvent, SplittableEditor};
 use git::{Commit, StageAll, StageAndNext, ToggleStaged, UnstageAll, UnstageAndNext};
 use gpui::{
     Action, App, AppContext as _, Entity, EventEmitter, FocusHandle, Focusable, Render,
@@ -31,7 +32,7 @@ use serde::Deserialize;
 use settings::GitDiffBaseSetting;
 use std::any::{Any, TypeId};
 use std::sync::Arc;
-use ui::{DiffStat, Divider, Tooltip, prelude::*};
+use ui::{DiffStat, KeyBinding, Tooltip, prelude::*};
 use workspace::{
     ItemNavHistory, SerializableItem, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView,
     Workspace,
@@ -377,10 +378,6 @@ impl Focusable for ProjectDiff {
 impl Item for ProjectDiff {
     type Event = EditorEvent;
 
-    fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
-        Some(Icon::new(IconName::GitBranch).color(Color::Muted))
-    }
-
     fn to_item_events(event: &EditorEvent, f: &mut dyn FnMut(ItemEvent)) {
         Editor::to_item_events(event, f)
     }
@@ -684,29 +681,22 @@ pub(crate) mod persistence {
 }
 
 pub struct ProjectDiffToolbar {
-    project_diff: Option<WeakEntity<ProjectDiff>>,
+    pub(crate) project_diff: Option<WeakEntity<ProjectDiff>>,
+    width: ToolbarWidth,
 }
 
 impl ProjectDiffToolbar {
     pub fn new(_: &Workspace, _: &mut Context<Self>) -> Self {
-        Self { project_diff: None }
+        Self {
+            project_diff: None,
+            width: ToolbarWidth::new(),
+        }
     }
-
     fn project_diff(&self, _: &App) -> Option<Entity<ProjectDiff>> {
         self.project_diff.as_ref()?.upgrade()
     }
 
-    fn dispatch_action(&self, action: &dyn Action, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(project_diff) = self.project_diff(cx) {
-            project_diff.focus_handle(cx).focus(window, cx);
-        }
-        let action = action.boxed_clone();
-        cx.defer(move |cx| {
-            cx.dispatch_action(action.as_ref());
-        })
-    }
-
-    fn change_all_files_stage(&mut self, stage: bool, cx: &mut Context<Self>) {
+    pub(crate) fn change_all_files_stage(&mut self, stage: bool, cx: &mut Context<Self>) {
         if let Some(project_diff) = self.project_diff(cx) {
             let diff = project_diff.read(cx).diff.clone();
             diff.update(cx, |diff, cx| diff.change_all_files_stage(stage, cx));
@@ -740,10 +730,21 @@ impl ToolbarItemView for ProjectDiffToolbar {
         _cx: &mut Context<Self>,
     ) {
     }
+
+    fn toolbar_width_changed(
+        &mut self,
+        width: gpui::Pixels,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.width.update(width) {
+            cx.notify();
+        }
+    }
 }
 
 impl Render for ProjectDiffToolbar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(project_diff) = self.project_diff(cx) else {
             return div();
         };
@@ -752,55 +753,25 @@ impl Render for ProjectDiffToolbar {
 
         let (additions, deletions) = project_diff.read(cx).calculate_changed_lines(cx);
         let is_multibuffer_empty = project_diff.read(cx).multibuffer(cx).read(cx).is_empty();
-
-        let stage_all_button_width = rems(5.);
-
+        let stage_all_button_width = px(84.);
+        let is_narrow = self.width.is_narrow();
+        let is_tight = self.width.is_tight();
+        let unstage_all = button_states.unstage_all && !button_states.stage_all;
+        let more_actions =
+            project_diff_more_actions(cx.entity().downgrade(), unstage_all, is_tight);
         h_flex()
-            .my_neg_1()
-            .py_1()
-            .gap_1p5()
-            .flex_wrap()
+            .gap(px(if is_tight { 4. } else { 16. }))
             .justify_between()
-            .when(!is_multibuffer_empty, |this| {
+            .when(!is_multibuffer_empty && !is_tight, |this| {
                 this.child(DiffStat::new(
                     "project-diff-stat",
                     additions as usize,
                     deletions as usize,
                 ))
-                .child(Divider::vertical().ml_1())
             })
-            // n.b. the only reason these arrows are here is because we don't
-            // support "undo" for staging so we need a way to go back.
-            .child(
-                h_group_sm()
-                    .child(
-                        IconButton::new("up", IconName::ArrowUp)
-                            .icon_size(IconSize::Small)
-                            .disabled(!button_states.prev_next)
-                            .tooltip(Tooltip::for_action_title_in(
-                                "Go to Previous Hunk",
-                                &GoToPreviousHunk,
-                                &focus_handle,
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.dispatch_action(&GoToPreviousHunk, window, cx)
-                            })),
-                    )
-                    .child(
-                        IconButton::new("down", IconName::ArrowDown)
-                            .icon_size(IconSize::Small)
-                            .disabled(!button_states.prev_next)
-                            .tooltip(Tooltip::for_action_title_in(
-                                "Go to Next Hunk",
-                                &GoToHunk,
-                                &focus_handle,
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.dispatch_action(&GoToHunk, window, cx)
-                            })),
-                    ),
-            )
-            .child(Divider::vertical())
+            .when(!is_tight, |this| {
+                this.child(hunk_arrows(button_states.prev_next, &focus_handle, cx))
+            })
             .child(
                 h_group_sm()
                     .when(button_states.selection, |this| {
@@ -844,56 +815,56 @@ impl Render for ProjectDiffToolbar {
                         )
                     }),
             )
-            .child(Divider::vertical())
-            .when(
-                button_states.unstage_all && !button_states.stage_all,
-                |this| {
-                    this.child(
-                        Button::new("unstage-all", "Unstage All")
-                            .width(stage_all_button_width)
-                            .tooltip(Tooltip::for_action_title_in(
-                                "Unstage All Changes",
-                                &UnstageAll,
-                                &focus_handle,
-                            ))
-                            .on_click(
-                                cx.listener(|this, _, _, cx| {
+            .when(!is_narrow, |this| {
+                this.when(
+                    button_states.unstage_all && !button_states.stage_all,
+                    |this| {
+                        this.child(
+                            Button::new("unstage-all", "Unstage All")
+                                .width(stage_all_button_width)
+                                .tooltip(Tooltip::for_action_title_in(
+                                    "Unstage All Changes",
+                                    &UnstageAll,
+                                    &focus_handle,
+                                ))
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.change_all_files_stage(false, cx)
-                                }),
-                            ),
-                    )
-                },
-            )
-            .when(
-                !button_states.unstage_all || button_states.stage_all,
-                |this| {
-                    this.child(
-                        Button::new("stage-all", "Stage All")
-                            .width(stage_all_button_width)
-                            .disabled(!button_states.stage_all)
-                            .tooltip(Tooltip::for_action_title_in(
-                                "Stage All Changes",
-                                &StageAll,
-                                &focus_handle,
-                            ))
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.change_all_files_stage(true, cx)),
-                            ),
-                    )
-                },
-            )
-            .child(Divider::vertical())
-            .child(
-                Button::new("commit", "Commit")
-                    .tooltip(Tooltip::for_action_title_in(
-                        "Commit",
-                        &Commit,
-                        &focus_handle,
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.dispatch_action(&Commit, window, cx);
-                    })),
-            )
+                                })),
+                        )
+                    },
+                )
+                .when(
+                    !button_states.unstage_all || button_states.stage_all,
+                    |this| {
+                        this.child(
+                            Button::new("stage-all", "Stage All")
+                                .width(stage_all_button_width)
+                                .disabled(!button_states.stage_all)
+                                .tooltip(Tooltip::for_action_title_in(
+                                    "Stage All Changes",
+                                    &StageAll,
+                                    &focus_handle,
+                                ))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.change_all_files_stage(true, cx)
+                                })),
+                        )
+                    },
+                )
+                .child(
+                    Button::new("commit", "Commit")
+                        .key_binding(KeyBinding::for_action_in(&Commit, &focus_handle, cx))
+                        .tooltip(Tooltip::for_action_title_in(
+                            "Commit",
+                            &Commit,
+                            &focus_handle,
+                        ))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.dispatch_action(&Commit, window, cx);
+                        })),
+                )
+            })
+            .when(is_narrow, |this| this.child(more_actions))
     }
 }
 

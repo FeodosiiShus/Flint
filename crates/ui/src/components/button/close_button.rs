@@ -1,8 +1,8 @@
-use gpui::{AnyView, ClickEvent, CursorStyle};
+use gpui::{AnyView, ClickEvent, CursorStyle, svg};
 
 use crate::{
-    ButtonCommon, ButtonSize, CLOSE_BUTTON_HOVER_ALPHA, CloseButtonSize, IconButton,
-    IconButtonShape, IconName, exact_icon_size, prelude::*,
+    ButtonLike, ButtonSize, CLOSE_BUTTON_HOVER_ALPHA, CloseButtonSize, IconName,
+    STRONG_PRESSED_FILL_OPACITY, light_fill, prelude::*, strong_text,
 };
 
 /// The one close (×) button of the UI: IntelliJ's `closeSmall` glyph on a circular hover fill.
@@ -92,34 +92,52 @@ impl VisibleOnHover for CloseButton {
 }
 
 impl RenderOnce for CloseButton {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let metrics = self.size.metrics();
         let side = metrics.box_side * self.scale;
-        let icon_side = metrics.icon_side * self.scale;
-        let hover = cx.theme().colors().text.opacity(CLOSE_BUTTON_HOVER_ALPHA);
+        let icon_side = (metrics.icon_side * self.scale).round();
+        let hover_fill = light_fill(CLOSE_BUTTON_HOVER_ALPHA, cx);
+        let pressed_fill = light_fill(STRONG_PRESSED_FILL_OPACITY, cx);
+        let rest_color = if self.disabled {
+            cx.theme().colors().icon_disabled
+        } else {
+            self.icon_color.color(cx)
+        };
+        let hover_color = if self.disabled {
+            rest_color
+        } else if self.icon_color == Color::Muted {
+            strong_text(cx)
+        } else {
+            rest_color
+        };
         let selector = Self::debug_selector_for(&self.id);
 
-        IconButton::new(self.id, IconName::Close)
-            .shape(IconButtonShape::Square)
+        let mut button = ButtonLike::new(self.id)
             .size(ButtonSize::None)
-            .icon_size(exact_icon_size(icon_side, window.rem_size()))
-            .box_size(side)
             .corner_radius(side / 2.)
-            .hover_background(hover)
-            .active_background(hover)
-            .icon_color(self.icon_color)
+            .hover_background(hover_fill)
+            .open_background(pressed_fill)
+            .aria_label(self.aria_label)
             .disabled(self.disabled)
             .cursor_style(self.cursor_style)
-            .aria_label(self.aria_label)
-            .debug_selector(move || selector)
-            .when_some(self.on_click, |button, on_click| {
-                button.on_click(move |event, window, cx| on_click(event, window, cx))
+            .when_some(self.visible_on_hover, |button, group| {
+                button.visible_on_hover(group)
             })
             .when_some(self.tooltip, |button, tooltip| {
                 button.tooltip(move |window, cx| tooltip(window, cx))
             })
-            .when_some(self.visible_on_hover, |button, group| {
-                button.visible_on_hover(group)
-            })
+            .when_some(self.on_click, |button, on_click| {
+                button.on_click(move |event, window, cx| on_click(event, window, cx))
+            });
+        button.base = button.base.debug_selector(move || selector);
+        button.fixed_side = Some(side);
+        button.child(
+            svg()
+                .path(IconName::Close.path())
+                .flex_none()
+                .size(icon_side)
+                .text_color(rest_color)
+                .group_hover("", move |style| style.text_color(hover_color)),
+        )
     }
 }

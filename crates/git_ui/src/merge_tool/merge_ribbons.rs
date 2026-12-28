@@ -11,12 +11,15 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Style,
     Window, fill, point, px, size,
 };
+use theme::ActiveTheme;
 use util::ResultExt as _;
 
 use self::wave::{PathCommand, Xy, connector_commands, paint_stroke, wave_stroke_width};
 use super::merge_gutter::geometry::marker_paint_range;
 use super::merge_gutter::pane::PaneGeometry;
-use super::palette::{ChangeKind, change_colors, current_palette, editor_background, hex_color};
+use super::palette::{
+    ChangeKind, RESOLVED_OUTLINE_OPACITY, change_colors, editor_background, wave_color,
+};
 
 pub(crate) const DIVIDER_WIDTH: f32 = 24.0;
 pub(crate) const CONTROL_PROXIMITY: f32 = 0.3;
@@ -51,8 +54,14 @@ pub(crate) struct RibbonFill {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum RibbonShape {
-    Filled { outline: RibbonFill, centre: Cubic },
-    Dotted { top: Cubic, bottom: Cubic },
+    Filled {
+        outline: RibbonFill,
+        centre: Option<Cubic>,
+    },
+    Dotted {
+        top: Cubic,
+        bottom: Cubic,
+    },
 }
 
 pub(crate) fn side_rows(start: f32, end: f32) -> (f32, f32) {
@@ -123,6 +132,10 @@ pub(crate) fn centre_line(rows: &RibbonRows, width: f32) -> Cubic {
     )
 }
 
+fn ribbon_has_height(rows: &RibbonRows) -> bool {
+    rows.end_left - rows.start_left > 1.0 || rows.end_right - rows.start_right > 1.0
+}
+
 pub(crate) fn ribbon_shape(rows: &RibbonRows, width: f32, resolved: bool) -> RibbonShape {
     if resolved {
         RibbonShape::Dotted {
@@ -132,7 +145,7 @@ pub(crate) fn ribbon_shape(rows: &RibbonRows, width: f32, resolved: bool) -> Rib
     } else {
         RibbonShape::Filled {
             outline: fill_outline(rows, width),
-            centre: centre_line(rows, width),
+            centre: (!ribbon_has_height(rows)).then(|| centre_line(rows, width)),
         }
     }
 }
@@ -253,7 +266,7 @@ fn paint_filled(
     window: &mut Window,
     origin: Point<Pixels>,
     outline: &RibbonFill,
-    centre: &Cubic,
+    centre: Option<&Cubic>,
     color: Hsla,
 ) {
     let mut builder = PathBuilder::fill();
@@ -265,6 +278,9 @@ fn paint_filled(
     if let Some(path) = builder.build().log_err() {
         window.paint_path(path, color);
     }
+    let Some(centre) = centre else {
+        return;
+    };
     let mut centre_builder = PathBuilder::stroke(px(CENTRE_LINE_WIDTH));
     centre_builder.move_to(place(origin, centre.from));
     append_cubic(&mut centre_builder, origin, centre);
@@ -381,10 +397,13 @@ impl MergeRibbons {
             }
             let rows = ribbon_rows(left_start, left_end, right_start, right_end);
             let kind = displayed_kind(change.kind, folded);
-            ribbons.push(PreparedRibbon {
-                shape: ribbon_shape(&rows, DIVIDER_WIDTH, change.resolved),
-                color: change_colors(cx, kind, change.ai_resolved).solid,
-            });
+            let shape = ribbon_shape(&rows, DIVIDER_WIDTH, change.resolved);
+            let colors = change_colors(cx, kind, change.ai_resolved);
+            let color = match shape {
+                RibbonShape::Filled { .. } => colors.faded,
+                RibbonShape::Dotted { .. } => colors.solid,
+            };
+            ribbons.push(PreparedRibbon { shape, color });
         }
         ribbons
     }
@@ -438,7 +457,7 @@ impl MergeRibbons {
         Some(RibbonsScene {
             band,
             band_color: editor_background(cx),
-            wave_color: hex_color(current_palette(cx).wave),
+            wave_color: wave_color(cx.theme()),
             ribbons: self.prepare_ribbons(&left, &right, band_top, band_height, cx),
             connectors: self.prepare_connectors(&left, &right, band_top, band_height),
         })
@@ -531,11 +550,12 @@ impl Element for MergeRibbons {
                 for ribbon in &scene.ribbons {
                     match &ribbon.shape {
                         RibbonShape::Filled { outline, centre } => {
-                            paint_filled(window, origin, outline, centre, ribbon.color)
+                            paint_filled(window, origin, outline, centre.as_ref(), ribbon.color)
                         }
                         RibbonShape::Dotted { top, bottom } => {
-                            paint_dotted(window, origin, top, ribbon.color);
-                            paint_dotted(window, origin, bottom, ribbon.color);
+                            let color = ribbon.color.opacity(RESOLVED_OUTLINE_OPACITY);
+                            paint_dotted(window, origin, top, color);
+                            paint_dotted(window, origin, bottom, color);
                         }
                     }
                 }
@@ -622,6 +642,20 @@ mod tests {
         let centre = centre_line(&rows, DIVIDER_WIDTH);
         assert_point(centre.from, (0.0, 39.0));
         assert_point(centre.to, (24.0, 129.0));
+    }
+
+    #[test]
+    fn merge_tool_filled_ribbon_strokes_its_centre_only_when_it_has_no_height() {
+        let collapsed = ribbon_rows(40.0, 40.0, 100.0, 100.0);
+        match ribbon_shape(&collapsed, DIVIDER_WIDTH, false) {
+            RibbonShape::Filled { centre, .. } => assert!(centre.is_some()),
+            RibbonShape::Dotted { .. } => panic!("collapsed ribbon must be filled"),
+        }
+        let tall = ribbon_rows(40.0, 80.0, 100.0, 160.0);
+        match ribbon_shape(&tall, DIVIDER_WIDTH, false) {
+            RibbonShape::Filled { centre, .. } => assert!(centre.is_none()),
+            RibbonShape::Dotted { .. } => panic!("tall ribbon must be filled"),
+        }
     }
 
     #[test]

@@ -1,11 +1,14 @@
-use editor::{Editor, EditorEvent};
 use git::Oid;
 use gpui::{
-    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
-    Subscription, Window,
+    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    SharedString, Subscription, Window,
 };
 use menu::{Cancel, Confirm};
-use ui::{DIALOG_METRICS, DialogButton, DialogWidth, Modal, ModalFooter, ModalHeader, prelude::*};
+use ui::{
+    DIALOG_METRICS, DialogButton, DialogWidth, Modal, ModalFooter, ModalHeader, Tooltip,
+    prelude::*, strong_text,
+};
+use ui_input::{ErasedEditorEvent, InputField};
 use workspace::ModalView;
 
 use crate::branch_operations::{BranchContext, error_notice};
@@ -33,7 +36,7 @@ struct NewTagDialog {
     context: BranchContext,
     reference: String,
     title: SharedString,
-    editor: Entity<Editor>,
+    input: Entity<InputField>,
     _editor_subscription: Subscription,
 }
 
@@ -45,24 +48,29 @@ impl NewTagDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let reference = commit.to_string();
-        let editor = cx.new(|cx| Editor::single_line(window, cx));
-        let editor_subscription =
-            cx.subscribe_in(&editor, window, |_, _, event: &EditorEvent, _, cx| {
-                if let EditorEvent::BufferEdited = event {
-                    cx.notify();
+        let input = cx.new(|cx| InputField::new(window, cx, "").label(TAG_NAME_LABEL));
+        let dialog = cx.entity().downgrade();
+        let editor = input.read(cx).editor().clone();
+        let editor_subscription = editor.subscribe(
+            Box::new(move |event, _window, cx| {
+                if event == ErasedEditorEvent::BufferEdited {
+                    dialog.update(cx, |_, cx| cx.notify()).ok();
                 }
-            });
+            }),
+            window,
+            cx,
+        );
         Self {
             context,
             title: dialog_title(&reference).into(),
             reference,
-            editor,
+            input,
             _editor_subscription: editor_subscription,
         }
     }
 
     fn tag_name(&self, cx: &App) -> String {
-        self.editor.read(cx).text(cx)
+        self.input.read(cx).text(cx)
     }
 
     fn cancel(&mut self, _: &Cancel, _window: &mut Window, cx: &mut Context<Self>) {
@@ -106,7 +114,7 @@ impl ModalView for NewTagDialog {}
 
 impl Focusable for NewTagDialog {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.editor.focus_handle(cx)
+        self.input.read(cx).focus_handle(cx)
     }
 }
 
@@ -122,26 +130,26 @@ impl Render for NewTagDialog {
                 Modal::new("new-tag-dialog", None)
                     .header(
                         ModalHeader::new()
-                            .headline(self.title.clone())
+                            .child(
+                                div()
+                                    .id("new-tag-dialog-title")
+                                    .min_w_0()
+                                    .tooltip(Tooltip::text(self.title.clone()))
+                                    .child(
+                                        Label::new(self.title.clone())
+                                            .color(Color::Custom(strong_text(cx)))
+                                            .weight(FontWeight::SEMIBOLD)
+                                            .truncate(),
+                                    ),
+                            )
                             .show_dismiss_button(true),
                     )
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w_0()
                             .px(DIALOG_METRICS.padding_x)
-                            .py_2()
-                            .gap_2()
-                            .child(Label::new(TAG_NAME_LABEL))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(cx.theme().colors().border)
-                                    .bg(cx.theme().colors().editor_background)
-                                    .child(self.editor.clone()),
-                            ),
+                            .child(self.input.clone()),
                     )
                     .footer(
                         ModalFooter::new()

@@ -18,6 +18,7 @@ use crate::{
     notifications::{
         NotificationId, show_app_notification, simple_message_notification::MessageNotification,
     },
+    prompt_detail::code_block,
 };
 
 const PROGRAM_EXTENSIONS: &[&str] = &[
@@ -257,7 +258,13 @@ fn ask_about(address: String, may_open: bool, window: &mut Window, cx: &mut App)
         buttons.push(PromptButton::new("Open"));
     }
     buttons.push(PromptButton::new("Copy Address"));
-    let answer = window.prompt(PromptLevel::Info, message, Some(&address), &buttons, cx);
+    let level = if may_open {
+        PromptLevel::Info
+    } else {
+        PromptLevel::Warning
+    };
+    let detail = code_block("", &address, None, cx);
+    let answer = window.prompt(level, message, Some(&detail), &buttons, cx);
     cx.spawn(async move |cx| {
         let chosen = buttons
             .get(answer.await?)

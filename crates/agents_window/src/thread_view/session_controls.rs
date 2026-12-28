@@ -11,18 +11,16 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Local, Utc};
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, DismissEvent, SharedString, Task, WeakEntity, Window,
-    actions,
+    AnyElement, App, Context, DismissEvent, SharedString, Task, WeakEntity, Window, actions,
 };
-use picker::{Picker, PickerDelegate};
-use ui::{ListItem, ListItemSpacing, LoadingGate, PopoverMenu, Tooltip, prelude::*};
+use picker::{Picker, PickerDelegate, RelativeHeight, RelativeWidth};
+use ui::{ListItem, LoadingGate, PopoverMenu, Spinner, prelude::*};
 
 use super::{
     composer::{ComposerArea, ComposerEvent},
     named,
 };
 use crate::{
-    composer_card,
     harness::Harness,
     open_in_editor,
     thread::{
@@ -30,6 +28,8 @@ use crate::{
         sessions::{FlintCommand, PastSession},
     },
 };
+
+mod sign_in;
 
 const LOADING_SESSIONS_TEXT: &str = "Loading past conversations…";
 
@@ -102,14 +102,14 @@ impl ComposerArea {
                 Some(cx.new(|cx| {
                     Picker::list(delegate, window, cx)
                         .popover()
-                        .initial_width(rems(26.))
-                        .max_height(rems(24.))
+                        .initial_width(RelativeWidth::pixels(px(400.)))
+                        .max_height(RelativeHeight::pixels(px(360.)))
                 }))
             })
             .trigger(
                 IconButton::new("thread-history-trigger", IconName::HistoryRerun)
                     .style(ButtonStyle::Transparent)
-                    .icon_size(IconSize::Custom(rems(0.)))
+                    .icon_size(IconSize::Custom(rems_from_px(0.0_f32)))
                     .box_size(px(0.)),
             )
             .anchor(gpui::Anchor::BottomLeft);
@@ -119,99 +119,7 @@ impl ComposerArea {
     /// The agent's ways to sign in, when the session failed for want of a
     /// login.
     pub(super) fn render_sign_in(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let thread = self.thread.read(cx);
-        if !thread.needs_sign_in() {
-            return None;
-        }
-        let terminal_sign_in = thread
-            .features
-            .auth_methods
-            .iter()
-            .find(|method| method.terminal_command.is_some())
-            .map(|method| method.id.clone());
-        let buttons = thread
-            .features
-            .auth_methods
-            .iter()
-            .enumerate()
-            .map(|(index, method)| {
-                let tooltip = method
-                    .description
-                    .clone()
-                    .unwrap_or_else(|| method.name.clone());
-                match method.terminal_command.clone() {
-                    // A terminal sign-in runs the agent's own login, which
-                    // asks in the terminal; Flint opens one with the command
-                    // to paste, then starts the session again.
-                    Some(command) => named(
-                        format!("sign-in-method-{index}"),
-                        Button::new(("sign-in-method", index), method.name.clone())
-                            .style(ButtonStyle::Filled)
-                            .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::XSmall))
-                            .tooltip(Tooltip::text(format!(
-                                "Opens a terminal and copies the sign-in command: {command}"
-                            )))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    command.to_string(),
-                                ));
-                                cx.emit(ComposerEvent::OpenTerminal);
-                            })),
-                    ),
-                    None => {
-                        let weak_thread = self.thread.downgrade();
-                        let method_id = method.id.clone();
-                        named(
-                            format!("sign-in-method-{index}"),
-                            Button::new(("sign-in-method", index), method.name.clone())
-                                .style(ButtonStyle::Filled)
-                                .tooltip(Tooltip::text(tooltip))
-                                .on_click(move |_, _, cx| {
-                                    weak_thread
-                                        .update(cx, |thread, cx| {
-                                            thread.sign_in(method_id.clone(), cx)
-                                        })
-                                        .ok();
-                                }),
-                        )
-                    }
-                }
-            });
-        Some(
-            composer_card(cx)
-                .gap_2()
-                .p_3()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            Icon::new(IconName::Lock)
-                                .size(IconSize::Small)
-                                .color(Color::Accent),
-                        )
-                        .child(Label::new(format!("Sign in to {}", thread.harness.name()))),
-                )
-                .child(h_flex().gap_1().flex_wrap().children(buttons).when_some(
-                    terminal_sign_in,
-                    |this, method_id| {
-                        let weak_thread = self.thread.downgrade();
-                        this.child(named(
-                            "sign-in-done",
-                            Button::new("sign-in-done", "I've signed in")
-                                .style(ButtonStyle::Subtle)
-                                .tooltip(Tooltip::text("Start the session again"))
-                                .on_click(move |_, _, cx| {
-                                    weak_thread
-                                        .update(cx, |thread, cx| {
-                                            thread.sign_in(method_id.clone(), cx)
-                                        })
-                                        .ok();
-                                }),
-                        ))
-                    },
-                ))
-                .into_any_element(),
-        )
+        sign_in::render(self, cx)
     }
 }
 
@@ -335,6 +243,10 @@ impl PickerDelegate for SessionPickerDelegate {
         self.selected_index
     }
 
+    fn select_on_hover(&self) -> bool {
+        false
+    }
+
     fn set_selected_index(
         &mut self,
         index: usize,
@@ -395,24 +307,59 @@ impl PickerDelegate for SessionPickerDelegate {
     fn render_footer(
         &self,
         _window: &mut Window,
-        _cx: &mut Context<Picker<Self>>,
+        cx: &mut Context<Picker<Self>>,
     ) -> Option<AnyElement> {
         if self.rows.is_empty() {
             return None;
         }
-        let (selector, text): (_, SharedString) = match &self.sessions {
-            None if self.loading.placeholder_visible() => {
-                ("session-list-loading", LOADING_SESSIONS_TEXT.into())
-            }
-            Some(Err(error)) => ("session-list-error", error.clone()),
+        let footer = match &self.sessions {
+            None if self.loading.placeholder_visible() => named(
+                "session-list-loading",
+                h_flex()
+                    .w_full()
+                    .h(px(28.))
+                    .px(px(8.))
+                    .gap(px(8.))
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(16.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Spinner::new("session-history-spinner")),
+                    )
+                    .child(
+                        Label::new(LOADING_SESSIONS_TEXT)
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder),
+                    ),
+            ),
+            Some(Err(error)) => named(
+                "session-list-error",
+                h_flex()
+                    .w_full()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .gap(px(8.))
+                    .items_start()
+                    .child(
+                        Icon::new(IconName::XCircle)
+                            .size(IconSize::Medium)
+                            .color(Color::Custom(ui::danger_color(cx))),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Label::new(error.clone())
+                                .size(LabelSize::Small)
+                                .color(Color::Custom(ui::danger_color(cx))),
+                        ),
+                    ),
+            ),
             None | Some(Ok(_)) => return None,
         };
-        Some(
-            named(selector, Label::new(text).color(Color::Muted))
-                .px_3()
-                .pb_2()
-                .into_any_element(),
-        )
+        Some(footer.into_any_element())
     }
 
     fn confirm(&mut self, _secondary: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
@@ -452,7 +399,7 @@ impl PickerDelegate for SessionPickerDelegate {
         index: usize,
         selected: bool,
         _window: &mut Window,
-        _cx: &mut Context<Picker<Self>>,
+        cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         let (icon, title, detail): (IconName, SharedString, Option<String>) =
             match self.rows.get(index)? {
@@ -469,21 +416,31 @@ impl PickerDelegate for SessionPickerDelegate {
                     )
                 }
             };
+        let title_color = if selected {
+            Color::Custom(ui::strong_text(cx))
+        } else {
+            Color::Default
+        };
         let item = ListItem::new(index)
             .inset(true)
-            .spacing(ListItemSpacing::Sparse)
             .toggle_state(selected)
-            .start_slot(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+            .start_slot(Icon::new(icon).size(IconSize::Medium).color(Color::Muted))
             .child(
                 h_flex()
                     .w_full()
                     .min_w_0()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().child(Label::new(title).truncate()))
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Label::new(title).color(title_color).truncate()),
+                    )
                     .children(detail.map(|detail| {
                         Label::new(detail)
+                            .flex_none()
                             .size(LabelSize::Small)
-                            .color(Color::Muted)
+                            .color(Color::Placeholder)
                     })),
             );
         Some(named(format!("session-row-{index}"), item).into_any_element())

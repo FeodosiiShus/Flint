@@ -424,6 +424,120 @@ async fn a_binary_file_alone_does_not_make_the_diff_say_that_nothing_changed(
 
 const CHANGED_FILE: &str = "file-0000.txt";
 
+#[gpui::test]
+async fn the_loading_state_ends_when_a_clean_repository_finishes_its_first_scan(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/project"),
+        json!({
+            ".git": {},
+            "file.txt": "same\n",
+        }),
+    )
+    .await;
+    fs.set_head_and_index_for_repo(
+        Path::new(path!("/project/.git")),
+        &[("file.txt", "same\n".to_string())],
+    );
+    let project = Project::test(fs, [Path::new(path!("/project"))], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    let panel = workspace.update_in(cx, |workspace, window, cx| {
+        let panel = ChangesPanel::new(workspace, window, cx);
+        workspace.add_panel(panel.clone(), window, cx);
+        workspace.open_panel::<ChangesPanel>(window, cx);
+        panel
+    });
+
+    project
+        .update(cx, |project, cx| project.git_scans_complete(cx))
+        .await;
+    cx.run_until_parked();
+
+    assert!(!panel.read_with(cx, |panel, _| panel.loading));
+    assert!(cx.debug_bounds("git-changes-loading-view").is_none());
+}
+
+#[gpui::test]
+async fn an_index_write_error_leaves_the_changes_list_alone(cx: &mut TestAppContext) {
+    let file_names = numbered_file_names(1);
+    let (workspace, cx) = open_changes_panel(&file_names, cx).await;
+    assert_eq!(rendered_rows(cx).len(), 1);
+    let git_store = workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).git_store().clone()
+    });
+    git_store.update(cx, |_, cx| {
+        cx.emit(GitStoreEvent::IndexWriteError(anyhow::anyhow!(
+            "could not write the index"
+        )));
+    });
+    cx.run_until_parked();
+    assert_eq!(rendered_rows(cx).len(), 1);
+}
+
+#[gpui::test]
+async fn a_scan_error_is_reported_and_the_list_returns_when_scanning_recovers(
+    cx: &mut TestAppContext,
+) {
+    let file_names = numbered_file_names(1);
+    let (workspace, cx) = open_changes_panel(&file_names, cx).await;
+    let repository = repository_of(
+        &workspace.read_with(cx, |workspace, _| workspace.project().clone()),
+        cx,
+    );
+    repository.update(cx, |_, cx| {
+        cx.emit(RepositoryEvent::ScanError(Some(
+            "index file smaller than expected".into(),
+        )));
+    });
+    cx.run_until_parked();
+    assert!(rendered_rows(cx).is_empty());
+
+    repository.update(cx, |_, cx| cx.emit(RepositoryEvent::ScanError(None)));
+    cx.run_until_parked();
+    assert_eq!(rendered_rows(cx).len(), 1);
+}
+
+#[gpui::test]
+async fn a_scan_error_goes_away_with_the_repository_it_came_from(cx: &mut TestAppContext) {
+    let file_names = numbered_file_names(1);
+    let (workspace, cx) = open_changes_panel(&file_names, cx).await;
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let repository = repository_of(&project, cx);
+    repository.update(cx, |_, cx| {
+        cx.emit(RepositoryEvent::ScanError(Some(
+            "index file smaller than expected".into(),
+        )));
+    });
+    cx.run_until_parked();
+
+    let fs = project.read_with(cx, |project, _| project.fs().clone());
+    fs.remove_dir(
+        Path::new(path!("/project/.git")),
+        fs::RemoveOptions {
+            recursive: true,
+            ignore_if_not_exists: false,
+        },
+    )
+    .await
+    .expect("the git directory is removed");
+    cx.run_until_parked();
+
+    workspace.read_with(cx, |workspace, cx| {
+        let panel = workspace
+            .panel::<ChangesPanel>(cx)
+            .expect("the panel is added");
+        let panel = panel.read(cx);
+        assert!(panel.repository.is_none());
+        assert_eq!(panel.scan_error, None);
+    });
+}
+
 /// The Changes panel over one modified file, in a project that gets no more file events, as
 /// when the system drops those of the git directory.
 async fn open_one_change_without_file_events(

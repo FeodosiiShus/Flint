@@ -3,23 +3,27 @@
     expect(file_too_long, reason = "at most 14052 lines")
 )]
 mod accessibility;
+mod breadcrumbs;
 mod design_details;
 pub(crate) mod gutter_geometry;
 mod header;
+mod header_parts;
 pub(crate) mod inlay_hint_pill;
 mod inspection_widget;
 mod mouse;
 mod redactions;
 
+pub use breadcrumbs::render_breadcrumb_text;
+
 use design_details::{gutter_marker_color, mute_scrollbar_markers};
 use gutter_geometry::{
-    VcsMarkerPlacement, crease_toggle_x, gutter_button_x, left_edge_strip_width,
-    line_number_button_x, line_number_font_size,
+    VcsMarkerPlacement, crease_toggle_x, gutter_button_x, line_number_button_x,
+    line_number_font_size,
 };
 #[cfg(test)]
 pub(crate) use header::StickyHeader;
 pub use header::file_status_label_color;
-pub(crate) use header::{header_jump_data, render_buffer_header};
+pub(crate) use header::{buffer_header_geometry, header_jump_data, render_buffer_header};
 
 use crate::{
     BUFFER_HEADER_PADDING, BlockId, ChunkRendererContext, ChunkReplacement, CodeActionSource,
@@ -43,8 +47,8 @@ use crate::{
     },
     git::blame::{BlameRenderer, GitBlame, GlobalBlameRenderer},
     hover_popover::{
-        self, HOVER_POPOVER_GAP, MIN_POPOVER_CHARACTER_WIDTH, MIN_POPOVER_LINE_HEIGHT,
-        POPOVER_RIGHT_OFFSET,
+        self, HOVER_POPOVER_CLEARANCE, HOVER_POPOVER_STACK_GAP, MIN_POPOVER_CHARACTER_WIDTH,
+        MIN_POPOVER_LINE_HEIGHT, POPOVER_RIGHT_OFFSET,
     },
     inlay_hint_settings,
     scroll::{
@@ -57,19 +61,18 @@ use collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use git::{Oid, blame::BlameEntry, commit::ParsedCommitMessage};
 use gpui::{
     Action, Along, AnyElement, App, AppContext, AvailableSpace, Axis as ScrollbarAxis, BorderStyle,
-    Bounds, ClipboardItem, ContentMask, Context, Corners, CursorStyle, DispatchPhase, Edges,
-    Element, ElementInputHandler, Entity, Focusable as _, Font, FontId, FontWeight,
-    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement, IsZero,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    ParentElement, Pixels, ScaledPixels, ScrollHandle, ShapedLine, SharedString, Size,
-    StatefulInteractiveElement, Style, Styled, StyledText, TaskExt, TextAlign, TextRun,
-    TextStyleRefinement, UnderlineStyle, WeakEntity, Window, div, fill, outline, pattern_slash,
-    point, px, quad, relative, size, solid_background, transparent_black, underline_y_offset,
+    Bounds, ContentMask, Context, Corners, CursorStyle, DispatchPhase, Edges, Element,
+    ElementInputHandler, Entity, Focusable as _, Font, FontId, GlobalElementId, Hitbox,
+    HitboxBehavior, Hsla, InteractiveElement, IntoElement, IsZero, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels,
+    ScaledPixels, ScrollHandle, ShapedLine, SharedString, Size, Style, Styled, TaskExt, TextAlign,
+    TextRun, TextStyleRefinement, UnderlineStyle, WeakEntity, Window, div, fill, outline,
+    pattern_slash, point, px, quad, relative, size, solid_background, transparent_black,
+    underline_y_offset,
 };
 use itertools::Itertools;
 use language::{
-    Diagnostic, HighlightedText, IndentGuideSettings, LanguageAwareStyling,
-    language_settings::ShowWhitespaceSetting,
+    Diagnostic, IndentGuideSettings, LanguageAwareStyling, language_settings::ShowWhitespaceSetting,
 };
 use markdown::Markdown;
 use multi_buffer::{
@@ -103,11 +106,11 @@ use text::{BufferId, ToPoint as _};
 use theme::{ActiveTheme, Appearance, PlayerColor};
 use theme_settings::BufferLineHeight;
 use ui::utils::ensure_minimum_contrast;
-use ui::{ButtonLike, POPOVER_Y_PADDING, Tooltip, prelude::*, scrollbars::ShowScrollbar};
+use ui::{POPOVER_Y_PADDING, Tooltip, prelude::*, scrollbars::ShowScrollbar, separator_color};
 use unicode_segmentation::UnicodeSegmentation;
 use util::{ResultExt, debug_panic};
 use workspace::{
-    CollaboratorId, ItemHandle, Workspace,
+    CollaboratorId, Workspace,
     item::{Item, ItemBufferKind},
 };
 
@@ -1702,7 +1705,7 @@ impl EditorElement {
         end_row: DisplayRow,
         line_height: Pixels,
         em_width: Pixels,
-        style: &EditorStyle,
+        text_right: Pixels,
         window: &mut Window,
         cx: &mut App,
     ) -> HashMap<DisplayRow, AnyElement> {
@@ -1755,15 +1758,7 @@ impl EditorElement {
             return HashMap::default();
         }
 
-        let severity_to_color = |sev: &lsp::DiagnosticSeverity| match sev {
-            &lsp::DiagnosticSeverity::ERROR => Color::Error,
-            &lsp::DiagnosticSeverity::WARNING => Color::Warning,
-            &lsp::DiagnosticSeverity::INFORMATION => Color::Info,
-            &lsp::DiagnosticSeverity::HINT => Color::Hint,
-            _ => Color::Error,
-        };
-
-        let padding = ProjectSettings::get_global(cx).diagnostics.inline.padding as f32 * em_width;
+        let padding = inline_diagnostics_padding(cx, em_width);
         let min_x = column_pixels(
             &self.style,
             ProjectSettings::get_global(cx)
@@ -1817,21 +1812,41 @@ impl EditorElement {
                 cmp::max(padded_line, min_start)
             };
 
+            let (icon, color) = match diagnostic_to_render.severity {
+                lsp::DiagnosticSeverity::ERROR => (
+                    IconName::InspectionsErrorEmpty,
+                    Color::Custom(ui::danger_color(cx)),
+                ),
+                lsp::DiagnosticSeverity::WARNING => (IconName::Warning, ui::waiting_color(cx)),
+                lsp::DiagnosticSeverity::INFORMATION => {
+                    (IconName::Info, Color::Custom(ui::link_color(cx)))
+                }
+                lsp::DiagnosticSeverity::HINT => (IconName::Info, Color::Placeholder),
+                _ => (
+                    IconName::InspectionsErrorEmpty,
+                    Color::Custom(ui::danger_color(cx)),
+                ),
+            };
+            let available_width = (text_right - pos_x).max(Pixels::ZERO);
             let mut element = h_flex()
                 .id(("diagnostic", row.0))
                 .h(line_height)
-                .w_full()
-                .px_1()
-                .rounded_xs()
-                .bg(severity_to_color(&diagnostic_to_render.severity)
-                    .color(cx)
-                    .opacity(0.05))
-                .text_color(severity_to_color(&diagnostic_to_render.severity).color(cx))
-                // Like inlay hints and code vision, IntelliJ's annotations at the end of a
-                // line: the UI font, one pixel under the editor font.
+                .min_w_0()
+                .max_w(available_width)
+                .items_center()
+                .gap(px(6.))
                 .font_ui(cx)
-                .text_size(style.text.font_size.to_pixels(window.rem_size()) - px(1.))
-                .child(diagnostic_to_render.message.clone())
+                .child(
+                    Icon::new(icon)
+                        .size(ui::exact_icon_size(px(14.), window.rem_size()))
+                        .color(color),
+                )
+                .child(
+                    Label::new(diagnostic_to_render.message.clone())
+                        .size(LabelSize::Small)
+                        .color(color)
+                        .truncate(),
+                )
                 .into_any();
 
             element.prepaint_as_root(point(pos_x, pos_y), AvailableSpace::min_size(), window, cx);
@@ -1863,7 +1878,7 @@ impl EditorElement {
             return HashMap::default();
         }
 
-        let style = CodeVisionStyle::new(&self.style, line_height, window, cx);
+        let style = CodeVisionStyle::new(line_height, cx);
         let editor = self.editor.downgrade();
         window.with_content_mask(
             Some(ContentMask {
@@ -1927,7 +1942,7 @@ impl EditorElement {
             return None;
         }
 
-        let icon_size = ui::IconSize::XSmall;
+        let icon_size = ui::exact_icon_size(px(14.), window.rem_size());
         let mut button = self.editor.update(cx, |editor, cx| {
             if !editor.has_available_code_actions_for_selection(cx) {
                 return None;
@@ -1957,9 +1972,9 @@ impl EditorElement {
         let start_y = content_origin.y
             + (((new_display_row.as_f64() - scroll_position.y) as f32) * line_height)
             + (line_height / 2.0)
-            - (icon_size.square(window, cx) / 2.);
+            - (px(22.) / 2.);
         let start_x = (ScrollPixelOffset::from(content_origin.x) - scroll_pixel_position.x
-            + ScrollPixelOffset::from(window.rem_size() * 0.1))
+            + ScrollPixelOffset::from(px(4.)))
         .into();
 
         let absolute_offset = gpui::point(start_x, start_y);
@@ -2124,13 +2139,16 @@ impl EditorElement {
 
         if let Some(mut element) = maybe_element {
             let size = element.layout_as_root(AvailableSpace::min_size(), window, cx);
-            let overall_height = size.height + HOVER_POPOVER_GAP;
+            let overall_height = size.height + HOVER_POPOVER_CLEARANCE;
             let popover_origin = if target_point.y > overall_height {
-                point(target_point.x, target_point.y - size.height)
+                point(
+                    target_point.x,
+                    target_point.y - HOVER_POPOVER_CLEARANCE - size.height,
+                )
             } else {
                 point(
                     target_point.x,
-                    target_point.y + line_height + HOVER_POPOVER_GAP,
+                    target_point.y + line_height + HOVER_POPOVER_CLEARANCE,
                 )
             };
 
@@ -2155,7 +2173,6 @@ impl EditorElement {
     fn layout_blame_entries(
         &self,
         buffer_rows: &[RowInfo],
-        em_width: Pixels,
         scroll_position: gpui::Point<ScrollOffset>,
         start_row: DisplayRow,
         line_height: Pixels,
@@ -2173,6 +2190,8 @@ impl EditorElement {
 
         let blame = self.editor.read(cx).blame.clone()?;
         let workspace = self.editor.read(cx).workspace()?;
+        let highlighted_sha = blame.read(cx).highlighted_sha();
+        let hovered_sha = self.editor.read(cx).hovered_blame_sha();
         let blamed_rows: Vec<_> = blame.update(cx, |blame, cx| {
             blame.blame_for_rows(buffer_rows, cx).collect()
         });
@@ -2182,33 +2201,44 @@ impl EditorElement {
         } else {
             AvailableSpace::MaxContent
         };
-        let start_x = em_width;
 
-        let mut last_used_color: Option<(Hsla, Oid)> = None;
+        let mut previous_sha: Option<Oid> = None;
         let blame_renderer = cx.global::<GlobalBlameRenderer>().0.clone();
 
         let shaped_lines = blamed_rows
             .into_iter()
             .enumerate()
             .flat_map(|(ix, blame_entry)| {
-                let (buffer_id, blame_entry) = blame_entry?;
+                let Some((buffer_id, blame_entry)) = blame_entry else {
+                    record_blame_block_start(&mut previous_sha, None, &buffer_rows[ix]);
+                    return None;
+                };
+                let is_first_of_block = record_blame_block_start(
+                    &mut previous_sha,
+                    Some(&blame_entry),
+                    &buffer_rows[ix],
+                );
+                let is_highlighted = highlighted_sha == Some(blame_entry.sha);
+                let is_hovered = hovered_sha == Some(blame_entry.sha);
                 let mut element = render_blame_entry(
                     ix,
                     &blame,
                     blame_entry,
                     &self.style,
-                    &mut last_used_color,
                     self.editor.clone(),
                     workspace.clone(),
                     buffer_id,
                     &*blame_renderer,
+                    is_first_of_block,
+                    is_highlighted,
+                    is_hovered,
                     window,
                     cx,
                 )?;
 
                 let start_y = line_height
                     * (DisplayRow(start_row.0 + ix as u32).as_f64() - scroll_position.y) as f32;
-                let absolute_offset = gutter_hitbox.origin + point(start_x, start_y);
+                let absolute_offset = gutter_hitbox.origin + point(Pixels::ZERO, start_y);
 
                 element.prepaint_as_root(
                     absolute_offset,
@@ -2496,11 +2526,11 @@ impl EditorElement {
         &self,
         gutter_hitbox: &Hitbox,
         gutter_dimensions: GutterDimensions,
-        em_width: Pixels,
         line_height: Pixels,
         scroll_position: gpui::Point<ScrollOffset>,
         start_row: DisplayRow,
         buffer_rows: &[RowInfo],
+        snapshot: &EditorSnapshot,
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<Option<(AnyElement, gpui::Point<Pixels>)>> {
@@ -2508,23 +2538,11 @@ impl EditorElement {
             return vec![];
         }
 
-        let editor_font_size = self.style.text.font_size.to_pixels(window.rem_size()) * 1.2;
-
-        let max_line_number_length = self
-            .editor
-            .read(cx)
-            .buffer()
-            .read(cx)
-            .snapshot(cx)
-            .widest_line_number()
-            .ilog10()
-            + 1;
-
-        let git_gutter_width = Self::gutter_strip_width(line_height, cx)
-            + gutter_dimensions
-                .git_blame_entries_width
-                .unwrap_or_default();
-        let available_width = gutter_dimensions.left_padding - git_gutter_width;
+        let side = px(22.);
+        let x = line_number_button_x(
+            gutter_dimensions.width - gutter_dimensions.right_padding,
+            side,
+        );
 
         buffer_rows
             .iter()
@@ -2534,6 +2552,9 @@ impl EditorElement {
                     direction,
                     start_anchor,
                 } = row_info.expand_info?;
+                let display_row = DisplayRow(start_row.0 + ix as u32);
+                let direction =
+                    remaining_expand_direction(direction, display_row, &snapshot.display_snapshot)?;
 
                 let icon_name = match direction {
                     ExpandExcerptDirection::Up => IconName::ExpandUp,
@@ -2542,23 +2563,11 @@ impl EditorElement {
                 };
 
                 let editor = self.editor.clone();
-                let is_wide = max_line_number_length
-                    >= EditorSettings::get_global(cx).gutter.min_line_number_digits as u32
-                    && row_info
-                        .buffer_row
-                        .is_some_and(|row| (row + 1).ilog10() + 1 == max_line_number_length)
-                    || gutter_dimensions.line_numbers_width() <= Pixels::ZERO;
-
-                let width = if is_wide {
-                    available_width - px(5.)
-                } else {
-                    available_width + em_width - px(5.)
-                };
-
                 let toggle = IconButton::new(("expand", ix), icon_name)
-                    .icon_color(Color::Custom(cx.theme().colors().editor_line_number))
-                    .icon_size(IconSize::Custom(rems(editor_font_size / window.rem_size())))
-                    .width(width)
+                    .shape(ui::IconButtonShape::Square)
+                    .box_size(side)
+                    .icon_size(ui::exact_icon_size(px(16.), window.rem_size()))
+                    .icon_color(Color::Placeholder)
                     .on_click(move |_, window, cx| {
                         editor.update(cx, |editor, cx| {
                             editor.expand_excerpt(start_anchor, direction, window, cx);
@@ -2571,10 +2580,10 @@ impl EditorElement {
                     .into_any_element();
 
                 let position = point(
-                    git_gutter_width + px(1.),
+                    x,
                     line_height
                         * (DisplayRow(start_row.0 + ix as u32).as_f64() - scroll_position.y) as f32
-                        + px(1.),
+                        + (line_height - side) / 2.,
                 );
                 let origin = gutter_hitbox.origin + position;
 
@@ -3038,6 +3047,7 @@ impl EditorElement {
         snapshot: &EditorSnapshot,
         text_x: Pixels,
         rows: &Range<DisplayRow>,
+        row_infos: &[RowInfo],
         line_layouts: &[LineWithInvisibles],
         editor_margins: &EditorMargins,
         line_height: Pixels,
@@ -3117,6 +3127,7 @@ impl EditorElement {
                             height: custom.height.unwrap_or(1),
                             selected,
                             max_width: text_hitbox.size.width.max(*scroll_width),
+                            text_width: editor_width,
                             editor_style: &self.style,
                             indent_guide_padding: indent_guides
                                 .as_ref()
@@ -3153,7 +3164,6 @@ impl EditorElement {
                         first_excerpt,
                         true,
                         selected,
-                        false,
                         jump_data,
                         window,
                         cx,
@@ -3166,21 +3176,113 @@ impl EditorElement {
                 result.into_any_element()
             }
 
-            Block::ExcerptBoundary { .. } => {
-                let color = cx.theme().colors().clone();
-                let mut result = v_flex().id(block_id).w_full();
-
-                result = result.child(
-                    h_flex().relative().child(
-                        div()
-                            .top(line_height / 2.)
-                            .absolute()
-                            .w_full()
-                            .h_px()
-                            .bg(color.border_variant),
-                    ),
+            Block::ExcerptBoundary { excerpt, height } => {
+                let block_ix = block_row_start.0.saturating_sub(rows.start.0) as usize;
+                let prev = block_ix.checked_sub(1).and_then(|ix| row_infos.get(ix));
+                let next = row_infos.get(block_ix + *height as usize);
+                let previous_row = block_row_start
+                    .0
+                    .checked_sub(1)
+                    .and_then(|row| snapshot.row_infos(DisplayRow(row)).next());
+                let following_row = snapshot
+                    .row_infos(DisplayRow(block_row_start.0 + *height))
+                    .next();
+                let up = following_row
+                    .and_then(|row| row.expand_info)
+                    .filter(|info| info.direction.should_expand_up());
+                let down = previous_row
+                    .and_then(|row| row.expand_info)
+                    .filter(|info| info.direction.should_expand_down());
+                let expand = if self.editor.read(cx).disable_expand_excerpt_buttons {
+                    None
+                } else {
+                    match (up, down) {
+                        (Some(up), Some(down)) => Some((
+                            IconName::ExpandVertical,
+                            Some((down.start_anchor, ExpandExcerptDirection::Down)),
+                            Some((up.start_anchor, ExpandExcerptDirection::Up)),
+                        )),
+                        (Some(up), None) => Some((
+                            IconName::ExpandUp,
+                            None,
+                            Some((up.start_anchor, ExpandExcerptDirection::Up)),
+                        )),
+                        (None, Some(down)) => Some((
+                            IconName::ExpandDown,
+                            Some((down.start_anchor, ExpandExcerptDirection::Down)),
+                            None,
+                        )),
+                        (None, None) => None,
+                    }
+                };
+                let gutter = &editor_margins.gutter;
+                let line_left = gutter.full_width();
+                let line_right = (gutter.width + text_hitbox.size.width - px(16.)).max(line_left);
+                let line_top = (line_height - px(1.)) / 2.;
+                let hidden_rows = prev
+                    .zip(next)
+                    .and_then(|(prev, next)| {
+                        (prev.buffer_id.is_some() && prev.buffer_id == next.buffer_id)
+                            .then(|| next.buffer_row?.checked_sub(prev.buffer_row? + 1))
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                let shows_hidden_count = hidden_rows > 0
+                    && snapshot
+                        .buffer_snapshot()
+                        .diff_for_buffer_id(excerpt.buffer_id())
+                        .is_some();
+                let mut result = div().id(block_id).relative().w_full().h(line_height).child(
+                    div()
+                        .absolute()
+                        .left(line_left)
+                        .top(line_top)
+                        .w((line_right - line_left).max(Pixels::ZERO))
+                        .h_px()
+                        .bg(separator_color(cx)),
                 );
-
+                if shows_hidden_count {
+                    result = result.child(
+                        div()
+                            .absolute()
+                            .left(line_left)
+                            .top_0()
+                            .h(line_height)
+                            .flex()
+                            .items_center()
+                            .text_ui_sm(cx)
+                            .text_color(Color::Placeholder.color(cx))
+                            .child(format!("{hidden_rows} unchanged lines")),
+                    );
+                }
+                if let Some((icon, down, up)) = expand {
+                    let editor = self.editor.clone();
+                    let side = px(22.);
+                    let x = line_number_button_x(gutter.width - gutter.right_padding, side);
+                    result = result.child(
+                        div().absolute().left(x).top_0().size(side).child(
+                            IconButton::new(("expand_excerpt_boundary", block_row_start.0), icon)
+                                .shape(ui::IconButtonShape::Square)
+                                .box_size(side)
+                                .icon_size(ui::exact_icon_size(px(16.), window.rem_size()))
+                                .icon_color(Color::Placeholder)
+                                .tooltip(Tooltip::for_action_title(
+                                    "Expand Excerpt",
+                                    &crate::actions::ExpandExcerpts::default(),
+                                ))
+                                .on_click(move |_, window, cx| {
+                                    editor.update(cx, |editor, cx| {
+                                        if let Some((anchor, direction)) = down {
+                                            editor.expand_excerpt(anchor, direction, window, cx);
+                                        }
+                                        if let Some((anchor, direction)) = up {
+                                            editor.expand_excerpt(anchor, direction, window, cx);
+                                        }
+                                    });
+                                }),
+                        ),
+                    );
+                }
                 result.into_any()
             }
 
@@ -3205,7 +3307,6 @@ impl EditorElement {
                                 excerpt,
                                 false,
                                 selected,
-                                false,
                                 jump_data,
                                 window,
                                 cx,
@@ -3300,27 +3401,6 @@ impl EditorElement {
         Some((element, final_size, row, x_offset))
     }
 
-    /// The spacer pattern period must be an even factor of the line height, so
-    /// that two consecutive spacer blocks can render contiguously without an
-    /// obvious break in the pattern.
-    ///
-    /// Two consecutive spacers can appear when the other side has a diff hunk
-    /// and a custom block next to each other (e.g. merge conflict buttons).
-    fn spacer_pattern_period(line_height: f32, target_height: f32) -> f32 {
-        let k_approx = line_height / (2.0 * target_height);
-        let k_floor = (k_approx.floor() as u32).max(1);
-        let k_ceil = (k_approx.ceil() as u32).max(1);
-
-        let size_floor = line_height / (2 * k_floor) as f32;
-        let size_ceil = line_height / (2 * k_ceil) as f32;
-
-        if (size_floor - target_height).abs() <= (size_ceil - target_height).abs() {
-            size_floor
-        } else {
-            size_ceil
-        }
-    }
-
     pub fn render_spacer_block(
         block_id: BlockId,
         block_height: u32,
@@ -3329,12 +3409,14 @@ impl EditorElement {
         window: &mut Window,
         cx: &App,
     ) -> AnyElement {
-        let target_size = 16.0;
         let scale = window.scale_factor();
-        let pattern_size =
-            Self::spacer_pattern_period(f32::from(line_height) * scale, target_size * scale);
-        let color = cx.theme().colors().panel_background;
-        let background = pattern_slash(color, 2.0, pattern_size - 2.0);
+        let target_period = 8.0 * scale;
+        let line_height_in_device_pixels = f32::from(line_height) * scale;
+        let periods_per_line = (line_height_in_device_pixels / target_period)
+            .round()
+            .max(1.0);
+        let pattern_period = line_height_in_device_pixels / periods_per_line;
+        let background = pattern_slash(separator_color(cx), scale, pattern_period - scale);
 
         div()
             .id(block_id)
@@ -3369,6 +3451,7 @@ impl EditorElement {
         rows: Range<DisplayRow>,
         snapshot: &EditorSnapshot,
         hitbox: &Hitbox,
+        row_infos: &[RowInfo],
         text_hitbox: &Hitbox,
         editor_width: Pixels,
         scroll_width: &mut Pixels,
@@ -3415,6 +3498,7 @@ impl EditorElement {
                 snapshot,
                 text_x,
                 &rows,
+                row_infos,
                 line_layouts,
                 editor_margins,
                 line_height,
@@ -3483,6 +3567,7 @@ impl EditorElement {
                 snapshot,
                 text_x,
                 &rows,
+                row_infos,
                 line_layouts,
                 editor_margins,
                 line_height,
@@ -3551,6 +3636,7 @@ impl EditorElement {
                 snapshot,
                 text_x,
                 &rows,
+                row_infos,
                 line_layouts,
                 editor_margins,
                 line_height,
@@ -3697,6 +3783,7 @@ impl EditorElement {
         }
 
         let cursor_row_layout = &line_layouts[cursor.row().minus(start_row) as usize];
+        let anchor_offset = self.editor.read(cx).context_menu_anchor_offset();
         let target_position = content_origin
             + gpui::Point {
                 x: cmp::max(
@@ -3705,7 +3792,7 @@ impl EditorElement {
                         ScrollPixelOffset::from(
                             cursor_row_layout.x_for_index(cursor.column() as usize),
                         ) - scroll_pixel_position.x,
-                    ),
+                    ) - anchor_offset,
                 ),
                 y: cmp::max(
                     px(0.),
@@ -3923,9 +4010,10 @@ impl EditorElement {
         };
         window.with_text_style(Some(text_style), |window| {
             // If the max height won't fit below and there is more space above, put it above the line.
-            let bottom_y_when_flipped = target_position.y - line_height;
+            let bottom_y_when_flipped = target_position.y - line_height - MENU_GAP;
+            let below_y = target_position.y + MENU_GAP;
             let available_above = bottom_y_when_flipped - text_hitbox.top();
-            let available_below = text_hitbox.bottom() - target_position.y;
+            let available_below = text_hitbox.bottom() - below_y;
             let y_overflows_below = max_height > available_below;
             let mut y_flipped = match placement {
                 Some(ContextMenuPlacement::Above) => true,
@@ -3944,7 +4032,7 @@ impl EditorElement {
             // If the min height doesn't fit within text bounds, instead fit within the window.
             if height < min_height {
                 let available_above = bottom_y_when_flipped;
-                let available_below = viewport_bounds.bottom() - target_position.y;
+                let available_below = viewport_bounds.bottom() - below_y;
                 let (y_flipped_override, height_override) = match placement {
                     Some(ContextMenuPlacement::Above) => {
                         (true, cmp::min(available_above, min_height))
@@ -3993,7 +4081,7 @@ impl EditorElement {
                 y: if y_flipped {
                     bottom_y_when_flipped
                 } else {
-                    target_position.y
+                    below_y
                 },
             };
 
@@ -4219,7 +4307,7 @@ impl EditorElement {
                         .min(Pixels::ZERO);
                 match position {
                     itertools::Position::Middle | itertools::Position::Last => {
-                        overall_height += HOVER_POPOVER_GAP
+                        overall_height += HOVER_POPOVER_STACK_GAP
                     }
                     _ => {}
                 }
@@ -4243,7 +4331,7 @@ impl EditorElement {
                 .occlude()
                 .on_mouse_move(|_, _, cx| cx.stop_propagation())
                 .into_any_element();
-            occlusion.layout_as_root(size(width, HOVER_POPOVER_GAP).into(), window, cx);
+            occlusion.layout_as_root(size(width, HOVER_POPOVER_STACK_GAP).into(), window, cx);
             window.defer_draw(occlusion, origin, 2, None);
         }
 
@@ -4253,7 +4341,7 @@ impl EditorElement {
             window: &mut Window,
             cx: &mut App,
         ) {
-            let mut current_y = hovered_point.y;
+            let mut current_y = hovered_point.y - HOVER_POPOVER_CLEARANCE;
             for (position, popover) in measured_hover_popovers.into_iter().with_position() {
                 let size = popover.size;
                 let popover_origin = point(
@@ -4263,11 +4351,12 @@ impl EditorElement {
 
                 window.defer_draw(popover.element, popover_origin, 2, None);
                 if position != itertools::Position::Last {
-                    let origin = point(popover_origin.x, popover_origin.y - HOVER_POPOVER_GAP);
+                    let origin =
+                        point(popover_origin.x, popover_origin.y - HOVER_POPOVER_STACK_GAP);
                     draw_occluder(size.width, origin, window, cx);
                 }
 
-                current_y = popover_origin.y - HOVER_POPOVER_GAP;
+                current_y = popover_origin.y - HOVER_POPOVER_STACK_GAP;
             }
         }
 
@@ -4278,7 +4367,7 @@ impl EditorElement {
             window: &mut Window,
             cx: &mut App,
         ) {
-            let mut current_y = hovered_point.y + line_height;
+            let mut current_y = hovered_point.y + line_height + HOVER_POPOVER_CLEARANCE;
             for (position, popover) in measured_hover_popovers.into_iter().with_position() {
                 let size = popover.size;
                 let popover_origin = point(hovered_point.x + popover.horizontal_offset, current_y);
@@ -4289,7 +4378,7 @@ impl EditorElement {
                     draw_occluder(size.width, origin, window, cx);
                 }
 
-                current_y = popover_origin.y + size.height + HOVER_POPOVER_GAP;
+                current_y = popover_origin.y + size.height + HOVER_POPOVER_STACK_GAP;
             }
         }
 
@@ -4300,7 +4389,7 @@ impl EditorElement {
         };
 
         let can_place_above = {
-            let mut current_y = hovered_point.y;
+            let mut current_y = hovered_point.y - HOVER_POPOVER_CLEARANCE;
             measured_hover_popovers.iter().all(|popover| {
                 let size = popover.size;
                 let popover_origin = point(
@@ -4308,18 +4397,18 @@ impl EditorElement {
                     current_y - size.height,
                 );
                 let bounds = Bounds::new(popover_origin, size);
-                current_y = popover_origin.y - HOVER_POPOVER_GAP;
+                current_y = popover_origin.y - HOVER_POPOVER_STACK_GAP;
                 bounds.is_contained_within(hitbox) && !intersects_menu(bounds)
             })
         };
 
         let can_place_below = || {
-            let mut current_y = hovered_point.y + line_height;
+            let mut current_y = hovered_point.y + line_height + HOVER_POPOVER_CLEARANCE;
             measured_hover_popovers.iter().all(|popover| {
                 let size = popover.size;
                 let popover_origin = point(hovered_point.x + popover.horizontal_offset, current_y);
                 let bounds = Bounds::new(popover_origin, size);
-                current_y = popover_origin.y + size.height + HOVER_POPOVER_GAP;
+                current_y = popover_origin.y + size.height + HOVER_POPOVER_STACK_GAP;
                 bounds.is_contained_within(hitbox) && !intersects_menu(bounds)
             })
         };
@@ -4352,21 +4441,24 @@ impl EditorElement {
                 let possible_origins = [
                     // left of context menu
                     point(
-                        menu.bounds.left() - total_width - HOVER_POPOVER_GAP,
+                        menu.bounds.left() - total_width - HOVER_POPOVER_STACK_GAP,
                         y_for_horizontal_positioning,
                     ),
                     // right of context menu
                     point(
-                        menu.bounds.right() + HOVER_POPOVER_GAP,
+                        menu.bounds.right() + HOVER_POPOVER_STACK_GAP,
                         y_for_horizontal_positioning,
                     ),
                     // top of context menu
                     point(
                         menu.bounds.left(),
-                        menu.bounds.top() - overall_height - HOVER_POPOVER_GAP,
+                        menu.bounds.top() - overall_height - HOVER_POPOVER_STACK_GAP,
                     ),
                     // bottom of context menu
-                    point(menu.bounds.left(), menu.bounds.bottom() + HOVER_POPOVER_GAP),
+                    point(
+                        menu.bounds.left(),
+                        menu.bounds.bottom() + HOVER_POPOVER_STACK_GAP,
+                    ),
                 ];
                 possible_origins.into_iter().find(|&origin| {
                     Bounds::new(origin, size(total_width, overall_height))
@@ -4385,7 +4477,7 @@ impl EditorElement {
                         draw_occluder(size.width, origin, window, cx);
                     }
 
-                    current_y = popover_origin.y + size.height + HOVER_POPOVER_GAP;
+                    current_y = popover_origin.y + size.height + HOVER_POPOVER_STACK_GAP;
                 }
             } else {
                 // fallback to existing above/below cursor logic
@@ -4568,7 +4660,7 @@ impl EditorElement {
                     let size =
                         element.layout_as_root(size(px(100.0), line_height).into(), window, cx);
 
-                    let x = text_hitbox.bounds.right() - right_margin - px(10.) - size.width;
+                    let x = text_hitbox.bounds.right() - right_margin - px(12.) - size.width;
 
                     if x < text_hitbox.bounds.left() {
                         continue;
@@ -4655,11 +4747,17 @@ impl EditorElement {
             let initial_x = target_point.x + horizontal_offset;
             (
                 Bounds::new(
-                    point(initial_x, target_point.y - actual_size.height),
+                    point(
+                        initial_x,
+                        target_point.y - HOVER_POPOVER_CLEARANCE - actual_size.height,
+                    ),
                     actual_size,
                 ),
                 Bounds::new(
-                    point(initial_x, target_point.y + line_height + HOVER_POPOVER_GAP),
+                    point(
+                        initial_x,
+                        target_point.y + line_height + HOVER_POPOVER_CLEARANCE,
+                    ),
                     actual_size,
                 ),
             )
@@ -4692,21 +4790,24 @@ impl EditorElement {
                 let possible_origins = [
                     // left of context menu
                     point(
-                        menu.bounds.left() - actual_size.width - HOVER_POPOVER_GAP,
+                        menu.bounds.left() - actual_size.width - HOVER_POPOVER_STACK_GAP,
                         y_for_horizontal_positioning,
                     ),
                     // right of context menu
                     point(
-                        menu.bounds.right() + HOVER_POPOVER_GAP,
+                        menu.bounds.right() + HOVER_POPOVER_STACK_GAP,
                         y_for_horizontal_positioning,
                     ),
                     // top of context menu
                     point(
                         menu.bounds.left(),
-                        menu.bounds.top() - actual_size.height - HOVER_POPOVER_GAP,
+                        menu.bounds.top() - actual_size.height - HOVER_POPOVER_STACK_GAP,
                     ),
                     // bottom of context menu
-                    point(menu.bounds.left(), menu.bounds.bottom() + HOVER_POPOVER_GAP),
+                    point(
+                        menu.bounds.left(),
+                        menu.bounds.bottom() + HOVER_POPOVER_STACK_GAP,
+                    ),
                 ];
                 possible_origins
                     .into_iter()
@@ -5174,13 +5275,6 @@ impl EditorElement {
         });
     }
 
-    fn gutter_strip_width(line_height: Pixels, cx: &App) -> Pixels {
-        left_edge_strip_width(
-            EditorSettings::get_global(cx).gutter.git_gutter_width,
-            line_height,
-        )
-    }
-
     fn vcs_marker_placement(
         line_height: Pixels,
         gutter_dimensions: &GutterDimensions,
@@ -5624,24 +5718,23 @@ impl EditorElement {
     ) -> SmallVec<[Range<DisplayPoint>; 32]> {
         window.paint_layer(layout.position_map.text_hitbox.bounds, |window| {
             let mut invisible_display_ranges = SmallVec::<[Range<DisplayPoint>; 32]>::new();
-            let line_end_overshoot = 0.15 * layout.position_map.line_height;
+            let corner_radius = if EditorSettings::get_global(cx).rounded_selection {
+                ui::GLASS_RADIUS_XSMALL
+            } else {
+                Pixels::ZERO
+            };
+            let line_end_overshoot = px(8.);
             for (range, color) in &layout.highlighted_ranges {
                 self.paint_highlighted_range(
                     range.clone(),
                     true,
                     *color,
-                    Pixels::ZERO,
+                    corner_radius,
                     line_end_overshoot,
                     layout,
                     window,
                 );
             }
-
-            let corner_radius = if EditorSettings::get_global(cx).rounded_selection {
-                0.15 * layout.position_map.line_height
-            } else {
-                Pixels::ZERO
-            };
 
             for (player_color, selections) in &layout.selections {
                 for selection in selections.iter() {
@@ -5650,7 +5743,7 @@ impl EditorElement {
                         true,
                         player_color.selection,
                         corner_radius,
-                        corner_radius * 2.,
+                        line_end_overshoot,
                         layout,
                         window,
                     );
@@ -5776,20 +5869,7 @@ impl EditorElement {
         for (scrollbar_layout, axis) in scrollbars_layout.iter_scrollbars() {
             let hitbox = &scrollbar_layout.hitbox;
             if scrollbars_layout.visible {
-                let scrollbar_edges = match axis {
-                    ScrollbarAxis::Horizontal => Edges {
-                        top: Pixels::ZERO,
-                        right: Pixels::ZERO,
-                        bottom: Pixels::ZERO,
-                        left: Pixels::ZERO,
-                    },
-                    ScrollbarAxis::Vertical => Edges {
-                        top: Pixels::ZERO,
-                        right: Pixels::ZERO,
-                        bottom: Pixels::ZERO,
-                        left: ScrollbarLayout::BORDER_WIDTH,
-                    },
-                };
+                let scrollbar_edges = Edges::default();
 
                 window.paint_layer(hitbox.bounds, |window| {
                     window.paint_quad(quad(
@@ -5830,7 +5910,11 @@ impl EditorElement {
                         };
                         let (painted_thumb_bounds, thumb_corners, thumb_border_widths) =
                             if rounded_thumb {
-                                let (bounds, corners) = rounded_thumb_bounds(thumb_bounds, axis);
+                                let (bounds, corners) = rounded_thumb_bounds(
+                                    thumb_bounds,
+                                    axis,
+                                    scrollbar_layout.thumb_state,
+                                );
                                 (bounds, corners, Edges::default())
                             } else {
                                 (thumb_bounds, Corners::default(), scrollbar_edges)
@@ -6127,7 +6211,7 @@ impl EditorElement {
                                     );
                                     marker_quads.extend(scrollbar_layout.marker_quads_for_ranges(
                                         marker_row_ranges,
-                                        ScrollbarMarkerLane::Wide,
+                                        ScrollbarMarkerLane::Middle,
                                     ));
                                 }
                             }
@@ -6591,351 +6675,6 @@ impl Gutter<'_> {
     }
 }
 
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
-pub fn render_breadcrumb_text(
-    mut segments: Vec<HighlightedText>,
-    breadcrumb_font: Option<Font>,
-    prefix: Option<gpui::AnyElement>,
-    active_item: &dyn ItemHandle,
-    multibuffer_header: bool,
-    window: &mut Window,
-    cx: &App,
-) -> gpui::AnyElement {
-    const MAX_SEGMENTS: usize = 12;
-
-    let element = h_flex().flex_grow_1().text_ui(cx);
-
-    let prefix_end_ix = cmp::min(segments.len(), MAX_SEGMENTS / 2);
-    let suffix_start_ix = cmp::max(
-        prefix_end_ix,
-        segments.len().saturating_sub(MAX_SEGMENTS / 2),
-    );
-
-    if suffix_start_ix > prefix_end_ix {
-        segments.splice(
-            prefix_end_ix..suffix_start_ix,
-            Some(HighlightedText {
-                text: SharedString::new_static("⋯"),
-                highlights: vec![],
-            }),
-        );
-    }
-
-    let editor = active_item
-        .downcast::<Editor>()
-        .map(|editor| editor.downgrade());
-
-    let has_project_path = active_item.project_path(cx).is_some();
-
-    if !multibuffer_header
-        && active_item.breadcrumb_location(cx) == workspace::ToolbarItemLocation::Bottom
-    {
-        return render_bottom_breadcrumb_strip(
-            segments,
-            prefix,
-            editor,
-            has_project_path,
-            window,
-            cx,
-        );
-    }
-
-    if segments.is_empty() && prefix.is_none() {
-        return element.into_any_element();
-    }
-
-    let first_segment_is_file_path = EditorSettings::get_global(cx).toolbar.breadcrumbs_file_path;
-
-    let highlighted_segments = segments.into_iter().enumerate().map(|(index, segment)| {
-        let mut text_style = window.text_style();
-        if let Some(font) = &breadcrumb_font {
-            text_style.font_family = font.family.clone();
-            text_style.font_features = font.features.clone();
-            text_style.font_style = font.style;
-            text_style.font_weight = font.weight;
-        }
-        text_style.color = Color::Muted.color(cx);
-
-        if index == 0
-            && first_segment_is_file_path
-            && !workspace::TabBarSettings::get_global(cx).show
-            && workspace::shows_as_unsaved(active_item, cx)
-            && let Some(styled_element) = apply_dirty_filename_style(&segment, &text_style, cx)
-        {
-            return styled_element;
-        }
-
-        StyledText::new(segment.text.replace('\n', " "))
-            .with_default_highlights(&text_style, segment.highlights)
-            .into_any()
-    });
-
-    let breadcrumbs = Itertools::intersperse_with(highlighted_segments, || {
-        Label::new("›").color(Color::Placeholder).into_any_element()
-    });
-
-    let breadcrumbs_stack = h_flex()
-        .gap_1()
-        .when(multibuffer_header, |this| {
-            this.pl_2()
-                .border_l_1()
-                .border_color(cx.theme().colors().border.opacity(0.6))
-        })
-        .children(breadcrumbs);
-
-    let breadcrumbs = if let Some(prefix) = prefix {
-        h_flex().gap_1p5().child(prefix).child(breadcrumbs_stack)
-    } else {
-        breadcrumbs_stack
-    };
-
-    match editor {
-        Some(editor) => element
-            .id("breadcrumb_container")
-            .when(!multibuffer_header, |this| this.overflow_x_scroll())
-            .child(
-                ButtonLike::new("toggle outline view")
-                    .child(breadcrumbs)
-                    .when(multibuffer_header, |this| {
-                        this.style(ButtonStyle::Transparent)
-                    })
-                    .when(!multibuffer_header, |this| {
-                        this.chrome_region(ui::ChromeRegion::Toolbar)
-                    })
-                    .when(!multibuffer_header, |this| {
-                        let focus_handle = editor.upgrade().unwrap().focus_handle(&cx);
-
-                        this.tooltip(breadcrumb_outline_tooltip(focus_handle, has_project_path))
-                            .on_click({
-                                let editor = editor.clone();
-                                move |_, window, cx| toggle_breadcrumb_outline(&editor, window, cx)
-                            })
-                            .when(has_project_path, |this| {
-                                this.on_right_click({
-                                    let editor = editor.clone();
-                                    move |_, _, cx| copy_breadcrumb_path(&editor, cx)
-                                })
-                            })
-                    }),
-            )
-            .into_any_element(),
-        None => element
-            .h(rems_from_px(22_f32)) // Match the height and padding of the `ButtonLike` in the other arm.
-            .pl_1()
-            .child(breadcrumbs)
-            .into_any_element(),
-    }
-}
-
-const BOTTOM_BREADCRUMB_HORIZONTAL_PADDING: f32 = 3.;
-const BOTTOM_BREADCRUMB_VERTICAL_PADDING: f32 = 3.;
-const BOTTOM_BREADCRUMB_SEPARATOR_WIDTH: f32 = 11.;
-/// Puts the first name 16 px from the island's edge, under the line numbers.
-const BOTTOM_BREADCRUMB_LEFT_GAP: f32 = 15.;
-/// The room below the names, which keeps them clear of the island's rounded corner.
-const BOTTOM_BREADCRUMB_BOTTOM_GAP: f32 = 2.;
-
-fn bottom_breadcrumb_strip_min_height(window: &Window, cx: &App) -> Pixels {
-    let mut text_style = window.text_style();
-    text_style.font_size = TextSize::Small.pixels(cx).into();
-    let crumb_line_height = text_style.line_height_in_pixels(window.rem_size());
-    px(BOTTOM_BREADCRUMB_VERTICAL_PADDING) * 2. + crumb_line_height
-}
-
-fn render_bottom_breadcrumb_strip(
-    segments: Vec<HighlightedText>,
-    prefix: Option<gpui::AnyElement>,
-    editor: Option<WeakEntity<Editor>>,
-    has_project_path: bool,
-    window: &mut Window,
-    cx: &App,
-) -> gpui::AnyElement {
-    let colors = cx.theme().colors();
-    let crumb_hover_background = colors.ghost_element_hover;
-    let last_crumb_index = segments.len().saturating_sub(1);
-
-    let crumbs = segments.into_iter().enumerate().map(|(index, segment)| {
-        let color = if index == last_crumb_index {
-            Color::Muted
-        } else {
-            Color::Placeholder
-        };
-        div()
-            .flex_none()
-            .px(px(BOTTOM_BREADCRUMB_HORIZONTAL_PADDING))
-            .py(px(BOTTOM_BREADCRUMB_VERTICAL_PADDING))
-            .hover(move |style| style.bg(crumb_hover_background))
-            .child(
-                Label::new(segment.text)
-                    .size(LabelSize::Small)
-                    .color(color)
-                    .single_line(),
-            )
-            .into_any_element()
-    });
-
-    let crumbs = Itertools::intersperse_with(crumbs, || {
-        h_flex()
-            .flex_none()
-            .w(px(BOTTOM_BREADCRUMB_SEPARATOR_WIDTH))
-            .justify_center()
-            .child(
-                Label::new("›")
-                    .size(LabelSize::Small)
-                    .color(Color::Placeholder),
-            )
-            .into_any_element()
-    });
-
-    let crumb_row = h_flex()
-        .id("breadcrumb_strip")
-        .debug_selector(|| "breadcrumb_row".into())
-        .w_full()
-        .pl(px(BOTTOM_BREADCRUMB_LEFT_GAP))
-        .min_h(bottom_breadcrumb_strip_min_height(window, cx))
-        .overflow_x_scroll()
-        .when_some(prefix, |this, prefix| {
-            this.child(div().flex_none().child(prefix))
-        })
-        .children(crumbs)
-        .when_some(editor, |this, editor| {
-            let focus_handle = editor
-                .upgrade()
-                .map(|editor_entity| editor_entity.focus_handle(cx));
-            this.cursor_pointer()
-                .when_some(focus_handle, |this, focus_handle| {
-                    this.tooltip(breadcrumb_outline_tooltip(focus_handle, has_project_path))
-                })
-                .on_click({
-                    let editor = editor.clone();
-                    move |_, window, cx| toggle_breadcrumb_outline(&editor, window, cx)
-                })
-                .when(has_project_path, |this| {
-                    this.on_mouse_down(MouseButton::Right, move |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        copy_breadcrumb_path(&editor, cx);
-                    })
-                })
-        });
-
-    v_flex()
-        .id("breadcrumb_strip_container")
-        .debug_selector(|| "breadcrumb_strip".into())
-        .relative()
-        .w_full()
-        .flex_none()
-        .pb(px(BOTTOM_BREADCRUMB_BOTTOM_GAP))
-        // The same ground as the code above it, so that the two read as one island.
-        .bg(colors.editor_background)
-        .child(ui::background_image_layer(
-            ui::BackgroundImageTarget::EditorAndTools,
-            ui::BackgroundImageArea::Window,
-            colors.editor_background,
-            true,
-            gpui::Corners::default(),
-        ))
-        .font_ui(cx)
-        .text_ui_sm(cx)
-        .child(crumb_row)
-        .into_any_element()
-}
-
-fn breadcrumb_outline_tooltip(
-    focus_handle: gpui::FocusHandle,
-    has_project_path: bool,
-) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
-    Tooltip::element(move |_window, cx| {
-        v_flex()
-            .gap_1()
-            .child(
-                h_flex()
-                    .gap_1()
-                    .justify_between()
-                    .child(Label::new("Show Symbol Outline"))
-                    .child(ui::KeyBinding::for_action_in(
-                        &zed_actions::outline::ToggleOutline,
-                        &focus_handle,
-                        cx,
-                    )),
-            )
-            .when(has_project_path, |this| {
-                this.child(
-                    h_flex()
-                        .gap_1()
-                        .justify_between()
-                        .pt_1()
-                        .border_t_1()
-                        .border_color(cx.theme().colors().border_variant)
-                        .child(Label::new("Right-Click to Copy Path")),
-                )
-            })
-            .into_any_element()
-    })
-}
-
-fn toggle_breadcrumb_outline(editor: &WeakEntity<Editor>, window: &mut Window, cx: &mut App) {
-    if let Some((editor, callback)) = editor
-        .upgrade()
-        .zip(zed_actions::outline::TOGGLE_OUTLINE.get())
-    {
-        callback(editor.to_any_view(), window, cx);
-    }
-}
-
-fn copy_breadcrumb_path(editor: &WeakEntity<Editor>, cx: &mut App) {
-    if let Some(abs_path) = editor
-        .upgrade()
-        .and_then(|editor| editor.update(cx, |editor, cx| editor.target_file_abs_path(cx)))
-        && let Some(path_str) = abs_path.to_str()
-    {
-        cx.write_to_clipboard(ClipboardItem::new_string(path_str.to_string()));
-    }
-}
-
-fn apply_dirty_filename_style(
-    segment: &HighlightedText,
-    text_style: &gpui::TextStyle,
-    cx: &App,
-) -> Option<gpui::AnyElement> {
-    let text = segment.text.replace('\n', " ");
-
-    let filename_position = std::path::Path::new(segment.text.as_ref())
-        .file_name()
-        .and_then(|f| {
-            let filename_str = f.to_string_lossy();
-            segment.text.rfind(filename_str.as_ref())
-        })?;
-
-    let bold_weight = FontWeight::BOLD;
-    let default_color = Color::Default.color(cx);
-
-    if filename_position == 0 {
-        let mut filename_style = text_style.clone();
-        filename_style.font_weight = bold_weight;
-        filename_style.color = default_color;
-
-        return Some(
-            StyledText::new(text)
-                .with_default_highlights(&filename_style, [])
-                .into_any(),
-        );
-    }
-
-    let highlight_style = gpui::HighlightStyle {
-        font_weight: Some(bold_weight),
-        color: Some(default_color),
-        ..Default::default()
-    };
-
-    let highlight = vec![(filename_position..text.len(), highlight_style)];
-    Some(
-        StyledText::new(text)
-            .with_default_highlights(text_style, highlight)
-            .into_any(),
-    )
-}
-
 fn render_inline_blame_entry(
     blame_entry: BlameEntry,
     style: &EditorStyle,
@@ -6982,27 +6721,16 @@ fn render_blame_entry(
     blame: &Entity<GitBlame>,
     blame_entry: BlameEntry,
     style: &EditorStyle,
-    last_used_color: &mut Option<(Hsla, Oid)>,
     editor: Entity<Editor>,
     workspace: Entity<Workspace>,
     buffer: BufferId,
     renderer: &dyn BlameRenderer,
+    is_first_of_block: bool,
+    is_highlighted: bool,
+    is_hovered: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    let index: u32 = blame_entry.sha.into();
-    let mut sha_color = cx.theme().players().color_for_participant(index).cursor;
-
-    // If the last color we used is the same as the one we get for this line, but
-    // the commit SHAs are different, then we try again to get a different color.
-    if let Some((color, sha)) = *last_used_color
-        && sha != blame_entry.sha
-        && color == sha_color
-    {
-        sha_color = cx.theme().players().color_for_participant(index + 1).cursor;
-    }
-    last_used_color.replace((sha_color, blame_entry.sha));
-
     let blame = blame.read(cx);
     let details = blame.details_for_entry(buffer, &blame_entry);
     let tag_names = blame.tag_names_for_entry(buffer, &blame_entry);
@@ -7016,7 +6744,9 @@ fn render_blame_entry(
         workspace.downgrade(),
         editor,
         ix,
-        sha_color,
+        is_first_of_block,
+        is_highlighted,
+        is_hovered,
         window,
         cx,
     )
@@ -7059,6 +6789,7 @@ struct InlayHintTextStyle {
     editor_descent: Pixels,
     corner_radius: Pixels,
     background: Option<Hsla>,
+    text_color: Hsla,
 }
 
 impl InlayHintTextStyle {
@@ -7078,8 +6809,12 @@ impl InlayHintTextStyle {
             font_size,
             editor_ascent: text_system.ascent(editor_font_id, buffer_font_size),
             editor_descent: text_system.descent(editor_font_id, buffer_font_size).abs(),
-            corner_radius: inlay_hint_pill::inlay_hint_corner_radius(font_size),
-            background: editor_style.inlay_hints_style.background_color,
+            corner_radius: ui::GLASS_RADIUS_XSMALL,
+            background: editor_style
+                .inlay_hints_style
+                .background_color
+                .map(|_| ui::light_fill(ui::OPEN_FILL_OPACITY, cx)),
+            text_color: cx.theme().colors().text_muted,
         }
     }
 }
@@ -7410,12 +7145,14 @@ impl LineWithInvisibles {
                             let hint_style = pending_inlay_hint.style.get_or_insert_with(|| {
                                 InlayHintTextStyle::new(editor_style, font_size, window, cx)
                             });
-                            let run = inlay_hint_pill::inlay_hint_text_run(
+                            let mut run = inlay_hint_pill::inlay_hint_text_run(
                                 &hint_style.font,
                                 line_chunk.len(),
                                 highlighted_chunk.style,
                                 &text_style,
                             );
+                            run.color =
+                                inlay_hint_run_color(hint_style.text_color, run.underline, cx);
                             pending_inlay_hint
                                 .piece
                                 .push(inlay_hint_id, line_chunk, run);
@@ -8871,11 +8608,11 @@ impl Element for EditorElement {
                                 self.layout_expand_toggles(
                                     &gutter_hitbox,
                                     gutter_dimensions,
-                                    em_width,
                                     line_height,
                                     scroll_position,
                                     start_row,
                                     &row_infos,
+                                    &snapshot,
                                     window,
                                     cx,
                                 )
@@ -9058,6 +8795,7 @@ impl Element for EditorElement {
                                 start_row..end_row,
                                 &snapshot,
                                 &hitbox,
+                                &row_infos,
                                 &text_hitbox,
                                 editor_width,
                                 &mut scroll_width,
@@ -9271,7 +9009,7 @@ impl Element for EditorElement {
                             end_row,
                             line_height,
                             em_width,
-                            style,
+                            text_hitbox.bounds.right(),
                             window,
                             cx,
                         );
@@ -9335,7 +9073,6 @@ impl Element for EditorElement {
 
                         let blamed_display_rows = self.layout_blame_entries(
                             &row_infos,
-                            em_width,
                             scroll_position,
                             start_row,
                             line_height,
@@ -9920,6 +9657,72 @@ impl Element for EditorElement {
     }
 }
 
+const MAX_EXCERPT_BOUNDARY_HEIGHT: u32 = 8;
+
+fn adjacent_excerpt_boundary_directions(
+    snapshot: &DisplaySnapshot,
+    display_row: DisplayRow,
+) -> (bool, bool) {
+    let before_start = DisplayRow(display_row.0.saturating_sub(MAX_EXCERPT_BOUNDARY_HEIGHT));
+    let covered_up = snapshot
+        .blocks_in_range(before_start..display_row)
+        .any(|(row, block)| {
+            matches!(block, Block::ExcerptBoundary { .. })
+                && row.0 + block.height() == display_row.0
+        });
+    let after_start = DisplayRow(display_row.0 + 1);
+    let covered_down = snapshot
+        .blocks_in_range(after_start..DisplayRow(after_start.0 + MAX_EXCERPT_BOUNDARY_HEIGHT))
+        .any(|(row, block)| {
+            matches!(block, Block::ExcerptBoundary { .. }) && row.0 == after_start.0
+        });
+    (covered_up, covered_down)
+}
+
+fn remaining_expand_direction(
+    direction: ExpandExcerptDirection,
+    display_row: DisplayRow,
+    snapshot: &DisplaySnapshot,
+) -> Option<ExpandExcerptDirection> {
+    let (covered_up, covered_down) = adjacent_excerpt_boundary_directions(snapshot, display_row);
+    let up = direction.should_expand_up() && !covered_up;
+    let down = direction.should_expand_down() && !covered_down;
+    match (up, down) {
+        (true, true) => Some(ExpandExcerptDirection::UpAndDown),
+        (true, false) => Some(ExpandExcerptDirection::Up),
+        (false, true) => Some(ExpandExcerptDirection::Down),
+        (false, false) => None,
+    }
+}
+
+fn inlay_hint_run_color(
+    hint_text_color: Hsla,
+    underline: Option<UnderlineStyle>,
+    cx: &App,
+) -> Hsla {
+    if underline.is_some() {
+        cx.theme().colors().text
+    } else {
+        hint_text_color
+    }
+}
+
+fn record_blame_block_start(
+    previous_sha: &mut Option<Oid>,
+    blame_entry: Option<&BlameEntry>,
+    row_info: &RowInfo,
+) -> bool {
+    let Some(blame_entry) = blame_entry else {
+        if row_info.wrapped_buffer_row.is_none() {
+            *previous_sha = None;
+        }
+        return false;
+    };
+    let is_first_of_block = *previous_sha != Some(blame_entry.sha);
+    *previous_sha = Some(blame_entry.sha);
+    is_first_of_block
+}
+
 fn line_end_x(
     line_layout: &LineWithInvisibles,
     crease_trailer: Option<&CreaseTrailerLayout>,
@@ -9932,6 +9735,14 @@ fn line_end_x(
             ScrollPixelOffset::from(content_origin.x + line_layout.width) - scroll_pixel_position.x,
         ),
     }
+}
+
+fn inline_diagnostics_padding(cx: &App, em_width: Pixels) -> Pixels {
+    ProjectSettings::get_global(cx)
+        .diagnostics
+        .inline
+        .padding
+        .map_or(CODE_VISION_GAP, |columns| columns as f32 * em_width)
 }
 
 fn after_code_vision(line_end: Pixels, code_vision_right: Option<Pixels>) -> Pixels {
@@ -10219,10 +10030,9 @@ struct ScrollbarLayout {
 }
 
 impl ScrollbarLayout {
-    const BORDER_WIDTH: Pixels = px(1.0);
     const LINE_MARKER_HEIGHT: Pixels = px(2.0);
     const MIN_MARKER_HEIGHT: Pixels = px(5.0);
-    const THIN_MARKER_WIDTH: Pixels = px(2.0);
+    const THIN_MARKER_WIDTH: Pixels = px(3.0);
     const MIN_THUMB_SIZE: Pixels = px(25.0);
 
     fn new(
@@ -10449,15 +10259,21 @@ impl ScrollbarLayout {
 }
 
 const ROUNDED_THUMB_INSET: Pixels = px(3.0);
+const ROUNDED_THUMB_HOVER_INSET: Pixels = px(1.0);
 const ROUNDED_THUMB_MIN_THICKNESS: Pixels = px(4.0);
 
 fn rounded_thumb_bounds(
     thumb: Bounds<Pixels>,
     axis: ScrollbarAxis,
+    state: ScrollbarThumbState,
 ) -> (Bounds<Pixels>, Corners<Pixels>) {
     let cross_axis = axis.invert();
     let track_thickness = thumb.size.along(cross_axis);
-    let thickness = (track_thickness - ROUNDED_THUMB_INSET * 2.0)
+    let desired_inset = match state {
+        ScrollbarThumbState::Hovered | ScrollbarThumbState::Dragging => ROUNDED_THUMB_HOVER_INSET,
+        ScrollbarThumbState::Idle => ROUNDED_THUMB_INSET,
+    };
+    let thickness = (track_thickness - desired_inset * 2.0)
         .max(ROUNDED_THUMB_MIN_THICKNESS.min(track_thickness));
     let inset = (track_thickness - thickness) / 2.0;
     let bounds = Bounds::new(
@@ -10473,6 +10289,7 @@ fn rounded_thumb_bounds(
 enum ScrollbarMarkerLane {
     Cursor,
     Thin,
+    Middle,
     Wide,
 }
 
@@ -10487,12 +10304,18 @@ impl ScrollbarMarkerLane {
     fn geometry(self, track_width: Pixels) -> ScrollbarMarkerLaneGeometry {
         match self {
             Self::Cursor => ScrollbarMarkerLaneGeometry {
-                x_range: ScrollbarLayout::BORDER_WIDTH..track_width,
+                x_range: Pixels::ZERO..track_width,
                 min_height: ScrollbarLayout::LINE_MARKER_HEIGHT,
                 max_height: ScrollbarLayout::LINE_MARKER_HEIGHT,
             },
             Self::Wide => ScrollbarMarkerLaneGeometry {
-                x_range: ScrollbarLayout::BORDER_WIDTH..track_width,
+                x_range: Pixels::ZERO..track_width,
+                min_height: ScrollbarLayout::LINE_MARKER_HEIGHT,
+                max_height: px(f32::MAX),
+            },
+            Self::Middle => ScrollbarMarkerLaneGeometry {
+                x_range: (track_width / 2. - px(2.)).max(Pixels::ZERO)
+                    ..(track_width / 2. + px(2.)).min(track_width),
                 min_height: ScrollbarLayout::LINE_MARKER_HEIGHT,
                 max_height: px(f32::MAX),
             },
@@ -10802,10 +10625,13 @@ impl CursorLayout {
 
     fn bounds(&self, origin: gpui::Point<Pixels>) -> Bounds<Pixels> {
         match self.shape {
-            CursorShape::Bar => Bounds {
-                origin: self.origin + origin,
-                size: size(px(2.0), self.line_height),
-            },
+            CursorShape::Bar => {
+                let inset = px(2.0);
+                Bounds {
+                    origin: self.origin + origin + gpui::Point::new(Pixels::ZERO, inset),
+                    size: size(px(2.0), (self.line_height - inset * 2.).max(Pixels::ZERO)),
+                }
+            }
             CursorShape::Block | CursorShape::Hollow => Bounds {
                 origin: self.origin + origin,
                 size: size(self.block_width, self.line_height),
@@ -11179,7 +11005,8 @@ mod tests {
     };
     use buffer_diff::BufferDiff;
     use gpui::{
-        Render, TestAppContext, Underline, UpdateGlobal, VisualTestContext, WindowHandle, font,
+        Render, TestAppContext, Underline, UnderlineStyle, UpdateGlobal, VisualTestContext,
+        WindowHandle, font,
     };
     use language::{
         Buffer, Capability, Diagnostic, DiagnosticEntry, DiagnosticSet, SelectionGoal,
@@ -11188,10 +11015,50 @@ mod tests {
     use log::info;
     use lsp::DiagnosticSeverity;
     use multi_buffer::PathKey;
-    use rand::{RngCore, rngs::StdRng};
     use std::num::NonZeroU32;
     use text::PointUtf16;
     use util::test::sample_text;
+
+    #[gpui::test]
+    fn hovered_inlay_hint_run_takes_text_colour(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        cx.update(|cx| {
+            let colors = cx.theme().colors();
+            let underline = Some(UnderlineStyle {
+                thickness: px(1.),
+                ..UnderlineStyle::default()
+            });
+            assert_eq!(
+                inlay_hint_run_color(colors.text_muted, underline, cx),
+                colors.text
+            );
+            assert_eq!(
+                inlay_hint_run_color(colors.text_muted, None, cx),
+                colors.text_muted
+            );
+        });
+    }
+
+    #[test]
+    fn wrapped_blame_rows_keep_the_previous_commit() {
+        let sha = "0d0d0d".parse::<Oid>().unwrap();
+        let mut previous_sha = Some(sha);
+        assert!(!record_blame_block_start(
+            &mut previous_sha,
+            None,
+            &RowInfo {
+                wrapped_buffer_row: Some(3),
+                ..Default::default()
+            }
+        ));
+        assert_eq!(previous_sha, Some(sha));
+        assert!(!record_blame_block_start(
+            &mut previous_sha,
+            None,
+            &RowInfo::default()
+        ));
+        assert_eq!(previous_sha, None);
+    }
 
     enum PrimaryNavigationOverlay {}
 
@@ -13468,21 +13335,6 @@ mod tests {
     }
 
     #[test]
-    fn test_spacer_pattern_period() {
-        // line height is smaller than target height, so we just return half the line height
-        assert_eq!(EditorElement::spacer_pattern_period(10.0, 20.0), 5.0);
-
-        // line height is exactly half the target height, perfect match
-        assert_eq!(EditorElement::spacer_pattern_period(20.0, 10.0), 10.0);
-
-        // line height is close to half the target height
-        assert_eq!(EditorElement::spacer_pattern_period(20.0, 9.0), 10.0);
-
-        // line height is close to 1/4 the target height
-        assert_eq!(EditorElement::spacer_pattern_period(20.0, 4.8), 5.0);
-    }
-
-    #[test]
     fn cursor_animation_supports_bar_and_block_shapes() {
         assert!(cursor_shape_supports_cursor_animation(CursorShape::Bar));
         assert!(cursor_shape_supports_cursor_animation(CursorShape::Block));
@@ -13490,18 +13342,6 @@ mod tests {
             CursorShape::Underline
         ));
         assert!(!cursor_shape_supports_cursor_animation(CursorShape::Hollow));
-    }
-
-    #[gpui::test(iterations = 100)]
-    fn test_random_spacer_pattern_period(mut rng: StdRng) {
-        let line_height = rng.next_u32() as f32;
-        let target_height = rng.next_u32() as f32;
-
-        let result = EditorElement::spacer_pattern_period(line_height, target_height);
-
-        let k = line_height / result;
-        assert!(k - k.round() < 0.0000001); // approximately integer
-        assert!((k.round() as u32).is_multiple_of(2));
     }
 
     #[test]
@@ -13810,7 +13650,8 @@ mod tests {
     fn rounded_thumb_vertical_is_inset_horizontally_with_unchanged_length() {
         let thumb = Bounds::new(point(px(100.), px(40.)), size(px(15.), px(60.)));
 
-        let (bounds, corners) = rounded_thumb_bounds(thumb, ScrollbarAxis::Vertical);
+        let (bounds, corners) =
+            rounded_thumb_bounds(thumb, ScrollbarAxis::Vertical, ScrollbarThumbState::Idle);
 
         assert_eq!(
             bounds,
@@ -13828,7 +13669,8 @@ mod tests {
     fn rounded_thumb_horizontal_is_inset_vertically_with_unchanged_length() {
         let thumb = Bounds::new(point(px(20.), px(200.)), size(px(80.), px(15.)));
 
-        let (bounds, corners) = rounded_thumb_bounds(thumb, ScrollbarAxis::Horizontal);
+        let (bounds, corners) =
+            rounded_thumb_bounds(thumb, ScrollbarAxis::Horizontal, ScrollbarThumbState::Idle);
 
         assert_eq!(
             bounds,
@@ -13845,8 +13687,11 @@ mod tests {
     #[test]
     fn rounded_thumb_never_gets_thinner_than_the_minimum_thickness() {
         let vertical_thumb = Bounds::new(point(px(50.), px(10.)), size(px(8.), px(30.)));
-        let (vertical_bounds, vertical_corners) =
-            rounded_thumb_bounds(vertical_thumb, ScrollbarAxis::Vertical);
+        let (vertical_bounds, vertical_corners) = rounded_thumb_bounds(
+            vertical_thumb,
+            ScrollbarAxis::Vertical,
+            ScrollbarThumbState::Idle,
+        );
         assert_eq!(
             vertical_bounds,
             Bounds::new(point(px(52.), px(10.)), size(px(4.), px(30.))),
@@ -13855,8 +13700,11 @@ mod tests {
         assert_eq!(vertical_corners, Corners::all(px(2.)));
 
         let horizontal_thumb = Bounds::new(point(px(10.), px(50.)), size(px(30.), px(6.)));
-        let (horizontal_bounds, horizontal_corners) =
-            rounded_thumb_bounds(horizontal_thumb, ScrollbarAxis::Horizontal);
+        let (horizontal_bounds, horizontal_corners) = rounded_thumb_bounds(
+            horizontal_thumb,
+            ScrollbarAxis::Horizontal,
+            ScrollbarThumbState::Idle,
+        );
         assert_eq!(
             horizontal_bounds,
             Bounds::new(point(px(10.), px(51.)), size(px(30.), px(4.))),
@@ -13869,7 +13717,8 @@ mod tests {
     fn rounded_thumb_never_exceeds_a_track_thinner_than_the_minimum() {
         let thumb = Bounds::new(point(px(50.), px(10.)), size(px(3.), px(30.)));
 
-        let (bounds, corners) = rounded_thumb_bounds(thumb, ScrollbarAxis::Vertical);
+        let (bounds, corners) =
+            rounded_thumb_bounds(thumb, ScrollbarAxis::Vertical, ScrollbarThumbState::Idle);
 
         assert_eq!(
             bounds, thumb,
@@ -13885,25 +13734,23 @@ mod tests {
         assert_eq!(
             ScrollbarMarkerLane::Wide.geometry(track_width),
             ScrollbarMarkerLaneGeometry {
-                x_range: px(1.)..px(15.),
+                x_range: Pixels::ZERO..px(15.),
                 min_height: px(2.),
                 max_height: px(f32::MAX),
             },
-            "diagnostics and occurrences are 14 px wide ticks at least 2 px tall, like IntelliJ's wide stripes"
         );
         assert_eq!(
             ScrollbarMarkerLane::Thin.geometry(track_width),
             ScrollbarMarkerLaneGeometry {
-                x_range: Pixels::ZERO..px(2.),
+                x_range: Pixels::ZERO..px(3.),
                 min_height: px(5.),
                 max_height: px(f32::MAX),
             },
-            "version control changes are 2 px wide marks at the track's left edge, like IntelliJ's thin stripes"
         );
         assert_eq!(
             ScrollbarMarkerLane::Cursor.geometry(track_width),
             ScrollbarMarkerLaneGeometry {
-                x_range: px(1.)..px(15.),
+                x_range: Pixels::ZERO..px(15.),
                 min_height: px(2.),
                 max_height: px(2.),
             },
@@ -14029,5 +13876,25 @@ mod tests {
                 assert!(editor.scrollbar_marker_state.dirty);
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn inline_diagnostics_padding_defaults_to_20_px_and_reads_the_setting(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let em_width = px(8.);
+        cx.update(|cx| {
+            assert_eq!(inline_diagnostics_padding(cx, em_width), px(20.));
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings
+                        .diagnostics
+                        .get_or_insert_default()
+                        .inline
+                        .get_or_insert_default()
+                        .padding = Some(12);
+                });
+            });
+            assert_eq!(inline_diagnostics_padding(cx, em_width), px(96.));
+        });
     }
 }

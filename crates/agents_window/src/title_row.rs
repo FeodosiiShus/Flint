@@ -1,5 +1,7 @@
 use super::*;
-use ui::{ActionGroup, ActionGroupButton, RowTitle, TITLE_ROW_EDGE_PADDING, TITLE_ROW_MIN_GAP};
+use ui::{
+    ActionGroup, ActionGroupButton, RowTitle, TITLE_ROW_EDGE_PADDING, TITLE_ROW_MIN_GAP, Tooltip,
+};
 
 /// What the panel beside the conversation of `view` shows: whether it is open, and whether the
 /// folder's files are in it.
@@ -17,13 +19,8 @@ fn keeps_the_window_still(part: gpui::Div) -> gpui::Div {
 }
 
 /// A button before the title, as large as those of the code window.
-fn sidebar_button(id: &'static str, icon: IconName) -> IconButton {
-    IconButton::new(id, icon)
-        .icon_size(IconSize::Medium)
-        .icon_color(Color::Muted)
-        .size(ButtonSize::Medium)
-        .width(ui::TITLE_ROW_BUTTON_SIDE)
-        .corner_radius(ui::GLASS_RADIUS_MEDIUM)
+fn sidebar_button(id: &'static str, icon: IconName, cx: &App) -> IconButton {
+    ui::tab_row_button(IconButton::new(id, icon).icon_size(IconSize::Medium), cx)
 }
 
 fn named(name: &'static str, button: ActionGroupButton) -> gpui::Div {
@@ -47,7 +44,7 @@ impl AgentsWindow {
         };
         let wants_attention = self.sidebar_hidden && self.hidden_sidebar_wants_attention;
         div().debug_selector(move || name.into()).flex_none().child(
-            sidebar_button(name, icon)
+            sidebar_button(name, icon, cx)
                 .when(wants_attention, |this| {
                     this.indicator(Indicator::dot().color(Color::Accent))
                 })
@@ -63,7 +60,7 @@ impl AgentsWindow {
             .debug_selector(|| "new-agent-session".into())
             .flex_none()
             .child(
-                sidebar_button("new-agent-session", IconName::Plus)
+                sidebar_button("new-agent-session", IconName::Plus, cx)
                     .tooltip(Tooltip::for_action_title("New Session", &NewSession))
                     .on_click(
                         cx.listener(|this, _, window, cx| {
@@ -80,7 +77,9 @@ impl AgentsWindow {
     ) -> impl IntoElement {
         let title = self.render_session_title(cx);
         let actions = self.render_session_actions(window, cx);
-        let sidebar_width = (!self.sidebar_hidden).then(|| self.fitted_sidebar_width(window, cx));
+        let gap = IslandMetrics::current(cx).column_gap;
+        let sidebar_width =
+            (!self.sidebar_hidden).then(|| self.fitted_sidebar_width(window, cx) + gap * 2.);
         h_flex()
             .debug_selector(|| "agents-title-row".into())
             .relative()
@@ -95,6 +94,7 @@ impl AgentsWindow {
                     .h_full()
                     .items_center()
                     .pl(design::window_controls_inset(window))
+                    .pr(gap * 2.)
                     .gap(ui::TITLE_ROW_BUTTON_GAP)
                     .when_some(sidebar_width, |this, width| this.w(width))
                     .child(self.render_toggle_sidebar_button(cx))
@@ -106,7 +106,7 @@ impl AgentsWindow {
                     .min_w_0()
                     // As far in as the conversation below: the window's padding and the gap beside
                     // the sidebar.
-                    .pl(IslandMetrics::current(cx).column_gap * 2.)
+                    .pl(TITLE_ROW_EDGE_PADDING)
                     .child(title)
             }))
             .child(div().flex_1().min_w(TITLE_ROW_MIN_GAP))
@@ -176,7 +176,7 @@ impl AgentsWindow {
                         .ok();
                 }
             });
-        let browse = button("browse-session-files", IconName::FolderOpen, "Browse Files")
+        let browse = button("browse-session-files", IconName::Folder, "Browse Files")
             .toggle_state(files_shown)
             .tooltip(Tooltip::text("Browse Files"))
             .on_click(move |_, window, cx| {
@@ -208,7 +208,6 @@ impl AgentsWindow {
             .child(named("toggle-review", review))
             .child(named("browse-session-files", browse))
             .child(named("open-session-folder", open))
-            .line()
             .child(named("close-session", close));
         Some(
             keeps_the_window_still(div())

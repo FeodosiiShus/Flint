@@ -2,22 +2,22 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1510 lines")
 )]
-use collections::{HashMap, HashSet, VecDeque};
+use collections::{HashMap, HashSet};
 use editor::{Editor, EditorEvent, MultiBufferOffset, actions::MoveToEnd, scroll::Autoscroll};
 use gpui::{
     Anchor, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement,
     Render, Styled, Subscription, Task, WeakEntity, Window, actions, div,
 };
 use itertools::Itertools as _;
-use language::{LanguageServerId, language_settings::SoftWrap};
+use language::LanguageServerId;
 use lsp::{
-    LanguageServer, LanguageServerName, LanguageServerSelector, MessageType, SetTraceParams,
-    TraceValue, notification::SetTrace,
+    LanguageServerName, LanguageServerSelector, MessageType, SetTraceParams, TraceValue,
+    notification::SetTrace,
 };
 use project::{
-    LanguageServerStatus, Project,
+    Project,
     lsp_store::log_store::{
-        self, Event, LanguageServerKind, LanguageServerLogKey, LogKind, LogStore, Message,
+        self, Event, LanguageServerKind, LanguageServerLogKey, LogKind, LogStore,
     },
     search::SearchQuery,
 };
@@ -25,12 +25,15 @@ use settings::SeedQuerySetting;
 use std::{any::TypeId, borrow::Cow, sync::Arc};
 use ui::{Checkbox, ContextMenu, PopoverMenu, ToggleState, prelude::*};
 use workspace::{
-    SplitDirection, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, Workspace, WorkspaceId,
-    item::{Item, ItemHandle},
+    SplitDirection, Workspace, WorkspaceId,
+    item::Item,
     searchable::{Direction, SearchEvent, SearchToken, SearchableItem, SearchableItemHandle},
 };
 
+use util::ResultExt as _;
+
 use crate::get_or_create_tool;
+use crate::lsp_log_support::{ServerInfo, initialize_new_editor, log_contents};
 
 pub fn open(
     log_store: &Entity<LogStore>,
@@ -100,6 +103,7 @@ pub fn open(
 pub struct LspLogView {
     pub(crate) editor: Entity<Editor>,
     editor_subscriptions: Vec<Subscription>,
+    toolbar: Entity<LspLogToolbarItemView>,
     log_store: Entity<LogStore>,
     current_server_key: Option<LanguageServerLogKey>,
     active_entry_kind: LogKind,
@@ -113,9 +117,8 @@ struct EnabledLogStreams {
     generation: usize,
     log_kinds: HashSet<LogKind>,
 }
-
 pub struct LspLogToolbarItemView {
-    log_view: Option<Entity<LspLogView>>,
+    log_view: Option<WeakEntity<LspLogView>>,
     _log_view_subscription: Option<Subscription>,
 }
 
@@ -297,10 +300,14 @@ impl LspLogView {
         })
         .detach();
 
+        let log_view_handle = cx.entity();
+        let toolbar = cx.new(|_| LspLogToolbarItemView::new());
+        toolbar.update(cx, |toolbar, cx| toolbar.attach(log_view_handle, cx));
         let mut lsp_log_view = Self {
             focus_handle,
             editor,
             editor_subscriptions,
+            toolbar,
             project,
             log_store,
             current_server_key: None,
@@ -805,19 +812,22 @@ impl LspLogView {
     }
 }
 
-fn log_contents<T: Message>(lines: &VecDeque<T>, level: <T as Message>::Level) -> String {
-    lines
-        .iter()
-        .filter(|message| message.should_include(level))
-        .flat_map(|message| [message.as_ref(), "\n"])
-        .collect()
-}
-
 impl Render for LspLogView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.editor.update(cx, |editor, cx| {
-            editor.render(window, cx).into_any_element()
-        })
+        let content = if self.current_server_key.is_none() {
+            ui::EmptyState::new(IconName::Server, "No server selected")
+                .detail("Open a file, or choose a server above.")
+                .into_any_element()
+        } else {
+            self.editor.update(cx, |editor, cx| {
+                editor.render(window, cx).into_any_element()
+            })
+        };
+        v_flex()
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .child(self.toolbar.clone())
+            .child(div().flex_1().min_h_0().w_full().child(content))
     }
 }
 
@@ -990,35 +1000,15 @@ impl SearchableItem for LspLogView {
     }
 }
 
-impl EventEmitter<ToolbarItemEvent> for LspLogToolbarItemView {}
-
-impl ToolbarItemView for LspLogToolbarItemView {
-    fn set_active_pane_item(
-        &mut self,
-        active_pane_item: Option<&dyn ItemHandle>,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> workspace::ToolbarItemLocation {
-        if let Some(item) = active_pane_item
-            && let Some(log_view) = item.downcast::<LspLogView>()
-        {
-            self.log_view = Some(log_view.clone());
-            self._log_view_subscription = Some(cx.observe(&log_view, |_, _, cx| {
-                cx.notify();
-            }));
-            return ToolbarItemLocation::PrimaryLeft;
-        }
-        self.log_view = None;
-        self._log_view_subscription = None;
-        ToolbarItemLocation::Hidden
-    }
-}
-
 impl Render for LspLogToolbarItemView {
     #[expect(clippy::excessive_nesting, reason = "Has to be split")]
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(log_view) = self.log_view.clone() else {
+        let Some(log_view) = self
+            .log_view
+            .as_ref()
+            .and_then(|log_view| log_view.upgrade())
+        else {
             return div();
         };
 
@@ -1028,10 +1018,10 @@ impl Render for LspLogToolbarItemView {
             (menu_rows, current_server_key)
         });
 
-        let current_server = current_server_key.and_then(|current_server_key| {
+        let current_server = current_server_key.as_ref().and_then(|current_server_key| {
             menu_rows
                 .iter()
-                .find(|row| row.key() == current_server_key)
+                .find(|row| row.key() == *current_server_key)
                 .cloned()
         });
 
@@ -1064,11 +1054,9 @@ impl Render for LspLogToolbarItemView {
                         })
                         .unwrap_or_else(|| "No server selected".into()),
                 )
-                .end_icon(
-                    Icon::new(IconName::ChevronDown)
-                        .size(IconSize::Small)
-                        .color(Color::Muted),
-                ),
+                .style(ButtonStyle::Ghost)
+                .truncate(true)
+                .end_icon(Icon::new(IconName::ChevronDown).color(Color::Muted)),
             )
             .menu({
                 let log_view = log_view.clone();
@@ -1079,10 +1067,13 @@ impl Render for LspLogToolbarItemView {
                             available_language_servers.iter()
                         {
                             let label = format!("{name} ({worktree_root})");
+                            let is_current = current_server_key.as_ref() == Some(server_key);
                             let server_key = server_key.clone();
                             let active_entry_kind = *active_entry_kind;
-                            menu = menu.entry(
+                            menu = menu.toggleable_entry(
                                 label,
+                                is_current,
+                                IconPosition::Start,
                                 None,
                                 window.handler_for(&log_view, move |view, window, cx| {
                                     view.current_server_key = Some(server_key.clone());
@@ -1128,6 +1119,7 @@ impl Render for LspLogToolbarItemView {
         let view_selector = current_server.map(|server| {
             let server_key = server.key();
             let rpc_trace_enabled = server.rpc_trace_enabled;
+            let selected_entry = server.selected_entry;
             let log_view = log_view.clone();
             let label = match server.selected_entry {
                 LogKind::Rpc => RPC_MESSAGES,
@@ -1138,19 +1130,19 @@ impl Render for LspLogToolbarItemView {
             PopoverMenu::new("LspViewSelector")
                 .anchor(Anchor::TopLeft)
                 .trigger(
-                    Button::new("language_server_menu_header", label).end_icon(
-                        Icon::new(IconName::ChevronDown)
-                            .size(IconSize::Small)
-                            .color(Color::Muted),
-                    ),
+                    Button::new("language_server_menu_header", label)
+                        .style(ButtonStyle::Ghost)
+                        .end_icon(Icon::new(IconName::ChevronDown).color(Color::Muted)),
                 )
                 .menu(move |window, cx| {
                     let log_toolbar_view = log_toolbar_view.upgrade()?;
                     let log_view = log_view.clone();
                     let server_key = server_key.clone();
                     Some(ContextMenu::build(window, cx, move |this, window, _| {
-                        this.entry(
+                        this.toggleable_entry(
                             SERVER_LOGS,
+                            selected_entry == LogKind::Logs,
+                            IconPosition::Start,
                             None,
                             window.handler_for(&log_view, {
                                 let server_key = server_key.clone();
@@ -1159,8 +1151,10 @@ impl Render for LspLogToolbarItemView {
                                 }
                             }),
                         )
-                        .entry(
+                        .toggleable_entry(
                             SERVER_TRACE,
+                            selected_entry == LogKind::Trace,
+                            IconPosition::Start,
                             None,
                             window.handler_for(&log_view, {
                                 let server_key = server_key.clone();
@@ -1217,8 +1211,10 @@ impl Render for LspLogToolbarItemView {
                                 }
                             }),
                         )
-                        .entry(
+                        .toggleable_entry(
                             SERVER_INFO,
+                            selected_entry == LogKind::ServerInfo,
+                            IconPosition::Start,
                             None,
                             window.handler_for(&log_view, {
                                 let server_key = server_key.clone();
@@ -1232,19 +1228,33 @@ impl Render for LspLogToolbarItemView {
         });
 
         h_flex()
-            .size_full()
-            .gap_1()
+            .w_full()
+            .min_h(px(32.))
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .px(px(10.))
+            .gap(px(4.))
             .justify_between()
             .child(
                 h_flex()
-                    .gap_0p5()
-                    .child(lsp_menu)
-                    .children(view_selector)
+                    .flex_grow_1()
+                    .min_w_0()
+                    // In a narrow pane the menus stand under each other, none over another.
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .child(div().min_w_0().max_w_full().overflow_hidden().child(lsp_menu))
+                    .children(view_selector.map(|selector| {
+                        div()
+                            .debug_selector(|| "lsp-log-view".into())
+                            .flex_none()
+                            .child(selector)
+                    }))
                     .child(
                         log_view.update(cx, |this, _cx| match this.active_entry_kind {
                             LogKind::Trace => {
                                 let log_view = log_view.clone();
-                                div().child(
+                                div().flex_none().child(
                                     PopoverMenu::new("lsp-trace-level-menu")
                                         .anchor(Anchor::TopLeft)
                                         .trigger(
@@ -1252,9 +1262,9 @@ impl Render for LspLogToolbarItemView {
                                                 "language_server_trace_level_selector",
                                                 "Trace level",
                                             )
+                                            .style(ButtonStyle::Ghost)
                                             .end_icon(
                                                 Icon::new(IconName::ChevronDown)
-                                                    .size(IconSize::Small)
                                                     .color(Color::Muted),
                                             ),
                                         )
@@ -1280,7 +1290,7 @@ impl Render for LspLogToolbarItemView {
                                                 ContextMenu::build(
                                                     window,
                                                     cx,
-                                                    |mut menu, window, cx| {
+                                                    |mut menu, _, _| {
                                                         let log_view = log_view.clone();
 
                                                         for (option, label) in [
@@ -1288,24 +1298,33 @@ impl Render for LspLogToolbarItemView {
                                                             (TraceValue::Messages, "Messages"),
                                                             (TraceValue::Verbose, "Verbose"),
                                                         ] {
-                                                            menu = menu.entry(label, None, {
-                                                                let log_view = log_view.clone();
-                                                                move |_, cx| {
-                                                                    log_view.update(cx, |this, cx| {
-                                                                    if let Some(key) = this
-                                                                        .current_server_key
-                                                                        .clone()
-                                                                    {
-                                                                        this.update_trace_level(
-                                                                            key, option, cx,
+                                                            menu = menu.toggleable_entry(
+                                                                label,
+                                                                option == trace_level,
+                                                                IconPosition::Start,
+                                                                None,
+                                                                {
+                                                                    let log_view =
+                                                                        log_view.clone();
+                                                                    move |_, cx| {
+                                                                        log_view.update(
+                                                                            cx,
+                                                                            |this, cx| {
+                                                                                if let Some(key) = this
+                                                                                    .current_server_key
+                                                                                    .clone()
+                                                                                {
+                                                                                    this.update_trace_level(
+                                                                                        key,
+                                                                                        option,
+                                                                                        cx,
+                                                                                    );
+                                                                                }
+                                                                            },
                                                                         );
                                                                     }
-                                                                });
-                                                                }
-                                                            });
-                                                            if option == trace_level {
-                                                                menu.select_last(window, cx);
-                                                            }
+                                                                },
+                                                            );
                                                         }
 
                                                         menu
@@ -1318,7 +1337,10 @@ impl Render for LspLogToolbarItemView {
                             }
                             LogKind::Logs => {
                                 let log_view = log_view.clone();
-                                div().child(
+                                div()
+                                    .debug_selector(|| "lsp-log-level".into())
+                                    .flex_none()
+                                    .child(
                                     PopoverMenu::new("lsp-log-level-menu")
                                         .anchor(Anchor::TopLeft)
                                         .trigger(
@@ -1326,9 +1348,9 @@ impl Render for LspLogToolbarItemView {
                                                 "language_server_log_level_selector",
                                                 "Log level",
                                             )
+                                            .style(ButtonStyle::Ghost)
                                             .end_icon(
                                                 Icon::new(IconName::ChevronDown)
-                                                    .size(IconSize::Small)
                                                     .color(Color::Muted),
                                             ),
                                         )
@@ -1354,7 +1376,7 @@ impl Render for LspLogToolbarItemView {
                                                 ContextMenu::build(
                                                     window,
                                                     cx,
-                                                    |mut menu, window, cx| {
+                                                    |mut menu, _, _| {
                                                         let log_view = log_view.clone();
 
                                                         for (option, label) in [
@@ -1363,24 +1385,34 @@ impl Render for LspLogToolbarItemView {
                                                             (MessageType::WARNING, "Warning"),
                                                             (MessageType::ERROR, "Error"),
                                                         ] {
-                                                            menu = menu.entry(label, None, {
-                                                                let log_view = log_view.clone();
-                                                                move |window, cx| {
-                                                                    log_view.update(cx, |this, cx| {
-                                                                    if let Some(key) = this
-                                                                        .current_server_key
-                                                                        .clone()
-                                                                    {
-                                                                        this.update_log_level(
-                                                                            key, option, window, cx,
+                                                            menu = menu.toggleable_entry(
+                                                                label,
+                                                                option == log_level,
+                                                                IconPosition::Start,
+                                                                None,
+                                                                {
+                                                                    let log_view =
+                                                                        log_view.clone();
+                                                                    move |window, cx| {
+                                                                        log_view.update(
+                                                                            cx,
+                                                                            |this, cx| {
+                                                                                if let Some(key) = this
+                                                                                    .current_server_key
+                                                                                    .clone()
+                                                                                {
+                                                                                    this.update_log_level(
+                                                                                        key,
+                                                                                        option,
+                                                                                        window,
+                                                                                        cx,
+                                                                                    );
+                                                                                }
+                                                                            },
                                                                         );
                                                                     }
-                                                                });
-                                                                }
-                                                            });
-                                                            if option == log_level {
-                                                                menu.select_last(window, cx);
-                                                            }
+                                                                },
+                                                            );
                                                         }
 
                                                         menu
@@ -1395,43 +1427,24 @@ impl Render for LspLogToolbarItemView {
                         }),
                     ),
             )
-            .child(
-                Button::new("clear_log_button", "Clear").on_click(cx.listener(
-                    |this, _, window, cx| {
+            .child(div().debug_selector(|| "lsp-log-clear".into()).flex_none().child(
+                Button::new("clear_log_button", "Clear")
+                    .style(ButtonStyle::Ghost)
+                    .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(log_view) = this.log_view.as_ref() {
-                            log_view.update(cx, |log_view, cx| {
-                                log_view.editor.update(cx, |editor, cx| {
-                                    editor.set_read_only(false);
-                                    editor.clear(window, cx);
-                                    editor.set_read_only(true);
-                                });
-                            })
+                            log_view
+                                .update(cx, |log_view, cx| {
+                                    log_view.editor.update(cx, |editor, cx| {
+                                        editor.set_read_only(false);
+                                        editor.clear(window, cx);
+                                        editor.set_read_only(true);
+                                    });
+                                })
+                                .log_err();
                         }
-                    },
-                )),
-            )
+                    })),
+            ))
     }
-}
-
-fn initialize_new_editor(
-    content: String,
-    move_to_end: bool,
-    window: &mut Window,
-    cx: &mut App,
-) -> Entity<Editor> {
-    cx.new(|cx| {
-        let mut editor = Editor::multi_line(window, cx);
-        editor.set_text(content, window, cx);
-        editor.set_show_git_diff_gutter(false, cx);
-        editor.set_show_bookmarks(false, cx);
-        editor.set_show_breakpoints(false, cx);
-        editor.set_read_only(true);
-        editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
-        if move_to_end {
-            editor.move_to_end(&MoveToEnd, window, cx);
-        }
-        editor
-    })
 }
 
 const RPC_MESSAGES: &str = "RPC Messages";
@@ -1447,6 +1460,11 @@ impl LspLogToolbarItemView {
         }
     }
 
+    fn attach(&mut self, log_view: Entity<LspLogView>, cx: &mut Context<Self>) {
+        self.log_view = Some(log_view.downgrade());
+        self._log_view_subscription = Some(cx.observe(&log_view, |_, _, cx| cx.notify()));
+    }
+
     fn toggle_rpc_logging_for_server(
         &mut self,
         key: LanguageServerLogKey,
@@ -1455,17 +1473,19 @@ impl LspLogToolbarItemView {
         cx: &mut Context<Self>,
     ) {
         if let Some(log_view) = &self.log_view {
-            log_view.update(cx, |log_view, cx| {
-                log_view.toggle_rpc_trace_for_server(key.clone(), enabled, window, cx);
-                if !enabled && log_view.current_server_key.as_ref() == Some(&key) {
-                    log_view.show_logs_for_server(key.clone(), window, cx);
-                    cx.notify();
-                } else if enabled {
-                    log_view.show_rpc_trace_for_server(key.clone(), window, cx);
-                    cx.notify();
-                }
-                window.focus(&log_view.focus_handle, cx);
-            });
+            log_view
+                .update(cx, |log_view, cx| {
+                    log_view.toggle_rpc_trace_for_server(key.clone(), enabled, window, cx);
+                    if !enabled && log_view.current_server_key.as_ref() == Some(&key) {
+                        log_view.show_logs_for_server(key.clone(), window, cx);
+                        cx.notify();
+                    } else if enabled {
+                        log_view.show_rpc_trace_for_server(key.clone(), window, cx);
+                        cx.notify();
+                    }
+                    window.focus(&log_view.focus_handle, cx);
+                })
+                .ok();
         }
         cx.notify();
     }
@@ -1474,35 +1494,6 @@ impl LspLogToolbarItemView {
 impl Default for LspLogToolbarItemView {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-struct ServerInfo {
-    id: LanguageServerId,
-    capabilities: lsp::ServerCapabilities,
-    status: LanguageServerStatus,
-}
-
-impl ServerInfo {
-    fn new(server: &LanguageServer) -> Self {
-        Self {
-            id: server.server_id(),
-            capabilities: server.capabilities(),
-            status: LanguageServerStatus {
-                name: server.name(),
-                language_name: None,
-                server_version: server.version(),
-                server_readable_version: server.readable_version(),
-                pending_work: Default::default(),
-                has_pending_diagnostic_updates: false,
-                progress_tokens: Default::default(),
-                worktree: None,
-                binary: Some(server.binary().clone()),
-                configuration: Some(server.configuration().clone()),
-                workspace_folders: server.workspace_folders(),
-                process_id: server.process_id(),
-            },
-        }
     }
 }
 

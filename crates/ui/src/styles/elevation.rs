@@ -43,40 +43,25 @@ impl ElevationIndex {
         let is_light = cx.theme().appearance() == Appearance::Light;
 
         match self {
-            ElevationIndex::Surface => vec![],
-            ElevationIndex::EditorSurface => vec![],
+            ElevationIndex::Surface | ElevationIndex::EditorSurface => vec![],
 
-            ElevationIndex::ElevatedSurface => vec![
-                BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., 0.12)).blur_radius(px(3.)),
-                BoxShadow::new(
-                    px(0.),
-                    px(1.),
-                    hsla(0., 0., 0., if is_light { 0.03 } else { 0.06 }),
-                ),
-            ],
+            ElevationIndex::ElevatedSurface => {
+                let (wide, tight) = if is_light { (0.18, 0.12) } else { (0.36, 0.24) };
+                vec![
+                    elevation_shadow(8., 24., -4., wide),
+                    elevation_shadow(2., 6., -2., tight),
+                ]
+            }
 
-            ElevationIndex::ModalSurface => vec![
-                BoxShadow::new(
-                    px(0.),
-                    px(2.),
-                    hsla(0., 0., 0., if is_light { 0.06 } else { 0.12 }),
-                )
-                .blur_radius(px(3.)),
-                BoxShadow::new(
-                    px(0.),
-                    px(3.),
-                    hsla(0., 0., 0., if is_light { 0.06 } else { 0.08 }),
-                )
-                .blur_radius(px(6.)),
-                BoxShadow::new(px(0.), px(6.), hsla(0., 0., 0., 0.04)).blur_radius(px(12.)),
-                BoxShadow::new(
-                    px(0.),
-                    px(1.),
-                    hsla(0., 0., 0., if is_light { 0.04 } else { 0.12 }),
-                ),
-            ],
+            ElevationIndex::ModalSurface => {
+                let (wide, tight) = if is_light { (0.26, 0.16) } else { (0.5, 0.3) };
+                vec![
+                    elevation_shadow(24., 64., -12., wide),
+                    elevation_shadow(8., 24., -8., tight),
+                ]
+            }
 
-            _ => vec![],
+            ElevationIndex::Background => vec![],
         }
     }
 
@@ -114,4 +99,19 @@ impl ElevationIndex {
             ElevationIndex::ModalSurface => cx.theme().colors().editor_background,
         }
     }
+}
+
+pub fn tooltip_shadow(cx: &App) -> Vec<BoxShadow> {
+    let alpha = if cx.theme().appearance() == Appearance::Light {
+        0.16
+    } else {
+        0.32
+    };
+    vec![elevation_shadow(4., 12., -2., alpha)]
+}
+
+fn elevation_shadow(offset_y: f32, blur: f32, spread: f32, alpha: f32) -> BoxShadow {
+    BoxShadow::new(px(0.), px(offset_y), hsla(0., 0., 0., alpha))
+        .blur_radius(px(blur))
+        .spread_radius(px(spread))
 }

@@ -4,22 +4,7 @@
 )]
 use std::time::Duration;
 
-use db::kvp::KeyValueStore;
-use editor::{Editor, EditorEvent};
-use git::repository::{CommitSummary, PushOptions, Remote, RemoteCommandOutput, Upstream};
-use gpui::{
-    AnyElement, App, AsyncWindowContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, IntoElement, PromptLevel, Render, SharedString, Subscription, Window,
-};
-use menu::{Cancel, Confirm};
-use ui::{
-    Checkbox, DialogButton, DialogWidth, GatedSurface as _, Modal, ModalFooter, ModalHeader,
-    ReadyGate, Section, Tooltip, prelude::*,
-};
-use util::ResultExt as _;
-use workspace::ModalView;
-
-use super::delete_dialogs::render_commit_list;
+use super::input_helpers::input_field_editor;
 use super::integrate::{self, UpdateMethod, is_protected_branch_name, protected_branch_patterns};
 use super::manage::{notify_failure, settle};
 use super::push_result::{
@@ -28,6 +13,19 @@ use super::push_result::{
 };
 use super::{BranchContext, OperationProgress, PUSH_PROGRESS_TITLE};
 use crate::branch_refs::RefTarget;
+use db::kvp::KeyValueStore;
+use editor::EditorEvent;
+use git::repository::{CommitSummary, PushOptions, Remote, RemoteCommandOutput, Upstream};
+use gpui::{
+    App, AppContext as _, AsyncWindowContext, Context, DismissEvent, Entity, FocusHandle,
+    Focusable, PromptLevel, SharedString, Subscription, Window,
+};
+use menu::{Cancel, Confirm};
+use ui::ReadyGate;
+use ui_input::InputField;
+use util::ResultExt as _;
+
+mod render;
 
 const REFRESH_DEBOUNCE: Duration = Duration::from_millis(150);
 const PUSH_COMMIT_LIMIT: usize = 100;
@@ -398,7 +396,7 @@ pub struct PushDialog {
     upstream: Option<Upstream>,
     remotes: Vec<SharedString>,
     remote: Option<SharedString>,
-    remote_branch_editor: Entity<Editor>,
+    remote_branch_input: Entity<InputField>,
     outgoing: OutgoingCommits,
     refresh_generation: usize,
     force_confirmation: Option<ForcePushConfirmation>,
@@ -430,13 +428,15 @@ impl PushDialog {
         let initial_remote_branch =
             push_target_branch(&branch, upstream.as_ref(), &protected_branch_patterns(cx));
 
-        let remote_branch_editor = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_text(initial_remote_branch, window, cx);
-            editor
+        let remote_branch_input = cx.new(|cx| {
+            // The standard 192 px do not fit beside a long branch name in a narrow window.
+            let field = InputField::new(window, cx, "").label_min_width(gpui::px(120.));
+            field.set_text(&initial_remote_branch, window, cx);
+            field
         });
+        let editor = input_field_editor(remote_branch_input.read(cx));
         let editor_subscription = cx.subscribe_in(
-            &remote_branch_editor,
+            &editor,
             window,
             |this, _editor, event: &EditorEvent, _window, cx| {
                 if matches!(event, EditorEvent::BufferEdited) {
@@ -470,7 +470,7 @@ impl PushDialog {
             upstream,
             remotes: Vec::new(),
             remote: initial_remote,
-            remote_branch_editor,
+            remote_branch_input,
             outgoing: OutgoingCommits::Loading,
             refresh_generation: 0,
             force_confirmation: None,
@@ -495,7 +495,7 @@ impl PushDialog {
     }
 
     fn remote_branch(&self, cx: &App) -> String {
-        self.remote_branch_editor
+        self.remote_branch_input
             .read(cx)
             .text(cx)
             .trim()
@@ -641,7 +641,7 @@ impl PushDialog {
 
     fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
         if self.force_confirmation.take().is_some() {
-            window.focus(&self.remote_branch_editor.focus_handle(cx), cx);
+            window.focus(&self.remote_branch_input.focus_handle(cx), cx);
             cx.notify();
             return;
         }
@@ -650,10 +650,9 @@ impl PushDialog {
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         if self.force_confirmation.is_some() {
-            self.confirm_force_push(window, cx);
-        } else {
-            self.push(false, window, cx);
+            return;
         }
+        self.push(false, window, cx);
     }
 
     #[cfg(test)]
@@ -677,7 +676,11 @@ impl PushDialog {
 
     #[cfg(test)]
     pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm(&Confirm, window, cx);
+        if self.force_confirmation.is_some() {
+            self.confirm_force_push(window, cx);
+        } else {
+            self.confirm(&Confirm, window, cx);
+        }
     }
 
     #[cfg(test)]
@@ -729,258 +732,6 @@ impl PushDialog {
             })
             .detach();
         cx.emit(DismissEvent);
-    }
-
-    fn render_remote_selector(&self, cx: &Context<Self>) -> AnyElement {
-        if self.remotes.is_empty() {
-            let label = self
-                .remote
-                .clone()
-                .unwrap_or_else(|| SharedString::from("no remote"));
-            return Label::new(label).color(Color::Muted).into_any_element();
-        }
-        h_flex()
-            .gap_1()
-            .children(self.remotes.iter().enumerate().map(|(index, remote)| {
-                let selected = self.remote.as_ref() == Some(remote);
-                let remote = remote.clone();
-                Button::new(("push-remote", index), remote.clone())
-                    .style(ButtonStyle::Subtle)
-                    .toggle_state(selected)
-                    .on_click(cx.listener(move |this, _, _window, cx| {
-                        this.select_remote(remote.clone(), cx);
-                    }))
-            }))
-            .into_any_element()
-    }
-
-    fn render_outgoing(&self) -> AnyElement {
-        match &self.outgoing {
-            OutgoingCommits::Loading => Label::new("Loading commits\u{2026}")
-                .size(LabelSize::Small)
-                .color(Color::Muted)
-                .into_any_element(),
-            OutgoingCommits::NoRemote => {
-                Label::new("No remote is configured for this repository. Add a remote to push.")
-                    .size(LabelSize::Small)
-                    .color(Color::Warning)
-                    .into_any_element()
-            }
-            OutgoingCommits::UnknownBase => Label::new(format!(
-                "There is no matching remote branch yet. All commits of {} will be pushed.",
-                self.branch
-            ))
-            .size(LabelSize::Small)
-            .color(Color::Muted)
-            .into_any_element(),
-            OutgoingCommits::Failed(message) => Label::new(message.clone())
-                .size(LabelSize::Small)
-                .color(Color::Error)
-                .into_any_element(),
-            OutgoingCommits::Loaded {
-                commits, truncated, ..
-            } => v_flex()
-                .gap_1()
-                .child(
-                    Label::new(commits_to_push_label(commits.len(), *truncated))
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-                .child(render_commit_list(
-                    "push-commits",
-                    commits,
-                    "There are no commits to push",
-                ))
-                .into_any_element(),
-        }
-    }
-}
-
-impl EventEmitter<DismissEvent> for PushDialog {}
-
-impl ModalView for PushDialog {
-    fn surface_ready(&self) -> bool {
-        self.gate.is_revealed()
-    }
-}
-
-impl Focusable for PushDialog {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        if self.force_confirmation.is_some() {
-            return self.confirmation_focus_handle.clone();
-        }
-        self.remote_branch_editor.focus_handle(cx)
-    }
-}
-
-impl PushDialog {
-    fn render_force_confirmation(
-        &self,
-        confirmation: &ForcePushConfirmation,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        v_flex()
-            .key_context("PushDialog")
-            .track_focus(&self.confirmation_focus_handle)
-            .on_action(cx.listener(Self::cancel))
-            .on_action(cx.listener(Self::confirm))
-            .dialog_surface(DialogWidth::Medium, window, cx)
-            .child(
-                Modal::new("force-push-confirmation", None)
-                    .header(
-                        ModalHeader::new()
-                            .icon(
-                                Icon::new(IconName::Warning)
-                                    .size(IconSize::Small)
-                                    .color(Color::Warning),
-                            )
-                            .headline(FORCE_PUSH_TITLE)
-                            .show_dismiss_button(true),
-                    )
-                    .section(
-                        Section::new().child(Label::new(force_push_confirmation_message(
-                            &confirmation.target,
-                        ))),
-                    )
-                    .footer(
-                        ModalFooter::new()
-                            .start_slot(
-                                Checkbox::new(
-                                    "force-push-dont-warn",
-                                    confirmation.dont_warn.into(),
-                                )
-                                .label(DONT_WARN_LABEL)
-                                .on_click(cx.listener(
-                                    |this, state: &ToggleState, _, cx| {
-                                        if let Some(confirmation) = this.force_confirmation.as_mut()
-                                        {
-                                            confirmation.dont_warn = state.selected();
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .end_button(
-                                DialogButton::new("force-push-cancel", "Cancel")
-                                    .default_button(false)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.cancel(&Cancel, window, cx);
-                                    })),
-                            )
-                            .end_button(
-                                DialogButton::new("force-push-confirm", FORCE_PUSH_TITLE)
-                                    .default_button(true)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.confirm_force_push(window, cx);
-                                    })),
-                            ),
-                    ),
-            )
-            .into_any_element()
-    }
-}
-
-impl Render for PushDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(confirmation) = self.force_confirmation.as_ref() {
-            return self.render_force_confirmation(confirmation, window, cx);
-        }
-        self.gate
-            .reveal_when(!matches!(self.outgoing, OutgoingCommits::Loading));
-        let can_push = self.can_push(cx);
-        let force_prohibited = can_push && self.force_push_prohibited(cx);
-        let force_target = self.force_push_target(cx).unwrap_or_default();
-        let remote_selector = self.render_remote_selector(cx);
-        let outgoing = self.render_outgoing();
-        let colors = cx.theme().colors();
-
-        v_flex()
-            .key_context("PushDialog")
-            .on_action(cx.listener(Self::cancel))
-            .on_action(cx.listener(Self::confirm))
-            .dialog_surface(DialogWidth::Large, window, cx)
-            .hidden_until(self.gate.is_revealed())
-            .child(
-                Modal::new("push-dialog", None)
-                    .header(
-                        ModalHeader::new()
-                            .icon(
-                                Icon::new(IconName::ArrowUp)
-                                    .size(IconSize::Small)
-                                    .color(Color::Muted),
-                            )
-                            .headline(format!("Push {}", self.branch))
-                            .show_dismiss_button(true),
-                    )
-                    .section(
-                        Section::new()
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(
-                                        Icon::new(IconName::GitBranch)
-                                            .size(IconSize::Small)
-                                            .color(Color::Muted),
-                                    )
-                                    .child(Label::new(self.branch.clone()))
-                                    .child(
-                                        Icon::new(IconName::ArrowRight)
-                                            .size(IconSize::XSmall)
-                                            .color(Color::Muted),
-                                    )
-                                    .child(remote_selector)
-                                    .child(Label::new("/").color(Color::Muted))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .px_2()
-                                            .py_1()
-                                            .rounded(ui::component_corner_radii(cx).input)
-                                            .border_1()
-                                            .border_color(colors.border)
-                                            .bg(colors.editor_background)
-                                            .child(self.remote_branch_editor.clone()),
-                                    ),
-                            )
-                            .child(outgoing),
-                    )
-                    .footer(
-                        ModalFooter::new()
-                            .end_button(
-                                DialogButton::new("push-cancel", "Cancel")
-                                    .default_button(false)
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(DismissEvent);
-                                    })),
-                            )
-                            .end_button(
-                                DialogButton::new("push-force", FORCE_PUSH_TITLE)
-                                    .default_button(false)
-                                    .disabled(!can_push || force_prohibited)
-                                    .when(force_prohibited, |button| {
-                                        button.tooltip(Tooltip::text(
-                                            force_push_prohibited_message(&force_target),
-                                        ))
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.request_force_push(window, cx);
-                                    })),
-                            )
-                            .end_button(
-                                DialogButton::new("push-confirm", "Push")
-                                    .default_button(true)
-                                    .disabled(!can_push)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.push(false, window, cx);
-                                    })),
-                            ),
-                    ),
-            )
-            .into_any_element()
     }
 }
 

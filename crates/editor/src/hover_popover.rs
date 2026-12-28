@@ -2,6 +2,10 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 3747 lines")
 )]
+#[path = "hover_popover_markdown_style.rs"]
+mod markdown_style;
+mod reach;
+mod type_separator;
 use crate::{
     Anchor, AnchorRangeExt, DisplayPoint, DisplayRow, Editor, EditorSettings, EditorSnapshot,
     GlobalDiagnosticRenderer, HighlightKey, Hover,
@@ -13,14 +17,14 @@ use crate::{
 };
 use anyhow::Context as _;
 use gpui::{
-    AnyElement, App, AsyncWindowContext, Bounds, Context, Entity, Focusable as _, FontWeight, Hsla,
+    AnyElement, App, AsyncWindowContext, Bounds, Context, Entity, Focusable as _,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, ScrollHandle, Size,
-    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, TaskExt,
-    TextStyleRefinement, WeakEntity, Window, canvas, div, px,
+    StatefulInteractiveElement, Subscription, Task, TaskExt, WeakEntity, Window, canvas, div, px,
 };
 use language::{DiagnosticEntry, Language, LanguageRegistry};
 use lsp::DiagnosticSeverity;
-use markdown::{CopyButtonVisibility, Markdown, MarkdownElement, MarkdownStyle};
+use markdown::{CopyButtonVisibility, Markdown, MarkdownElement};
+pub use markdown_style::{diagnostics_markdown_style, hover_markdown_style};
 use multi_buffer::{MultiBufferOffset, ToOffset, ToPoint};
 use project::{HoverBlock, HoverBlockKind, InlayHintLabelPart};
 use settings::Settings;
@@ -30,10 +34,10 @@ use std::{
 };
 use std::{ops::Range, sync::Arc, time::Duration};
 use std::{path::PathBuf, rc::Rc};
-use theme_settings::ThemeSettings;
+use type_separator::insert_hover_type_separator;
 use ui::{
-    CopyButton, GatedSurface as _, ReadyGate, Scrollbars, SurfaceKind, SurfaceMotion,
-    WithScrollbar, concentric_radius, prelude::*, theme_is_transparent,
+    CopyButton, GatedSurface as _, POPOVER_CONTENT_PADDING, ReadyGate, Scrollbars, SurfaceMotion,
+    WithScrollbar, danger_color, link_color, prelude::*, waiting_color,
 };
 use url::Url;
 use util::TryFutureExt;
@@ -42,8 +46,14 @@ use workspace::{OpenOptions, OpenVisible, Workspace};
 pub const MIN_POPOVER_CHARACTER_WIDTH: f32 = 20.;
 pub const MIN_POPOVER_LINE_HEIGHT: f32 = 4.;
 pub const POPOVER_RIGHT_OFFSET: Pixels = px(8.0);
-pub const HOVER_POPOVER_GAP: Pixels = px(10.);
+pub const HOVER_POPOVER_CLEARANCE: Pixels = px(4.);
+pub const HOVER_POPOVER_STACK_GAP: Pixels = px(4.);
 const MAX_HOVER_BYTES: usize = 100_000;
+
+#[cfg(test)]
+fn get_hover_popover_delay(cx: &gpui::TestAppContext) -> u64 {
+    cx.read(|cx: &App| -> u64 { EditorSettings::get_global(cx).hover_popover_delay.0 })
+}
 
 /// Bindable action which uses the most recent selection head to trigger a hover
 pub fn hover(editor: &mut Editor, _: &Hover, window: &mut Window, cx: &mut Context<Editor>) {
@@ -75,6 +85,16 @@ pub fn hover_at(
             let settings = EditorSettings::get_global(cx);
             if !settings.hover_popover_sticky {
                 hide_hover(editor, cx);
+                return;
+            }
+
+            if let Some(mouse_position) = mouse_position
+                && editor
+                    .hover_state
+                    .mouse_within_popover_reach(mouse_position)
+            {
+                editor.hover_state.closest_mouse_distance = Some(px(0.0));
+                editor.hover_state.hiding_delay_task = None;
                 return;
             }
 
@@ -383,17 +403,6 @@ fn show_hover(
                         .context("no rendered diagnostic")
                 })??;
 
-                let background_color = cx.update(|_, cx| {
-                    let status_colors = cx.theme().status();
-                    match local_diagnostic.diagnostic.severity {
-                        DiagnosticSeverity::ERROR => status_colors.error_background,
-                        DiagnosticSeverity::WARNING => status_colors.warning_background,
-                        DiagnosticSeverity::INFORMATION => status_colors.info_background,
-                        DiagnosticSeverity::HINT => status_colors.hint_background,
-                        _ => status_colors.ignored_background,
-                    }
-                })?;
-
                 let subscription =
                     this.update(cx, |_, cx| cx.observe(&markdown, |_, _, cx| cx.notify()))?;
                 let gate = this.update(cx, |_, cx| ReadyGate::new(cx))?;
@@ -414,7 +423,6 @@ fn show_hover(
                     local_diagnostic,
                     markdown,
                     scroll_handle,
-                    background_color,
                     keyboard_grace: Rc::new(RefCell::new(ignore_timeout)),
                     anchor,
                     last_bounds: Rc::new(Cell::new(None)),
@@ -645,7 +653,7 @@ fn parse_blocks(
     language: Option<Arc<Language>>,
     cx: &mut AsyncWindowContext,
 ) -> Option<Entity<Markdown>> {
-    let combined_text = combine_hover_blocks(blocks);
+    let combined_text = insert_hover_type_separator(combine_hover_blocks(blocks));
     cx.new_window_entity(|_window, cx| {
         Markdown::new(
             combined_text.into(),
@@ -872,120 +880,6 @@ fn unclosed_code_fence(markdown: &str) -> Option<String> {
     open_fence.map(|fence| fence.fence_char.to_string().repeat(fence.len))
 }
 
-pub fn hover_markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
-    let settings = ThemeSettings::get_global(cx);
-    let ui_font_family = settings.ui_font.family.clone();
-    let ui_font_features = settings.ui_font.features.clone();
-    let ui_font_fallbacks = settings.ui_font.fallbacks.clone();
-    let buffer_font_family = settings.buffer_font.family.clone();
-    let buffer_font_features = settings.buffer_font.features.clone();
-    let buffer_font_fallbacks = settings.buffer_font.fallbacks.clone();
-    let buffer_font_weight = settings.buffer_font.weight;
-
-    let mut base_text_style = window.text_style();
-    base_text_style.refine(&TextStyleRefinement {
-        font_family: Some(ui_font_family),
-        font_features: Some(ui_font_features),
-        font_fallbacks: ui_font_fallbacks,
-        color: Some(cx.theme().colors().editor_foreground),
-        ..Default::default()
-    });
-    MarkdownStyle {
-        base_text_style,
-        code_block: StyleRefinement::default()
-            .my(rems(1.))
-            .font_buffer(cx)
-            .font_features(buffer_font_features.clone())
-            .font_weight(buffer_font_weight),
-        inline_code: TextStyleRefinement {
-            background_color: Some(cx.theme().colors().background),
-            font_family: Some(buffer_font_family),
-            font_features: Some(buffer_font_features),
-            font_fallbacks: buffer_font_fallbacks,
-            font_weight: Some(buffer_font_weight),
-            ..Default::default()
-        },
-        rule_color: cx.theme().colors().border,
-        block_quote_border_color: Color::Muted.color(cx),
-        block_quote: TextStyleRefinement {
-            color: Some(Color::Muted.color(cx)),
-            ..Default::default()
-        },
-        link: TextStyleRefinement {
-            color: Some(cx.theme().colors().editor_foreground),
-            underline: Some(gpui::UnderlineStyle {
-                thickness: px(1.),
-                color: Some(cx.theme().colors().editor_foreground),
-                wavy: false,
-            }),
-            ..Default::default()
-        },
-        syntax: cx.theme().syntax().clone(),
-        selection_background_color: cx.theme().colors().element_selection_background,
-        heading: StyleRefinement::default()
-            .font_weight(FontWeight::BOLD)
-            .text_ui_lg(cx)
-            .mt(rems(1.))
-            .mb_0(),
-        table_columns_min_size: true,
-        ..Default::default()
-    }
-}
-
-pub fn diagnostics_markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
-    let settings = ThemeSettings::get_global(cx);
-    let ui_font_family = settings.ui_font.family.clone();
-    let ui_font_fallbacks = settings.ui_font.fallbacks.clone();
-    let ui_font_features = settings.ui_font.features.clone();
-    let buffer_font_family = settings.buffer_font.family.clone();
-    let buffer_font_features = settings.buffer_font.features.clone();
-    let buffer_font_fallbacks = settings.buffer_font.fallbacks.clone();
-
-    let mut base_text_style = window.text_style();
-    base_text_style.refine(&TextStyleRefinement {
-        font_family: Some(ui_font_family),
-        font_features: Some(ui_font_features),
-        font_fallbacks: ui_font_fallbacks,
-        color: Some(cx.theme().colors().editor_foreground),
-        ..Default::default()
-    });
-    MarkdownStyle {
-        base_text_style,
-        code_block: StyleRefinement::default().my(rems(1.)).font_buffer(cx),
-        inline_code: TextStyleRefinement {
-            background_color: Some(cx.theme().colors().editor_background.opacity(0.5)),
-            font_family: Some(buffer_font_family),
-            font_features: Some(buffer_font_features),
-            font_fallbacks: buffer_font_fallbacks,
-            ..Default::default()
-        },
-        rule_color: cx.theme().colors().border,
-        block_quote_border_color: Color::Muted.color(cx),
-        block_quote: TextStyleRefinement {
-            color: Some(Color::Muted.color(cx)),
-            ..Default::default()
-        },
-        link: TextStyleRefinement {
-            color: Some(cx.theme().colors().editor_foreground),
-            underline: Some(gpui::UnderlineStyle {
-                thickness: px(1.),
-                color: Some(cx.theme().colors().editor_foreground),
-                wavy: false,
-            }),
-            ..Default::default()
-        },
-        syntax: cx.theme().syntax().clone(),
-        selection_background_color: cx.theme().colors().element_selection_background,
-        height_is_multiple_of_line_height: true,
-        heading: StyleRefinement::default()
-            .font_weight(FontWeight::BOLD)
-            .text_ui_lg(cx)
-            .mb_0(),
-        table_columns_min_size: true,
-        ..Default::default()
-    }
-}
-
 fn parse_file_link(link: &str) -> Option<(PathBuf, Option<String>)> {
     let uri = Url::parse(link).ok().filter(|uri| uri.scheme() == "file")?;
     let fragment = uri.fragment().map(ToOwned::to_owned);
@@ -1080,60 +974,6 @@ pub struct HoverState {
 impl HoverState {
     pub fn visible(&self) -> bool {
         !self.info_popovers.is_empty() || self.diagnostic_popover.is_some()
-    }
-
-    pub fn is_mouse_getting_closer(&mut self, mouse_position: gpui::Point<Pixels>) -> bool {
-        if !self.visible() {
-            return false;
-        }
-
-        let mut popover_bounds = Vec::new();
-        for info_popover in &self.info_popovers {
-            if let Some(bounds) = info_popover.last_bounds.get() {
-                popover_bounds.push(bounds);
-            }
-        }
-        if let Some(diagnostic_popover) = &self.diagnostic_popover {
-            if let Some(bounds) = diagnostic_popover.last_bounds.get() {
-                popover_bounds.push(bounds);
-            }
-        }
-
-        if popover_bounds.is_empty() {
-            return false;
-        }
-
-        let distance = popover_bounds
-            .iter()
-            .map(|bounds| self.distance_from_point_to_bounds(mouse_position, *bounds))
-            .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
-            .unwrap_or(px(f32::MAX));
-
-        if let Some(closest_distance) = self.closest_mouse_distance {
-            if distance > closest_distance + px(4.0) {
-                return false;
-            }
-        }
-
-        self.closest_mouse_distance =
-            Some(distance.min(self.closest_mouse_distance.unwrap_or(distance)));
-        true
-    }
-
-    fn distance_from_point_to_bounds(
-        &self,
-        point: gpui::Point<Pixels>,
-        bounds: Bounds<Pixels>,
-    ) -> Pixels {
-        let center_x = bounds.origin.x + bounds.size.width / 2.;
-        let center_y = bounds.origin.y + bounds.size.height / 2.;
-        let dx: f32 = ((point.x - center_x).abs() - bounds.size.width / 2.)
-            .max(px(0.0))
-            .into();
-        let dy: f32 = ((point.y - center_y).abs() - bounds.size.height / 2.)
-            .max(px(0.0))
-            .into();
-        px((dx.powi(2) + dy.powi(2)).sqrt())
     }
 
     pub(crate) fn render(
@@ -1296,38 +1136,47 @@ impl InfoPopover {
             .when_some(self.parsed_content.clone(), |this, markdown| {
                 this.child(
                     div()
-                        .id("info-md-container")
-                        .overflow_y_scroll()
-                        .max_w(max_size.width)
-                        .max_h(max_size.height)
-                        .track_scroll(&self.scroll_handle)
+                        .p(POPOVER_CONTENT_PADDING)
                         .child(
-                            MarkdownElement::new(markdown, hover_markdown_style(window, cx))
-                                .scroll_handle(self.scroll_handle.clone())
-                                .code_block_renderer(markdown::CodeBlockRenderer::Default {
-                                    copy_button_visibility: CopyButtonVisibility::Hidden,
-                                    wrap_button_visibility: markdown::WrapButtonVisibility::Hidden,
-                                    border: false,
-                                })
-                                .on_url_click(move |link, window, cx| {
-                                    open_markdown_url(
-                                        this2
-                                            .read_with(cx, |editor, _| editor.workspace())
-                                            .ok()
-                                            .flatten(),
-                                        link,
-                                        window,
-                                        cx,
+                            div()
+                                .id("info-md-container")
+                                .overflow_y_scroll()
+                                .max_w(max_size.width.min(px(416.)))
+                                .max_h(max_size.height.min(px(176.)))
+                                .track_scroll(&self.scroll_handle)
+                                .child(
+                                    MarkdownElement::new(
+                                        markdown,
+                                        hover_markdown_style(window, cx),
                                     )
-                                })
-                                .p_2(),
+                                    .scroll_handle(self.scroll_handle.clone())
+                                    .code_block_renderer(markdown::CodeBlockRenderer::Default {
+                                        copy_button_visibility: CopyButtonVisibility::Hidden,
+                                        wrap_button_visibility:
+                                            markdown::WrapButtonVisibility::Hidden,
+                                        border: false,
+                                    })
+                                    .on_url_click(
+                                        move |link, window, cx| {
+                                            open_markdown_url(
+                                                this2
+                                                    .read_with(cx, |editor, _| editor.workspace())
+                                                    .ok()
+                                                    .flatten(),
+                                                link,
+                                                window,
+                                                cx,
+                                            )
+                                        },
+                                    ),
+                                ),
+                        )
+                        .custom_scrollbars(
+                            Scrollbars::for_settings::<EditorSettingsScrollbarProxy>()
+                                .tracked_scroll_handle(&self.scroll_handle),
+                            window,
+                            cx,
                         ),
-                )
-                .custom_scrollbars(
-                    Scrollbars::for_settings::<EditorSettingsScrollbarProxy>()
-                        .tracked_scroll_handle(&self.scroll_handle),
-                    window,
-                    cx,
                 )
             });
         match motion_id {
@@ -1366,7 +1215,6 @@ impl InfoPopover {
 pub struct DiagnosticPopover {
     pub(crate) local_diagnostic: DiagnosticEntry<Anchor>,
     markdown: Entity<Markdown>,
-    background_color: Hsla,
     pub keyboard_grace: Rc<RefCell<bool>>,
     pub anchor: Anchor,
     pub last_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -1385,7 +1233,16 @@ impl DiagnosticPopover {
         let keyboard_grace = Rc::clone(&self.keyboard_grace);
         let this = cx.entity().downgrade();
         let bounds_cell = self.last_bounds.clone();
-        let popup = SurfaceKind::Popup.standard();
+        let (mark_icon, mark_color) = match self.local_diagnostic.diagnostic.severity {
+            DiagnosticSeverity::ERROR => (
+                IconName::InspectionsErrorEmpty,
+                Color::Custom(danger_color(cx)),
+            ),
+            DiagnosticSeverity::WARNING => (IconName::Warning, waiting_color(cx)),
+            DiagnosticSeverity::INFORMATION => (IconName::Info, Color::Custom(link_color(cx))),
+            DiagnosticSeverity::HINT => (IconName::Info, Color::Placeholder),
+            _ => (IconName::Info, Color::Placeholder),
+        };
         let ready = !self.markdown.read(cx).is_parsing();
         self.gate.reveal_when(ready);
         let revealed = self.gate.is_revealed();
@@ -1406,11 +1263,6 @@ impl DiagnosticPopover {
                 .absolute()
                 .size_full(),
             )
-            // Don't draw the background color if the theme
-            // allows transparent surfaces.
-            .when(theme_is_transparent(cx), |this| {
-                this.bg(gpui::transparent_black())
-            })
             // Prevent a mouse move on the popover from being propagated to the editor,
             // because that would dismiss the popover.
             .on_mouse_move({
@@ -1432,57 +1284,76 @@ impl DiagnosticPopover {
                 cx.stop_propagation();
             })
             .child(
-                div()
-                    .relative()
-                    .py_1()
-                    .pl_2()
-                    .pr_8()
-                    .bg(self.background_color)
-                    .rounded(concentric_radius(popup.corner_radius, popup.border_width))
+                h_flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .p(POPOVER_CONTENT_PADDING)
+                    .child(
+                        h_flex()
+                            .w(px(16.))
+                            .flex_none()
+                            .justify_center()
+                            .pt(px(2.))
+                            .child(Icon::new(mark_icon).color(mark_color)),
+                    )
                     .child(
                         div()
-                            .id("diagnostic-content-container")
-                            .max_w(max_size.width)
+                            .flex_1()
+                            .min_w_0()
+                            .max_w(max_size.width.min(px(362.)))
                             .max_h(max_size.height)
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll_handle)
                             .child(
-                                MarkdownElement::new(
-                                    self.markdown.clone(),
-                                    diagnostics_markdown_style(window, cx),
-                                )
-                                .code_block_renderer(markdown::CodeBlockRenderer::Default {
-                                    copy_button_visibility: CopyButtonVisibility::Hidden,
-                                    wrap_button_visibility: markdown::WrapButtonVisibility::Hidden,
-                                    border: false,
-                                })
-                                .on_url_click(
-                                    move |link, window, cx| {
-                                        if let Some(renderer) = GlobalDiagnosticRenderer::global(cx)
-                                        {
-                                            this.update(cx, |this, cx| {
-                                                renderer.as_ref().open_link(this, link, window, cx);
-                                            })
-                                            .ok();
-                                        }
-                                    },
-                                ),
+                                div()
+                                    .id("diagnostic-content-container")
+                                    .max_h(max_size.height)
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.scroll_handle)
+                                    .child(
+                                        MarkdownElement::new(
+                                            self.markdown.clone(),
+                                            diagnostics_markdown_style(window, cx),
+                                        )
+                                        .code_block_renderer(markdown::CodeBlockRenderer::Default {
+                                            copy_button_visibility: CopyButtonVisibility::Hidden,
+                                            wrap_button_visibility:
+                                                markdown::WrapButtonVisibility::Hidden,
+                                            border: false,
+                                        })
+                                        .on_url_click(
+                                            move |link, window, cx| {
+                                                if let Some(renderer) =
+                                                    GlobalDiagnosticRenderer::global(cx)
+                                                {
+                                                    this.update(cx, |this, cx| {
+                                                        renderer
+                                                            .as_ref()
+                                                            .open_link(this, link, window, cx);
+                                                    })
+                                                    .ok();
+                                                }
+                                            },
+                                        ),
+                                    ),
+                            )
+                            .custom_scrollbars(
+                                Scrollbars::for_settings::<EditorSettingsScrollbarProxy>()
+                                    .tracked_scroll_handle(&self.scroll_handle),
+                                window,
+                                cx,
                             ),
                     )
-                    .child(div().absolute().top_1().right_1().child({
-                        let message = self
-                            .local_diagnostic
-                            .diagnostic
-                            .message
-                            .as_shared_string()
-                            .clone();
-                        CopyButton::new("copy-diagnostic", message).tooltip_label("Copy Diagnostic")
-                    }))
-                    .custom_scrollbars(
-                        Scrollbars::for_settings::<EditorSettingsScrollbarProxy>()
-                            .tracked_scroll_handle(&self.scroll_handle),
-                        window,
-                        cx,
+                    .child(
+                        div().h(px(20.)).flex().items_center().child(
+                            CopyButton::new(
+                                "copy-diagnostic",
+                                self.local_diagnostic
+                                    .diagnostic
+                                    .message
+                                    .as_shared_string()
+                                    .clone(),
+                            )
+                            .tooltip_label("Copy Diagnostic"),
+                        ),
                     ),
             );
         SurfaceMotion::TOOLTIP.present_when_ready(
@@ -1507,7 +1378,6 @@ mod tests {
     };
     use collections::BTreeSet;
     use futures::{FutureExt as _, channel::oneshot, stream::StreamExt};
-    use gpui::App;
     use indoc::indoc;
     use markdown::parser::MarkdownEvent;
     use project::InlayId;
@@ -1516,10 +1386,6 @@ mod tests {
     use std::sync::atomic;
     use std::sync::atomic::AtomicUsize;
     use text::Bias;
-
-    fn get_hover_popover_delay(cx: &gpui::TestAppContext) -> u64 {
-        cx.read(|cx: &App| -> u64 { EditorSettings::get_global(cx).hover_popover_delay.0 })
-    }
 
     #[gpui::test]
     fn test_hover_markdown_soft_breaks_reflow_per_commonmark(cx: &mut gpui::TestAppContext) {
@@ -3745,3 +3611,7 @@ mod tests {
 #[cfg(test)]
 #[path = "hover_popover_deep_tests.rs"]
 mod hover_popover_deep_tests;
+
+#[cfg(test)]
+#[path = "hover_popover_scroll_tests.rs"]
+mod hover_popover_scroll_tests;

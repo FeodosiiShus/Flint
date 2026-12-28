@@ -15,11 +15,12 @@ use gpui::{
 };
 use language::{Buffer, LanguageMatcher, LanguageName, LanguageRegistry};
 use open_path_prompt::file_finder_settings::FileFinderSettings;
+use picker::highlighted_match_with_paths::search_match_style;
 use picker::{Picker, PickerDelegate};
 use project::Project;
 use settings::Settings;
 use std::{ops::Not as _, path::Path, sync::Arc};
-use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
+use ui::{HighlightedLabel, ListItem, ListItemSpacing, PopupRowStyle, prelude::*};
 use util::ResultExt;
 use workspace::{ModalView, Workspace};
 
@@ -161,19 +162,18 @@ impl LanguageSelectorDelegate {
         }
     }
 
-    fn language_data_for_match(&self, mat: &StringMatch, cx: &App) -> (String, Option<Icon>) {
-        let mut label = mat.string.clone();
+    fn language_data_for_match(&self, mat: &StringMatch, cx: &App) -> (String, bool, Option<Icon>) {
+        let label = mat.string.clone();
         let buffer_language = self.buffer.read(cx).language();
         let need_icon = FileFinderSettings::get_global(cx).file_icons;
 
         if let Some(buffer_language) = buffer_language
             .filter(|buffer_language| buffer_language.name().as_ref() == mat.string.as_str())
         {
-            label.push_str(" (current)");
             let icon = need_icon
                 .then(|| self.language_icon(&buffer_language.config().matcher, cx))
                 .flatten();
-            (label, icon)
+            (label, true, icon)
         } else {
             let icon = need_icon
                 .then(|| {
@@ -185,7 +185,7 @@ impl LanguageSelectorDelegate {
                         })
                 })
                 .flatten();
-            (label, icon)
+            (label, false, icon)
         }
     }
 
@@ -324,14 +324,39 @@ impl PickerDelegate for LanguageSelectorDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         let mat = &self.matches.get(ix)?;
-        let (label, language_icon) = self.language_data_for_match(mat, cx);
+        let (label, is_current, language_icon) = self.language_data_for_match(mat, cx);
+        let start_slot = match language_icon {
+            Some(icon) => icon.into_any_element(),
+            None => div().flex_none().size(px(16.)).into_any_element(),
+        };
         Some(
             ListItem::new(ix)
                 .inset(true)
-                .spacing(ListItemSpacing::Sparse)
+                .popup_row_style(PopupRowStyle::Picker)
+                .spacing(ListItemSpacing::Dense)
                 .toggle_state(selected)
-                .start_slot::<Icon>(language_icon)
-                .child(HighlightedLabel::new(label, mat.positions.clone())),
+                .start_slot(start_slot)
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap(px(6.))
+                        .child(
+                            HighlightedLabel::new(label, mat.positions.clone())
+                                .color(if selected {
+                                    Color::Custom(ui::strong_text(cx))
+                                } else {
+                                    Color::Default
+                                })
+                                .highlight_style(search_match_style(cx)),
+                        )
+                        .when(is_current, |this| {
+                            this.child(
+                                Label::new("(current)")
+                                    .size(LabelSize::Small)
+                                    .color(Color::Placeholder),
+                            )
+                        }),
+                ),
         )
     }
 }

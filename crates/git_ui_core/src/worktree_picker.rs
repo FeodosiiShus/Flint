@@ -17,13 +17,14 @@ use gpui::{
 use picker::{Picker, PickerDelegate, PickerEditorPosition};
 use project::{Project, git_store::RepositoryEvent, repo_identity_path_if_local};
 use ui::{
-    Button, CloseButton, CloseButtonSize, CommonAnimationExt as _, Divider, HighlightedLabel,
-    IconButton, KeyBinding, ListItem, ListItemSpacing, ListSubHeader, Tooltip, prelude::*,
+    CloseButton, CloseButtonSize, Divider, HighlightedLabel, IconButton, ListItem, ListItemSpacing,
+    ListSubHeader, Spinner, Tooltip, prelude::*,
 };
 use util::{ResultExt as _, paths::PathExt};
 use workspace::{ModalView, MultiWorkspace, RemovalIntent, Workspace, dock::DockPosition};
 
 mod create_row;
+mod footer;
 mod removal;
 
 use create_row::create_new_list_item;
@@ -991,14 +992,19 @@ impl PickerDelegate for WorktreePickerDelegate {
         let entry = self.matches.get(ix)?;
 
         match entry {
-            WorktreeEntry::Separator => Some(
-                div()
-                    .py(DynamicSpacing::Base04.rems(cx))
-                    .child(Divider::horizontal())
-                    .into_any_element(),
-            ),
+            WorktreeEntry::Separator => {
+                let metrics = ui::PopupRowMetrics::for_style(ui::PopupRowStyle::Picker);
+                Some(
+                    div()
+                        .px(metrics.pill_inset_x + metrics.content_padding_x)
+                        .py(px(6.))
+                        .child(Divider::horizontal())
+                        .into_any_element(),
+                )
+            }
             WorktreeEntry::SectionHeader(label) => Some(
                 ListSubHeader::new(label.clone())
+                    .popup_row_style(ui::PopupRowStyle::Picker)
                     .inset(true)
                     .into_any_element(),
             ),
@@ -1067,13 +1073,14 @@ impl PickerDelegate for WorktreePickerDelegate {
 
                 Some(
                     ListItem::new(SharedString::from(format!("worktree-{ix}")))
+                        .popup_row_style(ui::PopupRowStyle::Picker)
                         .inset(true)
                         .spacing(ListItemSpacing::Sparse)
                         .toggle_state(selected)
                         .child(
                             h_flex()
                                 .w_full()
-                                .gap_2p5()
+                                .gap(px(8.))
                                 .child(
                                     Icon::new(entry_icon)
                                         .color(if is_current {
@@ -1081,7 +1088,7 @@ impl PickerDelegate for WorktreePickerDelegate {
                                         } else {
                                             Color::Muted
                                         })
-                                        .size(IconSize::Small),
+                                        .size(IconSize::Medium),
                                 )
                                 .child(
                                     v_flex()
@@ -1095,19 +1102,26 @@ impl PickerDelegate for WorktreePickerDelegate {
                                             h_flex()
                                                 .w_full()
                                                 .min_w_0()
-                                                .gap_1p5()
+                                                .gap(px(6.))
                                                 .when_some(
                                                     worktree.branch_name().map(|b| b.to_string()),
                                                     |this, branch| {
                                                         this.child(
-                                                            Label::new(branch)
-                                                                .size(LabelSize::Small)
-                                                                .color(Color::Muted),
+                                                            div()
+                                                                .debug_selector(|| {
+                                                                    "worktree-row-branch".into()
+                                                                })
+                                                                .min_w_0()
+                                                                .child(
+                                                                    Label::new(branch)
+                                                                        .size(LabelSize::Small)
+                                                                        .color(Color::Placeholder)
+                                                                        .truncate(),
+                                                                ),
                                                         )
                                                         .child(
-                                                            Label::new("\u{2022}")
-                                                                .alpha(0.5)
-                                                                .color(Color::Muted)
+                                                            Label::new("·")
+                                                                .color(Color::Placeholder)
                                                                 .size(LabelSize::Small),
                                                         )
                                                     },
@@ -1116,19 +1130,18 @@ impl PickerDelegate for WorktreePickerDelegate {
                                                     this.child(
                                                         Label::new(sha)
                                                             .size(LabelSize::Small)
-                                                            .color(Color::Muted),
+                                                            .color(Color::Placeholder),
                                                     )
                                                     .child(
-                                                        Label::new("\u{2022}")
-                                                            .alpha(0.5)
-                                                            .color(Color::Muted)
+                                                        Label::new("·")
+                                                            .color(Color::Placeholder)
                                                             .size(LabelSize::Small),
                                                     )
                                                 })
                                                 .child(
                                                     Label::new(path)
                                                         .truncate_start()
-                                                        .color(Color::Muted)
+                                                        .color(Color::Placeholder)
                                                         .size(LabelSize::Small)
                                                         .flex_1(),
                                                 ),
@@ -1138,13 +1151,8 @@ impl PickerDelegate for WorktreePickerDelegate {
                         .when(is_deleting, |this| {
                             this.end_slot(
                                 h_flex()
-                                    .gap_1()
-                                    .child(
-                                        Icon::new(IconName::LoadCircle)
-                                            .size(IconSize::Small)
-                                            .color(Color::Muted)
-                                            .with_rotate_animation(2),
-                                    )
+                                    .gap(px(4.))
+                                    .child(Spinner::new(("deleting-worktree", ix)))
                                     .child(
                                         Label::new("Deleting…")
                                             .size(LabelSize::Small)
@@ -1214,7 +1222,7 @@ impl PickerDelegate for WorktreePickerDelegate {
 
                             this.end_slot(
                                 h_flex()
-                                    .gap_0p5()
+                                    .gap(px(2.))
                                     .child(open_in_new_window_button)
                                     .when(can_remove_from_window, |this| {
                                         let worktree_path = worktree.path.clone();
@@ -1278,151 +1286,12 @@ impl PickerDelegate for WorktreePickerDelegate {
         }
     }
 
-    fn render_footer(&self, _: &mut Window, cx: &mut Context<Picker<Self>>) -> Option<AnyElement> {
-        if !self.show_footer {
-            return None;
-        }
-
-        let focus_handle = self.focus_handle.clone();
-        let selected_entry = self.matches.get(self.selected_index);
-
-        let is_creating = selected_entry.is_some_and(|e| {
-            matches!(
-                e,
-                WorktreeEntry::CreateFromCurrentBranch
-                    | WorktreeEntry::CreateFromDefaultBranch { .. }
-                    | WorktreeEntry::CreateNamed { .. }
-            )
-        });
-
-        let can_create = self.selected_entry_can_create(cx);
-
-        let is_existing_worktree =
-            selected_entry.is_some_and(|e| matches!(e, WorktreeEntry::Worktree { .. }));
-
-        let can_delete = selected_entry.is_some_and(|e| {
-            matches!(e, WorktreeEntry::Worktree { worktree, .. } if self.can_delete_worktree(worktree))
-        });
-
-        let is_current = selected_entry.is_some_and(|e| {
-            matches!(e, WorktreeEntry::Worktree { worktree, .. } if self.project_worktree_paths.contains(&worktree.path))
-        });
-
-        let is_deleting = selected_entry.is_some_and(|e| {
-            matches!(e, WorktreeEntry::Worktree { worktree, .. } if self.deleting_worktree_paths.contains(&worktree.path))
-        });
-
-        let footer = h_flex()
-            .w_full()
-            .p_1p5()
-            .gap_0p5()
-            .justify_end()
-            .border_t_1()
-            .border_color(cx.theme().colors().border_variant);
-
-        if is_creating {
-            Some(
-                footer
-                    .child(
-                        Button::new("create-worktree-now", "Create Now")
-                            .disabled(!can_create)
-                            .key_binding(
-                                KeyBinding::for_action_in(
-                                    &menu::SecondaryConfirm,
-                                    &focus_handle,
-                                    cx,
-                                )
-                                .map(|kb| kb.size(rems_from_px(12_f32))),
-                            )
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(menu::SecondaryConfirm.boxed_clone(), cx)
-                            }),
-                    )
-                    .child(
-                        Button::new("create-worktree", "Create…")
-                            .disabled(!can_create)
-                            .key_binding(
-                                KeyBinding::for_action_in(&menu::Confirm, &focus_handle, cx)
-                                    .map(|kb| kb.size(rems_from_px(12_f32))),
-                            )
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(menu::Confirm.boxed_clone(), cx)
-                            }),
-                    )
-                    .into_any(),
-            )
-        } else if is_existing_worktree {
-            Some(
-                footer
-                    .child(
-                        h_flex()
-                            .gap_0p5()
-                            .when(is_deleting, |this| {
-                                this.child(
-                                    Button::new("delete-worktree", "Deleting…")
-                                        .loading(true)
-                                        .disabled(true),
-                                )
-                            })
-                            .when(!is_deleting && can_delete, |this| {
-                                let focus_handle = focus_handle.clone();
-                                this.child(
-                                    Button::new("delete-worktree", "Delete")
-                                        .key_binding(
-                                            KeyBinding::for_action_in(
-                                                &DeleteWorktree,
-                                                &focus_handle,
-                                                cx,
-                                            )
-                                            .map(|kb| kb.size(rems_from_px(12_f32))),
-                                        )
-                                        .on_click(|_, window, cx| {
-                                            window.dispatch_action(DeleteWorktree.boxed_clone(), cx)
-                                        }),
-                                )
-                            })
-                            .when(!is_deleting && !is_current, |this| {
-                                let focus_handle = focus_handle.clone();
-                                this.child(
-                                    Button::new("open-in-new-window", "Open in New Window")
-                                        .key_binding(
-                                            KeyBinding::for_action_in(
-                                                &menu::SecondaryConfirm,
-                                                &focus_handle,
-                                                cx,
-                                            )
-                                            .map(|kb| kb.size(rems_from_px(12_f32))),
-                                        )
-                                        .on_click(|_, window, cx| {
-                                            window.dispatch_action(
-                                                menu::SecondaryConfirm.boxed_clone(),
-                                                cx,
-                                            )
-                                        }),
-                                )
-                            })
-                            .when(!is_deleting, |this| {
-                                this.child(
-                                    Button::new("open-worktree", "Open")
-                                        .key_binding(
-                                            KeyBinding::for_action_in(
-                                                &menu::Confirm,
-                                                &focus_handle,
-                                                cx,
-                                            )
-                                            .map(|kb| kb.size(rems_from_px(12_f32))),
-                                        )
-                                        .on_click(|_, window, cx| {
-                                            window.dispatch_action(menu::Confirm.boxed_clone(), cx)
-                                        }),
-                                )
-                            }),
-                    )
-                    .into_any(),
-            )
-        } else {
-            None
-        }
+    fn render_footer(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
+        footer::render_footer(self, window, cx)
     }
 }
 
@@ -1556,18 +1425,22 @@ mod tests {
             "fatal: '/w/feature' contains modified or untracked files, use --force to delete it"
         );
         assert_eq!(
-            force_delete_prompt_for_worktree_remove_error(&dirty, "feature").as_deref(),
-            Some("Worktree \"feature\" contains modified or untracked files. Force delete it?")
+            force_delete_prompt_for_worktree_remove_error(&dirty, "feature"),
+            Some((
+                "Worktree \"feature\" contains modified or untracked files".to_string(),
+                "Force delete it?"
+            ))
         );
         let shouting = anyhow::anyhow!(
             "FATAL: '/w/x' CONTAINS MODIFIED OR UNTRACKED FILES, USE --FORCE TO DELETE IT"
         );
         assert!(force_delete_prompt_for_worktree_remove_error(&shouting, "x").is_some());
         assert_eq!(
-            force_delete_prompt_for_worktree_remove_error(&dirty, "мой \"проект\"").as_deref(),
-            Some(
-                "Worktree \"мой \"проект\"\" contains modified or untracked files. Force delete it?"
-            )
+            force_delete_prompt_for_worktree_remove_error(&dirty, "мой \"проект\""),
+            Some((
+                "Worktree \"мой \"проект\"\" contains modified or untracked files".to_string(),
+                "Force delete it?"
+            ))
         );
     }
 
@@ -2220,6 +2093,46 @@ mod tests {
             linked_worktree_commits(&repository, &mut cx).await,
             ["refs/heads/main"]
         );
+    }
+
+    struct NarrowHost(Entity<WorktreePicker>);
+
+    impl Render for NarrowHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(360.)).h(px(600.)).child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    async fn test_long_branch_names_end_inside_a_narrow_picker(cx: &mut TestAppContext) {
+        const BRANCH: &str =
+            "feature/a-very-long-branch-name-that-must-be-truncated-somewhere-in-the-picker";
+        let (_fs, worktree_picker, _repository, _) = picker_for_branches(
+            &[BRANCH, "main"],
+            |fs| {
+                fs.with_git_state(path!("/root/project/.git").as_ref(), true, |state| {
+                    state.current_branch_name = Some(BRANCH.to_string());
+                })
+                .expect("the repository exists");
+            },
+            cx,
+        )
+        .await;
+        let (_host, cx) = cx.add_window_view(|_, _| NarrowHost(worktree_picker));
+        cx.run_until_parked();
+
+        let (_, row) = cx
+            .debug_bounds_with_prefix("worktree-create-row: ")
+            .first()
+            .cloned()
+            .expect("a create row is painted");
+        for selector in ["worktree-create-label", "worktree-row-branch"] {
+            let bounds = cx.debug_bounds(selector).expect("the label is painted");
+            assert!(
+                bounds.right() <= row.right(),
+                "{selector}: {bounds:?} in {row:?}"
+            );
+        }
     }
 
     #[gpui::test]

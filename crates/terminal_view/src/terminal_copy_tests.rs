@@ -260,7 +260,16 @@ impl Harness {
         self.cx.run_until_parked();
     }
 
+    fn draw(&mut self) {
+        self.cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        self.cx.run_until_parked();
+    }
+
     fn at(&mut self, session: &Session, column: f32, row: f32) -> Point<Pixels> {
+        self.draw();
         let bounds = session.terminal.read_with(&self.cx, |terminal, _| {
             terminal.last_content.terminal_bounds
         });

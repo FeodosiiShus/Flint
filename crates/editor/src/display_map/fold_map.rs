@@ -8,7 +8,7 @@ use super::{
     Highlights,
     inlay_map::{InlayBufferRows, InlayChunks, InlayEdit, InlayOffset, InlayPoint, InlaySnapshot},
 };
-use gpui::{AnyElement, App, ElementId, HighlightStyle, Pixels, SharedString, Stateful, Window};
+use gpui::{AnyElement, App, ElementId, HighlightStyle, Pixels, SharedString, Window};
 use language::{Edit, HighlightId, LanguageAwareStyling, Point};
 use multi_buffer::{
     Anchor, AnchorRangeExt, MBTextSummary, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot,
@@ -23,98 +23,10 @@ use std::{
     sync::Arc,
 };
 use sum_tree::{Bias, Cursor, Dimensions, FilterCursor, SumTree, Summary, TreeMap};
-use ui::IntoElement as _;
 use util::post_inc;
 
-#[derive(Clone)]
-pub struct FoldPlaceholder {
-    /// Creates an element to represent this fold's placeholder.
-    pub render: Arc<dyn Send + Sync + Fn(FoldId, Range<Anchor>, &mut App) -> AnyElement>,
-    /// If true, the element is constrained to the shaped width of an ellipsis.
-    pub constrain_width: bool,
-    /// If true, merges the fold with an adjacent one.
-    pub merge_adjacent: bool,
-    /// Category of the fold. Useful for carefully removing from overlapping folds.
-    pub type_tag: Option<TypeId>,
-    /// Text provided by the language server to display in place of the folded range.
-    /// When set, this is used instead of the default "⋯" ellipsis.
-    pub collapsed_text: Option<SharedString>,
-}
-
-impl Default for FoldPlaceholder {
-    fn default() -> Self {
-        Self {
-            render: Arc::new(|_, _, _| gpui::Empty.into_any_element()),
-            constrain_width: true,
-            merge_adjacent: true,
-            type_tag: None,
-            collapsed_text: None,
-        }
-    }
-}
-
-impl FoldPlaceholder {
-    /// Returns a styled `Div` container with the standard fold‐placeholder
-    /// look (background, hover, active, rounded corners, full size).
-    /// Callers add children and event handlers on top.
-    pub fn fold_element(fold_id: FoldId, cx: &App) -> Stateful<gpui::Div> {
-        use gpui::{
-            InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _,
-            Styled as _,
-        };
-        use settings::Settings as _;
-        use theme::ActiveTheme as _;
-        use theme_settings::ThemeSettings;
-        let settings = ThemeSettings::get_global(cx);
-        let colors = cx.theme().colors();
-        let background = colors.element_background;
-        gpui::div()
-            .id(fold_id)
-            .font(settings.buffer_font.clone())
-            .text_color(colors.text_placeholder)
-            .bg(background)
-            .hover(|style| style.bg(background.blend(colors.ghost_element_hover)))
-            .active(|style| style.bg(background.blend(colors.ghost_element_active)))
-            .size_full()
-            .child(
-                gpui::div()
-                    .absolute()
-                    .inset_0()
-                    .border_1()
-                    .border_color(colors.border),
-            )
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn test() -> Self {
-        Self {
-            render: Arc::new(|_id, _range, _cx| gpui::Empty.into_any_element()),
-            constrain_width: true,
-            merge_adjacent: true,
-            type_tag: None,
-            collapsed_text: None,
-        }
-    }
-}
-
-impl fmt::Debug for FoldPlaceholder {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FoldPlaceholder")
-            .field("constrain_width", &self.constrain_width)
-            .field("collapsed_text", &self.collapsed_text)
-            .finish()
-    }
-}
-
-impl Eq for FoldPlaceholder {}
-
-impl PartialEq for FoldPlaceholder {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.render, &other.render)
-            && self.constrain_width == other.constrain_width
-            && self.collapsed_text == other.collapsed_text
-    }
-}
+mod fold_placeholder;
+pub use fold_placeholder::FoldPlaceholder;
 
 #[derive(Copy, Clone, Debug, Default, Eq, Ord, PartialOrd, PartialEq)]
 pub struct FoldPoint(pub Point);

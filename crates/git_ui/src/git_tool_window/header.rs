@@ -2,13 +2,13 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Action, Anchor, AnyElement, App, Context, DismissEvent, Entity, Focusable, Hsla, MouseButton,
+    Action, Anchor, AnyElement, App, Context, DismissEvent, Entity, Focusable, MouseButton,
     MouseDownEvent, MouseUpEvent, Pixels, Point, SharedString, Subscription, WeakEntity, Window,
     anchored, canvas, deferred, px,
 };
 use ui::{
-    CloseButton, CloseButtonSize, ContextMenu, ContextMenuEntry, IconButton, IconButtonShape,
-    PopoverMenu, TextSize, Tooltip, prelude::*,
+    CloseButton, CloseButtonSize, ContextMenu, ContextMenuEntry, IconButton, PILL_TAB_GAP, PillTab,
+    PopoverMenu, TabCloseSlot, TextSize, Tooltip, pill_tab_label_color, prelude::*, tab_row_button,
 };
 use util::ResultExt as _;
 
@@ -18,48 +18,17 @@ use super::{
     ShowListOfTabs, TabMenuState,
 };
 
-const TAB_HORIZONTAL_INSET: Pixels = px(11.);
-const CLOSE_ICON_SIZE: Pixels = px(16.);
-const CLOSE_ICON_TEXT_GAP: Pixels = px(8.);
-const CLOSE_ICON_RIGHT_INSET: Pixels = px(7.);
-const CLOSE_ICON_BOTTOM_SHIFT: Pixels = px(2.);
-const CLOSE_ICONS_GAP: Pixels = px(3.);
+const TAB_HORIZONTAL_INSET: Pixels = px(10.);
+const CLOSE_SLOT_TEXT_GAP: Pixels = px(8.);
+const CLOSE_SLOT_WIDTH: Pixels = px(10.);
 const MAX_TAB_WIDTH: Pixels = px(400.);
-const PILL_HORIZONTAL_OFFSET: Pixels = px(1.);
-const PILL_FULL_HEIGHT: f32 = 28.;
-const PILL_MIN_VERTICAL_OFFSET: f32 = 8.;
-const TOOLBAR_BUTTON_SIZE: Pixels = px(22.);
+const TOOLBAR_BUTTON_SIZE: Pixels = px(28.);
 const CLOSE_TAB_TOOLTIP: &str = "Close tab";
 const OPEN_LOG_TAB_TEXT: &str = "Open New Git Log Tab";
 const SHOW_HIDDEN_TABS_TEXT: &str = "Show Hidden Tabs";
 const SHOW_HIDDEN_TABS_DESCRIPTION: &str =
     "Show dropdown with the list of tabs that don't fit on the screen in a single-row tab layout";
 const WIDTH_CHANGE_TOLERANCE: f32 = 0.5;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct TabDecoration {
-    pub fill: Option<Hsla>,
-    pub hover_fill: Option<Hsla>,
-}
-
-/// The git tool window's content tabs look like the tabs of projects and files: a light fill on
-/// the open one, no outline.
-pub(crate) fn tab_decoration(selected: bool, cx: &App) -> TabDecoration {
-    let fills = ui::window_fills(cx);
-    TabDecoration {
-        fill: selected.then_some(fills.open),
-        hover_fill: (!selected).then_some(fills.hover),
-    }
-}
-
-pub(crate) fn pill_vertical_geometry(tab_height: Pixels) -> (Pixels, Pixels) {
-    let height = f32::from(tab_height);
-    let vertical_offset = (height - PILL_FULL_HEIGHT).max(PILL_MIN_VERTICAL_OFFSET);
-    (
-        px((vertical_offset / 2.).floor()),
-        px((height - vertical_offset).max(0.)),
-    )
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TabMenuCommand {
@@ -139,7 +108,7 @@ pub(crate) struct TabListEntry {
 
 pub(crate) fn tab_width(text_width: Pixels, closeable: bool) -> Pixels {
     let width = if closeable {
-        TAB_HORIZONTAL_INSET * 2. + text_width + CLOSE_ICON_SIZE + CLOSE_ICONS_GAP
+        TAB_HORIZONTAL_INSET * 2. + text_width + CLOSE_SLOT_TEXT_GAP + CLOSE_SLOT_WIDTH
     } else {
         TAB_HORIZONTAL_INSET * 2. + text_width
     };
@@ -295,40 +264,22 @@ impl GitToolWindowHeader {
         snapshot: &HeaderSnapshot,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let decoration = tab_decoration(tab.selected, cx);
-        let (pill_top, pill_height) = pill_vertical_geometry(snapshot.header_height);
-        let group_name = SharedString::from(format!("git-tool-window-tab-{index}"));
         let key = tab.key.clone();
-
-        let mut pill = div()
-            .absolute()
-            .left(PILL_HORIZONTAL_OFFSET)
-            .right(PILL_HORIZONTAL_OFFSET)
-            .top(pill_top)
-            .h(pill_height)
-            .rounded(ui::PILL_TAB_RADIUS);
-        if let Some(fill) = decoration.fill {
-            pill = pill.bg(fill);
-        }
-        if let Some(hover_fill) = decoration.hover_fill {
-            pill = pill.group_hover(group_name.clone(), move |style| style.bg(hover_fill));
-        }
-
+        let icon_scale = ui::chrome_icon_scale(ui::ChromeRegion::TabBar, cx).unwrap_or(1.);
+        let label_color = pill_tab_label_color(tab.selected, cx);
         let close_button = tab.closeable.then(|| {
             let close_key = key.clone();
             let tooltip_handle = snapshot.focus_handle.clone();
             let selected = tab.selected;
             div()
-                .flex_none()
-                .size(CLOSE_ICON_SIZE)
-                .ml(CLOSE_ICON_TEXT_GAP)
-                .mt(CLOSE_ICON_BOTTOM_SHIFT)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     CloseButton::new(
                         ("git-tool-window-tab-close", index),
                         CloseButtonSize::Inline,
                     )
+                    .scale(icon_scale)
                     .tooltip(move |window, cx| {
                         if selected {
                             Tooltip::for_action_in(
@@ -342,75 +293,79 @@ impl GitToolWindowHeader {
                         }
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
                         this.update_tool_window(cx, |tool_window, cx| {
                             tool_window.close_tab(&close_key, window, cx)
                         });
                     })),
                 )
         });
-
+        let close_slot = tab.closeable.then(|| {
+            if tab.selected {
+                TabCloseSlot::new(icon_scale).content(close_button)
+            } else {
+                TabCloseSlot::over_name(icon_scale).content(close_button)
+            }
+        });
         let left_key = key.clone();
         let middle_key = key.clone();
         let menu_key = key;
         div()
-            .id(("git-tool-window-tab", index))
-            .group(group_name)
-            .relative()
             .flex_none()
-            .h_full()
             .w(width)
-            .overflow_hidden()
-            .child(pill)
+            .h_full()
+            .flex()
+            .items_center()
             .child(
-                h_flex()
-                    .relative()
-                    .h_full()
-                    .w_full()
-                    .pl(TAB_HORIZONTAL_INSET)
-                    .pr(if tab.closeable {
-                        CLOSE_ICON_RIGHT_INSET
-                    } else {
-                        TAB_HORIZONTAL_INSET
+                PillTab::new(("git-tool-window-tab", index))
+                    .debug_selector(move || format!("GIT_TAB-{index}"))
+                    .fill()
+                    .toggle_state(tab.selected)
+                    .when_some(close_slot, |pill, slot| pill.close_slot(slot))
+                    .name({
+                        let title = tab.title.clone();
+                        move |_, _| {
+                            Label::new(title.clone())
+                                .color(label_color)
+                                .truncate()
+                                .into_any_element()
+                        }
                     })
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Label::new(tab.title.clone()).truncate()),
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                            this.tab_left_click(left_key.clone(), event, window, cx)
+                        }),
                     )
-                    .children(close_button),
-            )
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseUpEvent, window, cx| {
-                    this.tab_left_click(left_key.clone(), event, window, cx)
-                }),
-            )
-            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(
-                MouseButton::Middle,
-                cx.listener(move |this, _: &MouseUpEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.update_tool_window(cx, |tool_window, cx| {
-                        tool_window.process_close_click(&middle_key, window, cx)
-                    });
-                }),
-            )
-            .capture_any_mouse_down(
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    if event.button == MouseButton::Right {
-                        cx.stop_propagation();
-                        window.prevent_default();
-                        this.deploy_tab_menu(menu_key.clone(), event.position, window, cx);
-                    }
-                }),
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_up(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _: &MouseUpEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.update_tool_window(cx, |tool_window, cx| {
+                                tool_window.process_close_click(&middle_key, window, cx)
+                            });
+                        }),
+                    )
+                    .capture_any_mouse_down(cx.listener(
+                        move |this, event: &MouseDownEvent, window, cx| {
+                            if event.button == MouseButton::Right {
+                                cx.stop_propagation();
+                                window.prevent_default();
+                                this.deploy_tab_menu(menu_key.clone(), event.position, window, cx);
+                            }
+                        },
+                    )),
             )
             .into_any_element()
     }
 
-    fn render_hidden_tabs_button(&self, hidden: Vec<(ContentTabKey, SharedString)>) -> AnyElement {
+    fn render_hidden_tabs_button(
+        &self,
+        hidden: Vec<(ContentTabKey, SharedString)>,
+        cx: &App,
+    ) -> AnyElement {
         let tool_window = self.tool_window.clone();
         div()
             .ml_auto()
@@ -440,12 +395,14 @@ impl GitToolWindowHeader {
                             }))
                         })
                         .trigger_with_tooltip(
-                            IconButton::new(
-                                "git-tool-window-hidden-tabs-button",
-                                IconName::Ellipsis,
-                            )
-                            .shape(IconButtonShape::Square)
-                            .icon_size(IconSize::Medium),
+                            tab_row_button(
+                                IconButton::new(
+                                    "git-tool-window-hidden-tabs-button",
+                                    IconName::ChevronDown,
+                                )
+                                .icon_size(IconSize::Medium),
+                                cx,
+                            ),
                             move |_, cx| {
                                 Tooltip::with_meta(
                                     SHOW_HIDDEN_TABS_TEXT,
@@ -479,7 +436,7 @@ impl Render for GitToolWindowHeader {
                     .text_system()
                     .shape_line(tab.title.clone(), font_size, &[run], None)
                     .width;
-                tab_width(text_width, tab.closeable)
+                tab_width(text_width, tab.closeable) + PILL_TAB_GAP
             })
             .collect();
         let selected_index = snapshot.tabs.iter().position(|tab| tab.selected);
@@ -512,7 +469,9 @@ impl Render for GitToolWindowHeader {
                 }
                 let width = match slot {
                     TabSlot::Squeezed(width) => width,
-                    TabSlot::Full | TabSlot::Hidden => widths.get(index).copied().unwrap_or(px(0.)),
+                    TabSlot::Full | TabSlot::Hidden => {
+                        widths.get(index).copied().unwrap_or(px(0.)) - PILL_TAB_GAP
+                    }
                 };
                 Some(self.render_tab(index, tab, width, &snapshot, cx))
             })
@@ -522,13 +481,14 @@ impl Render for GitToolWindowHeader {
         let tab_list_anchor = self.tab_list_anchor.clone();
         let header = cx.weak_entity();
         let hidden_tabs_button = (layout.has_dropped_tabs && !hidden_tabs.is_empty())
-            .then(|| self.render_hidden_tabs_button(hidden_tabs));
+            .then(|| self.render_hidden_tabs_button(hidden_tabs, cx));
 
         h_flex()
             .id("git-tool-window-header-tabs")
             .relative()
             .size_full()
             .items_center()
+            .gap(PILL_TAB_GAP)
             .child(
                 canvas(
                     move |bounds, window, _| {

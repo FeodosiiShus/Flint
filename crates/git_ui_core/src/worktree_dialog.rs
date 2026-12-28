@@ -17,8 +17,8 @@ use fuzzy::StringMatchCandidate;
 use git::repository::{Branch, CreateWorktreeTarget, UpstreamTracking, Worktree as GitWorktree};
 use gpui::{
     Action, AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Entity,
-    EventEmitter, FocusHandle, Focusable, PathPromptOptions, SharedString, Subscription, Task,
-    WeakEntity, Window, actions,
+    EventEmitter, FocusHandle, Focusable, PathPromptOptions, Pixels, SharedString, Subscription,
+    Task, WeakEntity, Window, actions,
 };
 use picker::{Picker, PickerDelegate, PickerEditorPosition};
 use project::Project;
@@ -27,10 +27,11 @@ use project::project_settings::ProjectSettings;
 use serde::{Deserialize, Serialize};
 use settings::Settings as _;
 use ui::{
-    ContextMenu, DialogButton, DialogWidth, HighlightedLabel, ListItem, ListItemSpacing,
-    LoadingGate, Modal, ModalFooter, ModalHeader, PopoverMenu, Section, ToggleButtonGroup,
-    ToggleButtonGroupStyle, ToggleButtonSimple, Tooltip, prelude::*,
+    Button, ButtonSize, ButtonStyle, ContextMenu, ContextMenuEntry, DIALOG_METRICS, DialogWidth,
+    HighlightedLabel, ListItem, ListItemSpacing, LoadingGate, Modal, ModalFooter, ModalHeader,
+    prelude::*,
 };
+use ui_input::InputField;
 use util::ResultExt as _;
 use util::paths::{PathExt as _, PathStyle};
 use workspace::{ModalView, Workspace, dock::DockPosition};
@@ -42,6 +43,7 @@ use crate::worktree_service::RemoteBranchName;
 
 #[cfg(test)]
 mod deep_tests;
+mod form_render;
 mod refs_state;
 
 actions!(
@@ -62,8 +64,7 @@ const MAX_RECENT_REPOSITORIES: usize = 10;
 const FILTER_DEBOUNCE_THRESHOLD: usize = 2_000;
 pub const FILTER_DEBOUNCE: Duration = Duration::from_millis(60);
 const MAX_FILTER_MATCHES: usize = 5_000;
-const LABEL_COLUMN_WIDTH: f32 = 6.5;
-const BRANCH_LIST_HEIGHT: f32 = 13.;
+const BRANCH_LIST_HEIGHT: Pixels = px(148.);
 const INVALID_FOLDER_CHARACTERS: [char; 3] = ['/', '\\', ':'];
 const INVALID_REF_CHARACTERS: [char; 9] = [' ', '~', '^', ':', '?', '*', '[', '\\', '\x7f'];
 
@@ -929,8 +930,13 @@ pub struct NewWorktreeForm {
     fs: Arc<dyn Fs>,
     repositories: Vec<WorktreeFormRepository>,
     repository: Option<WorktreeFormRepository>,
+    repository_menu: Entity<ContextMenu>,
     refs: RefsState,
     mode: BranchMode,
+    branch_name_input: Entity<InputField>,
+    folder_name_input: Entity<InputField>,
+    location_input: Entity<InputField>,
+    branch_filter: Entity<InputField>,
     branch_name_editor: Entity<Editor>,
     folder_name_editor: Entity<Editor>,
     location_editor: Entity<Editor>,
@@ -949,6 +955,9 @@ pub struct NewWorktreeForm {
     path_status: PathStatus,
     loading: LoadingGate,
     load_generation: usize,
+    path_check_generation: usize,
+    settled_path_check_generation: usize,
+    pending_submit_in_new_window: Option<bool>,
     _load_refs: Task<()>,
     _check_path: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -959,10 +968,46 @@ impl EventEmitter<NewWorktreeFormEvent> for NewWorktreeForm {}
 impl Focusable for NewWorktreeForm {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self.mode {
-            BranchMode::New => self.branch_name_editor.focus_handle(cx),
-            BranchMode::Existing => self.branch_list.focus_handle(cx),
+            BranchMode::New => self.branch_name_input.focus_handle(cx),
+            BranchMode::Existing => self.branch_filter.focus_handle(cx),
         }
     }
+}
+
+fn input_field_editor(input: &InputField) -> Entity<Editor> {
+    input
+        .editor()
+        .as_any()
+        .downcast_ref::<Entity<Editor>>()
+        .expect("an InputField wraps an Editor")
+        .clone()
+}
+
+fn build_repository_menu(
+    repositories: Vec<WorktreeFormRepository>,
+    selected: Option<WorktreeFormRepository>,
+    form: WeakEntity<NewWorktreeForm>,
+    window: &mut Window,
+    cx: &mut Context<NewWorktreeForm>,
+) -> Entity<ContextMenu> {
+    ContextMenu::build(window, cx, move |mut menu, _, _| {
+        for repository in repositories {
+            let form = form.clone();
+            let is_selected = selected.as_ref() == Some(&repository);
+            let entry = ContextMenuEntry::new(repository.name.clone())
+                .detail(repository.work_directory.compact().display().to_string())
+                .toggleable(IconPosition::Start, is_selected)
+                .handler(move |window, cx| {
+                    let repository = repository.clone();
+                    form.update(cx, |form, cx| {
+                        form.select_repository(repository, window, cx)
+                    })
+                    .log_err();
+                });
+            menu = menu.item(entry);
+        }
+        menu
+    })
 }
 
 impl NewWorktreeForm {
@@ -974,27 +1019,46 @@ impl NewWorktreeForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let branch_name_editor = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("feature/my-change", window, cx);
+        let branch_name_input = cx.new(|cx| {
+            let field = InputField::new(window, cx, "feature/my-change").label("Name");
             if let Some(name) = &prefill.branch_name {
-                editor.set_text(name.clone(), window, cx);
+                field.set_text(name, window, cx);
             }
-            editor
+            field
         });
-        let folder_name_editor = cx.new(|cx| Editor::single_line(window, cx));
-        let location_editor = cx.new(|cx| Editor::single_line(window, cx));
+        let branch_name_editor = input_field_editor(branch_name_input.read(cx));
+        let folder_name_input = cx.new(|cx| InputField::new(window, cx, "").label("Folder"));
+        let folder_name_editor = input_field_editor(folder_name_input.read(cx));
+        let location_input = cx.new(|cx| InputField::new(window, cx, "").label("Location"));
+        let location_editor = input_field_editor(location_input.read(cx));
+        let branch_filter = cx.new(|cx| InputField::new(window, cx, "").search());
+        let filter_editor = input_field_editor(branch_filter.read(cx));
         let mode = prefill.mode.unwrap_or_default();
         let form = cx.weak_entity();
         let branch_list = cx.new(|cx| {
             // The form fixes the list's height, so it scrolls instead of growing the dialog.
-            Picker::uniform_list(BranchListDelegate::new(form, mode), window, cx)
-                .fill_container()
-                .reopenable(false, cx)
-                .show_scrollbar(true)
+            Picker::nonsearchable_uniform_list(
+                BranchListDelegate::new(form.clone(), mode),
+                window,
+                cx,
+            )
+            .fill_container()
+            .without_list_padding()
+            .reopenable(false, cx)
+            .show_scrollbar(true)
         });
 
         let subscriptions = vec![
+            cx.subscribe_in(
+                &filter_editor,
+                window,
+                |this, editor, event: &EditorEvent, window, cx| {
+                    if matches!(event, EditorEvent::BufferEdited) {
+                        let query = editor.read(cx).text(cx);
+                        this.apply_branch_filter(query, window, cx);
+                    }
+                },
+            ),
             cx.subscribe_in(
                 &branch_name_editor,
                 window,
@@ -1031,6 +1095,7 @@ impl NewWorktreeForm {
             ),
             cx.observe_in(&branch_list, window, |this, _, window, cx| {
                 this.take_list_choice(window, cx);
+                this.finish_pending_submit(cx);
             }),
             cx.subscribe(&branch_list, |_, _, _: &DismissEvent, cx| {
                 cx.emit(NewWorktreeFormEvent::Dismissed);
@@ -1047,14 +1112,21 @@ impl NewWorktreeForm {
             })
             .or_else(|| repositories.first())
             .cloned();
+        let repository_menu =
+            build_repository_menu(repositories.clone(), repository.clone(), form, window, cx);
 
         let mut this = Self {
             backend,
             fs,
             repositories,
             repository: None,
+            repository_menu,
             refs: RefsState::NoRepository,
             mode,
+            branch_name_input,
+            folder_name_input,
+            location_input,
+            branch_filter,
             branch_name_editor,
             folder_name_editor,
             location_editor,
@@ -1070,12 +1142,15 @@ impl NewWorktreeForm {
             path_status: PathStatus::Checking,
             loading: LoadingGate::new(),
             load_generation: 0,
+            path_check_generation: 0,
+            settled_path_check_generation: 0,
+            pending_submit_in_new_window: None,
             _load_refs: Task::ready(()),
             _check_path: Task::ready(()),
             _subscriptions: subscriptions,
         };
         if let Some(repository) = repository {
-            this.select_repository(repository, window, cx);
+            this.adopt_repository(repository, window, cx);
         }
         this
     }
@@ -1112,6 +1187,10 @@ impl NewWorktreeForm {
             RefsState::Failed(error) => Some(error),
             RefsState::NoRepository | RefsState::Loading | RefsState::Loaded(_) => None,
         }
+    }
+
+    pub fn branch_filter(&self) -> &Entity<InputField> {
+        &self.branch_filter
     }
 
     pub fn branch_name_editor(&self) -> &Entity<Editor> {
@@ -1166,9 +1245,16 @@ impl NewWorktreeForm {
             .or_else(|| repositories.first())
             .cloned();
         self.repositories = repositories;
+        self.repository_menu = build_repository_menu(
+            self.repositories.clone(),
+            selected.clone().or_else(|| self.repository.clone()),
+            cx.weak_entity(),
+            window,
+            cx,
+        );
         match selected {
             Some(repository) if self.repository.as_ref() != Some(&repository) => {
-                self.select_repository(repository, window, cx)
+                self.adopt_repository(repository, window, cx)
             }
             Some(_) => cx.notify(),
             None => {
@@ -1176,6 +1262,7 @@ impl NewWorktreeForm {
                 self.refs = RefsState::NoRepository;
                 self._load_refs = Task::ready(());
                 cx.notify();
+                self.finish_pending_submit(cx);
             }
         }
     }
@@ -1198,6 +1285,22 @@ impl NewWorktreeForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.repository_menu = build_repository_menu(
+            self.repositories.clone(),
+            Some(repository.clone()),
+            cx.weak_entity(),
+            window,
+            cx,
+        );
+        self.adopt_repository(repository, window, cx);
+    }
+
+    fn adopt_repository(
+        &mut self,
+        repository: WorktreeFormRepository,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let changed = self.repository.as_ref() != Some(&repository);
         if changed
             && self.repository.is_some()
@@ -1213,12 +1316,19 @@ impl NewWorktreeForm {
         self.chosen_checkout = None;
         self.location_is_custom = false;
         self.path_status = PathStatus::Checking;
+        self.path_check_generation += 1;
         self._check_path = Task::ready(());
-        self.branch_list.update(cx, |picker, cx| {
-            picker.delegate.set_entries(None, None, self.mode);
-            picker.set_query("", window, cx);
-            picker.refresh(window, cx);
+        self.branch_filter.update(cx, |field, cx| {
+            field.set_text("", window, cx);
+            cx.notify();
         });
+        let mode = self.mode;
+        self.branch_list.update(cx, |picker, cx| {
+            picker.delegate.set_entries(None, None, mode);
+            picker.update_matches(String::new(), window, cx);
+            cx.notify();
+        });
+        self.update_branch_filter_placeholder(window, cx);
 
         self.load_generation += 1;
         let generation = self.load_generation;
@@ -1255,7 +1365,9 @@ impl NewWorktreeForm {
             Ok(refs) => refs,
             Err(error) => {
                 self.refs = RefsState::Failed(error);
+                self.settled_path_check_generation = self.path_check_generation;
                 cx.notify();
+                self.finish_pending_submit(cx);
                 return;
             }
         };
@@ -1319,8 +1431,8 @@ impl NewWorktreeForm {
         self.show_mode_in_list(window, cx);
         self.follow_branch_with_folder_name(window, cx);
         match mode {
-            BranchMode::New => window.focus(&self.branch_name_editor.focus_handle(cx), cx),
-            BranchMode::Existing => window.focus(&self.branch_list.focus_handle(cx), cx),
+            BranchMode::New => window.focus(&self.branch_name_input.focus_handle(cx), cx),
+            BranchMode::Existing => window.focus(&self.branch_filter.focus_handle(cx), cx),
         }
         cx.notify();
     }
@@ -1345,10 +1457,36 @@ impl NewWorktreeForm {
                 None => (refs.entries(mode).clone(), refs.candidates(mode).clone()),
             }
         });
+        self.update_branch_filter_placeholder(window, cx);
+        let query = self.branch_filter.read(cx).text(cx).trim().to_string();
         self.branch_list.update(cx, |picker, cx| {
             picker.delegate.set_entries(list, chosen, mode);
-            picker.refresh_placeholder(window, cx);
-            picker.refresh(window, cx);
+            picker.update_matches(query, window, cx);
+            cx.notify();
+        });
+    }
+
+    fn update_branch_filter_placeholder(&self, window: &mut Window, cx: &mut App) {
+        let placeholder = match self.mode {
+            BranchMode::New => "Filter the branches to start from…",
+            BranchMode::Existing => "Filter the branches to check out…",
+        };
+        let editor = self.branch_filter.read(cx).editor().clone();
+        editor.set_placeholder_text(placeholder, window, cx);
+    }
+
+    fn apply_branch_filter(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.branch_list.update(cx, |picker, cx| {
+            picker.update_matches(query, window, cx);
+        });
+        self.take_list_choice(window, cx);
+        cx.notify();
+    }
+
+    pub fn set_branch_filter(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.branch_filter.update(cx, |field, cx| {
+            field.set_text(query, window, cx);
+            cx.notify();
         });
     }
 
@@ -1426,9 +1564,13 @@ impl NewWorktreeForm {
 
     /// Checks the folder on disk off the main thread; a newer check replaces this one.
     fn check_path(&mut self, cx: &mut Context<Self>) {
+        self.path_check_generation += 1;
+        let generation = self.path_check_generation;
         let Some(path) = self.worktree_path(cx) else {
             self.path_status = PathStatus::Checking;
+            self.settled_path_check_generation = generation;
             self._check_path = Task::ready(());
+            self.finish_pending_submit(cx);
             cx.notify();
             return;
         };
@@ -1437,9 +1579,13 @@ impl NewWorktreeForm {
         self._check_path = cx.spawn(async move |this, cx| {
             let status = check_worktree_path(fs.as_ref(), &path).await;
             this.update(cx, |this, cx| {
-                if this.worktree_path(cx).as_ref() == Some(&path) {
+                if this.path_check_generation == generation
+                    && this.worktree_path(cx).as_ref() == Some(&path)
+                {
                     this.path_status = status;
+                    this.settled_path_check_generation = generation;
                     cx.notify();
+                    this.finish_pending_submit(cx);
                 }
             })
             .log_err();
@@ -1499,6 +1645,12 @@ impl NewWorktreeForm {
 
     fn branch_list_focused(&self, window: &Window, cx: &App) -> bool {
         self.branch_list
+            .focus_handle(cx)
+            .contains_focused(window, cx)
+    }
+
+    pub fn branch_filter_is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.branch_filter
             .focus_handle(cx)
             .contains_focused(window, cx)
     }
@@ -1581,6 +1733,18 @@ impl NewWorktreeForm {
     }
 
     pub fn submit(&mut self, in_new_window: bool, cx: &mut Context<Self>) {
+        self.pending_submit_in_new_window = Some(in_new_window);
+        self.finish_pending_submit(cx);
+    }
+
+    fn finish_pending_submit(&mut self, cx: &mut Context<Self>) {
+        let Some(in_new_window) = self.pending_submit_in_new_window else {
+            return;
+        };
+        if !self.submit_is_ready(cx) {
+            return;
+        }
+        self.pending_submit_in_new_window = None;
         match self.confirm(cx) {
             Ok(request) => cx.emit(NewWorktreeFormEvent::Submit {
                 request,
@@ -1588,6 +1752,20 @@ impl NewWorktreeForm {
             }),
             Err(_) => cx.notify(),
         }
+    }
+
+    fn submit_is_ready(&self, cx: &App) -> bool {
+        if matches!(self.refs, RefsState::Loading) {
+            return false;
+        }
+        let list = &self.branch_list.read(cx).delegate;
+        if !list.matches_settled() {
+            return false;
+        }
+        if self.chosen() != list.chosen() {
+            return false;
+        }
+        self.settled_path_check_generation == self.path_check_generation
     }
 
     pub fn open_checked_out_worktree(&mut self, cx: &mut Context<Self>) {
@@ -1624,10 +1802,10 @@ impl NewWorktreeForm {
 
     fn field_focus_handle(&self, field: FormField, cx: &App) -> FocusHandle {
         match field {
-            FormField::Name => self.branch_name_editor.focus_handle(cx),
-            FormField::BranchList => self.branch_list.focus_handle(cx),
-            FormField::Folder => self.folder_name_editor.focus_handle(cx),
-            FormField::Location => self.location_editor.focus_handle(cx),
+            FormField::Name => self.branch_name_input.focus_handle(cx),
+            FormField::BranchList => self.branch_filter.focus_handle(cx),
+            FormField::Folder => self.folder_name_input.focus_handle(cx),
+            FormField::Location => self.location_input.focus_handle(cx),
         }
     }
 
@@ -1665,299 +1843,6 @@ impl NewWorktreeForm {
                 }),
             )
     }
-
-    fn render_repository_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let label: SharedString = self
-            .repository
-            .as_ref()
-            .map(|repository| repository.name.clone())
-            .unwrap_or_else(|| SharedString::new_static("Choose a repository"));
-        let tooltip: SharedString = self
-            .repository
-            .as_ref()
-            .map(|repository| {
-                repository
-                    .work_directory
-                    .compact()
-                    .to_string_lossy()
-                    .to_string()
-            })
-            .unwrap_or_default()
-            .into();
-        let repositories = self.repositories.clone();
-        let selected = self.repository.clone();
-        let form = cx.weak_entity();
-        PopoverMenu::new("new-worktree-repository-menu")
-            .trigger(
-                Button::new("new-worktree-repository", label)
-                    .style(ButtonStyle::Outlined)
-                    .label_size(LabelSize::Small)
-                    .start_icon(
-                        Icon::new(IconName::Folder)
-                            .size(IconSize::XSmall)
-                            .color(Color::Muted),
-                    )
-                    .end_icon(
-                        Icon::new(IconName::ChevronDown)
-                            .size(IconSize::XSmall)
-                            .color(Color::Muted),
-                    )
-                    .tooltip(Tooltip::text(tooltip)),
-            )
-            .menu(move |window, cx| {
-                let repositories = repositories.clone();
-                let selected = selected.clone();
-                let form = form.clone();
-                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
-                    for repository in repositories {
-                        let form = form.clone();
-                        let is_selected = selected.as_ref() == Some(&repository);
-                        let label = format!(
-                            "{} — {}",
-                            repository.name,
-                            repository.work_directory.compact().display()
-                        );
-                        menu = menu.toggleable_entry(
-                            label,
-                            is_selected,
-                            IconPosition::Start,
-                            None,
-                            move |window, cx| {
-                                let repository = repository.clone();
-                                form.update(cx, |form, cx| {
-                                    form.select_repository(repository, window, cx)
-                                })
-                                .log_err();
-                            },
-                        );
-                    }
-                    menu
-                }))
-            })
-    }
-
-    fn render_branch_section(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut rows = Vec::new();
-        let mode_toggle = ToggleButtonGroup::single_row(
-            "new-worktree-branch-mode",
-            [
-                ToggleButtonSimple::new(
-                    "New Branch",
-                    cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.set_mode(BranchMode::New, window, cx)
-                    }),
-                ),
-                ToggleButtonSimple::new(
-                    "Existing Branch",
-                    cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.set_mode(BranchMode::Existing, window, cx)
-                    }),
-                ),
-            ],
-        )
-        .style(ToggleButtonGroupStyle::Outlined)
-        .auto_width()
-        .selected_index(match self.mode {
-            BranchMode::New => 0,
-            BranchMode::Existing => 1,
-        });
-        rows.push(form_row("Branch", mode_toggle).into_any_element());
-
-        let problem = self.shown_branch_problem(cx);
-        if self.mode == BranchMode::New {
-            rows.push(
-                form_row(
-                    "Name",
-                    self.tab_stop(
-                        FormField::Name,
-                        text_field(&self.branch_name_editor, cx),
-                        cx,
-                    ),
-                )
-                .into_any_element(),
-            );
-        }
-        let list_label = match self.mode {
-            BranchMode::New => "Based on",
-            BranchMode::Existing => "Check out",
-        };
-        rows.push(
-            h_flex()
-                .w_full()
-                .items_start()
-                .gap_2()
-                .child(h_flex().flex_none().h_9().child(field_label(list_label)))
-                .child(self.render_branch_list(cx))
-                .into_any_element(),
-        );
-
-        let notice = self
-            .branch_notice()
-            .filter(|_| !self.filter_hides_every_branch(cx));
-        let open_worktree = (self.mode == BranchMode::Existing
-            && !self.filter_hides_every_branch(cx))
-        .then(|| {
-            self.chosen_checkout
-                .as_ref()
-                .filter(|entry| !entry.is_head)
-                .and_then(|entry| entry.checked_out_at.clone())
-        })
-        .flatten();
-        if let Some(problem) = problem.filter(|_| self.loaded_refs().is_some()) {
-            rows.push(
-                under_field(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            Label::new(problem)
-                                .size(LabelSize::Small)
-                                .color(Color::Error),
-                        )
-                        .when(open_worktree.is_some(), |this| {
-                            this.child(
-                                Button::new("new-worktree-open-existing", "Open Worktree")
-                                    .style(ButtonStyle::Outlined)
-                                    .label_size(LabelSize::Small)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_checked_out_worktree(cx)
-                                    })),
-                            )
-                        }),
-                )
-                .into_any_element(),
-            );
-        } else if let Some(notice) = notice {
-            rows.push(
-                under_field(
-                    Label::new(notice)
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-                .into_any_element(),
-            );
-        }
-        rows
-    }
-
-    fn render_branch_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors();
-        let status: Option<(SharedString, Color)> = match &self.refs {
-            RefsState::Loading => self
-                .loading
-                .placeholder_visible()
-                .then(|| (SharedString::new_static("Loading branches…"), Color::Muted)),
-            RefsState::Failed(error) => Some((
-                format!("Cannot read the branches: {error}").into(),
-                Color::Error,
-            )),
-            RefsState::NoRepository => Some((
-                SharedString::new_static("Choose a repository"),
-                Color::Muted,
-            )),
-            RefsState::Loaded(_) => None,
-        };
-        v_flex()
-            .debug_selector(|| "worktree-branch-list".into())
-            .flex_1()
-            .min_w_0()
-            .h(rems(BRANCH_LIST_HEIGHT))
-            .rounded_md()
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.editor_background)
-            .overflow_hidden()
-            .child(self.branch_list.clone())
-            .when_some(status, |this, (status, color)| {
-                this.child(
-                    div()
-                        .debug_selector(|| "worktree-branches-status".into())
-                        .px_2()
-                        .py_1()
-                        .child(Label::new(status).size(LabelSize::Small).color(color)),
-                )
-            })
-    }
-
-    fn render_location_section(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let preview = self.worktree_path(cx);
-        let problem = self.shown_location_problem(cx);
-        let location_row = h_flex()
-            .flex_1()
-            .min_w_0()
-            .gap_1()
-            .child(self.tab_stop(
-                FormField::Location,
-                text_field(&self.location_editor, cx),
-                cx,
-            ))
-            .child(
-                Button::new("new-worktree-browse", "Browse…")
-                    .style(ButtonStyle::Outlined)
-                    .label_size(LabelSize::Small)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.browse_for_location(window, cx)),
-                    ),
-            );
-        let status = match (problem, preview) {
-            (Some(problem), _) => Label::new(problem)
-                .size(LabelSize::Small)
-                .color(Color::Error)
-                .into_any_element(),
-            (None, Some(path)) => h_flex()
-                .gap_1()
-                .min_w_0()
-                .child(
-                    Icon::new(IconName::GitWorktree)
-                        .size(IconSize::XSmall)
-                        .color(Color::Muted),
-                )
-                .child(
-                    Label::new(path.compact().to_string_lossy().to_string())
-                        .size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .truncate_start(),
-                )
-                .into_any_element(),
-            (None, None) => div().into_any_element(),
-        };
-        vec![
-            form_row(
-                "Folder",
-                self.tab_stop(
-                    FormField::Folder,
-                    text_field(&self.folder_name_editor, cx),
-                    cx,
-                ),
-            )
-            .into_any_element(),
-            form_row("Location", location_row).into_any_element(),
-            under_field(status).into_any_element(),
-        ]
-    }
-}
-
-impl Render for NewWorktreeForm {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let branch_rows = self.render_branch_section(cx);
-        let location_rows = self.render_location_section(cx);
-        v_flex()
-            .key_context("NewWorktreeForm")
-            .w_full()
-            .gap_2()
-            .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
-                if !this.branch_list_focused(window, cx) {
-                    this.submit(false, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &menu::SecondaryConfirm, window, cx| {
-                if !this.branch_list_focused(window, cx) {
-                    this.submit(true, cx);
-                }
-            }))
-            .child(form_row("Repository", self.render_repository_menu(cx)))
-            .children(branch_rows)
-            .children(location_rows)
-    }
 }
 
 fn set_editor_text(editor: &Entity<Editor>, text: String, window: &mut Window, cx: &mut App) {
@@ -1981,46 +1866,6 @@ fn other_ref(git_ref: &str) -> BranchEntry {
     }
 }
 
-fn field_label(label: &'static str) -> impl IntoElement {
-    div()
-        .debug_selector(move || format!("new-worktree-label-{label}"))
-        .flex_none()
-        .w(rems(LABEL_COLUMN_WIDTH))
-        .pt_0p5()
-        .child(Label::new(label).color(Color::Muted))
-}
-
-fn form_row(label: &'static str, content: impl IntoElement) -> Div {
-    h_flex()
-        .w_full()
-        .gap_2()
-        .child(field_label(label))
-        .child(h_flex().flex_1().min_w_0().child(content))
-}
-
-/// Puts `content` under the fields, past the label column.
-fn under_field(content: impl IntoElement) -> Div {
-    h_flex()
-        .w_full()
-        .gap_2()
-        .child(div().flex_none().w(rems(LABEL_COLUMN_WIDTH)))
-        .child(div().flex_1().min_w_0().child(content))
-}
-
-fn text_field(editor: &Entity<Editor>, cx: &App) -> Div {
-    let colors = cx.theme().colors();
-    div()
-        .flex_1()
-        .min_w_0()
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .border_color(colors.border)
-        .bg(colors.editor_background)
-        .child(editor.clone())
-}
-
 #[derive(Clone, Debug)]
 struct BranchMatch {
     entry_index: usize,
@@ -2036,6 +1881,8 @@ pub struct BranchListDelegate {
     matches: Vec<BranchMatch>,
     selected_index: usize,
     chosen: Option<BranchEntry>,
+    match_generation: u64,
+    settled_match_generation: u64,
 }
 
 impl BranchListDelegate {
@@ -2048,6 +1895,8 @@ impl BranchListDelegate {
             matches: Vec::new(),
             selected_index: 0,
             chosen: None,
+            match_generation: 0,
+            settled_match_generation: 0,
         }
     }
 
@@ -2064,6 +1913,12 @@ impl BranchListDelegate {
         self.selected_index = 0;
         self.chosen = chosen;
         self.mode = mode;
+        self.match_generation = 0;
+        self.settled_match_generation = 0;
+    }
+
+    fn matches_settled(&self) -> bool {
+        self.settled_match_generation == self.match_generation
     }
 
     pub fn entries(&self) -> &[BranchEntry] {
@@ -2147,6 +2002,8 @@ impl PickerDelegate for BranchListDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Task<()> {
         let query = query.trim().to_string();
+        self.match_generation += 1;
+        let generation = self.match_generation;
         if query.is_empty() {
             self.matches = (0..self.entries.len())
                 .map(|entry_index| BranchMatch {
@@ -2162,6 +2019,7 @@ impl PickerDelegate for BranchListDelegate {
                 Some(index) => self.selected_index = index,
                 None => self.choose(0),
             }
+            self.settled_match_generation = generation;
             return Task::ready(());
         }
         let candidates = self.candidates.clone();
@@ -2184,6 +2042,9 @@ impl PickerDelegate for BranchListDelegate {
             picker
                 .update(cx, |picker, cx| {
                     let delegate = &mut picker.delegate;
+                    if delegate.match_generation != generation {
+                        return;
+                    }
                     delegate.matches = matches
                         .into_iter()
                         .map(|string_match| BranchMatch {
@@ -2192,6 +2053,7 @@ impl PickerDelegate for BranchListDelegate {
                         })
                         .collect();
                     delegate.choose(0);
+                    delegate.settled_match_generation = generation;
                     cx.notify();
                 })
                 .log_err();
@@ -2231,23 +2093,23 @@ impl PickerDelegate for BranchListDelegate {
                 .debug_selector(move || format!("new-worktree-branch-{index}"))
                 .child(
                     ListItem::new(index)
-                        .inset(true)
+                        .horizontal_padding(px(8.), px(8.))
+                        .rounded()
                         .spacing(ListItemSpacing::Dense)
                         .toggle_state(selected)
-                        .start_slot(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+                        .start_slot(Icon::new(icon).size(IconSize::Medium).color(Color::Muted))
                         .child(
                             HighlightedLabel::new(
                                 entry.name.clone(),
                                 branch_match.positions.clone(),
                             )
-                            .size(LabelSize::Small)
                             .truncate(),
                         )
                         .when_some(badge, |this, badge| {
                             this.end_slot(
                                 Label::new(badge)
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted),
+                                    .size(LabelSize::Small)
+                                    .color(Color::Placeholder),
                             )
                         })
                         // A click chooses the branch; Enter, not a click, creates the worktree.
@@ -2334,6 +2196,7 @@ pub struct NewWorktreeModal {
     focused_dock: Option<DockPosition>,
     _subscription: Subscription,
     _form_observation: Subscription,
+    _workspace_subscription: Option<Subscription>,
 }
 
 impl NewWorktreeModal {
@@ -2368,6 +2231,13 @@ impl NewWorktreeModal {
             cx.new(|cx| NewWorktreeForm::new(backend, fs, form_repositories, prefill, window, cx));
         let subscription = cx.subscribe_in(&form, window, Self::handle_form_event);
         let form_observation = cx.observe(&form, |_, _, cx| cx.notify());
+        let workspace_subscription = workspace.upgrade().map(|workspace| {
+            cx.subscribe(&workspace, |_, _, event: &workspace::Event, cx| {
+                if matches!(event, workspace::Event::WorktreeCreationChanged) {
+                    cx.notify();
+                }
+            })
+        });
         Self {
             form,
             workspace,
@@ -2375,6 +2245,7 @@ impl NewWorktreeModal {
             focused_dock,
             _subscription: subscription,
             _form_observation: form_observation,
+            _workspace_subscription: workspace_subscription,
         }
     }
 
@@ -2509,6 +2380,13 @@ impl Render for NewWorktreeModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let form = self.form.read(cx);
         let can_create = form.request(cx).is_ok();
+        let is_creating = self.workspace.upgrade().is_some_and(|workspace| {
+            workspace
+                .read(cx)
+                .active_worktree_creation()
+                .label
+                .is_some()
+        });
         v_flex()
             .key_context("NewWorktreeModal")
             .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
@@ -2517,20 +2395,20 @@ impl Render for NewWorktreeModal {
                 Modal::new("new-worktree-dialog", None)
                     .header(
                         ModalHeader::new()
-                            .icon(
-                                Icon::new(IconName::GitWorktree)
-                                    .size(IconSize::Small)
-                                    .color(Color::Muted),
-                            )
                             .headline("New Worktree")
                             .show_dismiss_button(true),
                     )
-                    .section(Section::new().child(self.form.clone()))
+                    .child(
+                        v_flex()
+                            .px(DIALOG_METRICS.padding_x)
+                            .child(self.form.clone()),
+                    )
                     .footer(
                         ModalFooter::new()
                             .end_button(
-                                DialogButton::new("new-worktree-cancel", "Cancel")
-                                    .default_button(false)
+                                Button::new("new-worktree-cancel", "Cancel")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Secondary)
                                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                             )
                             .end_button(
@@ -2538,8 +2416,10 @@ impl Render for NewWorktreeModal {
                                     .debug_selector(|| "new-worktree-create".into())
                                     .flex_none()
                                     .child(
-                                        DialogButton::new("new-worktree-create", "Create")
-                                            .default_button(true)
+                                        Button::new("new-worktree-create", "Create")
+                                            .size(ButtonSize::Medium)
+                                            .style(ButtonStyle::Primary)
+                                            .loading(is_creating)
                                             .disabled(!can_create)
                                             .on_click(cx.listener(
                                                 |this, event: &ClickEvent, _, cx| {
@@ -2598,6 +2478,10 @@ pub fn new_worktree_action() -> Box<dyn Action> {
 #[cfg(test)]
 #[path = "worktree_dialog_tests.rs"]
 mod worktree_dialog_tests;
+
+#[cfg(test)]
+#[path = "worktree_dialog_pending_submit_tests.rs"]
+mod worktree_dialog_pending_submit_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4714,10 +4598,8 @@ mod tests {
         );
         form.update_in(cx, |form, window, cx| {
             assert!(
-                form.branch_list()
-                    .focus_handle(cx)
-                    .contains_focused(window, cx),
-                "the branch list has focus"
+                form.branch_filter_is_focused(window, cx),
+                "the branch filter has focus"
             );
         });
         let expected = request(&form, cx).expect("the form is valid").path;
@@ -5489,7 +5371,7 @@ mod tests {
             form.update_in(cx, |form, window, cx| {
                 [
                     ("name", form.branch_name_editor().focus_handle(cx)),
-                    ("list", form.branch_list().focus_handle(cx)),
+                    ("list", form.branch_filter().focus_handle(cx)),
                     ("folder", form.folder_name_editor().focus_handle(cx)),
                     ("location", form.location_editor().focus_handle(cx)),
                 ]
@@ -5544,7 +5426,7 @@ mod tests {
         form.update_in(cx, |form, window, cx| {
             assert_eq!(form.mode(), BranchMode::Existing);
             assert!(
-                form.branch_list()
+                form.branch_filter()
                     .focus_handle(cx)
                     .contains_focused(window, cx),
                 "the list of branches to check out has the keyboard, not the hidden name field"
@@ -6020,16 +5902,19 @@ mod tests {
         let branch_name_editor = form.read_with(cx, |form, _| form.branch_name_editor().clone());
         set_text(&branch_name_editor, "spike", cx);
         assert!(request(&form, cx).is_ok());
-        let list = form.read_with(cx, |form, _| form.branch_list().clone());
 
-        list.update_in(cx, |picker, window, cx| picker.set_query("zzz", window, cx));
+        form.update_in(cx, |form, window, cx| {
+            form.set_branch_filter("zzz", window, cx)
+        });
         cx.run_until_parked();
         assert_eq!(
             request(&form, cx),
             Err("Choose the branch to base the new one on".to_string())
         );
 
-        list.update_in(cx, |picker, window, cx| picker.set_query("", window, cx));
+        form.update_in(cx, |form, window, cx| {
+            form.set_branch_filter("", window, cx)
+        });
         cx.run_until_parked();
         assert!(request(&form, cx).is_ok());
     }
@@ -6062,7 +5947,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn the_branch_list_label_is_level_with_the_search_line(cx: &mut TestAppContext) {
+    async fn the_branch_list_label_sits_over_the_filter_and_the_list(cx: &mut TestAppContext) {
         let (backend, _form, cx) = manual_form(&["/work/app"], cx);
         assert!(backend.answer(
             "/work/app",
@@ -6073,15 +5958,21 @@ mod tests {
         let label = cx
             .debug_bounds("new-worktree-label-Based on")
             .expect("the label is painted");
+        let filter = cx
+            .debug_bounds("worktree-branch-filter")
+            .expect("the filter field is painted");
         let list = cx
             .debug_bounds("worktree-branch-list")
             .expect("the list is painted");
-        let search_line = cx.update(|window, _| gpui::rems(2.25).to_pixels(window.rem_size()));
-        let search_text_middle = list.top() + gpui::px(1.) + search_line / 2.;
-        let label_text_middle = label.center().y + gpui::px(1.);
         assert!(
-            (label_text_middle - search_text_middle).abs() <= gpui::px(1.),
-            "{label:?} is not level with the search of {list:?}"
+            f32::from(label.left() - filter.left()).abs() < 0.5,
+            "{label:?} vs {filter:?}"
+        );
+        assert!(label.bottom() <= filter.top(), "{label:?} vs {filter:?}");
+        assert!(filter.bottom() <= list.top(), "{filter:?} vs {list:?}");
+        assert!(
+            f32::from(filter.left() - list.left()).abs() < 0.5,
+            "{filter:?} vs {list:?}"
         );
     }
 
@@ -6165,6 +6056,85 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn browse_stays_beside_the_location_field_in_a_narrow_dialog(cx: &mut TestAppContext) {
+        let (_backend, form, cx) = manual_form(&["/work/a-repository-with-a-long-folder-name"], cx);
+        cx.simulate_resize(gpui::size(px(470.), px(900.)));
+        form.update_in(cx, |form, window, cx| {
+            form.location_input.update(cx, |input, cx| {
+                input.set_text("/a/very/long/location/for/all/of/the/worktrees", window, cx)
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let location = cx
+            .debug_bounds("new-worktree-location")
+            .expect("the location field is painted");
+        let browse = cx
+            .debug_bounds("new-worktree-browse")
+            .expect("the browse button is painted");
+        assert!(
+            location.right() <= browse.left(),
+            "{location:?} vs {browse:?}"
+        );
+        assert!(browse.right() <= px(470.), "{browse:?}");
+        assert!(browse.size.width >= px(60.), "{browse:?}");
+    }
+
+    #[gpui::test]
+    async fn field_pairs_stack_when_the_form_is_too_narrow_for_them(cx: &mut TestAppContext) {
+        let (_backend, _form, cx) = manual_form(&["/work/repository"], cx);
+        for (width, stacked) in [(360., true), (1512., false)] {
+            cx.simulate_resize(gpui::size(px(width), px(900.)));
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            for (first, second) in [
+                ("new-worktree-repository-field", "new-worktree-mode-field"),
+                ("new-worktree-folder", "new-worktree-location"),
+            ] {
+                let first = cx.debug_bounds(first).expect("the first field is painted");
+                let second = cx
+                    .debug_bounds(second)
+                    .expect("the second field is painted");
+                assert_eq!(
+                    second.top() >= first.bottom(),
+                    stacked,
+                    "{first:?} and {second:?} at {width}"
+                );
+                assert!(second.right() <= px(width), "{second:?} at {width}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn a_long_load_error_wraps_instead_of_being_cut_to_one_line(cx: &mut TestAppContext) {
+        let (backend, _form, cx) = manual_form(&["/work/broken"], cx);
+        cx.simulate_resize(gpui::size(px(560.), px(900.)));
+        cx.run_until_parked();
+        let (_, sender) = backend.pending.borrow_mut().remove(0);
+        sender
+            .send(Err(anyhow::anyhow!(
+                "fatal: unable to access 'https://example.com/very-long-team-name/very-long-repository-name.git/': Could not resolve host: example.com; repository not found or credentials were not accepted for the requested remote"
+            )))
+            .expect("the form waits for the load");
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let status = cx
+            .debug_bounds("worktree-branches-status")
+            .expect("the status is painted");
+        let well = cx
+            .debug_bounds("worktree-branch-list")
+            .expect("the branch well is painted");
+        assert!(
+            status.size.height > px(28.),
+            "a long error wraps: {status:?}"
+        );
+        assert!(status.bottom() <= well.bottom(), "{status:?} vs {well:?}");
+    }
+
+    #[gpui::test]
     async fn large_branch_lists_filter_off_the_main_thread_after_typing_pauses(
         cx: &mut TestAppContext,
     ) {
@@ -6198,11 +6168,11 @@ mod tests {
             assert_eq!(picker.delegate.match_count(), BRANCH_COUNT * 2);
         });
 
-        list.update_in(cx, |picker, window, cx| {
-            picker.set_query("branch-0420", window, cx)
+        form.update_in(cx, |form, window, cx| {
+            form.set_branch_filter("branch-0420", window, cx)
         });
-        list.update_in(cx, |picker, window, cx| {
-            picker.set_query("branch-04242", window, cx)
+        form.update_in(cx, |form, window, cx| {
+            form.set_branch_filter("branch-04242", window, cx)
         });
         cx.run_until_parked();
         list.read_with(cx, |picker, _| {
@@ -6235,7 +6205,9 @@ mod tests {
             );
         });
 
-        list.update_in(cx, |picker, window, cx| picker.set_query("", window, cx));
+        form.update_in(cx, |form, window, cx| {
+            form.set_branch_filter("", window, cx)
+        });
         cx.run_until_parked();
         list.read_with(cx, |picker, _| {
             assert_eq!(picker.delegate.match_count(), BRANCH_COUNT * 2);
@@ -6265,7 +6237,9 @@ mod tests {
         ));
         cx.run_until_parked();
         let list = form.read_with(cx, |form, _| form.branch_list().clone());
-        list.update_in(cx, |picker, window, cx| picker.set_query("log", window, cx));
+        form.update_in(cx, |form, window, cx| {
+            form.set_branch_filter("log", window, cx)
+        });
         cx.run_until_parked();
         list.read_with(cx, |picker, _| {
             let mut visible: Vec<&str> = picker

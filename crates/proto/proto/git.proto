@@ -877,6 +877,7 @@ enum GitConsoleContentType {
   NORMAL_OUTPUT = 0;
   ERROR_OUTPUT = 1;
   SYSTEM_OUTPUT = 2;
+  COMMAND_OUTPUT = 3;
 }
 
 message GitConsoleChunk {

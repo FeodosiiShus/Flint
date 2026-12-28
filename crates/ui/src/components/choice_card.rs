@@ -1,10 +1,12 @@
 use gpui::{ClickEvent, Role, Toggled};
 
 use crate::{
-    ExampleState, GLASS_RADIUS_MEDIUM, OPEN_FILL_OPACITY, PRESSED_FILL_OPACITY, TOGGLE_GROUP,
+    ExampleState, GLASS_RADIUS_LARGE, OPEN_FILL_OPACITY, PRESSED_FILL_OPACITY, TOGGLE_GROUP,
     checkbox_mark, danger_color, keyboard_focus_ring, light_fill, prelude::*, radio_mark,
-    raised_card,
+    raised_card, separator_color, strong_text,
 };
+
+const ACCENT_SOFT_OPACITY: f32 = 0.14;
 
 enum ChoiceCardKind {
     Radio,
@@ -96,7 +98,7 @@ impl ChoiceCard {
 }
 
 impl RenderOnce for ChoiceCard {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let on_click = self.on_click.filter(|_| !self.disabled);
         let (label_color, description_color) = if self.disabled {
             (Color::Disabled, Color::Disabled)
@@ -111,7 +113,7 @@ impl RenderOnce for ChoiceCard {
             ),
             ChoiceCardKind::Checkbox => (
                 Role::CheckBox,
-                checkbox_mark(mark_id, self.is_selected, self.disabled, window),
+                checkbox_mark(mark_id, self.is_selected, self.disabled),
             ),
         };
         let mark = mark.invalid(self.invalid).follows_mouse(on_click.is_some());
@@ -119,8 +121,9 @@ impl RenderOnce for ChoiceCard {
         let pressed_fill = light_fill(PRESSED_FILL_OPACITY, cx);
         let ring_color = cx.theme().colors().border_focused;
         let focus_ring = keyboard_focus_ring(ring_color);
+        let accent = cx.theme().colors().text_accent;
 
-        raised_card(GLASS_RADIUS_MEDIUM, cx)
+        raised_card(GLASS_RADIUS_LARGE, cx)
             .h_flex()
             .id(self.id)
             .group(TOGGLE_GROUP)
@@ -135,15 +138,16 @@ impl RenderOnce for ChoiceCard {
                 Toggled::False
             })
             .w_full()
-            .min_h(rems_from_px(28_f32))
             .items_start()
-            .gap_1p5()
+            .gap(px(8.))
+            .border_color(separator_color(cx))
             .when(self.is_selected && !self.disabled, |this| {
-                this.border_color(cx.theme().colors().text_accent)
+                this.border_color(accent)
+                    .bg(accent.opacity(ACCENT_SOFT_OPACITY))
             })
             .when(self.invalid, |this| this.border_color(danger_color(cx)))
-            .px_2()
-            .py_1()
+            .px(px(11.))
+            .py(px(11.))
             .when(self.disabled, |this| this.cursor_not_allowed())
             .when_some(on_click, |this, on_click| {
                 this.tab_index(0)
@@ -161,8 +165,12 @@ impl RenderOnce for ChoiceCard {
                 v_flex()
                     .min_w_0()
                     .flex_1()
-                    .gap_0p5()
-                    .child(Label::new(self.label).color(label_color))
+                    .gap(px(2.))
+                    .child(Label::new(self.label).color(if self.disabled {
+                        label_color
+                    } else {
+                        Color::Custom(strong_text(cx))
+                    }))
                     .when_some(self.description, |this, description| {
                         this.child(
                             Label::new(description)

@@ -24,6 +24,7 @@ pub mod path_list {
 pub mod focus_follows_mouse;
 pub mod path_link;
 mod persistence;
+pub mod prompt_detail;
 mod restored_window;
 pub mod searchable;
 pub mod security_modal;
@@ -33,6 +34,7 @@ mod theme_preview;
 mod toast_layer;
 mod tool_window_bar;
 mod tool_window_header;
+mod tool_window_words;
 mod toolbar;
 pub mod welcome;
 pub mod workspace_error;
@@ -75,12 +77,12 @@ use futures::{
 };
 use gpui::{
     Action, AnyEntity, AnyView, AnyWeakView, AnyWindowHandle, App, AppContext, AsyncApp,
-    AsyncWindowContext, Axis, Bounds, ClipboardItem, Context, CursorStyle, Decorations,
+    AsyncWindowContext, Axis, Bounds, ClipboardItem, Context, CursorStyle, Decorations, Div,
     DragMoveEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Global, HitboxBehavior,
     Hsla, KeyContext, Keystroke, ManagedView, MouseButton, PathPromptOptions, Point, PromptLevel,
-    Render, ResizeEdge, Size, Stateful, StyleRefinement, Subscription, SystemWindowTabController,
-    Task, TaskExt, Tiling, WeakEntity, WindowBounds, WindowHandle, WindowId, WindowOptions,
-    actions, canvas, point, relative, size, transparent_black,
+    Render, ResizeEdge, ScrollHandle, Size, Stateful, StyleRefinement, Subscription,
+    SystemWindowTabController, Task, TaskExt, Tiling, WeakEntity, WindowBounds, WindowHandle,
+    WindowId, WindowOptions, actions, canvas, point, relative, size, transparent_black,
 };
 pub use history_manager::*;
 pub use item::{
@@ -97,8 +99,7 @@ use notifications::{
 };
 pub use pane::*;
 pub use pane_group::{
-    ActivePaneDecorator, HANDLE_HITBOX_SIZE, Member, PaneAxis, PaneGroup, PaneRenderContext,
-    SplitDirection,
+    ActivePaneDecorator, Member, PaneAxis, PaneGroup, PaneRenderContext, SplitDirection,
 };
 pub use persistence::{
     RecentWorkspace, WorkspaceDb, delete_unloaded_items,
@@ -154,13 +155,11 @@ use theme::{ActiveTheme, ClientDecorationsExt, SystemAppearance};
 use theme_settings::ThemeSettings;
 pub use tool_window_bar::stripe_separator_color;
 pub use toolbar::{
-    PaneSearchBarCallbacks, Toolbar, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView,
+    PaneSearchBarCallbacks, Toolbar, ToolbarInset, ToolbarItemEvent, ToolbarItemLocation,
+    ToolbarItemView,
 };
 pub use ui;
-use ui::{
-    BALLOON_METRICS, BackgroundImageArea, BackgroundImageTarget, Window, background_image_layer,
-    prelude::*,
-};
+use ui::{BackgroundImageArea, BackgroundImageTarget, Window, background_image_layer, prelude::*};
 use url::Url;
 use util::{
     ResultExt, TryFutureExt,
@@ -1589,6 +1588,8 @@ pub struct Workspace {
     titlebar_focus_handle: FocusHandle,
     region_focus_handles: RegionFocusHandles,
     notifications: Notifications,
+    notification_scroll_handle: ScrollHandle,
+    notification_stack: notifications::stack::StackState,
     suppressed_notifications: HashSet<NotificationId>,
     background_tasks: BackgroundTasks,
     project: Entity<Project>,
@@ -1993,12 +1994,13 @@ impl Workspace {
                 }));
                 cx.notify();
             }),
-            cx.observe_window_appearance(window, |_, window, cx| {
+            cx.observe_window_appearance(window, |this, window, cx| {
                 let window_appearance = window.appearance();
 
                 *SystemAppearance::global_mut(cx) = SystemAppearance(window_appearance.into());
 
                 theme_settings::reload_theme(cx);
+                this.refresh_background_images(false, window, cx);
                 theme_settings::reload_icon_theme(cx);
             }),
             cx.on_release({
@@ -2047,6 +2049,8 @@ impl Workspace {
             titlebar_focus_handle: cx.focus_handle(),
             region_focus_handles: RegionFocusHandles::new(cx),
             notifications: Notifications::default(),
+            notification_scroll_handle: ScrollHandle::new(),
+            notification_stack: notifications::stack::StackState::default(),
             suppressed_notifications: HashSet::default(),
             background_tasks: BackgroundTasks::default(),
             left_dock,
@@ -5855,9 +5859,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.active_pane = pane.clone();
+        let old_active_pane = std::mem::replace(&mut self.active_pane, pane.clone());
         self.active_item_path_changed(true, window, cx);
         self.last_active_center_pane = Some(pane.downgrade());
+        if old_active_pane != *pane {
+            old_active_pane.update(cx, |_, cx| cx.notify());
+            pane.update(cx, |_, cx| cx.notify());
+        }
     }
 
     fn handle_panel_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -6584,32 +6592,12 @@ impl Workspace {
         self.update_window_edited(window);
     }
 
-    fn render_notifications(&self, _window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
-        let background_tasks = self.render_background_tasks(cx);
-        let toast = self
-            .toast_layer
-            .read(cx)
-            .is_toast_mounted()
-            .then(|| self.toast_layer.clone());
-        if !self.notifications.is_any_mounted() && background_tasks.is_none() && toast.is_none() {
-            return None;
-        }
-
-        Some(
-            div()
-                .absolute()
-                .right(BALLOON_METRICS.window_inset)
-                .bottom(BALLOON_METRICS.window_inset)
-                .w(BALLOON_METRICS.width)
-                .flex()
-                .flex_col()
-                .justify_end()
-                .items_end()
-                .gap(BALLOON_METRICS.stack_gap)
-                .children(self.notifications.render(cx))
-                .children(toast)
-                .children(background_tasks),
-        )
+    fn render_notifications(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        notifications::stack::render(self, window, cx)
     }
 
     fn handle_agent_location_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -8177,25 +8165,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
-        let center = self
-            .center
-            .render(
-                self.zoomed.as_ref(),
-                self.maximized_pane.as_ref(),
-                render_cx,
-                window,
-                cx,
-            )
-            .into_any_element();
+        let a11y_active = window.is_a11y_active();
+        let center = self.center.render(
+            self.zoomed.as_ref(),
+            self.maximized_pane.as_ref(),
+            render_cx,
+            window,
+            cx,
+        );
         div()
             .id("editor-region")
             .role(gpui::Role::Main)
             .aria_label("Editor")
-            .when(window.is_a11y_active(), |this| {
+            .when(a11y_active, |this| {
                 this.track_focus(&self.region_focus_handles.editor)
             })
             .size_full()
-            .child(ui::island(center, cx).debug_selector(|| "center_island".into()))
+            .debug_selector(|| "center_island".into())
+            .child(center)
     }
 
     /// The frame around the sidebar and the islands: the sidebar reaches the window's left edge,
@@ -8806,6 +8793,7 @@ impl Render for Workspace {
 
         let theme = cx.theme().clone();
         let colors = theme.colors();
+        let notifications = self.render_notifications(window, cx);
         let notification_entities = self
             .notifications
             .shown()
@@ -8813,6 +8801,11 @@ impl Render for Workspace {
             .collect::<Vec<_>>();
         let bottom_dock_layout = WorkspaceSettings::get_global(cx).bottom_dock_layout;
         let zoomed_view = self.zoomed.as_ref().and_then(|view| view.upgrade());
+        // A zoomed side keeps the row of its tool windows, so the whole dock takes the place.
+        let zoomed_view = zoomed_view.map(|view| match self.zoomed_position {
+            Some(position) => self.dock_at_position(position).clone().into(),
+            None => view,
+        });
 
         let pane_render_context = PaneRenderContext {
             follower_states: &self.follower_states,
@@ -8920,7 +8913,6 @@ impl Render for Workspace {
                                                             cx,
                                                         )
                                                     });
-
                                                     this.right_dock.update(cx, |dock, cx| {
                                                         dock.clamp_panel_size(
                                                             bounds.size.width,
@@ -8928,7 +8920,6 @@ impl Render for Workspace {
                                                             cx,
                                                         )
                                                     });
-
                                                     this.bottom_dock.update(cx, |dock, cx| {
                                                         dock.clamp_panel_size(
                                                             bounds.size.height,
@@ -8955,7 +8946,6 @@ impl Render for Workspace {
                                             {
                                                 workspace.previous_dock_drag_coordinates =
                                                     Some(e.event.position);
-
                                                 match e.drag(cx).0 {
                                                     DockPosition::Left => {
                                                         workspace.resize_left_dock(
@@ -8968,7 +8958,9 @@ impl Render for Workspace {
                                                     DockPosition::Right => {
                                                         workspace.resize_right_dock(
                                                             workspace.bounds.right()
-                                                                - e.event.position.x,
+                                                                - e.event.position.x
+                                                                + ui::IslandMetrics::current(cx)
+                                                                    .half_gap(),
                                                             window,
                                                             cx,
                                                         );
@@ -9297,21 +9289,12 @@ impl Render for Workspace {
                                                 .debug_selector(|| "zoomed_island".into()),
                                         );
 
-                                    if !WorkspaceSettings::get_global(cx).zoomed_padding {
-                                        return overlay;
-                                    }
-
-                                    match self.zoomed_position {
-                                        Some(DockPosition::Left) => overlay.right_2(),
-                                        Some(DockPosition::Right) => overlay.left_2(),
-                                        Some(DockPosition::Bottom) => overlay.top_2(),
-                                        None => overlay.top_2().bottom_2().left_2().right_2(),
-                                    }
-                                }))
-                                .children(self.render_notifications(window, cx)),
+                                    overlay
+                                })),
                             cx,
                         ),
-                    ),
+                    )
+                    .children(notifications),
             )
     }
 }
@@ -15092,7 +15075,7 @@ mod tests {
                     (
                         "center to right side",
                         right_dock.left() - center.right(),
-                        0.,
+                        4.,
                     ),
                     (
                         "right side to window",
@@ -15131,14 +15114,6 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (workspace, [_, bottom_panel, _], cx) = tool_window_bar_test_workspace(cx).await;
-        cx.update(|_, cx| {
-            SettingsStore::update_global(cx, |store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings.workspace.zoomed_padding = Some(false);
-                });
-            });
-        });
-        cx.run_until_parked();
         open_dock_with_center_focus(&workspace, DockPosition::Left, cx);
         open_dock_with_center_focus(&workspace, DockPosition::Bottom, cx);
 
@@ -15928,8 +15903,8 @@ mod tests {
             "the panel actions keep their declared order"
         );
         assert_eq!(first.size, size(px(22.), px(22.)));
-        // The options button of the sidebar stands after them.
-        assert_eq!(header.right() - second.right(), px(30.));
+        // The options button of the sidebar stands after them, 2 px apart.
+        assert_eq!(header.right() - second.right(), px(32.));
     }
 
     #[gpui::test]
@@ -16177,8 +16152,8 @@ mod tests {
         cx.run_until_parked();
         pane.read_with(cx, |pane, _| {
             assert!(
-                !pane.shows_tab_bar_in_tool_window_header(),
-                "a zoomed pane, whose header is hidden, keeps its own tab bar"
+                pane.shows_tab_bar_in_tool_window_header(),
+                "a zoomed window keeps its row, so its tabs stay there"
             );
         });
     }
@@ -20901,3 +20876,6 @@ mod tests {
 #[cfg(test)]
 #[path = "workspace_chrome_deep_tests.rs"]
 mod workspace_chrome_deep_tests;
+#[cfg(test)]
+#[path = "workspace_pane_focus_tests.rs"]
+mod workspace_pane_focus_tests;

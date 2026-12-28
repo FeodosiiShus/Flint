@@ -4,11 +4,11 @@ use fuzzy::{StringMatch, StringMatchCandidate};
 use core::cmp;
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, Subscription, Task, WeakEntity, Window, rems,
+    IntoElement, ParentElement, Render, SharedString, Subscription, Task, WeakEntity, Window,
 };
 use picker::{Picker, PickerDelegate};
 use std::sync::Arc;
-use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
+use ui::{HighlightedLabel, ListItem, prelude::*};
 use util::ResultExt;
 use workspace::{ModalView, Workspace};
 
@@ -39,7 +39,7 @@ pub fn prompt(
         workspace
             .update_in(cx, |workspace, window, cx| {
                 workspace.toggle_modal(window, cx, |window, cx| {
-                    PickerPrompt::new(delegate, 34., window, cx)
+                    PickerPrompt::new(delegate, window, cx)
                 })
             })
             .ok();
@@ -49,14 +49,10 @@ pub fn prompt(
 }
 
 impl PickerPrompt {
-    fn new(
-        delegate: PickerPromptDelegate,
-        rem_width: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let picker =
-            cx.new(|cx| Picker::uniform_list(delegate, window, cx).initial_width(rems(rem_width)));
+    fn new(delegate: PickerPromptDelegate, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let picker = cx.new(|cx| {
+            Picker::uniform_list(delegate, window, cx).initial_width(picker::DEFAULT_MODAL_WIDTH)
+        });
         let _subscription = cx.subscribe(&picker, |_, _, _, cx| cx.emit(DismissEvent));
         Self {
             picker,
@@ -222,8 +218,8 @@ impl PickerDelegate for PickerPromptDelegate {
 
         Some(
             ListItem::new(format!("picker-prompt-menu-{ix}"))
+                .popup_row_style(ui::PopupRowStyle::Picker)
                 .inset(true)
-                .spacing(ListItemSpacing::Sparse)
                 .toggle_state(selected)
                 .map(|el| {
                     let highlights: Vec<_> = hit

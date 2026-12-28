@@ -1,5 +1,5 @@
-use gpui::{AnyView, ClickEvent, ElementId, MouseButton, Role};
-use ui::{COMPONENT_CORNER_RADII, prelude::*};
+use gpui::{AnyView, ClickEvent, ElementId, Role};
+use ui::{ButtonLike, prelude::*};
 
 use crate::components::LINK_ICON_GAP;
 
@@ -57,36 +57,38 @@ impl SettingsActionLink {
 }
 
 impl RenderOnce for SettingsActionLink {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focused_border = cx.theme().colors().border_focused;
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let mut link = h_flex().flex_none().min_w_0().gap(LINK_ICON_GAP).child(
+            Label::new(self.label.clone())
+                .color(Color::Accent)
+                .single_line()
+                .truncate(),
+        );
+        if let Some(icon) = self.end_icon {
+            link = link.child(Icon::new(icon).size(IconSize::Medium).color(Color::Accent));
+        }
 
-        h_flex()
-            .id(self.id)
-            .role(Role::Link)
-            .aria_label(self.aria_label.unwrap_or_else(|| self.label.clone()))
-            .when_some(self.tab_index, |this, tab_index| {
-                this.tab_index(tab_index).tab_stop(true)
-            })
-            .flex_none()
-            .gap(LINK_ICON_GAP)
-            .rounded(COMPONENT_CORNER_RADII.button)
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .focus_visible(move |style| style.border_color(focused_border))
-            .cursor_pointer()
-            .child(Label::new(self.label).color(Color::Accent).single_line())
-            .when_some(self.end_icon, |this, icon| {
-                this.child(Icon::new(icon).size(IconSize::Small).color(Color::Accent))
-            })
-            .when_some(self.on_click, |this, on_click| {
-                this.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(move |event, window, cx| {
-                        cx.stop_propagation();
-                        on_click(event, window, cx)
-                    })
-            })
-            .when_some(self.tooltip, |this, tooltip| {
-                this.tooltip(move |window, cx| tooltip(window, cx))
-            })
+        let mut button = ButtonLike::new(self.id)
+            .aria_role(Role::Link)
+            .aria_label(self.aria_label.unwrap_or(self.label))
+            .style(ButtonStyle::Transparent)
+            .size(ButtonSize::None)
+            .horizontal_padding(px(6.), px(6.))
+            .height(px(32.).into())
+            .child(link);
+        if let Some(tab_index) = self.tab_index {
+            button = button.tab_index(tab_index);
+        }
+        if let Some(on_click) = self.on_click {
+            button = button.on_click(move |event, window, cx| on_click(event, window, cx));
+        }
+        if let Some(tooltip) = self.tooltip {
+            button = button.tooltip(move |window, cx| tooltip(window, cx));
+        }
+        div()
+            .mx(px(-6.))
+            .my(px(-6.))
+            .child(button)
+            .into_any_element()
     }
 }

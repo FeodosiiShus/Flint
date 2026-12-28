@@ -2,6 +2,8 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 14644 lines")
 )]
+mod rounded_selection_metrics;
+
 use super::*;
 // use crate::undo::tests::{build_create_operation, build_rename_operation};
 use collections::HashSet;
@@ -12809,7 +12811,7 @@ async fn test_delete_prompt_escapes_markdown_in_file_name(cx: &mut gpui::TestApp
 
     assert_eq!(
         message,
-        "Are you sure you want to permanently delete `__somefile__`?"
+        "Are you sure you want to permanently delete “__somefile__”?"
     );
 }
 
@@ -12848,7 +12850,7 @@ async fn test_restore_file_prompt_escapes_markdown_in_file_name(cx: &mut gpui::T
         .pending_prompt()
         .expect("restore should show a confirmation prompt");
 
-    assert_eq!(message, "Discard changes to `__init__.py`?");
+    assert_eq!(message, "Discard changes to “__init__.py”?");
 }
 
 #[gpui::test]
@@ -13797,38 +13799,6 @@ fn rounded_selection_pill_colors_follow_entry_state() {
     );
 }
 
-#[test]
-fn rounded_selection_tree_metrics_follow_the_design() {
-    let default = TreeRowMetrics::for_density(UiDensity::Default);
-    let compact = TreeRowMetrics::for_density(UiDensity::Compact);
-    assert_eq!(default.row_height, px(24.));
-    assert_eq!(compact.row_height, px(22.));
-    assert_eq!(
-        TreeRowMetrics::for_density(UiDensity::Comfortable),
-        default,
-        "the comfortable density keeps the non-compact tree"
-    );
-    assert_eq!(
-        default.entry_height(ProjectPanelEntrySpacing::Standard),
-        px(22.),
-        "standard spacing is two pixels denser"
-    );
-    assert_eq!(
-        compact.entry_height(ProjectPanelEntrySpacing::Standard),
-        px(20.)
-    );
-
-    let indent = px(16.);
-    assert_eq!(default.control_left(indent, 0), px(15.));
-    assert_eq!(default.control_left(indent, 3), px(63.));
-    assert_eq!(default.guide_left(), px(23.));
-    assert_eq!(
-        default.end_slot_padding(),
-        px(12.),
-        "indicators end 4px inside the fill, which ends 8px before the edge"
-    );
-}
-
 #[gpui::test]
 async fn rounded_selection_paints_inset_pill_behind_selected_entry(cx: &mut gpui::TestAppContext) {
     init_test(cx);
@@ -13841,7 +13811,7 @@ async fn rounded_selection_paints_inset_pill_behind_selected_entry(cx: &mut gpui
     let (selection_color, focus_border_color) = cx.update(|_, cx| {
         (
             ui::window_fills(cx).open,
-            cx.theme().colors().panel_focused_border,
+            cx.theme().colors().border_focused,
         )
     });
     let scale_factor = cx.update(|window, _| window.scale_factor());
@@ -14049,29 +14019,28 @@ async fn rounded_selection_cursor_ring_outlines_the_pill_of_an_unmarked_entry(
     select_path(&panel, "root/file_1.txt", cx);
     panel.update_in(cx, |panel, window, cx| panel.focus_handle.focus(window, cx));
     cx.run_until_parked();
-
-    let focus_border_color = cx.update(|_, cx| cx.theme().colors().panel_focused_border);
-    let (row_bounds, quads) = painted_quads_in_entry_row(&panel, "root/file_1.txt", cx);
-    let ring_quads = quads
-        .iter()
-        .filter(|(_, quad)| quad.border_color == focus_border_color)
-        .collect::<Vec<_>>();
+    let focus_border_color = cx.update(|_, cx| cx.theme().colors().border_focused);
+    let (row_bounds, _) = painted_quads_in_entry_row(&panel, "root/file_1.txt", cx);
+    let rings: Vec<_> = cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window
+            .painted_shadows()
+            .into_iter()
+            .filter(|shadow| {
+                shadow.inset == 1
+                    && shadow.color == focus_border_color
+                    && shadow.corner_radii.top_left.0 > 0.
+                    && shadow.corner_radii.bottom_right.0 > 0.
+            })
+            .map(|shadow| shadow.element_bounds.map(|value| px(value.0 / scale)))
+            .collect()
+    });
     assert_eq!(
-        ring_quads.len(),
-        4,
-        "the keyboard cursor of an unmarked entry is drawn as a four-edge ring: {quads:?}"
+        rings.len(),
+        1,
+        "the keyboard cursor is one inset ring: {rings:?}"
     );
-    for (_, ring) in &ring_quads {
-        assert!(
-            has_rounded_corners(ring),
-            "the ring follows the rounded pill: {ring:?}"
-        );
-    }
-    let (ring_bounds, _) = ring_quads[0];
-    assert!(
-        ring_quads.iter().all(|(bounds, _)| *bounds == *ring_bounds),
-        "the four ring edges share the pill bounds: {ring_quads:?}"
-    );
+    let ring_bounds = rings[0];
     assert!(
         (ring_bounds.left() - row_bounds.left() - ui::SIDEBAR_INSET).abs() <= px(0.5)
             && (row_bounds.right() - ring_bounds.right() - ui::SIDEBAR_INSET).abs() <= px(0.5),
@@ -14628,16 +14597,19 @@ async fn test_project_panel_colors_files_by_local_changes_even_when_diffing_agai
     let mut statuses = Vec::new();
     panel.update_in(cx, |panel, window, cx| {
         panel.for_each_visible_entry(0..10, window, cx, &mut |_, details, _, _| {
-            statuses.push((details.filename.clone(), details.git_status.count));
+            statuses.push((
+                details.filename.clone(),
+                details.git_indicator.map(|(label, _)| label),
+            ));
         });
     });
     assert_eq!(
         statuses,
         [
-            ("root".to_string(), 1),
-            (".git".to_string(), 0),
-            ("changed.txt".to_string(), 1),
-            ("committed.txt".to_string(), 0),
+            ("root".to_string(), Some("M")),
+            (".git".to_string(), None),
+            ("changed.txt".to_string(), Some("M")),
+            ("committed.txt".to_string(), None),
         ],
         "the Project panel shows local changes against HEAD, like IntelliJ's Project view"
     );

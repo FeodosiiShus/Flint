@@ -430,7 +430,7 @@ pub(crate) fn attach_button(
     named(
         "attach-files",
         IconButton::new("attach-files", IconName::Plus)
-            .icon_size(IconSize::Small)
+            .size(ButtonSize::Medium)
             .icon_color(Color::Muted)
             .aria_label("Attach Files")
             .tooltip(Tooltip::text("Attach Files"))
@@ -478,7 +478,7 @@ pub(crate) fn attached_images_strip(
             thumbnail(pasted, pictures, index, editor.clone(), backdrop)
         })
         .collect::<Vec<_>>();
-    (!thumbnails.is_empty()).then(|| h_flex().flex_wrap().gap_2().children(thumbnails))
+    (!thumbnails.is_empty()).then(|| h_flex().flex_wrap().gap(px(8.)).children(thumbnails))
 }
 
 fn remove_marker(editor: &Entity<Editor>, number: usize, cx: &mut App) {

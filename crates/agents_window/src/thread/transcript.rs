@@ -398,7 +398,7 @@ mod tests {
     fn notice(text: &str) -> ThreadEntry {
         ThreadEntry::Notice {
             text: text.to_string().into(),
-            is_error: false,
+            kind: crate::thread::NoticeKind::Info,
         }
     }
 

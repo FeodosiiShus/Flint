@@ -110,9 +110,7 @@ async fn the_chosen_width_of_the_changes_is_remembered(cx: &mut TestAppContext) 
 async fn expanding_the_changes_covers_the_conversation(cx: &mut TestAppContext) {
     let mut window = with_review(cx);
     let before = panel_width(&mut window);
-    let gap = window
-        .cx
-        .update(|_, cx| IslandMetrics::current(cx).column_gap);
+    let gap = window.cx.update(|_, cx| IslandMetrics::current(cx).gap);
     let conversation = window.expect_bounds("thread-island").size.width;
 
     window.click("inspector-expand");
@@ -152,9 +150,7 @@ async fn a_width_stored_before_the_restart_is_used(cx: &mut TestAppContext) {
     window.click("toggle-review");
 
     let width = panel_width(&mut window);
-    let gap = window
-        .cx
-        .update(|_, cx| IslandMetrics::current(cx).column_gap);
+    let gap = window.cx.update(|_, cx| IslandMetrics::current(cx).gap);
     let room = width + gap + window.expect_bounds("thread-island").size.width;
     assert!((width - room * 0.6).abs() < px(1.), "{width:?} of {room:?}");
 }

@@ -14,11 +14,21 @@ use gpui::{
     InteractiveElement, ParentElement, Render, Task, WeakEntity, Window, actions,
 };
 use language::Buffer;
+use picker::highlighted_match_with_paths::search_match_style;
 use picker::{Picker, PickerDelegate};
-use std::sync::Arc;
-use ui::{HighlightedLabel, ListItem, ListItemSpacing, Toggleable, v_flex};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+use ui::{HighlightedLabel, ListItem, ListItemSpacing, PopupRowStyle, prelude::*};
 use util::ResultExt;
-use workspace::{ModalView, Toast, Workspace, notifications::NotificationId};
+use workspace::{
+    ModalView, Workspace,
+    notifications::{NotificationId, simple_message_notification::MessageNotification},
+};
 
 actions!(
     encoding_selector,
@@ -59,13 +69,27 @@ impl EncodingSelector {
             .active_buffer(cx)?;
 
         if workspace.project().read(cx).is_shared() {
-            workspace.show_toast(
-                Toast::new(
-                    NotificationId::unique::<EncodingSelector>(),
-                    "Cannot change encoding during collaboration",
-                ),
-                cx,
-            );
+            static NEXT_NOTIFICATION: AtomicU64 = AtomicU64::new(0);
+            let id = NotificationId::composite::<EncodingSelector>((
+                "note",
+                NEXT_NOTIFICATION.fetch_add(1, Ordering::Relaxed),
+            ));
+            workspace.show_notification(id.clone(), cx, |cx| {
+                cx.new(|cx| {
+                    MessageNotification::new("Cannot change encoding during collaboration", cx)
+                        .content_icon(IconName::Warning, Color::Warning)
+                        .show_suppress_button(false)
+                })
+            });
+            cx.spawn(async move |workspace, cx| {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.dismiss_notification(&id, cx);
+                    })
+                    .ok();
+            })
+            .detach();
             return Some(());
         }
 
@@ -76,7 +100,7 @@ impl EncodingSelector {
     }
 
     fn new(buffer: Entity<Buffer>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let delegate = EncodingSelectorDelegate::new(cx.entity().downgrade(), buffer);
+        let delegate = EncodingSelectorDelegate::new(cx.entity().downgrade(), buffer, cx);
         let picker = cx.new(|cx| Picker::uniform_list(delegate, window, cx));
         Self { picker }
     }
@@ -109,8 +133,20 @@ pub struct EncodingSelectorDelegate {
 }
 
 impl EncodingSelectorDelegate {
-    fn new(encoding_selector: WeakEntity<EncodingSelector>, buffer: Entity<Buffer>) -> Self {
-        let encodings = available_encodings();
+    fn new(
+        encoding_selector: WeakEntity<EncodingSelector>,
+        buffer: Entity<Buffer>,
+        cx: &App,
+    ) -> Self {
+        let mut encodings = available_encodings();
+        let current_encoding = buffer.read(cx).encoding();
+        if let Some(index) = encodings
+            .iter()
+            .position(|encoding| encoding.name() == current_encoding.name())
+        {
+            let current = encodings.remove(index);
+            encodings.insert(0, current);
+        }
         let match_candidates = encodings
             .iter()
             .enumerate()
@@ -123,17 +159,6 @@ impl EncodingSelectorDelegate {
             match_candidates: Arc::new(match_candidates),
             matches: vec![],
             selected_index: 0,
-        }
-    }
-
-    fn render_data_for_match(&self, mat: &StringMatch, cx: &App) -> String {
-        let candidate_encoding = self.encodings[mat.candidate_id];
-        let current_encoding = self.buffer.read(cx).encoding();
-
-        if candidate_encoding.name() == current_encoding.name() {
-            format!("{} (current)", candidate_encoding.name())
-        } else {
-            candidate_encoding.name().to_string()
         }
     }
 }
@@ -306,15 +331,39 @@ impl PickerDelegate for EncodingSelectorDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         let mat = &self.matches.get(ix)?;
-
-        let label = self.render_data_for_match(mat, cx);
+        let candidate_encoding = self.encodings[mat.candidate_id];
+        let is_current = candidate_encoding.name() == self.buffer.read(cx).encoding().name();
 
         Some(
             ListItem::new(ix)
                 .inset(true)
-                .spacing(ListItemSpacing::Sparse)
+                .popup_row_style(PopupRowStyle::Picker)
+                .spacing(ListItemSpacing::Dense)
                 .toggle_state(selected)
-                .child(HighlightedLabel::new(label, mat.positions.clone())),
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap(px(6.))
+                        .child(
+                            HighlightedLabel::new(
+                                candidate_encoding.name().to_string(),
+                                mat.positions.clone(),
+                            )
+                            .color(if selected {
+                                Color::Custom(ui::strong_text(cx))
+                            } else {
+                                Color::Default
+                            })
+                            .highlight_style(search_match_style(cx)),
+                        )
+                        .when(is_current, |this| {
+                            this.child(
+                                Label::new("(current)")
+                                    .size(LabelSize::Small)
+                                    .color(Color::Placeholder),
+                            )
+                        }),
+                ),
         )
     }
 }
@@ -337,7 +386,8 @@ mod tests {
             editor::init(cx);
         });
         let (picker, cx) = cx.add_window_view(|window, cx| {
-            let delegate = EncodingSelectorDelegate::new(WeakEntity::new_invalid(), buffer.clone());
+            let delegate =
+                EncodingSelectorDelegate::new(WeakEntity::new_invalid(), buffer.clone(), cx);
             Picker::uniform_list(delegate, window, cx)
         });
         cx.run_until_parked();

@@ -391,6 +391,8 @@ pub(crate) fn kiro_tool_view(tool: &ToolEntry) -> Option<KiroToolView> {
     None
 }
 
+mod panel;
+
 pub(super) fn kiro_tool_has_details(view: &KiroToolView, tool: &ToolEntry) -> bool {
     match view.kind {
         KiroToolKind::Command => view.command.is_some() || view.output.is_some(),

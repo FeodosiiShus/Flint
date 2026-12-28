@@ -1249,7 +1249,7 @@ async fn resolve_all_asks_about_hand_edits(edit: HandEdit, cx: &mut TestAppConte
 
     click_resolve_all(&mut scenario, &mut dialog).await;
     assert!(dialog.question().is_some());
-    scenario.dispatch_in(dialog_window, menu::Confirm);
+    dialog.press_red_button();
     wait_for_resolve_all(&mut scenario, &dialog).await;
     assert!(dialog.unresolved_files().is_empty());
     assert_eq!(disk(&root, "auto.txt"), "one\nFOO bar BAZ\nthree\n");
@@ -1283,7 +1283,7 @@ async fn an_edit_made_while_resolve_all_asks_is_asked_about_again(cx: &mut TestA
     click_resolve_all(&mut scenario, &mut dialog).await;
     assert!(dialog.question().is_some(), "the first edit is asked about");
     write(&root, "auto.txt", "edited once more\n");
-    scenario.dispatch_in(dialog_window, menu::Confirm);
+    dialog.press_red_button();
     wait_for_resolve_all(&mut scenario, &dialog).await;
 
     assert!(
@@ -1377,7 +1377,7 @@ async fn accepting_a_side_asks_once_about_all_hand_edited_files(cx: &mut TestApp
 
     dialog.accept(Side::Left);
     wait_for_question(&mut scenario, &dialog).await;
-    press(&mut scenario, dialog_window, "enter");
+    dialog.press_red_button();
     scenario
         .wait_until("the accepted files", |_| {
             dialog.unresolved_files().is_empty()
@@ -1426,7 +1426,7 @@ async fn a_manual_merge_asks_before_it_replaces_hand_edits(cx: &mut TestAppConte
 
     dialog.review();
     wait_for_question(&mut scenario, &dialog).await;
-    press(&mut scenario, dialog_window, "enter");
+    dialog.press_red_button();
     let merge_window = scenario.next_merge_window(&dialog, None).await;
     write(&root, "a.txt", "edited while merging\n");
     scenario.dispatch_in(merge_window, AcceptLeft);

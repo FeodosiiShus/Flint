@@ -11,6 +11,12 @@ pub const SIDEBAR_WIDTH: Pixels = px(260.);
 /// How far the rows and controls of the sidebar end before its edges.
 pub const SIDEBAR_INSET: Pixels = px(8.);
 pub const SEARCH_FIELD_HEIGHT: Pixels = px(30.);
+pub const FIELD_HEIGHT: Pixels = px(28.);
+pub const FIELD_PADDING_X: Pixels = px(7.);
+pub const FIELD_PADDING_Y: Pixels = px(3.);
+pub const FIELD_GAP: Pixels = px(8.);
+pub const FIELD_LINE_HEIGHT: Pixels = px(20.);
+pub const FIELD_LABEL_GAP: Pixels = px(4.);
 /// The button at the foot of the sidebar.
 pub const SIDEBAR_BUTTON_HEIGHT: Pixels = px(32.);
 pub const SIDEBAR_BUTTON_RADIUS: Pixels = GLASS_RADIUS_MEDIUM;
@@ -34,12 +40,8 @@ pub const PILL_TAB_GAP: Pixels = px(2.);
 /// The title and the group of actions in the title row, 4 px from its edges.
 pub const TITLE_ROW_ITEM_HEIGHT: Pixels = px(32.);
 pub const TITLE_ROW_ITEM_RADIUS: Pixels = GLASS_RADIUS_MEDIUM;
-/// The icons of the title and of its actions in light themes, larger than the 16 px of a toolbar.
-pub const TITLE_ROW_ICON_SIDE: Pixels = px(18.);
-/// And in dark themes, where the actions are plain icons.
+/// The icons of the title and of its actions, 16 px.
 pub const TITLE_ROW_PLAIN_ICON_SIDE: Pixels = px(16.);
-/// From the edge of an [`crate::ActionGroup`] to its buttons in light themes.
-pub const ACTION_GROUP_INSET: Pixels = px(2.);
 /// The icon buttons at both ends of the title row, of both windows.
 pub const TITLE_ROW_BUTTON_SIDE: Pixels = px(28.);
 pub const TITLE_ROW_BUTTON_GAP: Pixels = px(4.);
@@ -128,9 +130,9 @@ pub fn field(cx: &App) -> Div {
         .border_color(gpui::transparent_black())
         .h_flex()
         .flex_none()
-        .h_7()
-        .px_2()
-        .gap_1p5()
+        .h(FIELD_HEIGHT)
+        .px(FIELD_PADDING_X)
+        .gap(FIELD_GAP)
 }
 
 /// The same in every theme: themes paint warnings from yellow to nearly red.
@@ -138,10 +140,10 @@ pub fn amber() -> Hsla {
     gpui::rgb(0xd99a3d).into()
 }
 
-/// The sign and words of what waits for the user. Light themes keep their own warning colour.
+/// The sign and words of what waits for the user.
 pub fn waiting_color(cx: &App) -> Color {
     if cx.theme().appearance().is_light() {
-        Color::Warning
+        Color::Custom(gpui::rgb(0x735c00).into())
     } else {
         Color::Custom(amber())
     }
@@ -150,10 +152,27 @@ pub fn waiting_color(cx: &App) -> Color {
 /// The colour of "failed" and of what deletes something, softer than the theme's error red.
 pub fn danger_color(cx: &App) -> Hsla {
     if cx.theme().appearance().is_light() {
-        gpui::rgb(0xc0453a).into()
+        gpui::rgb(0xa8352a).into()
     } else {
         gpui::rgb(0xf1655c).into()
     }
+}
+
+pub fn link_color(cx: &App) -> Hsla {
+    if cx.theme().appearance().is_light() {
+        gpui::rgb(0x3550bd).into()
+    } else {
+        gpui::rgb(0x749cea).into()
+    }
+}
+
+pub fn scrim_color(cx: &App) -> Hsla {
+    let opacity = if cx.theme().appearance().is_light() {
+        0.16
+    } else {
+        0.28
+    };
+    gpui::black().opacity(opacity)
 }
 
 /// The ring of a control that the keyboard is on. It lies inside the edge of the control, so it

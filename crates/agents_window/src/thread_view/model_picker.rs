@@ -14,7 +14,7 @@ use std::{
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{App, Context, DismissEvent, SharedString, Task, WeakEntity, Window};
 use picker::{Picker, PickerDelegate};
-use ui::{HighlightedLabel, ListItem, ListItemSpacing, ListSubHeader, Tooltip, prelude::*};
+use ui::{HighlightedLabel, ListItem, ListSubHeader, Tooltip, prelude::*, separator_color};
 
 use crate::thread::{AgentThread, OptionChoice, ThreadOption};
 
@@ -440,10 +440,11 @@ impl PickerDelegate for ModelPickerDelegate {
         Some(
             h_flex()
                 .w_full()
-                .p_1p5()
-                .gap_2()
+                .h(px(40.))
+                .px(px(14.))
+                .gap(px(8.))
                 .border_t_1()
-                .border_color(cx.theme().colors().border_variant)
+                .border_color(separator_color(cx))
                 .child(
                     div()
                         .id("model-picker-problem")
@@ -461,8 +462,7 @@ impl PickerDelegate for ModelPickerDelegate {
                 .child(
                     div().debug_selector(|| "model-picker-retry".into()).child(
                         Button::new("model-picker-retry", "Retry")
-                            .size(ButtonSize::Compact)
-                            .label_size(LabelSize::Small)
+                            .style(ButtonStyle::Secondary)
                             .on_click(move |_, _, cx| on_retry(cx)),
                     ),
                 )
@@ -515,7 +515,6 @@ impl PickerDelegate for ModelPickerDelegate {
         Some(
             ListItem::new(index)
                 .inset(true)
-                .spacing(ListItemSpacing::Sparse)
                 .toggle_state(selected)
                 // `Color::Hidden` still paints a faint mark, so other rows keep the
                 // column but draw nothing in it.
@@ -523,7 +522,7 @@ impl PickerDelegate for ModelPickerDelegate {
                     div()
                         .child(
                             Icon::new(IconName::Check)
-                                .size(IconSize::Small)
+                                .size(IconSize::Medium)
                                 .color(Color::Accent),
                         )
                         .when(!is_current, |slot| slot.invisible()),
@@ -532,7 +531,7 @@ impl PickerDelegate for ModelPickerDelegate {
                     h_flex()
                         .w_full()
                         .min_w_0()
-                        .gap_2()
+                        .gap(px(8.))
                         .debug_selector(move || row_selector)
                         .child(HighlightedLabel::new(
                             choice.name.clone(),

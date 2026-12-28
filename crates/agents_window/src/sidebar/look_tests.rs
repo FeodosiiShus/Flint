@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gpui::{TestAppContext, px};
+use gpui::{Modifiers, TestAppContext, px};
 use serde_json::json;
 
 use super::tests::TestWindow;
@@ -24,6 +24,11 @@ async fn session_rows_are_one_line_with_state_time_and_action_at_the_right(
     assert_eq!((first_row.top() - second_row.top()).abs(), px(34.));
 
     let state = window.expect_bounds(&format!("agent-session-snake-{first}"));
+    assert_eq!(
+        state.size.width,
+        px(16.),
+        "the ring stands in a 16 px place"
+    );
     assert!(
         first_row.contains(&state.center()) && state.center().x > first_row.center().x,
         "the state sits at the right of the row: {state:?} in {first_row:?}"
@@ -35,7 +40,7 @@ async fn session_rows_are_one_line_with_state_time_and_action_at_the_right(
             quad.bounds.contains(&centre)
                 && quad.background.is_transparent()
                 && !quad.border_color.is_transparent()
-                && quad.bounds.size.width == state.size.width.scale(scale)
+                && quad.bounds.size.width == px(14.).scale(scale)
         })
     });
     assert!(ring, "a working session turns a ring, as in the design");
@@ -171,11 +176,43 @@ async fn the_start_page_column_is_the_card_width_with_the_pills_above_it(cx: &mu
 #[gpui::test]
 async fn the_sidebar_is_as_wide_as_in_the_design(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
-    window.add("/code/app", "first");
+    let id = window.add("/code/app", "first");
     window.draw();
 
     let conversation = window.expect_bounds("thread-island");
     assert_eq!(conversation.left(), px(260.));
+    let title = window.expect_bounds("agents-session-header");
+    assert_eq!(title.left(), px(272.));
     let search = window.expect_bounds("agents-sidebar-filter");
     assert_eq!((search.left(), search.right()), (px(8.), px(252.)));
+    let row = window.expect_bounds(&format!("agent-session-row-{id}"));
+    assert_eq!((row.left(), row.right()), (px(8.), px(252.)));
+}
+
+#[gpui::test]
+async fn a_row_with_its_menu_open_shows_no_tooltip_over_it(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    let id = window.add("/code/app", "work");
+    let row = format!("agent-session-row-{id}");
+    let position = window.expect_bounds(&row).center();
+    window
+        .cx
+        .simulate_mouse_down(position, gpui::MouseButton::Right, Modifiers::none());
+    window
+        .cx
+        .simulate_mouse_up(position, gpui::MouseButton::Right, Modifiers::none());
+    window.cx.run_until_parked();
+    window.draw();
+    window.hover(&row);
+    window
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    window.cx.run_until_parked();
+    window.draw();
+    assert!(
+        window.bounds("MENU_ITEM-Rename").is_some(),
+        "the menu is open"
+    );
+    assert_eq!(window.bounds("thread-item-tooltip"), None);
 }

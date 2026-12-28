@@ -1,17 +1,20 @@
 use std::ops::Range;
 
 use gpui::{
-    App, FontStyle, FontWeight, StrikethroughStyle, TextAlign, TextStyleRefinement, UnderlineStyle,
+    App, FontStyle, FontWeight, Hsla, Pixels, Stateful, StrikethroughStyle, TextAlign,
+    TextStyleRefinement, UnderlineStyle,
 };
 use pulldown_cmark::Alignment;
 use ui::prelude::*;
 
 use crate::html::html_parser::{
     HtmlHighlightStyle, HtmlImage, HtmlParagraph, HtmlParagraphChunk, ParsedHtmlBlock,
-    ParsedHtmlElement, ParsedHtmlList, ParsedHtmlListItemType, ParsedHtmlTable, ParsedHtmlTableRow,
-    ParsedHtmlText,
+    ParsedHtmlElement, ParsedHtmlList, ParsedHtmlListItemType, ParsedHtmlTable,
+    ParsedHtmlTableColumn, ParsedHtmlTableRow, ParsedHtmlText,
 };
-use crate::{MarkdownElement, MarkdownElementBuilder};
+use crate::{
+    LinkUnderline, MarkdownElement, MarkdownElementBuilder, ReadingBlockKind, ReadingTable,
+};
 
 pub(crate) struct HtmlSourceAllocator {
     source_range: Range<usize>,
@@ -136,7 +139,15 @@ impl MarkdownElement {
                 self.render_html_table(table, source_allocator, builder, markdown_end, cx);
             }
             ParsedHtmlElement::Image(image) => {
+                if let Some(reading) = self.style.reading.as_ref() {
+                    builder.pending_image_top_margin = builder.reading_gap_before(
+                        ReadingBlockKind::Image,
+                        reading,
+                        self.style.paragraph_spacing,
+                    );
+                }
                 self.render_html_image(image, builder, cx);
+                builder.pending_image_top_margin = None;
             }
         }
     }
@@ -149,7 +160,28 @@ impl MarkdownElement {
         markdown_end: usize,
         cx: &mut App,
     ) {
-        builder.push_div(div().pl_2p5(), &list.source_range, markdown_end);
+        let is_nested = !builder.list_stack.is_empty();
+        let reading_gap = self.style.reading.as_ref().and_then(|reading| {
+            builder.reading_gap_before(
+                ReadingBlockKind::List,
+                reading,
+                self.style.paragraph_spacing,
+            )
+        });
+        let list_div = if let Some(reading) = self.style.reading.as_ref() {
+            div()
+                .pl(reading.list_indent)
+                .when(!is_nested && reading_gap.is_some(), |this| {
+                    this.mt(reading_gap.unwrap_or(px(0.))).mb(px(0.))
+                })
+                .when(is_nested, |this| {
+                    this.mt(reading.list_item_spacing).mb(px(0.))
+                })
+        } else {
+            div().pl(self.style.list_indent)
+        };
+        builder.push_list(None);
+        builder.push_div(list_div, &list.source_range, markdown_end);
 
         for list_item in &list.items {
             let bullet = match list_item.item_type {
@@ -162,13 +194,28 @@ impl MarkdownElement {
                     html_list_item_prefix(1, false, list.depth.saturating_sub(1) as usize)
                 }
             };
+            let marker_width = self
+                .style
+                .reading
+                .as_ref()
+                .map(|reading| reading.list_marker_width)
+                .or(self.style.list_marker_width);
+            let marker_color = self
+                .style
+                .reading
+                .as_ref()
+                .map(|_| cx.theme().colors().text_muted)
+                .or(self.style.list_marker_color);
+            let mut bullet_div = div();
+            if let Some(width) = marker_width {
+                bullet_div = bullet_div.w(width).flex_none();
+            }
+            if let Some(color) = marker_color {
+                bullet_div = bullet_div.text_color(color);
+            }
+            let bullet = bullet_div.child(bullet).into_any_element();
 
-            self.push_markdown_list_item(
-                builder,
-                div().child(bullet).into_any_element(),
-                &list_item.source_range,
-                markdown_end,
-            );
+            self.push_markdown_list_item(builder, bullet, &list_item.source_range, markdown_end);
             self.render_html_elements(
                 &list_item.content,
                 source_allocator,
@@ -180,6 +227,7 @@ impl MarkdownElement {
         }
 
         builder.pop_div();
+        builder.pop_list();
     }
 
     fn render_html_table(
@@ -190,17 +238,22 @@ impl MarkdownElement {
         markdown_end: usize,
         cx: &mut App,
     ) {
-        if let Some(caption) = &table.caption {
-            builder.push_div(
-                div().when(!self.style.height_is_multiple_of_line_height, |el| {
-                    el.mb_2().line_height(rems(1.3))
-                }),
-                &table.source_range,
-                markdown_end,
-            );
-            self.render_html_paragraph(caption, source_allocator, builder, cx, markdown_end);
-            builder.pop_div();
-        }
+        let table_gap = self.style.reading.as_ref().and_then(|reading| {
+            builder.reading_gap_before(
+                ReadingBlockKind::Table,
+                reading,
+                self.style.paragraph_spacing,
+            )
+        });
+        let has_caption = table.caption.is_some();
+        self.render_html_table_caption(
+            table,
+            source_allocator,
+            builder,
+            cx,
+            markdown_end,
+            table_gap,
+        );
 
         let actual_header_column_count = html_table_columns_count(&table.header);
         let actual_body_column_count = html_table_columns_count(&table.body);
@@ -212,137 +265,278 @@ impl MarkdownElement {
 
         let total_rows = table.header.len() + table.body.len();
         let mut grid_occupied = vec![vec![false; max_column_count]; total_rows];
+        let layout = self.html_table_layout(table, total_rows, max_column_count, cx);
 
-        builder.push_div(div().flex(), &table.source_range, markdown_end);
         builder.push_div(
             div()
-                .id(("html-table", table.source_range.start))
-                .min_w_0()
-                .grid()
-                .when(self.style.table_columns_min_size, |this| {
-                    this.w_full().grid_cols_min_content(max_column_count as u16)
-                })
-                .when(!self.style.table_columns_min_size, |this| {
-                    this.grid_cols_max_content(max_column_count as u16)
-                })
-                .mb_2()
-                .border(px(1.5))
-                .border_color(cx.theme().colors().border)
-                .rounded_sm()
-                .overflow_hidden(),
+                .flex()
+                .when(!has_caption && table_gap.is_some(), |this| {
+                    this.mt(table_gap.unwrap_or(px(0.)))
+                }),
             &table.source_range,
             markdown_end,
         );
+        let table_div = self.html_table_grid_div(&layout);
+        builder.push_div(table_div, &table.source_range, markdown_end);
 
         for (row_index, row) in table.header.iter().chain(table.body.iter()).enumerate() {
-            let mut column_index = 0;
-
-            for cell in &row.columns {
-                while column_index < max_column_count && grid_occupied[row_index][column_index] {
-                    column_index += 1;
-                }
-
-                if column_index >= max_column_count {
-                    break;
-                }
-
-                let max_span = max_column_count.saturating_sub(column_index);
-                let text_align = match cell.alignment {
-                    Alignment::Left => TextAlign::Left,
-                    Alignment::Center => TextAlign::Center,
-                    Alignment::Right => TextAlign::Right,
-                    _ => self.style.base_text_style.text_align,
-                };
-
-                let mut cell_div = div()
-                    .col_span(cell.col_span.min(max_span) as u16)
-                    .row_span(cell.row_span.min(total_rows - row_index) as u16)
-                    .flex()
-                    .flex_col()
-                    .when(column_index > 0, |this| this.border_l_1())
-                    .when(row_index > 0, |this| this.border_t_1())
-                    .border_color(cx.theme().colors().border)
-                    .px_2()
-                    .py_1()
-                    .h_full()
-                    .when(cell.is_header, |this| {
-                        this.bg(cx.theme().colors().title_bar_background)
-                    })
-                    .when(!cell.is_header && row_index % 2 == 1, |this| {
-                        this.bg(cx.theme().colors().panel_background)
-                    });
-
-                cell_div = match cell.alignment {
-                    Alignment::Center => cell_div.items_center(),
-                    Alignment::Right => cell_div.items_end(),
-                    _ => cell_div,
-                };
-
-                builder.push_text_style(TextStyleRefinement {
-                    text_align: Some(text_align),
-                    ..Default::default()
-                });
-                builder.push_div(cell_div, &table.source_range, markdown_end);
-                builder.push_div(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .w_full()
-                        .justify_center()
-                        .text_align(text_align),
-                    &table.source_range,
-                    markdown_end,
-                );
-                self.render_html_paragraph(
-                    &cell.children,
-                    source_allocator,
-                    builder,
-                    cx,
-                    markdown_end,
-                );
-                builder.pop_div();
-                builder.pop_div();
-                builder.pop_text_style();
-
-                for row_offset in 0..cell.row_span {
-                    for column_offset in 0..cell.col_span {
-                        if row_index + row_offset < total_rows
-                            && column_index + column_offset < max_column_count
-                        {
-                            grid_occupied[row_index + row_offset][column_index + column_offset] =
-                                true;
-                        }
-                    }
-                }
-
-                column_index += cell.col_span;
-            }
-
-            while column_index < max_column_count {
-                if grid_occupied[row_index][column_index] {
-                    column_index += 1;
-                    continue;
-                }
-
-                builder.push_div(
-                    div()
-                        .when(column_index > 0, |this| this.border_l_1())
-                        .when(row_index > 0, |this| this.border_t_1())
-                        .border_color(cx.theme().colors().border)
-                        .when(row_index % 2 == 1, |this| {
-                            this.bg(cx.theme().colors().panel_background)
-                        }),
-                    &table.source_range,
-                    markdown_end,
-                );
-                builder.pop_div();
-                column_index += 1;
-            }
+            self.render_html_table_row(
+                row,
+                row_index,
+                &layout,
+                &mut grid_occupied,
+                source_allocator,
+                builder,
+                markdown_end,
+                cx,
+            );
         }
 
         builder.pop_div();
         builder.pop_div();
+    }
+
+    fn render_html_table_caption(
+        &self,
+        table: &ParsedHtmlTable,
+        source_allocator: &mut HtmlSourceAllocator,
+        builder: &mut MarkdownElementBuilder,
+        cx: &mut App,
+        markdown_end: usize,
+        gap: Option<Pixels>,
+    ) {
+        let Some(caption) = &table.caption else {
+            return;
+        };
+        builder.push_div(
+            div().when(!self.style.height_is_multiple_of_line_height, |el| {
+                el.mb_2()
+                    .line_height(rems(1.3))
+                    .when_some(gap, |el, gap| el.mt(gap))
+            }),
+            &table.source_range,
+            markdown_end,
+        );
+        self.render_html_paragraph(caption, source_allocator, builder, cx, markdown_end);
+        builder.pop_div();
+    }
+
+    fn html_table_layout<'a>(
+        &'a self,
+        table: &'a ParsedHtmlTable,
+        total_rows: usize,
+        max_column_count: usize,
+        cx: &App,
+    ) -> HtmlTableLayout<'a> {
+        let reading = self.style.reading.as_ref().map(|reading| &reading.table);
+        let (padding_x, padding_y) = if reading.is_some() {
+            (
+                self.style.table_cell_padding.x,
+                self.style.table_cell_padding.y,
+            )
+        } else {
+            (px(8.), px(4.))
+        };
+        let border = reading.map_or(cx.theme().colors().border, |table| table.separator_color);
+        let header_fill = reading.map_or(cx.theme().colors().title_bar_background, |table| {
+            table.header_fill
+        });
+        HtmlTableLayout {
+            padding_x,
+            padding_y,
+            border,
+            header_fill,
+            reading,
+            source_range: &table.source_range,
+            total_rows,
+            max_column_count,
+        }
+    }
+
+    fn html_table_grid_div(&self, layout: &HtmlTableLayout<'_>) -> Stateful<Div> {
+        let reading_table = layout.reading;
+        div()
+            .id(("html-table", layout.source_range.start))
+            .min_w_0()
+            .grid()
+            .when(self.style.table_columns_min_size, |this| {
+                this.w_full()
+                    .grid_cols_min_content(layout.max_column_count as u16)
+            })
+            .when(!self.style.table_columns_min_size, |this| {
+                this.grid_cols_max_content(layout.max_column_count as u16)
+            })
+            .when(reading_table.is_some(), |this| this.mb(px(0.)))
+            .when(reading_table.is_none(), |this| this.mb_2())
+            .border(px(if reading_table.is_some() { 1. } else { 1.5 }))
+            .border_color(layout.border)
+            .when_some(reading_table, |this, table_style| {
+                this.rounded(table_style.corner_radius)
+            })
+            .when(reading_table.is_none(), |this| this.rounded_sm())
+            .overflow_hidden()
+    }
+
+    fn render_html_table_row(
+        &self,
+        row: &ParsedHtmlTableRow,
+        row_index: usize,
+        layout: &HtmlTableLayout<'_>,
+        grid_occupied: &mut [Vec<bool>],
+        source_allocator: &mut HtmlSourceAllocator,
+        builder: &mut MarkdownElementBuilder,
+        markdown_end: usize,
+        cx: &mut App,
+    ) {
+        let mut column_index = 0;
+
+        for cell in &row.columns {
+            while column_index < layout.max_column_count && grid_occupied[row_index][column_index] {
+                column_index += 1;
+            }
+
+            if column_index >= layout.max_column_count {
+                break;
+            }
+
+            self.render_html_table_cell(
+                cell,
+                row_index,
+                column_index,
+                layout,
+                grid_occupied,
+                source_allocator,
+                builder,
+                markdown_end,
+                cx,
+            );
+
+            column_index += cell.col_span;
+        }
+
+        self.render_html_table_row_gaps(
+            row_index,
+            column_index,
+            layout,
+            grid_occupied,
+            builder,
+            markdown_end,
+            cx,
+        );
+    }
+
+    fn render_html_table_cell(
+        &self,
+        cell: &ParsedHtmlTableColumn,
+        row_index: usize,
+        column_index: usize,
+        layout: &HtmlTableLayout<'_>,
+        grid_occupied: &mut [Vec<bool>],
+        source_allocator: &mut HtmlSourceAllocator,
+        builder: &mut MarkdownElementBuilder,
+        markdown_end: usize,
+        cx: &mut App,
+    ) {
+        let max_span = layout.max_column_count.saturating_sub(column_index);
+        let text_align = match cell.alignment {
+            Alignment::Left => TextAlign::Left,
+            Alignment::Center => TextAlign::Center,
+            Alignment::Right => TextAlign::Right,
+            _ => self.style.base_text_style.text_align,
+        };
+
+        let mut cell_div = div()
+            .col_span(cell.col_span.min(max_span) as u16)
+            .row_span(cell.row_span.min(layout.total_rows - row_index) as u16)
+            .flex()
+            .flex_col()
+            .when(column_index > 0, |this| this.border_l_1())
+            .when(row_index > 0, |this| this.border_t_1())
+            .border_color(layout.border)
+            .px(layout.padding_x)
+            .py(layout.padding_y)
+            .h_full()
+            .when(cell.is_header, |this| this.bg(layout.header_fill))
+            .when(
+                !cell.is_header && row_index % 2 == 1 && layout.reading.is_none(),
+                |this| this.bg(cx.theme().colors().panel_background),
+            );
+
+        cell_div = match cell.alignment {
+            Alignment::Center => cell_div.items_center(),
+            Alignment::Right => cell_div.items_end(),
+            _ => cell_div,
+        };
+
+        let mut cell_text_style = TextStyleRefinement {
+            text_align: Some(text_align),
+            ..Default::default()
+        };
+        if cell.is_header
+            && let Some(table_style) = layout.reading
+        {
+            cell_text_style.font_weight = Some(FontWeight::SEMIBOLD);
+            cell_text_style.color = table_style.header_text_color;
+        }
+        builder.push_text_style(cell_text_style);
+        builder.push_div(cell_div, layout.source_range, markdown_end);
+        builder.push_div(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .w_full()
+                .when(layout.reading.is_none(), |this| this.justify_center())
+                .text_align(text_align),
+            layout.source_range,
+            markdown_end,
+        );
+        self.render_html_paragraph(&cell.children, source_allocator, builder, cx, markdown_end);
+        builder.pop_div();
+        builder.pop_div();
+        builder.pop_text_style();
+
+        for row_offset in 0..cell.row_span {
+            for column_offset in 0..cell.col_span {
+                if row_index + row_offset < layout.total_rows
+                    && column_index + column_offset < layout.max_column_count
+                {
+                    grid_occupied[row_index + row_offset][column_index + column_offset] = true;
+                }
+            }
+        }
+    }
+
+    fn render_html_table_row_gaps(
+        &self,
+        row_index: usize,
+        mut column_index: usize,
+        layout: &HtmlTableLayout<'_>,
+        grid_occupied: &[Vec<bool>],
+        builder: &mut MarkdownElementBuilder,
+        markdown_end: usize,
+        cx: &App,
+    ) {
+        while column_index < layout.max_column_count {
+            if grid_occupied[row_index][column_index] {
+                column_index += 1;
+                continue;
+            }
+
+            builder.push_div(
+                div()
+                    .when(column_index > 0, |this| this.border_l_1())
+                    .when(row_index > 0, |this| this.border_t_1())
+                    .border_color(layout.border)
+                    .when(layout.reading.is_none() && row_index % 2 == 1, |this| {
+                        this.bg(cx.theme().colors().panel_background)
+                    }),
+                layout.source_range,
+                markdown_end,
+            );
+            builder.pop_div();
+            column_index += 1;
+        }
     }
 
     fn render_html_paragraph(
@@ -422,13 +616,19 @@ impl MarkdownElement {
             });
 
             if let Some(link) = link.as_ref() {
-                builder.push_link(link.clone(), source_start..source_end);
-                let link_style = self
+                let link_range = source_start..source_end;
+                builder.push_link(link.clone(), link_range.clone());
+                let mut link_style = self
                     .style
                     .link_callback
                     .as_ref()
                     .and_then(|callback| callback(link.as_ref(), cx))
                     .unwrap_or_else(|| self.style.link.clone());
+                if self.style.link_underline == LinkUnderline::OnHover
+                    && builder.hovered_link_range.as_ref() != Some(&link_range)
+                {
+                    link_style.underline = None;
+                }
                 builder.push_text_style(link_style);
             }
 
@@ -465,8 +665,20 @@ impl MarkdownElement {
             image.alt_text.clone(),
             image.width,
             image.height,
+            cx,
         );
     }
+}
+
+struct HtmlTableLayout<'a> {
+    padding_x: Pixels,
+    padding_y: Pixels,
+    border: Hsla,
+    header_fill: Hsla,
+    reading: Option<&'a ReadingTable>,
+    source_range: &'a Range<usize>,
+    total_rows: usize,
+    max_column_count: usize,
 }
 
 fn apply_html_highlight_style(refinement: &mut TextStyleRefinement, style: &HtmlHighlightStyle) {

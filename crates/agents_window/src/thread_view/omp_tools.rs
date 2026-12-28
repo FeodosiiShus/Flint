@@ -3,42 +3,18 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{AnyElement, FontWeight, WeakEntity};
-use ui::prelude::*;
+use ui::{ButtonLink, Spinner, prelude::*};
 
 use super::{links, named, timeline::Timeline};
 use crate::thread::omp::{Answer, Source, TodoPhase, TodoStatus};
 
 pub(super) fn render_todo(phases: &[TodoPhase], cx: &App) -> AnyElement {
-    let total = phases.iter().map(|phase| phase.tasks.len()).sum::<usize>();
-    let done = phases
-        .iter()
-        .flat_map(|phase| &phase.tasks)
-        .filter(|task| task.status == TodoStatus::Completed)
-        .count();
+    let strong = Color::Custom(ui::strong_text(cx));
     v_flex()
         .w_full()
         .min_w_0()
-        .gap_3()
-        .p_2()
-        .rounded(ui::GLASS_RADIUS_MEDIUM)
-        .bg(ui::flat_card_fill(cx))
+        .gap(px(12.))
         .debug_selector(|| "omp-todo".into())
-        .child(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .gap_2()
-                .child(
-                    Icon::new(IconName::ListTodo)
-                        .size(IconSize::Small)
-                        .color(Color::Muted),
-                )
-                .child(
-                    Label::new(format!("{done} of {total} done"))
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                ),
-        )
         .children(phases.iter().enumerate().map(|(phase_index, phase)| {
             let phase_done = phase
                 .tasks
@@ -48,49 +24,86 @@ pub(super) fn render_todo(phases: &[TodoPhase], cx: &App) -> AnyElement {
             v_flex()
                 .w_full()
                 .min_w_0()
-                .gap_1()
                 .debug_selector(move || format!("omp-todo-phase-{phase_index}"))
                 .child(
                     h_flex()
                         .w_full()
                         .min_w_0()
-                        .gap_2()
+                        .h(px(24.))
+                        .gap(px(8.))
+                        .items_center()
                         .child(
-                            Label::new(phase.name.clone())
-                                .size(LabelSize::Default)
-                                .weight(FontWeight::SEMIBOLD),
+                            div()
+                                .min_w_0()
+                                .debug_selector(move || {
+                                    format!("omp-todo-phase-name-{phase_index}")
+                                })
+                                .child(
+                                    Label::new(phase.name.clone())
+                                        .size(LabelSize::Default)
+                                        .weight(FontWeight::SEMIBOLD)
+                                        .color(strong)
+                                        .truncate(),
+                                ),
                         )
                         .child(
-                            Label::new(format!("{phase_done}/{}", phase.tasks.len()))
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
+                            div().flex_none().child(
+                                Label::new(format!("{phase_done}/{}", phase.tasks.len()))
+                                    .size(LabelSize::Small)
+                                    .color(Color::Placeholder),
+                            ),
                         ),
                 )
                 .children(phase.tasks.iter().enumerate().map(|(task_index, task)| {
-                    let (icon, color) = match task.status {
-                        TodoStatus::Pending => (IconName::Circle, Color::Muted),
-                        TodoStatus::InProgress => (IconName::ArrowRight, Color::Accent),
-                        TodoStatus::Completed => (IconName::Check, Color::Success),
-                        TodoStatus::Abandoned => (IconName::Dash, Color::Muted),
+                    let mark = match task.status {
+                        TodoStatus::Completed => Icon::new(IconName::TodoComplete)
+                            .size(IconSize::Medium)
+                            .color(Color::Placeholder)
+                            .into_any_element(),
+                        TodoStatus::InProgress => {
+                            let id = SharedString::from(format!(
+                                "omp-todo-spinner-{phase_index}-{task_index}"
+                            ));
+                            div()
+                                .size(px(16.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(Spinner::new(id).size(IconSize::Small).still())
+                                .into_any_element()
+                        }
+                        TodoStatus::Pending => Icon::new(IconName::TodoPending)
+                            .size(IconSize::Medium)
+                            .color(Color::Muted)
+                            .into_any_element(),
+                        TodoStatus::Abandoned => Icon::new(IconName::Dash)
+                            .size(IconSize::Medium)
+                            .color(Color::Placeholder)
+                            .into_any_element(),
+                    };
+                    let (text_color, struck) = match task.status {
+                        TodoStatus::Completed | TodoStatus::Abandoned => {
+                            (Color::Placeholder, task.status == TodoStatus::Abandoned)
+                        }
+                        TodoStatus::InProgress => (strong, false),
+                        TodoStatus::Pending => (Color::Muted, false),
                     };
                     h_flex()
                         .debug_selector(move || format!("omp-todo-task-{phase_index}-{task_index}"))
                         .w_full()
                         .min_w_0()
-                        .gap_2()
-                        .items_start()
-                        .child(Icon::new(icon).size(IconSize::Small).color(color))
+                        .h(px(24.))
+                        .gap(px(8.))
+                        .items_center()
+                        .child(mark)
                         .child(
                             Label::new(task.content.clone())
                                 .flex_1()
                                 .size(LabelSize::Default)
-                                .color(match task.status {
-                                    TodoStatus::InProgress => Color::Default,
-                                    _ => Color::Muted,
-                                })
-                                .when(task.status == TodoStatus::Abandoned, |label| {
-                                    label.strikethrough()
-                                }),
+                                .color(text_color)
+                                .truncate()
+                                .when(struck, |label| label.strikethrough()),
                         )
                 }))
         }))
@@ -101,12 +114,13 @@ pub(super) fn render_answers(answers: &[Answer]) -> AnyElement {
     v_flex()
         .w_full()
         .min_w_0()
-        .gap_2()
+        .py(px(4.))
+        .gap(px(12.))
         .children(answers.iter().map(|answer| {
             v_flex()
                 .w_full()
                 .min_w_0()
-                .gap_0p5()
+                .gap(px(2.))
                 .child(
                     Label::new(answer.question.clone())
                         .size(LabelSize::Small)
@@ -126,7 +140,7 @@ pub(super) fn render_sources(
     v_flex()
         .w_full()
         .min_w_0()
-        .gap_1()
+        .gap(px(0.))
         .children(sources.iter().enumerate().map(|(index, source)| {
             let url = source.url.clone();
             let directory = PathBuf::from(directory);
@@ -136,22 +150,79 @@ pub(super) fn render_sources(
             } else {
                 source.title.clone()
             };
-            named(
-                format!("{prefix}-source-{index}"),
-                Button::new(
-                    SharedString::from(format!("{prefix}-source-{index}")),
-                    title,
+            let tooltip = ui::Tooltip::text(url.clone());
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .h(px(24.))
+                .gap(px(8.))
+                .items_center()
+                .child(
+                    Icon::new(IconName::ToolWeb)
+                        .size(IconSize::Medium)
+                        .color(Color::Muted),
                 )
-                .style(ButtonStyle::Transparent)
-                .label_size(LabelSize::Small)
-                .tooltip(ui::Tooltip::text(url.clone()))
-                .on_click(move |_, window, cx| match &timeline {
-                    Some(timeline) if links::is_web_page(&url) => {
-                        links::follow(&url, &directory, timeline, window, cx)
-                    }
-                    Some(_) | None => links::open(&url, &directory, window, cx),
-                }),
-            )
+                .child(named(
+                    format!("{prefix}-source-{index}"),
+                    ButtonLink::action(
+                        SharedString::from(format!("{prefix}-source-{index}")),
+                        title,
+                        move |_, window, cx| match &timeline {
+                            Some(timeline) if links::is_web_page(&url) => {
+                                links::follow(&url, &directory, timeline, window, cx)
+                            }
+                            Some(_) | None => links::open(&url, &directory, window, cx),
+                        },
+                    )
+                    .label_size(LabelSize::Default)
+                    .tooltip(tooltip),
+                ))
         }))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod todo_tests {
+    use gpui::{Context, IntoElement, Render, TestAppContext, Window, px};
+
+    use crate::thread::omp::{TodoPhase, TodoStatus, TodoTask};
+
+    struct Todo(Vec<TodoPhase>);
+
+    impl Render for Todo {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            super::render_todo(&self.0, cx)
+        }
+    }
+
+    #[gpui::test]
+    fn long_names_stay_inside_the_list_at_every_width(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            workspace::AppState::test(cx);
+        });
+        let long = "check how the forecast of every single day is worded ".repeat(8);
+        let phases = vec![TodoPhase {
+            name: long.clone().into(),
+            tasks: vec![TodoTask {
+                content: long.into(),
+                status: TodoStatus::InProgress,
+            }],
+        }];
+        let (_, cx) = cx.add_window_view(|_, _| Todo(phases));
+        for width in [560., 720., 1512.] {
+            cx.simulate_resize(gpui::size(px(width), px(800.)));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            for selector in ["omp-todo-phase-name-0", "omp-todo-task-0-0"] {
+                let bounds = cx.debug_bounds(selector).expect("it is painted");
+                assert!(
+                    bounds.right() <= px(width) && bounds.size.height <= px(24.),
+                    "{selector} at {width}: {bounds:?}"
+                );
+            }
+        }
+    }
 }

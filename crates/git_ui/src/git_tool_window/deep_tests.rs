@@ -1,16 +1,14 @@
 use std::cell::RefCell;
 
 use git::console::{GitConsoleChunk, GitConsoleContentType, GitConsoleLine};
-use gpui::{SharedString, px, rgb};
+use gpui::{SharedString, px};
 
 use super::console::{self, ConsoleDocument};
 use super::content_tabs::{
     self, ContentTabKey, ContentTabs, TabSlot, TabStripLayout, layout_tab_strip,
     order_weight_for_tab_name,
 };
-use super::header::{
-    TabMenuCommand, TabMenuItem, pill_vertical_geometry, tab_menu_items, tab_width,
-};
+use super::header::{TabMenuCommand, TabMenuItem, tab_menu_items, tab_width};
 use super::persistence::{self, PersistedLogTab, PersistedTabs, restore_plan, uuid_from_random};
 use super::{CloseActiveTab, SelectNextTab, SelectPreviousTab, ShowListOfTabs, TabMenuState};
 
@@ -580,34 +578,33 @@ fn persisted_tabs_reject_wrong_types() {
     assert!(serde_json::from_str::<PersistedTabs>(r#"{"selected_tab":3}"#).is_err());
 }
 
-#[test]
-fn console_color_matches_intellij_palette() {
-    use GitConsoleContentType::{ErrorOutput, NormalOutput, SystemOutput};
-    let expected = |value: u32| -> gpui::Hsla { rgb(value).into() };
-    assert_eq!(
-        console::console_color(ErrorOutput, false),
-        expected(0xF75464)
-    );
-    assert_eq!(
-        console::console_color(NormalOutput, false),
-        expected(0xBCBEC4)
-    );
-    assert_eq!(
-        console::console_color(SystemOutput, false),
-        expected(0xBCBEC4)
-    );
-    assert_eq!(
-        console::console_color(ErrorOutput, true),
-        expected(0x7F0000)
-    );
-    assert_eq!(
-        console::console_color(NormalOutput, true),
-        expected(0x000000)
-    );
-    assert_eq!(
-        console::console_color(SystemOutput, true),
-        expected(0x00007F)
-    );
+#[gpui::test]
+async fn console_colors_follow_theme_tokens(cx: &mut gpui::TestAppContext) {
+    use GitConsoleContentType::{CommandOutput, ErrorOutput, NormalOutput, SystemOutput};
+    use ui::ActiveTheme as _;
+    cx.update(|cx| {
+        let settings = settings::SettingsStore::test(cx);
+        cx.set_global(settings);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+    });
+    cx.update(|cx| {
+        assert_eq!(
+            console::console_color(ErrorOutput, cx),
+            cx.theme().status().error
+        );
+        assert_eq!(
+            console::console_color(NormalOutput, cx),
+            cx.theme().colors().editor_foreground
+        );
+        assert_eq!(
+            console::console_color(SystemOutput, cx),
+            cx.theme().status().ignored
+        );
+        assert_eq!(
+            console::console_color(CommandOutput, cx),
+            ui::link_color(cx)
+        );
+    });
 }
 
 #[test]
@@ -811,30 +808,13 @@ fn kept_lines_start_requires_same_content_not_just_length() {
 }
 
 #[test]
-fn pill_vertical_geometry_for_standard_height() {
-    assert_eq!(pill_vertical_geometry(px(28.)), (px(4.), px(20.)));
-}
-
-#[test]
-fn pill_vertical_geometry_clamps_small_heights_to_minimum_offset() {
-    assert_eq!(pill_vertical_geometry(px(20.)), (px(4.), px(12.)));
-    assert_eq!(pill_vertical_geometry(px(0.)), (px(4.), px(0.)));
-}
-
-#[test]
-fn pill_vertical_geometry_centers_on_tall_tabs() {
-    assert_eq!(pill_vertical_geometry(px(40.)), (px(6.), px(28.)));
-    assert_eq!(pill_vertical_geometry(px(48.)), (px(10.), px(28.)));
-}
-
-#[test]
 fn tab_width_without_close_sums_insets_and_text() {
-    assert_eq!(tab_width(px(10.), false), px(32.));
+    assert_eq!(tab_width(px(10.), false), px(30.));
 }
 
 #[test]
-fn tab_width_with_close_includes_icon_and_gap() {
-    assert_eq!(tab_width(px(10.), true), px(51.));
+fn tab_width_with_close_includes_slot_and_gap() {
+    assert_eq!(tab_width(px(10.), true), px(48.));
 }
 
 #[test]
@@ -845,8 +825,8 @@ fn tab_width_caps_at_maximum() {
 
 #[test]
 fn tab_width_boundary_is_exact_before_cap() {
-    assert_eq!(tab_width(px(377.), false), px(399.));
-    assert_eq!(tab_width(px(378.), false), px(400.));
+    assert_eq!(tab_width(px(379.), false), px(399.));
+    assert_eq!(tab_width(px(380.), false), px(400.));
 }
 
 #[test]

@@ -1,7 +1,7 @@
-use gpui::{AnyView, ClickEvent, FontWeight};
+use gpui::{AnyView, ClickEvent};
 
 use crate::{
-    ActionGroup, ActionGroupButton, ButtonLike, IslandMetrics, SIDEBAR_INSET, TITLE_ROW_ICON_SIDE,
+    ActionGroup, ActionGroupButton, ButtonLike, IslandMetrics, SIDEBAR_INSET,
     TITLE_ROW_ITEM_HEIGHT, TITLE_ROW_ITEM_RADIUS, TITLE_ROW_MIN_GAP, TITLE_ROW_PLAIN_ICON_SIDE,
     exact_icon_size, prelude::*, strong_text,
 };
@@ -75,21 +75,8 @@ impl RenderOnce for RowTitle {
         } else {
             (Color::Default, Color::Custom(strong_text(cx)))
         };
-        // Dark themes have the title in the size and weight of the text around it.
-        let is_light = cx.theme().appearance().is_light();
-        let icon_side = if is_light {
-            TITLE_ROW_ICON_SIDE
-        } else {
-            TITLE_ROW_PLAIN_ICON_SIDE
-        };
+        let icon_side = TITLE_ROW_PLAIN_ICON_SIDE;
         let title = Label::new(self.title).color(title_color).truncate();
-        let title = if is_light {
-            title
-                .size(LabelSize::Custom(rems(1.)))
-                .weight(FontWeight::SEMIBOLD)
-        } else {
-            title
-        };
         self.base.child(
             h_flex()
                 .min_w_0()
@@ -135,7 +122,6 @@ impl Sample {
                     .toggle_state(self.files_open),
             )
             .child(button("open", IconName::ArrowUpRight, "Open in Editor"))
-            .line()
             .child(button("close", IconName::Close, "Close Session"));
         let window_buttons = h_flex().gap(px(9.)).pl(px(6.)).pr(px(10.)).children(
             [0xff5f57, 0xfebc2e, 0x28c840]
@@ -337,6 +323,7 @@ fn panel_buttons(id: &'static str, size_icon: IconName, cx: &App) -> AnyElement 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TITLE_ROW_BUTTON_SIDE;
     use gpui::{Bounds, Context, Render, TestAppContext, VisualTestContext, size};
 
     struct Row;
@@ -394,7 +381,7 @@ mod tests {
             let title = bounds(cx, "TITLE");
             let actions = bounds(cx, "ACTIONS");
             assert_eq!(actions.right(), px(width), "the actions end the row");
-            assert_eq!(actions.size.height, TITLE_ROW_ITEM_HEIGHT);
+            assert_eq!(actions.size.height, TITLE_ROW_BUTTON_SIDE);
             assert_eq!(title.size.height, TITLE_ROW_ITEM_HEIGHT);
             assert_eq!(
                 *actions_width.get_or_insert(actions.size.width),

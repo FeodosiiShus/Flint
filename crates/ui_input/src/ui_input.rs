@@ -17,9 +17,26 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use gpui::{FocusHandle, Hsla, Subscription};
+use gpui::{FocusHandle, Hsla, Pixels, Subscription};
 pub use input_field::*;
 use ui::{AnyElement, App, Window};
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct FieldTextStyle {
+    pub code_font: bool,
+    pub font_size: Option<Pixels>,
+    pub syntax: bool,
+}
+
+impl Default for FieldTextStyle {
+    fn default() -> Self {
+        Self {
+            code_font: false,
+            font_size: None,
+            syntax: true,
+        }
+    }
+}
 
 pub trait ErasedEditor: 'static {
     fn text(&self, cx: &App) -> String;
@@ -43,11 +60,12 @@ pub trait ErasedEditor: 'static {
         cx: &mut App,
     ) -> Subscription;
     fn render(&self, window: &mut Window, cx: &App) -> AnyElement;
-    /// Renders the editor with its text in `_text_color` instead of the theme's text color, like a
-    /// search field that turns red when nothing matches.
-    fn render_with_text_color(
+    /// Renders the editor with its text in `_text_color` and the given font style instead of the
+    /// theme's text style, like a search field that turns red when nothing matches.
+    fn render_with_style(
         &self,
         _text_color: Hsla,
+        _style: FieldTextStyle,
         window: &mut Window,
         cx: &App,
     ) -> AnyElement {

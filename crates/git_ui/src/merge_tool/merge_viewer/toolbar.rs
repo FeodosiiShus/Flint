@@ -1,6 +1,6 @@
 use gpui::{Action as _, App, Context, Entity, WeakEntity, Window, px};
 use merge_diff::{ComparisonPolicy, ThreeSide};
-use ui::{CommonAnimationExt, ContextMenu, Divider, PopoverMenu, Tooltip, prelude::*};
+use ui::{ContextMenu, PopoverMenu, Spinner, Tooltip, prelude::*};
 use util::ResultExt as _;
 
 use super::{
@@ -11,18 +11,12 @@ use super::{
         ToggleCollapseUnchangedFragments, ToggleSynchronizeScrolling,
     },
 };
-use crate::merge_tool::{
-    merge_model::messages::MergeStatus,
-    palette::{current_palette, hex_color},
-};
+use crate::merge_tool::merge_model::messages::MergeStatus;
 
 const ISLAND_HEIGHT: f32 = 40.0;
-const ISLAND_RADIUS: f32 = 6.0;
-const TOOLBAR_GAP: f32 = 10.0;
-const STATUS_HORIZONTAL_INSET: f32 = 4.0;
+const TOOLBAR_GAP: f32 = 16.0;
 const NON_CONFLICTING_TITLE: &str = "Apply non-conflicting changes:";
 const SPINNER_TOOLTIP: &str = "Computing differences";
-const GREEN_CHECKMARK_LIGHT: u32 = 0x369650;
 
 const IGNORE_POLICIES: [(ComparisonPolicy, &str); 3] = [
     (ComparisonPolicy::Default, "None"),
@@ -36,26 +30,16 @@ impl MergeViewer {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let palette = current_palette(cx);
-        let island = h_flex()
-            .w_full()
-            .h(px(ISLAND_HEIGHT))
-            .px(px(7.0))
-            .gap(px(TOOLBAR_GAP))
-            .items_center()
-            .rounded(px(ISLAND_RADIUS))
-            .border_1()
-            .border_color(hex_color(palette.header_island_border))
-            .bg(hex_color(palette.header_island_fill))
-            .child(self.render_toolbar(cx))
-            .child(self.render_status(cx))
-            .child(self.render_settings_button(cx));
-        div()
+        h_flex()
             .w_full()
             .flex_none()
-            .pt(px(2.0))
-            .px(px(6.0))
-            .child(island)
+            .h(px(ISLAND_HEIGHT))
+            .px(px(8.))
+            .gap(px(TOOLBAR_GAP))
+            .items_center()
+            .child(self.render_toolbar(cx))
+            .child(self.render_status(cx))
+            .child(self.render_settings_button(cx))
     }
 
     fn render_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -79,36 +63,39 @@ impl MergeViewer {
         h_flex()
             .flex_1()
             .min_w_0()
-            .gap_1()
+            // In a narrow window the words give way, and nothing is drawn under the status.
+            .overflow_hidden()
+            .gap(px(TOOLBAR_GAP))
             .items_center()
             .child(
-                IconButton::new("merge-previous-difference", IconName::GeneralUp)
-                    .icon_size(IconSize::Small)
-                    .disabled(!can_previous)
-                    .tooltip(Tooltip::for_action_title(
-                        "Previous Difference",
-                        &PreviousDifference,
-                    ))
-                    .on_click(cx.listener(|viewer, _, window, cx| {
-                        viewer.navigate(false, false, window, cx);
-                    })),
+                h_flex()
+                    .flex_none()
+                    .gap(px(2.))
+                    .child(
+                        IconButton::new("merge-previous-difference", IconName::GeneralUp)
+                            .disabled(!can_previous)
+                            .tooltip(Tooltip::for_action_title(
+                                "Previous Difference",
+                                &PreviousDifference,
+                            ))
+                            .on_click(cx.listener(|viewer, _, window, cx| {
+                                viewer.navigate(false, false, window, cx);
+                            })),
+                    )
+                    .child(
+                        IconButton::new("merge-next-difference", IconName::GeneralDown)
+                            .disabled(!can_next)
+                            .tooltip(Tooltip::for_action_title(
+                                "Next Difference",
+                                &NextDifference,
+                            ))
+                            .on_click(cx.listener(|viewer, _, window, cx| {
+                                viewer.navigate(false, true, window, cx);
+                            })),
+                    ),
             )
-            .child(
-                IconButton::new("merge-next-difference", IconName::GeneralDown)
-                    .icon_size(IconSize::Small)
-                    .disabled(!can_next)
-                    .tooltip(Tooltip::for_action_title(
-                        "Next Difference",
-                        &NextDifference,
-                    ))
-                    .on_click(cx.listener(|viewer, _, window, cx| {
-                        viewer.navigate(false, true, window, cx);
-                    })),
-            )
-            .child(Divider::vertical())
             .child(
                 IconButton::new("merge-collapse-unchanged", IconName::CollapseAll)
-                    .icon_size(IconSize::Small)
                     .toggle_state(collapse_selected)
                     .tooltip(Tooltip::for_action_title(
                         "Collapse Unchanged Fragments",
@@ -118,122 +105,124 @@ impl MergeViewer {
                         viewer.set_collapse_unchanged(!collapse_selected, window, cx);
                     })),
             )
-            .child(Divider::vertical())
-            .child(Label::new(NON_CONFLICTING_TITLE).size(LabelSize::Small))
             .child(
-                Button::new("merge-apply-non-conflicting-left", "Left")
-                    .label_size(LabelSize::Small)
-                    .start_icon(
-                        Icon::new(IconName::DiffApplyNotConflictsLeft).size(IconSize::Small),
+                h_flex()
+                    .min_w_0()
+                    .gap(px(4.))
+                    .child(
+                        div().min_w_0().child(
+                            Label::new(NON_CONFLICTING_TITLE)
+                                .color(Color::Muted)
+                                .truncate(),
+                        ),
                     )
-                    .disabled(!has_left)
-                    .tooltip(Tooltip::for_action_title(
-                        "Apply Non-Conflicting Changes from the Left Side",
-                        &ApplyNonConflictingLeft,
-                    ))
-                    .on_click(cx.listener(|viewer, _, window, cx| {
-                        viewer.apply_non_conflicting(ThreeSide::Left, window, cx);
-                    })),
-            )
-            .child(
-                Button::new("merge-apply-non-conflicting-all", "All")
-                    .label_size(LabelSize::Small)
-                    .start_icon(Icon::new(IconName::DiffApplyNotConflicts).size(IconSize::Small))
-                    .disabled(!has_all)
-                    .tooltip(Tooltip::for_action_title(
-                        "Apply All Non-Conflicting Changes",
-                        &ApplyNonConflictingAll,
-                    ))
-                    .on_click(cx.listener(|viewer, _, window, cx| {
-                        viewer.apply_non_conflicting(ThreeSide::Base, window, cx);
-                    })),
-            )
-            .child(
-                Button::new("merge-apply-non-conflicting-right", "Right")
-                    .label_size(LabelSize::Small)
-                    .start_icon(
-                        Icon::new(IconName::DiffApplyNotConflictsRight).size(IconSize::Small),
+                    .child(
+                        Button::new("merge-apply-non-conflicting-left", "Left")
+                            .style(ButtonStyle::Ghost)
+                            .start_icon(Icon::new(IconName::DiffApplyNotConflictsLeft))
+                            .disabled(!has_left)
+                            .tooltip(Tooltip::for_action_title(
+                                "Apply Non-Conflicting Changes from the Left Side",
+                                &ApplyNonConflictingLeft,
+                            ))
+                            .on_click(cx.listener(|viewer, _, window, cx| {
+                                viewer.apply_non_conflicting(ThreeSide::Left, window, cx);
+                            })),
                     )
-                    .disabled(!has_right)
-                    .tooltip(Tooltip::for_action_title(
-                        "Apply Non-Conflicting Changes from the Right Side",
-                        &ApplyNonConflictingRight,
-                    ))
-                    .on_click(cx.listener(|viewer, _, window, cx| {
-                        viewer.apply_non_conflicting(ThreeSide::Right, window, cx);
-                    })),
+                    .child(
+                        Button::new("merge-apply-non-conflicting-all", "All")
+                            .style(ButtonStyle::Ghost)
+                            .start_icon(Icon::new(IconName::DiffApplyNotConflicts))
+                            .disabled(!has_all)
+                            .tooltip(Tooltip::for_action_title(
+                                "Apply All Non-Conflicting Changes",
+                                &ApplyNonConflictingAll,
+                            ))
+                            .on_click(cx.listener(|viewer, _, window, cx| {
+                                viewer.apply_non_conflicting(ThreeSide::Base, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("merge-apply-non-conflicting-right", "Right")
+                            .style(ButtonStyle::Ghost)
+                            .start_icon(Icon::new(IconName::DiffApplyNotConflictsRight))
+                            .disabled(!has_right)
+                            .tooltip(Tooltip::for_action_title(
+                                "Apply Non-Conflicting Changes from the Right Side",
+                                &ApplyNonConflictingRight,
+                            ))
+                            .on_click(cx.listener(|viewer, _, window, cx| {
+                                viewer.apply_non_conflicting(ThreeSide::Right, window, cx);
+                            })),
+                    ),
             )
-            .child(Divider::vertical())
             .child(
-                IconButton::new(
-                    "merge-resolve-simple-conflicts",
-                    IconName::DiffMagicResolveToolbar,
-                )
-                .icon_size(IconSize::Small)
-                .disabled(!can_resolve)
-                .tooltip(Tooltip::for_action_title(
-                    "Resolve Simple Conflicts",
-                    &ResolveSimpleConflicts,
-                ))
-                .on_click(cx.listener(|viewer, _, window, cx| {
-                    viewer.resolve_simple_conflicts(window, cx);
-                })),
-            )
-            .child(
-                IconButton::new("merge-revert-conflict-resolution", IconName::DiffRevert)
-                    .icon_size(IconSize::Small)
-                    .disabled(!can_revert)
-                    .tooltip(Tooltip::for_action_title(
-                        "Revert Conflict Resolution",
-                        &RevertConflictResolution,
-                    ))
-                    .on_click(cx.listener(|viewer, _, _, cx| {
-                        viewer.request_revert_conflict_resolution(cx);
-                    })),
+                h_flex()
+                    .debug_selector(|| "merge-resolve-buttons".into())
+                    .flex_none()
+                    .gap(px(2.))
+                    .child(
+                        IconButton::new(
+                            "merge-resolve-simple-conflicts",
+                            IconName::DiffMagicResolveToolbar,
+                        )
+                        .disabled(!can_resolve)
+                        .tooltip(Tooltip::for_action_title(
+                            "Resolve Simple Conflicts",
+                            &ResolveSimpleConflicts,
+                        ))
+                        .on_click(cx.listener(|viewer, _, window, cx| {
+                            viewer.resolve_simple_conflicts(window, cx);
+                        })),
+                    )
+                    .child(
+                        IconButton::new("merge-revert-conflict-resolution", IconName::DiffRevert)
+                            .disabled(!can_revert)
+                            .tooltip(Tooltip::for_action_title(
+                                "Revert Conflict Resolution",
+                                &RevertConflictResolution,
+                            ))
+                            .on_click(cx.listener(|viewer, _, _, cx| {
+                                viewer.request_revert_conflict_resolution(cx);
+                            })),
+                    ),
             )
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = current_palette(cx);
         let status = self.model.read(cx).status();
-        let resolved = status == MergeStatus::AllConflictsResolved;
-        let text = status.text().map(|text| text.to_string());
+        let busy = self.is_busy();
+        let resolved = !busy && status == MergeStatus::AllConflictsResolved;
+        let text = if busy {
+            Some(SPINNER_TOOLTIP.to_string())
+        } else {
+            status.text().map(|text| text.to_string())
+        };
         h_flex()
+            .debug_selector(|| "merge-status".into())
             .flex_none()
-            .gap_1()
-            .px(px(STATUS_HORIZONTAL_INSET))
+            .gap(px(6.))
             .items_center()
-            .when(self.is_busy(), |status_row| {
+            .when(busy, |status_row| {
                 status_row.child(
                     div()
                         .id("merge-status-spinner")
                         .tooltip(Tooltip::text(SPINNER_TOOLTIP))
-                        .child(
-                            Icon::new(IconName::LoadCircle)
-                                .size(IconSize::Small)
-                                .color(Color::Muted)
-                                .with_rotate_animation(2),
-                        ),
+                        .child(Spinner::new("merge-status-spinner-ring").color(Color::Muted)),
                 )
             })
             .when(resolved, |status_row| {
-                let checkmark = if palette.kind.is_dark() {
-                    palette.status_no_conflicts
-                } else {
-                    GREEN_CHECKMARK_LIGHT
-                };
                 status_row.child(
-                    Icon::new(IconName::GreenCheckmark)
-                        .size(IconSize::Small)
-                        .color(Color::Custom(hex_color(checkmark))),
+                    Icon::new(IconName::Check)
+                        .size(IconSize::Medium)
+                        .color(Color::Success),
                 )
             })
             .when_some(text, |status_row, text| {
-                let label = Label::new(text);
                 status_row.child(if resolved {
-                    label.color(Color::Custom(hex_color(palette.status_no_conflicts)))
+                    Label::new(text).color(Color::Success)
                 } else {
-                    label
+                    Label::new(text).color(Color::Muted)
                 })
             })
     }
@@ -242,8 +231,7 @@ impl MergeViewer {
         let viewer = cx.entity();
         PopoverMenu::new("merge-viewer-settings")
             .trigger_with_tooltip(
-                IconButton::new("merge-viewer-settings-trigger", IconName::GeneralSettings)
-                    .icon_size(IconSize::Small),
+                IconButton::new("merge-viewer-settings-trigger", IconName::GeneralSettings),
                 Tooltip::text("Settings"),
             )
             .anchor(gpui::Anchor::TopRight)
@@ -268,6 +256,7 @@ fn build_settings_menu(
     };
     let weak_viewer = viewer.downgrade();
     ContextMenu::build(window, cx, move |menu, _, _| {
+        let menu = menu.fixed_width(px(264.).into());
         let sync_viewer = weak_viewer.clone();
         let mut menu = menu.toggleable_entry(
             "Synchronize Scrolling",
@@ -317,6 +306,7 @@ fn build_settings_menu(
         let appearance_viewer = weak_viewer;
         menu.separator()
             .submenu("Appearance", move |submenu, _, _| {
+                let submenu = submenu.fixed_width(px(220.).into());
                 let submenu = appearance_entry(
                     submenu,
                     "Show Whitespaces",

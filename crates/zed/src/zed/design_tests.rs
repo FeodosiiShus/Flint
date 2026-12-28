@@ -3,7 +3,9 @@
     expect(file_too_long, reason = "at most 2757 lines")
 )]
 mod agent_activity;
+mod picture;
 
+use picture::{blur_groups, gap_between_the_islands, pictures_at, set_picture};
 use std::{cell::Cell, collections::BTreeSet, path::Path, rc::Rc, sync::Arc, time::Duration};
 
 use fs::FakeFs;
@@ -48,7 +50,7 @@ const ISLANDS: [&str; 4] = [
     "tool_window_right",
     "tool_window_bottom",
 ];
-const SIDEBARS: [&str; 2] = ["tool_window_left", "tool_window_right"];
+const SIDEBARS: [&str; 1] = ["tool_window_left"];
 
 #[derive(Clone, Copy, Debug)]
 struct Configuration {
@@ -575,9 +577,19 @@ fn every_tool_window_tab_opens_its_panel() {
                 "every tool window has a tab at {configuration:?}: {tabs:?}"
             );
             for (selector, position, index) in tabs {
-                // At the largest font a tab is cut by the `⋯` button, so its start is clicked.
+                // In a small window a row scrolls, so a tab is clicked where it shows.
                 let tab = painted(&mut project, &selector);
-                click_at(&mut project, point(tab.left() + px(8.), tab.center().y));
+                let words = match position {
+                    DockPosition::Left => "tool_window_words_left",
+                    DockPosition::Bottom => "tool_window_words_bottom",
+                    DockPosition::Right => "tool_window_words_right",
+                };
+                let visible = tab.intersect(&painted(&mut project, words));
+                assert!(
+                    visible.size.width >= px(16.) && visible.size.height > px(0.),
+                    "{selector} can be reached at {configuration:?}: {tab:?}"
+                );
+                click_at(&mut project, visible.center());
                 assert_eq!(
                     dock_state(&mut project, position),
                     (true, Some(index)),
@@ -1317,81 +1329,6 @@ fn open_push_dialog(project: &mut Project) {
         });
 }
 
-async fn set_picture(project: &mut Project, fs: &FakeFs, picture: Option<(&str, [u8; 3])>) {
-    let path = match picture {
-        Some((name, [red, green, blue])) => {
-            let mut encoded = std::io::Cursor::new(Vec::new());
-            image::RgbaImage::from_pixel(64, 64, image::Rgba([red, green, blue, 255]))
-                .write_to(&mut encoded, image::ImageFormat::Png)
-                .expect("the picture encodes");
-            let path = Path::new(PICTURE_DIRECTORY).join(name);
-            fs.insert_tree(PICTURE_DIRECTORY, json!({})).await;
-            fs.insert_file(&path, encoded.into_inner()).await;
-            Some(path)
-        }
-        None => None,
-    };
-    let expected = path.is_some().then_some(PICTURE_OPACITY);
-    project.cx.update(|_, cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |settings| {
-                settings.project.background_image =
-                    path.map(|path| settings::BackgroundImageSettingsContent {
-                        editor_and_tools: Some(settings::BackgroundImageLayerContent {
-                            path: Some(path.to_string_lossy().into_owned()),
-                            opacity: Some(settings::BackgroundImageOpacity(
-                                PICTURE_OPACITY_PERCENT,
-                            )),
-                            ..Default::default()
-                        }),
-                        empty_frame: None,
-                    });
-            });
-        });
-    });
-    settle(project);
-    let published = project.cx.update(|window, cx| {
-        ui::BackgroundImageLayers::layer(
-            window.window_handle().window_id(),
-            ui::BackgroundImageTarget::EditorAndTools,
-            cx,
-        )
-        .map(|layer| layer.opacity)
-    });
-    assert_eq!(published, expected, "the window publishes the picture");
-}
-
-fn pictures_at(project: &mut Project, position: Point<Pixels>) -> Vec<gpui::PolychromeSprite> {
-    let (scale, sprites) = project
-        .cx
-        .update(|window, _| (window.scale_factor(), window.painted_polychrome_sprites()));
-    let position = position.scale(scale);
-    sprites
-        .into_iter()
-        .filter(|sprite| {
-            sprite.bounds.contains(&position) && sprite.content_mask.bounds.contains(&position)
-        })
-        .collect()
-}
-
-fn blur_groups(project: &mut Project) -> usize {
-    redraw(project);
-    let backdrops = project.cx.update(|window, _| window.painted_backdrops());
-    backdrops
-        .iter()
-        .filter(|backdrop| backdrop.opacity > 0.)
-        .map(|backdrop| (backdrop.order, backdrop.blur_radius.0.to_bits()))
-        .collect::<BTreeSet<_>>()
-        .len()
-}
-
-/// The sidebar meets the editor island, so the frame shows between the two islands.
-fn gap_between_the_islands(project: &mut Project) -> Point<Pixels> {
-    let editor = bounds_of(project, "center_island");
-    let bottom = bounds_of(project, "tool_window_bottom");
-    point(editor.center().x, (editor.bottom() + bottom.top()) / 2.)
-}
-
 #[test]
 fn an_idle_window_with_a_picture_blurs_nothing_and_paints_the_frame_picture_once() {
     run_design_test(async |cx| {
@@ -1979,12 +1916,16 @@ mod design_pixels {
     }
 
     fn check_surfaces(project: &mut Project, picture: Option<[u8; 3]>, name: &str) {
-        let (background, editor_background) = project.cx.update(|_, cx| {
+        let (background, editor_background, is_light) = project.cx.update(|_, cx| {
             let colors = cx.theme().colors();
-            (rgb(colors.background), rgb(colors.editor_background))
+            let is_light = cx.theme().appearance().is_light();
+            (
+                rgb(colors.background),
+                rgb(colors.editor_background),
+                is_light,
+            )
         });
-        let picture =
-            picture.map(|[red, green, blue]| [f32::from(red), f32::from(green), f32::from(blue)]);
+        let picture = picture.map(|picture| super::picture::limited_picture(picture, is_light));
         let frame = picture.map_or(background, |picture| {
             mix(
                 background,
@@ -1997,9 +1938,6 @@ mod design_pixels {
         });
         // The search field has the light fill of the design: white 6 % on a dark theme, and
         // a black shade on a light one.
-        let is_light = project
-            .cx
-            .update(|_, cx| cx.theme().appearance().is_light());
         let search_fill = if is_light {
             mix(frame, [0.; 3], 0.04)
         } else {
@@ -2209,15 +2147,16 @@ mod design_pixels {
 
     fn check_agents_surfaces(agents: &mut VisualTestContext, picture: Option<[u8; 3]>, name: &str) {
         settle_window(agents);
-        let (background, editor_background, scale) = agents.update(|window, cx| {
+        let (background, editor_background, scale, is_light) = agents.update(|window, cx| {
             let colors = cx.theme().colors();
             (
                 rgb(colors.background),
                 rgb(colors.editor_background),
                 window.scale_factor(),
+                cx.theme().appearance().is_light(),
             )
         });
-        let picture = picture.map(|picture| picture.map(f32::from));
+        let picture = picture.map(|picture| super::picture::limited_picture(picture, is_light));
         let picture_opacity = PICTURE_OPACITY * workspace::PICTURE_STRENGTH_UNDER_TEXT;
         let frame = picture.map_or(background, |picture| {
             mix(

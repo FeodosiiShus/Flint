@@ -19,7 +19,7 @@ async fn compacting_clears_when_the_request_fails(cx: &mut TestAppContext) {
         assert!(!kiro.compacting);
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: true }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Error }
                 if text.contains("cannot compact")
         )));
     });
@@ -42,7 +42,7 @@ async fn compacting_clears_when_the_agent_refuses(cx: &mut TestAppContext) {
         assert!(!kiro.compacting);
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: true } if text == "busy right now"
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Error } if text == "busy right now"
         )));
     });
 }

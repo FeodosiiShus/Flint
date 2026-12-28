@@ -18,6 +18,12 @@ async fn a_message_typed_into_a_commit_dialog_opened_at_startup_is_committed(
 
     assert_eq!(git(&root, &["log", "-1", "--format=%s"]), "Show a week");
     assert_eq!(harness.message(), "");
+    assert!(
+        harness.workspace.read_with(&harness.cx, |workspace, cx| {
+            workspace.active_modal::<CommitModal>(cx).is_none()
+        }),
+        "a successful commit closes the dialog"
+    );
 }
 
 #[gpui::test]
@@ -39,6 +45,12 @@ async fn text_typed_before_the_commit_buffer_loads_is_kept(cx: &mut TestAppConte
 
     assert_eq!(git(&root, &["log", "-1", "--format=%s"]), "Show a week");
     assert_eq!(harness.message(), "");
+    assert!(
+        harness.workspace.read_with(&harness.cx, |workspace, cx| {
+            workspace.active_modal::<CommitModal>(cx).is_none()
+        }),
+        "a successful commit closes the dialog"
+    );
 }
 
 #[gpui::test]
@@ -72,6 +84,58 @@ async fn the_commit_dialog_follows_a_repository_switch(cx: &mut TestAppContext) 
     harness.activate_repository("project");
     harness.wait_for_commit_buffer().await;
     assert_eq!(harness.message(), "For the first");
+}
+
+#[gpui::test]
+async fn undoing_in_the_dialog_after_a_repository_switch_keeps_drafts_apart(
+    cx: &mut TestAppContext,
+) {
+    let (directory, first) = new_repository(cx);
+    let second = directory.path().join("second");
+    initialize(&second);
+    for root in [&first, &second] {
+        commit_file(root, "file.txt", "one\n", "first");
+        write(root, "file.txt", "two\n");
+    }
+    let mut harness = Harness::open_roots(cx, directory, &["project", "second"]).await;
+    harness.activate_repository("project");
+    harness.wait_for_commit_buffer().await;
+    harness.set_message("Draft of the first");
+    harness.wait_for_changes(1).await;
+    harness.open_commit_modal().await;
+
+    harness.activate_repository("second");
+    harness.wait_for_commit_buffer().await;
+    harness.wait_for_changes(1).await;
+    harness.wait_for_button(COMMIT_BUTTON).await;
+    harness.cx.dispatch_action(editor::actions::Undo);
+    harness.cx.run_until_parked();
+
+    assert_eq!(harness.message(), "");
+    harness.activate_repository("project");
+    harness.wait_for_commit_buffer().await;
+    assert_eq!(harness.message(), "Draft of the first");
+}
+
+#[gpui::test]
+async fn typing_in_the_dialog_is_one_undo_history_with_the_panel(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "file.txt", "one\n", "first");
+    write(&root, "file.txt", "two\n");
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    harness.open_commit_modal().await;
+
+    harness.cx.simulate_input("ab");
+    assert_eq!(harness.message(), "ab");
+    harness.cx.dispatch_action(menu::Cancel);
+    harness.cx.run_until_parked();
+    harness.open_commit_modal().await;
+
+    harness.cx.dispatch_action(editor::actions::Undo);
+    harness.cx.run_until_parked();
+
+    assert_eq!(harness.message(), "a");
 }
 
 /// Two repositories with a changed file each, the second with a message left in it, and the
@@ -197,6 +261,81 @@ async fn saving_drafts_while_a_repository_loads_keeps_its_draft(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn the_message_field_has_a_fixed_height_while_one_types(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "file.txt", "one\n", "first");
+    write(&root, "file.txt", "two\n");
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    harness.open_commit_modal().await;
+
+    let field_height = |harness: &mut Harness| {
+        harness.cx.update(|window, _| window.refresh());
+        harness.cx.run_until_parked();
+        harness
+            .cx
+            .debug_bounds("INPUT_FIELD")
+            .expect("the message field is painted")
+            .size
+            .height
+    };
+    assert_eq!(field_height(&mut harness), px(248.));
+    let long_message = "a commit message long enough to wrap onto another line ".repeat(4);
+    harness.cx.simulate_input(&long_message);
+    assert_eq!(field_height(&mut harness), px(248.));
+}
+
+#[gpui::test]
+async fn the_message_follows_the_git_commit_font_size(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "file.txt", "one\n", "first");
+    write(&root, "file.txt", "two\n");
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    harness.open_commit_modal().await;
+
+    let text_height = |harness: &mut Harness| {
+        harness.cx.update(|window, _| window.refresh());
+        harness.cx.run_until_parked();
+        harness
+            .cx
+            .debug_bounds("INPUT_FIELD_TEXT")
+            .expect("the message text is painted")
+            .size
+            .height
+    };
+    let before = text_height(&mut harness);
+    harness
+        .cx
+        .dispatch_action(zed_actions::IncreaseBufferFontSize { persist: false });
+    assert!(text_height(&mut harness) > before);
+}
+
+#[gpui::test]
+async fn the_branch_button_of_the_commit_dialog_is_as_wide_as_its_name(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "file.txt", "one\n", "first");
+    write(&root, "file.txt", "two\n");
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    harness.open_commit_modal().await;
+    harness.cx.run_until_parked();
+
+    let branch = harness
+        .cx
+        .debug_bounds("commit-modal-branch")
+        .expect("the branch button is painted");
+    let options = harness
+        .cx
+        .debug_bounds("commit-modal-options")
+        .expect("the options button is painted");
+    assert!(
+        branch.size.width < (options.left() - branch.left()) / 2.,
+        "{branch:?} fills the row up to {options:?}"
+    );
+}
+
+#[gpui::test]
 async fn the_commit_dialog_fits_into_a_narrow_window(cx: &mut TestAppContext) {
     let (directory, root) = new_repository(cx);
     commit_file(&root, "file.txt", "one\n", "first");
@@ -214,7 +353,7 @@ async fn the_commit_dialog_fits_into_a_narrow_window(cx: &mut TestAppContext) {
     harness.open_commit_modal().await;
 
     let margin = ui::SurfaceKind::Dialog.standard().viewport_margin;
-    for (width, shows_hint) in [(px(460.), false), (px(1200.), true)] {
+    for width in [px(460.), px(1200.)] {
         harness.cx.simulate_resize(gpui::size(width, px(700.)));
         harness.cx.run_until_parked();
         for name in [
@@ -237,7 +376,303 @@ async fn the_commit_dialog_fits_into_a_narrow_window(cx: &mut TestAppContext) {
                 "{name} has room at {width:?}: {bounds:?}"
             );
         }
-        let hint = harness.cx.debug_bounds("commit-modal-cancel-hint");
-        assert_eq!(hint.is_some(), shows_hint, "the hint at {width:?}");
     }
+}
+
+#[gpui::test]
+async fn a_failed_commit_keeps_the_dialog_open_and_shows_the_error_banner(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "a.txt", "a\n", "base");
+    install_hook(&root, "pre-commit", "echo refused >&2\nexit 1");
+    write(&root, "a.txt", "changed\n");
+    let before = head(&root);
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    harness.set_message("Refused by the hook");
+    harness.commit().await;
+
+    assert_eq!(head(&root), before);
+    assert!(
+        harness.workspace.read_with(&harness.cx, |workspace, cx| {
+            workspace.active_modal::<CommitModal>(cx).is_some()
+        }),
+        "a failed commit keeps the dialog open"
+    );
+    assert!(
+        harness
+            .cx
+            .debug_bounds("commit-modal-error-banner")
+            .is_some(),
+        "the error is shown in the dialog"
+    );
+}
+
+#[gpui::test]
+async fn an_empty_commit_keeps_the_ordinary_dialog_open_with_the_message(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "a.txt", "a\n", "base");
+    write(&root, "a.txt", "changed\n");
+    git(&root, &["add", "a.txt"]);
+    let before = head(&root);
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    harness.set_message("Nothing left of it");
+    harness.open_commit_modal().await;
+    git(&root, &["reset", "--hard", "HEAD"]);
+    harness.click(COMMIT_BUTTON);
+    harness.wait_for_idle().await;
+    harness.cx.run_until_parked();
+    harness.cx.update(|window, _| window.refresh());
+    harness.cx.run_until_parked();
+
+    assert_eq!(head(&root), before);
+    assert!(
+        harness
+            .cx
+            .debug_bounds("commit-modal-error-banner")
+            .is_some(),
+        "the dialog stays open and shows why nothing was committed"
+    );
+    assert_eq!(harness.message(), "Nothing left of it");
+}
+
+#[gpui::test]
+async fn a_batch_commit_gets_exactly_one_answer_on_success_failure_and_escape(
+    cx: &mut TestAppContext,
+) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "a.txt", "a\n", "base");
+    write(&root, "a.txt", "changed\n");
+    git(&root, &["add", "a.txt"]);
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    harness.set_message("Batch commit");
+    harness.open_commit_modal().await;
+    let modal = harness
+        .workspace
+        .read_with(&harness.cx, |workspace, cx| {
+            workspace.active_modal::<CommitModal>(cx)
+        })
+        .expect("the commit modal is open");
+    let repository = harness.repository();
+    let (sender, mut receiver) = futures::channel::oneshot::channel();
+    modal.update(&mut harness.cx, |modal, cx| {
+        modal.set_completion(repository, sender);
+        cx.notify();
+    });
+    harness.click(COMMIT_BUTTON);
+    harness.wait_for_idle().await;
+    harness.cx.run_until_parked();
+    receiver
+        .try_recv()
+        .expect("the sender answered")
+        .expect("the commit answered")
+        .expect("the commit succeeds");
+    assert!(
+        receiver.try_recv().is_err(),
+        "the batch gets exactly one answer"
+    );
+    assert!(
+        harness.workspace.read_with(&harness.cx, |workspace, cx| {
+            workspace.active_modal::<CommitModal>(cx).is_none()
+        }),
+        "success closes the dialog"
+    );
+
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "a.txt", "a\n", "base");
+    install_hook(&root, "pre-commit", "exit 1");
+    write(&root, "a.txt", "changed\n");
+    git(&root, &["add", "a.txt"]);
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    harness.set_message("Batch commit that fails");
+    harness.open_commit_modal().await;
+    let modal = harness
+        .workspace
+        .read_with(&harness.cx, |workspace, cx| {
+            workspace.active_modal::<CommitModal>(cx)
+        })
+        .expect("the commit modal is open");
+    let repository = harness.repository();
+    let (sender, mut receiver) = futures::channel::oneshot::channel();
+    modal.update(&mut harness.cx, |modal, cx| {
+        modal.set_completion(repository, sender);
+        cx.notify();
+    });
+    harness.click(COMMIT_BUTTON);
+    harness.wait_for_idle().await;
+    harness.cx.run_until_parked();
+    assert!(
+        matches!(receiver.try_recv(), Ok(None)),
+        "failure keeps the completion in the dialog"
+    );
+    assert!(
+        harness.workspace.read_with(&harness.cx, |workspace, cx| {
+            workspace.active_modal::<CommitModal>(cx).is_some()
+        }),
+        "the dialog stays open with the error"
+    );
+    harness.cx.update(|window, _| window.refresh());
+    harness.cx.run_until_parked();
+    assert!(
+        harness
+            .cx
+            .debug_bounds("commit-modal-error-banner")
+            .is_some()
+    );
+    install_hook(&root, "pre-commit", "exit 0");
+    harness.click(COMMIT_BUTTON);
+    harness.wait_for_idle().await;
+    harness.cx.run_until_parked();
+    receiver
+        .try_recv()
+        .expect("the sender answered the retry")
+        .expect("the commit answered the retry")
+        .expect("the retry commits");
+    assert!(
+        harness.workspace.read_with(&harness.cx, |workspace, cx| {
+            workspace.active_modal::<CommitModal>(cx).is_none()
+        }),
+        "the successful retry closes the dialog"
+    );
+
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "a.txt", "a\n", "base");
+    install_hook(&root, "pre-commit", "exit 1");
+    write(&root, "a.txt", "changed\n");
+    git(&root, &["add", "a.txt"]);
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    harness.open_commit_modal().await;
+    let modal = harness
+        .workspace
+        .read_with(&harness.cx, |workspace, cx| {
+            workspace.active_modal::<CommitModal>(cx)
+        })
+        .expect("the commit modal is open");
+    let repository = harness.repository();
+    let (sender, mut receiver) = futures::channel::oneshot::channel();
+    modal.update(&mut harness.cx, |modal, cx| {
+        modal.set_completion(repository, sender);
+        cx.notify();
+    });
+    harness.click(COMMIT_BUTTON);
+    harness.wait_for_idle().await;
+    harness.cx.run_until_parked();
+    assert!(matches!(receiver.try_recv(), Ok(None)));
+    harness.cx.dispatch_action(menu::Cancel);
+    harness.cx.run_until_parked();
+    assert!(
+        receiver.try_recv().is_err(),
+        "closing the dialog answers the batch caller once"
+    );
+    assert!(
+        harness.workspace.read_with(&harness.cx, |workspace, cx| {
+            workspace.active_modal::<CommitModal>(cx).is_none()
+        }),
+        "closing the dialog ends the batch commit"
+    );
+}
+
+#[gpui::test]
+async fn committing_without_a_message_keeps_the_commit_dialog_open(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "a.txt", "a\n", "base");
+    commit_file(&root, "b.txt", "b\n", "base");
+    write(&root, "a.txt", "changed a\n");
+    write(&root, "b.txt", "changed b\n");
+    let before = head(&root);
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(2).await;
+    harness.open_commit_modal().await;
+    assert_eq!(harness.message(), "");
+
+    harness.cx.dispatch_action(git::Commit);
+    harness.cx.run_until_parked();
+
+    assert!(
+        harness.workspace.read_with(&harness.cx, |workspace, cx| {
+            workspace.active_modal::<CommitModal>(cx).is_some()
+        }),
+        "an empty message keeps the dialog open"
+    );
+    assert_eq!(head(&root), before);
+}
+
+#[gpui::test]
+async fn closing_a_running_amend_that_fails_keeps_the_edited_message(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "a.txt", "a\n", "base");
+    write(&root, "a.txt", "changed\n");
+    install_hook(&root, "pre-commit", "sleep 1\nexit 1");
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    harness.run(git::Amend);
+    harness.wait_for_button(COMMIT_BUTTON).await;
+    harness.set_message("Amended message");
+
+    harness.click(COMMIT_BUTTON);
+    assert!(
+        harness
+            .panel
+            .read_with(&harness.cx, |panel, _| panel.pending_commit.is_some()),
+        "the amend is running"
+    );
+    harness.cx.dispatch_action(menu::Cancel);
+    harness.cx.run_until_parked();
+    assert!(
+        harness.workspace.read_with(&harness.cx, |workspace, cx| {
+            workspace.active_modal::<CommitModal>(cx).is_none()
+        }),
+        "Escape closes the dialog while the amend runs"
+    );
+
+    harness.wait_for_idle().await;
+    assert!(
+        harness
+            .panel
+            .read_with(&harness.cx, |panel, _| panel.amend_pending()),
+        "the failed amend keeps amend mode"
+    );
+    assert_eq!(harness.message(), "Amended message");
+}
+
+#[gpui::test]
+async fn escape_closes_the_commit_dialog_without_cancelling_the_running_commit(
+    cx: &mut TestAppContext,
+) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "a.txt", "a\n", "base");
+    install_hook(&root, "pre-commit", "sleep 1");
+    write(&root, "a.txt", "changed\n");
+    let before = head(&root);
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    harness.set_message("Runs while the dialog closes");
+    harness.open_commit_modal().await;
+    harness.click(COMMIT_BUTTON);
+    assert!(
+        harness
+            .panel
+            .read_with(&harness.cx, |panel, _| panel.pending_commit.is_some()),
+        "the commit is running"
+    );
+    assert!(
+        harness.workspace.read_with(&harness.cx, |workspace, cx| {
+            workspace.active_modal::<CommitModal>(cx).is_some()
+        }),
+        "the dialog stays open while the commit runs"
+    );
+
+    harness.cx.dispatch_action(menu::Cancel);
+    harness.cx.run_until_parked();
+    assert!(
+        harness.workspace.read_with(&harness.cx, |workspace, cx| {
+            workspace.active_modal::<CommitModal>(cx).is_none()
+        }),
+        "Escape closes the dialog"
+    );
+    harness.wait_for_idle().await;
+    assert_ne!(head(&root), before, "the commit was not cancelled");
 }

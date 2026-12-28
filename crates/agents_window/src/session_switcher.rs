@@ -4,16 +4,19 @@ use gpui::{
     Render, ScrollHandle, SharedString, Window,
 };
 use menu::{Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
-use ui::{ActivityIndicator, SurfaceKind, SurfaceMotion, WithScrollbar as _, prelude::*};
+use ui::{
+    ActivityIndicatorKind, GLASS_RADIUS_SMALL, SurfaceMotion, WithScrollbar as _, prelude::*,
+};
 use zed_actions::agents_window::ToggleSessionSwitcher;
 
 use crate::{
-    sidebar::{SessionSummary, format_timestamp, session_item},
+    sidebar::{SessionSummary, format_timestamp, render_activity, row_fills, session_item},
     thread_store::ThreadId,
 };
 
-const SWITCHER_WIDTH: Rems = rems(27.5);
-const SWITCHER_MAX_HEIGHT: Rems = rems(32.);
+const SWITCHER_WIDTH: Pixels = px(440.);
+const SWITCHER_MAX_HEIGHT: Pixels = px(512.);
+const SWITCHER_TOP: Pixels = px(80.);
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SwitcherEntry {
@@ -210,11 +213,16 @@ impl SessionSwitcher {
             .on_aux_click(cx.listener(move |this, _, _, cx| choose(this, cx)))
             .child(
                 session_item(id.element("session-switcher-item"), session, Vec::new())
+                    .fills(row_fills(cx))
+                    .radius(GLASS_RADIUS_SMALL)
                     .project_name(entry.project_name.clone())
                     .timestamp(format_timestamp(session.last_interaction, Utc::now()))
-                    .when_some(session.activity, |this, activity| {
-                        this.status_slot(ActivityIndicator::new(activity).size(IconSize::XSmall))
-                    })
+                    .when_some(
+                        session
+                            .activity
+                            .filter(|activity| *activity != ActivityIndicatorKind::Closed),
+                        |this, activity| this.status_slot(render_activity(id, activity)),
+                    )
                     .selected(index == self.selected_index)
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         if *hovered {
@@ -249,13 +257,13 @@ impl Render for SessionSwitcher {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .w(SWITCHER_WIDTH)
-            .p(SurfaceKind::Popup.standard().content_inset)
+            .p(px(5.))
             .popup_surface(cx)
             .child(
                 v_flex()
                     .id("session-switcher-list")
-                    .gap_0p5()
-                    .max_h(SWITCHER_MAX_HEIGHT)
+                    .gap(px(2.))
+                    .max_h(SWITCHER_MAX_HEIGHT - px(12.))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
                     .children(rows),
@@ -270,8 +278,7 @@ impl Render for SessionSwitcher {
             )
             .child(
                 v_flex()
-                    .pt_20()
-                    .px_4()
+                    .pt(SWITCHER_TOP)
                     .items_center()
                     .child(SurfaceMotion::MENU.present(
                         ("session-switcher", cx.entity_id()),

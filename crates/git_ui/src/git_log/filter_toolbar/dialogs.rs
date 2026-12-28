@@ -1,4 +1,3 @@
-use editor::{Editor, EditorEvent};
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, MouseDownEvent,
     SharedString, Subscription, Task, Window, px,
@@ -8,8 +7,9 @@ use project::git_store::Repository;
 use time::{Date, Month, OffsetDateTime, UtcOffset};
 use ui::{
     Checkbox, DIALOG_METRICS, DialogButton, DialogWidth, Modal, ModalFooter, ModalHeader,
-    SurfaceMotion, ToggleState, prelude::*,
+    SurfaceMotion, ToggleState, prelude::*, separator_color,
 };
+use ui_input::{ErasedEditorEvent, InputField};
 use util::ResultExt as _;
 use workspace::ModalView;
 
@@ -23,10 +23,9 @@ use crate::git_log::log_dates;
 use crate::git_log::properties::HEAD_REVISION;
 
 const VALUES_KEY_CONTEXT: &str = "GitLogFilterValuesPopup";
-const VALUES_POPUP_WIDTH: f32 = 200.;
-const VALUES_POPUP_MINIMUM_HEIGHT: f32 = 90.;
-const VALUES_MINIMUM_LINES: usize = 3;
-const VALUES_MAXIMUM_LINES: usize = 12;
+const VALUES_POPUP_WIDTH: f32 = 320.;
+const VALUES_MINIMUM_LINES: usize = 4;
+const VALUES_MAXIMUM_LINES: usize = 10;
 const SELECT_PERIOD_TITLE: &str = "Select Period";
 const AFTER_LABEL: &str = "After";
 const BEFORE_LABEL: &str = "Before";
@@ -35,6 +34,25 @@ const AFTER_ERROR: &str = "Date After must be a valid date";
 const BEFORE_ERROR: &str = "Date Before must be a valid date";
 const GO_TO_LABEL: &str = "Enter hash or branch/tag name:";
 const NOON_HOUR: u8 = 12;
+
+fn subscribe_input<T: 'static>(
+    input: &Entity<InputField>,
+    window: &mut Window,
+    cx: &mut Context<T>,
+    mut on_edit: impl FnMut(&mut T, &mut Context<T>) + 'static,
+) -> Subscription {
+    let entity = cx.entity().downgrade();
+    let editor = input.read(cx).editor().clone();
+    editor.subscribe(
+        Box::new(move |event, _window, cx| {
+            if event == ErasedEditorEvent::BufferEdited {
+                entity.update(cx, |this, cx| on_edit(this, cx)).ok();
+            }
+        }),
+        window,
+        cx,
+    )
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ValuesCompletion {
@@ -48,7 +66,7 @@ pub(super) enum ValuesPopupEvent {
 }
 
 pub(super) struct ValuesPopup {
-    editor: Entity<Editor>,
+    input: Entity<InputField>,
     completion: ValuesCompletion,
     candidates: Vec<String>,
     separators: &'static [char],
@@ -69,21 +87,18 @@ impl ValuesPopup {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let editor = cx.new(|cx| {
-            let mut editor =
-                Editor::auto_height(VALUES_MINIMUM_LINES, VALUES_MAXIMUM_LINES, window, cx);
-            editor.set_text(initial_text, window, cx);
-            editor
+        let input = cx.new(|cx| {
+            let field =
+                InputField::new(window, cx, "").lines(VALUES_MINIMUM_LINES..=VALUES_MAXIMUM_LINES);
+            field.set_text(&initial_text, window, cx);
+            field
         });
-        let subscription =
-            cx.subscribe_in(&editor, window, |this, _, event: &EditorEvent, _, cx| {
-                if let EditorEvent::BufferEdited = event {
-                    this.refresh_suggestions(cx);
-                    cx.notify();
-                }
-            });
+        let subscription = subscribe_input(&input, window, cx, |this, cx| {
+            this.refresh_suggestions(cx);
+            cx.notify();
+        });
         Self {
-            editor,
+            input,
             completion,
             candidates,
             separators,
@@ -112,7 +127,7 @@ impl ValuesPopup {
     }
 
     fn refresh_suggestions(&mut self, cx: &App) {
-        let text = self.editor.read(cx).text(cx);
+        let text = self.input.read(cx).text(cx);
         self.suggestions = match self.completion_query(&text) {
             Some((_, query)) if self.suppressed_text.as_deref() != Some(text.as_str()) => {
                 suggest(&query, &self.candidates, MAX_SUGGESTIONS)
@@ -126,7 +141,7 @@ impl ValuesPopup {
         let Some(suggestion) = self.suggestions.get(index).cloned() else {
             return;
         };
-        let text = self.editor.read(cx).text(cx);
+        let text = self.input.read(cx).text(cx);
         let Some((start, _)) = self.completion_query(&text) else {
             return;
         };
@@ -135,11 +150,9 @@ impl ValuesPopup {
         self.suppressed_text = Some(new_text.clone());
         self.suggestions.clear();
         self.highlighted = None;
-        self.editor.update(cx, |editor, cx| {
-            editor.set_text(new_text, window, cx);
-            editor.change_selections(Default::default(), window, cx, |selections| {
-                selections.select_ranges([editor::Anchor::Max..editor::Anchor::Max]);
-            });
+        self.input.update(cx, |input, cx| {
+            input.set_text(&new_text, window, cx);
+            input.editor().move_selection_to_end(window, cx);
         });
         cx.notify();
     }
@@ -154,7 +167,7 @@ impl ValuesPopup {
     }
 
     fn finish(&mut self, _: &SecondaryConfirm, _: &mut Window, cx: &mut Context<Self>) {
-        let text = self.editor.read(cx).text(cx);
+        let text = self.input.read(cx).text(cx);
         cx.emit(ValuesPopupEvent::Confirmed(model::parse_values(
             &text,
             self.separators,
@@ -181,23 +194,23 @@ impl EventEmitter<ValuesPopupEvent> for ValuesPopup {}
 
 impl Focusable for ValuesPopup {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.editor.focus_handle(cx)
+        self.input.read(cx).focus_handle(cx)
     }
 }
 
 impl Render for ValuesPopup {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let suggestion_list = (!self.suggestions.is_empty()).then(|| {
-            render_suggestion_list(
+            div().px(px(6.)).pb(px(6.)).child(render_suggestion_list(
                 &self.suggestions,
-                self.highlighted,
+                Some(self.highlighted.unwrap_or(0)),
                 "git-log-filter-values-suggestions",
                 Self::accept_suggestion_at,
                 cx,
-            )
+            ))
         });
-        let colors = cx.theme().colors();
         let popup = v_flex()
+            .id("git-log-values-popup")
             .key_context(VALUES_KEY_CONTEXT)
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::finish))
@@ -205,26 +218,26 @@ impl Render for ValuesPopup {
             .on_mouse_down_out(cx.listener(Self::dismiss_on_click_outside))
             .popup_surface(cx)
             .w(px(VALUES_POPUP_WIDTH))
-            .min_h(px(VALUES_POPUP_MINIMUM_HEIGHT))
             .child(
                 div()
                     .w_full()
-                    .p(px(2.))
-                    .px_2()
-                    .py_1()
-                    .child(self.editor.clone()),
+                    .px(px(12.))
+                    .py(px(12.))
+                    .child(self.input.clone()),
             )
             .children(suggestion_list)
             .child(
                 div()
-                    .px(px(12.))
-                    .py(px(6.))
+                    .w_full()
+                    .px(px(14.))
+                    .pt(px(7.))
+                    .pb(px(8.))
                     .border_t_1()
-                    .border_color(colors.border_variant)
+                    .border_color(separator_color(cx))
                     .child(
                         Label::new(self.advertisement.clone())
                             .size(LabelSize::Small)
-                            .color(Color::Muted),
+                            .color(Color::Placeholder),
                     ),
             );
         SurfaceMotion::MENU.present(("git-log-values-popup", cx.entity_id()), popup, cx)
@@ -237,8 +250,8 @@ pub(super) struct DatePeriodDialog {
     focus_handle: FocusHandle,
     after_enabled: bool,
     before_enabled: bool,
-    after_editor: Entity<Editor>,
-    before_editor: Entity<Editor>,
+    after_input: Entity<InputField>,
+    before_input: Entity<InputField>,
     order: [DateField; 3],
     error: Option<SharedString>,
     on_confirm: Option<DateHandler>,
@@ -268,30 +281,36 @@ impl DatePeriodDialog {
             .map(|seconds| model::date_field_order(&log_dates::format_date(seconds)))
             .unwrap_or_else(|| model::date_field_order(""));
         let now = OffsetDateTime::now_utc().unix_timestamp();
-        let create_editor = |value: Option<i64>, window: &mut Window, cx: &mut Context<Self>| {
+        let create_input = |value: Option<i64>, window: &mut Window, cx: &mut Context<Self>| {
             let text = log_dates::format_date(value.unwrap_or(now)).to_string();
             cx.new(|cx| {
-                let mut editor = Editor::single_line(window, cx);
-                editor.set_text(text, window, cx);
-                editor
+                let input = InputField::new(window, cx, "").label_min_width(px(0.));
+                input.set_text(&text, window, cx);
+                input
             })
         };
-        let after_editor = create_editor(after, window, cx);
-        let before_editor = create_editor(before, window, cx);
+        let after_input = create_input(after, window, cx);
+        let before_input = create_input(before, window, cx);
+        after_input.update(cx, |input, cx| {
+            input.set_disabled(after.is_none(), cx);
+        });
+        before_input.update(cx, |input, cx| {
+            input.set_disabled(before.is_none(), cx);
+        });
         Self {
             focus_handle: cx.focus_handle(),
             after_enabled: after.is_some(),
             before_enabled: before.is_some(),
-            after_editor,
-            before_editor,
+            after_input,
+            before_input,
             order,
             error: None,
             on_confirm: Some(Box::new(on_confirm)),
         }
     }
 
-    fn parse(&self, editor: &Entity<Editor>, cx: &App) -> Option<i64> {
-        let text = editor.read(cx).text(cx);
+    fn parse(&self, input: &Entity<InputField>, cx: &App) -> Option<i64> {
+        let text = input.read(cx).text(cx);
         let current_year = OffsetDateTime::now_utc().to_offset(local_offset()).year();
         let (year, month, day) = model::parse_date(&text, self.order, current_year)?;
         local_unix_seconds(year, month, day, 0)
@@ -299,7 +318,7 @@ impl DatePeriodDialog {
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let after = if self.after_enabled {
-            match self.parse(&self.after_editor, cx) {
+            match self.parse(&self.after_input, cx) {
                 Some(after) => Some(after),
                 None => {
                     self.error = Some(AFTER_ERROR.into());
@@ -311,7 +330,7 @@ impl DatePeriodDialog {
             None
         };
         let before = if self.before_enabled {
-            match self.parse(&self.before_editor, cx) {
+            match self.parse(&self.before_input, cx) {
                 Some(before) => Some(before + SECONDS_PER_DAY - 1),
                 None => {
                     self.error = Some(BEFORE_ERROR.into());
@@ -344,39 +363,41 @@ impl DatePeriodDialog {
         id: &'static str,
         label: &'static str,
         enabled: bool,
-        editor: &Entity<Editor>,
+        input: &Entity<InputField>,
         set_enabled: fn(&mut Self, bool),
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let dialog = cx.weak_entity();
-        let colors = cx.theme().colors();
+        let checkbox_input = input.clone();
         h_flex()
-            .gap_2()
+            .flex_1()
+            .min_w_0()
+            .gap(px(8.))
             .child(
-                Checkbox::new(id, ToggleState::from(enabled))
-                    .label(label)
-                    .on_click(move |state: &ToggleState, _, cx| {
-                        let selected = state.selected();
-                        dialog
-                            .update(cx, |dialog, cx| {
-                                set_enabled(dialog, selected);
-                                dialog.error = None;
-                                cx.notify();
-                            })
-                            .ok();
-                    }),
+                h_flex().h(px(28.)).flex_none().items_center().child(
+                    Checkbox::new(id, ToggleState::from(enabled))
+                        .label(label)
+                        .on_click(move |state: &ToggleState, _, cx| {
+                            let selected = state.selected();
+                            dialog
+                                .update(cx, |dialog, cx| {
+                                    set_enabled(dialog, selected);
+                                    dialog.error = None;
+                                    cx.notify();
+                                })
+                                .ok();
+                            checkbox_input.update(cx, |input, cx| {
+                                input.set_disabled(!selected, cx);
+                            });
+                        }),
+                ),
             )
             .child(
                 div()
-                    .w(px(110.))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.editor_background)
-                    .when(!enabled, |this| this.opacity(0.5))
-                    .child(editor.clone()),
+                    .debug_selector(move || format!("{id}-field"))
+                    .flex_1()
+                    .min_w_0()
+                    .child(input.clone()),
             )
     }
 }
@@ -397,7 +418,7 @@ impl Render for DatePeriodDialog {
             "git-log-date-after",
             AFTER_LABEL,
             self.after_enabled,
-            &self.after_editor,
+            &self.after_input,
             |dialog, enabled| dialog.after_enabled = enabled,
             cx,
         );
@@ -405,7 +426,7 @@ impl Render for DatePeriodDialog {
             "git-log-date-before",
             BEFORE_LABEL,
             self.before_enabled,
-            &self.before_editor,
+            &self.before_input,
             |dialog, enabled| dialog.before_enabled = enabled,
             cx,
         );
@@ -423,20 +444,18 @@ impl Render for DatePeriodDialog {
                             .show_dismiss_button(true),
                     )
                     .child(
-                        h_flex()
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
                             .px(DIALOG_METRICS.padding_x)
-                            .py_2()
-                            .gap_3()
-                            .child(after)
-                            .child(before),
+                            .gap(px(12.))
+                            .child(h_flex().flex_none().gap(px(16.)).child(after).child(before))
+                            .when_some(self.error.clone(), |this, error| {
+                                this.child(
+                                    Label::new(error).size(LabelSize::Small).color(Color::Error),
+                                )
+                            }),
                     )
-                    .when_some(self.error.clone(), |this, error| {
-                        this.child(
-                            div()
-                                .px(DIALOG_METRICS.padding_x)
-                                .child(Label::new(error).color(Color::Error)),
-                        )
-                    })
                     .footer(
                         ModalFooter::new().end_button(
                             DialogButton::new("git-log-date-ok", OK_LABEL)
@@ -453,7 +472,7 @@ impl Render for DatePeriodDialog {
 type RevisionHandler = Box<dyn FnOnce(String, &mut Window, &mut App)>;
 
 pub(super) struct GoToPopup {
-    editor: Entity<Editor>,
+    input: Entity<InputField>,
     branches: Vec<String>,
     tags: Vec<String>,
     candidates: Vec<String>,
@@ -472,14 +491,11 @@ impl GoToPopup {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let editor = cx.new(|cx| Editor::single_line(window, cx));
-        let subscription =
-            cx.subscribe_in(&editor, window, |this, _, event: &EditorEvent, _, cx| {
-                if let EditorEvent::BufferEdited = event {
-                    this.refresh_suggestions(cx);
-                    cx.notify();
-                }
-            });
+        let input = cx.new(|cx| InputField::new(window, cx, ""));
+        let subscription = subscribe_input(&input, window, cx, |this, cx| {
+            this.refresh_suggestions(cx);
+            cx.notify();
+        });
         let tags_receiver = repository.update(cx, |repository, _| repository.tags());
         let load_tags_task = cx.spawn(async move |this, cx| {
             let Some(tags) = settle(tags_receiver).await.log_err() else {
@@ -494,7 +510,7 @@ impl GoToPopup {
             .ok();
         });
         let mut popup = Self {
-            editor,
+            input,
             branches,
             tags: Vec::new(),
             candidates: Vec::new(),
@@ -520,7 +536,7 @@ impl GoToPopup {
     }
 
     fn refresh_suggestions(&mut self, cx: &App) {
-        let text = self.editor.read(cx).text(cx);
+        let text = self.input.read(cx).text(cx);
         self.suggestions = suggest(&text, &self.candidates, MAX_SUGGESTIONS);
         self.highlighted = None;
     }
@@ -577,7 +593,7 @@ impl GoToPopup {
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         let text = highlighted_suggestion(&self.suggestions, self.highlighted)
             .map(|suggestion| suggestion.text.clone())
-            .unwrap_or_else(|| self.editor.read(cx).text(cx));
+            .unwrap_or_else(|| self.input.read(cx).text(cx));
         self.submit_text(text, window, cx);
     }
 
@@ -592,7 +608,7 @@ impl ModalView for GoToPopup {}
 
 impl Focusable for GoToPopup {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.editor.focus_handle(cx)
+        self.input.read(cx).focus_handle(cx)
     }
 }
 
@@ -607,7 +623,6 @@ impl Render for GoToPopup {
                 cx,
             )
         });
-        let colors = cx.theme().colors();
         v_flex()
             .key_context("GitLogGoToPopup")
             .on_action(cx.listener(Self::confirm))
@@ -625,19 +640,12 @@ impl Render for GoToPopup {
                     )
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w_0()
                             .px(DIALOG_METRICS.padding_x)
-                            .pb(DIALOG_METRICS.footer_padding_bottom)
-                            .gap_1()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .p(px(3.))
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(colors.border)
-                                    .bg(colors.editor_background)
-                                    .child(self.editor.clone()),
-                            )
+                            .pb(px(12.))
+                            .gap(px(12.))
+                            .child(self.input.clone())
                             .children(suggestion_list),
                     ),
             )
@@ -655,6 +663,7 @@ mod motion_tests {
             let settings = settings::SettingsStore::test(cx);
             cx.set_global(settings);
             theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
             ui::enable_surface_motion(true, cx);
         });
         let (_, cx) = cx.add_window_view(|window, cx| {

@@ -1,10 +1,7 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2295 lines")
-)]
 #[cfg(test)]
 mod file_finder_tests;
+mod labels;
 #[cfg(test)]
 mod multi_select_tests;
 
@@ -39,7 +36,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use ui::{Checkbox, HighlightedLabel, ListItem, ListItemSpacing, Tooltip, prelude::*};
+use ui::{Checkbox, ListItem, ListItemSpacing, PopupRowStyle, Tooltip, prelude::*};
 use util::{
     ResultExt, maybe,
     paths::{PathStyle, PathWithPosition},
@@ -348,6 +345,7 @@ pub struct FileFinderDelegate {
     latest_search_query: Option<FileSearchQuery>,
     currently_opened_path: Option<FoundPath>,
     matches: Matches,
+    match_ignored: Vec<bool>,
     selected_matches: Vec<SelectedMatch>,
     selected_index: usize,
     has_changed_selected_index: bool,
@@ -1014,6 +1012,7 @@ impl FileFinderDelegate {
             latest_search_query: None,
             currently_opened_path,
             matches: Matches::default(),
+            match_ignored: Vec::new(),
             selected_matches: Vec::new(),
             has_changed_selected_index: false,
             selected_index: 0,
@@ -1080,6 +1079,16 @@ impl FileFinderDelegate {
                     .log_err();
             }),
         });
+    }
+
+    fn refresh_match_ignored(&mut self, cx: &App) {
+        let ignored = self
+            .matches
+            .matches
+            .iter()
+            .map(|path_match| labels::match_is_ignored(self, path_match, cx))
+            .collect();
+        self.match_ignored = ignored;
     }
 
     fn prepend_selected_matches(&mut self) {
@@ -1238,6 +1247,7 @@ impl FileFinderDelegate {
             }
 
             self.prepend_selected_matches();
+            self.refresh_match_ignored(cx);
 
             self.selected_index = if !self.selected_matches.is_empty() {
                 0
@@ -1260,137 +1270,14 @@ impl FileFinderDelegate {
         }
     }
 
+    #[cfg(test)]
     fn labels_for_match(
         &self,
         path_match: &Match,
         window: &mut Window,
         cx: &App,
-    ) -> (HighlightedLabel, HighlightedLabel) {
-        let path_style = self.project.read(cx).path_style(cx);
-        let (file_name, file_name_positions, mut full_path, mut full_path_positions) =
-            match &path_match {
-                Match::History {
-                    path: entry_path,
-                    panel_match,
-                } => {
-                    let worktree_id = entry_path.project.worktree_id;
-                    let worktree = self
-                        .project
-                        .read(cx)
-                        .worktree_for_id(worktree_id, cx)
-                        .filter(|worktree| worktree.read(cx).is_visible());
-
-                    if let Some(panel_match) = panel_match {
-                        path_match_labels(&panel_match.0, path_style)
-                    } else if let Some(worktree) = worktree {
-                        let worktree_store = self.project.read(cx).worktree_store();
-                        let full_path = if should_hide_root_in_entry_path(&worktree_store, cx) {
-                            entry_path.project.path.clone()
-                        } else {
-                            worktree
-                                .read(cx)
-                                .root_name()
-                                .join(&entry_path.project.path)
-                                .into()
-                        };
-                        let mut components = full_path.components();
-                        let filename = components.next_back().unwrap_or("");
-                        let prefix = components.rest();
-                        (
-                            filename.to_string(),
-                            Vec::new(),
-                            prefix.display(path_style).to_string() + path_style.primary_separator(),
-                            Vec::new(),
-                        )
-                    } else {
-                        (
-                            entry_path
-                                .absolute
-                                .file_name()
-                                .map_or(String::new(), |f| f.to_string_lossy().into_owned()),
-                            Vec::new(),
-                            entry_path.absolute.parent().map_or(String::new(), |path| {
-                                path.to_string_lossy().into_owned() + path_style.primary_separator()
-                            }),
-                            Vec::new(),
-                        )
-                    }
-                }
-                Match::Search(path_match) => path_match_labels(&path_match.0, path_style),
-                Match::CreateNew(project_path) => (
-                    format!("Create File: {}", project_path.path.display(path_style)),
-                    vec![],
-                    String::from(""),
-                    vec![],
-                ),
-            };
-
-        if file_name_positions.is_empty() {
-            let user_home_path = util::paths::home_dir().to_string_lossy();
-            if !user_home_path.is_empty() && full_path.starts_with(&*user_home_path) {
-                full_path.replace_range(0..user_home_path.len(), "~");
-                full_path_positions.retain_mut(|pos| {
-                    if *pos >= user_home_path.len() {
-                        *pos -= user_home_path.len();
-                        *pos += 1;
-                        true
-                    } else {
-                        false
-                    }
-                })
-            }
-        }
-
-        if full_path.is_ascii() {
-            let file_finder_settings = FileFinderSettings::get_global(cx);
-            let max_width =
-                FileFinder::modal_max_width(file_finder_settings.modal_max_width, window);
-            let (normal_em, small_em) = {
-                let style = window.text_style();
-                let font_id = window.text_system().resolve_font(&style.font());
-                let font_size = TextSize::Default.pixels(cx);
-                let normal = cx
-                    .text_system()
-                    .em_width(font_id, font_size)
-                    .unwrap_or(px(16.));
-                let font_size = TextSize::Small.pixels(cx);
-                let small = cx
-                    .text_system()
-                    .em_width(font_id, font_size)
-                    .unwrap_or(px(10.));
-                (normal, small)
-            };
-            let budget = full_path_budget(&file_name, normal_em, small_em, max_width);
-            // If the computed budget is zero, we certainly won't be able to achieve it,
-            // so no point trying to elide the path.
-            if budget > 0 && full_path.len() > budget {
-                let components = PathComponentSlice::new(&full_path);
-                if let Some(elided_range) =
-                    components.elision_range(budget - 1, &full_path_positions)
-                {
-                    let elided_len = elided_range.end - elided_range.start;
-                    let placeholder = "…";
-                    full_path_positions.retain_mut(|mat| {
-                        if *mat >= elided_range.end {
-                            *mat -= elided_len;
-                            *mat += placeholder.len();
-                        } else if *mat >= elided_range.start {
-                            return false;
-                        }
-                        true
-                    });
-                    full_path.replace_range(elided_range, placeholder);
-                }
-            }
-        }
-
-        (
-            HighlightedLabel::new(file_name, file_name_positions).single_line(),
-            HighlightedLabel::new(full_path, full_path_positions)
-                .single_line()
-                .size(LabelSize::Small)
-                .color(Color::Muted),
-        )
+    ) -> (ui::HighlightedLabel, ui::HighlightedLabel) {
+        labels::labels_for_match(self, path_match, window, cx)
     }
 
     /// Attempts to resolve an absolute file path and update the search matches if found.
@@ -1749,15 +1636,6 @@ pub fn path_match_labels(
     )
 }
 
-fn full_path_budget(
-    file_name: &str,
-    normal_em: Pixels,
-    small_em: Pixels,
-    max_width: Pixels,
-) -> usize {
-    (((max_width / 0.8) - file_name.len() * normal_em) / small_em) as usize
-}
-
 impl PickerDelegate for FileFinderDelegate {
     type ListItem = ListItem;
 
@@ -1795,7 +1673,8 @@ impl PickerDelegate for FileFinderDelegate {
             });
         Some(
             h_flex()
-                .gap_1()
+                .gap(px(2.))
+                .items_center()
                 .child(filter_button)
                 .children(picker::parts::project_scan_indicator(
                     self.latest_search_query.is_some(),
@@ -1910,6 +1789,7 @@ impl PickerDelegate for FileFinderDelegate {
                 self.selected_index = 0;
             }
             self.prepend_selected_matches();
+            self.refresh_match_ignored(cx);
             cx.notify();
             self.search_in_flight
                 .store(false, atomic::Ordering::Release);
@@ -2104,10 +1984,16 @@ impl FileFinderDelegate {
 
         let path_match = self.matches.get(ix)?;
 
-        let (file_name_label, full_path_label) = self.labels_for_match(path_match, window, cx);
+        let (file_name_label, full_path_label) =
+            labels::labels_for_match_cached(self, ix, path_match, window, cx);
+        let file_name_label = if selected {
+            file_name_label.color(Color::Custom(ui::strong_text(cx)))
+        } else {
+            file_name_label
+        };
 
         let start_icon = match path_match {
-            Match::CreateNew(_) => Some(Icon::new(IconName::Plus).size(IconSize::Small)),
+            Match::CreateNew(_) => Some(Icon::new(IconName::Plus).color(Color::Muted)),
             _ => maybe!({
                 if !settings.file_icons {
                     return None;
@@ -2130,44 +2016,50 @@ impl FileFinderDelegate {
             }
         });
 
-        let start_slot: Option<AnyElement> = match (checkbox, start_icon) {
-            (Some(checkbox), icon) => Some(
+        let icon = match start_icon {
+            Some(icon) => icon.into_any_element(),
+            None => div().flex_none().size(px(16.)).into_any_element(),
+        };
+        let start_slot: Option<AnyElement> = match checkbox {
+            Some(checkbox) => Some(
                 h_flex()
-                    .gap_1p5()
-                    .child(checkbox)
-                    .children(icon)
+                    .gap(px(8.))
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(16.))
+                            .child(div().ml(px(-2.)).child(checkbox)),
+                    )
+                    .child(icon)
                     .into_any_element(),
             ),
-            (None, icon) => icon.map(IntoElement::into_any_element),
+            None => Some(icon),
         };
 
         let end_slot: Option<AnyElement> = match path_match {
             Match::History { .. } => Some(
                 Icon::new(IconName::HistoryRerun)
-                    .color(Color::Muted)
-                    .size(IconSize::Small)
+                    .color(Color::Placeholder)
+                    .size(IconSize::Medium)
                     .into_any_element(),
             ),
-            Match::Search(_) => Some(
-                div()
-                    .flex_none()
-                    .size(IconSize::Small.rems())
-                    .into_any_element(),
-            ),
+            Match::Search(_) => Some(div().flex_none().size(px(16.)).into_any_element()),
             Match::CreateNew(_) => None,
         };
 
         Some(
             ListItem::new(ix)
-                .spacing(ListItemSpacing::Sparse)
+                .spacing(ListItemSpacing::Dense)
                 .inset(true)
+                .popup_row_style(PopupRowStyle::Picker)
                 .toggle_state(selected)
                 .start_slot::<AnyElement>(start_slot)
                 .child(
                     h_flex()
                         .w_full()
                         .min_w_0()
-                        .gap_1p5()
+                        .gap(px(8.))
                         .child(file_name_label.flex_none().truncate_middle())
                         .child(full_path_label.flex_1().truncate_start()),
                 )

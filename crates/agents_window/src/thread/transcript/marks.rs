@@ -77,7 +77,7 @@ impl Transcript {
                     index,
                     ThreadEntry::Notice {
                         text: mark.text,
-                        is_error: false,
+                        kind: crate::thread::NoticeKind::Info,
                     },
                 );
             }

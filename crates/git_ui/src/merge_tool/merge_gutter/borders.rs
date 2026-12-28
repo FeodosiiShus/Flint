@@ -2,12 +2,18 @@ use std::rc::Rc;
 
 use editor::Editor;
 use gpui::{
-    App, Bounds, ContentMask, CursorStyle, DefiniteLength, Element, ElementId, Entity,
-    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId,
-    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Position, Style, Window, fill, point, px,
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, CursorStyle, DefiniteLength, Element,
+    ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
+    IntoElement, LayoutId, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Position,
+    SharedString, Style, Styled as _, Window, fill, point, px, size, svg,
 };
+use theme::ActiveTheme;
+use ui::IconName;
 
-use super::geometry::{PixelRect, chunk_border_line_rects, editor_border_lines};
+use super::geometry::{
+    FOLD_CHEVRON_SIZE, FOLDING_AREA_WIDTH, PixelRect, chunk_border_line_rects, editor_border_lines,
+    fold_chevron_top,
+};
 use super::pane::PaneGeometry;
 use super::{FoldedLine, rect_bounds};
 use crate::merge_tool::merge_ribbons::wave::{
@@ -15,7 +21,9 @@ use crate::merge_tool::merge_ribbons::wave::{
     wave_vertical_offset,
 };
 use crate::merge_tool::palette::highlights::PaneChange;
-use crate::merge_tool::palette::{change_colors, current_palette, hex_color};
+use crate::merge_tool::palette::{
+    RESOLVED_OUTLINE_OPACITY, change_colors, comment_color, wave_color,
+};
 
 const VISIBLE_CULL_MARGIN: f32 = 4.0;
 const EMPTY_MARKER_WIDTH: f32 = 2.0;
@@ -142,14 +150,28 @@ pub(crate) struct OverlayPrepaint {
     waves: Vec<OverlayWave>,
     wave_color: Hsla,
     fold_regions: Vec<FoldHitRegion>,
+    chevrons: Vec<AnyElement>,
+}
+
+fn chevron_icon(mirrored: bool) -> IconName {
+    if mirrored {
+        IconName::GutterUnfoldMirrored
+    } else {
+        IconName::GutterUnfold
+    }
 }
 
 impl MergeEditorOverlay {
-    fn border_rects(&self, geometry: &PaneGeometry, cx: &App) -> Vec<(Bounds<Pixels>, Hsla)> {
+    fn border_rects(
+        &self,
+        geometry: &PaneGeometry,
+        bounds: Bounds<Pixels>,
+        cx: &App,
+    ) -> Vec<(Bounds<Pixels>, Hsla)> {
         let view_top = geometry.top() - VISIBLE_CULL_MARGIN;
         let view_bottom = geometry.top() + geometry.height() + VISIBLE_CULL_MARGIN;
-        let area_left = f32::from(geometry.bounds.left());
-        let area_width = f32::from(geometry.bounds.size.width);
+        let area_left = f32::from(bounds.left());
+        let area_width = f32::from(bounds.size.width);
         let scroll_x = f32::from(geometry.metrics.scroll_x).floor();
         let mut rects = Vec::new();
         for change in &self.changes {
@@ -157,6 +179,19 @@ impl MergeEditorOverlay {
                 continue;
             }
             let colors = change_colors(cx, change.kind, change.ai_resolved);
+            if !change.resolved && !change.is_empty_range() {
+                let top = geometry.line_top_y(change.lines.start).round();
+                let bottom = geometry.line_bottom_y(change.lines.end - 1).round();
+                if bottom >= view_top && top <= view_bottom {
+                    rects.push((
+                        Bounds::new(
+                            point(px(area_left), px(top)),
+                            size(px(FOLDING_AREA_WIDTH), px(bottom - top)),
+                        ),
+                        colors.faded,
+                    ));
+                }
+            }
             let lines = editor_border_lines(
                 change,
                 |line| geometry.line_top_y(line).round(),
@@ -173,10 +208,15 @@ impl MergeEditorOverlay {
                     line.double_line,
                     line.dotted,
                 );
+                let color = if line.dotted {
+                    colors.solid.opacity(RESOLVED_OUTLINE_OPACITY)
+                } else {
+                    colors.solid
+                };
                 for content_rect in content_rects {
                     let window_rect =
                         content_rect_to_window(content_rect.rect, area_left, scroll_x);
-                    rects.push((rect_bounds(window_rect), colors.solid));
+                    rects.push((rect_bounds(window_rect), color));
                 }
             }
             if change.word_diff_ready && !change.resolved {
@@ -199,11 +239,16 @@ impl MergeEditorOverlay {
         rects
     }
 
-    fn fold_regions(&self, geometry: &PaneGeometry, window: &mut Window) -> Vec<FoldHitRegion> {
+    fn fold_regions(
+        &self,
+        geometry: &PaneGeometry,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+    ) -> Vec<FoldHitRegion> {
         let view_top = geometry.top() - geometry.line_height;
         let view_bottom = geometry.top() + geometry.height();
-        let area_left = f32::from(geometry.bounds.left());
-        let area_width = f32::from(geometry.bounds.size.width);
+        let area_left = f32::from(bounds.left());
+        let area_width = f32::from(bounds.size.width);
         let mut regions = Vec::new();
         for folded in &self.folded_lines {
             let line_top = geometry.line_top_y(folded.line).round();
@@ -218,6 +263,47 @@ impl MergeEditorOverlay {
             });
         }
         regions
+    }
+
+    fn fold_chevrons(
+        &self,
+        geometry: &PaneGeometry,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        let view_top = geometry.top() - geometry.line_height;
+        let view_bottom = geometry.top() + geometry.height();
+        let left = f32::from(bounds.left()) + (FOLDING_AREA_WIDTH - FOLD_CHEVRON_SIZE) / 2.0;
+        let color = comment_color(cx.theme());
+        let mut elements = Vec::new();
+        for folded in &self.folded_lines {
+            let line_top = geometry.line_top_y(folded.line).round();
+            let top = fold_chevron_top(line_top, geometry.line_height);
+            if top < view_top || top > view_bottom {
+                continue;
+            }
+            let mut element = svg()
+                .size(px(FOLD_CHEVRON_SIZE))
+                .flex_none()
+                .path(SharedString::from(chevron_icon(self.mirrored).path()))
+                .text_color(color)
+                .into_any_element();
+            element.layout_as_root(
+                size(AvailableSpace::MinContent, AvailableSpace::MinContent),
+                window,
+                cx,
+            );
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds,
+                    ..Default::default()
+                }),
+                |window| element.prepaint_at(point(px(left), px(top)), window, cx),
+            );
+            elements.push(element);
+        }
+        elements
     }
 
     fn waves(&self, geometry: &PaneGeometry) -> Vec<OverlayWave> {
@@ -289,7 +375,7 @@ impl Element for MergeEditorOverlay {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
@@ -298,15 +384,17 @@ impl Element for MergeEditorOverlay {
             window.request_animation_frame();
             return None;
         };
-        let rects = self.border_rects(&geometry, cx);
+        let rects = self.border_rects(&geometry, bounds, cx);
         let waves = self.waves(&geometry);
-        let fold_regions = self.fold_regions(&geometry, window);
+        let fold_regions = self.fold_regions(&geometry, bounds, window);
+        let chevrons = self.fold_chevrons(&geometry, bounds, window, cx);
         Some(OverlayPrepaint {
-            area: geometry.bounds,
+            area: bounds,
             rects,
             waves,
             fold_regions,
-            wave_color: hex_color(current_palette(cx).wave),
+            chevrons,
+            wave_color: wave_color(cx.theme()),
         })
     }
 
@@ -318,7 +406,7 @@ impl Element for MergeEditorOverlay {
         _request_layout: &mut Self::RequestLayoutState,
         prepaint: &mut Self::PrepaintState,
         window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) {
         let Some(prepaint) = prepaint else {
             return;
@@ -346,6 +434,9 @@ impl Element for MergeEditorOverlay {
                 }
                 for region in &prepaint.fold_regions {
                     window.set_cursor_style(CursorStyle::PointingHand, &region.hitbox);
+                }
+                for chevron in &mut prepaint.chevrons {
+                    chevron.paint(window, cx);
                 }
             },
         );

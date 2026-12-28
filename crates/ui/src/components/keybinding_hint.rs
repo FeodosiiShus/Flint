@@ -50,13 +50,21 @@ impl KeybindingHint {
 impl RenderOnce for KeybindingHint {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         h_flex()
-            .gap_1()
+            .gap(px(6.))
             .font_ui(cx)
             .text_ui_sm(cx)
             .text_color(keys_color(cx).color(cx))
-            .children(self.prefix)
+            .children(self.prefix.map(|prefix| {
+                Label::new(prefix)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+            }))
             .child(self.keybinding)
-            .children(self.suffix)
+            .children(self.suffix.map(|suffix| {
+                Label::new(suffix)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+            }))
     }
 }
 

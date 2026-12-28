@@ -88,7 +88,15 @@ fn rows_are_28_px_high_and_24_px_in_a_sidebar(cx: &mut TestAppContext) {
             .child(tagged("LIST", row("list")))
             .child(tagged(
                 "PICKER",
-                row("picker").spacing(ListItemSpacing::Sparse),
+                row("picker").spacing(ListItemSpacing::Dense),
+            ))
+            .child(tagged(
+                "TWO_LINES",
+                row("two-lines").spacing(ListItemSpacing::Sparse).child(
+                    v_flex()
+                        .child(Label::new("web-app"))
+                        .child(Label::new("src")),
+                ),
             ))
             .child(tagged(
                 "SIDEBAR",
@@ -104,6 +112,7 @@ fn rows_are_28_px_high_and_24_px_in_a_sidebar(cx: &mut TestAppContext) {
     for (selector, height) in [
         ("LIST", 28.),
         ("PICKER", 28.),
+        ("TWO_LINES", 44.),
         ("SIDEBAR", 24.),
         ("COMPLETION", 24.),
         ("GIVEN", 20.),

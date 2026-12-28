@@ -1,6 +1,9 @@
 use crate::commit_view::CommitView;
 use git::Oid;
-use gpui::{Action, ClipboardItem, Entity, FocusHandle, SharedString, WeakEntity, Window, actions};
+use gpui::{
+    Action, ClipboardItem, Entity, FocusHandle, Pixels, SharedString, WeakEntity, Window, actions,
+    px,
+};
 use project::git_store::Repository;
 use ui::{ContextMenu, ContextMenuEntry, prelude::*};
 use workspace::Workspace;
@@ -17,7 +20,7 @@ actions!(
     ]
 );
 
-const COMMIT_TAG_LIST_WIDTH_IN_REMS: Rems = rems(10.);
+const COMMIT_TAG_LIST_WIDTH: Pixels = px(180.);
 
 pub(crate) struct CommitContextMenuData {
     pub(crate) sha: Oid,
@@ -26,7 +29,7 @@ pub(crate) struct CommitContextMenuData {
 
 pub(crate) fn commit_context_menu(
     commit: CommitContextMenuData,
-    ref_name: Option<SharedString>,
+    ref_names: Vec<SharedString>,
     focus_handle: FocusHandle,
     repository: Option<WeakEntity<Repository>>,
     workspace: WeakEntity<Workspace>,
@@ -35,9 +38,9 @@ pub(crate) fn commit_context_menu(
 ) -> Entity<ContextMenu> {
     let sha = commit.sha;
     let sha_short = sha.display_short();
-    let header = match &ref_name {
-        Some(ref_name) => format!("Ref {ref_name}"),
-        None => format!("Commit {sha_short}"),
+    let header = match ref_names.as_slice() {
+        [ref_name] => format!("Ref {ref_name}"),
+        [] | [_, _, ..] => format!("Commit {sha_short}"),
     };
 
     ContextMenu::build(window, cx, move |context_menu, _, _| {
@@ -69,12 +72,18 @@ pub(crate) fn commit_context_menu(
                     cx.write_to_clipboard(ClipboardItem::new_string(sha.to_string()));
                 },
             )
-            .when_some(ref_name.clone(), |menu, ref_name| {
-                menu.entry("Copy Ref Name", None, move |_window, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(ref_name.to_string()));
-                })
+            .map(|menu| match ref_names.as_slice() {
+                [] => menu,
+                [ref_name] => copy_ref_name_entry(menu, ref_name.clone()),
+                // One chip can stand for several refs, and each needs its own actions.
+                [_, _, ..] => ref_names.iter().fold(menu, |menu, ref_name| {
+                    let ref_name = ref_name.clone();
+                    menu.submenu(ref_name.clone(), move |menu, _window, _cx| {
+                        copy_ref_name_entry(menu, ref_name.clone())
+                    })
+                }),
             })
-            .when(ref_name.is_none(), |menu| {
+            .when(ref_names.is_empty(), |menu| {
                 menu.map(|menu| {
                     let tag_names = commit.tag_names.clone();
                     let copy_tag_label = "Copy Tag";
@@ -99,7 +108,7 @@ pub(crate) fn commit_context_menu(
                             )
                         }
                         _ => menu.submenu(copy_tag_label, move |menu, _window, _cx| {
-                            let mut menu = menu.fixed_width(COMMIT_TAG_LIST_WIDTH_IN_REMS.into());
+                            let mut menu = menu.fixed_width(COMMIT_TAG_LIST_WIDTH.into());
 
                             for tag_name in tag_names.clone() {
                                 let tag_name_to_copy = tag_name.clone();
@@ -114,5 +123,11 @@ pub(crate) fn commit_context_menu(
                     }
                 })
             })
+    })
+}
+
+fn copy_ref_name_entry(menu: ContextMenu, ref_name: SharedString) -> ContextMenu {
+    menu.entry("Copy Ref Name", None, move |_window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(ref_name.to_string()));
     })
 }

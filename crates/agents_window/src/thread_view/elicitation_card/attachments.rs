@@ -34,6 +34,10 @@ pub(super) struct Attached {
 }
 
 impl Attached {
+    pub(super) fn is_busy(&self) -> bool {
+        self.reading > 0 || self.saving.is_some()
+    }
+
     pub(super) fn new(fields: usize) -> Self {
         Self {
             images: vec![Vec::new(); fields],
@@ -44,17 +48,6 @@ impl Attached {
             unsaved: None,
         }
     }
-}
-
-pub(super) fn text_box(editor: Entity<Editor>, cx: &App) -> impl IntoElement {
-    ui::field(cx)
-        .w_full()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(text_field(&editor, AgentText::Body, cx)),
-        )
 }
 
 struct PictureFile {
@@ -110,7 +103,8 @@ impl ElicitationCard {
                 insert_written(&editor, written, window, cx);
                 hide_image_markers(&editor, images, window, cx);
                 window.focus(&editor.focus_handle(cx), cx);
-                this.error = None;
+                this.notify_answer_field(field_index, cx);
+                this.clear_error(cx);
                 cx.notify();
             },
         );
@@ -184,15 +178,19 @@ impl ElicitationCard {
             let full = path.to_string_lossy().into_owned();
             h_flex()
                 .debug_selector(move || format!("attached-file-{field_index}-{index}"))
-                .gap_0p5()
+                .min_w_0()
+                .max_w_full()
+                .gap(px(4.))
                 .child(
                     Chip::new(name.clone())
+                        .truncate()
                         .icon(IconName::File)
                         .label_size(LabelSize::Small)
                         .tooltip(Tooltip::text(full)),
                 )
                 .child(
                     div()
+                        .flex_none()
                         .debug_selector(move || {
                             format!("remove-attached-file-{field_index}-{index}")
                         })
@@ -209,7 +207,7 @@ impl ElicitationCard {
                                         && index < files.len()
                                     {
                                         files.remove(index);
-                                        this.error = None;
+                                        this.clear_error(cx);
                                         cx.notify();
                                     }
                                 },
@@ -217,7 +215,7 @@ impl ElicitationCard {
                         ),
                 )
         });
-        (!files.is_empty()).then(|| h_flex().w_full().flex_wrap().gap_2().children(chips))
+        (!files.is_empty()).then(|| h_flex().w_full().flex_wrap().gap(px(8.)).children(chips))
     }
 
     fn paste_into(
@@ -260,7 +258,7 @@ impl ElicitationCard {
         let row = h_flex()
             .w_full()
             .min_w_0()
-            .gap_1()
+            .gap(px(8.))
             .child(div().flex_1().min_w_0().child(text))
             .child(
                 div()
@@ -273,7 +271,7 @@ impl ElicitationCard {
             v_flex()
                 .w_full()
                 .min_w_0()
-                .gap_1p5()
+                .gap(px(8.))
                 .children(strip)
                 .children(self.render_chips(field_index, cx))
                 .child(row),
@@ -300,6 +298,18 @@ impl ElicitationCard {
             .min_w_0()
             .child(field)
             .into_any_element()
+    }
+
+    pub(super) fn notify_answer_field(&self, field_index: usize, cx: &mut Context<Self>) {
+        let field = self
+            .other_fields
+            .get(field_index)
+            .and_then(Option::as_ref)
+            .or_else(|| self.text_fields.get(field_index).and_then(Option::as_ref))
+            .cloned();
+        if let Some(field) = field {
+            field.update(cx, |_, cx| cx.notify());
+        }
     }
 
     /// A drop beside the fields goes to the one that is being answered.
@@ -332,9 +342,10 @@ impl ElicitationCard {
             return true;
         }
         if self.attached.reading > 0 {
-            self.error = Some(SharedString::new_static(
-                "The files are still being attached",
-            ));
+            self.set_error(
+                SharedString::new_static("The files are still being attached"),
+                cx,
+            );
             cx.notify();
             return true;
         }
@@ -384,7 +395,7 @@ impl ElicitationCard {
             Ok(content) => content,
             Err(error) => {
                 self.attached.from_message = None;
-                self.error = Some(error.into());
+                self.set_error(error.into(), cx);
                 cx.notify();
                 return false;
             }
@@ -412,7 +423,7 @@ impl ElicitationCard {
                 match written {
                     Ok(()) => this.respond(ElicitationResponse::Accept(content), cx),
                     Err(error) => {
-                        this.error = Some(format!("Could not save the picture: {error}").into());
+                        this.set_error(format!("Could not save the picture: {error}").into(), cx);
                         this.attached.unsaved = from_message;
                         cx.notify();
                     }

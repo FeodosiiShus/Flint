@@ -1,3 +1,7 @@
+use crate::diff_hunk_toolbar::{ToolbarWidth, hunk_navigation_entries, more_actions_popover};
+use crate::diff_multibuffer::hunk_controls::{
+    hunk_controls, next_hunk_button, previous_hunk_button, restore_hunk_button, stage_toggle_button,
+};
 use crate::{diff_multibuffer::DiffMultibuffer, git_panel::GitPanelAddon};
 use anyhow::{Context as _, Result};
 use buffer_diff::DiffHunkStatus;
@@ -22,7 +26,8 @@ use std::{
     ops::Range,
     sync::Arc,
 };
-use ui::{DiffStat, Divider, Icon, Tooltip, Window, prelude::*};
+use ui::{ContextMenuEntry, DiffStat, Tooltip, Window, prelude::*};
+use util::ResultExt as _;
 use workspace::{
     ItemNavHistory, SerializableItem, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView,
     Workspace,
@@ -39,7 +44,7 @@ impl DiffHunkRenderer for UnstagedDiffHunkRenderer {
         status: &DiffHunkStatus,
         hunk_range: Range<editor::Anchor>,
         is_created_file: bool,
-        line_height: Pixels,
+        _line_height: Pixels,
         editor: &Entity<Editor>,
         _window: &mut Window,
         cx: &mut App,
@@ -51,62 +56,17 @@ impl DiffHunkRenderer for UnstagedDiffHunkRenderer {
             return gpui::Empty.into_any_element();
         }
         let hunk_range_for_restore = hunk_range.clone();
-        let hunk_range = hunk_range.start..hunk_range.start;
-        h_flex()
-            .h(line_height)
-            .mr_1()
-            .gap_1()
-            .px_0p5()
-            .pb_1()
-            .border_x_1()
-            .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
-            .rounded_b_lg()
-            .bg(cx.theme().colors().editor_background)
-            .block_mouse_except_scroll()
-            .shadow_md()
-            .child(
-                Button::new(("stage", row as u64), "Stage")
-                    .alpha(if status.is_pending() { 0.66 } else { 1.0 })
-                    .tooltip(Tooltip::text("Stage Hunk"))
-                    .on_click({
-                        let editor = editor.clone();
-                        move |_event, window, cx| {
-                            editor.update(cx, |editor, cx| {
-                                editor.stage_or_unstage_diff_hunks(
-                                    true,
-                                    vec![hunk_range.clone()],
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }
-                    }),
-            )
-            .child(
-                Button::new(("restore", row as u64), "Restore")
-                    .tooltip(Tooltip::text("Restore Hunk"))
-                    .on_click({
-                        let editor = editor.clone();
-                        let hunk_range = hunk_range_for_restore;
-                        move |_event, window, cx| {
-                            editor.update(cx, |editor, cx| {
-                                let snapshot = editor.buffer().read(cx).snapshot(cx);
-                                let hunks: Vec<_> = editor
-                                    .diff_hunks_in_ranges(
-                                        std::slice::from_ref(&hunk_range),
-                                        &snapshot,
-                                    )
-                                    .collect();
-                                if !hunks.is_empty() {
-                                    editor.apply_restore(hunks, window, cx);
-                                }
-                            });
-                        }
-                    })
-                    .disabled(is_created_file),
-            )
-            .into_any_element()
+        let hunk_range_for_next = hunk_range.clone();
+        let hunk_range_for_prev = hunk_range.clone();
+        hunk_controls(
+            cx,
+            vec![
+                stage_toggle_button(true, row, status, hunk_range, editor),
+                restore_hunk_button(row, status, hunk_range_for_restore, is_created_file, editor),
+                previous_hunk_button(row, hunk_range_for_prev, editor, cx),
+                next_hunk_button(row, hunk_range_for_next, editor, cx),
+            ],
+        )
     }
 
     fn render_hunk_as_staged(&self, _status: &DiffHunkStatus, _cx: &App) -> bool {
@@ -282,10 +242,6 @@ impl Focusable for UnstagedDiff {
 
 impl Item for UnstagedDiff {
     type Event = EditorEvent;
-
-    fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
-        Some(Icon::new(IconName::GitBranch).color(Color::Muted))
-    }
 
     fn to_item_events(event: &EditorEvent, f: &mut dyn FnMut(ItemEvent)) {
         Editor::to_item_events(event, f)
@@ -502,12 +458,14 @@ impl Render for UnstagedDiff {
 
 pub struct UnstagedDiffToolbar {
     unstaged_diff: Option<WeakEntity<UnstagedDiff>>,
+    width: ToolbarWidth,
 }
 
 impl UnstagedDiffToolbar {
     pub fn new(_: &Workspace, _: &mut Context<Self>) -> Self {
         Self {
             unstaged_diff: None,
+            width: ToolbarWidth::new(),
         }
     }
 
@@ -605,10 +563,21 @@ impl ToolbarItemView for UnstagedDiffToolbar {
         _cx: &mut Context<Self>,
     ) {
     }
+
+    fn toolbar_width_changed(
+        &mut self,
+        width: gpui::Pixels,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.width.update(width) {
+            cx.notify();
+        }
+    }
 }
 
 impl Render for UnstagedDiffToolbar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(unstaged_diff) = self.unstaged_diff(cx) else {
             return div();
         };
@@ -618,53 +587,85 @@ impl Render for UnstagedDiffToolbar {
         let diff = unstaged_diff.read(cx).diff.read(cx);
         let (additions, deletions) = diff.calculate_changed_lines(cx);
         let is_multibuffer_empty = diff.multibuffer().read(cx).is_empty();
+        let is_narrow = self.width.is_narrow();
+        let is_tight = self.width.is_tight();
+        let stage_all_enabled = button_states.stage_all;
+        let restore_all_enabled = button_states.restore_all;
+        let menu_toolbar = cx.entity().downgrade();
+        let navigation_toolbar = cx.entity().downgrade();
+        let more_actions = more_actions_popover("unstaged-diff-more-actions", move |mut menu| {
+            if is_tight {
+                menu = hunk_navigation_entries(
+                    menu,
+                    navigation_toolbar.clone(),
+                    UnstagedDiffToolbar::dispatch_action,
+                );
+            }
+            let stage_toolbar = menu_toolbar.clone();
+            menu = menu.item(
+                ContextMenuEntry::new("Stage All")
+                    .disabled(!stage_all_enabled)
+                    .handler(move |_, cx| {
+                        stage_toolbar
+                            .update(cx, |this, cx| this.stage_all(cx))
+                            .log_err();
+                    }),
+            );
+            let restore_toolbar = menu_toolbar.clone();
+            menu.item(
+                ContextMenuEntry::new("Restore All")
+                    .disabled(!restore_all_enabled)
+                    .handler(move |window, cx| {
+                        restore_toolbar
+                            .update(cx, |this, cx| this.restore_all(window, cx))
+                            .log_err();
+                    }),
+            )
+        });
 
         h_flex()
-            .my_neg_1()
-            .py_1()
-            .gap_1p5()
-            .flex_wrap()
+            .gap(px(if is_tight { 4. } else { 16. }))
             .justify_between()
-            .when(!is_multibuffer_empty, |this| {
+            .when(!is_multibuffer_empty && !is_tight, |this| {
                 this.child(DiffStat::new(
                     "unstaged-diff-stat",
                     additions as usize,
                     deletions as usize,
                 ))
-                .child(Divider::vertical().ml_1())
             })
             // n.b. the only reason these arrows are here is because we don't
             // support "undo" for staging so we need a way to go back.
-            .child(
-                h_group_sm()
-                    .child(
-                        IconButton::new("up", IconName::ArrowUp)
-                            .icon_size(IconSize::Small)
-                            .disabled(!button_states.prev_next)
-                            .tooltip(Tooltip::for_action_title_in(
-                                "Go to Previous Hunk",
-                                &GoToPreviousHunk,
-                                &focus_handle,
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.dispatch_action(&GoToPreviousHunk, window, cx)
-                            })),
-                    )
-                    .child(
-                        IconButton::new("down", IconName::ArrowDown)
-                            .icon_size(IconSize::Small)
-                            .disabled(!button_states.prev_next)
-                            .tooltip(Tooltip::for_action_title_in(
-                                "Go to Next Hunk",
-                                &GoToHunk,
-                                &focus_handle,
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.dispatch_action(&GoToHunk, window, cx)
-                            })),
-                    ),
-            )
-            .child(Divider::vertical())
+            .when(!is_tight, |this| {
+                this.child(
+                    h_group_sm()
+                        .child(
+                            IconButton::new("up", IconName::ArrowUp)
+                                .icon_size(IconSize::Small)
+                                .disabled(!button_states.prev_next)
+                                .tooltip(Tooltip::for_action_title_in(
+                                    "Go to Previous Hunk",
+                                    &GoToPreviousHunk,
+                                    &focus_handle,
+                                ))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.dispatch_action(&GoToPreviousHunk, window, cx)
+                                })),
+                        )
+                        .child(
+                            IconButton::new("down", IconName::ArrowDown)
+                                .icon_size(IconSize::Small)
+                                .disabled(!button_states.prev_next)
+                                .tooltip(Tooltip::for_action_title_in(
+                                    "Go to Next Hunk",
+                                    &GoToHunk,
+                                    &focus_handle,
+                                ))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.dispatch_action(&GoToHunk, window, cx)
+                                })),
+                        ),
+                )
+            })
             .child(
                 h_group_sm()
                     .when(button_states.selection, |this| {
@@ -700,25 +701,31 @@ impl Render for UnstagedDiffToolbar {
                             })),
                     ),
             )
-            .child(Divider::vertical())
-            .child(
-                Button::new("stage-all", "Stage All")
-                    .width(rems_from_px(80_f32))
-                    .disabled(!button_states.stage_all)
-                    .tooltip(Tooltip::for_action_title_in(
-                        "Stage All Changes",
-                        &StageAll,
-                        &focus_handle,
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| this.stage_all(cx))),
-            )
-            .child(Divider::vertical())
-            .child(
-                Button::new("restore-all", "Restore All")
-                    .width(rems_from_px(80_f32))
-                    .disabled(!button_states.restore_all)
-                    .tooltip(Tooltip::text("Restore All Changes"))
-                    .on_click(cx.listener(|this, _, window, cx| this.restore_all(window, cx))),
-            )
+            .when(!is_narrow, |this| {
+                this.child(
+                    h_group_sm()
+                        .child(
+                            Button::new("stage-all", "Stage All")
+                                .width(px(84.))
+                                .disabled(!button_states.stage_all)
+                                .tooltip(Tooltip::for_action_title_in(
+                                    "Stage All Changes",
+                                    &StageAll,
+                                    &focus_handle,
+                                ))
+                                .on_click(cx.listener(|this, _, _, cx| this.stage_all(cx))),
+                        )
+                        .child(
+                            Button::new("restore-all", "Restore All")
+                                .width(px(84.))
+                                .disabled(!button_states.restore_all)
+                                .tooltip(Tooltip::text("Restore All Changes"))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.restore_all(window, cx)),
+                                ),
+                        ),
+                )
+            })
+            .when(is_narrow, |this| this.child(more_actions))
     }
 }

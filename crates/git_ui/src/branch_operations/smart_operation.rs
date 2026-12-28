@@ -1,9 +1,11 @@
+use std::path::Path;
 use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 
 use anyhow::Result;
 use db::kvp::KeyValueStore;
+use file_icons::FileIcons;
 use futures::channel::oneshot;
 use futures::future::{self, Either};
 use git::Oid;
@@ -11,13 +13,16 @@ use git::repository::{CommitDetails, GitFailure, GitFailureKind};
 use git::stash::StashEntry;
 use gpui::{
     Action as _, App, AsyncApp, AsyncWindowContext, Context, DismissEvent, Entity, EventEmitter,
-    FocusHandle, Focusable, SharedString, Task, Window,
+    FocusHandle, Focusable, ListSizingBehavior, SharedString, Task, Window, uniform_list,
 };
 use menu::{Cancel, Confirm};
 use project::git_store::{MissingStash, Repository, RepositoryEvent};
 use release_channel::ReleaseChannel;
 use time::OffsetDateTime;
-use ui::{DIALOG_METRICS, DialogButton, DialogWidth, Modal, ModalFooter, ModalHeader, prelude::*};
+use ui::{
+    Button, ButtonSize, ButtonStyle, DIALOG_METRICS, DialogWidth, GLASS_RADIUS_MEDIUM, ListItem,
+    ListItemSpacing, Modal, ModalFooter, ModalHeader, flat_card_fill, prelude::*,
+};
 use util::ResultExt as _;
 use workspace::ModalView;
 
@@ -463,9 +468,14 @@ async fn wait_for_stash(
     found
 }
 
+struct ListedFile {
+    name: SharedString,
+    folder: Option<SharedString>,
+}
+
 pub(crate) struct SmartOperationDialog {
     operation: SmartOperation,
-    files: Vec<SharedString>,
+    files: Vec<ListedFile>,
     offers_force: bool,
     explanation: SharedString,
     sender: Option<oneshot::Sender<SmartChoice>>,
@@ -483,7 +493,19 @@ impl SmartOperationDialog {
     ) -> Self {
         Self {
             operation,
-            files: files.into_iter().map(SharedString::from).collect(),
+            files: files
+                .into_iter()
+                .map(|file| match file.rsplit_once('/') {
+                    Some((folder, name)) => ListedFile {
+                        name: SharedString::from(name.to_owned()),
+                        folder: Some(SharedString::from(folder.to_owned())),
+                    },
+                    None => ListedFile {
+                        name: SharedString::from(file),
+                        folder: None,
+                    },
+                })
+                .collect(),
             offers_force,
             explanation: operation.explanation(product_name).into(),
             sender: Some(sender),
@@ -517,6 +539,14 @@ impl Focusable for SmartOperationDialog {
     }
 }
 
+fn file_icon(name: &str, cx: &App) -> Icon {
+    FileIcons::get_icon(Path::new(name), cx)
+        .map(Icon::from_path)
+        .unwrap_or_else(|| Icon::new(IconName::File))
+        .size(IconSize::Medium)
+        .color(Color::Muted)
+}
+
 impl Render for SmartOperationDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let operation = self.operation;
@@ -528,8 +558,9 @@ impl Render for SmartOperationDialog {
             .color(Color::Muted)
         });
         let force_button = force_label.map(|label| {
-            DialogButton::new("smart-operation-force", label)
-                .default_button(false)
+            Button::new("smart-operation-force", label)
+                .size(ButtonSize::Medium)
+                .style(ButtonStyle::Danger)
                 .on_click(cx.listener(|this, _, _, cx| this.choose(SmartChoice::Force, cx)))
         });
 
@@ -549,45 +580,93 @@ impl Render for SmartOperationDialog {
                     .child(
                         v_flex()
                             .px(DIALOG_METRICS.padding_x)
-                            .py_2()
-                            .gap_1()
-                            .child(Label::new(operation.problem_message()))
-                            .child(Label::new(self.explanation.clone()).color(Color::Muted))
-                            .children(force_warning),
-                    )
-                    .child(
-                        v_flex()
-                            .id("smart-operation-files")
-                            .mx(DIALOG_METRICS.padding_x)
-                            .mb_2()
-                            .p_2()
-                            .max_h(rems(14.))
-                            .overflow_y_scroll()
-                            .border_1()
-                            .border_color(cx.theme().colors().border)
-                            .rounded_md()
-                            .children(
-                                self.files
-                                    .iter()
-                                    .map(|file| Label::new(file.clone()).size(LabelSize::Small)),
+                            .gap(px(12.))
+                            .child(
+                                v_flex()
+                                    .gap(px(4.))
+                                    .child(Label::new(operation.problem_message()))
+                                    .child(Label::new(self.explanation.clone()).color(Color::Muted))
+                                    .children(force_warning),
+                            )
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .max_h(px(204.))
+                                    .debug_selector(|| "smart-operation-files".into())
+                                    .rounded(GLASS_RADIUS_MEDIUM)
+                                    .bg(flat_card_fill(cx))
+                                    .overflow_hidden()
+                                    .child(
+                                        uniform_list(
+                                            "smart-operation-files",
+                                            self.files.len(),
+                                            cx.processor(
+                                                |this, range: std::ops::Range<usize>, _window, cx| {
+                                                    range
+                                                        .filter_map(|index| {
+                                                            this.files.get(index).map(|file| {
+                                                                ListItem::new((
+                                                                    "smart-operation-file",
+                                                                    index,
+                                                                ))
+                                                                .spacing(ListItemSpacing::Dense)
+                                                                .selectable(false)
+                                                                .horizontal_padding(px(8.), px(8.))
+                                                                .start_slot(file_icon(
+                                                                    &file.name, cx,
+                                                                ))
+                                                                .child(
+                                                                    h_flex()
+                                                                        .w_full()
+                                                                        .min_w_0()
+                                                                        .gap(px(6.))
+                                                                        .child(
+                                                                            Label::new(
+                                                                                file.name.clone(),
+                                                                            )
+                                                                            .truncate(),
+                                                                        )
+                                                                        .when_some(
+                                                                            file.folder.clone(),
+                                                                            |this, folder| {
+                                                                                this.child(
+                                                                                    Label::new(folder)
+                                                                                        .size(LabelSize::Small)
+                                                                                        .color(Color::Placeholder)
+                                                                                        .truncate(),
+                                                                                )
+                                                                            },
+                                                                        ),
+                                                                )
+                                                            })
+                                                        })
+                                                        .collect::<Vec<_>>()
+                                                },
+                                            ),
+                                        )
+                                        .with_sizing_behavior(ListSizingBehavior::Infer)
+                                        .w_full()
+                                        .max_h(px(204.))
+                                        .px(px(4.))
+                                        .py(px(4.)),
+                                    ),
                             ),
                     )
                     .footer(
                         ModalFooter::new()
-                            .start_slot::<DialogButton>(force_button)
+                            .when_some(force_button, |this, button| this.start_slot(button))
                             .end_button(
-                                DialogButton::new(
-                                    "smart-operation-decline",
-                                    operation.decline_label(),
-                                )
-                                .default_button(false)
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| this.choose(SmartChoice::Cancel, cx),
-                                )),
+                                Button::new("smart-operation-decline", operation.decline_label())
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Secondary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.choose(SmartChoice::Cancel, cx)
+                                    })),
                             )
                             .end_button(
-                                DialogButton::new("smart-operation-smart", operation.smart_label())
-                                    .default_button(true)
+                                Button::new("smart-operation-smart", operation.smart_label())
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Primary)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.choose(SmartChoice::Smart, cx)
                                     })),
@@ -633,6 +712,38 @@ mod tests {
             dialog.confirm(&Confirm, window, cx)
         });
         assert_eq!(receiver.try_recv().ok().flatten(), Some(SmartChoice::Smart));
+    }
+
+    #[gpui::test]
+    fn the_files_list_takes_the_height_of_its_rows_up_to_its_cap(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        for (count, expected_height) in [(1usize, 36.), (5, 148.), (200, 204.)] {
+            let files = (0..count).map(|index| format!("file{index}.rs")).collect();
+            let (sender, _receiver) = oneshot::channel();
+            let (_dialog, cx) = cx.add_window_view(move |_, cx| {
+                SmartOperationDialog::new(
+                    SmartOperation::Checkout,
+                    files,
+                    false,
+                    "Flint",
+                    sender,
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+            let bounds = cx
+                .debug_bounds("smart-operation-files")
+                .expect("the files list is painted");
+            assert_eq!(
+                f32::from(bounds.size.height),
+                expected_height,
+                "{count} files"
+            );
+        }
     }
 
     #[test]

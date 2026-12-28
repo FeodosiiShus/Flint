@@ -164,7 +164,7 @@ fn show_install_error(
     workspace.show_notification(notification_id, cx, |cx| {
         cx.new(|cx| {
             MessageNotification::new(message.clone(), cx)
-                .content_icon(IconName::XCircle, Color::Error)
+                .content_icon(IconName::XCircle, Color::Custom(ui::danger_color(cx)))
                 .copy_text(message)
                 .show_suppress_button(false)
                 .secondary_content(format!(
@@ -689,5 +689,37 @@ mod tests {
             .filter(|extension| extension.markers.matches_workspace_file(path))
             .map(|extension| extension.extension_id)
             .collect()
+    }
+
+    #[gpui::test]
+    async fn a_narrow_page_keeps_the_search_clear_of_the_filter(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| {
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+        });
+        let cx = open_workspace_with_tree(&app_state, serde_json::json!({}), cx).await;
+        let workspace = cx.update(|window, _| {
+            window
+                .root::<Workspace>()
+                .flatten()
+                .expect("the window shows the workspace")
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            let page = crate::ExtensionsPage::new(None, None, window, cx);
+            workspace.add_item_to_active_pane(Box::new(page), None, true, window, cx);
+        });
+        cx.simulate_resize(gpui::size(gpui::px(360.), gpui::px(800.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let search = cx
+            .debug_bounds("extensions-search")
+            .expect("the search is drawn");
+        let filter = cx
+            .debug_bounds("extensions-kind-filter")
+            .expect("the filter is drawn");
+        assert!(search.size.width >= gpui::px(200.), "{search:?}");
+        assert!(!search.intersects(&filter), "{filter:?} over {search:?}");
     }
 }

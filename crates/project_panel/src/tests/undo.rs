@@ -69,14 +69,14 @@ impl TestContext {
 
     #[track_caller]
     fn assert_prompt(&self, expected: &str) {
-        let (prompt, _) = self
+        let (message, detail) = self
             .cx
             .cx
             .pending_prompt()
             .expect("should have pending prompt");
         assert!(
-            prompt.contains(expected),
-            "expected prompt to contain {expected:?}, got {prompt:?}"
+            message.contains(expected) || detail.contains(expected),
+            "expected prompt or detail to contain {expected:?}, got {message:?} and {detail:?}"
         );
     }
 

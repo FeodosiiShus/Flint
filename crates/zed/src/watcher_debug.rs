@@ -448,59 +448,71 @@ impl Focusable for WatcherDebug {
 
 impl Render for WatcherDebug {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let export = div().debug_selector(|| "watcher-export".into()).child(
+            Button::new("save-watcher-json", "Export as JSON")
+                .style(ButtonStyle::Secondary)
+                .disabled(self.saving || self.recording.is_none())
+                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+        );
+        let description = self.active_tab.description();
         v_flex()
             .size_full()
             .overflow_hidden()
-            .bg(cx.theme().colors().editor_background)
+            .bg(cx.theme().colors().background)
             .text_color(cx.theme().colors().text)
-            .child(
-                TabBar::new("watcher-tabs").children(WatcherTab::ALL.map(|tab| {
-                    PillTab::new(tab.label())
-                        .debug_selector(move || format!("TAB-{}", tab.label()))
-                        .toggle_state(self.active_tab == tab)
-                        .child(Label::new(tab.label()))
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.select_tab(tab, window, cx)
-                            }),
-                        )
-                })),
-            )
             .child(
                 v_flex()
                     .flex_1()
                     .min_h_0()
-                    .overflow_hidden()
-                    .p_3()
-                    .gap_2()
-                    .child(
-                        Label::new(self.active_tab.description())
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .when_some(self.save_error.clone(), |content, error| {
-                        content.child(Label::new(error).size(LabelSize::Small).color(Color::Error))
-                    })
-                    .child(
-                        div()
+                    .w_full()
+                    .px(px(6.))
+                    .pb(px(6.))
+                    .child(ui::island(
+                        v_flex()
                             .flex_1()
                             .min_h_0()
                             .w_full()
-                            .child(self.editor(self.active_tab).clone()),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .debug_selector(|| "watcher-footer".into())
-                    .flex_none()
-                    .justify_end()
-                    .bg(cx.theme().colors().elevated_surface_background)
-                    .p(DynamicSpacing::Base04.rems(cx))
-                    .child(
-                        Button::new("save-watcher-json", "Export as JSON")
-                            .disabled(self.saving || self.recording.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                    ),
+                            .child(
+                                TabBar::new("watcher-tabs")
+                                    .children(WatcherTab::ALL.map(|tab| {
+                                        PillTab::new(tab.label())
+                                            .debug_selector(move || format!("TAB-{}", tab.label()))
+                                            .toggle_state(self.active_tab == tab)
+                                            .child(Label::new(tab.label()))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.select_tab(tab, window, cx)
+                                            }))
+                                    }))
+                                    .end_child(export),
+                            )
+                            .child(
+                                h_flex().flex_none().w_full().px(px(16.)).pb(px(8.)).child(
+                                    Label::new(description)
+                                        .size(LabelSize::Small)
+                                        .color(Color::Placeholder)
+                                        .truncate(),
+                                ),
+                            )
+                            .when_some(self.save_error.clone(), |content, error| {
+                                content.child(
+                                    h_flex().flex_none().w_full().px(px(16.)).pb(px(8.)).child(
+                                        Label::new(error)
+                                            .size(LabelSize::Small)
+                                            .color(Color::Custom(ui::danger_color(cx)))
+                                            .truncate(),
+                                    ),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .px(px(16.))
+                                    .child(self.editor(self.active_tab).clone()),
+                            ),
+                        cx,
+                    )),
             )
     }
 }
@@ -768,12 +780,16 @@ mod tests {
             Some("Debug Filesystem Watching")
         );
         visual.run_until_parked();
-        let footer = visual.debug_bounds("watcher-footer").unwrap();
-        let status_bar_height = visual.update(|window, cx| {
-            ButtonSize::Default.rems().to_pixels(window.rem_size())
-                + DynamicSpacing::Base04.rems(cx).to_pixels(window.rem_size()) * 2.
-        });
-        assert_eq!(footer.size.height, status_bar_height);
+        let export = visual
+            .debug_bounds("watcher-export")
+            .expect("the export button is in the tab row");
+        assert!(
+            visual.debug_bounds("watcher-footer").is_none(),
+            "the export button no longer stands in a foot bar"
+        );
+        let button_height =
+            visual.update(|window, _| ButtonSize::Default.rems().to_pixels(window.rem_size()));
+        assert_eq!(export.size.height, button_height);
         for (selector, tab) in [
             ("TAB-Watch Roots", WatcherTab::WatchRoots),
             ("TAB-Scan Exclusions", WatcherTab::ScanExclusions),
@@ -782,7 +798,7 @@ mod tests {
             let bounds = visual.debug_bounds(selector).unwrap();
             visual.simulate_click(bounds.center(), gpui::Modifiers::default());
             visual.run_until_parked();
-            assert_eq!(visual.debug_bounds("watcher-footer"), Some(footer));
+            assert_eq!(visual.debug_bounds("watcher-export"), Some(export));
             window
                 .update(cx, |view, _, cx| {
                     assert_eq!(view.active_tab, tab);

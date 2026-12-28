@@ -12,7 +12,8 @@ pub(super) fn remove_worktree_command(path: &Path, force: bool) -> String {
 
 struct WorktreeRemoveForceDeletePrompt {
     required_error_substrings: &'static [&'static str],
-    message: fn(&str) -> String,
+    title: fn(&str) -> String,
+    detail: &'static str,
 }
 
 impl WorktreeRemoveForceDeletePrompt {
@@ -29,22 +30,23 @@ const WORKTREE_REMOVE_FORCE_DELETE_PROMPTS: &[WorktreeRemoveForceDeletePrompt] =
             "contains modified or untracked files",
             "use --force to delete it",
         ],
-        message: dirty_worktree_force_delete_prompt,
+        title: dirty_worktree_force_delete_title,
+        detail: "Force delete it?",
     }];
 
-fn dirty_worktree_force_delete_prompt(display_name: &str) -> String {
-    format!("Worktree \"{display_name}\" contains modified or untracked files. Force delete it?")
+fn dirty_worktree_force_delete_title(display_name: &str) -> String {
+    format!("Worktree \"{display_name}\" contains modified or untracked files")
 }
 
 pub(super) fn force_delete_prompt_for_worktree_remove_error(
     error: &anyhow::Error,
     display_name: &str,
-) -> Option<String> {
+) -> Option<(String, &'static str)> {
     let normalized_error_message = error.to_string().to_lowercase();
     WORKTREE_REMOVE_FORCE_DELETE_PROMPTS
         .iter()
         .find(|prompt| prompt.matches(&normalized_error_message))
-        .map(|prompt| (prompt.message)(display_name))
+        .map(|prompt| ((prompt.title)(display_name), prompt.detail))
 }
 
 /// What to tell the user when git refuses to remove a worktree because it is locked.
@@ -218,7 +220,7 @@ impl WorktreePickerDelegate {
                         })
                         .flatten();
 
-                    if let Some(prompt_message) = force_delete_prompt {
+                    if let Some((title, detail)) = force_delete_prompt {
                         picker.update_in(cx, |picker, _window, cx| {
                             if picker.delegate.deleting_worktree_paths.remove(&path) {
                                 cx.notify();
@@ -228,14 +230,17 @@ impl WorktreePickerDelegate {
                         let answer = cx.update(|window, cx| {
                             window.prompt(
                                 PromptLevel::Warning,
-                                &prompt_message,
-                                None,
-                                &["Force Delete", "Cancel"],
+                                &title,
+                                Some(detail),
+                                &[
+                                    gpui::PromptButton::cancel("Cancel"),
+                                    gpui::PromptButton::new("Force Delete"),
+                                ],
                                 cx,
                             )
                         })?;
 
-                        if answer.await != Ok(0) {
+                        if answer.await != Ok(1) {
                             return Ok(());
                         }
 

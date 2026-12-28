@@ -10,7 +10,7 @@ use gpui::{
 use menu::{Cancel, Confirm};
 use ui::{
     ChoiceCard, DIALOG_METRICS, DialogButton, DialogWidth, Modal, ModalFooter, ModalHeader,
-    prelude::*,
+    Tooltip, prelude::*, strong_text,
 };
 use util::ResultExt as _;
 use workspace::ModalView;
@@ -608,11 +608,34 @@ impl GitResetDialog {
             .detach();
     }
 
+    /// A branch name can be longer than the dialog: it is cut with an ellipsis, and the tooltip
+    /// has all of it.
+    fn render_description(description: &[DescriptionSegment], cx: &App) -> Div {
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
+            .children(description.iter().enumerate().map(|(index, segment)| {
+                let text = segment.text.clone();
+                div()
+                    .id(("git-reset-description", index))
+                    .debug_selector(move || format!("git-reset-description-{index}"))
+                    .min_w_0()
+                    .max_w_full()
+                    .child(Self::render_segment(segment, cx).truncate())
+                    .when(segment.style == SegmentStyle::Bold, |this| {
+                        this.tooltip(Tooltip::text(text))
+                    })
+            }))
+    }
+
     fn render_segment(segment: &DescriptionSegment, cx: &App) -> Label {
         let label = Label::new(segment.text.clone());
         match segment.style {
             SegmentStyle::Plain => label,
-            SegmentStyle::Bold => label.weight(FontWeight::BOLD),
+            SegmentStyle::Bold => label
+                .weight(FontWeight::SEMIBOLD)
+                .color(Color::Custom(strong_text(cx))),
             SegmentStyle::Code => label.buffer_font(cx),
         }
     }
@@ -630,11 +653,7 @@ impl Focusable for GitResetDialog {
 impl Render for GitResetDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let selected_mode = self.mode;
-        let description = h_flex().flex_wrap().children(
-            self.description
-                .iter()
-                .map(|segment| Self::render_segment(segment, cx)),
-        );
+        let description = Self::render_description(&self.description, cx);
         let mode_cards: Vec<ChoiceCard> = GitResetMode::ALL
             .into_iter()
             .map(|mode| {
@@ -659,19 +678,21 @@ impl Render for GitResetDialog {
                     )
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w_0()
                             .px(DIALOG_METRICS.padding_x)
-                            .py_1()
-                            .gap_2()
+                            .gap(px(4.))
                             .child(description)
-                            .child(Label::new(DIALOG_DESCRIPTION)),
+                            .child(Label::new(DIALOG_DESCRIPTION).color(Color::Muted)),
                     )
                     .child(
                         v_flex()
                             .id("git-reset-mode")
                             .role(Role::RadioGroup)
+                            .flex_1()
+                            .min_w_0()
                             .px(DIALOG_METRICS.padding_x)
-                            .py_1()
-                            .gap_1()
+                            .gap(px(8.))
                             .children(mode_cards),
                     )
                     .footer(
@@ -684,8 +705,13 @@ impl Render for GitResetDialog {
                                     })),
                             )
                             .end_button(
-                                DialogButton::new("git-reset-confirm", RESET_BUTTON)
-                                    .default_button(true)
+                                Button::new("git-reset-confirm", RESET_BUTTON)
+                                    .size(ButtonSize::Medium)
+                                    .style(if selected_mode == GitResetMode::Hard {
+                                        ButtonStyle::Danger
+                                    } else {
+                                        ButtonStyle::Primary
+                                    })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm(&Confirm, window, cx)
                                     })),
@@ -720,6 +746,34 @@ mod tests {
             .iter()
             .map(|segment| segment.text.to_string())
             .collect()
+    }
+
+    struct DescriptionProbe(Vec<DescriptionSegment>);
+
+    impl Render for DescriptionProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            v_flex()
+                .w(px(360.))
+                .child(GitResetDialog::render_description(&self.0, cx))
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_branch_name_ends_inside_the_reset_dialog(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let branch = "feature/a-very-long-branch-name-that-must-be-cut".repeat(2);
+        let (_probe, cx) = cx.add_window_view(|_, _| {
+            DescriptionProbe(vec![DescriptionSegment::new(branch, SegmentStyle::Bold)])
+        });
+        cx.run_until_parked();
+        let bounds = cx
+            .debug_bounds("git-reset-description-0")
+            .expect("the branch name is painted");
+        assert!(bounds.right() <= px(360.), "{bounds:?}");
     }
 
     #[test]

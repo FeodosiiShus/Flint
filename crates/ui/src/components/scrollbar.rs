@@ -28,7 +28,7 @@ const SCROLLBAR_HIDE_DURATION: Duration = Duration::from_millis(400);
 const SCROLLBAR_SHOW_DURATION: Duration = Duration::from_millis(50);
 
 pub const EDITOR_SCROLLBAR_WIDTH: Pixels = ScrollbarStyle::Editor.to_pixels();
-const SCROLLBAR_PADDING: Pixels = px(4.);
+const SCROLLBAR_PADDING: Pixels = px(2.);
 const BORDER_WIDTH: Pixels = px(1.);
 
 pub mod scrollbars {
@@ -377,7 +377,7 @@ impl ScrollbarStyle {
     pub const fn to_pixels(&self) -> Pixels {
         match self {
             ScrollbarStyle::Regular => px(6.),
-            ScrollbarStyle::Editor => px(15.),
+            ScrollbarStyle::Editor => px(12.),
         }
     }
 }
@@ -1244,6 +1244,11 @@ impl<T: ScrollableHandle> Element for ScrollbarElement<T> {
                         let thumb_ranges = state.thumb_ranges().collect::<SmallVec<[_; 2]>>();
                         let width = state.style.to_pixels();
                         let track_color = state.track_color.as_ref();
+                        let active_thumb_axis = match &state.thumb_state {
+                            ThumbState::Hover(axis) => Some(*axis),
+                            ThumbState::Dragging(axis, _) => Some(*axis),
+                            ThumbState::Inactive => None,
+                        };
 
                         let additional_padding = if thumb_ranges.len() == 2 {
                             width
@@ -1294,33 +1299,47 @@ impl<T: ScrollableHandle> Element for ScrollbarElement<T> {
                                         }),
                                     ScrollbarStyle::Editor => scroll_track_bounds,
                                 };
+                                let thickness_bounds = if active_thumb_axis == Some(axis)
+                                    && state.style == ScrollbarStyle::Regular
+                                {
+                                    scroll_track_bounds
+                                } else {
+                                    thumb_container_bounds
+                                };
 
                                 let available_space =
                                     thumb_container_bounds.size.along(axis) - additional_padding;
 
                                 let thumb_offset = thumb_range.start * available_space;
                                 let thumb_end = thumb_range.end * available_space;
+                                let cross_axis = axis.invert();
                                 let thumb_bounds = Bounds::new(
                                     thumb_container_bounds
                                         .origin
-                                        .apply_along(axis, |origin| origin + thumb_offset),
+                                        .apply_along(axis, |origin| origin + thumb_offset)
+                                        .apply_along(cross_axis, |_| {
+                                            thickness_bounds.origin.along(cross_axis)
+                                        }),
                                     thumb_container_bounds
                                         .size
-                                        .apply_along(axis, |_| thumb_end - thumb_offset),
+                                        .apply_along(axis, |_| thumb_end - thumb_offset)
+                                        .apply_along(cross_axis, |_| {
+                                            thickness_bounds.size.along(cross_axis)
+                                        }),
                                 );
 
                                 let needs_scroll_track = reserved_space.needs_scroll_track();
 
                                 ScrollbarLayout {
                                     thumb_bounds,
-                                    track_bounds: thumb_container_bounds,
+                                    track_bounds: thickness_bounds,
                                     axis,
                                     cursor_hitbox: window.insert_hitbox(
                                         if needs_scroll_track {
                                             if has_border && state.style == ScrollbarStyle::Editor {
                                                 scroll_track_bounds
                                             } else {
-                                                thumb_container_bounds
+                                                thickness_bounds
                                             }
                                         } else {
                                             thumb_bounds
@@ -1691,78 +1710,5 @@ impl<T: ScrollableHandle> IntoElement for ScrollbarElement<T> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::point;
-
-    #[test]
-    fn default_reveal_policy_reveals_for_content_changes() {
-        assert_eq!(
-            ScrollbarRevealPolicy::default(),
-            ScrollbarRevealPolicy::ScrollOrContentChange
-        );
-        assert!(ScrollbarRevealPolicy::default().should_reveal(true, false));
-    }
-
-    #[test]
-    fn scroll_only_reveal_policy_ignores_content_changes() {
-        assert!(!ScrollbarRevealPolicy::ScrollOnly.should_reveal(true, false));
-        assert!(ScrollbarRevealPolicy::ScrollOnly.should_reveal(false, true));
-    }
-
-    #[test]
-    fn scrollbar_position_detects_user_scrolling() {
-        let previous = ScrollbarPosition {
-            offset: point(px(0.), px(-100.)),
-            max_offset: point(px(0.), px(500.)),
-        };
-        let current = ScrollbarPosition {
-            offset: point(px(0.), px(-120.)),
-            max_offset: previous.max_offset,
-        };
-
-        assert!(current.changed_independently_of_content(previous, ScrollbarAxis::Vertical));
-    }
-
-    #[test]
-    fn scrollbar_position_ignores_content_growth() {
-        let previous = ScrollbarPosition {
-            offset: point(px(0.), px(-100.)),
-            max_offset: point(px(0.), px(500.)),
-        };
-        let current = ScrollbarPosition {
-            offset: previous.offset,
-            max_offset: point(px(0.), px(520.)),
-        };
-
-        assert!(!current.changed_independently_of_content(previous, ScrollbarAxis::Vertical));
-    }
-
-    #[test]
-    fn scrollbar_position_ignores_content_growth_while_anchored_to_bottom() {
-        let previous = ScrollbarPosition {
-            offset: point(px(0.), px(-500.)),
-            max_offset: point(px(0.), px(500.)),
-        };
-        let current = ScrollbarPosition {
-            offset: point(px(0.), px(-520.)),
-            max_offset: point(px(0.), px(520.)),
-        };
-
-        assert!(!current.changed_independently_of_content(previous, ScrollbarAxis::Vertical));
-    }
-
-    #[test]
-    fn scrollbar_position_detects_scrolling_during_content_growth() {
-        let previous = ScrollbarPosition {
-            offset: point(px(0.), px(-500.)),
-            max_offset: point(px(0.), px(500.)),
-        };
-        let current = ScrollbarPosition {
-            offset: point(px(0.), px(-510.)),
-            max_offset: point(px(0.), px(520.)),
-        };
-
-        assert!(current.changed_independently_of_content(previous, ScrollbarAxis::Vertical));
-    }
-}
+#[path = "scrollbar_tests.rs"]
+mod tests;

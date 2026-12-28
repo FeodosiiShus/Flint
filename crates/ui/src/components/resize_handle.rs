@@ -16,6 +16,8 @@ pub struct ResizeHandle {
     axis: Axis,
     group: SharedString,
     shows_line: bool,
+    dragging: bool,
+    full_length: bool,
 }
 
 impl ResizeHandle {
@@ -37,12 +39,24 @@ impl ResizeHandle {
             axis,
             group: id.into(),
             shows_line: false,
+            dragging: false,
+            full_length: false,
         }
     }
 
     /// Shows a thin line also at rest, for two parts that nothing else separates.
     pub fn line(mut self) -> Self {
         self.shows_line = true;
+        self
+    }
+
+    pub fn dragging(mut self, dragging: bool) -> Self {
+        self.dragging = dragging;
+        self
+    }
+
+    pub fn full_length(mut self) -> Self {
+        self.full_length = true;
         self
     }
 }
@@ -59,14 +73,16 @@ impl RenderOnce for ResizeHandle {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let accent = cx.theme().colors().text_accent;
         let group = self.group;
+        let dragging = self.dragging;
         let is_horizontal = self.axis == Axis::Horizontal;
+        let end_inset = if self.full_length { px(0.) } else { END_INSET };
         let line = |width: Pixels| {
             let offset = (GRAB_WIDTH - width) / 2.;
             div().absolute().map(|this| {
                 if is_horizontal {
-                    this.top(END_INSET).bottom(END_INSET).left(offset).w(width)
+                    this.top(end_inset).bottom(end_inset).left(offset).w(width)
                 } else {
-                    this.left(END_INSET).right(END_INSET).top(offset).h(width)
+                    this.left(end_inset).right(end_inset).top(offset).h(width)
                 }
             })
         };
@@ -89,6 +105,7 @@ impl RenderOnce for ResizeHandle {
                 line(LINE_WIDTH)
                     .id("line")
                     .rounded_full()
+                    .when(dragging, move |this| this.bg(accent))
                     .group_hover(group.clone(), move |style| style.bg(accent))
                     .group_active(group, move |style| style.bg(accent)),
             )
@@ -135,10 +152,20 @@ impl Component for ResizeHandle {
             ))
             .child(example_group_with_title(
                 "Nothing else separates them",
-                vec![single_example(
-                    "Rest, with a line",
-                    columns(ResizeHandle::between_columns("line").line()),
-                )],
+                vec![
+                    single_example(
+                        "Rest, with a line",
+                        columns(ResizeHandle::between_columns("line").line()),
+                    ),
+                    single_example(
+                        "Full length",
+                        columns(
+                            ResizeHandle::between_columns("full-length")
+                                .line()
+                                .full_length(),
+                        ),
+                    ),
+                ],
             ))
             .into_any_element()
     }

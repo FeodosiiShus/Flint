@@ -3,17 +3,15 @@ use editor::Editor;
 use fs::Fs;
 use gpui::WeakEntity;
 use migrator::{migrate_keymap, migrate_settings};
-use settings::{KeymapFile, Settings, SettingsStore};
+use settings::{KeymapFile, SettingsStore};
 use util::ResultExt;
-use workspace::notifications::NotifyTaskExt;
+use workspace::notifications::NotifyResultExt;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui::{Entity, EventEmitter, Global, Task, TextStyle, TextStyleRefinement};
-use markdown::{Markdown, MarkdownElement, MarkdownStyle};
-use theme_settings::ThemeSettings;
-use ui::prelude::*;
+use gpui::{Entity, EventEmitter, Global, Task};
+use ui::{Banner, prelude::*};
 use workspace::item::ItemHandle;
 use workspace::{ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, Workspace};
 
@@ -27,7 +25,8 @@ pub struct MigrationBanner {
     workspace: WeakEntity<Workspace>,
     migration_type: Option<MigrationType>,
     should_migrate_task: Option<Task<()>>,
-    markdown: Option<Entity<Markdown>>,
+    text: Option<SharedString>,
+    writing: bool,
 }
 
 pub enum MigrationEvent {
@@ -71,7 +70,8 @@ impl MigrationBanner {
             workspace,
             migration_type: None,
             should_migrate_task: None,
-            markdown: None,
+            text: None,
+            writing: false,
         }
     }
 
@@ -117,11 +117,11 @@ impl MigrationBanner {
 
         let migration_text = format!(
             "Your {} file uses deprecated settings which can be \
-            automatically updated. A backup will be saved to `{}`",
+            automatically updated. A backup will be saved to {}",
             file_type, backup_file_name
         );
 
-        self.markdown = Some(cx.new(|cx| Markdown::new(migration_text.into(), None, None, cx)));
+        self.text = Some(migration_text.into());
 
         cx.emit(ToolbarItemEvent::ChangeLocation(
             ToolbarItemLocation::Secondary,
@@ -132,7 +132,8 @@ impl MigrationBanner {
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.should_migrate_task.take();
         self.migration_type.take();
-        self.markdown.take();
+        self.text.take();
+        self.writing = false;
         cx.notify();
     }
 }
@@ -172,76 +173,65 @@ impl ToolbarItemView for MigrationBanner {
 }
 
 impl Render for MigrationBanner {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let migration_type = self.migration_type;
-        let settings = ThemeSettings::get_global(cx);
-        let ui_font_family = settings.ui_font.family.clone();
-        let line_height = settings.ui_font_size(cx) * 1.3;
-        h_flex()
-            .py_1()
-            .pl_2()
-            .pr_1()
-            .justify_between()
-            .bg(cx.theme().status().info_background.opacity(0.6))
-            .border_1()
-            .border_color(cx.theme().colors().border_variant)
-            .rounded_sm()
+        let writing = self.writing;
+        v_flex()
+            .w_full()
+            .px(px(8.))
+            .py(px(4.))
             .child(
-                h_flex()
-                    .gap_2()
-                    .overflow_hidden()
-                    .child(
-                        Icon::new(IconName::Warning)
-                            .size(IconSize::XSmall)
-                            .color(Color::Warning),
-                    )
-                    .child(
-                        div()
-                            .overflow_hidden()
-                            .text_size(TextSize::Default.pixels(cx))
-                            .max_h(2 * line_height)
-                            .when_some(self.markdown.as_ref(), |this, markdown| {
-                                this.child(
-                                    MarkdownElement::new(
-                                        markdown.clone(),
-                                        MarkdownStyle {
-                                            base_text_style: TextStyle {
-                                                color: cx.theme().colors().text,
-                                                font_family: ui_font_family,
-                                                ..Default::default()
-                                            },
-                                            inline_code: TextStyleRefinement {
-                                                background_color: Some(
-                                                    cx.theme().colors().background,
-                                                ),
-                                                ..Default::default()
-                                            },
-                                            ..Default::default()
-                                        },
-                                    )
-                                    .into_any_element(),
-                                )
-                            }),
+                Banner::new()
+                    .severity(Severity::Warning)
+                    // In a narrow pane the button goes under the text.
+                    .wrap_content(true)
+                    .when_some(self.text.clone(), |banner, text| {
+                        banner.child(
+                            div()
+                                .debug_selector(|| "MIGRATION_TEXT".into())
+                                .child(Label::new(text)),
+                        )
+                    })
+                    .action_slot(
+                        div().debug_selector(|| "BACKUP_AND_MIGRATE".into()).child(
+                            Button::new("backup-and-migrate", "Backup and Update")
+                                .style(ButtonStyle::Secondary)
+                                .disabled(writing)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if this.writing {
+                                        return;
+                                    }
+                                    let Some(migration_type) = migration_type else {
+                                        return;
+                                    };
+                                    this.writing = true;
+                                    cx.notify();
+                                    let fs = <dyn Fs>::global(cx);
+                                    let task = match migration_type {
+                                        MigrationType::Keymap => {
+                                            cx.background_spawn(write_keymap_migration(fs.clone()))
+                                        }
+                                        MigrationType::Settings => cx
+                                            .background_spawn(write_settings_migration(fs.clone())),
+                                    };
+                                    let workspace = this.workspace.clone();
+                                    cx.spawn_in(window, async move |this, mut cx| {
+                                        let notified = task
+                                            .await
+                                            .notify_workspace_async_err(workspace, &mut cx);
+                                        let updated = this
+                                            .update_in(cx, |this, _, cx| {
+                                                this.writing = false;
+                                                cx.notify();
+                                            })
+                                            .ok();
+                                        notified.or(updated)
+                                    })
+                                    .detach();
+                                })),
+                        ),
                     ),
             )
-            .child(div().debug_selector(|| "BACKUP_AND_MIGRATE".into()).child(
-                Button::new("backup-and-migrate", "Backup and Update").on_click({
-                    let workspace = self.workspace.clone();
-                    move |_, window, cx| {
-                        let fs = <dyn Fs>::global(cx);
-                        let task = match migration_type {
-                            Some(MigrationType::Keymap) => {
-                                cx.background_spawn(write_keymap_migration(fs.clone()))
-                            }
-                            Some(MigrationType::Settings) => {
-                                cx.background_spawn(write_settings_migration(fs.clone()))
-                            }
-                            None => unreachable!(),
-                        };
-                        task.detach_and_notify_err(workspace.clone(), window, cx);
-                    }
-                }),
-            ))
             .into_any_element()
     }
 }

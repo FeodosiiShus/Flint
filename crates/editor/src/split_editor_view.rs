@@ -2,16 +2,16 @@ use std::cmp;
 
 use collections::{HashMap, HashSet};
 use gpui::{
-    AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, Context, DragMoveEvent, Element,
+    AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, Context, Div, DragMoveEvent, Element,
     Entity, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Length,
     ParentElement, Pixels, StatefulInteractiveElement, Styled, TextStyleRefinement, Window, div,
-    linear_color_stop, linear_gradient, point, px, size,
+    point, px, size,
 };
 use multi_buffer::{Anchor, ExcerptBoundaryInfo};
 use smallvec::smallvec;
 use text::BufferId;
 use theme::ActiveTheme;
-use ui::{h_flex, prelude::*, v_flex};
+use ui::{ResizeHandle, h_flex, prelude::*, v_flex};
 
 use gpui::ContentMask;
 
@@ -19,12 +19,12 @@ use crate::{
     DisplayRow, Editor, EditorSnapshot, EditorStyle, FILE_HEADER_HEIGHT,
     MULTI_BUFFER_EXCERPT_HEADER_HEIGHT, RowExt, StickyHeaderExcerpt,
     display_map::Block,
-    element::{EditorElement, SplitSide, header_jump_data, render_buffer_header},
+    element::{
+        EditorElement, SplitSide, buffer_header_geometry, header_jump_data, render_buffer_header,
+    },
     scroll::ScrollOffset,
     split::SplittableEditor,
 };
-
-const RESIZE_HANDLE_WIDTH: f32 = 8.0;
 
 #[derive(Debug, Clone)]
 struct DraggedSplitHandle;
@@ -105,46 +105,18 @@ impl SplitEditorView {
     }
 }
 
-fn render_resize_handle(
-    state: &Entity<SplitEditorState>,
-    separator_color: Hsla,
-    _window: &mut Window,
-    _cx: &mut App,
-) -> AnyElement {
-    let state_for_click = state.clone();
-
+fn sticky_header_backdrop(editor_background: Hsla, width: Pixels, height: Pixels) -> Div {
     div()
-        .id("split-resize-container")
-        .relative()
-        .h_full()
-        .flex_shrink_0()
-        .w(px(1.))
-        .bg(separator_color)
-        .child(
-            div()
-                .id("split-resize-handle")
-                .absolute()
-                .left(px(-RESIZE_HANDLE_WIDTH / 2.0))
-                .w(px(RESIZE_HANDLE_WIDTH))
-                .h_full()
-                .cursor_col_resize()
-                .block_mouse_except_scroll()
-                .on_click(move |event, _, cx| {
-                    if event.click_count() >= 2 {
-                        state_for_click.update(cx, |state, _| {
-                            state.on_double_click();
-                        });
-                    }
-                    cx.stop_propagation();
-                })
-                .on_drag(DraggedSplitHandle, |_, _, _, cx| cx.new(|_| gpui::Empty)),
-        )
-        .into_any_element()
+        .w(width)
+        .h(height)
+        .absolute()
+        .top_0()
+        .bg(editor_background)
 }
 
 impl RenderOnce for SplitEditorView {
     #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let splittable_editor = self.splittable_editor.read(cx);
 
         assert!(
@@ -163,10 +135,28 @@ impl RenderOnce for SplitEditorView {
 
         let left_ratio = self.split_state.read(cx).left_ratio();
         let right_ratio = self.split_state.read(cx).right_ratio();
+        let state_for_click = self.split_state.clone();
 
-        let separator_color = cx.theme().colors().border_variant;
-
-        let resize_handle = render_resize_handle(&self.split_state, separator_color, window, cx);
+        let resize_handle = div()
+            .absolute()
+            .top_0()
+            .h_full()
+            .left(relative(left_ratio))
+            .ml(-(ResizeHandle::GRAB_WIDTH / 2.))
+            .child(
+                ResizeHandle::between_columns("split-resize-handle")
+                    .line()
+                    .full_length()
+                    .on_click(move |event, _, cx| {
+                        if event.click_count() >= 2 {
+                            state_for_click.update(cx, |state, _| {
+                                state.on_double_click();
+                            });
+                        }
+                        cx.stop_propagation();
+                    })
+                    .on_drag(DraggedSplitHandle, |_, _, _, cx| cx.new(|_| gpui::Empty)),
+            );
 
         let state_for_drag = self.split_state.downgrade();
         let state_for_drop = self.split_state.downgrade();
@@ -190,11 +180,12 @@ impl RenderOnce for SplitEditorView {
                         let lhs_needs = lhs_editor_for_order.read(cx).has_autoscroll_request();
                         let rhs_needs = rhs_editor_for_order.read(cx).has_autoscroll_request();
                         match (lhs_needs, rhs_needs) {
-                            (false, true) => smallvec![2, 1, 0],
-                            _ => smallvec![0, 1, 2],
+                            (false, true) => smallvec![1, 0],
+                            _ => smallvec![0, 1],
                         }
                     })
                     .id("split-editor-view")
+                    .relative()
                     .size_full()
                     .on_drag_move::<DraggedSplitHandle>(move |event, window, cx| {
                         state_for_drag
@@ -220,7 +211,6 @@ impl RenderOnce for SplitEditorView {
                             .overflow_hidden()
                             .child(lhs),
                     )
-                    .child(resize_handle)
                     .child(
                         div()
                             .id("split-editor-right")
@@ -232,6 +222,7 @@ impl RenderOnce for SplitEditorView {
                             .child(rhs),
                     ),
             )
+            .child(resize_handle)
             .child(buffer_headers)
     }
 }
@@ -553,30 +544,29 @@ impl SplitBufferHeadersElement {
 
         let editor_bg_color = cx.theme().colors().editor_background;
         let selected = selected_buffer_ids.contains(&excerpt.buffer_id());
+        let header_geometry = buffer_header_geometry(
+            &self.rhs_editor,
+            snapshot,
+            excerpt.buffer_id(),
+            line_height,
+            cx,
+        );
 
         let mut header = v_flex()
             .id("sticky-buffer-header")
             .w(available_width)
             .relative()
-            .child(
-                div()
-                    .w(available_width)
-                    .h(FILE_HEADER_HEIGHT as f32 * line_height)
-                    .bg(linear_gradient(
-                        0.,
-                        linear_color_stop(editor_bg_color.opacity(0.), 0.),
-                        linear_color_stop(editor_bg_color, 0.6),
-                    ))
-                    .absolute()
-                    .top_0(),
-            )
+            .child(sticky_header_backdrop(
+                editor_bg_color,
+                available_width,
+                header_geometry.height,
+            ))
             .child(
                 render_buffer_header(
                     &self.rhs_editor,
                     excerpt,
                     false,
                     selected,
-                    true,
                     jump_data,
                     window,
                     cx,
@@ -659,7 +649,6 @@ impl SplitBufferHeadersElement {
                 excerpt,
                 is_folded,
                 selected,
-                false,
                 jump_data,
                 window,
                 cx,

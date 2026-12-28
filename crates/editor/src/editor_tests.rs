@@ -188,6 +188,7 @@ fn test_highlighted_display_rows_in_range(cx: &mut TestAppContext) {
     );
 }
 
+mod prompt_block_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod property_test;
 mod typing_tests;
@@ -1205,13 +1206,13 @@ impl Render for BreadcrumbStripProbe {
             highlights: Vec::new(),
         }];
         ui::prelude::div().child(render_breadcrumb_text(
-            segments, None, None, &self.0, false, window, cx,
+            segments, None, &self.0, false, window, cx,
         ))
     }
 }
 
 #[gpui::test]
-fn test_the_bottom_breadcrumbs_end_2_px_above_their_strip(cx: &mut TestAppContext) {
+fn test_the_bottom_breadcrumbs_fill_their_strip(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     update_test_editor_settings(cx, &|settings| {
         settings.toolbar.get_or_insert_default().breadcrumbs = Some(true);
@@ -1230,7 +1231,8 @@ fn test_the_bottom_breadcrumbs_end_2_px_above_their_strip(cx: &mut TestAppContex
     let row = cx
         .debug_bounds("breadcrumb_row")
         .expect("the names are painted");
-    assert_eq!(strip.bottom() - row.bottom(), px(2.));
+    assert_eq!(strip.bottom() - row.bottom(), px(0.));
+    assert_eq!(row.size.height, px(28.));
 }
 
 fn breadcrumb_segment_texts(editor: &Editor, cx: &App) -> Option<Vec<String>> {
@@ -18715,7 +18717,7 @@ async fn test_snippet_choices_menu_survives_completion_refresh(cx: &mut TestAppC
             "Snippet choices menu should be visible after inserting the choice tabstop"
         );
 
-        editor.open_or_update_completions_menu(None, None, false, window, cx);
+        editor.open_or_update_completions_menu(None, None, false, false, window, cx);
 
         assert!(
             editor.context_menu_visible(),
@@ -30665,10 +30667,11 @@ async fn test_completions_default_resolve_data_handling(cx: &mut TestAppContext)
         editor.context_menu_prev(&ContextMenuPrevious, window, cx);
     });
     cx.run_until_parked();
-    // Completions that have already been resolved are skipped.
+    // Completions that have already been resolved are skipped. The drawn menu shows 11 whole
+    // rows, so with the padding the last 15 are wanted.
     assert_eq!(
         *resolved_items.lock(),
-        items[items.len() - 16..items.len() - 4]
+        items[items.len() - 15..items.len() - 4]
             .iter()
             .cloned()
             .map(|mut item| {
@@ -38065,59 +38068,6 @@ async fn test_bookmark_toggling_unnamed_with_multiple_selections(cx: &mut TestAp
 
     ctx.select_rows(&[0, 1, 2, 3]);
     ctx.toggle_bookmark();
-
-    ctx.assert_prompt_block_count(0);
-    ctx.assert_bookmarked_file_count(0);
-    ctx.assert_bookmark_rows(vec![]);
-}
-
-#[gpui::test]
-async fn test_bookmark_toggling_with_label_with_multiple_selections(cx: &mut TestAppContext) {
-    let mut ctx =
-        BookmarkTestContext::new("First line\nSecond line\nThird line\nFourth line", cx).await;
-
-    ctx.select_rows(&[0, 1, 2]);
-    ctx.toggle_bookmark_with_label();
-
-    ctx.assert_prompt_block_count(3);
-    ctx.assert_bookmarked_file_count(0);
-
-    ctx.confirm_bookmark_prompt_at_block_index(0, "first label");
-    ctx.assert_prompt_block_count(2);
-    ctx.confirm_bookmark_prompt_at_block_index(0, "second label");
-    ctx.assert_prompt_block_count(1);
-    ctx.confirm_bookmark_prompt_at_block_index(0, "third label");
-    ctx.assert_prompt_block_count(0);
-
-    ctx.assert_bookmarked_file_count(1);
-    ctx.assert_bookmark_labels(vec![
-        (0, "first label"),
-        (1, "second label"),
-        (2, "third label"),
-    ]);
-
-    ctx.select_rows(&[0, 1, 2, 3]);
-    ctx.toggle_bookmark_with_label();
-
-    ctx.assert_prompt_block_count(1);
-    ctx.assert_bookmark_labels(vec![
-        (0, "first label"),
-        (1, "second label"),
-        (2, "third label"),
-    ]);
-
-    ctx.confirm_bookmark_prompt_at_block_index(0, "fourth label");
-
-    ctx.assert_prompt_block_count(0);
-    ctx.assert_bookmark_labels(vec![
-        (0, "first label"),
-        (1, "second label"),
-        (2, "third label"),
-        (3, "fourth label"),
-    ]);
-
-    ctx.select_rows(&[0, 1, 2, 3]);
-    ctx.toggle_bookmark_with_label();
 
     ctx.assert_prompt_block_count(0);
     ctx.assert_bookmarked_file_count(0);

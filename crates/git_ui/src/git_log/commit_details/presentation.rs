@@ -110,6 +110,7 @@ pub(crate) fn is_same_person(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MetadataPart {
+    Hash(String),
     Text(String),
     Email(String),
 }
@@ -136,10 +137,13 @@ pub(crate) fn metadata(
 ) -> Metadata {
     let short_hash = input.hash.get(..SHORT_HASH_LENGTH).unwrap_or(input.hash);
     let (author_date, author_clock) = date_and_time(input.author_time);
-    let mut author = vec![MetadataPart::Text(format!(
-        "{short_hash} {}",
-        short_presentation(input.author_name, input.author_email)
-    ))];
+    let mut author = vec![
+        MetadataPart::Hash(short_hash.to_string()),
+        MetadataPart::Text(format!(
+            " {}",
+            short_presentation(input.author_name, input.author_email)
+        )),
+    ];
     if !input.author_email.is_empty() {
         author.push(MetadataPart::Text(" ".to_string()));
         author.push(MetadataPart::Email(input.author_email.to_string()));
@@ -389,6 +393,7 @@ mod tests {
         parts
             .iter()
             .map(|part| match part {
+                MetadataPart::Hash(hash) => hash.clone(),
                 MetadataPart::Text(text) => text.clone(),
                 MetadataPart::Email(email) => format!("<{email}>"),
             })

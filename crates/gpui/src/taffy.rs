@@ -449,7 +449,7 @@ trait ToTaffy<Output> {
 
 impl ToTaffy<taffy::style::Style> for Style {
     fn to_taffy(&self, rem_size: Pixels, scale_factor: f32) -> taffy::style::Style {
-        use taffy::style_helpers::{fr, length, minmax, repeat};
+        use taffy::style_helpers::{auto, fr, length, minmax, repeat};
 
         fn to_grid_line(
             placement: &Range<crate::GridPlacement>,
@@ -485,6 +485,9 @@ impl ToTaffy<taffy::style::Style> for Style {
                             template.repeat,
                             vec![minmax(length(0.0_f32), max_content())],
                         )]
+                    }
+                    crate::GridTemplateMinSize::MinContentAuto => {
+                        vec![repeat(template.repeat, vec![minmax(min_content(), auto())])]
                     }
                 }
             })

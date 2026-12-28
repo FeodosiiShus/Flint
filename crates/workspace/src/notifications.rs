@@ -4,8 +4,8 @@ use crate::{
 use anyhow::Context as _;
 use gpui::{
     AnyEntity, AnyView, App, AppContext as _, AsyncApp, AsyncWindowContext, ClickEvent, Context,
-    DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, PromptLevel, Render, ScrollHandle,
-    Task, TextStyleRefinement, UnderlineStyle, WeakEntity,
+    DismissEvent, EdgesRefinement, Entity, EventEmitter, FocusHandle, Focusable, PromptLevel,
+    Render, StyleRefinement, Task, TextStyleRefinement, UnderlineStyle, WeakEntity, px,
 };
 use markdown::{CopyButtonVisibility, Markdown, MarkdownElement, MarkdownStyle};
 use parking_lot::Mutex;
@@ -15,7 +15,10 @@ use theme_settings::ThemeSettings;
 
 use std::sync::{Arc, LazyLock};
 use std::{any::TypeId, time::Duration};
-use ui::{Balloon, CopyButton, SurfaceMotion, SurfacePresence, Tooltip, prelude::*};
+use ui::{
+    Balloon, CopyButton, GLASS_RADIUS_MEDIUM, SurfaceMotion, SurfacePresence, Tooltip,
+    flat_card_fill, prelude::*, raised_fill,
+};
 use util::ResultExt;
 
 /// The notifications of a workspace, with those that were dismissed and still fade out.
@@ -304,7 +307,6 @@ impl Workspace {
 pub struct LanguageServerPrompt {
     focus_handle: FocusHandle,
     request: Option<project::LanguageServerPromptRequest>,
-    scroll_handle: ScrollHandle,
     markdown: Entity<Markdown>,
     dismiss_task: Option<Task<()>>,
 }
@@ -324,7 +326,6 @@ impl LanguageServerPrompt {
         Self {
             focus_handle: cx.focus_handle(),
             request: Some(request),
-            scroll_handle: ScrollHandle::new(),
             markdown,
             dismiss_task: None,
         }
@@ -371,7 +372,7 @@ impl Render for LanguageServerPrompt {
         let suppress = window.modifiers().shift;
 
         let message = MarkdownElement::new(self.markdown.clone(), markdown_style(window, cx))
-            .text_size(TextSize::Small.pixels(cx))
+            .text_size(TextSize::Default.pixels(cx))
             .code_block_renderer(markdown::CodeBlockRenderer::Default {
                 copy_button_visibility: CopyButtonVisibility::Hidden,
                 wrap_button_visibility: markdown::WrapButtonVisibility::Hidden,
@@ -392,12 +393,15 @@ impl Render for LanguageServerPrompt {
             .message_element(message)
             .header_button(
                 CopyButton::new("copy-description", request.message.clone())
+                    .icon_size(IconSize::Medium)
                     .tooltip_label("Copy Description"),
             )
             .map(|balloon| {
                 if suppress {
                     balloon.header_button(
                         IconButton::new("suppress", IconName::Minimize)
+                            .box_size(px(20.))
+                            .corner_radius(px(10.))
                             .tooltip(|_window, cx| {
                                 Tooltip::with_meta(
                                     "Suppress",
@@ -434,10 +438,7 @@ impl Render for LanguageServerPrompt {
 
         div()
             .id("language_server_prompt_notification")
-            .occlude()
-            .max_h(vh(0.8, window))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll_handle)
+            .block_mouse_except_scroll()
             .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             .child(balloon)
     }
@@ -462,15 +463,29 @@ pub fn markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
     base_text_style.refine(&TextStyleRefinement {
         font_family: Some(ui_font_family),
         font_fallbacks: ui_font_fallbacks,
-        color: Some(cx.theme().colors().text),
+        color: Some(cx.theme().colors().text_muted),
         ..Default::default()
     });
+    let mut code_block = StyleRefinement::default();
+    code_block.background = Some(flat_card_fill(cx).into());
+    code_block.padding = EdgesRefinement {
+        top: Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(px(8.)))),
+        left: Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(px(12.)))),
+        right: Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(px(12.)))),
+        bottom: Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(px(8.)))),
+    };
+    let code_block_radius = AbsoluteLength::Pixels(GLASS_RADIUS_MEDIUM);
+    code_block.corner_radii.top_left = Some(code_block_radius);
+    code_block.corner_radii.top_right = Some(code_block_radius);
+    code_block.corner_radii.bottom_left = Some(code_block_radius);
+    code_block.corner_radii.bottom_right = Some(code_block_radius);
 
     MarkdownStyle {
         base_text_style,
         selection_background_color: cx.theme().colors().element_selection_background,
+        code_block,
         inline_code: TextStyleRefinement {
-            background_color: Some(cx.theme().colors().editor_background.opacity(0.5)),
+            background_color: Some(raised_fill(cx)),
             font_family: Some(buffer_font_family),
             font_fallbacks: buffer_font_fallbacks,
             ..Default::default()
@@ -488,6 +503,7 @@ pub fn markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
 }
 
 pub mod simple_message_notification;
+pub(crate) mod stack;
 
 static GLOBAL_APP_NOTIFICATIONS: LazyLock<Mutex<AppNotifications>> = LazyLock::new(|| {
     Mutex::new(AppNotifications {

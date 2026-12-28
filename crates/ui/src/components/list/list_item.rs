@@ -19,6 +19,9 @@ use crate::{
 const CHEVRON_WIDTH: Pixels = px(16.);
 const TOOLBAR_BUTTON_SIDE: Pixels = px(22.);
 const EXAMPLE_WIDTH: Pixels = px(200.);
+const LIST_ITEM_SIDE_PADDING: Pixels = px(8.);
+const LIST_ITEM_GAP: Pixels = px(8.);
+const SPARSE_ROW_HEIGHT: Pixels = px(44.);
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy, Default)]
 pub enum ListItemSpacing {
@@ -27,7 +30,7 @@ pub enum ListItemSpacing {
     Dense,
     /// 24 px, for sidebars and for lists beside the text being written, such as completions.
     ExtraDense,
-    /// 28 px, with room above and below content of several lines.
+    /// 44 px, for content of two lines.
     Sparse,
 }
 
@@ -79,10 +82,14 @@ pub struct ListItem {
     focus_handle: Option<FocusHandle>,
     height: Option<DefiniteLength>,
     horizontal_padding: Option<(Pixels, Pixels)>,
+    corner_radius: Option<Pixels>,
+    content_gap: Option<Pixels>,
     aria_role: Option<Role>,
     aria_label: Option<SharedString>,
     aria_keyshortcuts: Option<SharedString>,
     aria_checked: Option<bool>,
+    aria_level: Option<usize>,
+    aria_expanded: Option<bool>,
     aria_active_descendant: bool,
 }
 
@@ -118,10 +125,14 @@ impl ListItem {
             focus_handle: None,
             height: None,
             horizontal_padding: None,
+            corner_radius: None,
+            content_gap: None,
             aria_role: None,
             aria_label: None,
             aria_keyshortcuts: None,
             aria_checked: None,
+            aria_level: None,
+            aria_expanded: None,
             aria_active_descendant: false,
         }
     }
@@ -164,6 +175,16 @@ impl ListItem {
     /// "checked"/"not checked" accurately.
     pub fn aria_checked(mut self, checked: bool) -> Self {
         self.aria_checked = Some(checked);
+        self
+    }
+
+    pub fn aria_level(mut self, level: usize) -> Self {
+        self.aria_level = Some(level);
+        self
+    }
+
+    pub fn aria_expanded(mut self, expanded: bool) -> Self {
+        self.aria_expanded = Some(expanded);
         self
     }
 
@@ -325,6 +346,16 @@ impl ListItem {
         self.horizontal_padding = Some((left, right));
         self
     }
+
+    pub fn corner_radius(mut self, radius: Pixels) -> Self {
+        self.corner_radius = Some(radius);
+        self
+    }
+
+    pub fn gap(mut self, gap: Pixels) -> Self {
+        self.content_gap = Some(gap);
+        self
+    }
 }
 
 impl Disableable for ListItem {
@@ -364,13 +395,19 @@ impl ListItem {
             Some(PopupRowMetrics::for_style(PopupRowStyle::Menu).pill_height)
         } else {
             Some(match self.spacing {
-                ListItemSpacing::Dense | ListItemSpacing::Sparse => LIST_ROW_HEIGHT,
+                ListItemSpacing::Dense => LIST_ROW_HEIGHT,
+                ListItemSpacing::Sparse => SPARSE_ROW_HEIGHT,
                 ListItemSpacing::ExtraDense => DENSE_ROW_HEIGHT,
             })
         }
     }
 
     fn with_accessibility(&self, row: Stateful<Div>) -> Stateful<Div> {
+        let row = row
+            .when_some(self.aria_level, |this, level| this.aria_level(level))
+            .when_some(self.aria_expanded, |this, expanded| {
+                this.aria_expanded(expanded)
+            });
         let Some(role) = self.aria_role else {
             return row;
         };
@@ -388,7 +425,7 @@ impl ListItem {
             })
     }
 
-    fn with_padding(&self, row: Stateful<Div>, cx: &App) -> Stateful<Div> {
+    fn with_padding(&self, row: Stateful<Div>) -> Stateful<Div> {
         let indent = self.indent_level as f32 * self.indent_step_size;
         let popup_row = PopupRowMetrics::for_style(self.popup_row_style);
         match self.horizontal_padding {
@@ -396,15 +433,14 @@ impl ListItem {
                 .pl(popup_row.content_padding_x + indent)
                 .pr(popup_row.content_padding_x),
             Some((left, right)) => row.ml(indent).pl(left).pr(right),
-            None => row.ml(indent).px(DynamicSpacing::Base06.rems(cx)),
+            None => row.ml(indent).px(LIST_ITEM_SIDE_PADDING),
         }
         .when_some(self.min_height(), |this, height| this.min_h(height))
         .when(self.inset && self.height.is_some(), |this| this.h_full())
-        .map(|this| match self.spacing {
-            ListItemSpacing::ExtraDense if self.is_menu_row() => this.py_neg_px(),
-            ListItemSpacing::Dense | ListItemSpacing::ExtraDense => this,
-            ListItemSpacing::Sparse => this.py_1(),
-        })
+        .when(
+            self.spacing == ListItemSpacing::ExtraDense && self.is_menu_row(),
+            |this| this.py_neg_px(),
+        )
     }
 
     fn with_fills(&self, row: Stateful<Div>, cx: &App) -> Stateful<Div> {
@@ -494,11 +530,12 @@ fn render_end_slot(end_slot: Option<AnyElement>, visibility: EndSlotVisibility) 
 impl RenderOnce for ListItem {
     fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let popup_row = PopupRowMetrics::for_style(self.popup_row_style);
-        let radius = if self.inset {
+        let radius = self.corner_radius.or(if self.inset {
             Some(popup_row.pill_radius)
         } else {
             (self.outlined || self.rounded).then_some(SELECTED_ROW_RADIUS)
-        };
+        });
+        let gap = self.content_gap.unwrap_or(LIST_ITEM_GAP);
 
         // The accessible role and label live beside the click handler and the focus, so
         // assistive technology reports one actionable node rather than an inert container.
@@ -507,9 +544,9 @@ impl RenderOnce for ListItem {
             .group("list_item")
             .w_full()
             .relative()
-            .gap_1();
+            .gap(gap);
         let row = self.with_accessibility(row);
-        let row = self.with_padding(row, cx);
+        let row = self.with_padding(row);
         let row = self.with_focus(row, cx);
         let row = if self.inset {
             self.with_fills(row, cx)
@@ -563,7 +600,7 @@ impl RenderOnce for ListItem {
                         .flex_grow_1()
                         .flex_shrink_0()
                         .flex_basis(relative(0.25))
-                        .gap(DynamicSpacing::Base06.rems(cx))
+                        .gap(gap)
                         .when(!self.overflow_x, |this| this.overflow_hidden())
                         .children(self.start_slot)
                         .children(
@@ -652,6 +689,36 @@ fn row_examples(
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     ),
+                ),
+        ),
+        example(
+            "With a detail and a number",
+            ListItem::new("detail")
+                .inset(true)
+                .start_slot(Icon::new(IconName::File).color(Color::Muted))
+                .child(Label::new("button.tsx"))
+                .child(
+                    Label::new("packages/ui/src")
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder)
+                        .truncate(),
+                )
+                .end_slot(
+                    Label::new("3")
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder),
+                ),
+        ),
+        example(
+            "Long name",
+            ListItem::new("long-name")
+                .inset(true)
+                .start_slot(Icon::new(IconName::File).color(Color::Muted))
+                .child(Label::new("use-shared-configuration-for-everything.ts").truncate())
+                .end_slot(
+                    Label::new("12")
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder),
                 ),
         ),
     ]

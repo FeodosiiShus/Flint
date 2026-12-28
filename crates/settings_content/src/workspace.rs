@@ -105,7 +105,7 @@ pub struct WorkspaceSettingsContent {
     /// Note that this setting has no effect on Linux, where Flint will always
     /// use the built-in prompts.
     ///
-    /// Default: true
+    /// Default: false
     pub use_system_prompts: Option<bool>,
     /// Aliases for the command palette. When you type a key in this map,
     /// it will be assumed to equal the value.
@@ -138,12 +138,6 @@ pub struct WorkspaceSettingsContent {
     ///
     /// Default: native
     pub fullscreen_mode: Option<FullscreenMode>,
-    /// Whether to show padding for zoomed panels.
-    /// When enabled, zoomed bottom panels will have some top padding,
-    /// while zoomed left/right panels will have padding to the right/left (respectively).
-    ///
-    /// Default: true
-    pub zoomed_padding: Option<bool>,
     /// Whether invoking a panel's `ToggleFocus` action while the panel is
     /// already focused closes the panel, instead of just moving focus back
     /// to the editor. This only applies to a panel's focus-toggle action, not

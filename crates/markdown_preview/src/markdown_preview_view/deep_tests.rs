@@ -4,6 +4,7 @@ use std::sync::Arc;
 use fs::FakeFs;
 use gpui::TestAppContext;
 use language::{Buffer, DiskState};
+use markdown::{MarkdownFont, MarkdownStyle};
 use project::Project;
 use serde_json::json;
 use util::path;
@@ -1028,4 +1029,76 @@ async fn a_narrow_tab_keeps_small_margins(cx: &mut TestAppContext) {
     assert_eq!(page.size.width, px(400.));
     assert_eq!(text.left() - page.left(), px(16.));
     assert_eq!(text.size.width, px(368.));
+}
+
+#[gpui::test]
+async fn a_pane_narrower_than_816_fills_the_whole_width(cx: &mut TestAppContext) {
+    let (page, text) = draw_page(800., cx);
+    assert_eq!(page.size.width, px(800.));
+    assert_eq!(page.left(), px(0.));
+    assert_eq!(text.left() - page.left(), px(16.));
+    assert_eq!(text.size.width, px(768.));
+}
+
+#[gpui::test]
+async fn an_empty_preview_shows_the_placeholder(cx: &mut TestAppContext) {
+    let (editor, cx) = checkbox_editor("", cx);
+    let preview = cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| MarkdownPreview::new(editor, window, cx))
+    });
+    cx.run_until_parked();
+    cx.draw(
+        gpui::point(px(0.), px(0.)),
+        gpui::size(px(440.), px(600.)),
+        |_, _| preview.clone().into_any_element(),
+    );
+    let placeholder = cx
+        .debug_bounds("markdown-preview-empty")
+        .expect("the empty page says there is no text");
+    assert_eq!(placeholder.size.width, px(408.));
+    assert_eq!(placeholder.size.height, px(23.));
+}
+
+#[gpui::test]
+async fn preview_style_uses_reading_measures(cx: &mut TestAppContext) {
+    let (_editor, cx) = checkbox_editor("text", cx);
+    let style = cx.update(|window, cx| {
+        crate::reading_page::style(MarkdownStyle::themed(MarkdownFont::Preview, window, cx), cx)
+    });
+    assert_eq!(style.paragraph_spacing, px(12.));
+    assert_eq!(style.paragraph_line_height, gpui::relative(23. / 15.));
+    assert_eq!(style.table_cell_padding, point(px(12.), px(8.)));
+    assert_eq!(
+        style.heading.margin.top,
+        Some(gpui::Length::Definite(px(24.).into()))
+    );
+    assert_eq!(
+        style.heading.margin.bottom,
+        Some(gpui::Length::Definite(px(8.).into()))
+    );
+    assert_eq!(style.heading_border_color, None);
+    assert_eq!(style.inline_code_outset, px(5.));
+    assert!(style.code_block.background.is_some());
+    assert_eq!(
+        style.code_block.text.font_size,
+        Some(gpui::AbsoluteLength::Rems(gpui::rems(13. / 15.)))
+    );
+    assert_eq!(
+        style.code_block.text.line_height,
+        Some(gpui::relative(22. / 13.))
+    );
+    let reading = style.reading.expect("preview uses the reading style");
+    assert_eq!(reading.list_indent, px(0.));
+    assert_eq!(reading.list_item_spacing, px(6.));
+    assert_eq!(reading.list_marker_width, px(24.));
+    assert_eq!(reading.table.corner_radius, px(8.));
+    assert_eq!(reading.table.min_wrap_width, Some(px(120.)));
+    assert_eq!(reading.block_quote.padding, px(12.));
+    assert_eq!(reading.block_quote.margin, px(16.));
+    assert_eq!(reading.image_spacing, px(16.));
+    assert_eq!(reading.rule_spacing, px(24.));
+    assert_eq!(reading.large_heading_spacing, px(28.));
+    assert_eq!(reading.code_spacing, px(16.));
+    assert_eq!(reading.inline_code_padding, px(6.));
+    assert_eq!(reading.inline_code_height, px(20.));
 }

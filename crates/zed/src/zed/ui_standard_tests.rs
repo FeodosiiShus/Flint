@@ -316,10 +316,9 @@ async fn every_surface_of_the_app_follows_the_ui_standard(cx: &mut TestAppContex
             &format!("the push dialog {configuration}"),
         );
         let dialog = bounds_of(&mut project, SurfaceKind::Dialog.debug_selector());
-        let rem_size = project.cx.update(|window, _| window.rem_size());
         assert_eq!(
             dialog.size.width,
-            DialogWidth::Large.pixels(rem_size),
+            DialogWidth::Large.pixels(),
             "the push dialog has the Large standard width {configuration}"
         );
         assert!(
@@ -1075,12 +1074,12 @@ async fn double_clicking_the_dock_divider_resets_the_panel_size(cx: &mut TestApp
 }
 
 #[gpui::test]
-async fn project_panel_tree_is_inset_below_the_tabs_without_a_line(cx: &mut TestAppContext) {
+async fn project_panel_tree_sits_directly_below_the_tabs_without_a_line(cx: &mut TestAppContext) {
     let mut project = open_project(cx).await;
     for (density, inset_x, inset_top, inset_bottom, row_inset) in [
-        (UiDensity::Comfortable, px(0.), px(2.), px(4.), px(8.)),
-        (UiDensity::Default, px(0.), px(2.), px(4.), px(8.)),
-        (UiDensity::Compact, px(0.), px(2.), px(2.), px(8.)),
+        (UiDensity::Comfortable, px(0.), px(0.), px(0.), px(8.)),
+        (UiDensity::Default, px(0.), px(0.), px(0.), px(8.)),
+        (UiDensity::Compact, px(0.), px(0.), px(0.), px(8.)),
     ] {
         configure(&mut project, 15., 2., density);
         focus_project_panel(&mut project);
@@ -1290,26 +1289,20 @@ fn header_close_button_is_a_twenty_pixel_circle() {
 fn inline_close_button_is_a_sixteen_pixel_circle() {
     let metrics = ui::CloseButtonSize::Inline.metrics();
     assert_eq!(metrics.box_side, px(16.));
-    assert_eq!(metrics.icon_side, px(16.));
+    assert_eq!(metrics.icon_side, px(14.));
     assert_eq!(metrics.hover_radius, px(8.));
 }
 
 #[test]
 fn close_button_hover_alpha_matches_the_new_ui() {
-    assert_eq!(ui::CLOSE_BUTTON_HOVER_ALPHA, 0.13);
+    assert_eq!(ui::CLOSE_BUTTON_HOVER_ALPHA, 0.14);
 }
 
 #[test]
 fn dialog_width_small_medium_large_pixels() {
-    assert_eq!(ui::DialogWidth::Small.pixels(px(16.)), px(512.));
-    assert_eq!(ui::DialogWidth::Medium.pixels(px(16.)), px(576.));
-    assert_eq!(ui::DialogWidth::Large.pixels(px(16.)), px(768.));
-}
-
-#[test]
-fn dialog_width_rounds_pixels_for_fractional_rem_sizes() {
-    assert_eq!(ui::DialogWidth::Small.pixels(px(13.3)), px(426.));
-    assert_eq!(ui::DialogWidth::Medium.pixels(px(13.3)), px(479.));
+    assert_eq!(ui::DialogWidth::Small.pixels(), px(480.));
+    assert_eq!(ui::DialogWidth::Medium.pixels(), px(540.));
+    assert_eq!(ui::DialogWidth::Large.pixels(), px(720.));
 }
 
 #[test]
@@ -1335,7 +1328,7 @@ fn dialog_metrics_keep_button_groups_and_title_spacing() {
     assert_eq!(metrics.padding_x, px(11.));
     assert_eq!(metrics.header_padding_top, px(11.));
     assert_eq!(metrics.header_padding_bottom, px(8.));
-    assert_eq!(metrics.section_gap, px(8.));
+    assert_eq!(metrics.section_gap, px(12.));
 }
 
 #[test]
@@ -1343,7 +1336,7 @@ fn dialog_metrics_keep_footer_and_button_gaps() {
     let metrics = ui::DIALOG_METRICS;
     assert_eq!(metrics.footer_padding_top, px(12.));
     assert_eq!(metrics.footer_padding_bottom, px(11.));
-    assert_eq!(metrics.button_gap, px(12.));
+    assert_eq!(metrics.button_gap, px(8.));
     assert_eq!(metrics.button_group_gap, px(20.));
     assert_eq!(metrics.title_icon_gap, px(8.));
 }

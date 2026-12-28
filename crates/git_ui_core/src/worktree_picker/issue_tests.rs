@@ -156,6 +156,27 @@ async fn create_now_says_that_it_detaches_head_and_where(cx: &mut TestAppContext
     });
     fixture.cx.run_until_parked();
 
+    fixture.cx.update(|window, _| window.refresh());
+    fixture.cx.run_until_parked();
+    let row = fixture
+        .cx
+        .debug_bounds_with_prefix("worktree-create-row: ")
+        .into_iter()
+        .next()
+        .map(|(_, bounds)| bounds)
+        .expect("the create row is painted");
+    assert_eq!(row.size.height, gpui::px(28.), "the create row is one line");
+    fixture
+        .cx
+        .simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+    fixture
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    fixture.cx.run_until_parked();
+    fixture.cx.update(|window, _| window.refresh());
+    fixture.cx.run_until_parked();
+
     let path = PathBuf::from(path!("/root/worktrees/project/spike/project"));
     let expected = format!(
         "worktree-create-outcome: Create Now: detached HEAD, no new branch · {}",
@@ -163,7 +184,7 @@ async fn create_now_says_that_it_detaches_head_and_where(cx: &mut TestAppContext
     );
     assert!(
         fixture.cx.debug_bounds(expected.leak()).is_some(),
-        "the create row does not say what Create Now does"
+        "the create row's tooltip says what Create Now does"
     );
 }
 

@@ -9,17 +9,19 @@ use git::{GitRemote, commit::ParsedCommitMessage};
 use git_ui_core::askpass_modal::AskPassModal;
 use git_ui_core::notifications::show_error_toast;
 use gpui::{
-    AbsoluteLength, App, Asset, Element, Entity, MouseButton, ParentElement, Pixels, Render,
-    ScrollHandle, StatefulInteractiveElement, Task, WeakEntity, Window, prelude::*,
+    AbsoluteLength, AnyElement, App, Asset, Element, Entity, FontWeight, MouseButton,
+    ParentElement, Pixels, Render, ScrollHandle, StatefulInteractiveElement, Task, WeakEntity,
+    Window, prelude::*,
 };
 use markdown::{Markdown, MarkdownElement};
 use notifications::status_toast::StatusToast;
 use project::git_store::{Repository, UnshallowState};
-use settings::Settings;
 use std::hash::Hash;
-use theme_settings::ThemeSettings;
 use time::{OffsetDateTime, UtcOffset};
-use ui::{Avatar, Chip, CopyButton, Divider, Tooltip, prelude::*, tooltip_container};
+use ui::{
+    Avatar, Banner, Chip, CopyButton, Divider, PRESSED_FILL_OPACITY, Severity, SurfaceMotion,
+    TOOLTIP_CURSOR_OFFSET, Tooltip, WithScrollbar, light_fill, prelude::*, strong_text,
+};
 use workspace::Workspace;
 
 #[derive(Clone, Debug)]
@@ -44,21 +46,23 @@ pub(crate) fn commit_tag_chips(tag_names: &[SharedString]) -> Option<impl IntoEl
         tag_names.split_at(tag_names.len().min(MAX_COMMIT_TOOLTIP_TAG_CHIPS));
 
     Some(
-        h_flex().max_w(relative(0.6)).gap_1().child(
-            h_flex()
-                .gap_1()
-                .min_w_0()
-                .children(
-                    visible_tags
-                        .iter()
-                        .map(|tag_name| Chip::new(tag_name.clone()).truncate()),
-                )
-                .when(!hidden_tags.is_empty(), |this| {
-                    let hidden_tags = hidden_tags.to_vec();
-                    this.child(Chip::new(format!("+{}", hidden_tags.len())).tooltip(
-                        Tooltip::element(move |_window, cx| {
+        h_flex()
+            .flex_none()
+            .max_w(relative(0.6))
+            .gap(px(4.))
+            .min_w_0()
+            .children(visible_tags.iter().map(|tag_name| {
+                Chip::new(tag_name.clone())
+                    .icon(IconName::TagLabel)
+                    .truncate()
+            }))
+            .when(!hidden_tags.is_empty(), |this| {
+                let hidden_tags = hidden_tags.to_vec();
+                this.child(
+                    Chip::new(format!("+{}", hidden_tags.len())).tooltip(Tooltip::element(
+                        move |_window, cx| {
                             v_flex()
-                                .gap_1()
+                                .gap(px(4.))
                                 .children(itertools::Itertools::intersperse_with(
                                     hidden_tags.iter().map(|tag_name| {
                                         Label::new(tag_name.clone())
@@ -69,15 +73,12 @@ pub(crate) fn commit_tag_chips(tag_names: &[SharedString]) -> Option<impl IntoEl
                                     || Divider::horizontal().into_any_element(),
                                 ))
                                 .into_any_element()
-                        }),
-                    ))
-                })
-                .child(Divider::vertical()),
-        ),
+                        },
+                    )),
+                )
+            }),
     )
 }
-
-const COMMIT_AVATAR_BORDER_WIDTH: Pixels = px(1.);
 
 pub struct CommitAvatar<'a> {
     sha: &'a SharedString,
@@ -118,12 +119,10 @@ impl<'a> CommitAvatar<'a> {
     }
 
     pub fn rendered_size(size: impl Into<AbsoluteLength>, window: &Window) -> Pixels {
-        size.into().to_pixels(window.rem_size()) + COMMIT_AVATAR_BORDER_WIDTH * 2.
+        size.into().to_pixels(window.rem_size())
     }
 
     pub fn render(&'a self, window: &mut Window, cx: &mut App) -> AnyElement {
-        let border_color = cx.theme().colors().border_variant;
-
         match self.avatar(window, cx) {
             None => {
                 let container_size = self.size.map(|size| Self::rendered_size(size, window));
@@ -132,19 +131,16 @@ impl<'a> CommitAvatar<'a> {
                     .when_some(container_size, |this, size| this.size(size))
                     .justify_center()
                     .rounded_full()
-                    .border(COMMIT_AVATAR_BORDER_WIDTH)
-                    .border_color(border_color)
-                    .bg(cx.theme().colors().element_disabled)
+                    .bg(light_fill(PRESSED_FILL_OPACITY, cx))
                     .child(
                         Icon::new(IconName::Person)
                             .color(Color::Muted)
-                            .size(IconSize::XSmall),
+                            .size(IconSize::Medium),
                     )
                     .into_any_element()
             }
             Some(avatar) => avatar
                 .when_some(self.size, |this, size| this.size(size))
-                .border_color(border_color)
                 .into_any_element(),
         }
     }
@@ -262,18 +258,12 @@ impl CommitTooltip {
         workspace: WeakEntity<Workspace>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let markdown = cx.new(|cx| {
-            Markdown::new(
-                commit
-                    .message
-                    .as_ref()
-                    .map(|message| message.message.clone())
-                    .unwrap_or_default(),
-                None,
-                None,
-                cx,
-            )
-        });
+        let markdown_source = commit
+            .message
+            .as_ref()
+            .map(|message| SharedString::from(message.body().to_string()))
+            .unwrap_or_default();
+        let markdown = cx.new(|cx| Markdown::new(markdown_source, None, None, cx));
         Self {
             commit,
             repository,
@@ -282,18 +272,124 @@ impl CommitTooltip {
             markdown,
         }
     }
+
+    fn render_message(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let text_color = cx.theme().colors().text;
+        let mut markdown_style = hover_markdown_style(window, cx);
+        markdown_style.base_text_style.color = text_color;
+        self.commit
+            .message
+            .as_ref()
+            .map(|message| {
+                v_flex()
+                    .gap(px(4.))
+                    .child(
+                        Label::new(message.subject().to_string())
+                            .weight(FontWeight::SEMIBOLD)
+                            .color(Color::Custom(strong_text(cx))),
+                    )
+                    .when(!message.body().is_empty(), |this| {
+                        this.child(
+                            MarkdownElement::new(self.markdown.clone(), markdown_style)
+                                .scroll_handle(self.scroll_handle.clone()),
+                        )
+                    })
+                    .into_any()
+            })
+            .unwrap_or_else(|| {
+                Label::new("<no commit message>")
+                    .color(Color::Placeholder)
+                    .into_any_element()
+            })
+    }
+
+    fn render_footer(
+        &self,
+        short_commit_id: SharedString,
+        full_sha: String,
+        absolute_timestamp: String,
+    ) -> impl IntoElement {
+        let pull_request = self
+            .commit
+            .message
+            .as_ref()
+            .and_then(|details| details.pull_request.clone());
+        let tag_names = self.commit.tag_names.clone();
+        let repo = self.repository.clone();
+        let workspace = self.workspace.clone();
+        let commit_summary = CommitSummary {
+            sha: self.commit.sha.clone(),
+            subject: self
+                .commit
+                .message
+                .as_ref()
+                .map_or(Default::default(), |message| {
+                    SharedString::from(message.subject().to_string())
+                }),
+            commit_timestamp: self.commit.commit_time.unix_timestamp(),
+            author_name: self.commit.author_name.clone(),
+            has_parent: false,
+        };
+        h_flex()
+            .w_full()
+            .pt(px(4.))
+            .gap(px(4.))
+            .child(
+                Label::new(absolute_timestamp)
+                    .size(LabelSize::Small)
+                    .color(Color::Placeholder),
+            )
+            .child(div().flex_1().min_w_0())
+            .children(commit_tag_chips(&tag_names))
+            .when_some(pull_request, |this, pr| {
+                this.child(
+                    Button::new("pull-request-button", format!("#{}", pr.number))
+                        .style(ButtonStyle::Ghost)
+                        .color(Color::Muted)
+                        .start_icon(
+                            Icon::new(IconName::PullRequest)
+                                .size(IconSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            cx.open_url(pr.url.as_str())
+                        }),
+                )
+            })
+            .child(
+                Button::new("commit-sha-button", short_commit_id)
+                    .style(ButtonStyle::Ghost)
+                    .color(Color::Muted)
+                    .start_icon(
+                        Icon::new(IconName::FileGit)
+                            .size(IconSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .on_click(move |_, window, cx| {
+                        CommitView::open(
+                            commit_summary.sha.to_string(),
+                            repo.downgrade(),
+                            workspace.clone(),
+                            None,
+                            None,
+                            window,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    }),
+            )
+            .child(CopyButton::new("copy-commit-sha", full_sha).tooltip_label("Copy SHA"))
+    }
 }
 
 impl Render for CommitTooltip {
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let avatar = CommitAvatar::from_commit_details(&self.commit).render(window, cx);
-
+        let avatar = CommitAvatar::from_commit_details(&self.commit)
+            .size(px(24.))
+            .render(window, cx);
         let author = self.commit.author_name.clone();
-
         let author_email = self.commit.author_email.clone();
-
         let short_commit_id = self
             .commit
             .sha
@@ -308,170 +404,74 @@ impl Render for CommitTooltip {
             local_offset,
             time_format::TimestampFormat::MediumAbsolute,
         );
-        let markdown_style = {
-            let style = hover_markdown_style(window, cx);
-            style
-        };
-
-        let message = self
-            .commit
-            .message
-            .as_ref()
-            .map(|_| {
-                MarkdownElement::new(self.markdown.clone(), markdown_style)
-                    .scroll_handle(self.scroll_handle.clone())
-                    .into_any()
-            })
-            .unwrap_or("<no commit message>".into_any());
-
-        let pull_request = self
-            .commit
-            .message
-            .as_ref()
-            .and_then(|details| details.pull_request.clone());
-        let tag_names = self.commit.tag_names.clone();
-
-        let ui_font_size = ThemeSettings::get_global(cx).ui_font_size(cx);
-        let message_max_height = window.line_height() * 12 + (ui_font_size / 0.4);
-        let repo = self.repository.clone();
-        let workspace = self.workspace.clone();
-        let commit_summary = CommitSummary {
-            sha: self.commit.sha.clone(),
-            subject: self
-                .commit
-                .message
-                .as_ref()
-                .map_or(Default::default(), |message| {
-                    message
-                        .message
-                        .split('\n')
-                        .next()
-                        .unwrap()
-                        .trim_end()
-                        .to_string()
-                        .into()
-                }),
-            commit_timestamp: self.commit.commit_time.unix_timestamp(),
-            author_name: self.commit.author_name.clone(),
-            has_parent: false,
-        };
+        let text_color = cx.theme().colors().text;
+        let message = self.render_message(window, cx);
         let boundary_notice = self
             .commit
             .boundary
             .then(|| {
-                shallow_boundary_notice(self.repository.clone(), self.workspace.clone(), window, cx)
+                shallow_boundary_notice(self.repository.clone(), self.workspace.clone(), px(8.), cx)
             })
             .flatten();
 
-        tooltip_container(cx, move |this, cx| {
-            this.occlude()
-                .on_mouse_move(|_, _, cx| cx.stop_propagation())
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    v_flex()
-                        .w(gpui::rems(30.))
-                        .child(
-                            h_flex()
-                                .pb_1()
-                                .gap_2()
-                                .overflow_x_hidden()
-                                .flex_wrap()
-                                .child(avatar)
-                                .child(author)
-                                .when(!author_email.is_empty(), |this| {
-                                    this.child(
-                                        div()
-                                            .text_color(cx.theme().colors().text_muted)
-                                            .child(author_email),
-                                    )
-                                })
-                                .border_b_1()
-                                .border_color(cx.theme().colors().border_variant),
+        let ui_font = theme::theme_settings(cx).ui_font(cx).clone();
+        let card = v_flex()
+            .w(px(440.))
+            .p(px(11.))
+            .gap(px(8.))
+            .popup_surface(cx)
+            .font(ui_font)
+            .text_ui(cx)
+            .text_color(text_color)
+            .occlude()
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .child(avatar)
+                    .child(
+                        Label::new(author)
+                            .color(Color::Custom(strong_text(cx)))
+                            .truncate()
+                            .flex_none(),
+                    )
+                    .when(!author_email.is_empty(), |this| {
+                        this.child(
+                            Label::new(author_email)
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder)
+                                .truncate(),
                         )
-                        .children(boundary_notice)
-                        .child(
-                            div()
-                                .id("inline-blame-commit-message")
-                                .track_scroll(&self.scroll_handle)
-                                .py_1p5()
-                                .max_h(message_max_height)
-                                .overflow_y_scroll()
-                                .child(message),
-                        )
-                        .child(
-                            h_flex()
-                                .text_color(cx.theme().colors().text_muted)
-                                .w_full()
-                                .justify_between()
-                                .pt_1()
-                                .gap_1()
-                                .flex_wrap()
-                                .border_t_1()
-                                .border_color(cx.theme().colors().border_variant)
-                                .child(absolute_timestamp)
-                                .child(
-                                    h_flex()
-                                        .gap_1()
-                                        .min_w_0()
-                                        .children(commit_tag_chips(&tag_names))
-                                        .when_some(pull_request, |this, pr| {
-                                            this.child(
-                                                Button::new(
-                                                    "pull-request-button",
-                                                    format!("#{}", pr.number),
-                                                )
-                                                .color(Color::Muted)
-                                                .start_icon(
-                                                    Icon::new(IconName::PullRequest)
-                                                        .size(IconSize::Small)
-                                                        .color(Color::Muted),
-                                                )
-                                                .on_click(move |_, _, cx| {
-                                                    cx.stop_propagation();
-                                                    cx.open_url(pr.url.as_str())
-                                                }),
-                                            )
-                                            .child(Divider::vertical())
-                                        })
-                                        .child(
-                                            Button::new(
-                                                "commit-sha-button",
-                                                short_commit_id.clone(),
-                                            )
-                                            .color(Color::Muted)
-                                            .start_icon(
-                                                Icon::new(IconName::FileGit)
-                                                    .size(IconSize::Small)
-                                                    .color(Color::Muted),
-                                            )
-                                            .on_click(
-                                                move |_, window, cx| {
-                                                    CommitView::open(
-                                                        commit_summary.sha.to_string(),
-                                                        repo.downgrade(),
-                                                        workspace.clone(),
-                                                        None,
-                                                        None,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                    cx.stop_propagation();
-                                                },
-                                            ),
-                                        )
-                                        .child(Divider::vertical())
-                                        .child(
-                                            CopyButton::new("copy-commit-sha", full_sha)
-                                                .tooltip_label("Copy SHA"),
-                                        ),
-                                ),
-                        ),
-                )
-        })
+                    }),
+            )
+            .children(boundary_notice)
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .child(
+                        div()
+                            .id("inline-blame-commit-message")
+                            .w_full()
+                            .track_scroll(&self.scroll_handle)
+                            .max_h(px(200.))
+                            .overflow_y_scroll()
+                            .child(message),
+                    )
+                    .vertical_scrollbar_for(&self.scroll_handle, window, cx),
+            )
+            .child(self.render_footer(short_commit_id, full_sha, absolute_timestamp));
+        let positioned = div().pl(px(8.)).pt(TOOLTIP_CURSOR_OFFSET).child(card);
+        SurfaceMotion::TOOLTIP.present("tooltip-motion", positioned, cx)
     }
 }
 
-fn blame_entry_timestamp(blame_entry: &BlameEntry, format: time_format::TimestampFormat) -> String {
+pub(crate) fn blame_entry_timestamp(
+    blame_entry: &BlameEntry,
+    format: time_format::TimestampFormat,
+) -> String {
     match blame_entry.author_offset_date_time() {
         Ok(timestamp) => {
             let local_offset = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
@@ -487,13 +487,32 @@ fn blame_entry_timestamp(blame_entry: &BlameEntry, format: time_format::Timestam
 }
 
 pub fn blame_entry_relative_timestamp(blame_entry: &BlameEntry) -> String {
-    blame_entry_timestamp(blame_entry, time_format::TimestampFormat::Relative)
+    match blame_entry.author_offset_date_time() {
+        Ok(timestamp) => {
+            let difference = time::OffsetDateTime::now_utc() - timestamp;
+            let minutes = difference.whole_minutes();
+            let hours = difference.whole_hours();
+            let days = difference.whole_days();
+            if minutes < 60 {
+                format!("{}m", minutes.max(1))
+            } else if hours < 24 {
+                format!("{hours}h")
+            } else if days < 7 {
+                format!("{days}d")
+            } else if days < 28 {
+                format!("{}w", days / 7)
+            } else {
+                format!("{}mo", (days / 30).max(1))
+            }
+        }
+        Err(_) => "Error parsing date".to_string(),
+    }
 }
 
 pub(crate) fn shallow_boundary_notice(
     repository: Entity<Repository>,
     workspace: WeakEntity<Workspace>,
-    window: &Window,
+    gap: Pixels,
     cx: &App,
 ) -> Option<impl IntoElement + use<>> {
     let unshallow_state = repository.read(cx).unshallow_state();
@@ -501,7 +520,6 @@ pub(crate) fn shallow_boundary_notice(
         return None;
     }
     let in_flight = unshallow_state == UnshallowState::InProgress;
-    let avatar_width = CommitAvatar::rendered_size(rems(1.), window);
     let can_fetch = workspace
         .read_with(cx, |workspace, cx| {
             !workspace.project().read(cx).is_via_collab()
@@ -509,62 +527,38 @@ pub(crate) fn shallow_boundary_notice(
         .unwrap_or(false);
     Some(
         v_flex()
-            .py_1()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
+            .flex_none()
+            .gap(gap)
             .child(
-                h_flex()
-                    .gap_2()
-                    .items_start()
+                Banner::new()
+                    .severity(Severity::Warning)
+                    .wrap_content(true)
                     .child(
-                        h_flex().w(avatar_width).justify_center().child(
-                            Icon::new(IconName::Warning)
-                                .size(IconSize::Small)
-                                .color(Color::Warning),
-                        ),
-                    )
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Label::new(
-                                "Shallow clone boundary: earlier history is missing, so these lines may come from an older commit.",
-                            )
-                            .size(LabelSize::Small)
-                            .line_height_style(LineHeightStyle::UiLabel),
-                        ),
+                        Label::new(
+                            "Shallow clone boundary: earlier history is missing, so these lines may come from an older commit.",
+                        )
+                        .size(LabelSize::Small),
                     ),
             )
             .when(can_fetch, |this| {
                 this.child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().w(avatar_width))
-                        .child(
-                            Button::new(
-                                "fetch-unshallow",
-                                if in_flight {
-                                    "Fetching…"
-                                } else {
-                                    "Fetch Missing History"
-                                },
+                    Button::new("fetch-unshallow", "Fetch Missing History")
+                        .style(ButtonStyle::Secondary)
+                        .loading(in_flight)
+                        .disabled(in_flight)
+                        .tooltip(Tooltip::text(
+                            "Run `git fetch --unshallow` to download the full history",
+                        ))
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            fetch_unshallow(
+                                repository.clone(),
+                                workspace.clone(),
+                                window,
+                                cx,
                             )
-                            .style(ButtonStyle::Outlined)
-                            .label_size(LabelSize::Small)
-                            .disabled(in_flight)
-                            .tooltip(Tooltip::text(
-                                "Run `git fetch --unshallow` to download the full history",
-                            ))
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                fetch_unshallow(
-                                    repository.clone(),
-                                    workspace.clone(),
-                                    window,
-                                    cx,
-                                )
-                                .detach_and_log_err(cx);
-                            }),
-                        ),
+                            .detach_and_log_err(cx);
+                        }),
                 )
             }),
     )

@@ -3,7 +3,8 @@ use std::rc::Rc;
 
 use gpui::{
     Action, AnyWindowHandle, Bounds, DismissEvent, DisplayId, Entity, EventEmitter, FocusHandle,
-    Focusable, TestAppContext, VisualTestContext, WindowHandle, WindowKind, point, px, size,
+    Focusable, Modifiers, MouseButton, MouseDownEvent, TestAppContext, VisualTestContext,
+    WindowHandle, WindowKind, point, px, size,
 };
 use project::{FakeFs, Project};
 use settings::SettingsStore;
@@ -18,7 +19,7 @@ use super::bounds::{
 };
 use super::{
     CloseDecision, CloseRequest, DialogOwner, DialogWindow, DialogWindowContent, DialogWindowShell,
-    DialogWindowSpec, open_dialog_window, window_options,
+    DialogWindowSpec, attach_window_drag, open_dialog_window, window_options,
 };
 
 const INITIAL: FrameSize = FrameSize {
@@ -539,15 +540,19 @@ fn dialog_window_options_describe_a_titled_resizable_window_that_cannot_be_minim
         },
     };
 
-    let options =
-        cx.update(|cx| window_options(&spec("merge_tool_test_options"), &planned, 28., cx));
+    let options = cx.update(|cx| window_options(&spec("merge_tool_test_options"), &planned, cx));
 
     let titlebar = options
         .titlebar
         .as_ref()
         .expect("the window has a titlebar");
     assert_eq!(titlebar.title, Some(SharedString::new_static("Conflicts")));
-    assert!(!titlebar.appears_transparent);
+    assert!(titlebar.appears_transparent);
+    assert_eq!(
+        titlebar.traffic_light_position,
+        Some(point(px(9.), px(12.)))
+    );
+    assert!(options.app_owns_titlebar_drag);
     assert!(options.is_resizable);
     assert!(options.is_movable);
     assert!(!options.is_minimizable);
@@ -557,7 +562,7 @@ fn dialog_window_options_describe_a_titled_resizable_window_that_cannot_be_minim
         options.window_bounds,
         Some(gpui::WindowBounds::Windowed(Bounds::new(
             point(px(10.), px(20.)),
-            size(px(600.), px(392.))
+            size(px(600.), px(420.))
         )))
     );
 }
@@ -924,4 +929,43 @@ async fn activating_the_owner_window_hands_the_activation_back_to_the_dialog_win
         active_window(cx),
         Some(AnyWindowHandle::from(dialog.window))
     );
+}
+
+struct DraggableTitleRow;
+
+impl Render for DraggableTitleRow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(attach_window_drag(
+            div()
+                .id("title-row")
+                .w(px(300.))
+                .h(px(40.))
+                .debug_selector(|| "dialog-window-title-row".into()),
+        ))
+    }
+}
+
+#[gpui::test]
+async fn double_clicking_the_title_row_zooms_the_dialog_window(cx: &mut TestAppContext) {
+    let window = cx.add_window(|_, _| DraggableTitleRow);
+    let handle = AnyWindowHandle::from(window);
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    visual.run_until_parked();
+    let center = visual
+        .debug_bounds("dialog-window-title-row")
+        .expect("the title row is rendered")
+        .center();
+    visual.simulate_click(center, Modifiers::none());
+    visual.simulate_event(MouseDownEvent {
+        position: center,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    visual.simulate_mouse_up(center, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    let (moves, double_clicks) = visual.cx.window_drag_requests(handle);
+    assert_eq!(moves, 0);
+    assert_eq!(double_clicks, 1);
 }

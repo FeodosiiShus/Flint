@@ -180,3 +180,35 @@ fn an_excerpt_shows_the_place_of_the_match() {
         "СЛОВО"
     );
 }
+
+#[gpui::test]
+async fn nothing_found_stays_while_the_conversations_are_searched(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let mut window = open(app_state, echo_agent(), cx);
+    let id = add_session(&window.view, Harness::Omp, "one", &mut window.cx);
+    window.draw();
+    keep_conversation(&mut window, id, &["a ripe apple"]);
+    window.press("cmd-shift-h");
+    window.type_text("zz");
+    assert!(says_nothing_found(&mut window));
+
+    let history = history(&mut window);
+    let editor = window
+        .cx
+        .update(|_, cx| history.read(cx).filter_editor.clone());
+    window
+        .cx
+        .update(|window, cx| editor.update(cx, |editor, cx| editor.set_text("zzz", window, cx)));
+    assert!(
+        says_nothing_found(&mut window),
+        "a search does not clear it"
+    );
+    window.cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert!(
+        window.bounds("agents-history-empty").is_some(),
+        "the message does not turn back into the loading row"
+    );
+}

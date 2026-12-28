@@ -1,6 +1,6 @@
 use gpui::Window;
-use gpui::{Pixels, Rems, Size};
-use ui::{Div, Styled, rems_from_px};
+use gpui::{Pixels, Rems, px};
+use ui::{Div, Styled};
 
 use crate::preview::Layout;
 
@@ -20,12 +20,6 @@ pub(crate) struct PositionAndShape {
     pub(crate) preview: Pixels,
 }
 
-impl PositionAndShape {
-    pub(crate) fn width(&self) -> Pixels {
-        self.right - self.left
-    }
-}
-
 macro_rules! relative_size {
     ($name:ident, $accessor:ident) => {
         /// Size type that is the sum of a relative size to the viewport and a
@@ -36,6 +30,7 @@ macro_rules! relative_size {
         pub struct $name {
             viewport_fraction: f32,
             rems: Rems,
+            pixels: Pixels,
         }
 
         impl From<Rems> for $name {
@@ -48,6 +43,7 @@ macro_rules! relative_size {
             pub const FULL: Self = Self {
                 viewport_fraction: 1.0,
                 rems: Rems::ZERO,
+                pixels: Pixels::ZERO,
             };
 
             pub const fn viewport(fraction: f32) -> Self {
@@ -56,6 +52,7 @@ macro_rules! relative_size {
                 Self {
                     viewport_fraction: fraction.clamp(0.0, 1.0),
                     rems: Rems::ZERO,
+                    pixels: Pixels::ZERO,
                 }
             }
 
@@ -63,18 +60,29 @@ macro_rules! relative_size {
                 Self {
                     viewport_fraction: 0.0,
                     rems: val,
+                    pixels: Pixels::ZERO,
+                }
+            }
+
+            pub const fn pixels(val: Pixels) -> Self {
+                Self {
+                    viewport_fraction: 0.0,
+                    rems: Rems::ZERO,
+                    pixels: val,
                 }
             }
 
             pub fn as_pixels(&self, window: &Window) -> Pixels {
                 self.viewport_fraction * window.viewport_size().$accessor
                     + self.rems * window.rem_size()
+                    + self.pixels
             }
 
             pub fn from_pixels(width: Pixels, window: &Window) -> Self {
                 Self {
                     viewport_fraction: width / window.viewport_size().$accessor,
                     rems: Rems::ZERO,
+                    pixels: Pixels::ZERO,
                 }
             }
 
@@ -82,13 +90,15 @@ macro_rules! relative_size {
             /// component. Used to derive a rems-based minimum from an initial
             /// size without needing a [`Window`].
             pub fn as_rems(&self) -> Option<Rems> {
-                (self.viewport_fraction == 0.0).then_some(self.rems)
+                (self.viewport_fraction == 0.0 && self.pixels == Pixels::ZERO).then_some(self.rems)
             }
 
             pub fn as_viewport_fraction(&self, window: &Window) -> ViewportFraction {
+                let axis = window.viewport_size().$accessor;
                 ViewportFraction(
                     self.viewport_fraction
-                        + self.rems * window.rem_size() / window.viewport_size().$accessor,
+                        + self.rems * window.rem_size() / axis
+                        + self.pixels / axis,
                 )
             }
         }
@@ -100,6 +110,7 @@ macro_rules! relative_size {
                 Self {
                     viewport_fraction: self.viewport_fraction + rhs.viewport_fraction,
                     rems: self.rems + rhs.rems,
+                    pixels: self.pixels + rhs.pixels,
                 }
             }
         }
@@ -111,6 +122,7 @@ macro_rules! relative_size {
                 Self {
                     viewport_fraction: self.viewport_fraction - rhs.viewport_fraction,
                     rems: self.rems - rhs.rems,
+                    pixels: self.pixels - rhs.pixels,
                 }
             }
         }
@@ -122,6 +134,7 @@ macro_rules! relative_size {
                 Self {
                     viewport_fraction: self.viewport_fraction,
                     rems: self.rems - rhs,
+                    pixels: self.pixels,
                 }
             }
         }
@@ -132,6 +145,7 @@ macro_rules! relative_size {
             fn div(mut self, rhs: f32) -> Self::Output {
                 self.viewport_fraction /= rhs;
                 self.rems = Rems(self.rems.0 / rhs);
+                self.pixels = self.pixels * (1.0 / rhs);
                 self
             }
         }
@@ -142,6 +156,7 @@ macro_rules! relative_size {
             fn mul(mut self, rhs: f32) -> Self::Output {
                 self.viewport_fraction *= rhs;
                 self.rems = Rems(self.rems.0 * rhs);
+                self.pixels = self.pixels * rhs;
                 self
             }
         }
@@ -151,7 +166,7 @@ macro_rules! relative_size {
 relative_size!(RelativeHeight, height);
 relative_size!(RelativeWidth, width);
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewportFraction(f32);
 
 impl ViewportFraction {
@@ -194,11 +209,69 @@ impl std::ops::Mul<f32> for ViewportFraction {
     }
 }
 
+const PREVIEW_RIGHT_WIDTH: Pixels = px(958.);
+const PREVIEW_RIGHT_HEIGHT: Pixels = px(418.);
+const PREVIEW_RIGHT_RESULTS_WIDTH: Pixels = px(439.);
+const PREVIEW_BELOW_WIDTH: Pixels = px(538.);
+const PREVIEW_BELOW_HEIGHT: Pixels = px(538.);
+const PREVIEW_HEIGHT_FRACTION: f32 = 0.4;
+const SHELL_PREVIEW_RIGHT_WIDTH: Pixels = px(1078.);
+const SHELL_PREVIEW_RIGHT_HEIGHT: Pixels = px(478.);
+const SHELL_PREVIEW_RIGHT_RESULTS_WIDTH: Pixels = px(599.);
+const SHELL_PREVIEW_BELOW_WIDTH: Pixels = px(638.);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum PreviewSize {
+    ViewportFraction(ViewportFraction),
+    Pixels(Pixels),
+}
+
+impl PreviewSize {
+    pub(crate) const ZERO: Self = Self::ViewportFraction(ViewportFraction::ZERO);
+
+    #[cfg(test)]
+    pub(crate) fn raw(self) -> f32 {
+        match self {
+            Self::ViewportFraction(fraction) => fraction.raw(),
+            Self::Pixels(_) => 0.0,
+        }
+    }
+
+    fn width_as_pixels(self, window: &Window) -> Pixels {
+        match self {
+            Self::ViewportFraction(fraction) => fraction.width_as_pixels(window),
+            Self::Pixels(pixels) => pixels,
+        }
+    }
+
+    fn height_as_pixels(self, window: &Window) -> Pixels {
+        match self {
+            Self::ViewportFraction(fraction) => fraction.height_as_pixels(window),
+            Self::Pixels(pixels) => pixels,
+        }
+    }
+
+    pub(crate) fn as_viewport_fraction(
+        self,
+        layout: Option<Layout>,
+        window: &Window,
+    ) -> ViewportFraction {
+        match self {
+            Self::ViewportFraction(fraction) => fraction,
+            Self::Pixels(pixels) => match layout {
+                Some(Layout::Right) => ViewportFraction::from_width_pixels(pixels, window),
+                Some(Layout::Below) => ViewportFraction::from_height_pixels(pixels, window),
+                Some(Layout::Hidden) | None => ViewportFraction::ZERO,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Centered {
     pub(crate) width: RelativeWidth,
     pub(crate) height: RelativeHeight,
-    pub(crate) preview_size: ViewportFraction,
+    pub(crate) preview_size: PreviewSize,
 }
 
 impl Centered {
@@ -209,7 +282,41 @@ impl Centered {
         Centered {
             width: RelativeWidth::rems(crate::DEFAULT_MODAL_WIDTH),
             height: RelativeHeight::rems(crate::DEFAULT_MODAL_MAX_HEIGHT),
-            preview_size: ViewportFraction::ZERO,
+            preview_size: PreviewSize::ZERO,
+        }
+    }
+
+    pub(crate) fn right() -> Self {
+        Centered {
+            width: RelativeWidth::pixels(PREVIEW_RIGHT_WIDTH),
+            height: RelativeHeight::pixels(PREVIEW_RIGHT_HEIGHT),
+            preview_size: PreviewSize::Pixels(PREVIEW_RIGHT_WIDTH - PREVIEW_RIGHT_RESULTS_WIDTH),
+        }
+    }
+
+    pub(crate) fn below() -> Self {
+        Centered {
+            width: RelativeWidth::pixels(PREVIEW_BELOW_WIDTH),
+            height: RelativeHeight::pixels(PREVIEW_BELOW_HEIGHT),
+            preview_size: PreviewSize::Pixels(PREVIEW_BELOW_HEIGHT * PREVIEW_HEIGHT_FRACTION),
+        }
+    }
+
+    pub(crate) fn shell_right() -> Self {
+        Centered {
+            width: RelativeWidth::pixels(SHELL_PREVIEW_RIGHT_WIDTH),
+            height: RelativeHeight::pixels(SHELL_PREVIEW_RIGHT_HEIGHT),
+            preview_size: PreviewSize::Pixels(
+                SHELL_PREVIEW_RIGHT_WIDTH - SHELL_PREVIEW_RIGHT_RESULTS_WIDTH,
+            ),
+        }
+    }
+
+    pub(crate) fn shell_below() -> Self {
+        Centered {
+            width: RelativeWidth::pixels(SHELL_PREVIEW_BELOW_WIDTH),
+            height: RelativeHeight::pixels(PREVIEW_BELOW_HEIGHT),
+            preview_size: PreviewSize::Pixels(PREVIEW_BELOW_HEIGHT * PREVIEW_HEIGHT_FRACTION),
         }
     }
 }
@@ -224,14 +331,20 @@ pub(crate) enum Shape {
     HorizontallyCentered(Centered),
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MinimumSize {
+    pub(crate) width: RelativeWidth,
+    pub(crate) height: RelativeHeight,
+}
+
 #[derive(Debug)]
 pub struct SizeBounds {
     pub(crate) max_width: RelativeWidth,
     pub(crate) max_height: RelativeHeight,
-    pub(crate) min_results: Size<Rems>,
+    pub(crate) min_results: MinimumSize,
     /// Minimum size of the preview pane. Along the split axis this only needs to
     /// be large enough to grab the divider and shrink it back.
-    pub(crate) min_preview: Size<Rems>,
+    pub(crate) min_preview: MinimumSize,
 }
 
 impl Default for SizeBounds {
@@ -241,13 +354,13 @@ impl Default for SizeBounds {
             // Modals are placed at 5 rems from the top we also do not want them to go
             // over the lower bar so clear another 5 rems there.
             max_height: (RelativeHeight::FULL - Rems(10.0)) * 0.95,
-            min_results: Size {
-                width: rems_from_px(280_f32),
-                height: rems_from_px(320_f32),
+            min_results: MinimumSize {
+                width: RelativeWidth::pixels(px(280.)),
+                height: RelativeHeight::pixels(px(320.)),
             },
-            min_preview: Size {
-                width: rems_from_px(128_f32),
-                height: rems_from_px(96_f32),
+            min_preview: MinimumSize {
+                width: RelativeWidth::pixels(px(128.)),
+                height: RelativeHeight::pixels(px(96.)),
             },
         }
     }
@@ -258,9 +371,8 @@ impl SizeBounds {
     /// results and preview minimums (they stack along the split axis and share
     /// the cross axis).
     fn min_width(&self, layout: Option<Layout>, window: &Window) -> Pixels {
-        let rem = window.rem_size();
-        let results = self.min_results.width * rem;
-        let preview = self.min_preview.width * rem;
+        let results = self.min_results.width.as_pixels(window);
+        let preview = self.min_preview.width.as_pixels(window);
         match layout {
             Some(Layout::Right) => results + preview,
             Some(Layout::Below) => results.max(preview),
@@ -270,9 +382,8 @@ impl SizeBounds {
 
     /// Minimum total picker height for the given layout. See [`Self::min_width`].
     fn min_height(&self, layout: Option<Layout>, window: &Window) -> Pixels {
-        let rem = window.rem_size();
-        let results = self.min_results.height * rem;
-        let preview = self.min_preview.height * rem;
+        let results = self.min_results.height.as_pixels(window);
+        let preview = self.min_preview.height.as_pixels(window);
         match layout {
             Some(Layout::Below) => results + preview,
             Some(Layout::Right) => results.max(preview),
@@ -367,17 +478,16 @@ impl SizeBounds {
         layout: Option<Layout>,
         window: &Window,
     ) {
-        let rem = window.rem_size();
         let (total, min_preview, min_results) = match layout {
             Some(Layout::Right) => (
                 working.right - working.left,
-                self.min_preview.width * rem,
-                self.min_results.width * rem,
+                self.min_preview.width.as_pixels(window),
+                self.min_results.width.as_pixels(window),
             ),
             Some(Layout::Below) => (
                 working.bottom - working.top,
-                self.min_preview.height * rem,
-                self.min_results.height * rem,
+                self.min_preview.height.as_pixels(window),
+                self.min_results.height.as_pixels(window),
             ),
             Some(Layout::Hidden) | None => return,
         };
@@ -385,14 +495,12 @@ impl SizeBounds {
         working.preview = working.preview.clamp(min_preview, max_preview);
     }
 
-    pub(crate) fn would_clamp_width_if_horizontal(&self, shape: &Shape, window: &Window) -> bool {
-        let min_width = self.min_width(Some(Layout::Right), window);
-
-        let unbounded_width = shape
-            .picker_position_and_size(Some(Layout::Right), window)
-            .width();
-
-        unbounded_width <= min_width
+    pub(crate) fn would_clamp_width_if_horizontal(
+        &self,
+        right_default_width: Pixels,
+        window: &Window,
+    ) -> bool {
+        window.viewport_size().width < right_default_width + px(64.)
     }
 
     /// Clamps a whole picker rect (results + preview) into bounds: the total size
@@ -464,22 +572,6 @@ impl Shape {
         pos
     }
 
-    pub(crate) fn results_position_and_size(
-        &self,
-        layout: Layout,
-        bounds: &SizeBounds,
-        window: &Window,
-    ) -> PositionAndShape {
-        let mut pos = self.clamped_position_and_size(Some(layout), bounds, window);
-
-        match layout {
-            Layout::Below => pos.bottom -= pos.preview,
-            Layout::Right => pos.right -= pos.preview,
-            Layout::Hidden => (),
-        }
-        pos
-    }
-
     pub(crate) fn preview_position_and_size(
         &self,
         layout: Layout,
@@ -537,6 +629,20 @@ impl Shape {
         }
     }
 
+    pub(crate) fn width(
+        &self,
+        layout: impl Into<Option<Layout>>,
+        bounds: &SizeBounds,
+        window: &Window,
+    ) -> Pixels {
+        let layout = layout.into();
+        let full = self.clamped_position_and_size(layout, bounds, window);
+        match layout {
+            Some(Layout::Right) => (full.right - full.left) - full.preview,
+            _ => full.right - full.left,
+        }
+    }
+
     pub(crate) fn results_max_height(
         &self,
         bounds: &SizeBounds,
@@ -571,16 +677,6 @@ impl Shape {
         div.h(self.height(layout, bounds, window))
     }
 
-    pub(crate) fn results_height(
-        &self,
-        layout: Layout,
-        bounds: &SizeBounds,
-        window: &Window,
-    ) -> Pixels {
-        let pos = self.results_position_and_size(layout, bounds, window);
-        pos.bottom - pos.top
-    }
-
     pub(crate) fn preview_width(
         &self,
         layout: Layout,
@@ -607,11 +703,16 @@ impl Shape {
         window: &Window,
     ) -> Centered {
         use Layout as Pl;
-        let preview_size = match layout.into() {
-            Some(Pl::Below) => ViewportFraction::from_height_pixels(pos.preview, window),
-            Some(Pl::Right) => ViewportFraction::from_width_pixels(pos.preview, window),
-            Some(Pl::Hidden) | None => ViewportFraction::ZERO,
-        };
+        let preview_size =
+            match layout.into() {
+                Some(Pl::Below) => PreviewSize::ViewportFraction(
+                    ViewportFraction::from_height_pixels(pos.preview, window),
+                ),
+                Some(Pl::Right) => PreviewSize::ViewportFraction(
+                    ViewportFraction::from_width_pixels(pos.preview, window),
+                ),
+                Some(Pl::Hidden) | None => PreviewSize::ZERO,
+            };
 
         Centered {
             width: RelativeWidth::from_pixels(pos.right - pos.left, window),
@@ -644,30 +745,16 @@ impl Shape {
         }
     }
 
-    pub(crate) fn center_divider(&mut self, layout: Layout, window: &Window) {
-        if let Shape::HorizontallyCentered(Centered {
-            width,
-            height,
-            preview_size,
-        }) = self
-        {
-            let total = match layout {
-                Layout::Right => width.as_viewport_fraction(window),
-                Layout::Below => height.as_viewport_fraction(window),
-                Layout::Hidden => return,
-            };
-            *preview_size = total * 0.5;
+    pub(crate) fn reset_preview_size(&mut self, default: &Centered) {
+        if let Shape::HorizontallyCentered(Centered { preview_size, .. }) = self {
+            *preview_size = default.preview_size;
         }
     }
 }
 
 impl Default for Centered {
     fn default() -> Self {
-        Centered {
-            width: RelativeWidth::viewport(0.6),
-            height: RelativeHeight::viewport(0.6),
-            preview_size: ViewportFraction::fraction(0.3),
-        }
+        Centered::right()
     }
 }
 

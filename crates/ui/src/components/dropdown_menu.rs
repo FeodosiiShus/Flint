@@ -1,8 +1,54 @@
 use gpui::{AnyView, Entity, Role};
 
-use crate::{ButtonLike, ContextMenu, PopoverMenu, TOOLBAR_ICON_SIDE, exact_icon_size, prelude::*};
+use crate::{ButtonLike, ContextMenu, IconName, IconSize, PopoverMenu, prelude::*};
 
 use super::PopoverMenuHandle;
+
+const TRIGGER_PADDING: Pixels = px(8.);
+const TRIGGER_GAP: Pixels = px(8.);
+
+fn dropdown_chevron(color: Color) -> impl IntoElement {
+    h_flex()
+        .flex_none()
+        .debug_selector(|| format!("ICON-{:?}", IconName::ChevronUpDown))
+        .child(
+            Icon::new(IconName::ChevronUpDown)
+                .size(IconSize::Medium)
+                .color(color),
+        )
+}
+
+fn dropdown_trigger_with(
+    id: impl Into<ElementId>,
+    label: impl IntoElement,
+    chevron_color: Color,
+) -> ButtonLike {
+    ButtonLike::new(id)
+        .style(ButtonStyle::Field)
+        .size(ButtonSize::Medium)
+        .horizontal_padding(TRIGGER_PADDING, TRIGGER_PADDING)
+        .child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .justify_between()
+                .gap(TRIGGER_GAP)
+                // A full-width button centres its text; the value stands at the left.
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_left()
+                        .child(label),
+                )
+                .child(dropdown_chevron(chevron_color)),
+        )
+}
+
+pub fn dropdown_trigger(id: impl Into<ElementId>, label: impl Into<SharedString>) -> ButtonLike {
+    dropdown_trigger_with(id, Label::new(label.into()).truncate(), Color::Muted)
+}
 
 enum LabelKind {
     Text(SharedString),
@@ -118,21 +164,14 @@ impl Disableable for DropdownMenu {
 }
 
 impl RenderOnce for DropdownMenu {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let full_width = self.full_width;
-        let arrow_color = if self.disabled {
-            cx.theme().colors().icon_disabled
+        let disabled = self.disabled;
+        let chevron_color = if disabled {
+            Color::Disabled
         } else {
-            cx.theme().colors().icon
+            Color::Muted
         };
-        let arrow = h_flex()
-            .flex_none()
-            .debug_selector(|| format!("ICON-{:?}", IconName::ChevronDown))
-            .child(
-                Icon::new(IconName::ChevronDown)
-                    .size(exact_icon_size(TOOLBAR_ICON_SIDE, window.rem_size()))
-                    .color(Color::Custom(arrow_color)),
-            );
         let handle = self.handle.unwrap_or_default();
         let expanded = handle.is_deployed();
         let aria_value = self.aria_value.clone().or_else(|| match &self.label {
@@ -141,12 +180,15 @@ impl RenderOnce for DropdownMenu {
         });
         let aria_description = self.aria_description.clone();
         let label = match self.label {
-            LabelKind::Text(text) => Label::new(text).truncate().into_any_element(),
+            LabelKind::Text(text) => Label::new(text)
+                .when(disabled, |this| this.color(Color::Disabled))
+                .truncate()
+                .into_any_element(),
             LabelKind::Element(element) => element,
         };
         let show_handle = handle.clone();
         let hide_handle = handle.clone();
-        let trigger = ButtonLike::new(self.id.clone())
+        let trigger = dropdown_trigger_with(self.id.clone(), label, chevron_color)
             .aria_role(Role::ComboBox)
             .when_some(self.aria_label, |this, label| this.aria_label(label))
             .when_some(aria_description, |this, description| {
@@ -154,26 +196,15 @@ impl RenderOnce for DropdownMenu {
             })
             .when_some(aria_value, |this, value| this.aria_value(value))
             .aria_expanded(expanded)
-            .style(ButtonStyle::Field)
-            .size(ButtonSize::Medium)
             .when(full_width, |this| this.full_width())
             .when_some(self.tab_index, |this, tab_index| this.tab_index(tab_index))
-            .disabled(self.disabled)
+            .disabled(disabled)
             .on_a11y_action(gpui::accesskit::Action::Expand, move |_, window, cx| {
                 show_handle.show(window, cx);
             })
             .on_a11y_action(gpui::accesskit::Action::Collapse, move |_, _window, cx| {
                 hide_handle.hide(cx);
-            })
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .justify_between()
-                    .gap_1p5()
-                    .child(div().flex_1().min_w_0().overflow_hidden().child(label))
-                    .child(arrow),
-            );
+            });
 
         // When the menu opens, move the selection to the current value (or the
         // first item) so assistive technology announces a meaningful item
@@ -197,12 +228,7 @@ impl RenderOnce for DropdownMenu {
             popover = popover.trigger(trigger);
         }
 
-        popover
-            .attach(gpui::Anchor::BottomLeft)
-            .offset(gpui::Point {
-                x: px(0.),
-                y: px(0.),
-            })
+        popover.attach(gpui::Anchor::BottomLeft)
     }
 }
 
@@ -269,7 +295,8 @@ impl Component for DropdownMenu {
                             DropdownMenu::new("full-width", "Full Width Dropdown", menu.clone())
                                 .full_width(true)
                                 .into_any_element(),
-                        ),
+                        )
+                        .width(px(320.)),
                     ],
                 ),
                 example_group_with_title(

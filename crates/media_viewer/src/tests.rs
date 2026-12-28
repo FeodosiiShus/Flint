@@ -41,6 +41,26 @@ const FAILED_VIDEO_MESSAGE: &str = "Could not play this video.";
 const VIDEO_DURATION: f64 = 100.0;
 const INITIAL_VIDEO_TIME: f64 = 10.0;
 
+fn png_bytes(width: u32, height: u32, color: [u8; 4]) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(width, height, image::Rgba(color))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("a png can be written");
+    bytes.into_inner()
+}
+
+fn painted_checkerboards(cx: &mut VisualTestContext) -> Vec<gpui::Bounds<gpui::Pixels>> {
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| format!("{:?}", quad.background).starts_with("Checkerboard"))
+            .map(|quad| quad.bounds.map(|side| px(side.as_f32() / scale)))
+            .collect()
+    })
+}
+
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let settings_store = SettingsStore::test(cx);
@@ -609,6 +629,94 @@ async fn image_preview_renders_in_an_editor_tab_without_opening_external_app(
 }
 
 #[gpui::test]
+async fn a_transparent_picture_draws_one_checkerboard_quad_in_its_bounds(cx: &mut TestAppContext) {
+    let transparent = png_bytes(40, 20, [0, 0, 0, 0]);
+    let opaque = png_bytes(40, 20, [255, 255, 255, 255]);
+    let (workspace, _project, worktree_id, cx) = open_workspace(
+        cx,
+        json!({ "clear.png": "", "solid.png": "" }),
+        &[
+            ("/root/clear.png", &transparent),
+            ("/root/solid.png", &opaque),
+        ],
+    )
+    .await;
+
+    let _clear = open_path(&workspace, worktree_id, "clear.png", false, cx).await;
+    draw_window(cx);
+    draw_window(cx);
+    draw_window(cx);
+    let checkered = painted_checkerboards(cx);
+    assert_eq!(checkered.len(), 1);
+    assert_eq!(checkered[0].size, size(px(40.), px(20.)));
+
+    let pane = active_pane(&workspace, cx);
+    focus_pane(&pane, cx);
+    dispatch_pane_action(pane::CloseActiveItem::default(), cx);
+    let _solid = open_path(&workspace, worktree_id, "solid.png", false, cx).await;
+    draw_window(cx);
+    draw_window(cx);
+    draw_window(cx);
+    assert!(painted_checkerboards(cx).is_empty());
+}
+
+#[gpui::test]
+async fn a_tall_picture_is_limited_to_the_pane(cx: &mut TestAppContext) {
+    let tall = png_bytes(40, 4000, [255, 255, 255, 255]);
+    let (workspace, _project, worktree_id, cx) =
+        open_workspace(cx, json!({ "tall.png": "" }), &[("/root/tall.png", &tall)]).await;
+
+    let _tall = open_path(&workspace, worktree_id, "tall.png", false, cx).await;
+    draw_window(cx);
+    draw_window(cx);
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let preview = cx
+        .debug_bounds("image-preview")
+        .expect("the tall picture is shown");
+    assert!(
+        preview.size.height <= viewport.height - px(32.),
+        "the tall picture is limited to the pane: {preview:?} in {viewport:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_broken_picture_offers_the_shared_empty_state_action(cx: &mut TestAppContext) {
+    init_test(cx);
+    let directory = tempfile::tempdir().expect("a temporary folder");
+    let path = directory.path().join("broken.png");
+    std::fs::write(&path, b"this is not an image").expect("the file can be written");
+    let (_view, cx) = cx.add_window_view(move |_, cx| ImageView::for_file(path, cx));
+    draw_window(cx);
+    draw_window(cx);
+
+    assert!(cx.debug_bounds("image-error").is_some());
+    let action = cx
+        .debug_bounds("EMPTY_STATE-action")
+        .expect("the picture error offers opening with the default app");
+    cx.simulate_click(action.center(), Modifiers::none());
+    cx.run_until_parked();
+    let opened = cx.opened_with_system();
+    assert_eq!(opened.len(), 1);
+    assert!(opened[0].ends_with("broken.png"));
+}
+
+#[gpui::test]
+async fn a_transparent_file_picture_draws_one_checkerboard_quad(cx: &mut TestAppContext) {
+    init_test(cx);
+    let directory = tempfile::tempdir().expect("a temporary folder");
+    let path = directory.path().join("clear.png");
+    std::fs::write(&path, png_bytes(40, 20, [0, 0, 0, 0])).expect("the file can be written");
+    let (_view, cx) = cx.add_window_view(move |_, cx| ImageView::for_file(path, cx));
+    draw_window(cx);
+    draw_window(cx);
+    draw_window(cx);
+
+    let checkered = painted_checkerboards(cx);
+    assert_eq!(checkered.len(), 1);
+    assert_eq!(checkered[0].size, size(px(40.), px(20.)));
+}
+
+#[gpui::test]
 async fn image_tabs_preview_pin_close_and_split(cx: &mut TestAppContext) {
     let (workspace, _project, worktree_id, cx) = open_workspace(
         cx,
@@ -861,6 +969,66 @@ async fn video_controls_play_pause_and_seek_with_fake_backend(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn ready_video_plays_without_duration_and_seeks_once_duration_is_known(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, _project, worktree_id, cx) =
+        open_workspace(cx, json!({ "clip.mp4": "" }), &[]).await;
+    let view = open_path(&workspace, worktree_id, "clip.mp4", false, cx)
+        .await
+        .downcast::<VideoView>()
+        .expect("active item is a VideoView");
+    let (backend, state) = FakeVideoBackend::ready();
+    state.borrow_mut().duration = None;
+    view.update(cx, |view, cx| {
+        view.replace_backend(Box::new(backend), cx);
+    });
+    draw_window(cx);
+
+    let play_bounds = cx
+        .debug_bounds("video-play-pause")
+        .expect("play/pause control is rendered");
+    cx.simulate_click(play_bounds.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        state.borrow().playing,
+        "Play starts without a known duration"
+    );
+    assert_eq!(state.borrow().plays, 1);
+
+    draw_window(cx);
+    let seek_bounds = cx.debug_bounds("video-seek").expect("seek bar is rendered");
+    cx.simulate_click(
+        Point::new(
+            seek_bounds.origin.x + seek_bounds.size.width * 0.5,
+            seek_bounds.center().y,
+        ),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(
+        state.borrow().seeks.is_empty(),
+        "seeking stays off until the duration is known"
+    );
+
+    state.borrow_mut().duration = Some(VIDEO_DURATION);
+    draw_window(cx);
+    let seek_bounds = cx
+        .debug_bounds("video-seek")
+        .expect("seek bar is rendered after the duration is known");
+    cx.simulate_click(
+        Point::new(
+            seek_bounds.origin.x + seek_bounds.size.width * 0.5,
+            seek_bounds.center().y,
+        ),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert_eq!(state.borrow().seeks.len(), 1);
+    assert_seek_approx(state.borrow().seeks[0], VIDEO_DURATION * 0.5);
+}
+
+#[gpui::test]
 async fn failed_video_shows_error_and_controls_without_opening_external_app(
     cx: &mut TestAppContext,
 ) {
@@ -887,7 +1055,7 @@ async fn failed_video_shows_error_and_controls_without_opening_external_app(
     draw_window(cx);
 
     assert!(cx.debug_bounds("video-error").is_some());
-    assert!(cx.debug_bounds("video-open-with-system").is_some());
+    assert!(cx.debug_bounds("EMPTY_STATE-action").is_some());
     assert!(cx.debug_bounds("video-play-pause").is_some());
     assert!(cx.debug_bounds("video-seek").is_some());
     assert!(cx.debug_bounds("video-time").is_some());
@@ -910,7 +1078,7 @@ async fn failed_video_shows_error_and_controls_without_opening_external_app(
     assert!(cx.opened_with_system().is_empty());
 
     let open_bounds = cx
-        .debug_bounds("video-open-with-system")
+        .debug_bounds("EMPTY_STATE-action")
         .expect("failed video offers opening with the default app");
     cx.simulate_click(open_bounds.center(), Modifiers::none());
     cx.run_until_parked();
@@ -944,7 +1112,7 @@ async fn a_program_behind_a_video_link_is_shown_in_its_folder_instead_of_opened(
     view.update(cx, |view, cx| view.replace_backend(Box::new(backend), cx));
     draw_window(cx);
     let button = cx
-        .debug_bounds("video-open-with-system")
+        .debug_bounds("EMPTY_STATE-action")
         .expect("failed video offers opening with the default app");
     cx.simulate_click(button.center(), Modifiers::none());
     cx.run_until_parked();

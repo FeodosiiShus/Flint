@@ -146,6 +146,18 @@ resolved_attach_case!(
 );
 
 #[test]
+fn popover_menu_side_anchors_offset_the_menu_away_from_the_attach_point() {
+    assert_eq!(
+        menu().anchor(Anchor::LeftCenter).resolved_offset(),
+        point(px(4.), px(0.))
+    );
+    assert_eq!(
+        menu().anchor(Anchor::RightCenter).resolved_offset(),
+        point(px(-4.), px(0.))
+    );
+}
+
+#[test]
 fn popover_menu_explicit_attach_wins_over_anchor_mapping() {
     let menu = menu().anchor(Anchor::TopLeft).attach(Anchor::TopRight);
     assert_eq!(menu.resolved_attach(), Anchor::TopRight);
@@ -389,6 +401,54 @@ fn left_side_when_cramped_opens_left_near_the_right_edge_and_right_elsewhere(
             }
         }
     }
+}
+
+struct SideAnchorHost {
+    trigger_left: Pixels,
+    handle: PopoverMenuHandle<TestPopoverMenu>,
+}
+
+impl Render for SideAnchorHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().relative().child(
+            div()
+                .absolute()
+                .top(px(100.))
+                .left(self.trigger_left)
+                .debug_selector(|| "side-anchor-trigger".to_string())
+                .child(
+                    PopoverMenu::new("side-anchor-menu")
+                        .with_handle(self.handle.clone())
+                        .anchor(Anchor::LeftCenter)
+                        .menu(|_, cx| Some(cx.new(|cx| TestPopoverMenu(cx.focus_handle()))))
+                        .trigger(Button::new("open-side-anchor-menu", "Open")),
+                ),
+        )
+    }
+}
+
+#[gpui::test]
+fn a_left_center_anchor_opens_the_menu_four_pixels_right_of_the_trigger(cx: &mut TestAppContext) {
+    init_test_theme(cx);
+    let (host, visual_cx) = cx.add_window_view(|_, _| SideAnchorHost {
+        trigger_left: px(300.),
+        handle: PopoverMenuHandle::default(),
+    });
+    draw(visual_cx);
+    let trigger = visual_cx
+        .debug_bounds("side-anchor-trigger")
+        .expect("the trigger is painted");
+    let handle = visual_cx.read(|cx| host.read(cx).handle.clone());
+    visual_cx.update(|window, cx| handle.show(window, cx));
+    draw(visual_cx);
+    draw(visual_cx);
+    let menu = visual_cx
+        .debug_bounds("test-popover-menu")
+        .expect("the menu is painted");
+    assert!(
+        (menu.left() - (trigger.left() + px(4.))).abs() <= px(1.),
+        "the menu is not 4 px from the trigger: menu {menu:?}, trigger {trigger:?}"
+    );
 }
 
 #[gpui::test]

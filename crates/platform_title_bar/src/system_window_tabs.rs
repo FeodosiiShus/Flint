@@ -1,15 +1,15 @@
 use settings::{Settings, SettingsStore};
 
 use gpui::{
-    AnyWindowHandle, Context, InteractiveElement, MouseButton, ParentElement, ScrollHandle, Styled,
-    SystemWindowTab, SystemWindowTabController, Window, WindowId, actions, canvas, div,
+    AnyWindowHandle, Context, DismissEvent, InteractiveElement, MouseButton, ParentElement,
+    ScrollHandle, Styled, Subscription, SystemWindowTab, SystemWindowTabController, Window,
+    WindowId, actions, canvas, div,
 };
 
-use theme_settings::ThemeSettings;
 use ui::{
-    CloseButton, CloseButtonSize, Color, ContextMenu, DynamicSpacing, IconButton, IconName,
-    IconSize, Label, LabelSize, StyledSurface as _, Tab, ToolbarWidgetColors, h_flex, prelude::*,
-    right_click_menu,
+    CloseButton, CloseButtonSize, ContextMenu, GLASS_RADIUS_MEDIUM, IconButton, IconName, Label,
+    PILL_TAB_GAP, PILL_TAB_HEIGHT, PillTab, StyledSurface as _, TAB_ROW_HEIGHT, TabCloseSlot,
+    h_flex, pill_tab_label_color, prelude::*, right_click_menu, tab_row_button,
 };
 use workspace::{
     CloseWindow, ItemSettings, Workspace, WorkspaceSettings,
@@ -26,6 +26,13 @@ actions!(
     ]
 );
 
+const WINDOW_TABS_EDGE_PADDING: Pixels = px(6.);
+const WINDOW_TAB_MIN_WIDTH: Pixels = px(160.);
+const WINDOW_TAB_PADDING: Pixels = px(28.);
+const WINDOW_TAB_CLOSE_SLOT_SIDE: Pixels = px(10.);
+const WINDOW_TAB_CLOSE_NUDGE: Pixels = px(-1.);
+const WINDOW_TAB_GROUP: &str = "tab";
+
 #[derive(Clone)]
 pub struct DraggedWindowTab {
     pub id: WindowId,
@@ -40,6 +47,7 @@ pub struct SystemWindowTabs {
     tab_bar_scroll_handle: ScrollHandle,
     measured_tab_width: Pixels,
     last_dragged_tab: Option<DraggedWindowTab>,
+    menu_tab: Option<(WindowId, Subscription)>,
 }
 
 impl SystemWindowTabs {
@@ -48,6 +56,7 @@ impl SystemWindowTabs {
             tab_bar_scroll_handle: ScrollHandle::new(),
             measured_tab_width: px(0.),
             last_dragged_tab: None,
+            menu_tab: None,
         }
     }
 
@@ -152,36 +161,57 @@ impl SystemWindowTabs {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let entity = cx.entity();
+        let menu_entity = entity.clone();
         let settings = ItemSettings::get_global(cx);
-        let close_side = &settings.close_position;
+        let close_position = &settings.close_position;
         let show_close_button = &settings.show_close_button;
 
-        let rem_size = window.rem_size();
-        let width = self.measured_tab_width.max(rem_size * 10);
+        let width = self.measured_tab_width.max(WINDOW_TAB_MIN_WIDTH);
         let is_active = window.window_handle().window_id() == item.id;
-        let title = item.title.to_string();
+        let shows_close =
+            is_active || matches!(self.menu_tab.as_ref(), Some((tab, _)) if *tab == item.id);
+        let handle = item.handle;
+        let window_id = item.id;
+        let title = item.title.clone();
 
-        let label = Label::new(&title)
-            .size(LabelSize::Small)
-            .truncate()
-            .color(if is_active {
-                Color::Default
-            } else {
-                Color::Muted
-            });
+        let label = window_tab_label(("window_tab_label", ix), title, is_active, cx);
 
-        let tab = h_flex()
-            .id(ix)
-            .group("tab")
-            .w_full()
-            .overflow_hidden()
-            .h(Tab::content_height(cx))
-            .relative()
-            .px(DynamicSpacing::Base16.px(cx))
-            .justify_center()
-            .border_l_1()
-            .border_color(cx.theme().colors().border)
-            .cursor_pointer()
+        let close_button = CloseButton::new(("window_tab_close", ix), CloseButtonSize::Inline);
+        let close_button = match show_close_button {
+            ShowCloseButton::Hidden => None,
+            ShowCloseButton::Always => Some(close_button),
+            ShowCloseButton::Hover if shows_close => Some(close_button),
+            ShowCloseButton::Hover => Some(close_button.visible_on_hover(WINDOW_TAB_GROUP)),
+        }
+        .map(|close_button| {
+            close_button.on_click(move |_, window, cx| {
+                if window_id == window.window_handle().window_id() {
+                    window.dispatch_action(Box::new(CloseWindow), cx);
+                } else {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
+                    let _ = handle.update(cx, |_, window, cx| {
+                        window.dispatch_action(Box::new(CloseWindow), cx);
+                    });
+                }
+            })
+        });
+        let close_slot = close_button.map(|close_button| {
+            let nudged = match close_position {
+                ClosePosition::Left => div().relative().left(WINDOW_TAB_CLOSE_NUDGE),
+                ClosePosition::Right => div().relative().right(WINDOW_TAB_CLOSE_NUDGE),
+            };
+            TabCloseSlot::new(1.)
+                .at_start(matches!(close_position, ClosePosition::Left))
+                .content(Some(nudged.child(close_button)))
+        });
+
+        let pill = PillTab::new(("window_tab", ix))
+            .fill()
+            .toggle_state(is_active)
+            .when_some(close_slot, |pill, slot| pill.close_slot(slot))
             .on_drag(
                 DraggedWindowTab {
                     id: item.id,
@@ -200,16 +230,16 @@ impl SystemWindowTabs {
             )
             .drag_over::<DraggedWindowTab>({
                 let tab_ix = ix;
-                move |element, dragged_tab: &DraggedWindowTab, _, cx| {
-                    let mut styled_tab = element
+                move |style, dragged_tab: &DraggedWindowTab, _, cx| {
+                    let mut styled_tab = style
                         .bg(cx.theme().colors().drop_target_background)
                         .border_color(cx.theme().colors().drop_target_border)
                         .border_0();
 
                     if tab_ix < dragged_tab.ix {
-                        styled_tab = styled_tab.border_l_2();
+                        styled_tab = styled_tab.border_l(px(2.));
                     } else if tab_ix > dragged_tab.ix {
-                        styled_tab = styled_tab.border_r_2();
+                        styled_tab = styled_tab.border_r(px(2.));
                     }
 
                     styled_tab
@@ -227,66 +257,29 @@ impl SystemWindowTabs {
                     clippy::let_underscore_must_use,
                     reason = "The error has to be handled"
                 )]
-                let _ = item.handle.update(cx, |_, window, _| {
+                let _ = handle.update(cx, |_, window, _| {
                     window.activate_window();
                 });
             })
             .on_mouse_up(MouseButton::Middle, move |_, window, cx| {
-                if item.handle.window_id() == window.window_handle().window_id() {
+                if handle.window_id() == window.window_handle().window_id() {
                     window.dispatch_action(Box::new(CloseWindow), cx);
                 } else {
                     #[expect(
                         clippy::let_underscore_must_use,
                         reason = "The error has to be handled"
                     )]
-                    let _ = item.handle.update(cx, |_, window, cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
                         window.dispatch_action(Box::new(CloseWindow), cx);
                     });
                 }
-            })
+            });
+        let pill = pill
             .child(label)
-            .map(|this| match show_close_button {
-                ShowCloseButton::Hidden => this,
-                _ => this.child(
-                    div()
-                        .absolute()
-                        .top_2()
-                        .w_4()
-                        .h_4()
-                        .map(|this| match close_side {
-                            ClosePosition::Left => this.left_1(),
-                            ClosePosition::Right => this.right_1(),
-                        })
-                        .child(
-                            CloseButton::new("close", CloseButtonSize::Inline)
-                                .on_click({
-                                    move |_, window, cx| {
-                                        if item.handle.window_id()
-                                            == window.window_handle().window_id()
-                                        {
-                                            window.dispatch_action(Box::new(CloseWindow), cx);
-                                        } else {
-                                            #[expect(
-                                                clippy::let_underscore_must_use,
-                                                reason = "The error has to be handled"
-                                            )]
-                                            let _ = item.handle.update(cx, |_, window, cx| {
-                                                window.dispatch_action(Box::new(CloseWindow), cx);
-                                            });
-                                        }
-                                    }
-                                })
-                                .map(|this| match show_close_button {
-                                    ShowCloseButton::Hover => this.visible_on_hover("tab"),
-                                    _ => this,
-                                }),
-                        ),
-                ),
-            })
-            .into_any();
+            .end_slot(div().flex_none().w(WINDOW_TAB_CLOSE_SLOT_SIDE));
 
         let menu = right_click_menu(ix)
-            .trigger(|_, _, _| tab)
+            .trigger(move |_, _, _| h_flex().w_full().child(pill))
             .menu(move |window, cx| {
                 let focus_handle = cx.focus_handle();
                 let tabs = tabs.clone();
@@ -294,13 +287,14 @@ impl SystemWindowTabs {
                 let move_tabs = tabs.clone();
                 let merge_tabs = tabs.clone();
 
-                ContextMenu::build(window, cx, move |mut menu, _window_, _cx| {
+                let menu = ContextMenu::build(window, cx, move |mut menu, _window_, _cx| {
+                    menu = menu.fixed_width(px(216.).into());
                     menu = menu.entry("Close Tab", None, move |window, cx| {
                         Self::handle_right_click_action(
                             cx,
                             window,
                             &tabs,
-                            |tab| tab.id == item.id,
+                            |tab| tab.id == window_id,
                             |window, cx| {
                                 window.dispatch_action(Box::new(CloseWindow), cx);
                             },
@@ -312,7 +306,7 @@ impl SystemWindowTabs {
                             cx,
                             window,
                             &other_tabs,
-                            |tab| tab.id != item.id,
+                            |tab| tab.id != window_id,
                             |window, cx| {
                                 window.dispatch_action(Box::new(CloseWindow), cx);
                             },
@@ -324,7 +318,7 @@ impl SystemWindowTabs {
                             cx,
                             window,
                             &move_tabs,
-                            |tab| tab.id == item.id,
+                            |tab| tab.id == window_id,
                             |window, cx| {
                                 SystemWindowTabController::move_tab_to_new_window(
                                     cx,
@@ -340,7 +334,7 @@ impl SystemWindowTabs {
                             cx,
                             window,
                             &merge_tabs,
-                            |tab| tab.id == item.id,
+                            |tab| tab.id == window_id,
                             |window, _cx| {
                                 window.toggle_window_tab_overview();
                             },
@@ -348,21 +342,23 @@ impl SystemWindowTabs {
                     });
 
                     menu.context(focus_handle)
-                })
+                });
+                menu_entity.update(cx, |this, cx| {
+                    let subscription = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+                        this.menu_tab = None;
+                        cx.notify();
+                    });
+                    this.menu_tab = Some((window_id, subscription));
+                    cx.notify();
+                });
+                menu
             });
 
         div()
+            .id(("window_tab_slot", ix))
+            .group(WINDOW_TAB_GROUP)
             .flex_1()
-            .min_w(rem_size * 10)
-            .when(is_active, |this| {
-                this.bg(ToolbarWidgetColors::on_frame(cx).open)
-            })
-            .border_t_1()
-            .border_color(if is_active {
-                gpui::transparent_black()
-            } else {
-                cx.theme().colors().border
-            })
+            .min_w(WINDOW_TAB_MIN_WIDTH)
             .child(menu)
     }
 
@@ -398,6 +394,36 @@ impl SystemWindowTabs {
     }
 }
 
+fn window_tab_label(
+    id: impl Into<ElementId>,
+    title: SharedString,
+    is_active: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let colors = cx.theme().colors();
+    let rest = if is_active {
+        ui::strong_text(cx)
+    } else {
+        colors.text_muted
+    };
+    let hover = if is_active {
+        ui::strong_text(cx)
+    } else {
+        colors.text
+    };
+    div()
+        .id(id)
+        .min_w_0()
+        .overflow_x_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_ui(cx)
+        .font_weight(theme_settings::ThemeSettings::get_global(cx).ui_font.weight)
+        .text_color(rest)
+        .group_hover(WINDOW_TAB_GROUP, move |style| style.text_color(hover))
+        .child(title)
+}
+
 impl Render for SystemWindowTabs {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let use_system_window_tabs = WorkspaceSettings::get_global(cx).use_system_window_tabs;
@@ -429,7 +455,9 @@ impl Render for SystemWindowTabs {
 
         h_flex()
             .w_full()
-            .h(Tab::container_height(cx))
+            .h(TAB_ROW_HEIGHT)
+            .px(WINDOW_TABS_EDGE_PADDING)
+            .gap(PILL_TAB_GAP)
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _event, window, cx| {
@@ -452,8 +480,10 @@ impl Render for SystemWindowTabs {
             .child(
                 h_flex()
                     .id("window tabs")
-                    .w_full()
-                    .h(Tab::container_height(cx))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .gap(PILL_TAB_GAP)
                     .overflow_x_scroll()
                     .track_scroll(&self.tab_bar_scroll_handle)
                     .children(tab_items)
@@ -463,7 +493,9 @@ impl Render for SystemWindowTabs {
                             move |bounds, _, _, cx| {
                                 let entity = entity.clone();
                                 entity.update(cx, |this, cx| {
-                                    let width = bounds.size.width / number_of_tabs as f32;
+                                    let gaps =
+                                        PILL_TAB_GAP * (number_of_tabs.saturating_sub(1) as f32);
+                                    let width = (bounds.size.width - gaps) / number_of_tabs as f32;
                                     if width != this.measured_tab_width {
                                         this.measured_tab_width = width;
                                         cx.notify();
@@ -475,27 +507,17 @@ impl Render for SystemWindowTabs {
                         .size_full(),
                     ),
             )
-            .child(
-                h_flex()
-                    .h_full()
-                    .px(DynamicSpacing::Base06.rems(cx))
-                    .border_t_1()
-                    .border_l_1()
-                    .border_color(cx.theme().colors().border)
-                    .child(
-                        IconButton::new("plus", IconName::Plus)
-                            .icon_size(IconSize::Small)
-                            .icon_color(Color::Muted)
-                            .on_click(|_event, window, cx| {
-                                window.dispatch_action(
-                                    Box::new(zed_actions::OpenRecent {
-                                        create_new_window: Some(true),
-                                    }),
-                                    cx,
-                                );
-                            }),
-                    ),
-            )
+            .child(tab_row_button(
+                IconButton::new("plus", IconName::Plus).on_click(|_event, window, cx| {
+                    window.dispatch_action(
+                        Box::new(zed_actions::OpenRecent {
+                            create_new_window: Some(true),
+                        }),
+                        cx,
+                    );
+                }),
+                cx,
+            ))
             .into_any_element()
     }
 }
@@ -506,23 +528,20 @@ impl Render for DraggedWindowTab {
         _window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
-        let ui_font = ThemeSettings::get_global(cx).ui_font.clone();
         let label = Label::new(self.title.clone())
-            .size(LabelSize::Small)
             .truncate()
-            .color(if self.is_active {
-                Color::Default
-            } else {
-                Color::Muted
-            });
+            .color(pill_tab_label_color(self.is_active, cx));
 
-        h_flex()
-            .h(Tab::container_height(cx))
-            .w(self.width)
-            .px(DynamicSpacing::Base16.px(cx))
-            .justify_center()
-            .popup_surface(cx)
-            .font(ui_font)
-            .child(label)
+        h_flex().p(px(12.)).child(
+            h_flex()
+                .h(PILL_TAB_HEIGHT)
+                .w(self.width)
+                .px(WINDOW_TAB_PADDING)
+                .justify_center()
+                .popup_surface(cx)
+                .rounded(GLASS_RADIUS_MEDIUM)
+                .font_ui(cx)
+                .child(label),
+        )
     }
 }

@@ -169,6 +169,7 @@ dependencies = [
  "theme",
  "theme_settings",
  "ui",
+ "ui_input",
  "url",
  "util",
  "vte",
@@ -3034,6 +3035,7 @@ dependencies = [
  "log",
  "lsp",
  "markdown",
+ "multi_buffer",
  "pretty_assertions",
  "project",
  "rand 0.9.5",
@@ -3755,8 +3757,10 @@ dependencies = [
  "serde_json",
  "settings",
  "strum",
+ "theme",
  "theme_settings",
  "ui",
+ "ui_input",
  "util",
  "workspace",
  "worktree",
@@ -4579,6 +4583,7 @@ dependencies = [
  "theme",
  "theme_settings",
  "ui",
+ "ui_input",
  "unindent",
  "util",
  "watch",
@@ -6978,6 +6983,7 @@ dependencies = [
  "ui",
  "util",
  "workspace",
+ "zed_actions",
 ]
 
 [[package]]
@@ -8193,6 +8199,7 @@ dependencies = [
  "serde_json",
  "settings",
  "theme",
+ "theme_settings",
  "ui",
  "util",
  "workspace",
@@ -9500,6 +9507,7 @@ dependencies = [
  "settings",
  "theme",
  "theme_settings",
+ "ui",
  "util",
  "workspace",
 ]
@@ -10537,6 +10545,7 @@ dependencies = [
  "theme_settings",
  "tracing",
  "ui",
+ "ui_input",
  "unindent",
  "util",
  "util_macros",
@@ -10551,6 +10560,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "command_palette",
+ "db",
  "editor",
  "file_finder",
  "file_icons",
@@ -10909,6 +10919,7 @@ dependencies = [
  "theme",
  "theme_settings",
  "ui",
+ "ui_input",
  "util",
  "workspace",
  "zed_actions",
@@ -12754,6 +12765,7 @@ dependencies = [
  "theme",
  "theme_settings",
  "ui",
+ "util",
  "workspace",
 ]
 
@@ -14740,6 +14752,7 @@ dependencies = [
  "component",
  "db",
  "dirs",
+ "file_icons",
  "fs",
  "futures",
  "futures-lite",
@@ -15149,7 +15162,7 @@ dependencies = [
 
 [[package]]
 name = "zed"
-version = "1.42.0"
+version = "1.43.0"
 dependencies = [
  "agents_window",
  "anyhow",
@@ -15241,6 +15254,7 @@ dependencies = [
  "title_bar",
  "tracing",
  "ui",
+ "ui_input",
  "ui_prompt",
  "url",
  "urlencoding",

@@ -10,7 +10,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Subscription, Task, WeakFocusHandle,
 };
 use settings::Settings as _;
-use ui::{IconButtonShape, Tooltip, prelude::*};
+use ui::{IconButtonShape, ResizeHandle, Tooltip, prelude::*, strong_text};
 use util::ResultExt as _;
 use workspace::TabBarSettings;
 
@@ -23,13 +23,11 @@ const SPLIT_PROPORTION_KEY: &str = "text_editor_with_preview_split_proportion";
 const DEFAULT_SPLIT_PROPORTION: f32 = 0.5;
 const MIN_SPLIT_PROPORTION: f32 = 0.1;
 const MAX_SPLIT_PROPORTION: f32 = 0.9;
-const DIVIDER_THICKNESS: f32 = 1.;
-const DIVIDER_DRAG_AREA: f32 = 8.;
-const FLOATING_TOOLBAR_TOP: f32 = 25.;
-const FLOATING_TOOLBAR_RIGHT: f32 = 20.;
+const FLOATING_TOOLBAR_TOP: f32 = 12.;
+const FLOATING_TOOLBAR_RIGHT: f32 = 12.;
 const FLOATING_TOOLBAR_VERTICAL_PADDING: f32 = 5.;
-const FLOATING_TOOLBAR_HORIZONTAL_PADDING: f32 = 7.;
-const FLOATING_TOOLBAR_HIDE_DELAY: Duration = Duration::from_millis(1400);
+const FLOATING_TOOLBAR_HORIZONTAL_PADDING: f32 = 5.;
+const FLOATING_TOOLBAR_HIDE_DELAY: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewLayout {
@@ -561,7 +559,6 @@ impl Editor {
     ) -> AnyElement {
         let editor_id = cx.entity_id();
         let editor_element = EditorElement::new(&cx.entity(), self.create_style(cx));
-        let divider_color = cx.theme().colors().editor_indent_guide;
         let split_pane = |id: &'static str, proportion: f32| {
             div()
                 .id(id)
@@ -576,25 +573,14 @@ impl Editor {
                     }
                 })
         };
-        let drag_area = div()
-            .id("text-editor-with-preview-divider")
-            .absolute()
-            .block_mouse_except_scroll()
-            .map(|area| {
-                if vertical_split {
-                    area.left_0()
-                        .top(px(-DIVIDER_DRAG_AREA / 2.))
-                        .w_full()
-                        .h(px(DIVIDER_DRAG_AREA))
-                        .cursor_row_resize()
-                } else {
-                    area.top_0()
-                        .left(px(-DIVIDER_DRAG_AREA / 2.))
-                        .h_full()
-                        .w(px(DIVIDER_DRAG_AREA))
-                        .cursor_col_resize()
-                }
-            })
+        let divider = if vertical_split {
+            ResizeHandle::between_rows("text-editor-with-preview-divider")
+        } else {
+            ResizeHandle::between_columns("text-editor-with-preview-divider")
+        };
+        let divider = divider
+            .line()
+            .full_length()
             .on_click(cx.listener(|editor, event: &ClickEvent, _, cx| {
                 if event.click_count() >= 2 {
                     editor.reset_preview_split_proportion(cx);
@@ -604,21 +590,28 @@ impl Editor {
             .on_drag(DraggedPreviewDivider { editor_id }, |_, _, _, cx| {
                 cx.new(|_| gpui::Empty)
             });
-        let divider = div()
-            .relative()
-            .flex_shrink_0()
-            .bg(divider_color)
-            .map(|divider| {
+        let resize_handle = div()
+            .absolute()
+            .map(|handle| {
                 if vertical_split {
-                    divider.w_full().h(px(DIVIDER_THICKNESS))
+                    handle
+                        .left_0()
+                        .w_full()
+                        .top(relative(split_proportion))
+                        .mt(-(ResizeHandle::GRAB_WIDTH / 2.))
                 } else {
-                    divider.h_full().w(px(DIVIDER_THICKNESS))
+                    handle
+                        .top_0()
+                        .h_full()
+                        .left(relative(split_proportion))
+                        .ml(-(ResizeHandle::GRAB_WIDTH / 2.))
                 }
             })
-            .child(drag_area);
+            .child(divider);
 
         div()
             .id("text-editor-with-preview-split")
+            .relative()
             .flex()
             .size_full()
             .map(|split| {
@@ -651,11 +644,11 @@ impl Editor {
                 split_pane("text-editor-with-preview-editor", split_proportion)
                     .child(editor_element),
             )
-            .child(divider)
             .child(
                 split_pane("text-editor-with-preview-preview", 1. - split_proportion)
                     .child(preview_view),
             )
+            .child(resize_handle)
             .into_any_element()
     }
 
@@ -669,6 +662,7 @@ impl Editor {
                 .right(px(FLOATING_TOOLBAR_RIGHT))
                 .py(px(FLOATING_TOOLBAR_VERTICAL_PADDING))
                 .px(px(FLOATING_TOOLBAR_HORIZONTAL_PADDING))
+                .gap(px(2.))
                 .popup_surface(cx)
                 .occlude()
                 .on_hover(cx.listener(|editor, hovered: &bool, _, cx| {
@@ -690,6 +684,8 @@ impl Editor {
         Some(PreviewLayout::ALL.map(|layout| {
             IconButton::new(layout.button_id(), layout.icon(vertical_split))
                 .icon_size(IconSize::Medium)
+                .icon_color(Color::Muted)
+                .selected_icon_color(Color::Custom(strong_text(cx)))
                 .toggle_state(layout == current_layout)
                 .tooltip(Tooltip::for_action_title_in(
                     layout.title(),
@@ -718,6 +714,8 @@ mod tests {
 
     use super::*;
     use crate::{EditorMode, MultiBuffer, editor_tests::init_test};
+
+    mod divider;
 
     struct TestPreview {
         focus_handle: FocusHandle,

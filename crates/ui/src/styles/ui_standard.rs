@@ -1,6 +1,9 @@
-use gpui::{Pixels, Rems, Size, px, rems, size};
+use gpui::{Pixels, Size, px, size};
 
-use crate::{BALLOON_METRICS, ElevationIndex, PopupRowMetrics, PopupRowStyle, TOOLTIP_METRICS};
+use crate::{
+    BALLOON_METRICS, ElevationIndex, PopupRowMetrics, PopupRowStyle, TOOLTIP_METRICS,
+    TOOLTIP_OUTER_PADDING_X,
+};
 
 /// Every surface that floats above the editor and the tool windows is one of these kinds, and
 /// each kind is drawn from one [`SurfaceStandard`].
@@ -86,7 +89,7 @@ impl SurfaceKind {
             SurfaceKind::Tooltip => SurfaceStandard {
                 corner_radius: TOOLTIP_METRICS.corner_radius,
                 border_width: SURFACE_BORDER_WIDTH,
-                content_inset: TOOLTIP_METRICS.padding_x,
+                content_inset: TOOLTIP_OUTER_PADDING_X,
                 viewport_margin: POPUP_VIEWPORT_MARGIN,
                 material: SurfaceMaterial::Opaque,
                 elevation: ElevationIndex::ElevatedSurface,
@@ -141,11 +144,10 @@ pub struct CloseButtonMetrics {
     pub hover_radius: Pixels,
 }
 
-/// IntelliJ's `closeSmallHovered` circle is #F0F1F2 at 13% on dark and #313547 at 10% on light;
-/// Flint lays the theme's text colour over the surface at the dark-theme strength.
-pub const CLOSE_BUTTON_HOVER_ALPHA: f32 = 0.13;
+pub const CLOSE_BUTTON_HOVER_ALPHA: f32 = 0.14;
 
 const CLOSE_ICON_SIDE: Pixels = px(16.);
+const INLINE_CLOSE_ICON_SIDE: Pixels = px(14.);
 
 impl CloseButtonSize {
     pub const fn metrics(self) -> CloseButtonMetrics {
@@ -157,7 +159,7 @@ impl CloseButtonSize {
             },
             CloseButtonSize::Inline => CloseButtonMetrics {
                 box_side: px(16.),
-                icon_side: CLOSE_ICON_SIDE,
+                icon_side: INLINE_CLOSE_ICON_SIDE,
                 hover_radius: px(8.),
             },
         }
@@ -172,17 +174,13 @@ pub enum DialogWidth {
 }
 
 impl DialogWidth {
-    pub const fn rems(self) -> Rems {
-        match self {
-            DialogWidth::Small => rems(32.),
-            DialogWidth::Medium => rems(36.),
-            DialogWidth::Large => rems(48.),
-        }
-    }
-
     /// Whole pixels, so the dialog's edges and its centred origin land on device pixels.
-    pub fn pixels(self, rem_size: Pixels) -> Pixels {
-        self.rems().to_pixels(rem_size).round()
+    pub const fn pixels(self) -> Pixels {
+        match self {
+            DialogWidth::Small => px(480.),
+            DialogWidth::Medium => px(540.),
+            DialogWidth::Large => px(720.),
+        }
     }
 }
 
@@ -208,10 +206,10 @@ pub const DIALOG_METRICS: DialogMetrics = DialogMetrics {
     padding_x: DIALOG_EDGE_PADDING,
     header_padding_top: DIALOG_EDGE_PADDING,
     header_padding_bottom: px(8.),
-    section_gap: px(8.),
+    section_gap: px(12.),
     footer_padding_top: px(12.),
     footer_padding_bottom: DIALOG_EDGE_PADDING,
-    button_gap: px(12.),
+    button_gap: px(8.),
     button_group_gap: px(20.),
     title_icon_gap: px(8.),
 };
@@ -232,7 +230,6 @@ mod tests {
     use theme::UiDensity;
 
     const SCALE_FACTORS: [f32; 4] = [1., 1.5, 2., 3.];
-    const REM_SIZES: [f32; 7] = [10., 12., 13., 14., 15., 18., 24.];
 
     #[test]
     fn menu_rows_are_concentric_with_the_popup_surface() {
@@ -240,7 +237,7 @@ mod tests {
         let row = PopupRowMetrics::for_style(PopupRowStyle::Menu);
         assert_eq!(
             row.pill_radius,
-            concentric_radius(popup.corner_radius, row.pill_inset_x),
+            concentric_radius(popup.corner_radius, row.pill_inset_x + popup.border_width),
             "selection pill inside the {:?} popup",
             popup.corner_radius
         );
@@ -321,10 +318,8 @@ mod tests {
                 standard.content_inset,
             ]);
         }
-        for rem in REM_SIZES {
-            for width in [DialogWidth::Small, DialogWidth::Medium, DialogWidth::Large] {
-                values.push(width.pixels(px(rem)));
-            }
+        for width in [DialogWidth::Small, DialogWidth::Medium, DialogWidth::Large] {
+            values.push(width.pixels());
         }
         for scale in SCALE_FACTORS {
             for value in &values {
@@ -343,24 +338,24 @@ mod tests {
     }
 
     #[test]
-    fn dialog_widths_grow_with_the_ui_font_and_stay_whole_pixels() {
-        for width in [DialogWidth::Small, DialogWidth::Medium, DialogWidth::Large] {
-            let mut previous = px(0.);
-            for rem in REM_SIZES {
-                let pixels = width.pixels(px(rem));
-                assert_eq!(pixels, pixels.round(), "{width:?} at rem {rem}");
-                assert!(pixels > previous, "{width:?} grows with the font");
-                previous = pixels;
-            }
+    fn dialog_widths_are_fixed_whole_pixels() {
+        for (width, expected) in [
+            (DialogWidth::Small, 480.),
+            (DialogWidth::Medium, 540.),
+            (DialogWidth::Large, 720.),
+        ] {
+            assert_eq!(width.pixels(), px(expected), "{width:?}");
         }
-        assert_eq!(DialogWidth::Medium.pixels(px(15.)), px(540.));
     }
 
     #[test]
     fn close_buttons_share_one_glyph_and_a_circular_hover() {
-        for size in [CloseButtonSize::Header, CloseButtonSize::Inline] {
+        for (size, icon_side) in [
+            (CloseButtonSize::Header, 16.),
+            (CloseButtonSize::Inline, 14.),
+        ] {
             let metrics = size.metrics();
-            assert_eq!(metrics.icon_side, px(16.), "{size:?} glyph");
+            assert_eq!(metrics.icon_side, px(icon_side), "{size:?} glyph");
             assert_eq!(
                 metrics.hover_radius * 2.,
                 metrics.box_side,
@@ -377,7 +372,7 @@ mod tests {
             let button = ButtonMetrics::for_size(ButtonSize::Medium, density);
             assert_eq!(button.minimum_width, Some(px(72.)), "{density:?}");
         }
-        assert_eq!(DIALOG_METRICS.button_gap, px(12.));
+        assert_eq!(DIALOG_METRICS.button_gap, px(8.));
         assert_eq!(DIALOG_METRICS.button_group_gap, px(20.));
     }
 

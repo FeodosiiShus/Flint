@@ -109,7 +109,7 @@ pub(crate) fn discard_confirmation(action: DiscardAction) -> ConfirmationText {
         ),
         yes_label: format!("Discard Changes and {action_name}"),
         no_label: CONTINUE_MERGE_LABEL.to_string(),
-        icon: Some(ConfirmationIcon::Question),
+        icon: Some(ConfirmationIcon::Warning),
     }
 }
 
@@ -147,7 +147,7 @@ pub(crate) fn revert_confirmation() -> ConfirmationText {
                 .to_string(),
         yes_label: "Revert".to_string(),
         no_label: "Cancel".to_string(),
-        icon: Some(ConfirmationIcon::Question),
+        icon: Some(ConfirmationIcon::Warning),
     }
 }
 
@@ -157,7 +157,7 @@ pub(crate) fn restart_confirmation() -> ConfirmationText {
         message: "Changing highlighting requires the file merge restart. Discard unsaved changes and restart merge anyway?".to_string(),
         yes_label: "Discard Changes and Restart Merge".to_string(),
         no_label: CONTINUE_MERGE_LABEL.to_string(),
-        icon: Some(ConfirmationIcon::Question),
+        icon: Some(ConfirmationIcon::Warning),
     }
 }
 
@@ -227,7 +227,7 @@ mod tests {
         );
         assert_eq!(text.yes_label, "Discard Changes and Accept Left");
         assert_eq!(text.no_label, "Continue Merge");
-        assert_eq!(text.icon, Some(ConfirmationIcon::Question));
+        assert_eq!(text.icon, Some(ConfirmationIcon::Warning));
     }
 
     #[test]
@@ -277,7 +277,7 @@ mod tests {
         );
         assert_eq!(text.yes_label, "Revert");
         assert_eq!(text.no_label, "Cancel");
-        assert_eq!(text.icon, Some(ConfirmationIcon::Question));
+        assert_eq!(text.icon, Some(ConfirmationIcon::Warning));
     }
 
     #[test]
@@ -293,6 +293,7 @@ mod tests {
         );
         assert_eq!(text.yes_label, "Discard Changes and Restart Merge");
         assert_eq!(text.no_label, "Continue Merge");
+        assert_eq!(text.icon, Some(ConfirmationIcon::Warning));
     }
 
     #[test]

@@ -4,24 +4,23 @@ pub(crate) mod pane;
 
 use std::rc::Rc;
 
-use self::borders::{FoldHitRegion, register_fold_click};
 use collections::HashMap;
 use editor::Editor;
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, ClickEvent, ContentMask, CursorStyle, DefiniteLength,
-    Element, ElementId, Entity, Font, GlobalElementId, HitboxBehavior, Hsla, InspectorElementId,
-    IntoElement, LayoutId, MouseButton, Pixels, ShapedLine, SharedString, Style, TextAlign,
-    TextRun, Window, fill, point, px, size, svg,
+    AnyElement, App, AvailableSpace, Bounds, ClickEvent, ContentMask, DefiniteLength, Element,
+    ElementId, Entity, Font, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId,
+    Pixels, ShapedLine, SharedString, Style, TextAlign, TextRun, Window, fill, point, px, size,
 };
 use settings::Settings as _;
+use theme::ActiveTheme;
 use theme_settings::ThemeSettings;
-use ui::{IconName, Tooltip, prelude::*};
+use ui::{IconName, Tooltip, exact_icon_size, prelude::*};
 use util::ResultExt as _;
 
 use self::geometry::{
-    FOLD_CHEVRON_SIZE, FillRole, GutterLayout, ICON_SIZE, MAX_ICONS_PER_LINE, PixelRect,
-    fold_chevron_top, gutter_band_rects, gutter_layout, icon_left, icon_top_offset,
-    icons_area_width, line_baseline, line_number_left, marker_paint_range,
+    FillRole, GutterLayout, ICON_BUTTON_SIZE, MAX_ICONS_PER_LINE, PixelRect, gutter_band_rects,
+    gutter_layout, icon_left, icon_top_offset, icons_area_width, line_baseline, line_number_left,
+    marker_paint_range,
 };
 use self::pane::PaneGeometry;
 use super::merge_ribbons::wave::{
@@ -29,32 +28,12 @@ use super::merge_ribbons::wave::{
     wave_vertical_offset,
 };
 use super::palette::highlights::PaneChange;
-use super::palette::{
-    MergePaletteKind, change_colors, current_palette, editor_background, hex_color,
-};
+use super::palette::{RESOLVED_OUTLINE_OPACITY, change_colors, editor_background, wave_color};
 
 const VISIBLE_CULL_MARGIN: f32 = 4.0;
 const CTRL_CLICK_HINT: &str = "Ctrl+click to resolve conflict";
 const SEPARATOR_LINE_WIDTH: f32 = 1.0;
-const TOOLTIP_APPENDIX_MARGIN: f32 = 5.0;
-
-pub(crate) type FoldExpand = Rc<dyn Fn(usize, usize, &mut Window, &mut App)>;
-
-fn indent_guide_hex(kind: MergePaletteKind) -> u32 {
-    match kind {
-        MergePaletteKind::EvaDark => 0x454963,
-        MergePaletteKind::IslandsDark => 0x323438,
-        MergePaletteKind::Light => 0xEBECF0,
-    }
-}
-
-fn caret_row_line_number_hex(kind: MergePaletteKind) -> u32 {
-    match kind {
-        MergePaletteKind::EvaDark => 0xB0B7C3,
-        MergePaletteKind::IslandsDark => 0xA1A3AB,
-        MergePaletteKind::Light => 0x767A8A,
-    }
-}
+const TOOLTIP_APPENDIX_MARGIN: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GutterIconKind {
@@ -170,11 +149,15 @@ pub(crate) fn gutter_width(
     line_count: u32,
     max_icons_per_row: usize,
     show_line_numbers: bool,
+    mirrored: bool,
+    reserve_wand: bool,
 ) -> f32 {
     gutter_layout(
         line_number_text_width(window, cx, line_count),
         icons_area_width(max_icons_per_row),
         show_line_numbers,
+        mirrored,
+        reserve_wand,
     )
     .width
 }
@@ -206,45 +189,47 @@ pub(crate) fn physical_bounds(
 fn icon_element(
     index: usize,
     spec: &GutterIconSpec,
-    color: Hsla,
     id_namespace: &'static str,
+    ignore_icon_size: IconSize,
+    text_color: Hsla,
 ) -> AnyElement {
     let kind = spec.kind;
     let hint = tooltip_hint(kind, spec.conflict);
     let click_handler = spec.on_click.clone();
     let ctrl_click_handler = spec.on_click.clone();
+    let icon_size = match kind {
+        GutterIconKind::Ignore => ignore_icon_size,
+        _ => IconSize::Medium,
+    };
     div()
-        .id((id_namespace, index))
         .debug_selector(|| format!("{id_namespace}-{index}"))
-        .size(px(ICON_SIZE))
+        .w(px(ICON_BUTTON_SIZE))
+        .h(px(ICON_BUTTON_SIZE))
         .flex_none()
-        .cursor_pointer()
         .child(
-            svg()
-                .size(px(ICON_SIZE))
-                .flex_none()
-                .path(SharedString::from(kind.icon_name().path()))
-                .text_color(color),
+            IconButton::new((id_namespace, index), kind.icon_name())
+                .icon_size(icon_size)
+                .icon_color(Color::Custom(text_color))
+                .tooltip(Tooltip::element(move |_window, _cx| {
+                    tooltip_content(kind.tooltip_title(), hint)
+                }))
+                .on_click(move |event: &ClickEvent, window, cx| {
+                    let modifiers = event.modifiers();
+                    if modifiers.alt {
+                        return;
+                    }
+                    click_handler(
+                        GutterIconClick {
+                            ctrl: modifiers.control,
+                        },
+                        window,
+                        cx,
+                    );
+                })
+                .on_right_click(move |_, window, cx| {
+                    ctrl_click_handler(GutterIconClick { ctrl: true }, window, cx);
+                }),
         )
-        .tooltip(Tooltip::element(move |_window, _cx| {
-            tooltip_content(kind.tooltip_title(), hint)
-        }))
-        .on_click(move |event: &ClickEvent, window, cx| {
-            let modifiers = event.modifiers();
-            if modifiers.alt {
-                return;
-            }
-            click_handler(
-                GutterIconClick {
-                    ctrl: modifiers.control,
-                },
-                window,
-                cx,
-            );
-        })
-        .on_mouse_up(MouseButton::Right, move |_, window, cx| {
-            ctrl_click_handler(GutterIconClick { ctrl: true }, window, cx);
-        })
         .into_any_element()
 }
 
@@ -253,20 +238,14 @@ fn tooltip_content(title: &'static str, hint: Option<&'static str>) -> AnyElemen
         .child(Label::new(title))
         .when_some(hint, |content, hint| {
             content.child(
-                div()
-                    .mt(px(TOOLTIP_APPENDIX_MARGIN))
-                    .child(Label::new(hint).size(LabelSize::Small)),
+                div().mt(px(TOOLTIP_APPENDIX_MARGIN)).child(
+                    Label::new(hint)
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder),
+                ),
             )
         })
         .into_any_element()
-}
-
-fn chevron_icon(mirrored: bool) -> IconName {
-    if mirrored {
-        IconName::GutterUnfoldMirrored
-    } else {
-        IconName::GutterUnfold
-    }
 }
 
 pub(crate) struct MergeGutter {
@@ -279,7 +258,7 @@ pub(crate) struct MergeGutter {
     icon_columns: usize,
     folded_lines: Vec<FoldedLine>,
     show_line_numbers: bool,
-    fold_expand: Option<FoldExpand>,
+    reserve_wand: bool,
     icon_id_namespace: &'static str,
 }
 
@@ -304,7 +283,7 @@ impl MergeGutter {
             icon_columns,
             folded_lines: Vec::new(),
             show_line_numbers: true,
-            fold_expand: None,
+            reserve_wand: false,
             icon_id_namespace,
         }
     }
@@ -319,8 +298,8 @@ impl MergeGutter {
         self
     }
 
-    pub(crate) fn fold_expand(mut self, expand: FoldExpand) -> Self {
-        self.fold_expand = Some(expand);
+    pub(crate) fn reserve_wand(mut self, reserve: bool) -> Self {
+        self.reserve_wand = reserve;
         self
     }
 
@@ -334,6 +313,8 @@ impl MergeGutter {
             line_number_text_width(window, cx, self.line_count),
             icons_area_width(self.icon_columns),
             self.show_line_numbers,
+            self.mirrored,
+            self.reserve_wand,
         )
     }
 }
@@ -354,7 +335,6 @@ pub(crate) struct GutterPrepaint {
     waves: Vec<PreparedWave>,
     wave_color: Hsla,
     icons: Vec<AnyElement>,
-    fold_regions: Vec<FoldHitRegion>,
 }
 
 impl IntoElement for MergeGutter {
@@ -389,8 +369,9 @@ impl MergeGutter {
             let colors = change_colors(cx, change.kind, change.ai_resolved);
             for roled in gutter_band_rects(layout, change, start, end, self.show_line_numbers) {
                 let color = match roled.role {
-                    FillRole::Solid => colors.solid,
                     FillRole::Faded => colors.faded,
+                    FillRole::Solid => colors.solid,
+                    FillRole::Dotted => colors.solid.opacity(RESOLVED_OUTLINE_OPACITY),
                 };
                 quads.push((
                     physical_bounds(roled.rect, origin_x, layout.width, self.mirrored),
@@ -446,14 +427,15 @@ impl MergeGutter {
         layout: &GutterLayout,
         bounds: Bounds<Pixels>,
         baseline: f32,
-        color: Hsla,
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<AnyElement> {
-        let view_top = geometry.top() - ICON_SIZE;
+        let view_top = geometry.top() - ICON_BUTTON_SIZE;
         let view_bottom = geometry.top() + geometry.height();
         let origin_x = f32::from(bounds.origin.x);
         let last_line = geometry.line_count().saturating_sub(1);
+        let ignore_icon_size = exact_icon_size(px(14.), window.rem_size());
+        let text_color = cx.theme().colors().text;
         let mut slots: HashMap<u32, usize> = HashMap::default();
         let mut elements = Vec::new();
         for (index, spec) in self.icons.iter().enumerate() {
@@ -472,9 +454,20 @@ impl MergeGutter {
             if top < view_top || top > view_bottom {
                 continue;
             }
-            let rect = PixelRect::new(icon_left(layout, slot_index), top, ICON_SIZE, ICON_SIZE);
+            let rect = PixelRect::new(
+                icon_left(layout, slot_index),
+                top,
+                ICON_BUTTON_SIZE,
+                ICON_BUTTON_SIZE,
+            );
             let icon_bounds = physical_bounds(rect, origin_x, layout.width, self.mirrored);
-            let mut element = icon_element(index, spec, color, self.icon_id_namespace);
+            let mut element = icon_element(
+                index,
+                spec,
+                self.icon_id_namespace,
+                ignore_icon_size,
+                text_color,
+            );
             element.layout_as_root(
                 size(AvailableSpace::MinContent, AvailableSpace::MinContent),
                 window,
@@ -490,88 +483,6 @@ impl MergeGutter {
             elements.push(element);
         }
         elements
-    }
-
-    fn fold_chevron_elements(
-        &self,
-        geometry: &PaneGeometry,
-        layout: &GutterLayout,
-        bounds: Bounds<Pixels>,
-        color: Hsla,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Vec<AnyElement> {
-        let view_top = geometry.top() - FOLD_CHEVRON_SIZE;
-        let view_bottom = geometry.top() + geometry.height();
-        let origin_x = f32::from(bounds.origin.x);
-        let mut elements = Vec::new();
-        for folded in &self.folded_lines {
-            let line_top = geometry.line_top_y(folded.line).round();
-            let top = fold_chevron_top(line_top, geometry.line_height);
-            if top < view_top || top > view_bottom {
-                continue;
-            }
-            let rect = PixelRect::new(
-                layout.folding.start,
-                top,
-                FOLD_CHEVRON_SIZE,
-                FOLD_CHEVRON_SIZE,
-            );
-            let chevron_bounds = physical_bounds(rect, origin_x, layout.width, self.mirrored);
-            let mut element = svg()
-                .size(px(FOLD_CHEVRON_SIZE))
-                .flex_none()
-                .path(SharedString::from(chevron_icon(self.mirrored).path()))
-                .text_color(color)
-                .into_any_element();
-            element.layout_as_root(
-                size(AvailableSpace::MinContent, AvailableSpace::MinContent),
-                window,
-                cx,
-            );
-            window.with_content_mask(
-                Some(ContentMask {
-                    bounds,
-                    ..Default::default()
-                }),
-                |window| element.prepaint_at(chevron_bounds.origin, window, cx),
-            );
-            elements.push(element);
-        }
-        elements
-    }
-
-    fn fold_chevron_regions(
-        &self,
-        geometry: &PaneGeometry,
-        layout: &GutterLayout,
-        bounds: Bounds<Pixels>,
-        window: &mut Window,
-    ) -> Vec<FoldHitRegion> {
-        let view_top = geometry.top() - FOLD_CHEVRON_SIZE;
-        let view_bottom = geometry.top() + geometry.height();
-        let origin_x = f32::from(bounds.origin.x);
-        let mut regions = Vec::new();
-        for folded in &self.folded_lines {
-            let line_top = geometry.line_top_y(folded.line).round();
-            let top = fold_chevron_top(line_top, geometry.line_height);
-            if top < view_top || top > view_bottom {
-                continue;
-            }
-            let rect = PixelRect::new(
-                layout.folding.start,
-                top,
-                FOLD_CHEVRON_SIZE,
-                FOLD_CHEVRON_SIZE,
-            );
-            let chevron_bounds = physical_bounds(rect, origin_x, layout.width, self.mirrored);
-            regions.push(FoldHitRegion {
-                group: folded.group,
-                block: folded.block,
-                hitbox: window.insert_hitbox(chevron_bounds, HitboxBehavior::Normal),
-            });
-        }
-        regions
     }
 
     fn folded_waves(&self, geometry: &PaneGeometry, layout: &GutterLayout) -> Vec<PreparedWave> {
@@ -654,7 +565,6 @@ impl Element for MergeGutter {
             return None;
         };
         let layout = &*layout;
-        let palette = current_palette(cx);
         let baseline = text_baseline(window, cx, geometry.line_height);
         let origin_x = f32::from(bounds.origin.x);
         let quads = self.band_quads(&geometry, layout, origin_x, cx);
@@ -663,31 +573,14 @@ impl Element for MergeGutter {
             layout,
             origin_x,
             LineNumberColors {
-                regular: hex_color(palette.line_numbers),
-                caret_row: hex_color(caret_row_line_number_hex(palette.kind)),
+                regular: cx.theme().colors().editor_line_number,
+                caret_row: cx.theme().colors().editor_active_line_number,
             },
             window,
             cx,
         );
         let waves = self.folded_waves(&geometry, layout);
-        let mut icons = self.icon_elements(
-            &geometry,
-            layout,
-            bounds,
-            baseline,
-            hex_color(palette.icon_stroke),
-            window,
-            cx,
-        );
-        icons.extend(self.fold_chevron_elements(
-            &geometry,
-            layout,
-            bounds,
-            hex_color(palette.fold_chevron),
-            window,
-            cx,
-        ));
-        let fold_regions = self.fold_chevron_regions(&geometry, layout, bounds, window);
+        let icons = self.icon_elements(&geometry, layout, bounds, baseline, window, cx);
         let separator = physical_bounds(
             PixelRect::new(
                 layout.separator,
@@ -703,14 +596,13 @@ impl Element for MergeGutter {
             bounds,
             background: editor_background(cx),
             separator,
-            separator_color: hex_color(indent_guide_hex(palette.kind)),
+            separator_color: cx.theme().colors().editor_indent_guide,
             line_height: Pixels::from(geometry.line_height),
             quads,
             numbers,
             waves,
-            wave_color: hex_color(palette.wave),
+            wave_color: wave_color(cx.theme()),
             icons,
-            fold_regions,
         })
     }
 
@@ -727,12 +619,6 @@ impl Element for MergeGutter {
         let Some(prepaint) = prepaint else {
             return;
         };
-        if let Some(expand) = &self.fold_expand {
-            register_fold_click(window, &prepaint.fold_regions, expand);
-        }
-        for region in &prepaint.fold_regions {
-            window.set_cursor_style(CursorStyle::PointingHand, &region.hitbox);
-        }
         window.paint_quad(fill(prepaint.bounds, prepaint.background));
         window.with_content_mask(
             Some(ContentMask {
@@ -886,10 +772,10 @@ mod tests {
 
     #[test]
     fn merge_tool_gutter_separator_line_sits_three_pixels_from_the_text_edge() {
-        let layout = gutter_layout(14.0, 33.0, true);
+        let layout = gutter_layout(14.0, 44.0, true, false, false);
         let line = PixelRect::new(layout.separator, 0.0, SEPARATOR_LINE_WIDTH, 100.0);
         let plain = physical_bounds(line, 100.0, layout.width, false);
-        assert_eq!(plain.origin.x, px(176.0));
+        assert_eq!(plain.origin.x, px(173.0));
         assert_eq!(plain.size.width, px(1.0));
         let mirrored = physical_bounds(line, 100.0, layout.width, true);
         assert_eq!(mirrored.origin.x, px(102.0));

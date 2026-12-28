@@ -3,11 +3,6 @@
     clippy::mod_module_files,
     clippy::unwrap_used
 )]
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1236 lines")
-)]
-use std::ops::Range;
 use std::{cmp, sync::Arc};
 
 use editor::scroll::ScrollOffset;
@@ -15,14 +10,16 @@ use editor::{Anchor, AnchorRangeExt, Editor, scroll::Autoscroll};
 use editor::{MultiBufferOffset, RowHighlightOptions, SelectionEffects};
 use fuzzy_nucleo::StringMatch;
 use gpui::{
-    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
-    ParentElement, Point, Rems, Render, Styled, StyledText, Task, WeakEntity, Window, div, rems,
+    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, ParentElement, Point,
+    Render, Task, WeakEntity, Window,
 };
 use language::{OffsetRangeExt, Outline, OutlineItem, OutlineSearchEntry};
 use picker::{MatchLocation, Picker, PickerDelegate, PreviewUpdate};
 use theme::ActiveTheme;
-use ui::{ListItem, ListItemSpacing, prelude::*, utils::buffer_text_style};
+use ui::{ListItem, ListItemSpacing, PopupRowStyle, prelude::*};
 use workspace::{DismissDecision, ModalView};
+
+mod render;
 
 pub fn init(cx: &mut App) {
     cx.observe_new(OutlineView::register).detach();
@@ -190,12 +187,7 @@ impl OutlineView {
             } else {
                 Picker::uniform_list(delegate, window, cx)
             };
-            picker
-                .max_height(Rems::from_pixels(
-                    window.viewport_size().height * 0.75,
-                    window,
-                ))
-                .show_scrollbar(true)
+            picker.show_scrollbar(true)
         });
         OutlineView { picker }
     }
@@ -278,6 +270,10 @@ impl PickerDelegate for OutlineViewDelegate {
 
     fn name() -> &'static str {
         "outline view"
+    }
+
+    fn shows_footer_when_preview_hidden(&self) -> bool {
+        false
     }
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
@@ -461,41 +457,13 @@ impl PickerDelegate for OutlineViewDelegate {
         Some(
             ListItem::new(ix)
                 .inset(true)
-                .spacing(ListItemSpacing::Sparse)
+                .popup_row_style(PopupRowStyle::Picker)
+                .spacing(ListItemSpacing::Dense)
                 .toggle_state(selected)
-                .child(
-                    div()
-                        .text_ui(cx)
-                        .pl(rems(outline_item.depth as f32))
-                        .child(render_item(outline_item, ranges, cx)),
-                ),
+                .indent_level(outline_item.depth)
+                .child(render::render_item(outline_item, ranges, cx)),
         )
     }
-}
-
-fn render_item<T, M: IntoIterator<Item = Range<usize>>>(
-    outline_item: &OutlineItem<T>,
-    match_ranges: M,
-    cx: &App,
-) -> impl IntoElement + use<T, M> {
-    let highlight_style = HighlightStyle {
-        background_color: Some(cx.theme().colors().text_accent.alpha(0.3)),
-        ..Default::default()
-    };
-    let custom_highlights = match_ranges
-        .into_iter()
-        .map(|range| (range, highlight_style));
-
-    let text_style = buffer_text_style(cx);
-    let buffer_font_size = text_style.font_size;
-    let highlights = gpui::combine_highlights(
-        custom_highlights,
-        outline_item.highlight_ranges.iter().cloned(),
-    );
-
-    div().text_size(buffer_font_size).child(
-        StyledText::new(outline_item.text.clone()).with_default_highlights(&text_style, highlights),
-    )
 }
 
 #[cfg(test)]

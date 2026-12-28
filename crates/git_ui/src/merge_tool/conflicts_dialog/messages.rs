@@ -16,7 +16,6 @@ pub(crate) const UNRESOLVED_GROUP: &str = "Unresolved";
 pub(crate) const RESOLVED_GROUP: &str = "Resolved";
 pub(crate) const MODIFIED: &str = "Modified";
 pub(crate) const DELETED: &str = "Deleted";
-pub(crate) const THIN_SPACE_SEPARATOR: &str = " \u{2009}";
 
 pub(crate) const CANCEL: &str = "Cancel";
 pub(crate) const OVERWRITE_TITLE: &str = "Overwrite Changes";

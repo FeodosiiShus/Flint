@@ -30,7 +30,7 @@ impl IndentGuideColors {
 
 /// Horizontal offset that lines an indent guide up with the icon column of a
 /// standard [`ListItem`](crate::ListItem)-based row.
-pub const LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET: Pixels = px(15.);
+pub const LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET: Pixels = px(16.);
 
 pub struct IndentGuides {
     colors: IndentGuideColors,

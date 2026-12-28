@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{AnyElement, App, Context, DismissEvent, SharedString, Task, Window};
-use picker::{Picker, PickerDelegate};
+use picker::{Picker, PickerDelegate, RelativeHeight};
 use theme::ThemeRegistry;
 use ui::{ListItem, ListItemSpacing, prelude::*};
 
@@ -173,11 +173,16 @@ impl PickerDelegate for IconThemePickerDelegate {
         let theme_match = self.filtered_themes.get(index)?;
 
         Some(
-            ListItem::new(index)
-                .inset(true)
-                .spacing(ListItemSpacing::Sparse)
-                .toggle_state(selected)
-                .child(Label::new(theme_match.string.clone()))
+            div()
+                .px(px(5.))
+                .child(
+                    ListItem::new(index)
+                        .spacing(ListItemSpacing::Dense)
+                        .horizontal_padding(px(8.), px(8.))
+                        .rounded()
+                        .toggle_state(selected)
+                        .child(Label::new(theme_match.string.clone()).truncate()),
+                )
                 .into_any_element(),
         )
     }
@@ -192,8 +197,9 @@ pub fn icon_theme_picker(
     let delegate = IconThemePickerDelegate::new(current_theme, on_theme_changed, cx);
 
     Picker::uniform_list(delegate, window, cx)
+        .head_height(px(36.))
         .show_scrollbar(true)
-        .initial_width(rems_from_px(210_f32))
-        .max_height(rems(18.))
+        .initial_width(rems_from_px(238_f32))
+        .max_height(RelativeHeight::pixels(px(264.)))
         .popover()
 }

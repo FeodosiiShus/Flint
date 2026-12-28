@@ -377,8 +377,8 @@ fn title_bar_debug_selector_is_stable() {
 }
 
 #[test]
-fn default_traffic_light_position_is_nine_nine() {
-    assert_eq!(DEFAULT_TRAFFIC_LIGHT_POSITION, point(px(9.), px(9.)));
+fn default_traffic_light_position_starts_inside_the_edge_padding() {
+    assert_eq!(DEFAULT_TRAFFIC_LIGHT_POSITION, point(px(20.), px(9.)));
     assert_eq!(DEFAULT_TITLE_BAR_HEIGHT, px(34.));
 }
 

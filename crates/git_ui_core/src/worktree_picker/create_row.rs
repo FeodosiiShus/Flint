@@ -33,53 +33,48 @@ pub(super) fn create_new_list_item(
     selected: bool,
 ) -> AnyElement {
     let is_disabled = disabled_tooltip.is_some();
+    let tooltip = disabled_tooltip.unwrap_or(outcome);
+    let row_selector = id.clone();
 
-    ListItem::new(id)
+    let item = ListItem::new(id)
+        .popup_row_style(ui::PopupRowStyle::Picker)
         .inset(true)
-        .spacing(ListItemSpacing::Sparse)
+        .spacing(ListItemSpacing::Dense)
         .toggle_state(selected)
         .disabled(is_disabled)
+        .start_slot(
+            Icon::new(IconName::Plus)
+                .map(|this| {
+                    if is_disabled {
+                        this.color(Color::Disabled)
+                    } else {
+                        this.color(Color::Muted)
+                    }
+                })
+                .size(IconSize::Medium),
+        )
         .child(
-            h_flex()
+            v_flex()
+                .debug_selector(|| "worktree-create-label".into())
                 .w_full()
-                .gap_2p5()
+                .min_w_0()
                 .child(
-                    Icon::new(IconName::Plus)
-                        .map(|this| {
-                            if is_disabled {
-                                this.color(Color::Disabled)
-                            } else {
-                                this.color(Color::Muted)
-                            }
-                        })
-                        .size(IconSize::Small),
-                )
-                .child(
-                    v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .child(
-                            Label::new(label).when(is_disabled, |this| this.color(Color::Disabled)),
-                        )
-                        .when(!is_disabled, |this| {
-                            let selector = outcome.clone();
-                            this.child(
-                                div()
-                                    .debug_selector(move || {
-                                        format!("worktree-create-outcome: {selector}")
-                                    })
-                                    .child(
-                                        Label::new(outcome)
-                                            .size(LabelSize::Small)
-                                            .color(Color::Muted)
-                                            .truncate_start(),
-                                    ),
-                            )
-                        }),
+                    Label::new(label)
+                        .truncate()
+                        .when(is_disabled, |this| this.color(Color::Disabled)),
                 ),
         )
-        .when_some(disabled_tooltip, |this, reason| {
-            this.tooltip(Tooltip::text(reason))
-        })
+        .tooltip(Tooltip::element(move |_, _| {
+            let text = tooltip.clone();
+            let selector = tooltip.clone();
+            div()
+                .debug_selector(move || format!("worktree-create-outcome: {selector}"))
+                .child(Label::new(text))
+                .into_any_element()
+        }));
+
+    div()
+        .debug_selector(move || format!("worktree-create-row: {row_selector}"))
+        .child(item)
         .into_any_element()
 }

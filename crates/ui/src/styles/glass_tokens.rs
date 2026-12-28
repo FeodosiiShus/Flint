@@ -11,11 +11,17 @@ pub const GLASS_RADIUS_LARGE: Pixels = px(12.);
 pub const GLASS_RADIUS_XLARGE: Pixels = px(16.);
 
 /// How far glass blurs what lies behind it.
-pub const GLASS_BLUR_RADIUS: Pixels = px(20.);
-pub const GLASS_TINT: f32 = 0.5;
+pub const GLASS_BLUR_RADIUS: Pixels = px(40.);
+pub const BAR_BLUR_RADIUS: Pixels = px(20.);
+pub const POPUP_TINT_DARK: f32 = 0.42;
+pub const POPUP_TINT_LIGHT: f32 = 0.5;
+pub const DIALOG_TINT_DARK: f32 = 0.5;
+pub const DIALOG_TINT_LIGHT: f32 = 0.6;
+pub const BAR_TINT: f32 = 0.6;
 
 /// The specular rim along the top edge of the glass Flint draws itself.
-pub const GLASS_HIGHLIGHT_OPACITY: f32 = 0.08;
+pub const GLASS_HIGHLIGHT_DARK: f32 = 0.16;
+pub const GLASS_HIGHLIGHT_LIGHT: f32 = 0.7;
 
 /// The fills of a control on glass at rest, hovered and pressed.
 const DARK_CONTROL_FILLS: [f32; 3] = [0.06, 0.1, 0.14];
@@ -32,8 +38,17 @@ pub const GLASS_TEXT_SIZE: Pixels = px(15.);
 pub const GLASS_LINE_HEIGHT: f32 = 1.5;
 
 /// The specular rim of glass, drawn as a 1 px inset shadow along the top edge.
-pub fn glass_highlight() -> Hsla {
-    hsla(0., 0., 1., GLASS_HIGHLIGHT_OPACITY)
+pub fn glass_highlight(cx: &App) -> Hsla {
+    glass_highlight_for(cx.theme().appearance().is_light())
+}
+
+pub fn glass_highlight_for(is_light: bool) -> Hsla {
+    let opacity = if is_light {
+        GLASS_HIGHLIGHT_LIGHT
+    } else {
+        GLASS_HIGHLIGHT_DARK
+    };
+    hsla(0., 0., 1., opacity)
 }
 
 /// The fills of a control on glass: a translucent fill with a hairline edge. With Reduce

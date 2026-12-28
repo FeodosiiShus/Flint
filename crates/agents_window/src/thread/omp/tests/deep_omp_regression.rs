@@ -98,7 +98,7 @@ async fn loop_too_long_is_reported_and_not_enabled(cx: &mut TestAppContext) {
         assert!(!thread.omp.scheduling.loop_enabled);
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: true }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Error }
                 if text == "Loop duration is too long."
         )));
     });

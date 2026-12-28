@@ -1,15 +1,23 @@
-use editor::{Editor, EditorEvent};
+use std::rc::Rc;
+
+use editor::EditorEvent;
+use futures::channel::oneshot;
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task,
     Window,
 };
 use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
 use project::git_store::Repository;
-use ui::{DIALOG_METRICS, DialogButton, DialogWidth, Modal, ModalFooter, ModalHeader, prelude::*};
+use ui::{
+    Button, ButtonSize, ButtonStyle, DIALOG_METRICS, DialogWidth, Modal, ModalFooter, ModalHeader,
+    prelude::*,
+};
+use ui_input::InputField;
 use util::ResultExt as _;
 use workspace::ModalView;
 
 use crate::branch_operations::BranchContext;
+use crate::branch_operations::input_helpers::input_field_editor;
 use crate::branch_operations::manage::settle;
 use crate::branch_operations::ref_suggestions::{
     HighlightMove, MAX_SUGGESTIONS, RefSuggestion, highlighted_suggestion, move_highlight,
@@ -27,7 +35,7 @@ pub fn normalize_revision_input(text: &str) -> Option<String> {
 
 pub fn open(
     context: &BranchContext,
-    on_submit: impl FnOnce(String, &mut Window, &mut App) + 'static,
+    on_submit: impl Fn(String, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -37,11 +45,11 @@ pub fn open(
     });
 }
 
-type SubmitHandler = Box<dyn FnOnce(String, &mut Window, &mut App)>;
+type SubmitHandler = Rc<dyn Fn(String, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>)>;
 
 struct CheckoutRevisionDialog {
-    editor: Entity<Editor>,
-    on_submit: Option<SubmitHandler>,
+    input: Entity<InputField>,
+    on_submit: SubmitHandler,
     local_branches: Vec<String>,
     remote_branches: Vec<String>,
     tags: Vec<String>,
@@ -49,6 +57,7 @@ struct CheckoutRevisionDialog {
     suggestions: Vec<RefSuggestion>,
     highlighted: Option<usize>,
     suppressed_text: Option<String>,
+    working: bool,
     _load_tags_task: Task<()>,
     _editor_subscription: Subscription,
 }
@@ -56,14 +65,17 @@ struct CheckoutRevisionDialog {
 impl CheckoutRevisionDialog {
     fn new(
         repository: Entity<Repository>,
-        on_submit: impl FnOnce(String, &mut Window, &mut App) + 'static,
+        on_submit: impl Fn(String, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let editor = cx.new(|cx| Editor::single_line(window, cx));
+        let input = cx.new(|cx| InputField::new(window, cx, "").label(PROMPT));
+        let editor = input_field_editor(input.read(cx));
         let editor_subscription =
             cx.subscribe_in(&editor, window, |this, _, event: &EditorEvent, _, cx| {
                 if let EditorEvent::BufferEdited = event {
+                    this.input
+                        .update(cx, |input, cx| input.set_error(None::<SharedString>, cx));
                     this.refresh_suggestions(cx);
                     cx.notify();
                 }
@@ -95,8 +107,8 @@ impl CheckoutRevisionDialog {
             .ok();
         });
         let mut dialog = Self {
-            editor,
-            on_submit: Some(Box::new(on_submit)),
+            input,
+            on_submit: Rc::new(on_submit),
             local_branches,
             remote_branches,
             tags: Vec::new(),
@@ -104,6 +116,7 @@ impl CheckoutRevisionDialog {
             suggestions: Vec::new(),
             highlighted: None,
             suppressed_text: None,
+            working: false,
             _load_tags_task: load_tags_task,
             _editor_subscription: editor_subscription,
         };
@@ -120,7 +133,7 @@ impl CheckoutRevisionDialog {
     }
 
     fn refresh_suggestions(&mut self, cx: &App) {
-        let text = self.editor.read(cx).text(cx);
+        let text = self.input.read(cx).text(cx);
         self.suggestions = if self.suppressed_text.as_deref() == Some(text.as_str()) {
             Vec::new()
         } else {
@@ -138,13 +151,10 @@ impl CheckoutRevisionDialog {
         self.suppressed_text = Some(suggestion.text.clone());
         self.suggestions.clear();
         self.highlighted = None;
-        self.editor.update(cx, |editor, cx| {
-            editor.set_text(suggestion.text, window, cx);
-            editor.change_selections(Default::default(), window, cx, |selections| {
-                selections.select_ranges([editor::Anchor::Max..editor::Anchor::Max]);
-            });
-        });
-        window.focus(&self.editor.focus_handle(cx), cx);
+        let editor = self.input.read(cx).editor().clone();
+        editor.set_text(&suggestion.text, window, cx);
+        editor.move_selection_to_end(window, cx);
+        window.focus(&self.input.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -196,7 +206,7 @@ impl CheckoutRevisionDialog {
     }
 
     fn revision(&self, cx: &App) -> Option<String> {
-        normalize_revision_input(&self.editor.read(cx).text(cx))
+        normalize_revision_input(&self.input.read(cx).text(cx))
     }
 
     fn cancel(&mut self, _: &Cancel, _window: &mut Window, cx: &mut Context<Self>) {
@@ -204,6 +214,9 @@ impl CheckoutRevisionDialog {
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        if self.working {
+            return;
+        }
         if let Some(suggestion) =
             highlighted_suggestion(&self.suggestions, self.highlighted).cloned()
         {
@@ -214,15 +227,45 @@ impl CheckoutRevisionDialog {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.working {
+            return;
+        }
         let Some(revision) = self.revision(cx) else {
             return;
         };
-        let Some(on_submit) = self.on_submit.take() else {
-            return;
-        };
-        cx.emit(DismissEvent);
-        let app: &mut App = cx;
-        on_submit(revision, window, app);
+        let on_submit = self.on_submit.clone();
+        let (sender, receiver) = oneshot::channel();
+        self.working = true;
+        self.input.update(cx, |input, cx| {
+            input.set_error(None::<SharedString>, cx);
+            input.set_disabled(true, cx);
+        });
+        {
+            let app: &mut App = cx;
+            on_submit(revision, window, app, sender);
+        }
+        cx.spawn(async move |this, cx| {
+            let result = receiver
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("The git operation was cancelled")));
+            this.update(cx, |this, cx| {
+                this.working = false;
+                match result {
+                    Ok(()) => cx.emit(DismissEvent),
+                    Err(error) => {
+                        let message = format!("{error:#}");
+                        this.input.update(cx, |input, cx| {
+                            input.set_disabled(false, cx);
+                            input.set_error(Some(message), cx);
+                        });
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 }
 
@@ -232,13 +275,13 @@ impl ModalView for CheckoutRevisionDialog {}
 
 impl Focusable for CheckoutRevisionDialog {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.editor.focus_handle(cx)
+        self.input.focus_handle(cx)
     }
 }
 
 impl Render for CheckoutRevisionDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let can_confirm = self.revision(cx).is_some();
+        let can_confirm = !self.working && self.revision(cx).is_some();
         let suggestion_list = (!self.suggestions.is_empty()).then(|| {
             render_suggestion_list(
                 &self.suggestions,
@@ -267,33 +310,24 @@ impl Render for CheckoutRevisionDialog {
                     .child(
                         v_flex()
                             .px(DIALOG_METRICS.padding_x)
-                            .py_2()
-                            .gap_2()
-                            .child(Label::new(PROMPT))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(cx.theme().colors().border)
-                                    .bg(cx.theme().colors().editor_background)
-                                    .child(self.editor.clone()),
-                            )
+                            .gap(px(12.))
+                            .child(self.input.clone())
                             .children(suggestion_list),
                     )
                     .footer(
                         ModalFooter::new()
                             .end_button(
-                                DialogButton::new("checkout-revision-cancel", "Cancel")
-                                    .default_button(false)
+                                Button::new("checkout-revision-cancel", "Cancel")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Secondary)
                                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                             )
                             .end_button(
-                                DialogButton::new("checkout-revision-confirm", CONFIRM_LABEL)
-                                    .default_button(true)
+                                Button::new("checkout-revision-confirm", CONFIRM_LABEL)
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Primary)
                                     .disabled(!can_confirm)
+                                    .loading(self.working)
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.submit(window, cx)),
                                     ),
@@ -305,7 +339,99 @@ impl Render for CheckoutRevisionDialog {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::path::Path;
+    use std::rc::Rc;
+
+    use gpui::{DismissEvent, Focusable, TestAppContext, VisualTestContext};
+    use project::{FakeFs, Project};
+    use serde_json::json;
+    use settings::SettingsStore;
+    use util::path;
+
     use super::*;
+
+    async fn open_dialog(
+        cx: &mut TestAppContext,
+        on_submit: impl Fn(String, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>) + 'static,
+    ) -> (Entity<CheckoutRevisionDialog>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            cx.set_global(db::AppDatabase::test_new());
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            Path::new(path!("/checkout-revision-dialog")),
+            json!({ ".git": {}, "file.txt": "content" }),
+        )
+        .await;
+        let dot_git = Path::new(path!("/checkout-revision-dialog/.git"));
+        fs.set_head_for_repo(&dot_git, &[("file.txt", "content".to_string())], "deadbeef");
+        fs.insert_branches(&dot_git, &["main"]);
+        let project = Project::test(
+            fs.clone(),
+            [Path::new(path!("/checkout-revision-dialog"))],
+            cx,
+        )
+        .await;
+        cx.run_until_parked();
+        let repository = project.read_with(cx, |project, cx| {
+            project
+                .active_repository(cx)
+                .expect("the project has a repository")
+        });
+        cx.add_window_view(move |window, cx| {
+            CheckoutRevisionDialog::new(repository, on_submit, window, cx)
+        })
+    }
+
+    #[gpui::test]
+    async fn after_a_git_error_another_revision_submits_again(cx: &mut TestAppContext) {
+        let attempts = Rc::new(RefCell::new(Vec::new()));
+        let attempts_for_handler = attempts.clone();
+        let (dialog, cx) = open_dialog(cx, move |revision, _, _, sender| {
+            let mut attempts = attempts_for_handler.borrow_mut();
+            attempts.push(revision);
+            if attempts.len() == 1 {
+                sender
+                    .send(Err(anyhow::anyhow!("fatal: not a git repository")))
+                    .ok();
+            } else {
+                sender.send(Ok(())).ok();
+            }
+        })
+        .await;
+        cx.run_until_parked();
+        let dismissed = Rc::new(Cell::new(false));
+        let _subscription = cx.update(|_, cx| {
+            let dismissed = dismissed.clone();
+            cx.subscribe(&dialog, move |_, _: &DismissEvent, _| dismissed.set(true))
+        });
+        dialog.update_in(cx, |dialog, window, cx| {
+            window.focus(&dialog.focus_handle(cx), cx);
+        });
+        cx.simulate_input("deadbeef");
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        assert_eq!(attempts.borrow().len(), 1);
+        assert!(!dismissed.get(), "the failure keeps the dialog open");
+
+        dialog.update_in(cx, |dialog, window, cx| {
+            window.focus(&dialog.focus_handle(cx), cx);
+        });
+        cx.simulate_input("2");
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+
+        assert_eq!(
+            attempts.borrow().clone(),
+            vec!["deadbeef".to_string(), "deadbeef2".to_string()]
+        );
+        assert!(dismissed.get(), "the successful checkout closes the dialog");
+    }
 
     #[test]
     fn revision_input_is_trimmed() {

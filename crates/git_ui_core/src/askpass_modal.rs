@@ -1,13 +1,11 @@
 use askpass::EncryptedPassword;
-use editor::Editor;
 use futures::channel::oneshot;
-use gpui::{AppContext, DismissEvent, Entity, EventEmitter, Focusable, Styled, Task};
+use gpui::{AppContext, DismissEvent, Entity, EventEmitter, Focusable, Task, Window};
 use ui::{
-    ActiveTheme, AnyElement, App, Button, Clickable, Color, Context, DIALOG_METRICS, DialogWidth,
-    Icon, IconName, IconSize, InteractiveElement, IntoElement, Label, LabelCommon, LabelSize,
-    Modal, ModalHeader, ParentElement, Render, SharedString, StyledSurface, StyledTypography,
-    Window, div, h_flex, v_flex,
+    Banner, Button, ButtonLink, ButtonSize, ButtonStyle, DIALOG_METRICS, DialogWidth, Label, Modal,
+    ModalFooter, ModalHeader, Severity, SharedString, prelude::*,
 };
+use ui_input::InputField;
 use util::maybe;
 use workspace::ModalView;
 use zeroize::Zeroize;
@@ -15,7 +13,7 @@ use zeroize::Zeroize;
 pub struct AskPassModal {
     operation: SharedString,
     prompt: SharedString,
-    editor: Entity<Editor>,
+    input: Entity<InputField>,
     tx: Option<oneshot::Sender<EncryptedPassword>>,
     _cancellation_task: Task<()>,
 }
@@ -24,7 +22,7 @@ impl EventEmitter<DismissEvent> for AskPassModal {}
 impl ModalView for AskPassModal {}
 impl Focusable for AskPassModal {
     fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
-        self.editor.focus_handle(cx)
+        self.input.focus_handle(cx)
     }
 }
 
@@ -37,14 +35,10 @@ impl AskPassModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let editor = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            if prompt.contains("yes/no") || prompt.contains("Username") {
-                editor.set_masked(false, cx);
-            } else {
-                editor.set_masked(true, cx);
-            }
-            editor
+        let masked = !(prompt.contains("yes/no") || prompt.contains("Username"));
+        let input = cx.new(|cx| {
+            let field = InputField::new(window, cx, "").label(prompt.clone());
+            if masked { field.masked(true) } else { field }
         });
         let cancellation_task = cx.spawn(async move |this, cx| {
             cancellation.await.ok();
@@ -53,7 +47,7 @@ impl AskPassModal {
         Self {
             operation,
             prompt,
-            editor,
+            input,
             tx: Some(tx),
             _cancellation_task: cancellation_task,
         }
@@ -66,11 +60,11 @@ impl AskPassModal {
     fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
         maybe!({
             let tx = self.tx.take()?;
-            let mut text = self.editor.update(cx, |this, cx| {
-                let text = this.text(cx);
-                this.clear(window, cx);
-                text
-            });
+            let (mut text, editor) = {
+                let field = self.input.read(cx);
+                (field.text(cx), field.editor().clone())
+            };
+            editor.clear(window, cx);
             let pw = askpass::EncryptedPassword::try_from(text.as_ref()).ok()?;
             text.zeroize();
             tx.send(pw).ok();
@@ -80,32 +74,22 @@ impl AskPassModal {
         cx.emit(DismissEvent);
     }
 
-    fn render_hint(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let color = cx.theme().status().info_background;
+    fn render_hint(&mut self, _cx: &mut Context<Self>) -> Option<AnyElement> {
         if (self.prompt.contains("Password") || self.prompt.contains("Username"))
             && self.prompt.contains("github.com")
         {
             return Some(
-            div()
-                .p_2()
-                .bg(color)
-                .border_t_1()
-                .border_color(cx.theme().status().info_border)
-                .child(
-                    h_flex().gap_2()
-                        .child(
-                            Icon::new(IconName::Github).size(IconSize::Small)
-                        )
-                        .child(
-                            Label::new("You may need to configure git for Github.")
-                                .size(LabelSize::Small),
-                        )
-                        .child(Button::new("learn-more", "Learn more").color(Color::Accent).label_size(LabelSize::Small).on_click(|_, _, cx| {
-                            cx.open_url("https://docs.github.com/en/get-started/git-basics/set-up-git#authenticating-with-github-from-git")
-                        })),
-                )
-                .into_any_element(),
-        );
+                Banner::new()
+                    .severity(Severity::Info)
+                    .child(Label::new("You may need to configure git for Github."))
+                    .action_slot(
+                        ButtonLink::new(
+                            "Learn more",
+                            "https://docs.github.com/en/get-started/git-basics/set-up-git#authenticating-with-github-from-git",
+                        ),
+                    )
+                    .into_any_element(),
+            );
         }
         None
     }
@@ -122,32 +106,32 @@ impl Render for AskPassModal {
                 Modal::new("askpass-modal", None)
                     .header(
                         ModalHeader::new()
-                            .icon(
-                                Icon::new(IconName::GitBranch)
-                                    .size(IconSize::Small)
-                                    .color(Color::Muted),
-                            )
                             .headline(self.operation.clone())
                             .show_dismiss_button(true),
                     )
                     .child(
                         v_flex()
-                            .w_full()
-                            .child(
-                                div()
-                                    .font_buffer(cx)
-                                    .text_buffer(cx)
-                                    .py_2()
-                                    .px(DIALOG_METRICS.padding_x)
-                                    .bg(cx.theme().colors().editor_background)
-                                    .border_t_1()
-                                    .border_color(cx.theme().colors().border_variant)
-                                    .size_full()
-                                    .overflow_hidden()
-                                    .child(self.prompt.clone())
-                                    .child(self.editor.clone()),
-                            )
+                            .px(DIALOG_METRICS.padding_x)
+                            .gap(px(12.))
+                            .child(self.input.clone())
                             .children(self.render_hint(cx)),
+                    )
+                    .footer(
+                        ModalFooter::new()
+                            .end_button(
+                                Button::new("askpass-cancel", "Cancel")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Secondary)
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                            )
+                            .end_button(
+                                Button::new("askpass-confirm", "OK")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Primary)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm(&menu::Confirm, window, cx)
+                                    })),
+                            ),
                     ),
             )
     }
@@ -173,7 +157,7 @@ mod tests {
 
         let (response_sender, _response_receiver) = oneshot::channel();
         let (cancellation_sender, cancellation) = oneshot::channel();
-        let window = cx.add_window(|window, cx| Editor::single_line(window, cx));
+        let window = cx.add_window(|window, cx| editor::Editor::single_line(window, cx));
         let modal = window
             .update(cx, |_, window, cx| {
                 cx.new(|cx| {

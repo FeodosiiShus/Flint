@@ -17,8 +17,8 @@ use gpui::{
 use settings::SettingsStore;
 use theme::ActiveTheme as _;
 use ui::{
-    Checkbox, ChoiceCard, OPEN_FILL_OPACITY, PRESSED_FILL_OPACITY, Radio, Switch, SwitchField,
-    ToggleState, light_fill, prelude::*, raised_fill,
+    Checkbox, ChoiceCard, HOVER_FILL_OPACITY, PRESSED_FILL_OPACITY, Radio, Switch, SwitchField,
+    ToggleState, light_fill, prelude::*, raised_fill, separator_color,
 };
 
 type Build = fn(bool, &mut Context<Probe>) -> AnyElement;
@@ -194,12 +194,8 @@ fn an_empty_checkbox_is_a_light_box_with_an_outline(cx: &mut TestAppContext) {
     let (_, cx) = open(cx, false, checkbox);
     let mark = shape_of(cx, 16., 16.);
     assert_eq!(mark.corner_radius, px(4.));
-    assert_eq!(
-        mark.fill,
-        color(cx, raised_fill),
-        "lighter than its surface"
-    );
-    assert_eq!(mark.outline, color(cx, |cx| light_fill(0.5, cx)));
+    assert_eq!(mark.fill, None);
+    assert_eq!(mark.outline, color(cx, |cx| light_fill(0.3, cx)));
 }
 
 #[gpui::test]
@@ -233,7 +229,7 @@ fn the_box_gets_lighter_under_the_mouse_and_moves_nothing(cx: &mut TestAppContex
     let hovered = shape_of(cx, 16., 16.);
     assert_eq!(
         hovered.fill,
-        color(cx, |cx| light_fill(OPEN_FILL_OPACITY, cx))
+        color(cx, |cx| light_fill(HOVER_FILL_OPACITY, cx))
     );
     assert_eq!(hovered.bounds, rest.bounds);
 
@@ -317,8 +313,13 @@ fn a_disabled_control_ignores_the_mouse(cx: &mut TestAppContext) {
     for (build, width) in controls {
         let (probe, cx) = open(cx, false, build);
         let rest = shape_of(cx, width, 16.);
-        assert!(rest.fill.is_some(), "it keeps its shape");
-        assert_eq!(rest.outline, None);
+        if width == 26. {
+            assert_eq!(rest.fill, color(cx, |cx| light_fill(0.06, cx)));
+            assert_eq!(rest.outline, None);
+        } else {
+            assert_eq!(rest.fill, None);
+            assert_eq!(rest.outline, color(cx, separator_color));
+        }
         point_at(cx, rest.bounds);
         assert_eq!(shape_of(cx, width, 16.), rest);
         cx.simulate_click(rest.bounds.center(), Modifiers::none());
@@ -344,7 +345,7 @@ fn a_chosen_radio_is_a_blue_circle_with_a_white_dot(cx: &mut TestAppContext) {
     let (probe, cx) = open(cx, false, radio);
     let circle = shape_of(cx, 16., 16.);
     assert_eq!(circle.corner_radius, px(8.));
-    assert_eq!(circle.fill, color(cx, raised_fill));
+    assert_eq!(circle.fill, None);
 
     let label = circle.bounds.top_right() + point(px(20.), px(8.));
     cx.simulate_click(label, Modifiers::none());
@@ -366,7 +367,8 @@ fn only_the_outline_tells_the_chosen_card(cx: &mut TestAppContext) {
     let is_card = |bounds: Bounds<Pixels>| bounds.size.width == px(300.);
     let rest = shapes(cx, is_card).remove(0);
     assert_eq!(rest.fill, color(cx, raised_fill));
-    assert_eq!(rest.corner_radius, px(8.));
+    assert_eq!(rest.corner_radius, px(12.));
+    assert_eq!(rest.outline, color(cx, separator_color));
     assert_ne!(rest.outline, accent(cx));
 
     cx.simulate_click(rest.bounds.center(), Modifiers::none());
@@ -375,7 +377,11 @@ fn only_the_outline_tells_the_chosen_card(cx: &mut TestAppContext) {
     redraw(cx);
     let chosen = shapes(cx, is_card).remove(0);
     assert_eq!(chosen.outline, accent(cx));
-    assert_eq!((chosen.fill, chosen.bounds), (rest.fill, rest.bounds));
+    assert_eq!(
+        chosen.fill,
+        color(cx, |cx| cx.theme().colors().text_accent.opacity(0.14))
+    );
+    assert_eq!(chosen.bounds, rest.bounds);
 
     let mark = shape_of(cx, 16., 16.);
     assert_eq!(mark.fill, accent(cx), "the card has the mark of a radio");

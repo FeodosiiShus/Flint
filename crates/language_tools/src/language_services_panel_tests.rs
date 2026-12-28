@@ -463,3 +463,27 @@ async fn test_language_services_panel_toggle_focus_action_toggles_the_panel(
         );
     });
 }
+
+#[gpui::test]
+async fn test_language_services_panel_narrow_keeps_its_buttons_inside(cx: &mut TestAppContext) {
+    let (workspace, panel, cx) = build_panel(cx).await;
+    seed_servers(&workspace, &panel, &[healthy(1, "rust-analyzer")], cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_panel::<LanguageServicesPanel>(window, cx);
+    });
+    cx.simulate_resize(gpui::size(gpui::px(260.), gpui::px(600.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+
+    let button = cx
+        .debug_bounds("language-services-toggle-all")
+        .expect("the panel has a button for all servers");
+    let window_width = cx.update(|window, _| window.viewport_size().width);
+    assert!(
+        button.right() <= window_width,
+        "the button leaves the panel: {button:?} in {window_width}"
+    );
+}

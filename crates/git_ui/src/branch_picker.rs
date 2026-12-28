@@ -3,7 +3,6 @@
     expect(file_too_long, reason = "at most 3501 lines")
 )]
 use anyhow::Context as _;
-use editor::Editor;
 use fuzzy_nucleo::StringMatchCandidate;
 
 use collections::{HashMap, HashSet};
@@ -12,10 +11,11 @@ use git::{GitHostingProviderRegistry, parse_git_remote_url};
 use gpui::http_client::Url;
 use gpui::{
     Action, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Global,
-    InteractiveElement, IntoElement, Modifiers, ModifiersChangedEvent, ParentElement, PromptLevel,
-    Render, SharedString, Styled, Subscription, Task, TaskExt, WeakEntity, Window, actions, rems,
+    InteractiveElement, IntoElement, Modifiers, ModifiersChangedEvent, ParentElement, PromptButton,
+    PromptLevel, Render, SharedString, Styled, Subscription, Task, TaskExt, WeakEntity, Window,
+    actions,
 };
-use picker::{Picker, PickerDelegate, PickerEditorPosition};
+use picker::{Picker, PickerDelegate};
 use project::git_store::{Repository, RepositoryEvent};
 use project::project_settings::ProjectSettings;
 use settings::Settings;
@@ -26,7 +26,6 @@ use ui::{
     Banner, ContextMenu, Divider, HighlightedLabel, Indicator, KeyBinding, ListItem,
     ListItemSpacing, ListSubHeader, PopoverMenu, PopoverMenuHandle, Severity, Tooltip, prelude::*,
 };
-use ui_input::ErasedEditor;
 use util::ResultExt;
 use workspace::notifications::DetachAndPromptErr;
 use workspace::{ModalView, Workspace};
@@ -56,19 +55,18 @@ actions!(
 
 pub fn popover(
     workspace: WeakEntity<Workspace>,
-    modal_style: bool,
     repository: Option<Entity<Repository>>,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<BranchList> {
-    let (style, width) = if modal_style {
-        (BranchListStyle::Modal, rems(34.))
-    } else {
-        (BranchListStyle::Popover, rems(20.))
-    };
-
     cx.new(|cx| {
-        let list = BranchList::new(workspace, repository, style, width, window, cx);
+        let list = BranchList::new(
+            workspace,
+            repository,
+            picker::DEFAULT_MODAL_WIDTH,
+            window,
+            cx,
+        );
         list.focus_handle(cx).focus(window, cx);
         list
     })
@@ -86,8 +84,7 @@ pub fn select_popover(
         let list = BranchList::new_select(
             workspace,
             repository,
-            BranchListStyle::Popover,
-            rems(20.),
+            picker::DEFAULT_MODAL_WIDTH,
             selected_branch,
             on_select,
             window,
@@ -109,8 +106,7 @@ pub fn select_modal(
     let list = BranchList::new_select(
         workspace,
         repository,
-        BranchListStyle::Modal,
-        rems(34.),
+        picker::DEFAULT_MODAL_WIDTH,
         selected_branch,
         on_select,
         window,
@@ -121,12 +117,6 @@ pub fn select_modal(
 }
 
 pub type SelectBranchCallback = Arc<dyn Fn(Branch, &mut Window, &mut App)>;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum BranchListStyle {
-    Modal,
-    Popover,
-}
 
 pub struct BranchList {
     pub picker: Entity<Picker<BranchListDelegate>>,
@@ -139,12 +129,11 @@ impl BranchList {
     fn new(
         workspace: WeakEntity<Workspace>,
         repository: Option<Entity<Repository>>,
-        style: BranchListStyle,
         width: Rems,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut this = Self::new_inner(workspace, repository, style, width, false, window, cx);
+        let mut this = Self::new_inner(workspace, repository, width, false, window, cx);
         this._subscriptions
             .push(cx.subscribe(&this.picker, |this, _, _, cx| {
                 if !this.branch_filter_menu_open(cx) {
@@ -157,7 +146,6 @@ impl BranchList {
     fn new_inner(
         workspace: WeakEntity<Workspace>,
         repository: Option<Entity<Repository>>,
-        style: BranchListStyle,
         width: Rems,
         embedded: bool,
         window: &mut Window,
@@ -166,7 +154,6 @@ impl BranchList {
         Self::new_inner_with_behavior(
             workspace,
             repository,
-            style,
             width,
             embedded,
             BranchSelectionBehavior::Checkout,
@@ -178,7 +165,6 @@ impl BranchList {
     fn new_select(
         workspace: WeakEntity<Workspace>,
         repository: Option<Entity<Repository>>,
-        style: BranchListStyle,
         width: Rems,
         selected_branch: Option<SharedString>,
         on_select: SelectBranchCallback,
@@ -188,7 +174,6 @@ impl BranchList {
         let mut this = Self::new_inner_with_behavior(
             workspace,
             repository,
-            style,
             width,
             false,
             BranchSelectionBehavior::Select {
@@ -210,7 +195,6 @@ impl BranchList {
     fn new_inner_with_behavior(
         workspace: WeakEntity<Workspace>,
         repository: Option<Entity<Repository>>,
-        style: BranchListStyle,
         width: Rems,
         embedded: bool,
         branch_selection_behavior: BranchSelectionBehavior,
@@ -237,13 +221,8 @@ impl BranchList {
             .clone()
             .map(|repository| repository.update(cx, |repository, _| repository.remote_urls()));
 
-        let mut delegate = BranchListDelegate::new(
-            workspace,
-            repository.clone(),
-            style,
-            branch_selection_behavior,
-            cx,
-        );
+        let mut delegate =
+            BranchListDelegate::new(workspace, repository.clone(), branch_selection_behavior, cx);
         delegate.all_branches = all_branches;
         delegate.branch_list_error = branch_list_error;
 
@@ -575,7 +554,7 @@ fn branch_filter_menu(
             menu = menu.toggleable_entry(
                 filter.label(),
                 filter == branch_filter,
-                IconPosition::End,
+                IconPosition::Start,
                 Some(action),
                 move |window, cx| {
                     window.focus(&handler_focus, cx);
@@ -594,7 +573,6 @@ pub struct BranchListDelegate {
     branch_list_error: Option<SharedString>,
     default_branch: Option<SharedString>,
     repo: Option<Entity<Repository>>,
-    style: BranchListStyle,
     selected_index: usize,
     last_query: String,
     modifiers: Modifiers,
@@ -734,7 +712,7 @@ fn delete_branch_command(is_remote: bool, branch_name: &str, force: bool) -> Str
 
 struct BranchDeleteForceDeletePrompt {
     required_error_substrings: &'static [&'static str],
-    message: fn(&str) -> String,
+    message: fn(&str) -> (String, String),
 }
 
 impl BranchDeleteForceDeletePrompt {
@@ -751,8 +729,11 @@ const BRANCH_DELETE_FORCE_DELETE_PROMPTS: &[BranchDeleteForceDeletePrompt] =
         message: unmerged_branch_force_delete_prompt,
     }];
 
-fn unmerged_branch_force_delete_prompt(branch_name: &str) -> String {
-    format!("Branch \"{branch_name}\" is not fully merged. Force delete it?")
+fn unmerged_branch_force_delete_prompt(branch_name: &str) -> (String, String) {
+    (
+        format!("Branch \"{branch_name}\" is not fully merged"),
+        "Force delete it?".to_string(),
+    )
 }
 
 // Git only reports these cases via localized stderr, so this best-effort check
@@ -760,7 +741,7 @@ fn unmerged_branch_force_delete_prompt(branch_name: &str) -> String {
 fn force_delete_prompt_for_branch_delete_error(
     error: &anyhow::Error,
     branch_name: &str,
-) -> Option<String> {
+) -> Option<(String, String)> {
     let normalized_error_message = error.to_string().to_lowercase();
     BRANCH_DELETE_FORCE_DELETE_PROMPTS
         .iter()
@@ -911,7 +892,6 @@ impl BranchListDelegate {
     fn new(
         workspace: WeakEntity<Workspace>,
         repo: Option<Entity<Repository>>,
-        style: BranchListStyle,
         branch_selection_behavior: BranchSelectionBehavior,
         cx: &mut Context<BranchList>,
     ) -> Self {
@@ -929,7 +909,6 @@ impl BranchListDelegate {
             workspace,
             matches: vec![],
             repo,
-            style,
             all_branches: Vec::new(),
             branch_list_error: None,
             default_branch: None,
@@ -1070,18 +1049,22 @@ impl BranchListDelegate {
                         .then(|| force_delete_prompt_for_branch_delete_error(&error, entry.name()))
                         .flatten();
 
-                    if let Some(prompt_message) = force_delete_prompt {
+                    if let Some((prompt_title, prompt_detail)) = force_delete_prompt {
+                        let answers = [
+                            PromptButton::cancel("Cancel"),
+                            PromptButton::new("Force Delete"),
+                        ];
                         let answer = cx.update(|window, cx| {
                             window.prompt(
                                 PromptLevel::Warning,
-                                &prompt_message,
-                                None,
-                                &["Force Delete", "Cancel"],
+                                &prompt_title,
+                                Some(&prompt_detail),
+                                &answers,
                                 cx,
                             )
                         })?;
 
-                        if answer.await != Ok(0) {
+                        if answer.await != Ok(1) {
                             return Ok(());
                         }
 
@@ -1189,119 +1172,46 @@ impl PickerDelegate for BranchListDelegate {
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    fn render_editor(
-        &self,
-        editor: &Arc<dyn ErasedEditor>,
-        _window: &mut Window,
-        _cx: &mut Context<Picker<Self>>,
-    ) -> Option<Div> {
-        let editor = editor.as_any().downcast_ref::<Entity<Editor>>().unwrap();
-        let editor_start = matches!(self.editor_position(), PickerEditorPosition::Start);
-        let editor_bottom = matches!(self.editor_position(), PickerEditorPosition::End);
-
-        let warning_banner = || {
-            self.branch_list_error.as_deref().map(|error| {
-                let message = format!("Some branches could not be loaded: {error}");
-                div().p_1p5().child(
-                    Banner::new()
-                        .severity(Severity::Warning)
-                        .child(div().min_w_0().flex_1().child(Label::new(message))),
-                )
-            })
-        };
-
-        Some(
-            v_flex()
-                .w_full()
-                .min_w_0()
-                .when(editor_bottom, |this| {
-                    this.child(Divider::horizontal())
-                        .when_some(warning_banner(), |this, banner| this.child(banner))
-                })
-                .child(
-                    h_flex()
-                        .h_9()
-                        .px_2p5()
-                        .flex_none()
-                        .overflow_hidden()
-                        .child(editor.clone())
-                        .map(|this| {
-                            let branch_filter = self.branch_filter;
-                            let focus_handle = self.focus_handle.clone();
-
-                            this.gap_1().justify_between().child(
-                                PopoverMenu::new("branch-filter-menu")
-                                    .with_handle(self.branch_filter_menu_handle.clone())
-                                    .trigger_with_tooltip(
-                                        self.branch_filter_trigger(),
-                                        self.branch_filter_tooltip(),
-                                    )
-                                    .menu(move |window, cx| {
-                                        Some(branch_filter_menu(
-                                            branch_filter,
-                                            focus_handle.clone(),
-                                            window,
-                                            cx,
-                                        ))
-                                    })
-                                    .map(|this| {
-                                        if editor_bottom {
-                                            this.anchor(gpui::Anchor::BottomRight)
-                                                .attach(gpui::Anchor::TopRight)
-                                                .offset(gpui::Point {
-                                                    x: px(0.0),
-                                                    y: px(-1.0),
-                                                })
-                                        } else {
-                                            this.anchor(gpui::Anchor::TopRight)
-                                                .attach(gpui::Anchor::BottomRight)
-                                                .offset(gpui::Point {
-                                                    x: px(1.0),
-                                                    y: px(1.0),
-                                                })
-                                        }
-                                    }),
-                            )
-                        }),
-                )
-                .when(editor_start, |this| {
-                    this.child(Divider::horizontal())
-                        .when_some(warning_banner(), |this, banner| this.child(banner))
-                }),
-        )
-    }
-
-    fn editor_position(&self) -> PickerEditorPosition {
-        if self.is_select_only() {
-            return PickerEditorPosition::Start;
-        }
-
-        match self.style {
-            BranchListStyle::Modal => PickerEditorPosition::Start,
-            BranchListStyle::Popover => PickerEditorPosition::End,
-        }
-    }
-
     fn render_header(
         &self,
         _window: &mut Window,
         _cx: &mut Context<Picker<Self>>,
     ) -> Option<AnyElement> {
-        if self.branch_filter == BranchFilter::All
-            || !self
-                .matches
-                .first()
-                .is_some_and(|entry| entry.as_branch().is_some())
-        {
-            return None;
-        }
-
-        Some(
+        self.branch_list_error.as_deref().map(|error| {
+            let message = format!("Some branches could not be loaded: {error}");
             div()
-                .pt_1p5()
-                .mb_neg_0p5()
-                .child(ListSubHeader::new(self.branch_filter.label()).inset(true))
+                .px(px(6.))
+                .pt(px(6.))
+                .child(
+                    Banner::new()
+                        .severity(Severity::Warning)
+                        .child(div().min_w_0().flex_1().child(Label::new(message))),
+                )
+                .into_any_element()
+        })
+    }
+
+    fn searchbar_trailer(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
+        let branch_filter = self.branch_filter;
+        let focus_handle = self.focus_handle.clone();
+        Some(
+            PopoverMenu::new("branch-filter-menu")
+                .with_handle(self.branch_filter_menu_handle.clone())
+                .trigger_with_tooltip(self.branch_filter_trigger(), self.branch_filter_tooltip())
+                .menu(move |window, cx| {
+                    Some(branch_filter_menu(
+                        branch_filter,
+                        focus_handle.clone(),
+                        window,
+                        cx,
+                    ))
+                })
+                .anchor(gpui::Anchor::TopRight)
+                .attach(gpui::Anchor::BottomRight)
                 .into_any_element(),
         )
     }
@@ -1688,6 +1598,7 @@ impl PickerDelegate for BranchListDelegate {
                             );
                         })),
                 )
+                .into_any_element()
         };
 
         let create_from_default_button = self.default_branch.as_ref().map(|default_branch| {
@@ -1711,198 +1622,186 @@ impl PickerDelegate for BranchListDelegate {
         });
 
         let list_item = ListItem::new(format!("vcs-menu-{ix}"))
+            .popup_row_style(ui::PopupRowStyle::Picker)
             .inset(true)
             .spacing(ListItemSpacing::Sparse)
             .toggle_state(selected)
+            .start_slot(
+                Icon::new(entry_icon)
+                    .color(if is_checked_branch {
+                        Color::Accent
+                    } else {
+                        Color::Muted
+                    })
+                    .size(IconSize::Medium),
+            )
             .child(
-                h_flex()
+                v_flex()
+                    .id("info_container")
                     .w_full()
                     .min_w_0()
-                    .gap_2p5()
-                    .flex_grow_1()
-                    .child(
-                        Icon::new(entry_icon)
-                            .color(if is_checked_branch {
-                                Color::Accent
-                            } else {
-                                Color::Muted
-                            })
-                            .size(IconSize::Small),
-                    )
-                    .child(
-                        v_flex()
-                            .id("info_container")
-                            .w_full()
-                            .min_w_0()
-                            .child(entry_title)
-                            .child({
-                                let message = match entry {
-                                    Entry::NewUrl { url } => format!("Based off {url}"),
-                                    Entry::NewRemoteName { url, .. } => {
-                                        format!("Based off {url}")
-                                    }
-                                    Entry::NewBranch { .. } => {
-                                        if let Some(current_branch) =
-                                            self.repo.as_ref().and_then(|repo| {
-                                                repo.read(cx).branch.as_ref().map(|b| b.name())
-                                            })
-                                        {
-                                            format!("Based off {}", current_branch)
-                                        } else {
-                                            "Based off the current branch".to_string()
-                                        }
-                                    }
-                                    Entry::Branch { .. } => String::new(),
-                                };
-
-                                if matches!(entry, Entry::Branch { .. }) {
-                                    let show_author_name = ProjectSettings::get_global(cx)
-                                        .git
-                                        .branch_picker
-                                        .show_author_name;
-                                    let has_author = show_author_name && author_name.is_some();
-                                    let has_commit = commit_time.is_some();
-                                    let author_for_meta =
-                                        if show_author_name { author_name } else { None };
-
-                                    let dot = || {
-                                        Label::new("•")
-                                            .alpha(0.5)
-                                            .color(Color::Muted)
-                                            .size(LabelSize::Small)
-                                    };
-
-                                    h_flex()
-                                        .w_full()
-                                        .min_w_0()
-                                        .gap_1p5()
-                                        .when_some(author_for_meta, |this, author| {
-                                            this.child(
-                                                Label::new(author)
-                                                    .color(Color::Muted)
-                                                    .size(LabelSize::Small),
-                                            )
-                                        })
-                                        .when_some(commit_time, |this, time| {
-                                            this.when(has_author, |this| this.child(dot())).child(
-                                                Label::new(time)
-                                                    .color(Color::Muted)
-                                                    .size(LabelSize::Small),
-                                            )
-                                        })
-                                        .when_some(subject, |this, subj| {
-                                            this.when(has_commit, |this| this.child(dot())).child(
-                                                Label::new(subj.to_string())
-                                                    .color(Color::Muted)
-                                                    .size(LabelSize::Small)
-                                                    .truncate()
-                                                    .flex_1(),
-                                            )
-                                        })
-                                        .when(!has_commit, |this| {
-                                            this.child(
-                                                Label::new("No commits found")
-                                                    .color(Color::Muted)
-                                                    .size(LabelSize::Small),
-                                            )
-                                        })
-                                        .into_any_element()
+                    .child(entry_title)
+                    .child({
+                        let message = match entry {
+                            Entry::NewUrl { url } => format!("Based off {url}"),
+                            Entry::NewRemoteName { url, .. } => {
+                                format!("Based off {url}")
+                            }
+                            Entry::NewBranch { .. } => {
+                                if let Some(current_branch) = self.repo.as_ref().and_then(|repo| {
+                                    repo.read(cx).branch.as_ref().map(|b| b.name())
+                                }) {
+                                    format!("Based off {}", current_branch)
                                 } else {
-                                    Label::new(message)
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted)
-                                        .truncate()
-                                        .into_any_element()
+                                    "Based off the current branch".to_string()
                                 }
-                            })
-                            .when_some(
-                                entry.as_branch().map(|b| b.name().to_string()),
-                                |this, branch_name| {
-                                    let absolute_time = absolute_time.clone();
-                                    this.tooltip({
-                                        let is_head = is_head_branch;
-                                        let is_checked = is_checked_branch;
-                                        let is_select_only = self.is_select_only();
-                                        Tooltip::element(move |_, _| {
-                                            v_flex()
-                                                .child(Label::new(branch_name.clone()))
-                                                .when(is_select_only && is_checked, |this| {
-                                                    this.child(
-                                                        Label::new("Selected Branch")
-                                                            .size(LabelSize::Small)
-                                                            .color(Color::Muted),
-                                                    )
-                                                })
-                                                .when(is_head, |this| {
-                                                    this.child(
-                                                        Label::new("Current Branch")
-                                                            .size(LabelSize::Small)
-                                                            .color(Color::Muted),
-                                                    )
-                                                })
-                                                .when_some(absolute_time.clone(), |this, time| {
-                                                    this.child(
-                                                        Label::new(time)
-                                                            .size(LabelSize::Small)
-                                                            .color(Color::Muted),
-                                                    )
-                                                })
-                                                .into_any_element()
-                                        })
-                                    })
-                                },
-                            ),
-                    ),
-            )
-            .when(
-                !self.is_select_only() && !is_new_items && !is_head_branch,
-                |this| {
-                    this.end_slot(deleted_branch_icon(ix))
-                        .show_end_slot_on_hover()
-                },
-            )
-            .when_some(
-                if is_new_items {
-                    create_from_default_button
-                } else {
-                    None
-                },
-                |this, create_from_default_button| {
-                    this.end_slot(create_from_default_button)
-                        .show_end_slot_on_hover()
-                },
-            );
+                            }
+                            Entry::Branch { .. } => String::new(),
+                        };
 
-        let section_header = (self.branch_filter == BranchFilter::All)
-            .then(|| entry.as_branch())
-            .flatten()
-            .and_then(|branch| {
-                let starts_section = ix == 0
-                    || self.matches[ix - 1]
-                        .as_branch()
-                        .is_none_or(|previous_branch| {
-                            previous_branch.is_remote() != branch.is_remote()
-                        });
-                starts_section.then(|| {
-                    if branch.is_remote() {
-                        ("Remote Branches", ix != 0)
+                        if matches!(entry, Entry::Branch { .. }) {
+                            let show_author_name = ProjectSettings::get_global(cx)
+                                .git
+                                .branch_picker
+                                .show_author_name;
+                            let has_author = show_author_name && author_name.is_some();
+                            let has_commit = commit_time.is_some();
+                            let author_for_meta = if show_author_name { author_name } else { None };
+
+                            let dot = || {
+                                Label::new("·")
+                                    .color(Color::Placeholder)
+                                    .size(LabelSize::Small)
+                            };
+
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap(px(6.))
+                                .when_some(author_for_meta, |this, author| {
+                                    this.child(
+                                        Label::new(author)
+                                            .color(Color::Placeholder)
+                                            .size(LabelSize::Small),
+                                    )
+                                })
+                                .when_some(commit_time, |this, time| {
+                                    this.when(has_author, |this| this.child(dot())).child(
+                                        Label::new(time)
+                                            .color(Color::Placeholder)
+                                            .size(LabelSize::Small),
+                                    )
+                                })
+                                .when_some(subject, |this, subj| {
+                                    this.when(has_commit, |this| this.child(dot())).child(
+                                        Label::new(subj.to_string())
+                                            .color(Color::Placeholder)
+                                            .size(LabelSize::Small)
+                                            .truncate()
+                                            .flex_1(),
+                                    )
+                                })
+                                .when(!has_commit, |this| {
+                                    this.child(
+                                        Label::new("No commits found")
+                                            .color(Color::Placeholder)
+                                            .size(LabelSize::Small),
+                                    )
+                                })
+                                .into_any_element()
+                        } else {
+                            Label::new(message)
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder)
+                                .truncate()
+                                .into_any_element()
+                        }
+                    })
+                    .when_some(
+                        entry.as_branch().map(|b| b.name().to_string()),
+                        |this, branch_name| {
+                            let absolute_time = absolute_time.clone();
+                            this.tooltip({
+                                let is_head = is_head_branch;
+                                let is_checked = is_checked_branch;
+                                let is_select_only = self.is_select_only();
+                                Tooltip::element(move |_, _| {
+                                    v_flex()
+                                        .child(Label::new(branch_name.clone()))
+                                        .when(is_select_only && is_checked, |this| {
+                                            this.child(
+                                                Label::new("Selected Branch")
+                                                    .size(LabelSize::Small)
+                                                    .color(Color::Muted),
+                                            )
+                                        })
+                                        .when(is_head, |this| {
+                                            this.child(
+                                                Label::new("Current Branch")
+                                                    .size(LabelSize::Small)
+                                                    .color(Color::Muted),
+                                            )
+                                        })
+                                        .when_some(absolute_time.clone(), |this, time| {
+                                            this.child(
+                                                Label::new(time)
+                                                    .size(LabelSize::Small)
+                                                    .color(Color::Muted),
+                                            )
+                                        })
+                                        .into_any_element()
+                                })
+                            })
+                        },
+                    ),
+            );
+        let end_slot = if !self.is_select_only() && !is_new_items && !is_head_branch {
+            Some(deleted_branch_icon(ix))
+        } else if is_new_items {
+            create_from_default_button
+        } else {
+            None
+        };
+        let list_item = list_item.when_some(end_slot, |this, end_slot| {
+            this.end_slot(
+                div()
+                    .when(!selected, |this| this.invisible())
+                    .child(end_slot),
+            )
+        });
+
+        let section_header = if !self.last_query.is_empty() {
+            None
+        } else {
+            match self.branch_filter {
+                BranchFilter::All => entry.as_branch().and_then(|branch| {
+                    let starts_section = ix == 0
+                        || self.matches[ix - 1]
+                            .as_branch()
+                            .is_none_or(|previous_branch| {
+                                previous_branch.is_remote() != branch.is_remote()
+                            });
+                    starts_section.then_some(if branch.is_remote() {
+                        "Remote Branches"
                     } else {
-                        ("Local Branches", false)
-                    }
-                })
-            });
+                        "Local Branches"
+                    })
+                }),
+                BranchFilter::Local | BranchFilter::Remote => {
+                    (ix == 0 && entry.as_branch().is_some()).then(|| self.branch_filter.label())
+                }
+            }
+        };
 
         Some(
             v_flex()
                 .w_full()
-                .when_some(section_header, |this, (section_header, show_divider)| {
-                    this.pt_1p5()
-                        .when(show_divider, |this| {
-                            this.mt_1()
-                                .border_t_1()
-                                .border_color(cx.theme().colors().border_variant)
-                        })
-                        .child(ListSubHeader::new(section_header).inset(true))
+                .when_some(section_header, |this, section_header| {
+                    this.child(
+                        ListSubHeader::new(section_header)
+                            .popup_row_style(ui::PopupRowStyle::Picker)
+                            .inset(true),
+                    )
                 })
                 .child(list_item)
                 .into_any_element(),
@@ -1910,20 +1809,25 @@ impl PickerDelegate for BranchListDelegate {
     }
 
     fn render_footer(&self, _: &mut Window, cx: &mut Context<Picker<Self>>) -> Option<AnyElement> {
-        if self.is_select_only()
-            || !self.show_footer
-            || self.editor_position() == PickerEditorPosition::End
-        {
+        if self.is_select_only() || !self.show_footer {
             return None;
         }
         let focus_handle = self.focus_handle.clone();
 
-        let footer_container = || {
+        let footer_row = || {
             h_flex()
                 .w_full()
-                .p_1p5()
-                .border_t_1()
-                .border_color(cx.theme().colors().border_variant)
+                .h(px(35.))
+                .px(px(7.))
+                .gap(px(2.))
+                .items_center()
+        };
+        let footer = |row: Div| {
+            v_flex()
+                .w_full()
+                .child(Divider::horizontal())
+                .child(row)
+                .into_any_element()
         };
 
         match self.state {
@@ -1938,21 +1842,19 @@ impl PickerDelegate for BranchListDelegate {
                         let button_label = format!("Create New From: {default_branch}");
 
                         Button::new("branch-from-default", button_label)
-                            .key_binding(
-                                KeyBinding::for_action_in(
-                                    &menu::SecondaryConfirm,
-                                    &focus_handle,
-                                    cx,
-                                )
-                                .map(|kb| kb.size(rems_from_px(12_f32))),
-                            )
+                            .style(ButtonStyle::Ghost)
+                            .key_binding(KeyBinding::for_action_in(
+                                &menu::SecondaryConfirm,
+                                &focus_handle,
+                                cx,
+                            ))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.delegate.confirm(true, window, cx);
                             }))
                     });
 
                 let delete_and_select_btns = h_flex()
-                    .gap_1()
+                    .gap(px(2.))
                     .when(
                         !selected_entry
                             .and_then(|entry| entry.as_branch())
@@ -1960,14 +1862,12 @@ impl PickerDelegate for BranchListDelegate {
                         |this| {
                             this.child(
                                 Button::new("delete-branch", "Delete")
-                                    .key_binding(
-                                        KeyBinding::for_action_in(
-                                            &branch_picker::DeleteBranch,
-                                            &focus_handle,
-                                            cx,
-                                        )
-                                        .map(|kb| kb.size(rems_from_px(12_f32))),
-                                    )
+                                    .style(ButtonStyle::Ghost)
+                                    .key_binding(KeyBinding::for_action_in(
+                                        &branch_picker::DeleteBranch,
+                                        &focus_handle,
+                                        cx,
+                                    ))
                                     .on_click(|_, window, cx| {
                                         window.dispatch_action(
                                             branch_picker::DeleteBranch.boxed_clone(),
@@ -1979,37 +1879,34 @@ impl PickerDelegate for BranchListDelegate {
                     )
                     .child(
                         Button::new("switch_branch", "Switch")
-                            .key_binding(
-                                KeyBinding::for_action_in(&menu::Confirm, &focus_handle, cx)
-                                    .map(|kb| kb.size(rems_from_px(12_f32))),
-                            )
+                            .style(ButtonStyle::Ghost)
+                            .key_binding(KeyBinding::for_action_in(
+                                &menu::Confirm,
+                                &focus_handle,
+                                cx,
+                            ))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.delegate.confirm(false, window, cx);
                             })),
                     );
 
-                Some(
-                    footer_container()
-                        .justify_end()
-                        .map(|this| match branch_from_default_button {
-                            Some(button) => this.child(button).child(
-                                Button::new("create", "Create")
-                                    .key_binding(
-                                        KeyBinding::for_action_in(
-                                            &menu::Confirm,
-                                            &focus_handle,
-                                            cx,
-                                        )
-                                        .map(|kb| kb.size(rems_from_px(12_f32))),
-                                    )
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.delegate.confirm(false, window, cx);
-                                    })),
-                            ),
-                            None => this.child(delete_and_select_btns),
-                        })
-                        .into_any_element(),
-                )
+                Some(footer(footer_row().justify_end().map(|this| {
+                    match branch_from_default_button {
+                        Some(button) => this.child(button).child(
+                            Button::new("create", "Create")
+                                .style(ButtonStyle::Ghost)
+                                .key_binding(KeyBinding::for_action_in(
+                                    &menu::Confirm,
+                                    &focus_handle,
+                                    cx,
+                                ))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.delegate.confirm(false, window, cx);
+                                })),
+                        ),
+                        None => this.child(delete_and_select_btns),
+                    }
+                })))
             }
             PickerState::NewBranch => {
                 let branch_from_default_button =
@@ -2017,55 +1914,48 @@ impl PickerDelegate for BranchListDelegate {
                         let button_label = format!("Create New From: {default_branch}");
 
                         Button::new("branch-from-default", button_label)
-                            .key_binding(
-                                KeyBinding::for_action_in(
-                                    &menu::SecondaryConfirm,
-                                    &focus_handle,
-                                    cx,
-                                )
-                                .map(|kb| kb.size(rems_from_px(12_f32))),
-                            )
+                            .style(ButtonStyle::Ghost)
+                            .key_binding(KeyBinding::for_action_in(
+                                &menu::SecondaryConfirm,
+                                &focus_handle,
+                                cx,
+                            ))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.delegate.confirm(true, window, cx);
                             }))
                     });
 
-                Some(
-                    footer_container()
-                        .gap_1()
+                Some(footer(
+                    footer_row()
                         .justify_end()
                         .when_some(branch_from_default_button, |this, button| {
                             this.child(button)
                         })
                         .child(
                             Button::new("create-new-branch", "Create")
-                                .key_binding(
-                                    KeyBinding::for_action_in(&menu::Confirm, &focus_handle, cx)
-                                        .map(|kb| kb.size(rems_from_px(12_f32))),
-                                )
+                                .style(ButtonStyle::Ghost)
+                                .key_binding(KeyBinding::for_action_in(
+                                    &menu::Confirm,
+                                    &focus_handle,
+                                    cx,
+                                ))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.delegate.confirm(false, window, cx);
                                 })),
-                        )
-                        .into_any_element(),
-                )
+                        ),
+                ))
             }
-            PickerState::CreateRemote(_) => Some(
-                footer_container()
-                    .justify_end()
-                    .child(
-                        Button::new("confirm-create-remote", "Confirm")
-                            .key_binding(
-                                KeyBinding::for_action_in(&menu::Confirm, &focus_handle, cx)
-                                    .map(|kb| kb.size(rems_from_px(12_f32))),
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.delegate.confirm(false, window, cx);
-                            }))
-                            .disabled(self.last_query.is_empty()),
-                    )
-                    .into_any_element(),
-            ),
+            PickerState::CreateRemote(_) => Some(footer(
+                footer_row().justify_end().child(
+                    Button::new("confirm-create-remote", "Confirm")
+                        .style(ButtonStyle::Ghost)
+                        .key_binding(KeyBinding::for_action_in(&menu::Confirm, &focus_handle, cx))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.delegate.confirm(false, window, cx);
+                        }))
+                        .disabled(self.last_query.is_empty()),
+                ),
+            )),
             PickerState::NewRemote => None,
         }
     }
@@ -2253,7 +2143,6 @@ mod tests {
                     let mut delegate = BranchListDelegate::new(
                         workspace.downgrade(),
                         repository,
-                        BranchListStyle::Modal,
                         BranchSelectionBehavior::Checkout,
                         cx,
                     );
@@ -2997,8 +2886,7 @@ mod tests {
                     BranchList::new(
                         workspace.downgrade(),
                         Some(repository.clone()),
-                        BranchListStyle::Modal,
-                        rems(34.),
+                        picker::DEFAULT_MODAL_WIDTH,
                         window,
                         cx,
                     )
@@ -3011,8 +2899,7 @@ mod tests {
                     BranchList::new_select(
                         workspace.downgrade(),
                         Some(repository.clone()),
-                        BranchListStyle::Modal,
-                        rems(34.),
+                        picker::DEFAULT_MODAL_WIDTH,
                         Some("main".into()),
                         Arc::new(|_: Branch, _: &mut Window, _: &mut App| {}),
                         window,
@@ -3135,13 +3022,7 @@ mod tests {
             .expect("the window is open");
         let branch_list = window_handle
             .update(cx, |_, window, cx| {
-                popover(
-                    workspace.downgrade(),
-                    false,
-                    Some(repository.clone()),
-                    window,
-                    cx,
-                )
+                popover(workspace.downgrade(), Some(repository.clone()), window, cx)
             })
             .expect("the window is open");
         let mut visual_cx = VisualTestContext::from_window(window_handle.into(), cx);

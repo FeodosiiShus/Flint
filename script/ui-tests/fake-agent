@@ -7,9 +7,23 @@ What it does depends on a word in the message:
   permission  asks whether it may run a command
   slow        writes its answer over about five seconds, until it is stopped
   fail        ends the turn with an error
+  edit        changes, creates and deletes files of the project
+  plan        works through a plan of ten steps until it is stopped
+  steps       makes many calls, one with a long output and one that fails
+  subagent    runs a subagent until it is stopped
+  long        names the session at length and answers with every kind of text
+  form        asks three questions at once, with long texts
+  approval    asks to run a tool, with its long arguments
+  crash       ends the process
+  proposal    asks to start on a long plan
+  login       refuses the message until the user signed in
+  send        hands over a picture and a document with long names
+  page        asks to open a page with a long address
+  media       answers with a wide diagram
   anything else: thinks, reads a file, and answers
 """
 
+import base64
 import json
 import os
 import sys
@@ -128,6 +142,145 @@ def answer_plainly(session, folder):
     )
 
 
+def call(session, call_id, title, kind, status="completed", text=None, **content):
+    if text is not None:
+        content["content"] = [{"type": "content", "content": {"type": "text", "text": text}}]
+    update(session, sessionUpdate="tool_call", toolCallId=call_id, title=title, kind=kind, status=status, **content)
+
+
+def wait_to_be_stopped(session):
+    deadline = time.monotonic() + 120
+    while session not in cancelled and time.monotonic() < deadline:
+        time.sleep(0.1)
+
+
+def answer_with_edits(session, folder):
+    root = Path(folder)
+    changes = [
+        ("src/forecast.rs", None),
+        ("src/a_module_with_a_rather_long_name_for_converting_between_temperature_units.rs", "pub fn convert() {}\n" * 40),
+        ("todo.txt", ""),
+    ]
+    for number, (name, new) in enumerate(changes):
+        path = root / name
+        old = path.read_text() if path.exists() else None
+        if new is None:
+            new = "// The unit is Celsius.\n" + (old or "") + "\npub fn unit() -> &'static str {\n    \"C\"\n}\n"
+        if name == "todo.txt":
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(new)
+        diff = {"type": "diff", "path": str(path), "oldText": old, "newText": new}
+        call(session, f"edit-{number}", f"Edit {name}", "edit", content=[diff], locations=[{"path": str(path)}])
+    say(session, "I changed one file, added one and removed one.")
+
+
+def answer_with_plan(session):
+    entries = [
+        {"content": f"Step {number}: check how the forecast of day {number} is worded", "priority": "medium"}
+        for number in range(1, 11)
+    ]
+    for number, entry in enumerate(entries):
+        entry["status"] = "completed" if number < 3 else "in_progress" if number == 3 else "pending"
+    update(session, sessionUpdate="plan", entries=entries)
+    say(session, "I work through the plan.")
+    wait_to_be_stopped(session)
+
+
+def answer_in_steps(session, folder):
+    path = str(Path(folder) / "src" / "forecast.rs")
+    for number in range(4):
+        call(session, f"step-read-{number}", "Read src/forecast.rs", "read", locations=[{"path": path}])
+    call(session, "step-search", "Search for a unit in every file of the project", "search", text="src/forecast.rs:1")
+    output = "\n".join(f"test forecast::day_{number} ... ok" for number in range(1, 61))
+    call(session, "step-long", "cargo test --workspace --all-features -- --nocapture --test-threads=1", "execute", text=output)
+    call(session, "step-failed", "make lint", "execute", "failed", text="error: unused variable `unit`")
+    say(session, "The tests pass, the linter does not.")
+
+
+def answer_with_subagent(session):
+    child = f"{session}-child"
+    update(session, sessionUpdate="subagent_update", sessionId=child, capabilities={"cancel": {}}, state={"state": "running"})
+    say(child, "I look through every file for a second place that makes a forecast.")
+    call(child, "child-read", "Read src/forecast.rs", "read")
+    wait_to_be_stopped(session)
+    update(session, sessionUpdate="subagent_update", sessionId=child, state={"state": "idle", "stopReason": "end_turn"})
+
+
+def answer_at_length(session):
+    update(
+        session,
+        sessionUpdate="session_info_update",
+        title="Explain how the forecast is worded for every day of a very long week",
+    )
+    say(
+        session,
+        "# How the forecast is made\n\n## One place\n\n"
+        "> It is all in one file.\n\n"
+        "- a short item\n- an item that is long enough to go on to a second line of the column, "
+        "which it does after a few more words than one would expect\n\n"
+        "| Function | What it returns | Where it is called from |\n| --- | --- | --- |\n"
+        "| `Forecast::for_day` | the forecast of one day | `src/forecast.rs` and the tests of the project |\n\n"
+        "```rust\nfn describe(forecast: &Forecast) -> String { format!(\"{} degrees and {} on the day after that one\", forecast.degrees, forecast.sky) }\n```\n\n"
+        "A word without spaces: " + "forecast" * 30 + "\n",
+    )
+
+
+def answer_form(session):
+    long = "a choice with a description long enough to go on to a second line in a narrow window"
+    fields = {
+        "unit": {"type": "string", "title": "Which unit should every forecast of the project use", "enum": ["Celsius", long]},
+        "days": {"type": "array", "title": "Days", "items": {"type": "string", "enum": ["today", "tomorrow"]}},
+        "note": {"type": "string", "title": "Anything else"},
+    }
+    ask(
+        "elicitation/create",
+        {"mode": "form", "sessionId": session, "message": "Three questions before I change how the forecast is worded",
+         "requestedSchema": {"type": "object", "properties": fields, "required": ["unit"]}},
+    )
+    say(session, "Noted.")
+
+
+def ask_approval(session):
+    arguments = json.dumps({"command": "cargo test --workspace --all-features -- --nocapture " * 3, "directory": "/a/long/path/" * 8})
+    ask(
+        "elicitation/create",
+        {"mode": "form", "sessionId": session,
+         "message": f"Allow tool: run_every_test_of_the_whole_workspace_again\nArguments:\n{arguments}",
+         "requestedSchema": {"type": "object", "properties": {"value": {"type": "string", "enum": ["Approve", "Approve for this session", "Deny"]}}, "required": ["value"]}},
+    )
+    say(session, "Done.")
+
+
+def answer_proposal(session):
+    plan = "## Change how the forecast is worded\n\n" + "".join(
+        f"{number}. Read the wording of day {number} and make it say the unit, the sky and the wind in one sentence.\n"
+        for number in range(1, 21)
+    )
+    call = {"toolCallId": "propose", "title": "Ready to code?", "kind": "switch_mode", "rawInput": {"plan": plan}, "content": [{"type": "content", "content": {"type": "text", "text": plan}}]}
+    update(session, sessionUpdate="tool_call", status="pending", **call)
+    ask(
+        "session/request_permission",
+        {"sessionId": session, "toolCall": call, "options": [
+            {"optionId": "yes", "name": "Approve and execute", "kind": "allow_once"},
+            {"optionId": "no", "name": "Refine plan", "kind": "reject_once"},
+        ]},
+    )
+    say(session, "I start on it.")
+
+
+def answer_with_files(session, folder):
+    names = [
+        "a_picture_of_the_forecast_of_every_day_of_a_very_long_week_of_the_whole_year.png",
+        "a_report_about_the_forecast_of_every_day_of_a_very_long_week_of_the_whole_year.pdf",
+    ]
+    pixel = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+    (Path(folder) / names[0]).write_bytes(pixel)
+    (Path(folder) / names[1]).write_bytes(b"%PDF-1.7")
+    call(session, "sent", "Send", "other", _meta={"claudeCode": {"toolName": "SendUserFile"}}, rawInput={"files": names})
+    say(session, "Both are yours.")
+
+
 def prompt(request_id, params, folders):
     session = params["sessionId"]
     cancelled.discard(session)
@@ -135,12 +288,43 @@ def prompt(request_id, params, folders):
     if "fail" in text:
         send({"id": request_id, "error": {"code": INTERNAL_ERROR, "message": "The fake agent failed as asked"}})
         return
-    if "question" in text:
+    if "login" in text:
+        send({"id": request_id, "error": {"code": -32000, "message": "Authentication required"}})
+        return
+    if "crash" in text:
+        os._exit(3)
+    if "media" in text:
+        steps = " --> ".join(f"S{number}[the forecast of day {number}]" for number in range(1, 9))
+        say(session, f"Here it is.\n\n```mermaid\nflowchart LR\n  {steps}\n```\n\nAnd that is all.")
+    elif "page" in text:
+        ask("elicitation/create", {"mode": "url", "sessionId": session, "elicitationId": "page",
+            "url": "https://example.com/authorize?client=weather-forecast&state=" + "0123456789" * 12,
+            "message": "Open the page and allow the forecast to read the calendar of the whole team"})
+        say(session, "Thank you.")
+    elif "send" in text:
+        answer_with_files(session, folders.get(session, "."))
+    elif "proposal" in text:
+        answer_proposal(session)
+    elif "approval" in text:
+        ask_approval(session)
+    elif "form" in text:
+        answer_form(session)
+    elif "question" in text:
         answer_question(session)
     elif "permission" in text:
         answer_permission(session)
     elif "slow" in text:
         answer_slowly(session)
+    elif "edit" in text:
+        answer_with_edits(session, folders.get(session, "."))
+    elif "plan" in text:
+        answer_with_plan(session)
+    elif "steps" in text:
+        answer_in_steps(session, folders.get(session, "."))
+    elif "subagent" in text:
+        answer_with_subagent(session)
+    elif "long" in text:
+        answer_at_length(session)
     else:
         answer_plainly(session, folders.get(session, "."))
     reason = "cancelled" if session in cancelled else "end_turn"
@@ -179,7 +363,9 @@ def main():
                     option["currentValue"] = params.get("value")
             send({"id": request_id, "result": {"configOptions": options.get(params.get("sessionId"), [])}})
         elif method == "session/list":
-            send({"id": request_id, "result": {"sessions": []}})
+            long = "Explain how the forecast is worded for every single day of a very long week"
+            listed = [{"sessionId": f"old-{number}", "cwd": params.get("cwd") or "/", "title": long, "updatedAt": "2026-01-01T00:00:00Z"} for number in range(8)]
+            send({"id": request_id, "result": {"sessions": listed}})
         elif method in ("session/set_mode", "session/set_model", "session/close", "session/set_title"):
             send({"id": request_id, "result": {}})
         else:

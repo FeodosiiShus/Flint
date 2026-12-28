@@ -5,9 +5,11 @@ use crate::git_log::properties::LogColumn;
 pub(super) const MAX_DYNAMIC_COLUMN_WIDTH: Pixels = px(300.);
 pub(super) const MAX_ROWS_TO_CALCULATE_WIDTH: usize = 1000;
 pub(super) const ADDITIONAL_GAP: Pixels = px(8.);
-pub(super) const TEXT_HORIZONTAL_PADDING: Pixels = px(6.);
-pub(super) const TEXT_LEFT_PADDING: Pixels = px(3.);
+pub(super) const TEXT_HORIZONTAL_PADDING: Pixels = px(16.);
+pub(super) const TEXT_LEFT_PADDING: Pixels = px(8.);
 pub(super) const MINIMUM_COLUMN_WIDTH: Pixels = px(15.);
+/// The room of the subject and of the graph before it.
+const COMMIT_MINIMUM_WIDTH: Pixels = px(200.);
 pub(super) const BORDER_THICKNESS: Pixels = px(3.);
 pub(super) const HASH_WIDTH_SAMPLE: &str = "eeeeeeee";
 const FIRST_DATA_COLUMN_INDEX: usize = 1;
@@ -81,36 +83,59 @@ pub(super) fn persisted_width(
         .filter(|width| *width > Pixels::ZERO && *width <= table_width)
 }
 
+/// The text widths of the design; a column the user has resized keeps its own width.
+pub(super) fn automatic_text_width(column: LogColumn, text_width: Pixels) -> Pixels {
+    let cap = match column {
+        LogColumn::Author => px(104.),
+        LogColumn::Date => px(116.),
+        LogColumn::Hash => px(64.),
+        LogColumn::Root | LogColumn::Commit => MAX_DYNAMIC_COLUMN_WIDTH,
+    };
+    text_width.min(cap)
+}
+
+/// The columns that fit. In a narrow table they leave one by one so that the subject can still
+/// be read; their widths are not touched, so they come back as they were.
 pub(super) fn layout_columns(
     columns: &[LogColumn],
     table_width: Pixels,
     mut width_of: impl FnMut(usize, LogColumn) -> Pixels,
 ) -> Vec<ColumnBounds> {
-    let widths: Vec<Option<Pixels>> = columns
+    let mut shown: Vec<(LogColumn, Option<Pixels>)> = columns
         .iter()
         .enumerate()
         .map(|(index, column)| match column {
-            LogColumn::Root => Some(Pixels::ZERO),
-            LogColumn::Commit => None,
-            column => Some(width_of(index, *column)),
+            LogColumn::Root => (*column, Some(Pixels::ZERO)),
+            LogColumn::Commit => (*column, None),
+            LogColumn::Author | LogColumn::Date | LogColumn::Hash => {
+                (*column, Some(width_of(index, *column)))
+            }
         })
         .collect();
-    let fixed_width = widths
-        .iter()
-        .flatten()
-        .fold(Pixels::ZERO, |total, width| total + *width);
-    let commit_width = (table_width - fixed_width).max(MINIMUM_COLUMN_WIDTH);
+    let taken = |shown: &[(LogColumn, Option<Pixels>)]| {
+        shown
+            .iter()
+            .filter_map(|(_, width)| *width)
+            .fold(Pixels::ZERO, |total, width| total + width)
+    };
+    for hidden in [LogColumn::Hash, LogColumn::Date, LogColumn::Author] {
+        if table_width - taken(&shown) >= COMMIT_MINIMUM_WIDTH {
+            break;
+        }
+        shown.retain(|(column, _)| *column != hidden);
+    }
+    let commit_width = (table_width - taken(&shown)).max(MINIMUM_COLUMN_WIDTH);
+    let column_count = shown.len();
     let mut left = Pixels::ZERO;
-    columns
+    shown
         .iter()
-        .zip(widths)
         .enumerate()
         .map(|(index, (column, width))| {
             let width = width.unwrap_or(commit_width);
             let (leading_gap, trailing_gap) = if *column == LogColumn::Root {
                 (Pixels::ZERO, Pixels::ZERO)
             } else {
-                column_gaps(index, columns.len())
+                column_gaps(index, column_count)
             };
             let bounds = ColumnBounds {
                 column: *column,
@@ -143,9 +168,17 @@ pub(super) fn resize_border(
     let (Some(left), Some(right)) = (bounds.get(index), bounds.get(index + 1)) else {
         return Vec::new();
     };
-    let mut left_width = (left.width + delta).max(MINIMUM_COLUMN_WIDTH);
+    // A subject narrower than its room would make `layout_columns` hide the column under the
+    // mouse, with no border left to drag it back.
+    let minimum = |column: &ColumnBounds| match column.column {
+        LogColumn::Commit => COMMIT_MINIMUM_WIDTH.min(column.width),
+        LogColumn::Root | LogColumn::Author | LogColumn::Date | LogColumn::Hash => {
+            MINIMUM_COLUMN_WIDTH
+        }
+    };
+    let mut left_width = (left.width + delta).max(minimum(left));
     let mut applied = left_width - left.width;
-    let right_width = (right.width - applied).max(MINIMUM_COLUMN_WIDTH);
+    let right_width = (right.width - applied).max(minimum(right));
     applied = right.width - right_width;
     left_width = left.width + applied;
     [(left.column, left_width), (right.column, right_width)]
@@ -294,7 +327,7 @@ mod tests {
 
     #[test]
     fn data_width_is_capped_at_three_hundred_pixels() {
-        assert_eq!(data_width(px(100.), ADDITIONAL_GAP), px(114.));
+        assert_eq!(data_width(px(100.), ADDITIONAL_GAP), px(124.));
         assert_eq!(data_width(px(500.), Pixels::ZERO), MAX_DYNAMIC_COLUMN_WIDTH);
     }
 
@@ -312,5 +345,31 @@ mod tests {
             without_width(&merged, LogColumn::Author),
             vec![(LogColumn::Date, 120.)]
         );
+    }
+
+    #[test]
+    fn a_narrow_table_hides_hash_date_and_author_to_keep_the_subject() {
+        let columns = [
+            LogColumn::Commit,
+            LogColumn::Author,
+            LogColumn::Date,
+            LogColumn::Hash,
+        ];
+        let width_of = |_, column| match column {
+            LogColumn::Author => px(120.),
+            LogColumn::Date => px(132.),
+            _ => px(80.),
+        };
+        for (table_width, shown) in [(290., 1), (480., 3), (640., 4), (920., 4), (1600., 4)] {
+            let bounds = layout_columns(&columns, px(table_width), width_of);
+            let names: Vec<LogColumn> = bounds.iter().map(|column| column.column).collect();
+            assert_eq!(names, columns[..shown], "at {table_width}");
+            let subject = bounds.first().map(|column| column.width);
+            assert!(subject >= Some(px(200.)), "{subject:?} at {table_width}");
+            assert_eq!(
+                bounds.last().map(ColumnBounds::right),
+                Some(px(table_width))
+            );
+        }
     }
 }

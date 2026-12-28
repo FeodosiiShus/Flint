@@ -35,6 +35,17 @@ impl crate::Item for NamedItem {
     fn is_dirty(&self, _: &App) -> bool {
         self.is_dirty
     }
+
+    fn tab_tooltip_content(&self, _: &App) -> Option<crate::item::TabTooltipContent> {
+        Some(crate::item::TabTooltipContent::Custom(Box::new(
+            ui::Tooltip::element(|_, _| {
+                div()
+                    .debug_selector(|| "NAMED_ITEM_TOOLTIP".into())
+                    .child("tooltip")
+                    .into_any_element()
+            }),
+        )))
+    }
 }
 
 fn add_named_item(pane: &Entity<Pane>, name: &str, is_dirty: bool, cx: &mut VisualTestContext) {
@@ -76,6 +87,16 @@ fn drawn(cx: &mut VisualTestContext, selector: String) -> Bounds<Pixels> {
 fn move_away(cx: &mut VisualTestContext) {
     cx.simulate_mouse_move(gpui::point(px(1.), px(500.)), None, Modifiers::none());
     cx.run_until_parked();
+}
+
+fn settle_tab_widths(cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    }
 }
 
 /// The cross of the last drawn tab, which is the one [`CLOSE_BUTTON-close tab`] names.
@@ -205,6 +226,149 @@ async fn the_dot_and_the_cross_share_one_place(cx: &mut TestAppContext) {
         close.center().x - open.left(),
         dot.center().x - unsaved.left()
     );
+}
+
+#[gpui::test]
+async fn clicking_a_short_file_tab_keeps_its_width(cx: &mut TestAppContext) {
+    let (pane, cx) = open_pane(cx).await;
+    add_named_item(&pane, "same.rs", true, cx);
+    add_named_item(&pane, "other.rs", false, cx);
+    pane.update_in(cx, |pane, window, cx| {
+        pane.activate_item(1, false, false, window, cx)
+    });
+    settle_tab_widths(cx);
+    move_away(cx);
+
+    let rest = drawn(cx, "TAB-0".to_string());
+    assert!(
+        rest.size.width < px(120.),
+        "a short file tab keeps its natural width: {rest:?}"
+    );
+    cx.simulate_mouse_move(rest.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        drawn(cx, "TAB-0".to_string()),
+        rest,
+        "hovering moves nothing"
+    );
+
+    cx.simulate_click(rest.center(), Modifiers::none());
+    settle_tab_widths(cx);
+    move_away(cx);
+    assert_eq!(
+        drawn(cx, "TAB-0".to_string()).size.width,
+        rest.size.width,
+        "clicking the unsaved tab keeps its width"
+    );
+    assert_eq!(pane.read_with(cx, |pane, _| pane.active_item_index()), 0);
+}
+
+#[gpui::test]
+async fn forty_file_tabs_shrink_to_the_floor_but_a_short_one_keeps_its_width(
+    cx: &mut TestAppContext,
+) {
+    let (pane, cx) = open_pane(cx).await;
+    add_named_item(&pane, "a.rs", false, cx);
+    for index in 0..40 {
+        add_named_item(
+            &pane,
+            &format!("a_very_long_file_name_that_needs_all_of_its_tabs_{index}.rs"),
+            false,
+            cx,
+        );
+    }
+    pane.update_in(cx, |pane, window, cx| {
+        pane.activate_item(1, false, false, window, cx)
+    });
+    settle_tab_widths(cx);
+    move_away(cx);
+
+    let short = drawn(cx, "TAB-0".to_string());
+    assert!(
+        short.size.width < px(120.),
+        "a short tab is not widened to the shrunk floor: {short:?}"
+    );
+    let long = drawn(cx, "TAB-2".to_string());
+    assert_eq!(
+        long.size.width,
+        px(120.),
+        "a long tab gives way down to 120 px, no further: {long:?}"
+    );
+}
+
+fn tab_widths_of(pane: &Entity<Pane>, cx: &App) -> Vec<Pixels> {
+    let pane = pane.read(cx);
+    (0..pane.items_len())
+        .filter_map(|index| pane.tab_bar_scroll_handle.bounds_for_item(index))
+        .map(|bounds| bounds.size.width)
+        .collect()
+}
+
+#[gpui::test]
+async fn opening_files_in_a_row_never_draws_a_tab_at_a_width_it_then_loses(
+    cx: &mut TestAppContext,
+) {
+    let (pane, cx) = open_pane(cx).await;
+    for index in 0..14 {
+        let name = if index % 3 == 0 {
+            format!("{index}.rs")
+        } else {
+            format!("a_very_long_file_name_{index}.rs")
+        };
+        let item = cx.new(|cx| NamedItem {
+            name: name.into(),
+            is_dirty: false,
+            focus_handle: cx.focus_handle(),
+        });
+        let first_frame = cx.update(|window, cx| {
+            pane.update(cx, |pane, cx| {
+                pane.add_item(Box::new(item), true, true, None, window, cx)
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+            tab_widths_of(&pane, cx)
+        });
+        settle_tab_widths(cx);
+        let settled = cx.update(|_, cx| tab_widths_of(&pane, cx));
+
+        assert_eq!(first_frame, settled, "after file {index}");
+    }
+}
+
+#[gpui::test]
+async fn an_open_tab_wider_than_its_row_cuts_the_name_and_keeps_its_cross(cx: &mut TestAppContext) {
+    let (pane, cx) = open_pane(cx).await;
+    add_named_item(&pane, &LONG_NAME.repeat(2), false, cx);
+    let width = px(400.);
+    cx.simulate_resize(size(width, px(600.)));
+    settle_tab_widths(cx);
+    move_away(cx);
+
+    let tab = drawn(cx, "TAB-0".to_string());
+    let close = cross(cx);
+    assert!(tab.right() <= width, "{tab:?}");
+    assert!(close.right() <= tab.right(), "{close:?} {tab:?}");
+}
+
+#[gpui::test]
+async fn the_menu_of_a_tab_is_not_covered_by_its_tooltip(cx: &mut TestAppContext) {
+    let (pane, cx) = open_pane(cx).await;
+    add_named_item(&pane, "a.rs", false, cx);
+    settle_tab_widths(cx);
+
+    let tab = drawn(cx, "TAB-0".to_string());
+    cx.simulate_mouse_move(tab.center(), None, Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("NAMED_ITEM_TOOLTIP").is_some());
+
+    cx.simulate_mouse_down(tab.center(), MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(tab.center(), MouseButton::Right, Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("NAMED_ITEM_TOOLTIP").is_none());
 }
 
 #[gpui::test]

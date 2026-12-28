@@ -2,6 +2,10 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 2157 lines")
 )]
+#[path = "code_context_menus_kind.rs"]
+mod kind;
+#[path = "code_context_menus_placeholder.rs"]
+mod placeholder;
 use crate::scroll::ScrollAmount;
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{
@@ -10,12 +14,14 @@ use gpui::{
     UniformListScrollHandle, div, px, uniform_list,
 };
 use itertools::Itertools;
+use kind::render_completion_kind_letter;
 use language::CodeLabel;
 use language::{Buffer, LanguageName, LanguageRegistry};
-use lsp::{CompletionItemKind, CompletionItemTag, LanguageServerId};
+use lsp::{CompletionItemTag, LanguageServerId};
 use markdown::{CopyButtonVisibility, Markdown, MarkdownElement};
 use multi_buffer::Anchor;
 use ordered_float::OrderedFloat;
+pub use placeholder::CompletionMenuPlaceholder;
 use project::lsp_store::CompletionDocumentation;
 use project::{CodeAction, Completion, CompletionGroup};
 use project::{CompletionDisplayOptions, CompletionSource};
@@ -30,8 +36,8 @@ use std::{
     rc::Rc,
 };
 use ui::{
-    Divider, ListItem, ListSubHeader, Popover, ScrollAxes, Scrollbars, Tooltip, WithScrollbar,
-    prelude::*,
+    DENSE_ROW_HEIGHT, Divider, GLASS_RADIUS_XSMALL, IconSize, LIST_ROW_HEIGHT, ListItem,
+    ListItemSpacing, ListSubHeader, Popover, ScrollAxes, Scrollbars, WithScrollbar, prelude::*,
 };
 use util::ResultExt;
 
@@ -46,13 +52,22 @@ use collections::{HashMap, HashSet, VecDeque};
 use settings::{CompletionDetailAlignment, CompletionMenuItemKind, Settings, SnippetSortOrder};
 
 pub const MENU_GAP: Pixels = px(4.);
-pub const MENU_ASIDE_X_PADDING: Pixels = px(16.);
 pub const MENU_ASIDE_MIN_WIDTH: Pixels = px(260.);
 pub const MENU_ASIDE_MAX_WIDTH: Pixels = px(500.);
 pub const COMPLETION_MENU_MIN_WIDTH: Pixels = px(280.);
 pub const COMPLETION_MENU_MAX_WIDTH: Pixels = px(540.);
+pub const COMPLETION_MENU_ANCHOR_OFFSET: Pixels = px(38.);
 pub const CODE_ACTION_MENU_MIN_WIDTH: Pixels = px(220.);
 pub const CODE_ACTION_MENU_MAX_WIDTH: Pixels = px(540.);
+const COMPLETION_MENU_POPOVER_PADDING: Pixels = px(5.);
+
+/// The height of a menu that may take `lines` lines of code, without a row cut in half: its rows
+/// are not as high as the lines.
+fn whole_rows_height(lines: u32, line_height: Pixels, row_height: Pixels) -> Pixels {
+    let rows = (lines as f32 * line_height / row_height).floor().max(1.);
+    rows * row_height
+}
+const COMPLETION_MENU_CONTENT_INSET: Pixels = px(12.);
 
 // Constants for the markdown cache. The purpose of this cache is to reduce flickering due to
 // documentation not yet being parsed.
@@ -100,14 +115,19 @@ impl CodeContextMenu {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) -> bool {
-        if self.visible() {
-            match self {
-                CodeContextMenu::Completions(menu) => menu.select_first(provider, window, cx),
-                CodeContextMenu::CodeActions(menu) => menu.select_first(cx),
+        if !self.visible() {
+            return false;
+        }
+        match self {
+            CodeContextMenu::Completions(menu) if !menu.is_placeholder() => {
+                menu.select_first(provider, window, cx);
+                true
             }
-            true
-        } else {
-            false
+            CodeContextMenu::Completions(_) => false,
+            CodeContextMenu::CodeActions(menu) => {
+                menu.select_first(cx);
+                true
+            }
         }
     }
 
@@ -117,14 +137,19 @@ impl CodeContextMenu {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) -> bool {
-        if self.visible() {
-            match self {
-                CodeContextMenu::Completions(menu) => menu.select_prev(provider, window, cx),
-                CodeContextMenu::CodeActions(menu) => menu.select_prev(cx),
+        if !self.visible() {
+            return false;
+        }
+        match self {
+            CodeContextMenu::Completions(menu) if !menu.is_placeholder() => {
+                menu.select_prev(provider, window, cx);
+                true
             }
-            true
-        } else {
-            false
+            CodeContextMenu::Completions(_) => false,
+            CodeContextMenu::CodeActions(menu) => {
+                menu.select_prev(cx);
+                true
+            }
         }
     }
 
@@ -134,14 +159,19 @@ impl CodeContextMenu {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) -> bool {
-        if self.visible() {
-            match self {
-                CodeContextMenu::Completions(menu) => menu.select_next(provider, window, cx),
-                CodeContextMenu::CodeActions(menu) => menu.select_next(cx),
+        if !self.visible() {
+            return false;
+        }
+        match self {
+            CodeContextMenu::Completions(menu) if !menu.is_placeholder() => {
+                menu.select_next(provider, window, cx);
+                true
             }
-            true
-        } else {
-            false
+            CodeContextMenu::Completions(_) => false,
+            CodeContextMenu::CodeActions(menu) => {
+                menu.select_next(cx);
+                true
+            }
         }
     }
 
@@ -151,14 +181,19 @@ impl CodeContextMenu {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) -> bool {
-        if self.visible() {
-            match self {
-                CodeContextMenu::Completions(menu) => menu.select_last(provider, window, cx),
-                CodeContextMenu::CodeActions(menu) => menu.select_last(cx),
+        if !self.visible() {
+            return false;
+        }
+        match self {
+            CodeContextMenu::Completions(menu) if !menu.is_placeholder() => {
+                menu.select_last(provider, window, cx);
+                true
             }
-            true
-        } else {
-            false
+            CodeContextMenu::Completions(_) => false,
+            CodeContextMenu::CodeActions(menu) => {
+                menu.select_last(cx);
+                true
+            }
         }
     }
 
@@ -272,6 +307,8 @@ pub struct CompletionsMenu {
     language: Option<LanguageName>,
     display_options: CompletionDisplayOptions,
     snippet_sort_order: SnippetSortOrder,
+    placeholder: Option<CompletionMenuPlaceholder>,
+    placeholder_visible: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -400,6 +437,8 @@ impl CompletionsMenu {
             language,
             display_options,
             snippet_sort_order,
+            placeholder: None,
+            placeholder_visible: false,
         };
 
         completions_menu.start_markdown_parse_for_nearby_entries(cx);
@@ -481,6 +520,8 @@ impl CompletionsMenu {
             language: None,
             display_options: CompletionDisplayOptions::default(),
             snippet_sort_order,
+            placeholder: None,
+            placeholder_visible: false,
         }
     }
 
@@ -534,6 +575,9 @@ impl CompletionsMenu {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) {
+        if self.entries.borrow().is_empty() {
+            return;
+        }
         let index = if self.scroll_handle.y_flipped() {
             self.next_match_index()
         } else {
@@ -548,6 +592,9 @@ impl CompletionsMenu {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) {
+        if self.entries.borrow().is_empty() {
+            return;
+        }
         let index = if self.scroll_handle.y_flipped() {
             self.prev_match_index()
         } else {
@@ -575,8 +622,9 @@ impl CompletionsMenu {
         if len == 0 {
             return 0;
         }
-        let mut index = if self.selected_item > 0 {
-            self.selected_item - 1
+        let selected_item = self.selected_item.min(len - 1);
+        let mut index = if selected_item > 0 {
+            selected_item - 1
         } else {
             len - 1
         };
@@ -587,7 +635,7 @@ impl CompletionsMenu {
             }
             index = if index > 0 { index - 1 } else { len - 1 };
             if index == start {
-                return self.selected_item;
+                return selected_item;
             }
         }
     }
@@ -598,8 +646,9 @@ impl CompletionsMenu {
         if len == 0 {
             return 0;
         }
-        let mut index = if self.selected_item + 1 < len {
-            self.selected_item + 1
+        let selected_item = self.selected_item.min(len - 1);
+        let mut index = if selected_item + 1 < len {
+            selected_item + 1
         } else {
             0
         };
@@ -610,7 +659,7 @@ impl CompletionsMenu {
             }
             index = if index + 1 < len { index + 1 } else { 0 };
             if index == start {
-                return self.selected_item;
+                return selected_item;
             }
         }
     }
@@ -621,7 +670,8 @@ impl CompletionsMenu {
         if len == 0 {
             return None;
         }
-        let mut index = start;
+        let mut index = start.min(len - 1);
+        let start = index;
         loop {
             if entries[index].is_selectable() {
                 return Some(index);
@@ -647,11 +697,9 @@ impl CompletionsMenu {
             .scroll_to_item(self.selected_item, ScrollStrategy::Nearest);
         if let Some(provider) = provider {
             let entries = self.entries.borrow();
-            let entry = if self.selected_item < entries.len() {
-                entries[self.selected_item].as_match()
-            } else {
-                None
-            };
+            let entry = entries
+                .get(self.selected_item)
+                .and_then(|entry| entry.as_match());
             provider.selection_changed(entry, window, cx);
         }
         self.resolve_visible_completions(provider, cx);
@@ -723,8 +771,9 @@ impl CompletionsMenu {
 
         // Current selection is always resolved even if it already has documentation, to handle
         // out-of-spec language servers that return more results later.
-        let Some(selected_candidate_id) = entries[self.selected_item]
-            .as_match()
+        let Some(selected_candidate_id) = entries
+            .get(self.selected_item)
+            .and_then(|entry| entry.as_match())
             .map(|m| m.candidate_id)
         else {
             drop(entries);
@@ -790,10 +839,7 @@ impl CompletionsMenu {
         cx: &mut Context<Editor>,
     ) -> Option<Entity<Markdown>> {
         let entries = self.entries.borrow();
-        if index >= entries.len() {
-            return None;
-        }
-        let candidate_id = entries[index].as_match()?.candidate_id;
+        let candidate_id = entries.get(index)?.as_match()?.candidate_id;
         let completions = self.completions.borrow();
         match &completions[candidate_id].documentation {
             Some(CompletionDocumentation::MultiLineMarkdown(source)) if !source.is_empty() => self
@@ -903,6 +949,12 @@ impl CompletionsMenu {
 
     pub fn visible(&self) -> bool {
         self.entries.borrow().iter().any(|e| e.as_match().is_some())
+            || self
+                .placeholder
+                .is_some_and(|placeholder| match placeholder {
+                    CompletionMenuPlaceholder::Loading => self.placeholder_visible,
+                    CompletionMenuPlaceholder::NoSuggestions => true,
+                })
     }
 
     fn origin(&self) -> ContextMenuOrigin {
@@ -917,6 +969,10 @@ impl CompletionsMenu {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) -> AnyElement {
+        let entries_empty = self.entries.borrow().is_empty();
+        if entries_empty && let Some(placeholder) = self.placeholder {
+            return Self::render_placeholder(placeholder, cx);
+        }
         let show_completion_documentation = self.show_completion_documentation;
         let editor_settings = EditorSettings::get_global(cx);
         let completion_detail_alignment = editor_settings.completion_detail_alignment;
@@ -1104,7 +1160,7 @@ impl CompletionsMenu {
                                 } else {
                                     Some(
                                         Label::new(text.trim().to_string())
-                                            .ml_4()
+                                            .ml(px(12.))
                                             .size(LabelSize::Small)
                                             .color(Color::Muted),
                                     )
@@ -1118,8 +1174,8 @@ impl CompletionsMenu {
                             .map(|color| {
                                 div()
                                     .flex_shrink_0()
-                                    .size_3p5()
-                                    .rounded_xs()
+                                    .size(px(14.))
+                                    .rounded(GLASS_RADIUS_XSMALL)
                                     .bg(color)
                                     .into_any_element()
                             })
@@ -1142,13 +1198,14 @@ impl CompletionsMenu {
                                 completion.kind(),
                                 item_ix,
                                 &style,
+                                cx,
                             )),
                         };
 
                         let start_slot = match (kind_letter_slot, icon_or_color_slot) {
                             (Some(letter), Some(icon_or_color)) => Some(
                                 h_flex()
-                                    .gap_0p5()
+                                    .gap(px(2.))
                                     .child(letter)
                                     .child(icon_or_color)
                                     .into_any_element(),
@@ -1158,10 +1215,13 @@ impl CompletionsMenu {
                         };
 
                         div()
-                            .min_w(COMPLETION_MENU_MIN_WIDTH)
-                            .max_w(COMPLETION_MENU_MAX_WIDTH)
+                            .min_w(COMPLETION_MENU_MIN_WIDTH - COMPLETION_MENU_CONTENT_INSET)
+                            .max_w(COMPLETION_MENU_MAX_WIDTH - COMPLETION_MENU_CONTENT_INSET)
                             .child(
-                                ListItem::dense(mat.candidate_id)
+                                ListItem::new(mat.candidate_id)
+                                    .spacing(ListItemSpacing::ExtraDense)
+                                    .rounded()
+                                    .horizontal_padding(px(8.), px(8.))
                                     .toggle_state(item_ix == selected_item)
                                     .on_click(cx.listener(move |editor, _event, window, cx| {
                                         cx.stop_propagation();
@@ -1175,33 +1235,53 @@ impl CompletionsMenu {
                                             task.detach_and_log_err(cx)
                                         }
                                     }))
-                                    .start_slot::<AnyElement>(start_slot)
                                     .child(
                                         h_flex()
                                             .flex_grow_1()
-                                            .when(left_aligned_suffix, |this| this.justify_start())
-                                            .when(right_aligned_suffix, |this| {
-                                                this.justify_between()
-                                            })
+                                            .min_w_0()
+                                            .gap(px(8.))
+                                            .when_some(start_slot, |this, slot| this.child(slot))
                                             .child(
-                                                div()
-                                                    .flex_none()
-                                                    .whitespace_nowrap()
-                                                    .child(main_label),
+                                                h_flex()
+                                                    .flex_grow_1()
+                                                    .min_w_0()
+                                                    .when(left_aligned_suffix, |this| {
+                                                        this.justify_start()
+                                                    })
+                                                    .when(right_aligned_suffix, |this| {
+                                                        this.justify_between()
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .debug_selector(|| {
+                                                                "completion-label".into()
+                                                            })
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .child(main_label),
+                                                    )
+                                                    .when_some(suffix_label, |this, suffix| {
+                                                        this.child(
+                                                            div()
+                                                                .debug_selector(|| {
+                                                                    "completion-suffix".into()
+                                                                })
+                                                                .min_w_0()
+                                                                .flex_shrink(1000.)
+                                                                .truncate()
+                                                                .child(suffix),
+                                                        )
+                                                    }),
                                             )
-                                            .when_some(suffix_label, |this, suffix| {
-                                                this.child(div().truncate().child(suffix))
+                                            .when_some(documentation_label, |this, doc| {
+                                                this.child(
+                                                    div()
+                                                        .flex_shrink(1.0)
+                                                        .min_w_0()
+                                                        .child(doc.truncate()),
+                                                )
                                             }),
-                                    )
-                                    .when_some(documentation_label, |this, doc| {
-                                        this.child(
-                                            div()
-                                                .flex_shrink(1.0)
-                                                .ml_auto()
-                                                .min_w_0()
-                                                .child(doc.truncate()),
-                                        )
-                                    }),
+                                    ),
                             )
                             .into_any_element()
                     })
@@ -1209,26 +1289,34 @@ impl CompletionsMenu {
             }),
         )
         .occlude()
-        .max_h(max_height_in_lines as f32 * window.line_height())
+        .max_h(whole_rows_height(
+            max_height_in_lines,
+            window.line_height(),
+            DENSE_ROW_HEIGHT,
+        ))
         .track_scroll(&self.scroll_handle)
         .with_sizing_behavior(ListSizingBehavior::Infer)
         .map(|this| {
             if self.display_options.dynamic_width {
                 this.with_width_from_item(widest_completion_ix)
             } else {
-                this.w(rems(34.))
+                this.w(px(510.))
             }
         });
-
-        Popover::for_list()
+        v_flex()
+            .p(COMPLETION_MENU_POPOVER_PADDING)
+            .popup_surface(cx)
             .child(
-                div().child(list).custom_scrollbars(
-                    Scrollbars::for_settings::<CompletionMenuScrollBarSetting>()
-                        .show_along(ScrollAxes::Vertical)
-                        .tracked_scroll_handle(&self.scroll_handle),
-                    window,
-                    cx,
-                ),
+                div()
+                    .debug_selector(|| "completion-list".into())
+                    .child(list)
+                    .custom_scrollbars(
+                        Scrollbars::for_settings::<CompletionMenuScrollBarSetting>()
+                            .show_along(ScrollAxes::Vertical)
+                            .tracked_scroll_handle(&self.scroll_handle),
+                        window,
+                        cx,
+                    ),
             )
             .into_any_element()
     }
@@ -1244,7 +1332,10 @@ impl CompletionsMenu {
         }
 
         let entries = self.entries.borrow();
-        let Some(mat) = entries[self.selected_item].as_match() else {
+        let Some(mat) = entries
+            .get(self.selected_item)
+            .and_then(|entry| entry.as_match())
+        else {
             return None;
         };
         let completions = self.completions.borrow();
@@ -1292,14 +1383,14 @@ impl CompletionsMenu {
         };
 
         Some(
-            Popover::for_list()
+            Popover::new()
                 .child(
                     multiline_docs
                         .id("multiline_docs")
                         .debug_selector(|| "completion_documentation".into())
-                        .px(MENU_ASIDE_X_PADDING / 2.)
-                        .max_w(max_size.width)
-                        .max_h(max_size.height)
+                        .min_w((MENU_ASIDE_MIN_WIDTH - px(24.)).max(px(0.)))
+                        .max_w((max_size.width - px(24.)).max(px(0.)))
+                        .max_h((max_size.height - px(10.)).max(px(0.)))
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll_handle_aside)
                         .occlude(),
@@ -1709,127 +1800,6 @@ impl CompletionsMenu {
     }
 }
 
-fn render_completion_kind_letter(
-    kind: Option<CompletionItemKind>,
-    item_ix: usize,
-    style: &EditorStyle,
-) -> AnyElement {
-    let badge = div()
-        .flex_none()
-        .w(IconSize::XSmall.rems())
-        .text_center()
-        .text_size(rems_from_px(11_f32))
-        .line_height(rems_from_px(14_f32));
-
-    let Some(kind) = kind else {
-        return badge.into_any_element();
-    };
-    let Some(letter) = completion_kind_letter(kind) else {
-        return badge.into_any_element();
-    };
-
-    let color = completion_kind_highlight_name(kind)
-        .and_then(|name| {
-            style.syntax.style_for_name(name).or_else(|| {
-                let (parent, _) = name.rsplit_once('.')?;
-                style.syntax.style_for_name(parent)
-            })
-        })
-        .and_then(|hl| hl.color);
-
-    badge
-        .id(("completion-kind", item_ix))
-        .tooltip(Tooltip::text(completion_kind_name(kind)))
-        .child(letter)
-        .when_some(color, |element, color| element.text_color(color))
-        .into_any_element()
-}
-
-fn completion_kind_name(kind: CompletionItemKind) -> &'static str {
-    match kind {
-        CompletionItemKind::TEXT => "Text",
-        CompletionItemKind::METHOD => "Method",
-        CompletionItemKind::FUNCTION => "Function",
-        CompletionItemKind::CONSTRUCTOR => "Constructor",
-        CompletionItemKind::FIELD => "Field",
-        CompletionItemKind::VARIABLE => "Variable",
-        CompletionItemKind::CLASS => "Class",
-        CompletionItemKind::INTERFACE => "Interface",
-        CompletionItemKind::MODULE => "Module",
-        CompletionItemKind::PROPERTY => "Property",
-        CompletionItemKind::UNIT => "Unit",
-        CompletionItemKind::VALUE => "Value",
-        CompletionItemKind::ENUM => "Enum",
-        CompletionItemKind::KEYWORD => "Keyword",
-        CompletionItemKind::SNIPPET => "Snippet",
-        CompletionItemKind::COLOR => "Color",
-        CompletionItemKind::FILE => "File",
-        CompletionItemKind::REFERENCE => "Reference",
-        CompletionItemKind::FOLDER => "Folder",
-        CompletionItemKind::ENUM_MEMBER => "Enum Member",
-        CompletionItemKind::CONSTANT => "Constant",
-        CompletionItemKind::STRUCT => "Struct",
-        CompletionItemKind::EVENT => "Event",
-        CompletionItemKind::OPERATOR => "Operator",
-        CompletionItemKind::TYPE_PARAMETER => "Type Parameter",
-        _ => "Unknown",
-    }
-}
-
-fn completion_kind_letter(kind: CompletionItemKind) -> Option<&'static str> {
-    Some(match kind {
-        CompletionItemKind::TEXT => "t",
-        CompletionItemKind::METHOD => "m",
-        CompletionItemKind::FUNCTION => "f",
-        CompletionItemKind::CONSTRUCTOR => "C",
-        CompletionItemKind::FIELD => "f",
-        CompletionItemKind::VARIABLE => "v",
-        CompletionItemKind::CLASS => "c",
-        CompletionItemKind::INTERFACE => "i",
-        CompletionItemKind::MODULE => "M",
-        CompletionItemKind::PROPERTY => "p",
-        CompletionItemKind::UNIT => "u",
-        CompletionItemKind::VALUE => "v",
-        CompletionItemKind::ENUM => "e",
-        CompletionItemKind::KEYWORD => "k",
-        CompletionItemKind::SNIPPET => "s",
-        CompletionItemKind::COLOR => "c",
-        CompletionItemKind::FILE => "F",
-        CompletionItemKind::REFERENCE => "r",
-        CompletionItemKind::FOLDER => "D",
-        CompletionItemKind::ENUM_MEMBER => "e",
-        CompletionItemKind::CONSTANT => "c",
-        CompletionItemKind::STRUCT => "S",
-        CompletionItemKind::EVENT => "E",
-        CompletionItemKind::OPERATOR => "o",
-        CompletionItemKind::TYPE_PARAMETER => "T",
-        _ => return None,
-    })
-}
-
-fn completion_kind_highlight_name(kind: CompletionItemKind) -> Option<&'static str> {
-    Some(match kind {
-        CompletionItemKind::CLASS => "type",
-        CompletionItemKind::CONSTANT => "constant",
-        CompletionItemKind::CONSTRUCTOR => "constructor",
-        CompletionItemKind::ENUM => "enum",
-        CompletionItemKind::ENUM_MEMBER => "variant",
-        CompletionItemKind::FIELD => "property",
-        CompletionItemKind::FUNCTION => "function",
-        CompletionItemKind::INTERFACE => "type",
-        CompletionItemKind::METHOD => "function.method",
-        CompletionItemKind::MODULE => "namespace",
-        CompletionItemKind::OPERATOR => "operator",
-        CompletionItemKind::PROPERTY => "property",
-        CompletionItemKind::STRUCT => "type",
-        CompletionItemKind::TYPE_PARAMETER => "type",
-        CompletionItemKind::VARIABLE => "variable",
-        CompletionItemKind::KEYWORD => "keyword",
-        CompletionItemKind::SNIPPET => "string",
-        _ => return None,
-    })
-}
-
 fn split_completion_label<'a>(
     text: &'a str,
     filter_range: &Range<usize>,
@@ -2009,20 +1979,18 @@ impl CodeActionsMenu {
                     .enumerate()
                     .map(|(ix, action)| {
                         let item_ix = range.start + ix;
-                        let selected = item_ix == selected_item;
-                        let colors = cx.theme().colors();
-
-                        ListItem::dense(item_ix)
-                            .toggle_state(selected)
+                        ListItem::new(item_ix)
+                            .toggle_state(item_ix == selected_item)
+                            .rounded()
+                            .horizontal_padding(px(8.), px(8.))
                             .overflow_x()
                             .child(
                                 div()
-                                    .min_w(CODE_ACTION_MENU_MIN_WIDTH)
-                                    .max_w(CODE_ACTION_MENU_MAX_WIDTH)
+                                    .min_w(CODE_ACTION_MENU_MIN_WIDTH - px(28.))
+                                    .max_w(CODE_ACTION_MENU_MAX_WIDTH - px(28.))
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .when(is_quick_action_bar, |this| this.text_ui(cx))
-                                    .when(selected, |this| this.text_color(colors.text_accent))
                                     .child(action.menu_label()),
                             )
                             .on_click(cx.listener(move |editor, _, window, cx| {
@@ -2042,7 +2010,11 @@ impl CodeActionsMenu {
             }),
         )
         .occlude()
-        .max_h(max_height_in_lines as f32 * window.line_height())
+        .max_h(whole_rows_height(
+            max_height_in_lines,
+            window.line_height(),
+            LIST_ROW_HEIGHT,
+        ))
         .track_scroll(&self.scroll_handle)
         .with_width_from_item(
             self.actions
@@ -2053,7 +2025,11 @@ impl CodeActionsMenu {
         )
         .with_sizing_behavior(ListSizingBehavior::Infer);
 
-        Popover::for_list().child(list).into_any_element()
+        v_flex()
+            .p(px(5.))
+            .popup_surface(cx)
+            .child(list)
+            .into_any_element()
     }
 
     fn render_aside(
@@ -2067,14 +2043,13 @@ impl CodeActionsMenu {
         };
 
         let label = action.menu_label();
-        let text_system = window.text_system();
-        let mut line_wrapper = text_system.line_wrapper(
+        let mut line_wrapper = window.text_system().line_wrapper(
             window.text_style().font(),
             window.text_style().font_size.to_pixels(window.rem_size()),
         );
         let is_truncated = line_wrapper.should_truncate_line(
             &label,
-            CODE_ACTION_MENU_MAX_WIDTH,
+            CODE_ACTION_MENU_MAX_WIDTH - px(28.),
             "…",
             gpui::TruncateFrom::End,
         );
@@ -2084,14 +2059,13 @@ impl CodeActionsMenu {
         }
 
         Some(
-            Popover::for_list()
+            Popover::new()
                 .child(
                     div()
                         .child(label)
                         .id("code_actions_menu_extended")
-                        .px(MENU_ASIDE_X_PADDING / 2.)
-                        .max_w(max_size.width)
-                        .max_h(max_size.height)
+                        .max_w((max_size.width - px(24.)).max(px(0.)))
+                        .max_h((max_size.height - px(10.)).max(px(0.)))
                         .occlude(),
                 )
                 .into_any_element(),
@@ -2100,56 +2074,5 @@ impl CodeActionsMenu {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn bold() -> HighlightStyle {
-        FontWeight::BOLD.into()
-    }
-
-    fn colored() -> HighlightStyle {
-        HighlightStyle {
-            color: Some(gpui::red()),
-            fade_out: Some(0.5),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn test_split_completion_label_keeps_prefix_before_filter_range() {
-        let ((main_text, main_highlights), (suffix_text, suffix_highlights)) =
-            split_completion_label("&some_str: String", &(1..9), &[(11..17, colored())]);
-
-        assert_eq!(main_text, "&some_str");
-        assert_eq!(suffix_text, ": String");
-        assert_eq!(main_highlights, vec![]);
-        assert_eq!(suffix_highlights, vec![(2..8, colored())]);
-    }
-
-    #[test]
-    fn test_split_completion_label_unfades_uncolored_suffix() {
-        let faded = HighlightStyle {
-            fade_out: Some(0.35),
-            ..Default::default()
-        };
-        let (_, (_, suffix_highlights)) =
-            split_completion_label("item detail", &(0..4), &[(4..11, faded)]);
-
-        assert_eq!(suffix_highlights, vec![(0..7, HighlightStyle::default())]);
-    }
-
-    #[test]
-    fn test_split_completion_label_splits_boundary_spanning_highlight() {
-        let ((main_text, main_highlights), (suffix_text, suffix_highlights)) =
-            split_completion_label(
-                "await.as_deref_mut(&mut self)",
-                &(6..18),
-                &[(0..29, bold())],
-            );
-
-        assert_eq!(main_text, "await.as_deref_mut");
-        assert_eq!(suffix_text, "(&mut self)");
-        assert_eq!(main_highlights, vec![(0..18, bold())]);
-        assert_eq!(suffix_highlights, vec![(0..11, bold())]);
-    }
-}
+#[path = "code_context_menus_tests.rs"]
+mod tests;

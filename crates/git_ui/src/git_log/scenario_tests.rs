@@ -5,6 +5,7 @@
 mod diff_baseline;
 mod fetching;
 mod replaced_edits;
+mod toolbar;
 use editor::Editor;
 use fs::RealFs;
 use git::repository::{LogFilter, LogOrder, LogSource};
@@ -144,7 +145,7 @@ impl Sandbox {
     }
 }
 
-struct History {
+pub(super) struct History {
     repository: PathBuf,
     first: String,
     second: String,
@@ -198,12 +199,12 @@ impl workspace::Item for LogItem {
     }
 }
 
-struct Scenario {
+pub(super) struct Scenario {
     _directory: TempTree,
     project: Entity<Project>,
-    workspace: Entity<Workspace>,
-    tab: Entity<GitLogTab>,
-    cx: VisualTestContext,
+    pub(super) workspace: Entity<Workspace>,
+    pub(super) tab: Entity<GitLogTab>,
+    pub(super) cx: VisualTestContext,
 }
 
 impl Scenario {
@@ -275,7 +276,7 @@ impl Scenario {
             .map(|(_, bounds)| bounds.center())
     }
 
-    async fn center_of(&mut self, selector: &str) -> Point<Pixels> {
+    pub(super) async fn center_of(&mut self, selector: &str) -> Point<Pixels> {
         let mut center = None;
         self.wait_for(selector, |scenario| {
             center = scenario.bounds_center(selector);
@@ -512,7 +513,7 @@ impl Scenario {
     }
 }
 
-async fn open_branched(cx: &mut TestAppContext) -> (Scenario, History) {
+pub(super) async fn open_branched(cx: &mut TestAppContext) -> (Scenario, History) {
     let sandbox = Sandbox::new(cx);
     let history = branched_history(&sandbox);
     let repository = history.repository.clone();
@@ -1081,7 +1082,7 @@ async fn a_range_filter_shows_what_the_second_revision_adds_to_the_first(cx: &mu
         .await;
 }
 
-struct Authored {
+pub(super) struct Authored {
     repository: PathBuf,
     by_ann: String,
     by_annabel: String,
@@ -1110,7 +1111,7 @@ fn authored_history(sandbox: &Sandbox) -> Authored {
     }
 }
 
-async fn open_authored(cx: &mut TestAppContext) -> (Scenario, Authored) {
+pub(super) async fn open_authored(cx: &mut TestAppContext) -> (Scenario, Authored) {
     let sandbox = Sandbox::new(cx);
     let history = authored_history(&sandbox);
     let repository = history.repository.clone();
@@ -1225,15 +1226,6 @@ async fn a_path_outside_the_repository_leaves_the_log_empty(cx: &mut TestAppCont
     scenario.filter(paths(&["/elsewhere/file.rs"])).await;
 
     scenario.expect_log(&[]).await;
-}
-
-#[gpui::test]
-async fn plain_text_search_takes_pattern_characters_literally(cx: &mut TestAppContext) {
-    let (mut scenario, history) = open_authored(cx).await;
-
-    scenario.search_text("a+b").await;
-
-    scenario.expect_log(&[&history.by_ann]).await;
 }
 
 #[gpui::test]

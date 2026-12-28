@@ -1,6 +1,7 @@
 use super::*;
+use crate::project_panel_tests::init_test;
 use git::status::TrackedSummary;
-use gpui::hsla;
+use gpui::{TestAppContext, hsla};
 use settings::ProjectPanelEntrySpacing;
 use theme::UiDensity;
 use ui::Color;
@@ -40,17 +41,17 @@ fn folded(ids: &[usize], depth: usize) -> FoldedAncestors {
 }
 
 #[test]
-fn compact_content_metrics_are_two_two() {
+fn compact_content_metrics_are_flush() {
     let metrics = ProjectPanelContentMetrics::for_density(UiDensity::Compact);
-    assert_eq!(metrics.inset_top, px(2.));
-    assert_eq!(metrics.inset_bottom, px(2.));
+    assert_eq!(metrics.inset_top, px(0.));
+    assert_eq!(metrics.inset_bottom, px(0.));
 }
 
 #[test]
-fn default_content_metrics_are_two_four() {
+fn default_content_metrics_are_flush() {
     let metrics = ProjectPanelContentMetrics::for_density(UiDensity::Default);
-    assert_eq!(metrics.inset_top, px(2.));
-    assert_eq!(metrics.inset_bottom, px(4.));
+    assert_eq!(metrics.inset_top, px(0.));
+    assert_eq!(metrics.inset_bottom, px(0.));
 }
 
 #[test]
@@ -64,8 +65,8 @@ fn comfortable_content_metrics_match_default() {
 fn compact_content_metrics_are_never_larger_than_default() {
     let compact = ProjectPanelContentMetrics::for_density(UiDensity::Compact);
     let default = ProjectPanelContentMetrics::for_density(UiDensity::Default);
-    assert!(compact.inset_top <= default.inset_top);
-    assert!(compact.inset_bottom < default.inset_bottom);
+    assert_eq!(compact.inset_top, default.inset_top);
+    assert_eq!(compact.inset_bottom, default.inset_bottom);
 }
 
 #[test]
@@ -161,122 +162,122 @@ macro_rules! control_left_case {
     };
 }
 
-control_left_case!(control_left_compact_root, UiDensity::Compact, 16., 0, 15.);
+control_left_case!(control_left_compact_root, UiDensity::Compact, 16., 0, 16.);
 control_left_case!(
     control_left_compact_depth_1,
     UiDensity::Compact,
     16.,
     1,
-    31.
+    32.
 );
 control_left_case!(
     control_left_compact_depth_2,
     UiDensity::Compact,
     16.,
     2,
-    47.
+    48.
 );
 control_left_case!(
     control_left_compact_depth_3,
     UiDensity::Compact,
     16.,
     3,
-    63.
+    64.
 );
 control_left_case!(
     control_left_compact_depth_4,
     UiDensity::Compact,
     16.,
     4,
-    79.
+    80.
 );
-control_left_case!(control_left_default_root, UiDensity::Default, 16., 0, 15.);
+control_left_case!(control_left_default_root, UiDensity::Default, 16., 0, 16.);
 control_left_case!(
     control_left_default_depth_1,
     UiDensity::Default,
     16.,
     1,
-    31.
+    32.
 );
 control_left_case!(
     control_left_default_depth_2,
     UiDensity::Default,
     16.,
     2,
-    47.
+    48.
 );
 control_left_case!(
     control_left_default_depth_3,
     UiDensity::Default,
     16.,
     3,
-    63.
+    64.
 );
 control_left_case!(
     control_left_default_10px_root,
     UiDensity::Default,
     10.,
     0,
-    15.
+    16.
 );
 control_left_case!(
     control_left_default_10px_depth_1,
     UiDensity::Default,
     10.,
     1,
-    25.
+    26.
 );
 control_left_case!(
     control_left_default_10px_depth_2,
     UiDensity::Default,
     10.,
     2,
-    35.
+    36.
 );
 control_left_case!(
     control_left_default_10px_depth_3,
     UiDensity::Default,
     10.,
     3,
-    45.
+    46.
 );
 control_left_case!(
     control_left_default_10px_depth_4,
     UiDensity::Default,
     10.,
     4,
-    55.
+    56.
 );
 control_left_case!(
     control_left_default_22px_depth_2,
     UiDensity::Default,
     22.,
     2,
-    59.
+    60.
 );
 control_left_case!(
     control_left_default_22px_depth_3,
     UiDensity::Default,
     22.,
     3,
-    81.
+    82.
 );
 control_left_case!(
     control_left_comfortable_12px_depth_5,
     UiDensity::Comfortable,
     12.,
     5,
-    75.
+    76.
 );
 control_left_case!(
     control_left_compact_fractional_depth,
     UiDensity::Compact,
     7.5,
     3,
-    37.5
+    38.5
 );
-control_left_case!(control_left_zero_indent, UiDensity::Default, 0., 5, 15.);
-control_left_case!(control_left_deep_depth, UiDensity::Compact, 16., 10, 175.);
+control_left_case!(control_left_zero_indent, UiDensity::Default, 0., 5, 16.);
+control_left_case!(control_left_deep_depth, UiDensity::Compact, 16., 10, 176.);
 
 #[test]
 fn control_left_advances_one_indent_per_depth() {
@@ -310,9 +311,9 @@ macro_rules! guide_case {
     };
 }
 
-guide_case!(guide_compact_is_23, UiDensity::Compact, 23.);
-guide_case!(guide_default_is_23, UiDensity::Default, 23.);
-guide_case!(guide_comfortable_is_23, UiDensity::Comfortable, 23.);
+guide_case!(guide_compact_is_24, UiDensity::Compact, 24.);
+guide_case!(guide_default_is_24, UiDensity::Default, 24.);
+guide_case!(guide_comfortable_is_24, UiDensity::Comfortable, 24.);
 
 #[test]
 fn guide_is_centered_on_the_icon_after_the_row_inset() {
@@ -338,9 +339,9 @@ macro_rules! end_slot_case {
     };
 }
 
-end_slot_case!(end_slot_compact_is_12, UiDensity::Compact, 12.);
-end_slot_case!(end_slot_default_is_12, UiDensity::Default, 12.);
-end_slot_case!(end_slot_comfortable_is_12, UiDensity::Comfortable, 12.);
+end_slot_case!(end_slot_compact_is_16, UiDensity::Compact, 16.);
+end_slot_case!(end_slot_default_is_16, UiDensity::Default, 16.);
+end_slot_case!(end_slot_comfortable_is_16, UiDensity::Comfortable, 16.);
 
 #[test]
 fn end_slot_padding_is_never_less_than_four() {
@@ -687,9 +688,12 @@ fn excluding_from_empty_vector_returns_false() {
 
 macro_rules! git_indicator_case {
     ($name:ident, $summary:expr, $expected:expr) => {
-        #[test]
-        fn $name() {
-            assert_eq!(git_status_indicator($summary), $expected);
+        #[gpui::test]
+        async fn $name(cx: &mut TestAppContext) {
+            init_test(cx);
+            cx.update(|cx| {
+                assert_eq!(git_status_indicator($summary, cx), ($expected)(cx));
+            });
         }
     };
 }
@@ -697,75 +701,75 @@ macro_rules! git_indicator_case {
 git_indicator_case!(
     git_indicator_clean,
     summary(TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED, 0, 0),
-    None
+    |_| None
 );
 git_indicator_case!(
     git_indicator_conflict,
     summary(TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED, 1, 0),
-    Some(("!", Color::Conflict))
+    |cx| Some(("!", ui::waiting_color(cx)))
 );
 git_indicator_case!(
     git_indicator_conflict_wins,
     summary(tracked(1, 1, 1), tracked(1, 1, 1), 1, 1),
-    Some(("!", Color::Conflict))
+    |cx| Some(("!", ui::waiting_color(cx)))
 );
 git_indicator_case!(
     git_indicator_untracked,
     summary(TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED, 0, 1),
-    Some(("U", Color::Created))
+    |_| Some(("U", Color::Created))
 );
 git_indicator_case!(
     git_indicator_untracked_wins_over_deleted,
     summary(TrackedSummary::UNCHANGED, tracked(0, 0, 1), 0, 1),
-    Some(("U", Color::Created))
+    |_| Some(("U", Color::Created))
 );
 git_indicator_case!(
     git_indicator_worktree_deleted,
     summary(TrackedSummary::UNCHANGED, tracked(0, 0, 1), 0, 0),
-    Some(("D", Color::Deleted))
+    |_| Some(("D", Color::Deleted))
 );
 git_indicator_case!(
     git_indicator_worktree_modified,
     summary(TrackedSummary::UNCHANGED, tracked(0, 1, 0), 0, 0),
-    Some(("M", Color::Modified))
+    |_| Some(("M", Color::Modified))
 );
 git_indicator_case!(
     git_indicator_worktree_deleted_wins_over_modified,
     summary(TrackedSummary::UNCHANGED, tracked(0, 1, 1), 0, 0),
-    Some(("D", Color::Deleted))
+    |_| Some(("D", Color::Deleted))
 );
 git_indicator_case!(
     git_indicator_worktree_modified_wins_over_index_deleted,
     summary(tracked(0, 0, 1), tracked(0, 1, 0), 0, 0),
-    Some(("M", Color::Modified))
+    |_| Some(("M", Color::Modified))
 );
 git_indicator_case!(
     git_indicator_index_deleted,
     summary(tracked(0, 0, 1), TrackedSummary::UNCHANGED, 0, 0),
-    Some(("D", Color::Deleted))
+    |_| Some(("D", Color::Deleted))
 );
 git_indicator_case!(
     git_indicator_index_modified,
     summary(tracked(0, 1, 0), TrackedSummary::UNCHANGED, 0, 0),
-    Some(("M", Color::Modified))
+    |_| Some(("M", Color::Modified))
 );
 git_indicator_case!(
     git_indicator_index_deleted_wins_over_modified,
     summary(tracked(0, 1, 1), TrackedSummary::UNCHANGED, 0, 0),
-    Some(("D", Color::Deleted))
+    |_| Some(("D", Color::Deleted))
 );
 git_indicator_case!(
     git_indicator_index_added,
     summary(tracked(1, 0, 0), TrackedSummary::UNCHANGED, 0, 0),
-    Some(("A", Color::Created))
+    |_| Some(("A", Color::Created))
 );
 git_indicator_case!(
     git_indicator_index_modified_wins_over_added,
     summary(tracked(1, 1, 0), TrackedSummary::UNCHANGED, 0, 0),
-    Some(("M", Color::Modified))
+    |_| Some(("M", Color::Modified))
 );
 git_indicator_case!(
     git_indicator_worktree_added_not_reported,
     summary(TrackedSummary::UNCHANGED, tracked(1, 0, 0), 0, 0),
-    None
+    |_| None
 );

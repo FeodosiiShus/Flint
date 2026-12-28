@@ -712,6 +712,11 @@ async fn merge_tool_revert_returns_resolved_files_to_the_unresolved_group_and_re
     );
 
     open.dialog.dispatch(menu::Confirm);
+    assert_eq!(shown_confirmation(&open), None, "Enter reverts nothing");
+    assert!(!open.dialog.resolved_files().is_empty());
+    open.dialog
+        .update_in(|dialog, window, cx| dialog.revert_selected_resolution(window, cx));
+    open.dialog.press_red_button();
 
     assert_eq!(shown_confirmation(&open), None);
     assert!(open.dialog.resolved_files().is_empty());
@@ -768,7 +773,7 @@ async fn merge_tool_close_button_asks_before_discarding_partially_resolved_files
     assert!(closed_result(&open).is_none());
 
     open.dialog.close();
-    open.dialog.dispatch(menu::Confirm);
+    open.dialog.press_red_button();
 
     assert!(!is_dialog_open(&open));
     assert_eq!(closed_result(&open), Some((Vec::new(), false)));
@@ -802,7 +807,7 @@ async fn merge_tool_escape_asks_and_applies_only_fully_resolved_files(cx: &mut T
     );
     assert!(closed_result(&open).is_none());
 
-    open.dialog.dispatch(menu::Confirm);
+    open.dialog.press_red_button();
 
     assert!(!is_dialog_open(&open));
     assert_eq!(
@@ -860,7 +865,7 @@ async fn merge_tool_accepting_over_partially_merged_files_asks_before_overwritin
     );
 
     open.dialog.accept(Side::Right);
-    open.dialog.dispatch(menu::Confirm);
+    open.dialog.press_red_button();
 
     assert_eq!(shown_confirmation(&open), None);
     assert_eq!(open.dialog.resolved_files(), vec!["p.txt".to_string()]);
@@ -1050,7 +1055,7 @@ async fn merge_tool_resolve_all_leaves_partially_merged_files_with_their_conflic
     );
     assert!(is_dialog_open(&open));
 
-    open.dialog.dispatch(menu::Confirm);
+    open.dialog.press_red_button();
 
     assert!(!is_dialog_open(&open));
     assert_eq!(
@@ -1087,7 +1092,7 @@ async fn merge_tool_discarding_partially_resolved_files_restores_their_content(
     );
 
     open.dialog.close();
-    open.dialog.dispatch(menu::Confirm);
+    open.dialog.press_red_button();
 
     assert!(!is_dialog_open(&open));
     assert_eq!(
@@ -1228,9 +1233,9 @@ async fn merge_tool_conflicts_outside_the_opened_folder_can_be_accepted(cx: &mut
 
 #[test]
 fn merge_tool_outer_height_grows_when_more_than_six_files_conflict() {
-    assert_eq!(super::outer_height(0), 505.);
-    assert_eq!(super::outer_height(6), 505.);
-    assert_eq!(super::outer_height(7), 605.);
+    assert_eq!(super::outer_height(0), 440.);
+    assert_eq!(super::outer_height(6), 440.);
+    assert_eq!(super::outer_height(7), 540.);
 }
 
 #[gpui::test]
@@ -1320,7 +1325,7 @@ async fn merge_tool_right_click_keeps_a_selection_of_several_rows(cx: &mut TestA
 }
 
 #[gpui::test]
-async fn merge_tool_table_header_is_twenty_five_pixels_and_carries_the_speed_search_chip(
+async fn merge_tool_table_header_is_twenty_eight_pixels_and_carries_the_speed_search_chip(
     cx: &mut TestAppContext,
 ) {
     let mut open = open_dialog(
@@ -1345,7 +1350,7 @@ async fn merge_tool_table_header_is_twenty_five_pixels_and_carries_the_speed_sea
         .debug_bounds(SPEED_SEARCH_DEBUG_SELECTOR)
         .expect("the speed search chip should be drawn");
 
-    assert_close(header.size.height.as_f32(), 25., "header height");
+    assert_close(header.size.height.as_f32(), 28., "header height");
     assert_close(
         chip.left().as_f32(),
         header.left().as_f32(),
@@ -1359,7 +1364,7 @@ async fn merge_tool_table_header_is_twenty_five_pixels_and_carries_the_speed_sea
 }
 
 #[gpui::test]
-async fn merge_tool_all_resolved_description_keeps_four_pixels_between_the_icon_and_the_text(
+async fn merge_tool_all_resolved_description_keeps_eight_pixels_between_the_icon_and_the_text(
     cx: &mut TestAppContext,
 ) {
     let mut open = open_dialog(&[conflict("a.txt", AUTO_BASE, AUTO_OURS, AUTO_THEIRS)], cx).await;
@@ -1377,7 +1382,113 @@ async fn merge_tool_all_resolved_description_keeps_four_pixels_between_the_icon_
 
     assert_close(
         (text.left() - icon.right()).as_f32(),
-        4.,
+        8.,
         "gap between the icon and the text",
     );
+}
+
+#[gpui::test]
+async fn merge_tool_a_long_file_name_ends_before_the_status_columns(cx: &mut TestAppContext) {
+    const LONG_NAME: &str =
+        "a-very-long-file-name-that-has-to-be-shortened-somewhere-in-the-table.txt";
+    let mut open = open_dialog(
+        &[conflict(
+            LONG_NAME,
+            CONFLICT_BASE,
+            CONFLICT_OURS,
+            CONFLICT_THEIRS,
+        )],
+        cx,
+    )
+    .await;
+
+    let header = open
+        .dialog
+        .debug_bounds(HEADER_DEBUG_SELECTOR)
+        .expect("the table header should be drawn");
+    let name = open
+        .dialog
+        .debug_bounds("merge-conflict-file-name")
+        .expect("the file name should be drawn");
+    assert!(
+        name.right() <= header.right() - px(200.),
+        "{name:?} in {header:?}"
+    );
+}
+
+#[gpui::test]
+async fn merge_tool_tab_reaches_the_red_button_of_a_question_and_enter_presses_it(
+    cx: &mut TestAppContext,
+) {
+    let mut open = open_dialog(&[conflict("a.txt", AUTO_BASE, AUTO_OURS, AUTO_THEIRS)], cx).await;
+    open.dialog.resolve_all_simple_conflicts();
+    select_file(&mut open, "a.txt");
+    open.dialog
+        .update_in(|dialog, window, cx| dialog.revert_selected_resolution(window, cx));
+    open.dialog.dispatch(menu::SelectNext);
+    open.dialog.dispatch(menu::SelectNext);
+    open.dialog.dispatch(menu::Confirm);
+    assert_eq!(shown_confirmation(&open), None);
+    assert!(open.dialog.resolved_files().is_empty());
+}
+
+fn press(open: &OpenDialog, keystrokes: &str) {
+    let mut dialog_cx = VisualTestContext::from_window(open.dialog.window.into(), &open.harness.cx);
+    dialog_cx.simulate_keystrokes(keystrokes);
+    dialog_cx.run_until_parked();
+}
+
+async fn ask_to_revert(cx: &mut TestAppContext) -> OpenDialog {
+    let mut open = open_dialog(
+        &[
+            conflict("a.txt", AUTO_BASE, AUTO_OURS, AUTO_THEIRS),
+            conflict("b.txt", AUTO_BASE, AUTO_OURS, AUTO_THEIRS),
+        ],
+        cx,
+    )
+    .await;
+    open.harness.cx.update(|_, cx| {
+        let mut bindings = settings::KeymapFile::load_asset_allow_partial_failure(
+            "keymaps/default-macos.json",
+            cx,
+        )
+        .expect("the shipped keymap should load");
+        for binding in &mut bindings {
+            binding.set_meta(settings::KeybindSource::Default.meta());
+        }
+        cx.bind_keys(bindings);
+    });
+    open.dialog.resolve_all_simple_conflicts();
+    select_file(&mut open, "a.txt");
+    open.dialog
+        .update_in(|dialog, window, cx| dialog.revert_selected_resolution(window, cx));
+    assert!(shown_confirmation(&open).is_some());
+    open
+}
+
+fn assert_keyboard_still_works(open: &OpenDialog) {
+    let selected = selected_row_ids(open);
+    press(open, "down");
+    assert_ne!(selected_row_ids(open), selected);
+    press(open, "escape");
+    assert!(!is_dialog_open(open));
+}
+
+#[gpui::test]
+async fn merge_tool_keys_accept_a_question_and_keep_working(cx: &mut TestAppContext) {
+    let open = ask_to_revert(cx).await;
+    press(&open, "tab tab enter");
+    assert_eq!(shown_confirmation(&open), None);
+    assert!(!open.dialog.resolved_files().contains(&"a.txt".to_string()));
+    assert_keyboard_still_works(&open);
+}
+
+#[gpui::test]
+async fn merge_tool_keys_decline_a_question_and_keep_working(cx: &mut TestAppContext) {
+    let open = ask_to_revert(cx).await;
+    let resolved = open.dialog.resolved_files();
+    press(&open, "tab enter");
+    assert_eq!(shown_confirmation(&open), None);
+    assert_eq!(open.dialog.resolved_files(), resolved);
+    assert_keyboard_still_works(&open);
 }

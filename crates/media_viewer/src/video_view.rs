@@ -11,7 +11,7 @@ use gpui::{
 };
 use path::PathStyle;
 use project::Project;
-use ui::{LoadingGate, prelude::*};
+use ui::{LoadingGate, light_fill, prelude::*};
 use util::ResultExt;
 use workspace::{
     Pane, WorkspaceId,
@@ -20,7 +20,9 @@ use workspace::{
 };
 
 use crate::{
-    MediaViewerEvent, file_tab_title,
+    MediaViewerEvent,
+    error_state::media_error_state,
+    file_tab_title,
     video_item::VideoItem,
     video_player::{PlaybackStatus, VideoBackend, VideoFrame, create_video_backend},
 };
@@ -193,6 +195,7 @@ impl VideoView {
     fn seek_bar(
         weak_view: WeakEntity<Self>,
         progress: f32,
+        enabled: bool,
         track_color: Hsla,
         filled_color: Hsla,
         thumb_color: Hsla,
@@ -230,7 +233,8 @@ impl VideoView {
 
                 let down_view = weak_view.clone();
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, _window, cx| {
-                    if phase != DispatchPhase::Bubble
+                    if !enabled
+                        || phase != DispatchPhase::Bubble
                         || event.button != MouseButton::Left
                         || !bounds.contains(&event.position)
                     {
@@ -245,7 +249,7 @@ impl VideoView {
 
                 let move_view = weak_view.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
-                    if phase != DispatchPhase::Bubble {
+                    if !enabled || phase != DispatchPhase::Bubble {
                         return;
                     }
                     let Some(entity) = move_view.upgrade() else {
@@ -262,7 +266,10 @@ impl VideoView {
                 });
 
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
-                    if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
+                    if !enabled
+                        || phase != DispatchPhase::Bubble
+                        || event.button != MouseButton::Left
+                    {
                         return;
                     }
                     let Some(entity) = weak_view.upgrade() else {
@@ -285,13 +292,20 @@ impl VideoView {
     fn render_frame(frame: VideoFrame) -> AnyElement {
         match frame {
             #[cfg(target_os = "macos")]
-            VideoFrame::Surface(surface) => gpui::surface(surface)
-                .object_fit(ObjectFit::Contain)
-                .size_full()
-                .into_any_element(),
+            VideoFrame::Surface(surface) => {
+                let width = px(surface.get_width() as f32);
+                let height = px(surface.get_height() as f32);
+                gpui::surface(surface)
+                    .object_fit(ObjectFit::Contain)
+                    .size_full()
+                    .max_w(width)
+                    .max_h(height)
+                    .into_any_element()
+            }
             VideoFrame::Image(image) => img(image)
                 .object_fit(ObjectFit::Contain)
-                .size_full()
+                .max_w_full()
+                .max_h_full()
                 .into_any_element(),
         }
     }
@@ -359,10 +373,9 @@ impl Render for VideoView {
             self.poll_on_next_frame(window, cx);
         }
 
-        let background = cx.theme().colors().editor_background;
-        let border_variant = cx.theme().colors().border_variant;
         let text_accent = cx.theme().colors().text_accent;
-        let thumb_color = cx.theme().colors().text;
+        let track_color = light_fill(0.18, cx);
+        let thumb_color = gpui::white();
         let status = self.player.status();
         let frame = self.player.frame();
         // The player reports its state only when it is asked, which happens once per frame.
@@ -370,7 +383,9 @@ impl Render for VideoView {
         self.loading.set_loading(waiting, cx);
         self.update_displayed_image(frame.as_ref(), window);
         let playing = self.player.is_playing();
+        let ready = matches!(&status, PlaybackStatus::Ready);
         let duration = self.player.duration();
+        let seek_enabled = ready && duration.is_some_and(|duration| duration > 0.0);
         let current_time = self.player.current_time();
         let progress = self.seek_preview.unwrap_or_else(|| {
             duration
@@ -383,37 +398,23 @@ impl Render for VideoView {
             .seek_preview
             .and_then(|fraction| duration.map(|duration| duration * f64::from(fraction)))
             .unwrap_or(current_time);
-        let time_text = format!(
-            "{} / {}",
-            format_time(display_time),
-            format_time(duration.unwrap_or(0.0))
-        );
+        let time_text = match duration {
+            Some(duration) => format!("{} / {}", format_time(display_time), format_time(duration)),
+            None => format_time(display_time),
+        };
         let local_path = self.source.abs_path(cx);
         let video_element = match status {
             PlaybackStatus::Failed(message) => v_flex()
                 .size_full()
-                .items_center()
-                .justify_center()
-                .gap_2()
                 .debug_selector(|| "video-error".into())
-                .child(
-                    Label::new(message)
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-                .when_some(local_path, |this, path| {
-                    this.child(
-                        div()
-                            .debug_selector(|| "video-open-with-system".into())
-                            .child(
-                                Button::new("video-open-with-system", "Open in Default App")
-                                    .style(ButtonStyle::Outlined)
-                                    .on_click(move |_, _, cx| {
-                                        workspace::system_open::open_with_system(&path, cx)
-                                    }),
-                            ),
-                    )
-                })
+                .child(media_error_state(
+                    SharedString::new_static("This video can’t be played here."),
+                    message,
+                    local_path,
+                    ui::waiting_color(cx),
+                    "video-open-with-system",
+                    None,
+                ))
                 .into_any_element(),
             PlaybackStatus::Loading | PlaybackStatus::Ready => match frame {
                 Some(frame) => Self::render_frame(frame),
@@ -425,7 +426,7 @@ impl Render for VideoView {
                         this.debug_selector(|| "video-loading".into()).child(
                             Label::new("Loading video…")
                                 .size(LabelSize::Small)
-                                .color(Color::Muted),
+                                .color(Color::Placeholder),
                         )
                     })
                     .into_any_element(),
@@ -437,7 +438,6 @@ impl Render for VideoView {
             .size_full()
             .track_focus(&self.focus_handle)
             .key_context("VideoView")
-            .bg(background)
             .overflow_hidden()
             .child(
                 div()
@@ -448,51 +448,60 @@ impl Render for VideoView {
                     .items_center()
                     .justify_center()
                     .overflow_hidden()
-                    .bg(background)
+                    .p(px(16.))
                     .child(video_element),
             )
             .child(
                 h_flex()
                     .w_full()
                     .flex_none()
-                    .px_3()
-                    .py_2()
-                    .gap_3()
+                    .h(px(48.))
+                    .px(px(16.))
+                    .gap(px(16.))
                     .items_center()
-                    .border_t_1()
-                    .border_color(border_variant)
                     .child(
                         div().debug_selector(|| "video-play-pause".into()).child(
                             Button::new(
                                 "video-play-pause-button",
                                 if playing { "Pause" } else { "Play" },
                             )
-                            .style(ButtonStyle::Outlined)
+                            .size(ButtonSize::Medium)
+                            .style(ButtonStyle::Secondary)
+                            .width(px(72.))
+                            .disabled(!ready)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_playback(cx))),
                         ),
                     )
                     .child(
                         div()
                             .flex_1()
-                            .h_4()
+                            .min_w_0()
+                            .h(px(16.))
                             .flex()
                             .items_center()
-                            .cursor_pointer()
+                            .when(seek_enabled, |this| this.cursor_pointer())
                             .debug_selector(|| "video-seek".into())
                             .child(Self::seek_bar(
                                 weak_view,
                                 progress,
-                                border_variant,
+                                seek_enabled,
+                                track_color,
                                 text_accent,
                                 thumb_color,
                             )),
                     )
                     .child(
-                        div().debug_selector(|| "video-time".into()).child(
-                            Label::new(time_text)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        ),
+                        div()
+                            .w(px(88.))
+                            .flex_none()
+                            .flex()
+                            .justify_end()
+                            .debug_selector(|| "video-time".into())
+                            .child(
+                                Label::new(time_text)
+                                    .size(LabelSize::Small)
+                                    .color(if ready { Color::Muted } else { Color::Disabled }),
+                            ),
                     ),
             )
     }
@@ -543,6 +552,7 @@ impl Item for VideoView {
         };
         Label::new(text)
             .single_line()
+            .truncate()
             .color(params.text_color())
             .size(params.label_size.unwrap_or_default())
             .when(params.preview, |this| this.italic())

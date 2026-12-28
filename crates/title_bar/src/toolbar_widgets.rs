@@ -1,37 +1,68 @@
 use std::rc::Rc;
 
-use gpui::{AnyView, ClickEvent, CursorStyle, KeyDownEvent, MouseButton, Role, Toggled};
-use ui::{ChromeRegion, CommonAnimationExt, prelude::*};
+use gpui::{AnyView, ClickEvent, CursorStyle, KeyDownEvent};
+use ui::{ButtonLike, ChromeRegion, Spinner, prelude::*};
 
 pub(crate) const TOOLBAR_WIDGET_ICON_DEBUG_SELECTOR: &str = "title_bar_widget_icon";
 pub(crate) const TOOLBAR_WIDGET_CHEVRON_DEBUG_SELECTOR: &str = "title_bar_widget_chevron";
 pub(crate) const TOOLBAR_WIDGET_ICON_SIDE: Pixels = px(16.);
-const TOOLBAR_WIDGET_ARROW_SIDE: Pixels = px(14.);
-const TOOLBAR_WIDGET_CHEVRON_SIDE: Pixels = px(14.);
+const TOOLBAR_WIDGET_ARROW_SIDE: Pixels = px(12.);
+const TOOLBAR_WIDGET_CHEVRON_SIDE: Pixels = px(16.);
+const TOOLBAR_WIDGET_SPINNER_SIDE: Pixels = px(14.);
 const TOOLBAR_WIDGET_COUNT_GAP: Pixels = px(2.);
 // The focus ring is a permanent `border_2` that is transparent until focused, so the padding
 // shrinks by its width to keep the 8 px and 6 px insets.
-const TOOLBAR_WIDGET_FOCUS_RING_WIDTH: Pixels = px(2.);
 const TOOLBAR_WIDGET_PADDING_LEFT: Pixels = px(8.);
-const TOOLBAR_WIDGET_PADDING_RIGHT: Pixels = px(6.);
+const TOOLBAR_WIDGET_PADDING_RIGHT: Pixels = px(8.);
 const TOOLBAR_WIDGET_ICON_TEXT_GAP: Pixels = px(6.);
 const TOOLBAR_WIDGET_CHEVRON_GAP: Pixels = px(6.);
 pub(crate) const TOOLBAR_CONTROL_GROUP: &str = "title_bar_control";
 
-/// A widget has no surface of its own: only the mouse or its open popup fill it.
-fn flat_control_fill(toggled: bool, cx: &App) -> impl IntoElement {
+fn toolbar_widget_fill(toggled: bool, id: &ElementId, cx: &App) -> impl IntoElement {
     let fills = ui::window_fills(cx);
     div()
-        .id(TOOLBAR_CONTROL_GROUP)
+        .id((id.clone(), "toolbar-widget-fill"))
         .absolute()
-        .top(-TOOLBAR_WIDGET_FOCUS_RING_WIDTH)
-        .left(-TOOLBAR_WIDGET_FOCUS_RING_WIDTH)
-        .right(-TOOLBAR_WIDGET_FOCUS_RING_WIDTH)
-        .bottom(-TOOLBAR_WIDGET_FOCUS_RING_WIDTH)
+        .inset_0()
         .rounded(ui::GLASS_RADIUS_MEDIUM)
         .when(toggled, |this| this.bg(fills.hover))
         .group_hover(TOOLBAR_CONTROL_GROUP, move |style| style.bg(fills.hover))
         .group_active(TOOLBAR_CONTROL_GROUP, move |style| style.bg(fills.open))
+}
+
+fn toolbar_widget_icon(
+    icon: Option<Icon>,
+    loading: bool,
+    id: &ElementId,
+    icon_scale: f32,
+    rem_size: Pixels,
+) -> Option<AnyElement> {
+    let icon_side = TOOLBAR_WIDGET_ICON_SIDE * icon_scale;
+    let icon = if loading {
+        Spinner::new((id.clone(), "loading"))
+            .size(ui::exact_icon_size(
+                TOOLBAR_WIDGET_SPINNER_SIDE * icon_scale,
+                rem_size,
+            ))
+            .color(Color::Muted)
+            .into_any_element()
+    } else {
+        icon?
+            .size(ui::exact_icon_size(icon_side, rem_size))
+            .into_any_element()
+    };
+    Some(
+        div()
+            .debug_selector(|| TOOLBAR_WIDGET_ICON_DEBUG_SELECTOR.into())
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(icon_side)
+            .h(icon_side)
+            .child(icon)
+            .into_any_element(),
+    )
 }
 
 pub(crate) fn toolbar_widget_icon_color() -> Color {
@@ -127,100 +158,87 @@ impl Toggleable for ToolbarWidget {
 impl RenderOnce for ToolbarWidget {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let toggled = self.toggled;
-        let focus_color = cx.theme().colors().border_focused;
         let rem_size = window.rem_size();
         // The sizes are logical pixels like IntelliJ's, scaled only by `title_bar.icon_size`,
         // never by `ui_font_size`.
         let icon_scale = ui::chrome_icon_scale(ChromeRegion::TitleBar, cx).unwrap_or(1.);
-        let icon_size = ui::exact_icon_size(TOOLBAR_WIDGET_ICON_SIDE * icon_scale, rem_size);
         let arrow_size = ui::exact_icon_size(TOOLBAR_WIDGET_ARROW_SIDE * icon_scale, rem_size);
         let chevron_size = ui::exact_icon_size(TOOLBAR_WIDGET_CHEVRON_SIDE * icon_scale, rem_size);
-        let leading_icon = if self.loading {
-            Some(
-                Icon::new(IconName::LoadCircle)
-                    .size(icon_size)
-                    .color(Color::Muted)
-                    .with_keyed_rotate_animation((self.id.clone(), "loading"), 2)
-                    .into_any_element(),
-            )
-        } else {
-            self.icon
-                .map(|icon| icon.size(icon_size).into_any_element())
-        };
-        let leading_icon = leading_icon.map(|icon| {
-            div()
-                .debug_selector(|| TOOLBAR_WIDGET_ICON_DEBUG_SELECTOR.into())
-                .flex_none()
-                .child(icon)
-                .into_any_element()
-        });
+        let id = self.id;
+        let leading_icon = toolbar_widget_icon(self.icon, self.loading, &id, icon_scale, rem_size);
         let debug_label = self.label.clone();
+        let open_on_down_key = self.on_click.clone();
+        let label = self.label;
+        let upstream = self.upstream;
+        let tooltip = self.tooltip;
+        let on_click = self.on_click;
+        let tab_index = self.tab_index;
 
-        h_flex()
-            .id(self.id)
-            .debug_selector(move || format!("TOOLBAR_WIDGET-{debug_label}"))
-            .role(Role::Button)
-            .aria_label(self.label.clone())
-            .aria_toggled(if toggled {
-                Toggled::True
-            } else {
-                Toggled::False
-            })
-            .when_some(self.tab_index, |this, tab_index| this.tab_index(tab_index))
-            .font_ui(cx)
-            .relative()
-            .group(TOOLBAR_CONTROL_GROUP)
-            .h(ui::utils::title_bar_widget_height(cx))
-            .border_2()
-            .border_color(gpui::transparent_black())
-            .pl(TOOLBAR_WIDGET_PADDING_LEFT - TOOLBAR_WIDGET_FOCUS_RING_WIDTH)
-            .pr(TOOLBAR_WIDGET_PADDING_RIGHT - TOOLBAR_WIDGET_FOCUS_RING_WIDTH)
-            .gap(TOOLBAR_WIDGET_ICON_TEXT_GAP)
-            .rounded(ui::GLASS_RADIUS_MEDIUM)
-            .cursor(self.cursor_style)
-            .focus_visible(move |style| style.border_color(focus_color))
-            .child(flat_control_fill(toggled, cx))
-            .when_some(self.on_click, |this, on_click| {
-                let open_on_down_key = on_click.clone();
-                this.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(move |event, window, cx| {
-                        cx.stop_propagation();
-                        on_click(event, window, cx)
-                    })
-                    // GPUI already turns Enter and Space into a click; IntelliJ also opens the
-                    // popup on Down (`ToolbarComboButtonUI.installKeyboardActions`).
-                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "down" && !event.keystroke.modifiers.modified() {
-                            cx.stop_propagation();
-                            open_on_down_key(&ClickEvent::default(), window, cx)
-                        }
-                    })
-            })
-            .when_some(self.tooltip.filter(|_| !toggled), |this, tooltip| {
+        let button = ButtonLike::new(id.clone())
+            .style(ButtonStyle::Transparent)
+            .size(ButtonSize::Medium)
+            .hug_content()
+            .full_width()
+            .height(ui::TITLE_ROW_BUTTON_SIDE.into())
+            .aria_label(label.clone())
+            .toggle_state(toggled)
+            .cursor_style(self.cursor_style)
+            .when_some(tab_index, |this, tab_index| this.tab_index(tab_index))
+            .when_some(tooltip.filter(|_| !toggled), |this, tooltip| {
                 this.tooltip(move |window, cx| tooltip(window, cx))
             })
-            .when_some(leading_icon, |this, leading| this.child(leading))
-            .when(!self.label.is_empty(), |this| {
-                this.child(
-                    h_flex()
-                        .min_w_0()
-                        .gap(TOOLBAR_WIDGET_CHEVRON_GAP)
-                        .child(Label::new(self.label).color(Color::Muted).truncate())
-                        .when_some(self.upstream, |this, upstream| {
-                            this.child(upstream_tracking_counts(upstream, arrow_size))
-                        })
-                        .child(
-                            div()
-                                .debug_selector(|| TOOLBAR_WIDGET_CHEVRON_DEBUG_SELECTOR.into())
-                                .flex_none()
-                                .child(
-                                    Icon::new(IconName::ChevronDown)
-                                        .size(chevron_size)
-                                        .color(Color::Placeholder),
-                                ),
-                        ),
-                )
+            .when_some(on_click, |this, on_click| {
+                this.on_click(move |event, window, cx| on_click(event, window, cx))
             })
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .h_full()
+                    .pl(TOOLBAR_WIDGET_PADDING_LEFT)
+                    .pr(TOOLBAR_WIDGET_PADDING_RIGHT)
+                    .gap(TOOLBAR_WIDGET_ICON_TEXT_GAP)
+                    .when_some(leading_icon, |this, leading| this.child(leading))
+                    .when(!label.is_empty(), |this| {
+                        this.child(
+                            h_flex()
+                                .min_w_0()
+                                .gap(TOOLBAR_WIDGET_CHEVRON_GAP)
+                                .child(Label::new(label).color(Color::Muted).truncate())
+                                .when_some(upstream, |this, upstream| {
+                                    this.child(upstream_tracking_counts(upstream, arrow_size))
+                                })
+                                .child(
+                                    div()
+                                        .debug_selector(|| {
+                                            TOOLBAR_WIDGET_CHEVRON_DEBUG_SELECTOR.into()
+                                        })
+                                        .flex_none()
+                                        .child(
+                                            Icon::new(IconName::ChevronDown)
+                                                .size(chevron_size)
+                                                .color(Color::Placeholder),
+                                        ),
+                                ),
+                        )
+                    }),
+            );
+
+        h_flex()
+            .id((id.clone(), "toolbar-widget"))
+            .debug_selector(move || format!("TOOLBAR_WIDGET-{debug_label}"))
+            .relative()
+            .group(TOOLBAR_CONTROL_GROUP)
+            .min_w_0()
+            .when_some(open_on_down_key, |this, on_click| {
+                this.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "down" && !event.keystroke.modifiers.modified() {
+                        cx.stop_propagation();
+                        on_click(&ClickEvent::default(), window, cx)
+                    }
+                })
+            })
+            .child(toolbar_widget_fill(toggled, &id, cx))
+            .child(button)
     }
 }
 
@@ -437,9 +455,9 @@ mod tests {
         cx.run_until_parked();
         let focus_color = cx.update(|_, cx| cx.theme().colors().border_focused);
         let has_focus_ring = |cx: &mut VisualTestContext| {
-            cx.update(|window, _| window.painted_quads())
+            cx.update(|window, _| window.painted_shadows())
                 .iter()
-                .any(|quad| quad.border_color == focus_color)
+                .any(|shadow| shadow.inset == 1 && shadow.color == focus_color)
         };
 
         cx.update(|window, cx| window.focus_next(cx));

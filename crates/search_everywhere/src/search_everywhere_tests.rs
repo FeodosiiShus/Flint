@@ -3,7 +3,8 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 use editor::Editor;
 use futures::StreamExt;
 use gpui::{
-    App, Entity, Focusable, TestAppContext, UpdateGlobal as _, VisualContext, VisualTestContext,
+    App, AppContext as _, Entity, Focusable, TestAppContext, UpdateGlobal as _, VisualContext,
+    VisualTestContext,
 };
 use language::{FakeLspAdapter, Language, LanguageConfig, LanguageMatcher};
 use lsp::OneOf;
@@ -12,16 +13,18 @@ use project::{FakeFs, Project, ProjectEntryId, ProjectPath};
 use serde_json::json;
 use settings::KeymapFile;
 use util::{path, rel_path::rel_path};
-use workspace::{AppState, MultiWorkspace, Workspace};
+use workspace::{AppState, MultiWorkspace, Workspace, dock::DockPosition};
 use zed_actions::search_everywhere::{Tab, Toggle};
 
 use crate::{
-    SearchEverywhere,
+    SearchEverywhere, SearchPanel,
     delegate::{Entry, SEARCH_DEBOUNCE, SearchEverywhereDelegate, Section},
 };
 
 pub(crate) fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
     cx.update(|cx| {
+        // Or a preview that one test opens is stored for all of them.
+        cx.set_global(db::AppDatabase::test_new());
         let app_state = AppState::test(cx);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         release_channel::init(semver::Version::new(0, 0, 0), cx);
@@ -348,11 +351,15 @@ async fn test_all_tab_groups_results_and_more_row_switches_tab(cx: &mut TestAppC
     assert_eq!(all_entries.first().map(String::as_str), Some("# Files"));
     assert_eq!(
         all_entries.len(),
-        10,
-        "two sections have headers, six files and a more row: {all_entries:?}"
+        11,
+        "two sections have headers, six files, a more row and the text finder row: {all_entries:?}"
     );
     assert_eq!(all_entries.get(7).map(String::as_str), Some("more Files"));
     assert_eq!(all_entries.get(8).map(String::as_str), Some("# Text"));
+    assert_eq!(
+        all_entries.get(10).map(String::as_str),
+        Some("open in text finder")
+    );
 
     picker.update_in(cx, |picker, window, cx| {
         assert_eq!(
@@ -362,7 +369,7 @@ async fn test_all_tab_groups_results_and_more_row_switches_tab(cx: &mut TestAppC
         assert!(!picker.delegate.can_select(0, window, cx));
         picker.set_selected_index(0, Some(Direction::Up), true, window, cx);
         assert_eq!(
-            picker.delegate.selected_index, 9,
+            picker.delegate.selected_index, 10,
             "moving up from the header skips it and wraps to the last row"
         );
         picker.set_selected_index(8, Some(Direction::Up), true, window, cx);
@@ -524,7 +531,13 @@ async fn test_symbol_tabs_filter_by_kind(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(
         entries(&picker, cx),
-        vec!["# Classes", "QzWidget", "# Symbols", "qz_widget_factory"],
+        vec![
+            "# Classes",
+            "QzWidget",
+            "# Symbols",
+            "qz_widget_factory",
+            "open in text finder"
+        ],
         "the All tab shows classes and the remaining symbols in their own sections"
     );
     picker.read_with(cx, |picker, _| {
@@ -806,7 +819,7 @@ async fn test_text_results_in_text_tab_and_all_tab(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(
         entries(&picker, cx),
-        vec!["notes.md:2"],
+        vec!["notes.md:2", "open in text finder"],
         "the All tab shows text matches, and one section needs no header"
     );
 }
@@ -845,8 +858,8 @@ async fn test_all_tab_shows_text_matches_even_when_other_sections_are_full(
         "the files section is capped and offers a more row: {all_entries:?}"
     );
     assert_eq!(
-        &all_entries[all_entries.len() - 2..],
-        ["# Text", "notes.md:1"],
+        &all_entries[all_entries.len() - 3..],
+        ["# Text", "notes.md:1", "open in text finder"],
         "text matches are listed after the full files section: {all_entries:?}"
     );
 }
@@ -923,9 +936,17 @@ async fn test_section_navigation_jumps_between_sections(cx: &mut TestAppContext)
     cx.simulate_keystrokes("cmd-down");
     assert_eq!(
         selected_entry(&picker, cx),
+        "open in text finder",
+        "the last section is Text"
+    );
+    cx.simulate_keystrokes("cmd-down");
+    assert_eq!(
+        selected_entry(&picker, cx),
         "QzWidget",
         "jumping past the last section wraps to the first"
     );
+    cx.simulate_keystrokes("cmd-up");
+    assert_eq!(selected_entry(&picker, cx), "open in text finder");
     cx.simulate_keystrokes("cmd-up");
     assert_eq!(selected_entry(&picker, cx), "qz_widget_factory");
 
@@ -1029,6 +1050,7 @@ async fn open_over_files(
     files: serde_json::Value,
     cx: &mut TestAppContext,
 ) -> (
+    Entity<Workspace>,
     Entity<Picker<SearchEverywhereDelegate>>,
     &mut VisualTestContext,
 ) {
@@ -1041,13 +1063,13 @@ async fn open_over_files(
     let project = Project::test(app_state.fs.clone(), [path!("/dir").as_ref()], cx).await;
     let (workspace, cx) = build_workspace(project, cx);
     let picker = open_search_everywhere(None, &workspace, cx);
-    (picker, cx)
+    (workspace, picker, cx)
 }
 
 #[gpui::test]
 async fn the_window_has_the_sizes_of_the_design(cx: &mut TestAppContext) {
     let files = json!({ "button.tsx": "", "button.css": "" });
-    let (picker, cx) = open_over_files(files, cx).await;
+    let (_, picker, cx) = open_over_files(files, cx).await;
     // The pictures are drawn at the default UI font size.
     cx.update(|_, cx| {
         settings::SettingsStore::update_global(cx, |store, cx| {
@@ -1060,8 +1082,8 @@ async fn the_window_has_the_sizes_of_the_design(cx: &mut TestAppContext) {
     draw(cx);
     assert_eq!(
         entries(&picker, cx).len(),
-        2,
-        "a query that matches one section has no header"
+        3,
+        "a query that matches one section has two files and the text finder row, with no header"
     );
 
     let surface = bounds(cx, "picker_shell_surface");
@@ -1071,7 +1093,7 @@ async fn the_window_has_the_sizes_of_the_design(cx: &mut TestAppContext) {
     assert_eq!(field.size.height, gpui::px(46.));
     let tabs = bounds(cx, "search_everywhere_tabs");
     assert_eq!(tabs.top(), field.bottom(), "the tabs stand under the field");
-    assert_eq!(tabs.size.height, gpui::px(30.));
+    assert_eq!(tabs.size.height, gpui::px(36.));
     let first_tab = bounds(cx, "search_everywhere_tab-0");
     let second_tab = bounds(cx, "search_everywhere_tab-1");
     // Each focus outline reaches 4 px beyond its text on both sides.
@@ -1087,12 +1109,13 @@ async fn the_window_has_the_sizes_of_the_design(cx: &mut TestAppContext) {
         "the line, then 6 px"
     );
     let selected = bounds(cx, "search_everywhere_selected_row");
-    assert_eq!(selected.left() - surface.left(), gpui::px(1. + 6.));
-    assert_eq!(surface.right() - selected.right(), gpui::px(1. + 6.));
+    assert_eq!(selected.left() - surface.left(), gpui::px(1. + 5.));
+    assert_eq!(surface.right() - selected.right(), gpui::px(1. + 5.));
 
+    let last_row = bounds(cx, "search_everywhere_row-2");
     let footer = bounds(cx, "picker_shell_footer");
     assert_eq!(footer.size.height, gpui::px(30.));
-    assert_eq!(footer.top() - next_row.bottom(), gpui::px(6.));
+    assert_eq!(footer.top() - last_row.bottom(), gpui::px(6.));
 }
 
 #[gpui::test]
@@ -1102,12 +1125,17 @@ async fn a_narrow_window_keeps_the_tabs_and_rows_inside(cx: &mut TestAppContext)
             "a_button_component_with_a_name_that_does_not_fit_either.tsx": ""
         }
     } });
-    let (_, cx) = open_over_files(files, cx).await;
+    let (_, _, cx) = open_over_files(files, cx).await;
     cx.simulate_resize(gpui::size(gpui::px(420.), gpui::px(600.)));
     type_query(cx, "button");
     draw(cx);
     let surface = bounds(cx, "picker_shell_surface");
     assert!(surface.size.width <= gpui::px(420.), "{surface:?}");
+    assert_eq!(
+        bounds(cx, "search_everywhere_tab-0").top(),
+        bounds(cx, "search_everywhere_tab-1").top(),
+        "tabs that fit stand beside each other"
+    );
     for selector in [
         "search_everywhere_tab-5",
         "search_everywhere_row-0",
@@ -1119,12 +1147,43 @@ async fn a_narrow_window_keeps_the_tabs_and_rows_inside(cx: &mut TestAppContext)
             "{selector} {part:?} leaves {surface:?}"
         );
     }
+    let name = bounds(cx, "search_everywhere_file_name");
+    let directory = bounds(cx, "search_everywhere_directory");
+    assert!(directory.right() <= surface.right(), "{directory:?}");
+    assert!(
+        directory.top() >= name.bottom()
+            || (directory.top() == name.top() && directory.size.width >= gpui::px(80.)),
+        "the folder is shown with room or not at all: {name:?} {directory:?}"
+    );
+}
+
+#[gpui::test]
+async fn beside_a_preview_the_tabs_and_the_box_share_a_row(cx: &mut TestAppContext) {
+    let (_, _, cx) = open_over_files(json!({ "button.tsx": "" }), cx).await;
+    cx.simulate_resize(gpui::size(gpui::px(1512.), gpui::px(945.)));
+    type_query(cx, "button");
+    cx.dispatch_action(picker::TogglePreview);
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+
+    let surface = bounds(cx, "picker_shell_surface");
+    assert_eq!(surface.size.width, gpui::px(1080.), "the preview is beside");
+    let first = bounds(cx, "search_everywhere_tab-0");
+    let last = bounds(cx, "search_everywhere_tab-5");
+    let checkbox = bounds(cx, "search_everywhere_non_project_items");
+    assert_eq!(last.top(), first.top());
+    assert_eq!(checkbox.center().y, first.center().y);
+    assert!(
+        checkbox.left() >= last.right(),
+        "{checkbox:?} over {last:?}"
+    );
 }
 
 #[gpui::test]
 async fn opening_and_switching_a_tab_take_one_frame(cx: &mut TestAppContext) {
     let files = json!({ "button.tsx": "" });
-    let (picker, cx) = open_over_files(files, cx).await;
+    let (_, picker, cx) = open_over_files(files, cx).await;
     for selector in ["search_everywhere_field", "search_everywhere_tabs"] {
         bounds(cx, selector);
     }
@@ -1176,13 +1235,16 @@ async fn typing_never_blanks_the_list_while_sources_search(cx: &mut TestAppConte
 
     cx.executor().advance_clock(Duration::from_secs(2));
     cx.run_until_parked();
-    assert_eq!(entries(&picker, cx), vec!["zzz_target"]);
+    assert_eq!(
+        entries(&picker, cx),
+        vec!["zzz_target", "open in text finder"]
+    );
 }
 
 #[gpui::test]
 async fn a_query_without_matches_says_so_after_the_search(cx: &mut TestAppContext) {
     let files = json!({ "button.tsx": "" });
-    let (picker, cx) = open_over_files(files, cx).await;
+    let (_, picker, cx) = open_over_files(files, cx).await;
     type_query(cx, "qqqqqq");
     settle(cx);
     draw(cx);
@@ -1193,13 +1255,41 @@ async fn a_query_without_matches_says_so_after_the_search(cx: &mut TestAppContex
 
 #[gpui::test]
 async fn a_click_on_include_non_project_items_switches_it(cx: &mut TestAppContext) {
-    let files = json!({ "button.tsx": "" });
-    let (picker, cx) = open_over_files(files, cx).await;
+    let files = json!({
+        ".gitignore": "qzignored.txt",
+        "qzignored.txt": "",
+        "qzvisible.txt": "",
+    });
+    let (workspace, picker, cx) = open_over_files(files, cx).await;
+    cx.dispatch_action(Toggle {
+        tab: Some(Tab::Files),
+    });
+    cx.run_until_parked();
+    type_query(cx, "qz");
+    assert_eq!(entries(&picker, cx), vec!["qzvisible.txt"]);
     draw(cx);
+
     let checkbox = bounds(cx, "search_everywhere_non_project_items");
     cx.simulate_click(checkbox.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
+    settle(cx);
     assert!(picker.read_with(cx, |picker, _| picker.delegate.include_non_project_items));
+    assert!(
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.active_modal::<SearchEverywhere>(cx).is_some()
+        }),
+        "clicking the checkbox must keep the picker open"
+    );
+    let mut refreshed = entries(&picker, cx);
+    refreshed.sort();
+    assert_eq!(refreshed, vec!["qzignored.txt", "qzvisible.txt"]);
+
+    type_query(cx, "visible");
+    assert_eq!(
+        picker.read_with(cx, |picker, cx| picker.query(cx)),
+        "qzvisible",
+        "typing after the click must still change the query"
+    );
+    assert_eq!(entries(&picker, cx), vec!["qzvisible.txt"]);
 }
 
 #[gpui::test]
@@ -1230,5 +1320,151 @@ async fn test_text_results_show_where_same_named_files_are(cx: &mut TestAppConte
     assert!(
         cx.debug_bounds("text-location:second/sample.txt:1")
             .is_some()
+    );
+}
+
+fn add_active_editor(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<Editor> {
+    let editor = cx.new_window_entity(|window, cx| {
+        let mut editor = Editor::multi_line(window, cx);
+        editor.set_text("abc", window, cx);
+        editor
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
+        editor.update(cx, |editor, cx| window.focus(&editor.focus_handle(cx), cx));
+    });
+    editor
+}
+
+fn add_closed_bottom_search_panel(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, window, cx| {
+        let panel = cx.new(|cx| SearchPanel::new(workspace, window, cx));
+        workspace.add_panel(panel, window, cx);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        if workspace.bottom_dock().read(cx).is_open() {
+            workspace.toggle_dock(DockPosition::Bottom, window, cx);
+        }
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn a_click_on_an_action_switch_toggles_once_and_keeps_the_window_open(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init_test(cx);
+    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    let (workspace, cx) = build_workspace(project, cx);
+    let editor = add_active_editor(&workspace, cx);
+    let picker = open_search_everywhere(Some(Tab::Actions), &workspace, cx);
+    type_query(cx, "toggle soft wrap");
+    assert_eq!(selected_entry(&picker, cx), "editor: toggle soft wrap");
+    draw(cx);
+
+    let switch = bounds(cx, "search_everywhere_action_switch-0");
+    cx.simulate_click(switch.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    assert!(
+        matches!(
+            editor.read_with(cx, |editor, cx| editor.soft_wrap_mode(cx)),
+            editor::SoftWrap::EditorWidth
+        ),
+        "the switch toggled soft wrap exactly once"
+    );
+    assert!(
+        workspace.read_with(cx, |workspace, cx| workspace
+            .active_modal::<SearchEverywhere>(cx)
+            .is_some()),
+        "clicking the switch keeps the picker open"
+    );
+    type_query(cx, "line");
+    assert_eq!(
+        picker.read_with(cx, |picker, cx| picker.query(cx)),
+        "toggle soft wrapline",
+        "typing after the click still changes the query"
+    );
+}
+
+#[gpui::test]
+async fn toggling_a_dock_with_enter_keeps_search_everywhere_open(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    let (workspace, cx) = build_workspace(project, cx);
+    add_closed_bottom_search_panel(&workspace, cx);
+    let picker = open_search_everywhere(Some(Tab::Actions), &workspace, cx);
+    type_query(cx, "toggle bottom dock");
+    assert_eq!(selected_entry(&picker, cx), "workspace: toggle bottom dock");
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    assert!(
+        workspace.read_with(cx, |workspace, cx| workspace
+            .bottom_dock()
+            .read(cx)
+            .is_open()),
+        "the dock opened exactly once"
+    );
+    assert!(
+        workspace.read_with(cx, |workspace, cx| workspace
+            .active_modal::<SearchEverywhere>(cx)
+            .is_some()),
+        "toggling a dock keeps search everywhere open"
+    );
+    cx.update(|window, cx| {
+        assert!(
+            picker.focus_handle(cx).is_focused(window),
+            "the query keeps the focus"
+        );
+    });
+    type_query(cx, "left");
+    assert_eq!(
+        picker.read_with(cx, |picker, cx| picker.query(cx)),
+        "toggle bottom dockleft",
+        "typing after Enter still changes the query"
+    );
+}
+
+#[gpui::test]
+async fn clicking_a_dock_switch_keeps_search_everywhere_open(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    let (workspace, cx) = build_workspace(project, cx);
+    add_closed_bottom_search_panel(&workspace, cx);
+    let picker = open_search_everywhere(Some(Tab::Actions), &workspace, cx);
+    type_query(cx, "toggle bottom dock");
+    assert_eq!(selected_entry(&picker, cx), "workspace: toggle bottom dock");
+    draw(cx);
+
+    let switch = bounds(cx, "search_everywhere_action_switch-0");
+    cx.simulate_click(switch.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    assert!(
+        workspace.read_with(cx, |workspace, cx| workspace
+            .bottom_dock()
+            .read(cx)
+            .is_open()),
+        "the dock opened exactly once"
+    );
+    assert!(
+        workspace.read_with(cx, |workspace, cx| workspace
+            .active_modal::<SearchEverywhere>(cx)
+            .is_some()),
+        "toggling a dock keeps search everywhere open"
+    );
+    cx.update(|window, cx| {
+        assert!(
+            picker.focus_handle(cx).is_focused(window),
+            "the query keeps the focus"
+        );
+    });
+    type_query(cx, "left");
+    assert_eq!(
+        picker.read_with(cx, |picker, cx| picker.query(cx)),
+        "toggle bottom dockleft",
+        "typing after the click still changes the query"
     );
 }

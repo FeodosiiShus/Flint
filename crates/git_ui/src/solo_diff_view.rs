@@ -1,19 +1,17 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1080 lines")
+    expect(file_too_long, reason = "at most 1125 lines")
 )]
-use crate::{git_panel::GitStatusEntry, git_panel_settings::GitPanelSettings, git_status_icon};
+use crate::{git_panel::GitStatusEntry, git_panel_settings::GitPanelSettings};
 use anyhow::{Context as _, Result};
 use buffer_diff::{BufferDiffEvent, DiffHunkSecondaryStatus};
 use editor::{
     DiffStyleControls, Direction, Editor, EditorEvent, EditorSettings, SplittableEditor,
-    ToggleSplitDiff,
-    actions::{GoToHunk, GoToPreviousHunk},
-    file_status_label_color,
+    ToggleSplitDiff, file_status_label_color,
 };
 use git::{
-    Commit, Restore, StageAndNext, StageFile, ToggleStaged, UnstageAndNext, UnstageFile,
-    repository::RepoPath, status::StageStatus,
+    repository::RepoPath,
+    status::{FileStatus, StageStatus},
 };
 use gpui::{
     Action, App, AppContext as _, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable,
@@ -31,7 +29,7 @@ use std::{
     ops::Range,
     sync::Arc,
 };
-use ui::{DiffStat, Divider, Tooltip, prelude::*};
+use ui::{Tooltip, prelude::*};
 use util::paths::{PathExt as _, PathStyle};
 use workspace::{
     Item, ItemHandle, ItemNavHistory, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView,
@@ -40,6 +38,10 @@ use workspace::{
     notifications::NotifyTaskExt,
     searchable::SearchableItemHandle,
 };
+
+mod git_toolbar;
+
+pub use git_toolbar::SoloDiffGitToolbar;
 
 pub struct SoloDiffView {
     repository: Entity<Repository>,
@@ -600,19 +602,23 @@ impl Render for SoloDiffView {
 
 pub struct SoloDiffStyleToolbar {
     solo_diff: Option<WeakEntity<SoloDiffView>>,
-}
-
-pub struct SoloDiffGitToolbar {
-    solo_diff: Option<WeakEntity<SoloDiffView>>,
+    editor: Option<WeakEntity<SplittableEditor>>,
 }
 
 impl SoloDiffStyleToolbar {
     pub fn new(_: &mut Context<Self>) -> Self {
-        Self { solo_diff: None }
+        Self {
+            solo_diff: None,
+            editor: None,
+        }
     }
 
     fn solo_diff(&self) -> Option<Entity<SoloDiffView>> {
         self.solo_diff.as_ref()?.upgrade()
+    }
+
+    fn editor(&self) -> Option<Entity<SplittableEditor>> {
+        self.editor.as_ref()?.upgrade()
     }
 
     fn toggle_showing_full_file(&mut self, cx: &mut Context<Self>) {
@@ -633,117 +639,88 @@ impl ToolbarItemView for SoloDiffStyleToolbar {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> ToolbarItemLocation {
-        self.solo_diff = active_pane_item
-            .and_then(|item| item.act_as::<SoloDiffView>(cx))
-            .map(|entity| entity.downgrade());
-        if self.solo_diff.is_some() {
-            ToolbarItemLocation::PrimaryLeft
-        } else {
-            ToolbarItemLocation::Hidden
-        }
+        self.solo_diff = None;
+        self.editor = None;
+        let Some(item) = active_pane_item else {
+            return ToolbarItemLocation::Hidden;
+        };
+        let Some(view) = item.act_as::<SoloDiffView>(cx) else {
+            return ToolbarItemLocation::Hidden;
+        };
+        self.editor = Some(view.read(cx).editor.downgrade());
+        self.solo_diff = Some(view.downgrade());
+        ToolbarItemLocation::PrimaryLeft
     }
 }
 
 impl Render for SoloDiffStyleToolbar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(solo_diff) = self.solo_diff() else {
+        let Some(editor_entity) = self.editor() else {
             return Empty.into_any_element();
         };
-
-        let (editor_entity, showing_full_file, status) = {
-            let solo_diff = solo_diff.read(cx);
-            (
-                solo_diff.editor.clone(),
-                solo_diff.showing_full_file,
-                solo_diff
-                    .repository
-                    .read(cx)
-                    .status_for_path(&solo_diff.repo_path)
-                    .map(|entry| entry.status),
-            )
+        let solo_diff = self.solo_diff();
+        let (showing_full_file, status) = match &solo_diff {
+            Some(solo_diff) => {
+                let solo_diff = solo_diff.read(cx);
+                (
+                    solo_diff.showing_full_file,
+                    solo_diff
+                        .repository
+                        .read(cx)
+                        .status_for_path(&solo_diff.repo_path)
+                        .map(|entry| entry.status),
+                )
+            }
+            None => (false, None),
         };
-
-        let show_status_icon =
+        let status_visible =
             GitPanelSettings::get_global(cx).status_style != StatusStyle::LabelColor;
-
         let (expand_icon, expand_tooltip) = if showing_full_file {
             (IconName::ChevronDownUp, "Show Changes Only")
         } else {
             (IconName::ChevronUpDown, "Show Full File")
         };
-
-        h_flex()
-            .pl_0p5()
-            .gap_1()
-            .child(
-                IconButton::new("solo-diff-toggle-excerpts", expand_icon)
-                    .icon_size(IconSize::Small)
-                    .tooltip(Tooltip::text(expand_tooltip))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_showing_full_file(cx);
-                    })),
-            )
-            .child(DiffStyleControls::new(editor_entity))
-            .child(Divider::vertical().mr_1())
+        let style_controls = DiffStyleControls::new(editor_entity);
+        let controls = h_flex().gap(px(16.)).child(
+            h_flex()
+                .gap(px(8.))
+                .when(solo_diff.is_some(), |this| {
+                    this.child(
+                        IconButton::new("solo-diff-toggle-excerpts", expand_icon)
+                            .icon_size(IconSize::Small)
+                            .tooltip(Tooltip::text(expand_tooltip))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_showing_full_file(cx);
+                            })),
+                    )
+                })
+                .child(style_controls),
+        );
+        controls
             .when_some(
-                show_status_icon.then_some(status).flatten(),
-                |this, status| this.child(git_status_icon(status)),
+                status_visible.then_some(status).flatten(),
+                |this, status| {
+                    this.child(
+                        Label::new(file_status_letter(status))
+                            .color(file_status_label_color(Some(status))),
+                    )
+                },
             )
             .into_any_element()
     }
 }
 
-impl SoloDiffGitToolbar {
-    pub fn new(_: &mut Context<Self>) -> Self {
-        Self { solo_diff: None }
-    }
-
-    fn solo_diff(&self) -> Option<Entity<SoloDiffView>> {
-        self.solo_diff.as_ref()?.upgrade()
-    }
-
-    fn dispatch_action(&self, action: &dyn Action, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(solo_diff) = self.solo_diff() {
-            solo_diff.update(cx, |solo_diff, cx| {
-                solo_diff.dispatch_action(action, window, cx);
-            });
-        }
-    }
-
-    fn stage_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(solo_diff) = self.solo_diff() {
-            solo_diff.update(cx, |solo_diff, cx| {
-                solo_diff.change_file_stage(true, window, cx);
-            });
-        }
-    }
-
-    fn unstage_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(solo_diff) = self.solo_diff() {
-            solo_diff.update(cx, |solo_diff, cx| {
-                solo_diff.change_file_stage(false, window, cx);
-            });
-        }
-    }
-}
-
-impl EventEmitter<ToolbarItemEvent> for SoloDiffGitToolbar {}
-
-impl ToolbarItemView for SoloDiffGitToolbar {
-    fn set_active_pane_item(
-        &mut self,
-        active_pane_item: Option<&dyn ItemHandle>,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> ToolbarItemLocation {
-        self.solo_diff = active_pane_item
-            .and_then(|item| item.act_as::<SoloDiffView>(cx))
-            .map(|entity| entity.downgrade());
-        if self.solo_diff.is_some() {
-            ToolbarItemLocation::PrimaryRight
-        } else {
-            ToolbarItemLocation::Hidden
-        }
+fn file_status_letter(status: FileStatus) -> &'static str {
+    if status.is_conflicted() {
+        "!"
+    } else if status.is_untracked() {
+        "U"
+    } else if status.is_created() {
+        "A"
+    } else if status.is_deleted() {
+        "D"
+    } else {
+        "M"
     }
 }
 
@@ -928,153 +905,5 @@ mod tests {
         assert!(!is_singleton);
         assert_eq!(buffer_count, 1);
         assert!(has_expand_controls);
-    }
-}
-
-impl Render for SoloDiffGitToolbar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(solo_diff) = self.solo_diff() else {
-            return gpui::Empty.into_any_element();
-        };
-
-        let focus_handle = solo_diff.focus_handle(cx);
-        let solo_diff = solo_diff.read(cx);
-        let button_states = solo_diff.button_states(cx);
-        let status_entry = solo_diff
-            .repository
-            .read(cx)
-            .status_for_path(&solo_diff.repo_path);
-        let diff_stat = status_entry.and_then(|entry| entry.diff_stat);
-
-        h_flex()
-            .my_neg_1()
-            .py_1()
-            .gap_1p5()
-            .flex_wrap()
-            .justify_between()
-            .children(diff_stat.map(|stat| {
-                DiffStat::new("solo-diff-stat", stat.added as usize, stat.deleted as usize)
-            }))
-            .child(Divider::vertical().ml_1())
-            .child(
-                h_group_sm()
-                    .child(
-                        IconButton::new("up", IconName::ArrowUp)
-                            .icon_size(IconSize::Small)
-                            .disabled(!button_states.prev_next)
-                            .tooltip(Tooltip::for_action_title_in(
-                                "Go to Previous Hunk",
-                                &GoToPreviousHunk,
-                                &focus_handle,
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.dispatch_action(&GoToPreviousHunk, window, cx)
-                            })),
-                    )
-                    .child(
-                        IconButton::new("down", IconName::ArrowDown)
-                            .icon_size(IconSize::Small)
-                            .disabled(!button_states.prev_next)
-                            .tooltip(Tooltip::for_action_title_in(
-                                "Go to Next Hunk",
-                                &GoToHunk,
-                                &focus_handle,
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.dispatch_action(&GoToHunk, window, cx)
-                            })),
-                    ),
-            )
-            .child(Divider::vertical())
-            .child(
-                h_group_sm()
-                    .when(button_states.selection, |el| {
-                        el.child(
-                            Button::new("stage", "Toggle Staged")
-                                .disabled(!button_states.stage && !button_states.unstage)
-                                .tooltip(Tooltip::for_action_title_in(
-                                    "Toggle Staged",
-                                    &ToggleStaged,
-                                    &focus_handle,
-                                ))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.dispatch_action(&ToggleStaged, window, cx)
-                                })),
-                        )
-                    })
-                    .when(!button_states.selection, |el| {
-                        el.child(
-                            Button::new("stage", "Stage")
-                                .disabled(!button_states.stage)
-                                .tooltip(Tooltip::for_action_title_in(
-                                    "Stage and Go to Next Hunk",
-                                    &StageAndNext,
-                                    &focus_handle,
-                                ))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.dispatch_action(&StageAndNext, window, cx)
-                                })),
-                        )
-                        .child(
-                            Button::new("unstage", "Unstage")
-                                .disabled(!button_states.unstage)
-                                .tooltip(Tooltip::for_action_title_in(
-                                    "Unstage and Go to Next Hunk",
-                                    &UnstageAndNext,
-                                    &focus_handle,
-                                ))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.dispatch_action(&UnstageAndNext, window, cx)
-                                })),
-                        )
-                    })
-                    .child(
-                        Button::new("restore", "Restore")
-                            .tooltip(Tooltip::for_action_title_in(
-                                "Restore selected hunk",
-                                &Restore,
-                                &focus_handle,
-                            ))
-                            .disabled(!button_states.restore)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.dispatch_action(&Restore, window, cx)
-                            })),
-                    ),
-            )
-            .child(Divider::vertical())
-            .child(h_group_sm().child(if button_states.stage_file {
-                Button::new("stage-file", "Stage All")
-                    .width(rems_from_px(80_f32))
-                    .disabled(!button_states.stage_file)
-                    .tooltip(Tooltip::for_action_title_in(
-                        "Stage All",
-                        &StageFile,
-                        &focus_handle,
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| this.stage_file(window, cx)))
-            } else {
-                Button::new("unstage-file", "Unstage All")
-                    .width(rems_from_px(80_f32))
-                    .disabled(!button_states.unstage_file)
-                    .tooltip(Tooltip::for_action_title_in(
-                        "Unstage All",
-                        &UnstageFile,
-                        &focus_handle,
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| this.unstage_file(window, cx)))
-            }))
-            .child(Divider::vertical())
-            .child(
-                Button::new("commit", "Commit")
-                    .tooltip(Tooltip::for_action_title_in(
-                        "Commit",
-                        &Commit,
-                        &focus_handle,
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.dispatch_action(&Commit, window, cx);
-                    })),
-            )
-            .into_any_element()
     }
 }

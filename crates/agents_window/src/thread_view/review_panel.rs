@@ -186,7 +186,7 @@ impl ThreadView {
 
     /// Lies in the gap between the islands, so it takes no room from them.
     fn render_review_handle(cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let gap = IslandMetrics::current(cx).column_gap;
+        let gap = IslandMetrics::current(cx).gap;
         deferred(
             div()
                 .absolute()
@@ -221,7 +221,7 @@ impl ThreadView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let gap = IslandMetrics::current(cx).column_gap;
+        let gap = IslandMetrics::current(cx).gap;
         let room = event.bounds.size.width;
         let widest = room - gap - MIN_CONVERSATION_WIDTH;
         if widest < px(inspector::INSPECTOR_MIN_WIDTH) {

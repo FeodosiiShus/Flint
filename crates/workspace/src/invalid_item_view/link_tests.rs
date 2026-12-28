@@ -12,10 +12,23 @@ use settings::SettingsStore;
 use crate::{AppState, Workspace};
 
 async fn follow<'a>(link: &str, cx: &'a mut TestAppContext) -> &'a mut VisualTestContext {
+    follow_with_system_prompts(link, false, cx).await
+}
+
+async fn follow_with_system_prompts<'a>(
+    link: &str,
+    use_system_prompts: bool,
+    cx: &'a mut TestAppContext,
+) -> &'a mut VisualTestContext {
     cx.update(|cx| {
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
+    });
+    cx.update_global::<SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |settings| {
+            settings.workspace.use_system_prompts = Some(use_system_prompts);
+        });
     });
     let project = Project::test(FakeFs::new(cx.executor()), [], cx).await;
     let (workspace, cx) =
@@ -34,6 +47,21 @@ fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
 #[gpui::test]
 async fn an_address_of_an_unfamiliar_kind_is_shown_and_asked_about(cx: &mut TestAppContext) {
     let cx = follow("x-app://run", cx).await;
+    assert_eq!(cx.opened_url(), None);
+    let (_, shown) = cx.pending_prompt().expect("the user is asked");
+    assert_eq!(
+        util::markdown::strip_markdown_detail(&shown).unwrap_or(shown.as_str()),
+        "```\nx-app://run\n```"
+    );
+
+    cx.simulate_prompt_answer("Open");
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some("x-app://run"));
+}
+
+#[gpui::test]
+async fn an_address_question_is_plain_text_with_system_prompts(cx: &mut TestAppContext) {
+    let cx = follow_with_system_prompts("x-app://run", true, cx).await;
     assert_eq!(cx.opened_url(), None);
     let (_, shown) = cx.pending_prompt().expect("the user is asked");
     assert_eq!(shown, "x-app://run");

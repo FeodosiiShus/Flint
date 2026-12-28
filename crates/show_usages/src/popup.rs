@@ -12,9 +12,9 @@ use file_icons::FileIcons;
 use gpui::{
     Action, AnyElement, App, Bounds, ClickEvent, Context, CursorStyle, DismissEvent, Div,
     DragMoveEvent, ElementId, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
-    Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollStrategy, SharedString, Size, StyledText, Task, TextRun, TextStyle,
-    UniformListScrollHandle, Window, prelude::*, px, uniform_list,
+    Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollStrategy,
+    SharedString, Size, StyledText, Task, TextRun, TextStyle, UniformListScrollHandle, Window,
+    prelude::*, px, uniform_list,
 };
 use menu::{Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use picker::{MatchLocation, PreviewBackend, PreviewLayout, PreviewUpdate};
@@ -24,8 +24,8 @@ use text::ToOffset as _;
 use theme::SyntaxTheme;
 use theme_settings::ThemeSettings;
 use ui::{
-    ButtonLike, CommonAnimationExt, ContextMenu, PopoverMenu, PopupRowMetrics, PopupRowStyle,
-    Tooltip, prelude::*,
+    ButtonLike, Chip, ContextMenu, Divider, ListItem, PopoverMenu, PopupRowMetrics, PopupRowStyle,
+    ResizeHandle, Spinner, Tooltip, danger_color, prelude::*, strong_text,
 };
 use util::ResultExt as _;
 use workspace::ModalView;
@@ -43,71 +43,66 @@ use crate::{
 
 const KEY_CONTEXT: &str = "ShowUsagesPopup";
 
-const HEADER_HEIGHT: Pixels = px(41.);
-const HEADER_PADDING_LEFT: Pixels = px(20.);
-const HEADER_PADDING_RIGHT: Pixels = px(15.);
-const HEADER_TITLE_GAP: Pixels = px(12.);
-const HEADER_STATUS_GAP: Pixels = px(8.);
-const SPINNER_GAP: Pixels = px(6.);
+const HEADER_HEIGHT: Pixels = px(39.);
+const HEADER_PADDING_LEFT: Pixels = px(13.);
+const HEADER_PADDING_RIGHT: Pixels = px(9.);
+const HEADER_GAP: Pixels = px(8.);
+const HEADER_FREE_MIN_WIDTH: Pixels = px(12.);
+const SPINNER_SLOT_SIZE: Pixels = px(16.);
 
-const TOOLBAR_HEIGHT: Pixels = px(39.);
-const TOOLBAR_ROW_HEIGHT: Pixels = px(35.);
-const TOOLBAR_LINE_INSET: Pixels = px(12.);
-const TOOLBAR_PADDING: Pixels = px(3.);
-const TOOLBAR_BOTTOM_GAP: Pixels = px(4.);
+const TOOLBAR_HEIGHT: Pixels = px(36.);
+const TOOLBAR_PADDING: Pixels = px(9.);
 const TOOLBAR_GAP: Pixels = px(2.);
 const TOOLBAR_SPACER: Pixels = px(8.);
 const TOOLBAR_BUTTON_SIZE: Pixels = px(22.);
 const TOOLBAR_ICON_BUTTONS: usize = 6;
 const TOOLBAR_GAPS: usize = 9;
-const BUTTON_EDGE: Pixels = px(1.);
-const OPTIONS_BUTTON_PADDING: Pixels = px(3.);
-const OPTIONS_BUTTON_GAP: Pixels = px(1.);
-const SCOPE_BUTTON_PADDING: Pixels = px(6.);
+const TOOLBAR_BUTTON_PADDING: Pixels = px(4.);
+const OPTIONS_BUTTON_GAP: Pixels = px(2.);
+const SCOPE_BUTTON_PADDING: Pixels = px(2.);
 const SCOPE_BUTTON_GAP: Pixels = px(4.);
 const SEPARATOR_WIDTH: Pixels = px(1.);
 const SEPARATOR_HEIGHT: Pixels = px(16.);
 const SEPARATOR_MARGIN: Pixels = px(4.);
 const USAGES_LABEL: &str = "Usages";
 const SETTINGS_BUTTON_GAP: Pixels = px(8.);
+const SECTION_LINE: Pixels = px(1.);
+const SECTION_LINES: Pixels = px(2.);
 
-const ROW_METRICS: PopupRowMetrics = PopupRowMetrics::for_style(PopupRowStyle::List);
+const ROW_METRICS: PopupRowMetrics = PopupRowMetrics::for_style(PopupRowStyle::Menu);
 const ROW_HEIGHT: Pixels = ui::DENSE_ROW_HEIGHT;
-const ROW_INSET: Pixels = ROW_METRICS.pill_inset_x;
 const ROW_PADDING: Pixels = ROW_METRICS.content_padding_x;
 const SELECTION_RADIUS: Pixels = ROW_METRICS.pill_radius;
-const FILE_ICON_GAP: Pixels = px(4.);
+const LIST_PADDING_X: Pixels = px(5.);
+const LIST_PADDING_Y: Pixels = px(6.);
+const LIST_VERTICAL_CHROME: Pixels = px(12.);
+const FILE_ICON_GAP: Pixels = px(8.);
 const LINE_NUMBER_PADDING: Pixels = px(8.);
 const USAGE_ICON_SLOT: Pixels = px(16.);
-const USAGE_ICON_GAP: Pixels = px(5.);
+const USAGE_ICON_GAP: Pixels = px(8.);
 const ORIGIN_GAP: Pixels = px(8.);
-const ORIGIN_PADDING: Pixels = px(6.);
+const ORIGIN_PADDING: Pixels = px(4.);
 const MAX_COLUMN_WIDTH: Pixels = px(500.);
-const LIST_BOTTOM_SPACE: Pixels = px(4.);
 const SPEED_SEARCH_OFFSET: Pixels = px(2.);
+const SPEED_SEARCH_HEIGHT: Pixels = px(24.);
+const SPEED_SEARCH_PADDING: Pixels = px(8.);
+const SPEED_SEARCH_GAP: Pixels = px(6.);
 
-const DIVIDER_HEIGHT: Pixels = px(1.);
-const DIVIDER_GRIP_HEIGHT: Pixels = px(7.);
-const DIVIDER_GRIP_OFFSET: Pixels = px(-3.);
-const RESIZE_HANDLE_SIZE: Pixels = px(8.);
 const WINDOW_MARGIN: Pixels = px(8.);
 const BORDER_WIDTH: Pixels = px(1.);
 const MIN_POPUP_WIDTH: Pixels = px(240.);
-const FOOTER_PADDING_X: Pixels = px(20.);
-const FOOTER_PADDING_Y: Pixels = px(6.);
-const FOOTER_FONT_SIZE_OFFSET: Pixels = px(2.);
-const MIN_FOOTER_FONT_SIZE: Pixels = px(1.);
+const MAX_POPUP_WIDTH: Pixels = px(680.);
+const FOOTER_HEIGHT: Pixels = px(27.);
+const FOOTER_PADDING_X: Pixels = px(13.);
+const PREVIEW_PADDING: Pixels = px(6.);
 
 const MAX_VISIBLE_ROWS: usize = 30;
 const MAX_VISIBLE_ROWS_WITH_PREVIEW: usize = 20;
 const MIN_PREVIEW_LINES: f32 = 5.;
-const DEFAULT_PREVIEW_RATIO: f32 = 0.6;
-const MIN_PREVIEW_RATIO: f32 = 0.1;
-const MAX_PREVIEW_RATIO: f32 = 0.9;
+const DEFAULT_SOURCE_RATIO: f32 = 0.6;
+const MIN_SOURCE_RATIO: f32 = 0.1;
+const MAX_SOURCE_RATIO: f32 = 0.9;
 const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(50);
-
-const READ_ACCENT: u32 = 0x57965C;
-const WRITE_ACCENT: u32 = 0xDB5C5C;
 
 const SEARCHING_TEXT: &str = "Searching…";
 const MORE_USAGES_TEXT: &str = "more usages";
@@ -193,18 +188,18 @@ impl FilterToggle {
         }
     }
 
-    fn icon(self) -> ToolbarIcon {
+    fn icon(self, cx: &App) -> ToolbarIcon {
         match self {
             FilterToggle::Imports => ToolbarIcon::Single(IconName::UsagesImportStatements),
             FilterToggle::ReadAccess => ToolbarIcon::Layered {
                 base: IconName::UsagesReadAccess,
                 accent: IconName::UsagesReadAccessAccent,
-                accent_color: READ_ACCENT,
+                accent_color: Color::Created,
             },
             FilterToggle::WriteAccess => ToolbarIcon::Layered {
                 base: IconName::UsagesWriteAccess,
                 accent: IconName::UsagesWriteAccessAccent,
-                accent_color: WRITE_ACCENT,
+                accent_color: Color::Custom(danger_color(cx)),
             },
             FilterToggle::Comments => ToolbarIcon::Single(IconName::UsagesComments),
         }
@@ -235,7 +230,7 @@ enum ToolbarIcon {
     Layered {
         base: IconName,
         accent: IconName,
-        accent_color: u32,
+        accent_color: Color,
     },
 }
 
@@ -256,10 +251,10 @@ struct RowStyle {
     label_font_size: Pixels,
     small_label_font_size: Pixels,
     icon_width: Pixels,
+    strong: Hsla,
     muted: Hsla,
+    placeholder: Hsla,
     search_background: Hsla,
-    selection_background: Hsla,
-    pill_background: Hsla,
     file_icons: bool,
 }
 
@@ -268,7 +263,7 @@ impl RowStyle {
         let settings = ThemeSettings::get_global(cx);
         let colors = cx.theme().colors();
         let rem_size = window.rem_size();
-        let font_size = settings.ui_font_size(cx);
+        let font_size = TextSize::Default.pixels(cx);
         Self {
             base: TextStyle {
                 color: colors.text,
@@ -282,11 +277,11 @@ impl RowStyle {
             font_size,
             label_font_size: TextSize::Default.pixels(cx),
             small_label_font_size: TextSize::Small.pixels(cx),
-            icon_width: IconSize::Small.rems().to_pixels(rem_size),
+            icon_width: IconSize::Medium.rems().to_pixels(rem_size),
+            strong: strong_text(cx),
             muted: colors.text_muted,
+            placeholder: colors.text_placeholder,
             search_background: colors.search_match_background,
-            selection_background: colors.ghost_element_selected,
-            pill_background: colors.element_background,
             file_icons: ItemSettings::get_global(cx).file_icons,
         }
     }
@@ -595,7 +590,7 @@ impl ShowUsagesPopup {
     }
 
     fn page_size(&self) -> usize {
-        ((self.geometry.list_height / ROW_HEIGHT).floor() as usize).max(1)
+        (((self.geometry.list_height - LIST_VERTICAL_CHROME) / ROW_HEIGHT).floor() as usize).max(1)
     }
 
     fn select_page_up(&mut self, _: &SelectPageUp, window: &mut Window, cx: &mut Context<Self>) {
@@ -918,11 +913,12 @@ impl ShowUsagesPopup {
                 if split <= Pixels::ZERO {
                     return;
                 }
-                let maximum_list_height = (split - min_preview_height(cx)).max(ROW_HEIGHT);
+                let minimum_list_height = ROW_HEIGHT + LIST_VERTICAL_CHROME;
+                let maximum_list_height = (split - min_preview_height(cx)).max(minimum_list_height);
                 let list_height = (drag.start_geometry.list_height + delta.y)
-                    .max(ROW_HEIGHT)
+                    .max(minimum_list_height)
                     .min(maximum_list_height);
-                self.state.preview_ratio = preview_ratio(list_height / split);
+                self.state.source_ratio = source_ratio((split - list_height) / split);
                 if self.manual_size.is_none() {
                     self.manual_size = Some(start_bounds.size);
                 }
@@ -960,11 +956,11 @@ impl ShowUsagesPopup {
 
     fn minimum_height(&self, cx: &App) -> Pixels {
         let preview = if self.preview_shown() {
-            DIVIDER_HEIGHT + min_preview_height(cx)
+            min_preview_height(cx)
         } else {
             Pixels::ZERO
         };
-        self.chrome_height(cx) + ROW_HEIGHT + preview
+        self.chrome_height(cx) + ROW_HEIGHT + LIST_VERTICAL_CHROME + preview
     }
 
     fn chrome_height(&self, cx: &App) -> Pixels {
@@ -973,7 +969,7 @@ impl ShowUsagesPopup {
         } else {
             Pixels::ZERO
         };
-        HEADER_HEIGHT + TOOLBAR_HEIGHT + BORDER_WIDTH * 2. + footer
+        HEADER_HEIGHT + SECTION_LINES + TOOLBAR_HEIGHT + BORDER_WIDTH * 2. + footer
     }
 
     fn compute_geometry(&self, window: &Window, cx: &App) -> Geometry {
@@ -982,25 +978,26 @@ impl ShowUsagesPopup {
         let maximum_height = (viewport.height - WINDOW_MARGIN * 2.).max(ROW_HEIGHT);
         let chrome = self.chrome_height(cx);
         let preview_shown = self.preview_shown();
-        let divider = if preview_shown {
-            DIVIDER_HEIGHT
-        } else {
-            Pixels::ZERO
-        };
         let minimum_preview = if preview_shown {
             min_preview_height(cx)
         } else {
             Pixels::ZERO
         };
-        let ratio = preview_ratio(self.state.preview_ratio);
+        let ratio = source_ratio(self.state.source_ratio);
+        let minimum_list_height = ROW_HEIGHT + LIST_VERTICAL_CHROME;
 
         if let Some(size) = self.manual_size {
             let width = size.width.min(maximum_width).max(MIN_POPUP_WIDTH);
             let height = size.height.min(maximum_height).max(self.minimum_height(cx));
-            let area = height - chrome - divider;
+            let area = height - chrome;
             let (list_height, preview_height) = if preview_shown {
-                let list_height = (area * ratio).min(area - minimum_preview).max(ROW_HEIGHT);
-                (list_height, (area - list_height).max(Pixels::ZERO))
+                let preview_height = (area * ratio)
+                    .min(area - minimum_list_height)
+                    .max(minimum_preview);
+                (
+                    (area - preview_height).max(minimum_list_height),
+                    preview_height,
+                )
             } else {
                 (area, Pixels::ZERO)
             };
@@ -1012,7 +1009,11 @@ impl ShowUsagesPopup {
             };
         }
 
-        let width = self.natural_width.min(maximum_width).max(MIN_POPUP_WIDTH);
+        let width = self
+            .natural_width
+            .min(maximum_width)
+            .min(MAX_POPUP_WIDTH)
+            .max(MIN_POPUP_WIDTH);
         let row_count = self.display_count().max(1);
         let row_limit = if preview_shown {
             MAX_VISIBLE_ROWS_WITH_PREVIEW
@@ -1020,33 +1021,30 @@ impl ShowUsagesPopup {
             MAX_VISIBLE_ROWS
         };
         let visible_rows = row_count.min(row_limit);
-        let bottom_space = if visible_rows == row_count {
-            LIST_BOTTOM_SPACE
-        } else {
-            Pixels::ZERO
-        };
-        let mut list_height = ROW_HEIGHT * visible_rows + bottom_space;
+        let mut list_height = ROW_HEIGHT * visible_rows + LIST_VERTICAL_CHROME;
         let mut preview_height = if preview_shown {
-            (list_height * ((1. - ratio) / ratio)).max(minimum_preview)
+            (list_height * (ratio / (1. - ratio))).max(minimum_preview)
         } else {
             Pixels::ZERO
         };
-        let available = maximum_height - chrome - divider;
+        let available = maximum_height - chrome;
         if list_height + preview_height > available {
             let list_budget = if preview_shown {
-                (available * ratio).min(available - minimum_preview)
+                (available * (1. - ratio)).min(available - minimum_preview)
             } else {
                 available
             };
-            let fitting_rows = ((list_budget / ROW_HEIGHT).floor() as usize).clamp(1, visible_rows);
-            list_height = ROW_HEIGHT * fitting_rows;
+            let fitting_rows = (((list_budget - LIST_VERTICAL_CHROME) / ROW_HEIGHT).floor()
+                as usize)
+                .clamp(1, visible_rows);
+            list_height = ROW_HEIGHT * fitting_rows + LIST_VERTICAL_CHROME;
             if preview_shown {
                 preview_height = (available - list_height).max(Pixels::ZERO);
             }
         }
         Geometry {
             width,
-            height: chrome + list_height + divider + preview_height,
+            height: chrome + list_height + preview_height,
             list_height,
             preview_height,
         }
@@ -1057,7 +1055,7 @@ impl ShowUsagesPopup {
         let style = RowStyle::new(window, cx);
         let columns = self.measure_columns(&style, cx.theme().syntax(), window);
         let table_width =
-            ROW_INSET * 2. + ROW_PADDING * 2. + columns.file + columns.line + columns.code;
+            LIST_PADDING_X * 2. + ROW_PADDING * 2. + columns.file + columns.line + columns.code;
         let content_width = table_width
             .max(self.measure_header(&style, window))
             .max(self.measure_toolbar(&style, window));
@@ -1136,49 +1134,47 @@ impl ShowUsagesPopup {
 
     fn measure_header(&self, style: &RowStyle, window: &Window) -> Pixels {
         let title = line_width(window, &self.title_line(style), style.label_font_size);
-        let status = self.model.as_ref().map_or(Pixels::ZERO, |model| {
-            label_width(
+        let mut width = title + HEADER_FREE_MIN_WIDTH + TOOLBAR_BUTTON_SIZE;
+        let mut extra = 0usize;
+        if self.is_searching() {
+            width += SPINNER_SLOT_SIZE;
+            extra += 1;
+        }
+        if let Some(model) = self.model.as_ref() {
+            width += label_width(
                 window,
                 &model.status_text(self.is_searching()),
                 style.label_font_size,
                 &style.base,
-            )
-        });
-        let spinner = if self.is_searching() {
-            SPINNER_GAP + style.icon_width
-        } else {
-            Pixels::ZERO
-        };
-        HEADER_PADDING_LEFT
-            + HEADER_PADDING_RIGHT
-            + title
-            + spinner
-            + HEADER_TITLE_GAP
-            + status
-            + HEADER_STATUS_GAP
-            + TOOLBAR_BUTTON_SIZE
+            );
+            extra += 1;
+        }
+        HEADER_PADDING_LEFT + HEADER_PADDING_RIGHT + width + HEADER_GAP * (2 + extra) as f32
     }
 
     fn measure_toolbar(&self, style: &RowStyle, window: &Window) -> Pixels {
-        let rem_size = window.rem_size();
-        let chevron = IconSize::XSmall.rems().to_pixels(rem_size);
-        let indicator = IconSize::Indicator.rems().to_pixels(rem_size);
-        let options = BUTTON_EDGE * 2.
-            + OPTIONS_BUTTON_PADDING * 2.
-            + style.icon_width
-            + OPTIONS_BUTTON_GAP
-            + indicator;
+        let indicator = IconSize::XSmall.rems().to_pixels(window.rem_size());
+        let options =
+            TOOLBAR_BUTTON_PADDING * 2. + style.icon_width + OPTIONS_BUTTON_GAP + indicator;
         let scope_label = label_width(
             window,
             self.session.scope.display_name(),
             style.label_font_size,
             &style.base,
         );
-        let scope =
-            BUTTON_EDGE * 2. + SCOPE_BUTTON_PADDING * 2. + scope_label + SCOPE_BUTTON_GAP + chevron;
+        let scope = TOOLBAR_BUTTON_PADDING * 2.
+            + SCOPE_BUTTON_PADDING * 2.
+            + scope_label
+            + SCOPE_BUTTON_GAP
+            + style.icon_width;
         let separator = SEPARATOR_WIDTH + SEPARATOR_MARGIN * 2.;
-        let usages_label = label_width(window, USAGES_LABEL, style.label_font_size, &style.base);
-        (TOOLBAR_LINE_INSET + TOOLBAR_PADDING) * 2.
+        let usages_label = label_width(
+            window,
+            USAGES_LABEL,
+            style.small_label_font_size,
+            &style.base,
+        );
+        TOOLBAR_PADDING * 2.
             + TOOLBAR_BUTTON_SIZE * TOOLBAR_ICON_BUTTONS
             + options
             + separator
@@ -1193,28 +1189,41 @@ impl ShowUsagesPopup {
         match self.session.title() {
             UsagesTitle::Symbol(title) => {
                 let mut text = title.emphasized.to_string();
-                let mut highlights = vec![(0..text.len(), bold())];
+                let mut highlights = vec![(
+                    0..text.len(),
+                    HighlightStyle {
+                        color: Some(style.strong),
+                        font_weight: Some(FontWeight::SEMIBOLD),
+                        ..HighlightStyle::default()
+                    },
+                )];
                 if let Some(location) = title.location {
                     text.push(' ');
                     let location_start = text.len();
                     text.push_str(&location);
-                    highlights.push((location_start..text.len(), foreground(style.muted)));
+                    highlights.push((location_start..text.len(), foreground(style.placeholder)));
                 }
                 styled_line(text.into(), &style.base, highlights)
             }
             UsagesTitle::Implementations(text) => {
                 let length = text.len();
-                styled_line(text, &style.base, vec![(0..length, medium())])
+                styled_line(
+                    text,
+                    &style.base,
+                    vec![(
+                        0..length,
+                        HighlightStyle {
+                            color: Some(style.strong),
+                            font_weight: Some(FontWeight::SEMIBOLD),
+                            ..HighlightStyle::default()
+                        },
+                    )],
+                )
             }
         }
     }
 
-    fn render_header(
-        &self,
-        style: &RowStyle,
-        border_color: Hsla,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
+    fn render_header(&self, style: &RowStyle, cx: &Context<Self>) -> impl IntoElement {
         let status = self
             .model
             .as_ref()
@@ -1226,8 +1235,7 @@ impl ShowUsagesPopup {
             .h(HEADER_HEIGHT)
             .pl(HEADER_PADDING_LEFT)
             .pr(HEADER_PADDING_RIGHT)
-            .border_b_1()
-            .border_color(border_color)
+            .gap(HEADER_GAP)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, _| {
@@ -1241,58 +1249,54 @@ impl ShowUsagesPopup {
                     .debug_selector(|| "show-usages-title".into())
                     .min_w_0()
                     .truncate()
+                    .map(room_for_bold_ellipsis)
                     .text_size(style.label_font_size)
                     .child(self.title_line(style).into_styled_text()),
             )
-            .child(div().flex_1().min_w(HEADER_TITLE_GAP))
+            .child(div().flex_1().min_w(HEADER_FREE_MIN_WIDTH))
             .when(self.is_searching(), |this| {
                 this.child(
-                    div()
+                    h_flex()
                         .debug_selector(|| "show-usages-spinner".into())
                         .flex_none()
-                        .mr(SPINNER_GAP)
-                        .child(
-                            Icon::new(IconName::LoadCircle)
-                                .size(IconSize::Small)
-                                .color(Color::Muted)
-                                .with_rotate_animation(2),
-                        ),
+                        .w(SPINNER_SLOT_SIZE)
+                        .h(SPINNER_SLOT_SIZE)
+                        .justify_center()
+                        .child(Spinner::new("show-usages-loading")),
                 )
             })
             .children(status.map(|status| Label::new(status).color(Color::Muted).single_line()))
             .child(
                 div()
-                    .debug_selector(|| "show-usages-status-gap".into())
-                    .flex_none()
-                    .w(HEADER_STATUS_GAP),
-            )
-            .child(
-                toolbar_button(
-                    "show-usages-open-in-find-window",
-                    ToolbarIcon::Single(IconName::UsagesOpenInFindWindow),
-                )
-                .tooltip(Tooltip::for_action_title_in(
-                    "Open in Find Tool Window",
-                    &OpenInFindWindow,
-                    &self.focus_handle,
-                ))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.open_in_find_window(&OpenInFindWindow, window, cx)
-                })),
+                    .debug_selector(|| "show-usages-open-in-find-window".into())
+                    .child(
+                        toolbar_button(
+                            "show-usages-open-in-find-window",
+                            ToolbarIcon::Single(IconName::UsagesOpenInFindWindow),
+                        )
+                        .tooltip(Tooltip::for_action_title_in(
+                            "Open in Find Tool Window",
+                            &OpenInFindWindow,
+                            &self.focus_handle,
+                        ))
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, window, cx| {
+                                this.open_in_find_window(&OpenInFindWindow, window, cx)
+                            },
+                        )),
+                    ),
             )
     }
 
-    fn render_toolbar(&self, border_color: Hsla, cx: &Context<Self>) -> impl IntoElement {
+    fn render_toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
         let filters = self.state.filters;
         let row = h_flex()
             .debug_selector(|| "show-usages-toolbar-row".into())
             .flex_none()
             .w_full()
-            .h(TOOLBAR_ROW_HEIGHT)
+            .h(TOOLBAR_HEIGHT)
             .px(TOOLBAR_PADDING)
             .gap(TOOLBAR_GAP)
-            .border_b_1()
-            .border_color(border_color)
             .children(
                 FilterToggle::ALL
                     .into_iter()
@@ -1300,12 +1304,10 @@ impl ShowUsagesPopup {
             )
             .child(self.render_show_options(cx))
             .child(
-                div()
+                h_flex()
                     .flex_none()
-                    .w(SEPARATOR_WIDTH)
-                    .h(SEPARATOR_HEIGHT)
-                    .mx(SEPARATOR_MARGIN)
-                    .bg(border_color),
+                    .px(SEPARATOR_MARGIN)
+                    .child(Divider::vertical().h(SEPARATOR_HEIGHT)),
             )
             .child(
                 toolbar_button(
@@ -1328,7 +1330,12 @@ impl ShowUsagesPopup {
                 h_flex()
                     .flex_none()
                     .gap(SETTINGS_BUTTON_GAP)
-                    .child(Label::new(USAGES_LABEL).color(Color::Muted).single_line())
+                    .child(
+                        Label::new(USAGES_LABEL)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .single_line(),
+                    )
                     .child(
                         toolbar_button(
                             "show-usages-settings",
@@ -1346,15 +1353,11 @@ impl ShowUsagesPopup {
                         )),
                     ),
             );
-        // IntelliJ insets the toolbar's separator line from the popup edges and
-        // leaves a gap below it (ShowUsagesAction.createComplexPopupToolbarBorder).
         v_flex()
             .debug_selector(|| "show-usages-toolbar".into())
             .flex_none()
             .w_full()
             .h(TOOLBAR_HEIGHT)
-            .px(TOOLBAR_LINE_INSET)
-            .pb(TOOLBAR_BOTTOM_GAP)
             .child(row)
     }
 
@@ -1364,7 +1367,7 @@ impl ShowUsagesPopup {
         filters: UsageFilters,
         cx: &Context<Self>,
     ) -> ButtonLike {
-        toolbar_button(toggle.id(), toggle.icon())
+        toolbar_button(toggle.id(), toggle.icon(cx))
             .toggle_state(toggle.is_shown(filters))
             .tooltip(Tooltip::for_action_title_in(
                 toggle.title(),
@@ -1381,20 +1384,18 @@ impl ShowUsagesPopup {
         let trigger = ButtonLike::new("show-usages-show-options-button")
             .style(ButtonStyle::Subtle)
             .selected_style(ButtonStyle::Filled)
-            .size(ButtonSize::None)
-            .height(TOOLBAR_BUTTON_SIZE.into())
+            .size(ButtonSize::Default)
             .child(
                 h_flex()
-                    .px(OPTIONS_BUTTON_PADDING)
                     .gap(OPTIONS_BUTTON_GAP)
                     .child(
                         Icon::new(IconName::UsagesShowOptions)
-                            .size(IconSize::Small)
+                            .size(IconSize::Medium)
                             .color(Color::Muted),
                     )
                     .child(
                         Icon::new(IconName::ChevronDown)
-                            .size(IconSize::Indicator)
+                            .size(IconSize::XSmall)
                             .color(Color::Muted),
                     ),
             );
@@ -1431,6 +1432,7 @@ impl ShowUsagesPopup {
                                     .log_err();
                             },
                         )
+                        .fixed_width(px(200.).into())
                 }))
             })
     }
@@ -1441,8 +1443,7 @@ impl ShowUsagesPopup {
         let trigger = ButtonLike::new("show-usages-scope-button")
             .style(ButtonStyle::Subtle)
             .selected_style(ButtonStyle::Filled)
-            .size(ButtonSize::None)
-            .height(TOOLBAR_BUTTON_SIZE.into())
+            .size(ButtonSize::Default)
             .child(
                 h_flex()
                     .px(SCOPE_BUTTON_PADDING)
@@ -1450,7 +1451,7 @@ impl ShowUsagesPopup {
                     .child(Label::new(current_scope.display_name()).single_line())
                     .child(
                         Icon::new(IconName::ChevronDown)
-                            .size(IconSize::XSmall)
+                            .size(IconSize::Medium)
                             .color(Color::Muted),
                     ),
             );
@@ -1473,7 +1474,7 @@ impl ShowUsagesPopup {
                             },
                         );
                     }
-                    menu
+                    menu.fixed_width(px(180.).into())
                 }))
             })
     }
@@ -1486,41 +1487,47 @@ impl ShowUsagesPopup {
             .w_full()
             .h(geometry.list_height)
             .child(
-                uniform_list(
-                    "show-usages-list",
-                    item_count,
-                    cx.processor(|this, range: Range<usize>, window, cx| {
-                        this.render_rows(range, window, cx)
-                    }),
-                )
-                .track_scroll(&self.scroll_handle)
-                .size_full(),
+                v_flex()
+                    .size_full()
+                    .min_w_0()
+                    .px(LIST_PADDING_X)
+                    .py(LIST_PADDING_Y)
+                    .child(
+                        uniform_list(
+                            "show-usages-list",
+                            item_count,
+                            cx.processor(|this, range: Range<usize>, window, cx| {
+                                this.render_rows(range, window, cx)
+                            }),
+                        )
+                        .track_scroll(&self.scroll_handle)
+                        .size_full(),
+                    ),
             )
             .when(!self.query.is_empty(), |this| {
                 this.child(self.render_speed_search(cx))
             })
+            .when(self.preview_shown(), |this| {
+                this.child(self.render_preview_handle(cx))
+            })
     }
 
     fn render_speed_search(&self, cx: &App) -> impl IntoElement {
-        let colors = cx.theme().colors();
         let found = !self.speed_search_matches.is_empty();
-        let border_color = if found {
-            colors.border
-        } else {
-            cx.theme().status().error
-        };
         h_flex()
             .debug_selector(|| "show-usages-speed-search".into())
             .absolute()
             .top(SPEED_SEARCH_OFFSET)
-            .left(ROW_INSET)
-            .gap_1()
-            .px_1p5()
-            .rounded(SELECTION_RADIUS)
-            .border_1()
-            .border_color(border_color)
-            .bg(colors.elevated_surface_background)
+            .left(LIST_PADDING_X)
+            .h(SPEED_SEARCH_HEIGHT)
+            .gap(SPEED_SEARCH_GAP)
+            .px(SPEED_SEARCH_PADDING)
+            .tooltip_surface(cx)
             .keep_glass_fill()
+            .rounded(SELECTION_RADIUS)
+            .when(!found, |this| {
+                this.border_color(danger_color(cx).opacity(0.8))
+            })
             .child(
                 Icon::new(IconName::MagnifyingGlass)
                     .size(IconSize::XSmall)
@@ -1529,7 +1536,11 @@ impl ShowUsagesPopup {
             .child(
                 Label::new(self.query.clone())
                     .size(LabelSize::Small)
-                    .color(if found { Color::Default } else { Color::Error }),
+                    .color(if found {
+                        Color::Default
+                    } else {
+                        Color::Custom(danger_color(cx))
+                    }),
             )
     }
 
@@ -1558,44 +1569,36 @@ impl ShowUsagesPopup {
             .as_ref()
             .and_then(|model| model.display_rows().get(index).copied());
         let content = match (&self.model, display_row) {
-            (None, _) => special_cell(searching_line(style)),
+            (None, _) => special_cell(searching_line(style), style.font_size),
             (Some(model), Some(DisplayRow::Usage(row_index))) => match model.row(row_index) {
                 Some(row) => self.render_usage_cells(model, row, index, style, syntax, cx),
                 None => div().into_any_element(),
             },
             (Some(model), Some(special)) => match special_line(special, model.scope(), style) {
-                Some(line) => special_cell(line),
+                Some(line) => special_cell(line, style.font_size),
                 None => div().into_any_element(),
             },
             (Some(_), None) => div().into_any_element(),
         };
         let selected = self.selected == Some(index);
         let filtered_out = matches!(display_row, Some(DisplayRow::FilteredOut(_)));
-        div()
-            .id(("show-usages-row", index))
-            .w_full()
-            .h(ROW_HEIGHT)
-            .px(ROW_INSET)
-            .on_mouse_move(
-                cx.listener(move |this, _: &MouseMoveEvent, _, cx| this.hover_row(index, cx)),
-            )
+        ListItem::new(("show-usages-row", index))
+            .height(ROW_HEIGHT)
+            .rounded()
+            .horizontal_padding(ROW_PADDING, ROW_PADDING)
+            .toggle_state(selected)
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.hover_row(index, cx);
+                }
+            }))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.click_row(index, event.click_count(), window, cx)
             }))
             .when(filtered_out, |this| {
                 this.tooltip(Tooltip::text(FILTERED_OUT_TOOLTIP))
             })
-            .child(
-                h_flex()
-                    .size_full()
-                    .min_w_0()
-                    .px(ROW_PADDING)
-                    .rounded(SELECTION_RADIUS)
-                    .overflow_hidden()
-                    .text_size(style.font_size)
-                    .when(selected, |this| this.bg(style.selection_background))
-                    .child(content),
-            )
+            .child(h_flex().w_full().h(ROW_HEIGHT).child(content))
             .into_any_element()
     }
 
@@ -1619,8 +1622,9 @@ impl ShowUsagesPopup {
         let line_number = line_number_line(row, style);
         let code = code_line(row, style, syntax, text_ranges);
         h_flex()
-            .size_full()
+            .w_full()
             .min_w_0()
+            .text_size(style.font_size)
             .child(
                 h_flex()
                     .flex_none()
@@ -1637,10 +1641,11 @@ impl ShowUsagesPopup {
                     ),
             )
             .child(
-                div()
+                h_flex()
                     .flex_none()
                     .w(self.columns.line)
-                    .pl(LINE_NUMBER_PADDING)
+                    .justify_end()
+                    .pr(LINE_NUMBER_PADDING)
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .child(line_number.into_styled_text()),
@@ -1649,63 +1654,65 @@ impl ShowUsagesPopup {
                 h_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(usage_icon(row.access))
+                    .child(usage_icon(row.access, cx))
                     .child(div().flex_none().w(USAGE_ICON_GAP))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
+                            .map(room_for_bold_ellipsis)
                             .child(code.into_styled_text()),
                     )
-                    .when(row.is_origin, |this| this.child(origin_pill(style))),
+                    .when(row.is_origin, |this| {
+                        this.child(
+                            h_flex()
+                                .flex_none()
+                                .ml(ORIGIN_GAP)
+                                .child(Chip::new(CURRENT_USAGE_LABEL).label_color(Color::Muted)),
+                        )
+                    }),
             )
             .into_any_element()
     }
 
-    fn render_footer(&self, border_color: Hsla, cx: &App) -> Option<impl IntoElement> {
+    fn render_footer(&self, cx: &App) -> Option<impl IntoElement> {
         if !self.footer_reserved() {
             return None;
         }
-        let font_size = footer_font_size(cx);
-        let muted = cx.theme().colors().text_muted;
-        Some(div().flex_none().w_full().h(footer_height(cx)).when_some(
-            self.footer_text(cx),
-            |this, path| {
-                this.border_t_1()
-                    .border_color(border_color)
-                    .px(FOOTER_PADDING_X)
-                    .py(FOOTER_PADDING_Y)
-                    .child(
-                        div()
+        Some(
+            v_flex()
+                .flex_none()
+                .w_full()
+                .h(footer_height(cx))
+                .when_some(self.footer_text(cx), |this, path| {
+                    this.child(Divider::horizontal()).child(
+                        h_flex()
+                            .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .text_size(font_size)
-                            .line_height(font_size)
-                            .text_color(muted)
-                            .child(path),
+                            .h(FOOTER_HEIGHT)
+                            .px(FOOTER_PADDING_X)
+                            .child(
+                                Label::new(path)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Placeholder)
+                                    .single_line()
+                                    .truncate_start(),
+                            ),
                     )
-            },
-        ))
+                }),
+        )
     }
 
-    fn render_divider(&self, border_color: Hsla, cx: &Context<Self>) -> impl IntoElement {
+    fn render_preview_handle(&self, cx: &Context<Self>) -> impl IntoElement {
         div()
-            .relative()
-            .flex_none()
-            .w_full()
-            .h(DIVIDER_HEIGHT)
-            .bg(border_color)
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(ResizeHandle::GRAB_WIDTH)
             .child(
-                div()
-                    .id("show-usages-preview-divider")
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(DIVIDER_GRIP_OFFSET)
-                    .h(DIVIDER_GRIP_HEIGHT)
-                    .cursor(CursorStyle::ResizeRow)
-                    .block_mouse_except_scroll()
+                ResizeHandle::between_rows("show-usages-preview-divider")
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, _, _| {
@@ -1722,8 +1729,8 @@ impl ShowUsagesPopup {
             .absolute()
             .right_0()
             .bottom_0()
-            .w(RESIZE_HANDLE_SIZE)
-            .h(RESIZE_HANDLE_SIZE)
+            .w(ResizeHandle::GRAB_WIDTH)
+            .h(ResizeHandle::GRAB_WIDTH)
             .cursor(CursorStyle::ResizeUpLeftDownRight)
             .block_mouse_except_scroll()
             .on_mouse_down(
@@ -1757,7 +1764,6 @@ impl Render for ShowUsagesPopup {
         }
         let geometry = self.compute_geometry(window, cx);
         self.geometry = geometry;
-        let border_color = cx.theme().colors().border_variant;
         let style = RowStyle::new(window, cx);
         let preview_element = self
             .preview
@@ -1793,43 +1799,42 @@ impl Render for ShowUsagesPopup {
             .h(geometry.height)
             .popup_surface(cx)
             .overflow_hidden()
-            .child(self.render_header(&style, border_color, cx))
-            .child(self.render_toolbar(border_color, cx))
+            .child(self.render_header(&style, cx))
+            .child(Divider::horizontal())
+            .child(self.render_toolbar(cx))
+            .child(Divider::horizontal())
             .child(self.render_list(geometry, cx))
             .when_some(preview_element, |this, preview_element| {
-                this.child(self.render_divider(border_color, cx)).child(
+                this.child(
                     div()
                         .flex_none()
                         .w_full()
                         .h(geometry.preview_height)
+                        .px(LIST_PADDING_X)
+                        .pb(PREVIEW_PADDING)
                         .overflow_hidden()
                         .child(preview_element),
                 )
             })
-            .children(self.render_footer(border_color, cx))
+            .children(self.render_footer(cx))
             .child(self.render_resize_handle(cx))
     }
 }
 
-fn footer_font_size(cx: &App) -> Pixels {
-    (ThemeSettings::get_global(cx).ui_font_size(cx) - FOOTER_FONT_SIZE_OFFSET)
-        .max(MIN_FOOTER_FONT_SIZE)
-}
-
-fn footer_height(cx: &App) -> Pixels {
-    BORDER_WIDTH + FOOTER_PADDING_Y * 2. + footer_font_size(cx)
+fn footer_height(_: &App) -> Pixels {
+    SECTION_LINE + FOOTER_HEIGHT
 }
 
 fn min_preview_height(cx: &App) -> Pixels {
     let settings = ThemeSettings::get_global(cx);
-    settings.buffer_font_size(cx) * settings.line_height() * MIN_PREVIEW_LINES
+    settings.buffer_font_size(cx) * settings.line_height() * MIN_PREVIEW_LINES + PREVIEW_PADDING
 }
 
-fn preview_ratio(value: f32) -> f32 {
+fn source_ratio(value: f32) -> f32 {
     if value.is_finite() {
-        value.clamp(MIN_PREVIEW_RATIO, MAX_PREVIEW_RATIO)
+        value.clamp(MIN_SOURCE_RATIO, MAX_SOURCE_RATIO)
     } else {
-        DEFAULT_PREVIEW_RATIO
+        DEFAULT_SOURCE_RATIO
     }
 }
 
@@ -1837,7 +1842,7 @@ fn toolbar_button(id: impl Into<ElementId>, icon: ToolbarIcon) -> ButtonLike {
     ButtonLike::new(id)
         .style(ButtonStyle::Subtle)
         .selected_style(ButtonStyle::Filled)
-        .size(ButtonSize::None)
+        .size(ButtonSize::Default)
         .width(TOOLBAR_BUTTON_SIZE)
         .height(TOOLBAR_BUTTON_SIZE.into())
         .child(toolbar_icon(icon))
@@ -1846,7 +1851,7 @@ fn toolbar_button(id: impl Into<ElementId>, icon: ToolbarIcon) -> ButtonLike {
 fn toolbar_icon(icon: ToolbarIcon) -> AnyElement {
     match icon {
         ToolbarIcon::Single(name) => Icon::new(name)
-            .size(IconSize::Small)
+            .size(IconSize::Medium)
             .color(Color::Muted)
             .into_any_element(),
         ToolbarIcon::Layered {
@@ -1857,8 +1862,8 @@ fn toolbar_icon(icon: ToolbarIcon) -> AnyElement {
     }
 }
 
-fn layered_icon(base: IconName, accent: IconName, accent_color: u32) -> Div {
-    let size = IconSize::Small;
+fn layered_icon(base: IconName, accent: IconName, accent_color: Color) -> Div {
+    let size = IconSize::Medium;
     div()
         .relative()
         .flex_none()
@@ -1866,25 +1871,25 @@ fn layered_icon(base: IconName, accent: IconName, accent_color: u32) -> Div {
         .h(size.rems())
         .child(Icon::new(base).size(size).color(Color::Muted))
         .child(
-            div().absolute().top_0().left_0().child(
-                Icon::new(accent)
-                    .size(size)
-                    .color(Color::Custom(gpui::rgb(accent_color).into())),
-            ),
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .child(Icon::new(accent).size(size).color(accent_color)),
         )
 }
 
-fn usage_icon(access: UsageAccess) -> Div {
+fn usage_icon(access: UsageAccess, cx: &App) -> Div {
     let layers = match access {
         UsageAccess::Read => Some((
             IconName::UsageReadAccess,
             IconName::UsageReadAccessAccent,
-            READ_ACCENT,
+            Color::Created,
         )),
         UsageAccess::Write | UsageAccess::ReadWrite => Some((
             IconName::UsageWriteAccess,
             IconName::UsageWriteAccessAccent,
-            WRITE_ACCENT,
+            Color::Custom(danger_color(cx)),
         )),
         UsageAccess::Unknown => None,
     };
@@ -1903,31 +1908,24 @@ fn file_icon_slot(file_path: &str, style: &RowStyle, cx: &App) -> Option<Div> {
     }
     let icon = FileIcons::get_icon(Path::new(file_path), cx).map(|icon| {
         Icon::from_path(icon)
-            .size(IconSize::Small)
+            .size(IconSize::Medium)
             .color(Color::Muted)
     });
     Some(h_flex().flex_none().w(style.icon_width).children(icon))
 }
 
-fn origin_pill(style: &RowStyle) -> Div {
-    div()
-        .flex_none()
-        .ml(ORIGIN_GAP)
-        .px(ORIGIN_PADDING)
-        .rounded(SELECTION_RADIUS)
-        .bg(style.pill_background)
-        .child(
-            Label::new(CURRENT_USAGE_LABEL)
-                .size(LabelSize::Small)
-                .color(Color::Muted),
-        )
+/// The room for the ellipsis is measured in the font of the element, not in those of the runs,
+/// which keep their own: measured bold, a cut line with bold parts keeps its whole ellipsis.
+fn room_for_bold_ellipsis(element: Div) -> Div {
+    element.font_weight(FontWeight::BOLD)
 }
 
-fn special_cell(line: StyledLine) -> AnyElement {
+fn special_cell(line: StyledLine, font_size: Pixels) -> AnyElement {
     div()
         .flex_1()
         .min_w_0()
         .truncate()
+        .text_size(font_size)
         .child(line.into_styled_text())
         .into_any_element()
 }
@@ -1939,9 +1937,9 @@ fn bold() -> HighlightStyle {
     }
 }
 
-fn medium() -> HighlightStyle {
+fn semibold() -> HighlightStyle {
     HighlightStyle {
-        font_weight: Some(FontWeight::MEDIUM),
+        font_weight: Some(FontWeight::SEMIBOLD),
         ..HighlightStyle::default()
     }
 }
@@ -2056,14 +2054,14 @@ fn searching_line(style: &RowStyle) -> StyledLine {
 
 fn bold_line(text: SharedString, style: &RowStyle) -> StyledLine {
     let length = text.len();
-    styled_line(text, &style.base, vec![(0..length, bold())])
+    styled_line(text, &style.base, vec![(0..length, semibold())])
 }
 
 fn bracketed_line(message: &str, style: &RowStyle) -> StyledLine {
     let start = SPECIAL_ROW_PREFIX.len();
     let end = start + message.len();
     let text = format!("{SPECIAL_ROW_PREFIX}{message}{SPECIAL_ROW_SUFFIX}");
-    styled_line(text.into(), &style.base, vec![(start..end, bold())])
+    styled_line(text.into(), &style.base, vec![(start..end, semibold())])
 }
 
 fn special_line(

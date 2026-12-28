@@ -3,10 +3,7 @@ use gpui::{Pixels, px};
 use crate::GLASS_RADIUS_MEDIUM;
 
 const MENU_VERTICAL_PADDING: f32 = 7.;
-// IntelliJ menu rows are `List.rowHeight` plus the 1 px `PopupMenu.Selection.outerInsets` above
-// and below the pill, inside the 6 px `PopupMenu.borderInsets`, so the first pill still starts
-// 7 px below the border.
-const MENU_ROW_INSET_Y: f32 = 1.;
+const MENU_EDGE_PADDING: Pixels = px(5.);
 
 pub const POPOVER_Y_PADDING: Pixels = px(MENU_VERTICAL_PADDING * 2.);
 pub const POPOVER_VERTICAL_PADDING: Pixels = px(MENU_VERTICAL_PADDING);
@@ -28,6 +25,7 @@ pub const POPUP_SURFACE_METRICS: PopupSurfaceMetrics = PopupSurfaceMetrics {
 pub enum PopupRowStyle {
     #[default]
     List,
+    Picker,
     Menu,
 }
 
@@ -50,10 +48,10 @@ impl PopupRowMetrics {
                 pill_radius: crate::SELECTED_ROW_RADIUS,
                 content_padding_x: px(8.),
             },
-            PopupRowStyle::Menu => Self {
-                pill_height: px(26.),
-                pill_inset_x: px(6.),
-                pill_inset_y: px(MENU_ROW_INSET_Y),
+            PopupRowStyle::Picker | PopupRowStyle::Menu => Self {
+                pill_height: crate::LIST_ROW_HEIGHT,
+                pill_inset_x: px(5.),
+                pill_inset_y: px(0.),
                 // Concentric with the 12 px popup, like macOS 26's menu selection.
                 pill_radius: px(6.),
                 content_padding_x: px(8.),
@@ -78,7 +76,7 @@ pub struct PopupMenuMetrics {
 }
 
 pub const POPUP_MENU_METRICS: PopupMenuMetrics = PopupMenuMetrics {
-    vertical_padding: px(MENU_VERTICAL_PADDING - MENU_ROW_INSET_Y),
+    vertical_padding: MENU_EDGE_PADDING,
     icon_column_width: px(16.),
     icon_column_gap: px(8.),
     separator_height: px(13.),
@@ -107,8 +105,9 @@ pub struct TooltipMetrics {
 
 pub const TOOLTIP_METRICS: TooltipMetrics = TooltipMetrics {
     corner_radius: GLASS_RADIUS_MEDIUM,
-    padding_top: px(8.),
-    padding_x: px(12.),
-    padding_bottom: px(9.),
+    padding_top: px(7.),
+    padding_x: px(11.),
+    padding_bottom: px(7.),
     max_text_width: px(250.),
 };
+pub const TOOLTIP_OUTER_PADDING_X: Pixels = px(12.);

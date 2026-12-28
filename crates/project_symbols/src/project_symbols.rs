@@ -9,10 +9,11 @@
 use editor::{Bias, Editor, SelectionEffects, scroll::Autoscroll, styled_runs_for_code_label};
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{
-    App, BackgroundExecutor, Context, DismissEvent, Entity, HighlightStyle, ParentElement,
+    AnyElement, App, BackgroundExecutor, Context, DismissEvent, Entity, Hsla, ParentElement,
     StyledText, Task, TaskExt, TextStyle, WeakEntity, Window, relative,
 };
 use ordered_float::OrderedFloat;
+use picker::highlighted_match_with_paths::search_match_style;
 use picker::{Picker, PickerDelegate, PreviewUpdate};
 use project::{Project, Symbol, lsp_store::SymbolLocation};
 use settings::Settings;
@@ -22,7 +23,7 @@ use theme_settings::ThemeSettings;
 use util::ResultExt;
 use workspace::{
     Workspace,
-    ui::{LabelLike, ListItem, ListItemSpacing, prelude::*},
+    ui::{LabelLike, ListItem, ListItemSpacing, PopupRowStyle, Spinner, prelude::*},
 };
 
 const MAX_MATCHES: usize = 100;
@@ -57,6 +58,8 @@ pub struct ProjectSymbolsDelegate {
     external_match_candidates: Vec<StringMatchCandidate>,
     show_worktree_root_name: bool,
     matches: Vec<StringMatch>,
+    query: String,
+    is_searching: bool,
 }
 
 impl ProjectSymbolsDelegate {
@@ -70,6 +73,8 @@ impl ProjectSymbolsDelegate {
             external_match_candidates: Default::default(),
             matches: Default::default(),
             show_worktree_root_name: false,
+            query: String::new(),
+            is_searching: false,
         }
     }
 
@@ -239,6 +244,15 @@ pub fn symbol_path_label(
 }
 
 pub fn symbol_label(symbol: &Symbol, positions: &[usize], cx: &App) -> StyledText {
+    symbol_label_with_color(symbol, positions, cx.theme().colors().text, cx)
+}
+
+pub fn symbol_label_with_color(
+    symbol: &Symbol,
+    positions: &[usize],
+    color: Hsla,
+    cx: &App,
+) -> StyledText {
     let theme = cx.theme();
     let local_player = theme.players().local();
     let syntax_runs = styled_runs_for_code_label(&symbol.label, theme.syntax(), &local_player);
@@ -247,7 +261,7 @@ pub fn symbol_label(symbol: &Symbol, positions: &[usize], cx: &App) -> StyledTex
 
     // Search Everywhere rows use the label font in IntelliJ, symbols included.
     let text_style = TextStyle {
-        color: theme.colors().text,
+        color,
         font_family: settings.ui_font.family.clone(),
         font_features: settings.ui_font.features.clone(),
         font_fallbacks: settings.ui_font.fallbacks.clone(),
@@ -257,10 +271,7 @@ pub fn symbol_label(symbol: &Symbol, positions: &[usize], cx: &App) -> StyledTex
         ..Default::default()
     };
 
-    let highlight_style = HighlightStyle {
-        background_color: Some(theme.colors().text_accent.alpha(0.3)),
-        ..Default::default()
-    };
+    let highlight_style = search_match_style(cx);
     let custom_highlights = positions
         .iter()
         .map(|position| {
@@ -281,6 +292,11 @@ impl PickerDelegate for ProjectSymbolsDelegate {
     fn name() -> &'static str {
         "project symbols"
     }
+
+    fn shows_footer_when_preview_hidden(&self) -> bool {
+        false
+    }
+
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
         "Search project symbols...".into()
     }
@@ -305,6 +321,28 @@ impl PickerDelegate for ProjectSymbolsDelegate {
     }
 
     fn dismissed(&mut self, _window: &mut Window, _cx: &mut Context<Picker<Self>>) {}
+
+    fn searchbar_trailer(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
+        self.is_searching.then(|| {
+            Spinner::new("project-symbols-spinner")
+                .size(IconSize::Medium)
+                .into_any_element()
+        })
+    }
+
+    fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
+        if self.query.is_empty() {
+            Some(SharedString::new_static("Type a name"))
+        } else if self.is_searching {
+            Some(SharedString::new_static("Searching…"))
+        } else {
+            Some(SharedString::new_static("No matches"))
+        }
+    }
 
     fn match_count(&self) -> usize {
         self.matches.len()
@@ -339,6 +377,8 @@ impl PickerDelegate for ProjectSymbolsDelegate {
         // allows to search by rust path syntax, in that case we only want to
         // filter names by the last segment
         // Ideally this was a first class LSP feature (rich queries)
+        self.query = query.clone();
+        self.is_searching = !query.is_empty();
         let query_filter = symbol_query_filter(&query).to_owned();
         self.filter(&query_filter, window, cx);
         self.show_worktree_root_name = self.project.read(cx).visible_worktrees(cx).count() > 1;
@@ -347,9 +387,10 @@ impl PickerDelegate for ProjectSymbolsDelegate {
             .update(cx, |project, cx| project.symbols(&query, cx));
         cx.spawn_in(window, async move |this, cx| {
             let symbols = symbols.await.log_err();
-            if let Some(symbols) = symbols {
-                this.update_in(cx, |this, window, cx| {
-                    let delegate = &mut this.delegate;
+            this.update_in(cx, |this, window, cx| {
+                let delegate = &mut this.delegate;
+                delegate.is_searching = false;
+                if let Some(symbols) = symbols {
                     let (visible_match_candidates, external_match_candidates) =
                         partition_symbol_candidates(&symbols, delegate.project.read(cx), cx);
 
@@ -357,9 +398,9 @@ impl PickerDelegate for ProjectSymbolsDelegate {
                     delegate.external_match_candidates = external_match_candidates;
                     delegate.symbols = symbols;
                     delegate.filter(&query_filter, window, cx);
-                })
-                .log_err();
-            }
+                }
+            })
+            .log_err();
         })
     }
 
@@ -383,23 +424,37 @@ impl PickerDelegate for ProjectSymbolsDelegate {
         Some(
             ListItem::new(ix)
                 .inset(true)
-                .spacing(ListItemSpacing::Sparse)
+                .popup_row_style(PopupRowStyle::Picker)
+                .spacing(ListItemSpacing::Dense)
+                .height(px(44.))
                 .toggle_state(selected)
                 .child(
                     v_flex()
-                        .child(LabelLike::new().child(symbol_label(
-                            symbol,
-                            &string_match.positions,
-                            cx,
-                        )))
+                        .w_full()
+                        .min_w_0()
                         .child(
-                            h_flex()
-                                .child(Label::new(path).size(LabelSize::Small).color(Color::Muted))
-                                .child(
-                                    Label::new(format!(":{}", line_number))
-                                        .size(LabelSize::Small)
-                                        .color(Color::Placeholder),
-                                ),
+                            // A name on two lines would not fit the height of the row.
+                            div()
+                                .debug_selector(move || format!("project_symbol_name-{ix}"))
+                                .w_full()
+                                .truncate()
+                                .child(LabelLike::new().child(symbol_label_with_color(
+                                    symbol,
+                                    &string_match.positions,
+                                    if selected {
+                                        ui::strong_text(cx)
+                                    } else {
+                                        cx.theme().colors().text
+                                    },
+                                    cx,
+                                ))),
+                        )
+                        .child(
+                            Label::new(format!("{path}:{line_number}"))
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder)
+                                .truncate_start()
+                                .flex_1(),
                         ),
                 ),
         )
@@ -673,6 +728,74 @@ mod tests {
         symbols.update_in(cx, |p, window, cx| {
             assert!(p.delegate.render_match(0, false, window, cx).is_some());
         });
+    }
+
+    #[gpui::test]
+    async fn a_long_name_stays_on_one_line_of_its_row(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/dir"), json!({ "test.rs": "" }))
+            .await;
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+        language_registry.add(Arc::new(Language::new(
+            LanguageConfig {
+                name: "Rust".into(),
+                matcher: (LanguageMatcher {
+                    path_suffixes: vec!["rs".to_string()],
+                    ..Default::default()
+                })
+                .into(),
+                ..Default::default()
+            },
+            None,
+        )));
+        let mut fake_servers = language_registry.register_fake_lsp(
+            "Rust",
+            FakeLspAdapter {
+                capabilities: lsp::ServerCapabilities {
+                    workspace_symbol_provider: Some(OneOf::Left(true)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let _buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer_with_lsp(path!("/dir/test.rs"), cx)
+            })
+            .await
+            .expect("the file opens");
+        let fake_server = fake_servers.next().await.expect("the server starts");
+        fake_server.set_request_handler::<lsp::WorkspaceSymbolRequest, _, _>(|_, _| async {
+            let name = "a_name_of_a_function_that_never_ends_".repeat(6);
+            Ok(Some(lsp::WorkspaceSymbolResponse::Flat(vec![symbol(
+                &name,
+                path!("/dir/test.rs"),
+            )])))
+        });
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        workspace.update_in(cx, |workspace, window, cx| {
+            let project = workspace.project().clone();
+            let weak = cx.weak_entity();
+            workspace.toggle_modal(window, cx, |window, cx| {
+                Picker::uniform_list(ProjectSymbolsDelegate::new(weak, project), window, cx)
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("never");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        let name = cx
+            .debug_bounds("project_symbol_name-0")
+            .expect("the name is drawn");
+        assert!(name.size.height < gpui::px(30.), "{name:?}");
     }
 
     fn init_test(cx: &mut TestAppContext) {

@@ -4,6 +4,7 @@
     expect(file_too_long, reason = "at most 4910 lines")
 )]
 mod persistence;
+mod tab_tooltip;
 #[cfg(test)]
 mod terminal_copy_tests;
 pub mod terminal_element;
@@ -51,7 +52,7 @@ use terminal_panel::TerminalPanel;
 use terminal_path_like_target::{hover_path_like_target, open_path_like_target};
 use terminal_scrollbar::TerminalScrollHandle;
 use ui::{
-    ActivityIndicatorKind, ContextMenu, Divider, ScrollAxes, Scrollbars, Tooltip, WithScrollbar,
+    ActivityIndicatorKind, ContextMenu, ScrollAxes, Scrollbars, WithScrollbar,
     prelude::*,
     scrollbars::{self, ScrollbarVisibility},
 };
@@ -1532,24 +1533,7 @@ impl Item for TerminalView {
     type Event = ItemEvent;
 
     fn tab_tooltip_content(&self, cx: &App) -> Option<TabTooltipContent> {
-        Some(TabTooltipContent::Custom(Box::new(Tooltip::element({
-            let terminal = self.terminal().read(cx);
-            let title = terminal.title(false);
-            let pid = terminal.pid_getter()?.fallback_pid();
-
-            move |_, _| {
-                v_flex()
-                    .gap_1()
-                    .child(Label::new(title.clone()))
-                    .child(h_flex().flex_grow_1().child(Divider::horizontal()))
-                    .child(
-                        Label::new(format!("Process ID (PID): {}", pid))
-                            .color(Color::Muted)
-                            .size(LabelSize::Small),
-                    )
-                    .into_any_element()
-            }
-        }))))
+        tab_tooltip::tab_tooltip_content(self, cx)
     }
 
     fn tab_content(&self, params: TabContentParams, _window: &Window, cx: &App) -> AnyElement {
@@ -1568,7 +1552,7 @@ impl Item for TerminalView {
         let self_handle = self.self_handle.clone();
         h_flex()
             .min_w_0()
-            .overflow_hidden()
+            .when(!self.is_renaming(), |this| this.overflow_hidden())
             .when(!params.selected, |this| {
                 this.track_focus(&self.focus_handle)
             })
@@ -1593,12 +1577,15 @@ impl Item for TerminalView {
                         let self_handle = self.self_handle.clone();
                         let self_handle_cancel = self.self_handle.clone();
                         this.child(
-                            div()
+                            ui::field(cx)
                                 .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .child(editor)
+                                .top(px(-4.))
+                                .left(px(-10.))
+                                .right(px(-10.))
+                                .shadow(vec![ui::keyboard_focus_ring(
+                                    cx.theme().colors().border_focused,
+                                )])
+                                .child(div().flex_1().min_w_0().child(editor))
                                 .on_action(move |_: &menu::Confirm, window, cx| {
                                     self_handle
                                         .update(cx, |this, cx| {
@@ -4143,7 +4130,7 @@ mod tests {
     #[gpui::test]
     async fn test_short_standalone_terminal_stays_top_anchored_on_resize(cx: &mut TestAppContext) {
         let (bounds, _) = draw_standalone_terminal(b"$ ", cx).await;
-        assert_eq!(bounds.origin.y, px(0.));
+        assert_eq!(bounds.origin.y, px(4.));
     }
 
     #[gpui::test]
@@ -4156,14 +4143,14 @@ mod tests {
         )
         .await;
         assert!(bounds.origin.y > px(0.));
-        assert_eq!(bounds.bottom(), draw_size.height);
+        assert_eq!(bounds.bottom(), draw_size.height - px(4.));
     }
 
     #[gpui::test]
     async fn test_short_alt_screen_stays_bottom_anchored_on_resize(cx: &mut TestAppContext) {
         let (bounds, draw_size) = draw_standalone_terminal(b"\x1b[?1049h$ ", cx).await;
         assert!(bounds.origin.y > px(0.));
-        assert_eq!(bounds.bottom(), draw_size.height);
+        assert_eq!(bounds.bottom(), draw_size.height - px(4.));
     }
 
     #[gpui::test]

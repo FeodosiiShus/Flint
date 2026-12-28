@@ -6,6 +6,7 @@
 mod alacritty;
 mod file_links;
 mod mappings;
+mod process_ended;
 mod pty_info;
 pub mod terminal_settings;
 #[cfg(not(windows))]
@@ -3295,13 +3296,12 @@ impl Terminal {
         //    even if the shell exits with a non-zero code (e.g. after `false`).
         // 2. Shell spawn failures (bad $SHELL) - don't close, so the user sees
         //    the error. Spawn failures never receive keyboard input.
-        let should_close = if self.keyboard_input_sent {
-            true
-        } else {
-            self.child_exited.is_none_or(|e| e.code() == Some(0))
-        };
+        let should_close =
+            self.keyboard_input_sent || self.child_exited.is_none_or(|e| e.code() == Some(0));
         if should_close {
             cx.emit(Event::CloseTerminal);
+        } else if let Some(exit_status) = exit_status {
+            self.write_process_ended(exit_status, cx);
         }
     }
 

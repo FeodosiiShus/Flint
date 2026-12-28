@@ -1,8 +1,6 @@
 use crate::component_prelude::*;
 use crate::prelude::*;
-use crate::{
-    Checkbox, DIALOG_METRICS, DialogWidth, ListBulletItem, ModalFooter, ModalHeader, ToggleState,
-};
+use crate::{Checkbox, DIALOG_METRICS, DialogWidth, ModalFooter, ModalHeader, ToggleState};
 use gpui::Action;
 use gpui::FocusHandle;
 use gpui::IntoElement;
@@ -103,9 +101,11 @@ impl AlertModal {
 
 impl RenderOnce for AlertModal {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let has_body = !self.children.is_empty();
         let has_default_footer = self.primary_action.is_some() || self.dismiss_label.is_some();
 
         let mut modal = v_flex()
+            .line_height(px(20.))
             .when_some(self.key_context, |this, key_context| {
                 this.key_context(key_context.as_str())
             })
@@ -122,21 +122,20 @@ impl RenderOnce for AlertModal {
         if let Some(header) = self.header {
             modal = modal.child(header);
         } else if let Some(title) = self.title {
-            let mut header = ModalHeader::new().headline(title);
+            let mut header = ModalHeader::new().headline(title).body_below(has_body);
             if let Some(icon) = self.icon {
                 header = header.icon(icon);
             }
             modal = modal.child(header);
         }
 
-        if !self.children.is_empty() {
+        if has_body {
             modal = modal.child(
                 v_flex()
                     .px(DIALOG_METRICS.padding_x)
-                    .py(DIALOG_METRICS.section_gap)
                     .text_ui(cx)
                     .text_color(Color::Muted.color(cx))
-                    .gap_1()
+                    .gap(px(12.))
                     .children(self.children),
             );
         }
@@ -199,8 +198,8 @@ impl Component for AlertModal {
             .icon(Icon::new(IconName::Warning).color(Color::Warning))
             .title("Unknown folder")
             .child("Projects you don't know can run commands when they open.")
-            .child(ListBulletItem::new("Settings of the project"))
-            .child(ListBulletItem::new("Language servers"))
+            .child(Label::new("Settings of the project"))
+            .child(Label::new("Language servers"))
             .primary_action("Trust")
             .dismiss_label("Open without them");
         let button = |label: &'static str, style| {

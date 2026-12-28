@@ -27,7 +27,7 @@ impl ThreadView {
         panel_placement(
             room,
             preferred_width(room, viewport_width, chosen_share(cx)),
-            IslandMetrics::current(cx).column_gap,
+            IslandMetrics::current(cx).gap,
         )
     }
 

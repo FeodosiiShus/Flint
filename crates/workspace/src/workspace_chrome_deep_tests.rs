@@ -2,6 +2,55 @@ use super::*;
 use crate::WindowTitleContext;
 use gpui::{ResizeEdge, Tiling, point, px, size};
 
+#[gpui::test]
+async fn notifications_stay_inside_the_window_and_clear_all_dismisses_them(
+    cx: &mut gpui::TestAppContext,
+) {
+    crate::tests::init_test(cx);
+    let fs = fs::FakeFs::new(cx.executor());
+    let project = project::Project::test(fs, ["root".as_ref()], cx).await;
+    let (workspace, cx) =
+        cx.add_window_view(|window, cx| crate::Workspace::test_new(project, window, cx));
+    workspace.update(cx, |workspace, cx| {
+        for index in 0..40 {
+            workspace.show_notification(
+                NotificationId::named(format!("overflow-{index}").into()),
+                cx,
+                |cx| {
+                    cx.new(|cx| {
+                        crate::MessageNotification::new(
+                            "A notification that takes room in the stack",
+                            cx,
+                        )
+                    })
+                },
+            );
+        }
+    });
+    cx.run_until_parked();
+    cx.run_until_parked();
+    let stack = cx
+        .debug_bounds("notification_stack")
+        .expect("the stack is drawn");
+    let viewport = cx.update(|window, _| window.viewport_size());
+    assert!(
+        stack.top() >= gpui::px(0.),
+        "the stack runs out at the top: {stack:?}"
+    );
+    assert!(
+        stack.bottom() <= viewport.height,
+        "the stack runs past the window: {stack:?}"
+    );
+    let clear_all = cx
+        .debug_bounds("clear-all-notifications")
+        .expect("Clear All is shown");
+    cx.simulate_click(clear_all.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| {
+        assert!(workspace.notification_ids().is_empty());
+    });
+}
+
 fn describe_parts(template: &str) -> Vec<String> {
     parse_window_title_format(template)
         .into_iter()

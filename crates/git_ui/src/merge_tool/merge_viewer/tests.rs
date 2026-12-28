@@ -7,11 +7,7 @@ use settings::SettingsStore;
 use super::{
     Appearance, MergeViewer, RediffState, ViewerNotification,
     operations::PopupAction,
-    panes::{
-        ABORT_RESOLVE_LABEL, CONFLICT_INVALID_TEXT, ERROR_NOTIFICATION_BACKGROUND_DARK,
-        ERROR_NOTIFICATION_BACKGROUND_LIGHT, ERROR_NOTIFICATION_BORDER_DARK,
-        ERROR_NOTIFICATION_BORDER_LIGHT,
-    },
+    panes::{ABORT_RESOLVE_LABEL, CONFLICT_INVALID_TEXT, invalid_conflict_severity},
     selection::{CaretSnapshot, EditorSelection, SelectedLines},
     viewer_settings,
 };
@@ -228,10 +224,15 @@ fn merge_tool_viewer_invalid_conflict_notice_matches_the_diff_bundle_and_islands
         "Conflict is not valid and no longer can be resolved."
     );
     assert_eq!(ABORT_RESOLVE_LABEL, "Abort Resolve");
-    assert_eq!(ERROR_NOTIFICATION_BACKGROUND_DARK, 0x56272B);
-    assert_eq!(ERROR_NOTIFICATION_BORDER_DARK, 0x80383E);
-    assert_eq!(ERROR_NOTIFICATION_BACKGROUND_LIGHT, 0xFFF6F5);
-    assert_eq!(ERROR_NOTIFICATION_BORDER_LIGHT, 0xFFC4C5);
+    assert_eq!(invalid_conflict_severity(), ui::Severity::Error);
+    assert_eq!(
+        ViewerNotification::DiffTooBig.severity(),
+        ui::Severity::Warning
+    );
+    assert_eq!(
+        ViewerNotification::ReadOnlyFile.severity(),
+        ui::Severity::Warning
+    );
 }
 
 #[gpui::test]
@@ -485,4 +486,110 @@ async fn merge_tool_viewer_clicking_the_left_accept_icon_applies_the_left_change
             LEFT_ONLY_CHANGE
         );
     });
+}
+
+#[gpui::test]
+async fn merge_tool_viewer_a_long_branch_name_ends_inside_its_title(cx: &mut TestAppContext) {
+    init_test(cx);
+    let model = new_model(cx, LEFT_ONLY_CHANGE, BASE, BASE);
+    let titles = plain_titles().map(|_| {
+        MergePaneTitle::new(
+            RichText::plain("Changes from ")
+                .with_bold("feature/a-very-long-branch-name-that-cannot-fit".repeat(4)),
+        )
+    });
+    let (_viewer, cx) =
+        cx.add_window_view(|window, cx| MergeViewer::new(model.clone(), titles, window, cx));
+    cx.simulate_resize(size(px(900.), px(600.)));
+    cx.run_until_parked();
+
+    let name = cx
+        .debug_bounds("merge-title-name-2")
+        .expect("the right title shows the branch name");
+    assert!(
+        name.right() <= px(900.),
+        "the name ends inside the window: {name:?}"
+    );
+}
+
+#[gpui::test]
+async fn merge_tool_viewer_the_status_covers_no_button_in_the_narrowest_window(
+    cx: &mut TestAppContext,
+) {
+    let (_viewer, cx) = settled_viewer(cx, LEFT_ONLY_CHANGE, BASE, BASE);
+    cx.simulate_resize(size(px(700.), px(450.)));
+    cx.run_until_parked();
+
+    let buttons = cx
+        .debug_bounds("merge-resolve-buttons")
+        .expect("the toolbar shows the resolve buttons");
+    let status = cx
+        .debug_bounds("merge-status")
+        .expect("the toolbar shows the status");
+    assert!(
+        buttons.right() <= status.left(),
+        "{buttons:?} is under {status:?}"
+    );
+}
+
+#[gpui::test]
+async fn merge_tool_viewer_a_long_path_gives_way_to_the_title(cx: &mut TestAppContext) {
+    init_test(cx);
+    let model = new_model(cx, LEFT_ONLY_CHANGE, BASE, BASE);
+    let titles = |detail: Option<gpui::SharedString>| {
+        plain_titles().map(|_| {
+            let mut title = MergePaneTitle::new(RichText::new().with_bold("Result"));
+            title.detail = detail.clone();
+            title
+        })
+    };
+    let mut widths = Vec::new();
+    for detail in [None, Some("packages/a-very-long-folder/".repeat(8).into())] {
+        let (_viewer, cx) = cx.add_window_view(|window, cx| {
+            MergeViewer::new(model.clone(), titles(detail.clone()), window, cx)
+        });
+        cx.simulate_resize(size(px(900.), px(600.)));
+        cx.run_until_parked();
+        let name = cx
+            .debug_bounds("merge-title-name-1")
+            .expect("the middle title is painted");
+        widths.push(name.size.width);
+    }
+    assert_eq!(widths.first(), widths.last());
+}
+
+#[gpui::test]
+async fn merge_tool_viewer_show_details_stays_in_its_column_and_can_be_clicked(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let model = new_model(cx, LEFT_ONLY_CHANGE, BASE, BASE);
+    let shown = std::rc::Rc::new(std::cell::Cell::new(false));
+    let titles = plain_titles().map(|_| {
+        let mut title = MergePaneTitle::new(
+            RichText::plain("Changes from ")
+                .with_bold("feature/a-very-long-branch-name-that-cannot-fit".repeat(4)),
+        );
+        title.detail = Some("packages/a-very-long-folder/".repeat(8).into());
+        let shown = shown.clone();
+        title.show_details = Some(std::rc::Rc::new(move |_, _| shown.set(true)));
+        title
+    });
+    let (_viewer, cx) =
+        cx.add_window_view(|window, cx| MergeViewer::new(model.clone(), titles, window, cx));
+    cx.simulate_resize(size(px(900.), px(600.)));
+    cx.run_until_parked();
+
+    let name = cx
+        .debug_bounds("merge-title-name-2")
+        .expect("the right title shows the branch");
+    let link = cx
+        .debug_bounds("merge-title-show-details-2")
+        .expect("the right title offers the details");
+    assert!(
+        link.left() >= name.right() && link.right() <= px(900.) && link.size.width > px(20.),
+        "{link:?} beside {name:?}"
+    );
+    cx.simulate_click(link.center(), Modifiers::none());
+    assert!(shown.get(), "the click reaches Show Details");
 }

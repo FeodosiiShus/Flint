@@ -22,7 +22,7 @@ use workspace::{DismissDecision, ItemHandle, ModalView, Workspace, WorkspaceDb, 
 mod delegate;
 mod render;
 use delegate::{Delegate, matches_to_multibuffer};
-pub use delegate::{process_search_result, render_matched_line};
+pub use delegate::{process_search_result, render_matched_line, render_matched_line_from_match};
 use util::ResultExt as _;
 
 use crate::{ProjectSearchView, SearchOptions, text_finder::delegate::PopulateProjectSearch};
@@ -544,8 +544,10 @@ pub struct SearchMatch {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use gpui::{TestAppContext, VisualTestContext};
+    use picker::PickerDelegate;
     use project::{FakeFs, Project};
     use serde_json::json;
     use settings::SettingsStore;
@@ -754,5 +756,123 @@ mod tests {
             .read(cx)
             .as_singleton()?;
         Some(query_buffer.read(cx).language()?.name().to_string())
+    }
+
+    #[gpui::test]
+    async fn an_empty_text_finder_asks_for_a_query(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(path!("/dir"), json!({ "one.rs": "const ONE: usize = 1;" }))
+            .await;
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+
+        workspace
+            .update_in(cx, |_, window, cx| TextFinder::open(None, window, cx))
+            .await;
+        cx.run_until_parked();
+        let picker = workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_modal::<TextFinder>(cx)
+                .expect("Text Finder should be open")
+                .read(cx)
+                .picker
+                .clone()
+        });
+        let message = picker.update_in(cx, |picker, window, cx| {
+            picker.delegate.no_matches_text(window, cx)
+        });
+        assert_eq!(
+            message.as_deref(),
+            Some("Type to search in all files"),
+            "an empty field asks the user to type instead of saying No matches"
+        );
+
+        picker.update_in(cx, |picker, window, cx| {
+            picker.set_query("zzzz", window, cx);
+        });
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let message = picker.update_in(cx, |picker, window, cx| {
+            picker.delegate.no_matches_text(window, cx)
+        });
+        assert_eq!(message.as_deref(), Some("No matches"));
+    }
+
+    #[gpui::test]
+    async fn text_finder_rows_keep_six_pixels_to_the_edge(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/dir"),
+            json!({ "one.rs": "const ONE: usize = 1;\nconst TWO: usize = 2;" }),
+        )
+        .await;
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let seed_query = SearchSeed {
+            query: "ONE".to_string(),
+            options: None,
+        };
+        workspace
+            .update_in(cx, |_, window, cx| {
+                TextFinder::open(Some(seed_query), window, cx)
+            })
+            .await;
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        let picker = workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_modal::<TextFinder>(cx)
+                .expect("Text Finder should be open")
+                .read(cx)
+                .picker
+                .clone()
+        });
+        picker.read_with(cx, |picker, _| {
+            assert_eq!(
+                picker.delegate.entries.len(),
+                2,
+                "the header and its match are listed"
+            );
+        });
+        let surface = cx
+            .debug_bounds("SURFACE-Popup")
+            .expect("the picker surface is drawn");
+        let scale = cx.update(|window, _| window.scale_factor());
+        let open = cx.update(|_, cx| ui::window_fills(cx).open);
+        let quads = cx.update(|window, _| window.painted_quads());
+        let selected = quads
+            .into_iter()
+            .find(|quad| {
+                quad.bounds.size.width.0 > 200.
+                    && quad
+                        .background
+                        .as_solid()
+                        .is_some_and(|color| color == open)
+            })
+            .expect("the selected row is drawn");
+        let surface = surface.scale(scale);
+        assert!(
+            ((selected.bounds.left().0 - surface.left().0) / scale - 6.).abs() < 0.5,
+            "the fill stands 6 px from the left edge"
+        );
+        assert!(
+            ((surface.right().0 - selected.bounds.right().0) / scale - 6.).abs() < 0.5,
+            "the fill stands 6 px from the right edge"
+        );
     }
 }

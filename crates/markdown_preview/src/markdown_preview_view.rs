@@ -19,17 +19,13 @@ use gpui::{
     InteractiveElement, IntoElement, IsZero, Pixels, Render, Resource, RetainAllImageCache,
     ScrollHandle, SharedString, SharedUri, Subscription, Task, WeakEntity, Window, point, px,
 };
-use markdown::{
-    CodeBlockRenderer, CopyButtonVisibility, Markdown, MarkdownElement, MarkdownFont,
-    MarkdownOptions, MarkdownStyle, WrapButtonVisibility,
-};
+use markdown::{Markdown, MarkdownOptions};
 use project::{Project, ProjectPath, image_store};
 use settings::{Settings, update_settings_file};
 use theme_settings::ThemeSettings;
 use ui::utils::WithRemSize;
-use ui::{LinkPreview, ScrollAxes, Scrollbars, WithScrollbar, prelude::*};
+use ui::{ScrollAxes, Scrollbars, WithScrollbar, prelude::*};
 use util::{
-    ResultExt,
     markdown::{source_position_from_fragment, split_local_url_fragment},
     paths::{PathStyle, PathWithPosition},
     rel_path::RelPath,
@@ -43,6 +39,8 @@ use crate::{
     ScrollDown, ScrollDownByItem, ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop,
     ScrollUp, ScrollUpByItem,
 };
+
+mod markdown_element;
 
 // IntelliJ's Markdown preview debounces content updates by 20 ms (MarkdownUpdateHandler.Debounced).
 const REPARSE_DEBOUNCE: Duration = Duration::from_millis(20);
@@ -67,6 +65,7 @@ pub struct MarkdownPreview {
     is_stale: bool,
     last_synced_source_index: Option<usize>,
     hovered_url: Option<SharedString>,
+    hovered_link_label: Option<SharedString>,
     _editor_subscription: Subscription,
 }
 
@@ -108,6 +107,7 @@ impl MarkdownPreview {
                 is_stale: false,
                 last_synced_source_index: None,
                 hovered_url: None,
+                hovered_link_label: None,
                 _editor_subscription: cx.subscribe_in(
                     &editor_entity,
                     window,
@@ -197,6 +197,7 @@ impl MarkdownPreview {
         let contents = SharedString::from(buffer.read(cx).as_rope().to_string());
         self.is_stale = false;
         self.hovered_url = None;
+        self.hovered_link_label = None;
         self.markdown.update(cx, |markdown, cx| {
             markdown.reset(contents, cx);
         });
@@ -429,69 +430,6 @@ impl MarkdownPreview {
     ) {
         self.scroll_handle.scroll_to_bottom();
         cx.notify();
-    }
-
-    fn render_markdown_element(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> MarkdownElement {
-        let workspace_directory = self.project.as_ref().and_then(|project| {
-            project
-                .read(cx)
-                .worktrees(cx)
-                .next()
-                .map(|tree| tree.read(cx).abs_path().to_path_buf())
-        });
-        let base_directory = self.base_directory();
-        let project = self.project.clone();
-        let source_project_path = self.source_project_path.clone();
-        let preview = cx.entity().downgrade();
-
-        MarkdownElement::new(
-            self.markdown.clone(),
-            crate::reading_page::style(MarkdownStyle::themed(MarkdownFont::Preview, window, cx)),
-        )
-        .input_focus_handle(self.focus_handle.clone())
-        .code_block_renderer(CodeBlockRenderer::Default {
-            copy_button_visibility: CopyButtonVisibility::VisibleOnHover,
-            wrap_button_visibility: WrapButtonVisibility::Hidden,
-            border: false,
-        })
-        .scroll_handle(self.scroll_handle.clone())
-        .image_resolver(move |dest_url, cx| {
-            resolve_preview_image(
-                dest_url,
-                base_directory.as_deref(),
-                workspace_directory.as_deref(),
-                project.as_ref(),
-                source_project_path.as_ref(),
-                PathStyle::local(),
-                cx,
-            )
-        })
-        .on_url_click({
-            let preview = preview.clone();
-            move |url, window, cx| {
-                handle_url_click(url, &preview, window, cx);
-            }
-        })
-        .on_url_hover({
-            let preview = preview.clone();
-            move |hovered_url, _window, cx| {
-                preview
-                    .update(cx, |preview, cx| {
-                        if preview.hovered_url != hovered_url {
-                            preview.hovered_url = hovered_url;
-                            cx.notify();
-                        }
-                    })
-                    .log_err();
-            }
-        })
-        .on_checkbox_toggle(move |source_range, checked, window, cx| {
-            toggle_task_checkbox(&preview, source_range, checked, window, cx);
-        })
     }
 }
 
@@ -942,7 +880,8 @@ impl Render for MarkdownPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let background_color = cx.theme().colors().editor_background;
         let preview_font_size = ThemeSettings::get_global(cx).markdown_preview_font_size(cx);
-        let hovered_url = self.hovered_url.clone();
+        let hovered_link_label = self.hovered_link_label.clone();
+        let is_empty = self.markdown.read(cx).source().trim().is_empty();
         div()
             .image_cache(self.image_cache.clone())
             .id("MarkdownPreview")
@@ -950,6 +889,7 @@ impl Render for MarkdownPreview {
             .track_focus(&self.focus_handle(cx))
             .on_hover(cx.listener(|preview, hovered, _window, cx| {
                 if !hovered && preview.hovered_url.take().is_some() {
+                    preview.hovered_link_label = None;
                     cx.notify();
                 }
             }))
@@ -981,6 +921,7 @@ impl Render for MarkdownPreview {
                     self.markdown.clone(),
                     self.scroll_handle.clone(),
                     background_color,
+                    is_empty,
                 ),
             ))
             .custom_scrollbars(
@@ -990,16 +931,12 @@ impl Render for MarkdownPreview {
                 window,
                 cx,
             )
-            .when_some(hovered_url, |this, hovered_url| {
-                this.child(
-                    div()
-                        .absolute()
-                        .bottom_2()
-                        .left_0()
-                        .max_w_full()
-                        .overflow_hidden()
-                        .child(LinkPreview::new(hovered_url.as_ref(), cx)),
-                )
+            .when_some(hovered_link_label, |this, label| {
+                this.child(crate::reading_link_preview::reading_link_preview(
+                    label,
+                    preview_font_size,
+                    cx,
+                ))
             })
     }
 }

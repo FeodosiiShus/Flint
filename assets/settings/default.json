@@ -28,21 +28,21 @@
       "element.active": "#ffffff29",
       "element.selected": "#2a4371",
       "element.disabled": "#26282c",
-      "drop_target.background": "#366acf4d",
+      "drop_target.background": "#3871e124",
       "drop_target.border": "#3871e1",
       "ghost_element.hover": "#ffffff17",
       "ghost_element.active": "#ffffff29",
       "ghost_element.selected": "#2a4371",
       "ghost_element.disabled": "#00000000",
       "text": "#d1d3d9",
-      "text.muted": "#9fa2a8",
-      "text.placeholder": "#73767c",
-      "text.disabled": "#4c4f56",
+      "text.muted": "#abaeb4",
+      "text.placeholder": "#8a8d95",
+      "text.disabled": "#666970",
       "text.accent": "#3871e1",
       "icon": "#c3c5cb",
-      "icon.muted": "#9fa2a8",
-      "icon.disabled": "#5f6269",
-      "icon.placeholder": "#73767c",
+      "icon.muted": "#abaeb4",
+      "icon.disabled": "#666970",
+      "icon.placeholder": "#8a8d95",
       "icon.accent": "#3871e1",
       "status_bar.background": "#26282c",
       "title_bar.background": "#26282c",
@@ -62,11 +62,11 @@
       "tab.active_background": "#233558",
       "panel.background": "#191a1c",
       "panel.focused_border": "#3871e1",
-      "scrollbar.thumb.background": "#80808033",
-      "scrollbar.thumb.hover_background": "#80808066",
+      "scrollbar.thumb.background": "#80808066",
+      "scrollbar.thumb.hover_background": "#80808099",
       "scrollbar.thumb.active_background": "#80808099",
       "terminal.background": "#191a1c00",
-      "tab.test_file_background": "#98c3791a",
+      "tab.test_file_background": "#78b35d1a",
       // IntelliJ's Islands Dark scheme draws the gutter separator, the breadcrumbs border, the
       // indent guides and the right margin in `INDENT_GUIDE` and `RIGHT_MARGIN_COLOR`, both a step
       // above the island colour. It highlights a guide only while the caret sits on its column,
@@ -182,7 +182,7 @@
   "background_image": {
     "editor_and_tools": {
       "path": "",
-      "opacity": 15,
+      "opacity": 26,
       "fill": "scale",
       "anchor": "center",
       "flip_horizontal": false,
@@ -190,7 +190,7 @@
     },
     "empty_frame": {
       "path": "",
-      "opacity": 15,
+      "opacity": 26,
       "fill": "scale",
       "anchor": "center",
       "flip_horizontal": false,
@@ -315,12 +315,6 @@
   //  3. Use grayscale text rendering:
   //         "text_rendering_mode": "grayscale"
   "text_rendering_mode": "platform_default",
-  // Whether to show padding for zoomed panels.
-  // When enabled, zoomed center panels (e.g. code editor) will have padding all around,
-  // while zoomed bottom/left/right panels will have padding to the top/right/left (respectively).
-  //
-  // Default: true
-  "zoomed_padding": true,
   // Window title template.
   // Available variables are ${projectName}, ${fileName}, ${filePath},
   // ${relativePath}, ${fileStem},
@@ -360,7 +354,7 @@
   // prompts.
   // When set to false, Flint will use its built-in prompts. Note that on Linux,
   // this option is ignored and Flint will always use the built-in prompts.
-  "use_system_prompts": true,
+  "use_system_prompts": false,
   // Whether the Agents window shows a system notification when an agent you are not
   // looking at finishes, fails or waits for an answer.
   "agents_window_notifications": true,
@@ -484,10 +478,10 @@
   // of each entry in the completions menu.
   //
   // 1. Do not display item kinds:
-  //   "off" (default)
+  //   "off"
   // 2. Display a single-letter badge, colorized based on the active syntax theme:
-  //   "symbol"
-  "completion_menu_item_kind": "off",
+  //   "symbol" (default)
+  "completion_menu_item_kind": "symbol",
   // How to display diffs in the editor.
   //
   // Default: split
@@ -1109,7 +1103,11 @@
   //    Switching like in 2 saves right away and then formats the buffers that
   //    were saved this way (default):
   //     "autosave": { "after_delay": {"milliseconds": 500} },
-  "autosave": { "after_delay": { "milliseconds": 500 } },
+  "autosave": {
+    "after_delay": {
+      "milliseconds": 500,
+    },
+  },
   // Save all edited buffers once nothing has been typed or clicked for a while,
   // like IntelliJ's "Save files if the IDE is idle". Key presses, mouse clicks,
   // focus and window changes count as input; moving or scrolling the mouse
@@ -1389,9 +1387,6 @@
       // The delay in milliseconds to show inline diagnostics after the
       // last diagnostic update.
       "update_debounce_ms": 150,
-      // The amount of padding between the end of the source line and the start
-      // of the inline diagnostic in units of em widths.
-      "padding": 4,
       // The minimum column to display inline diagnostics. This setting can be
       // used to horizontally align inline diagnostics at some column. Lines
       // longer than this value will still push diagnostics further to the right.
@@ -1485,9 +1480,6 @@
       "show_commit_summary": true,
       // The minimum column number to show the inline blame information at
       "min_column": 0,
-    },
-    "blame": {
-      "show_avatar": true,
     },
     // Control which information is shown in the branch picker.
     "branch_picker": {

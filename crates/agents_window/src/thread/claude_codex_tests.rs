@@ -205,8 +205,8 @@ fn root_entries(thread: &AgentThread) -> Vec<String> {
             ThreadEntry::Assistant { text, .. } => Some(format!("agent: {text}")),
             ThreadEntry::Tool(tool) => Some(format!("tool: {}", tool.title)),
             ThreadEntry::Subagent(id) => Some(format!("subagent: {id}")),
-            ThreadEntry::Notice { text, is_error } => {
-                Some(format!("notice: {text} (error: {is_error})"))
+            ThreadEntry::Notice { text, kind } => {
+                Some(format!("notice: {text} (error: {})", kind.is_error()))
             }
             ThreadEntry::Thought { .. } | ThreadEntry::TurnEnd(_) => None,
         })

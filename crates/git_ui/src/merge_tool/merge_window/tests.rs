@@ -161,6 +161,17 @@ fn dispatch(harness: &Harness, action: impl Action, cx: &mut TestAppContext) {
     dialog_cx.run_until_parked();
 }
 
+fn press_red_button(harness: &Harness, cx: &mut TestAppContext) {
+    let mut window_cx = VisualTestContext::from_window(harness.window.into(), cx);
+    window_cx.update(|window, cx| window.simulate_next_frame(cx));
+    window_cx.run_until_parked();
+    let button = window_cx
+        .debug_bounds("merge-confirmation-yes")
+        .expect("the red button is drawn");
+    window_cx.simulate_click(button.center(), gpui::Modifiers::none());
+    window_cx.run_until_parked();
+}
+
 fn remove_window_without_asking(harness: &Harness, cx: &mut TestAppContext) {
     AnyWindowHandle::from(harness.window)
         .update(cx, |_, window, _| window.remove_window())
@@ -424,7 +435,17 @@ async fn merge_tool_window_cancel_in_the_one_shot_flow_asks_then_restores_the_or
     assert_eq!(result_text(&harness, cx), LEFT_CONFLICT);
     assert!(is_window_open(&harness, cx));
 
+    let question = shown_confirmation(&harness, cx);
     dispatch(&harness, menu::Confirm, cx);
+    assert_eq!(
+        shown_confirmation(&harness, cx),
+        None,
+        "Enter keeps merging"
+    );
+    assert_eq!(result_text(&harness, cx), LEFT_CONFLICT);
+    dispatch(&harness, SaveAndClose, cx);
+    assert_eq!(shown_confirmation(&harness, cx), question);
+    press_red_button(&harness, cx);
     assert_eq!(finished_results(&harness), vec![MergeResult::Cancel]);
     assert_eq!(result_text(&harness, cx), ORIGINAL);
     assert!(!is_window_open(&harness, cx));
@@ -527,7 +548,7 @@ async fn merge_tool_window_accept_right_after_edits_asks_before_discarding_them(
     assert_eq!(result_text(&harness, cx), LEFT_CONFLICT);
 
     dispatch(&harness, AcceptRight, cx);
-    dispatch(&harness, menu::Confirm, cx);
+    press_red_button(&harness, cx);
     assert_eq!(finished_results(&harness), vec![MergeResult::Right]);
     assert_eq!(result_text(&harness, cx), RIGHT_CONFLICT);
     assert!(!is_window_open(&harness, cx));
@@ -646,7 +667,7 @@ async fn merge_tool_window_reverting_the_resolution_asks_and_restores_the_confli
     );
 
     dispatch(&harness, RevertConflictResolution, cx);
-    dispatch(&harness, menu::Confirm, cx);
+    press_red_button(&harness, cx);
     assert_eq!(confirmation_title(&harness, cx), None);
     assert_eq!(result_text(&harness, cx), BASE);
     assert_eq!(
@@ -754,4 +775,33 @@ async fn merge_tool_window_jetbrains_keymap_navigates_differences_only_with_f7(
     press(&harness, "shift-f7", cx);
     assert_eq!(caret_line(&harness, cx), 1);
     assert_eq!(result_text(&harness, cx), TEN_BASE);
+}
+
+#[gpui::test]
+async fn merge_tool_window_tab_reaches_the_red_button_and_enter_presses_it(
+    cx: &mut TestAppContext,
+) {
+    let harness = open_merge(cx, LEFT_CONFLICT, BASE, RIGHT_CONFLICT, false).await;
+    dispatch(&harness, ResolveUsingLeft, cx);
+    dispatch(&harness, SaveAndClose, cx);
+    dispatch(&harness, menu::SelectNext, cx);
+    dispatch(&harness, menu::SelectNext, cx);
+    dispatch(&harness, menu::Confirm, cx);
+    assert_eq!(finished_results(&harness), vec![MergeResult::Cancel]);
+    assert_eq!(result_text(&harness, cx), ORIGINAL);
+}
+
+#[gpui::test]
+async fn merge_tool_window_real_tab_reaches_the_red_button_and_types_nothing(
+    cx: &mut TestAppContext,
+) {
+    bind_shipped_keymaps(None, cx);
+    let harness = open_merge(cx, LEFT_CONFLICT, BASE, RIGHT_CONFLICT, false).await;
+    dispatch(&harness, ResolveUsingLeft, cx);
+    let resolved = result_text(&harness, cx);
+    dispatch(&harness, SaveAndClose, cx);
+    press(&harness, "tab", cx);
+    assert_eq!(result_text(&harness, cx), resolved);
+    press(&harness, "tab enter", cx);
+    assert_eq!(finished_results(&harness), vec![MergeResult::Cancel]);
 }

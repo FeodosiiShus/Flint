@@ -1,5 +1,8 @@
+use std::rc::Rc;
+
 use collections::HashSet;
 use editor::{Editor, EditorEvent, MultiBufferOffset};
+use futures::channel::oneshot;
 use git::repository::Branch;
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
@@ -7,12 +10,14 @@ use gpui::{
 };
 use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
 use ui::{
-    Checkbox, DIALOG_METRICS, DialogButton, DialogWidth, Modal, ModalFooter, ModalHeader,
-    prelude::*,
+    Button, ButtonSize, ButtonStyle, Checkbox, DIALOG_METRICS, DialogWidth, Modal, ModalFooter,
+    ModalHeader, prelude::*,
 };
+use ui_input::InputField;
 use workspace::ModalView;
 
 use crate::branch_operations::BranchContext;
+use crate::branch_operations::input_helpers::input_field_editor;
 use crate::branch_operations::ref_suggestions::{
     HighlightMove, MAX_SUGGESTIONS, RefSuggestion, branch_name_candidates, highlighted_suggestion,
     move_highlight, render_suggestion_list, suggest, suggestion_for_tab,
@@ -162,15 +167,15 @@ pub fn caret_after_clean_up(typed: &str, caret: usize) -> usize {
     clean_up_branch_name_on_typing(typed.get(..caret).unwrap_or(typed)).len()
 }
 
-pub(crate) fn branch_name_editor(
+pub(crate) fn branch_name_input(
     initial_name: &str,
     window: &mut Window,
-    cx: &mut Context<Editor>,
-) -> Editor {
-    let mut editor = Editor::single_line(window, cx);
-    editor.set_text(initial_name.to_string(), window, cx);
-    editor.select_all(&Default::default(), window, cx);
-    editor
+    cx: &mut Context<InputField>,
+) -> InputField {
+    let field = InputField::new(window, cx, "").label(BRANCH_NAME_LABEL);
+    field.set_text(initial_name, window, cx);
+    field.editor().select_all(window, cx);
+    field
 }
 
 pub(crate) fn clean_up_typed_name_in_editor(
@@ -193,49 +198,6 @@ pub(crate) fn clean_up_typed_name_in_editor(
     editor.change_selections(Default::default(), window, cx, |selections| {
         selections.select_ranges([caret..caret]);
     });
-}
-
-pub(crate) fn branch_name_row(editor: &Entity<Editor>, cx: &App) -> Div {
-    let colors = cx.theme().colors();
-    h_flex()
-        .w_full()
-        .gap_1p5()
-        .child(
-            div()
-                .flex_none()
-                .debug_selector(|| "BRANCH_NAME_LABEL".into())
-                .child(Label::new(BRANCH_NAME_LABEL)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .debug_selector(|| "BRANCH_NAME_FIELD".into())
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .border_1()
-                .border_color(colors.border)
-                .bg(colors.editor_background)
-                .child(editor.clone()),
-        )
-}
-
-/// Puts `content` under the Branch Name field, where IntelliJ's UI DSL places the cells of a
-/// `row("")`.
-pub(crate) fn under_branch_name_field(content: impl IntoElement) -> Div {
-    h_flex()
-        .w_full()
-        .gap_1p5()
-        .items_start()
-        // An invisible copy of the label takes exactly the width of the label column.
-        .child(
-            div()
-                .flex_none()
-                .invisible()
-                .child(Label::new(BRANCH_NAME_LABEL)),
-        )
-        .child(div().flex_1().min_w_0().child(content))
 }
 
 pub fn clean_up_branch_name_on_apply(name: &str) -> String {
@@ -292,7 +254,8 @@ pub fn validate_branch_name(
 pub fn open(
     context: &BranchContext,
     options: NewBranchDialogOptions,
-    on_submit: impl FnOnce(NewBranchRequest, &mut Window, &mut App) + 'static,
+    on_submit: impl Fn(NewBranchRequest, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>)
+    + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -302,21 +265,25 @@ pub fn open(
     });
 }
 
-type SubmitHandler = Box<dyn FnOnce(NewBranchRequest, &mut Window, &mut App)>;
+type SubmitHandler =
+    Rc<dyn Fn(NewBranchRequest, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>)>;
 
 struct NewBranchDialog {
     title: SharedString,
     confirm_label: SharedString,
     show_checkout_option: bool,
     existing: ExistingBranches,
+    input: Entity<InputField>,
     editor: Entity<Editor>,
     checkout: bool,
     overwrite: bool,
-    on_submit: Option<SubmitHandler>,
+    on_submit: SubmitHandler,
     candidates: Vec<String>,
     suggestions: Vec<RefSuggestion>,
     highlighted: Option<usize>,
     suppressed_text: Option<String>,
+    working: bool,
+    git_error: Option<SharedString>,
     _editor_subscription: Subscription,
 }
 
@@ -324,39 +291,48 @@ impl NewBranchDialog {
     fn new(
         options: NewBranchDialogOptions,
         existing: ExistingBranches,
-        on_submit: impl FnOnce(NewBranchRequest, &mut Window, &mut App) + 'static,
+        on_submit: impl Fn(NewBranchRequest, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>)
+        + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let editor = cx.new(|cx| branch_name_editor(&options.initial_name, window, cx));
+        let input = cx.new(|cx| branch_name_input(&options.initial_name, window, cx));
+        let editor = input_field_editor(input.read(cx));
         let editor_subscription = cx.subscribe_in(
             &editor,
             window,
             |this, editor, event: &EditorEvent, window, cx| {
                 if let EditorEvent::BufferEdited = event {
+                    this.git_error = None;
                     this.clean_up_typed_name(editor, window, cx);
                     this.refresh_suggestions(cx);
+                    this.refresh_error(cx);
                     cx.notify();
                 }
             },
         );
         let candidates = branch_name_candidates(existing.local.iter().map(String::as_str));
         let suppressed_text = Some(clean_up_branch_name_on_typing(&options.initial_name));
-        Self {
+        let mut dialog = Self {
             title: options.title,
             confirm_label: options.confirm_label,
             show_checkout_option: options.show_checkout_option,
             existing,
+            input,
             editor,
             checkout: true,
             overwrite: false,
-            on_submit: Some(Box::new(on_submit)),
+            on_submit: Rc::new(on_submit),
             candidates,
             suggestions: Vec::new(),
             highlighted: None,
             suppressed_text,
+            working: false,
+            git_error: None,
             _editor_subscription: editor_subscription,
-        }
+        };
+        dialog.refresh_error(cx);
+        dialog
     }
 
     fn clean_up_typed_name(
@@ -371,13 +347,24 @@ impl NewBranchDialog {
     }
 
     fn refresh_suggestions(&mut self, cx: &App) {
-        let text = self.editor.read(cx).text(cx);
+        let text = self.input.read(cx).text(cx);
         self.suggestions = if self.suppressed_text.as_deref() == Some(text.as_str()) {
             Vec::new()
         } else {
             suggest(&text, &self.candidates, MAX_SUGGESTIONS)
         };
         self.highlighted = None;
+    }
+
+    fn refresh_error(&mut self, cx: &mut Context<Self>) {
+        let name = self.applied_name(cx);
+        let message = self
+            .problem(cx)
+            .filter(|problem| !matches!(problem, BranchNameProblem::Empty))
+            .map(|problem| SharedString::from(problem.message(&name)))
+            .or_else(|| self.git_error.clone());
+        self.input
+            .update(cx, |input, cx| input.set_error(message, cx));
     }
 
     fn accept_suggestion(
@@ -391,13 +378,11 @@ impl NewBranchDialog {
         }
         self.suggestions.clear();
         self.highlighted = None;
-        self.editor.update(cx, |editor, cx| {
-            editor.set_text(suggestion.text, window, cx);
-            editor.change_selections(Default::default(), window, cx, |selections| {
-                selections.select_ranges([editor::Anchor::Max..editor::Anchor::Max]);
-            });
-        });
-        window.focus(&self.editor.focus_handle(cx), cx);
+        let editor = self.input.read(cx).editor().clone();
+        editor.set_text(&suggestion.text, window, cx);
+        editor.move_selection_to_end(window, cx);
+        window.focus(&self.input.focus_handle(cx), cx);
+        self.refresh_error(cx);
         cx.notify();
     }
 
@@ -467,6 +452,9 @@ impl NewBranchDialog {
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        if self.working {
+            return;
+        }
         if let Some(suggestion) =
             highlighted_suggestion(&self.suggestions, self.highlighted).cloned()
         {
@@ -477,7 +465,7 @@ impl NewBranchDialog {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.problem(cx).is_some() {
+        if self.working || self.problem(cx).is_some() {
             return;
         }
         let name = self.applied_name(cx);
@@ -486,12 +474,40 @@ impl NewBranchDialog {
             checkout: self.checkout || !self.show_checkout_option,
             name,
         };
-        let Some(on_submit) = self.on_submit.take() else {
-            return;
-        };
-        cx.emit(DismissEvent);
-        let app: &mut App = cx;
-        on_submit(request, window, app);
+        let on_submit = self.on_submit.clone();
+        self.working = true;
+        self.git_error = None;
+        self.input.update(cx, |input, cx| {
+            input.set_error(None::<SharedString>, cx);
+            input.set_disabled(true, cx);
+        });
+        let (sender, receiver) = oneshot::channel();
+        {
+            let app: &mut App = cx;
+            on_submit(request, window, app, sender);
+        }
+        cx.spawn(async move |this, cx| {
+            let result = receiver
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("The git operation was cancelled")));
+            this.update(cx, |this, cx| {
+                this.working = false;
+                match result {
+                    Ok(()) => cx.emit(DismissEvent),
+                    Err(error) => {
+                        this.git_error = Some(format!("{error:#}").into());
+                        this.input.update(cx, |input, cx| {
+                            input.set_disabled(false, cx);
+                        });
+                        this.refresh_error(cx);
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 }
 
@@ -501,7 +517,7 @@ impl ModalView for NewBranchDialog {}
 
 impl Focusable for NewBranchDialog {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.editor.focus_handle(cx)
+        self.input.focus_handle(cx)
     }
 }
 
@@ -510,9 +526,7 @@ impl Render for NewBranchDialog {
         let name = self.applied_name(cx);
         let problem = self.problem(cx);
         let overwrite_available = self.existing.has_local(&name);
-        let can_confirm = problem.is_none();
-        let problem_message = problem.map(|problem| problem.message(&name));
-        let has_field_details = !self.suggestions.is_empty() || problem_message.is_some();
+        let can_confirm = !self.working && problem.is_none();
         let suggestion_list = (!self.suggestions.is_empty()).then(|| {
             render_suggestion_list(
                 &self.suggestions,
@@ -541,35 +555,27 @@ impl Render for NewBranchDialog {
                     .child(
                         v_flex()
                             .px(DIALOG_METRICS.padding_x)
-                            .py_2()
-                            .gap_2()
-                            .child(branch_name_row(&self.editor, cx))
-                            .when(has_field_details, |this| {
-                                this.child(under_branch_name_field(
-                                    v_flex().gap_2().children(suggestion_list).children(
-                                        problem_message.map(|message| {
-                                            Label::new(message)
-                                                .color(Color::Error)
-                                                .size(LabelSize::Small)
-                                        }),
-                                    ),
-                                ))
-                            })
-                            .child(under_branch_name_field(
+                            .gap(px(12.))
+                            .child(self.input.clone())
+                            .children(suggestion_list)
+                            .child(
                                 h_flex()
-                                    .flex_wrap()
-                                    .gap_x_4()
-                                    .gap_y_2()
+                                    .flex_none()
+                                    .gap(px(20.))
+                                    .items_center()
                                     .when(self.show_checkout_option, |this| {
                                         this.child(
-                                            div()
+                                            h_flex()
                                                 .debug_selector(|| "NEW_BRANCH_CHECKOUT".into())
+                                                .h(px(28.))
+                                                .items_center()
                                                 .child(
                                                     Checkbox::new(
                                                         "new-branch-checkout",
                                                         self.checkout.into(),
                                                     )
                                                     .label("Checkout branch")
+                                                    .disabled(self.working)
                                                     .on_click(cx.listener(
                                                         |this, state: &ToggleState, _, cx| {
                                                             this.checkout = state.selected();
@@ -580,36 +586,42 @@ impl Render for NewBranchDialog {
                                         )
                                     })
                                     .child(
-                                        div()
+                                        h_flex()
                                             .debug_selector(|| "NEW_BRANCH_OVERWRITE".into())
+                                            .h(px(28.))
+                                            .items_center()
                                             .child(
                                                 Checkbox::new(
                                                     "new-branch-overwrite",
                                                     (self.overwrite && overwrite_available).into(),
                                                 )
                                                 .label("Overwrite existing branch")
-                                                .disabled(!overwrite_available)
+                                                .disabled(!overwrite_available || self.working)
                                                 .on_click(cx.listener(
                                                     |this, state: &ToggleState, _, cx| {
                                                         this.overwrite = state.selected();
+                                                        this.refresh_error(cx);
                                                         cx.notify();
                                                     },
                                                 )),
                                             ),
                                     ),
-                            )),
+                            ),
                     )
                     .footer(
                         ModalFooter::new()
                             .end_button(
-                                DialogButton::new("new-branch-cancel", "Cancel")
-                                    .default_button(false)
+                                Button::new("new-branch-cancel", "Cancel")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Secondary)
                                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                             )
                             .end_button(
-                                DialogButton::new("new-branch-confirm", self.confirm_label.clone())
-                                    .default_button(true)
+                                Button::new("new-branch-confirm", self.confirm_label.clone())
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Primary)
                                     .disabled(!can_confirm)
+                                    .loading(self.working)
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.submit(window, cx)),
                                     ),
@@ -659,7 +671,13 @@ mod tests {
             show_checkout_option: true,
         };
         cx.add_window_view(|window, cx| {
-            NewBranchDialog::new(options, existing(&["main"], &[]), |_, _, _| {}, window, cx)
+            NewBranchDialog::new(
+                options,
+                existing(&["main"], &[]),
+                |_, _, _, _| {},
+                window,
+                cx,
+            )
         })
     }
 
@@ -773,24 +791,23 @@ mod tests {
 
     #[gpui::test]
     fn branch_name_editors_start_with_the_whole_name_selected(cx: &mut TestAppContext) {
-        init_test(cx);
-        let (editor, cx) =
-            cx.add_window_view(|window, cx| branch_name_editor("feature", window, cx));
+        let (dialog, cx) = open_dialog(cx, "feature");
+        let editor = dialog.read_with(cx, |dialog, _| dialog.editor.clone());
         editor.update_in(cx, |editor, window, cx| editor.insert("topic", window, cx));
         assert_eq!(text_and_caret(&editor, cx), ("topic".to_string(), 5));
     }
 
     #[gpui::test]
-    fn the_branch_name_label_sits_left_of_the_field_with_the_options_in_one_row_below(
+    fn the_branch_name_label_sits_over_the_field_with_the_options_in_one_row_below(
         cx: &mut TestAppContext,
     ) {
         let (_dialog, cx) = open_dialog(cx, "feature");
         cx.run_until_parked();
         let label = cx
-            .debug_bounds("BRANCH_NAME_LABEL")
+            .debug_bounds("INPUT_FIELD_LABEL")
             .expect("the label is painted");
         let field = cx
-            .debug_bounds("BRANCH_NAME_FIELD")
+            .debug_bounds("INPUT_FIELD")
             .expect("the field is painted");
         let checkout = cx
             .debug_bounds("NEW_BRANCH_CHECKOUT")
@@ -799,11 +816,11 @@ mod tests {
             .debug_bounds("NEW_BRANCH_OVERWRITE")
             .expect("the overwrite option is painted");
 
-        assert!(label.right() <= field.left(), "{label:?} vs {field:?}");
         assert!(
-            label.top() >= field.top() && label.bottom() <= field.bottom(),
-            "the label shares the row of the field: {label:?} vs {field:?}"
+            f32::from(label.left() - field.left()).abs() < 0.5,
+            "the label starts above the field: {label:?} vs {field:?}"
         );
+        assert!(label.bottom() <= field.top(), "{label:?} vs {field:?}");
         assert!(checkout.top() >= field.bottom());
         assert_eq!(
             checkout.top(),
@@ -815,6 +832,26 @@ mod tests {
             f32::from(checkout.left() - field.left()).abs() < 0.5,
             "the options start under the field: {checkout:?} vs {field:?}"
         );
+    }
+
+    #[gpui::test]
+    fn an_empty_branch_name_shows_no_error(cx: &mut TestAppContext) {
+        let (_empty, cx) = open_dialog(cx, "");
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("INPUT_FIELD_ERROR"), None);
+    }
+
+    #[gpui::test]
+    fn a_taken_branch_name_shows_the_error_below_the_field(cx: &mut TestAppContext) {
+        let (_taken, cx) = open_dialog(cx, "main");
+        cx.run_until_parked();
+        let field = cx
+            .debug_bounds("INPUT_FIELD")
+            .expect("the field is painted");
+        let error = cx
+            .debug_bounds("INPUT_FIELD_ERROR")
+            .expect("the error is painted");
+        assert!(error.top() >= field.bottom(), "{error:?} vs {field:?}");
     }
 
     #[test]
@@ -924,3 +961,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod working_tests;

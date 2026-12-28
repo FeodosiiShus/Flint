@@ -45,10 +45,7 @@ where
             trigger,
             tooltip,
             handle: None,
-            offset: Some(Point {
-                x: px(0.0),
-                y: px(-2.0),
-            }),
+            offset: None,
             anchor,
         }
     }

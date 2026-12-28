@@ -2,7 +2,7 @@ use gpui::{
     AnyView, App, DismissEvent, Entity, EventEmitter, FocusHandle, Global, ManagedView,
     MouseButton, Point, Subscription, WeakFocusHandle, anchored,
 };
-use ui::{SurfaceMotion, SurfacePresence, prelude::*};
+use ui::{SurfaceMotion, SurfacePresence, prelude::*, scrim_color};
 
 #[derive(Debug)]
 pub enum DismissDecision {
@@ -456,8 +456,6 @@ impl ModalPlacement<'_> {
         );
         // The wash fades with the modal but stays where it is: it covers the whole window.
         let wash = self.fade_out_background.then(|| {
-            let mut background = cx.theme().colors().elevated_surface_background;
-            background.fade_out(0.2);
             self.presence.present(
                 "modal-wash",
                 SurfaceMotion {
@@ -465,7 +463,7 @@ impl ModalPlacement<'_> {
                     ..motion
                 },
                 self.ready,
-                div().absolute().size_full().inset_0().bg(background),
+                div().absolute().size_full().inset_0().bg(scrim_color(cx)),
                 cx,
             )
         });
@@ -484,7 +482,7 @@ impl ModalPlacement<'_> {
                 .into_any_element(),
             None => v_flex()
                 .h(px(0.0))
-                .top_20()
+                .top(DIALOG_TOP_OFFSET)
                 .items_center()
                 .when_some(focus_handle, |this, focus_handle| {
                     this.track_focus(focus_handle)

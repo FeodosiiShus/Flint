@@ -3,21 +3,21 @@ use std::collections::HashMap;
 use chrono::{DateTime, Datelike as _, Local, NaiveDate, TimeDelta, Utc};
 use editor::{Editor, EditorEvent};
 use gpui::{
-    App, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable, KeyContext, ListAlignment,
-    ListState, Render, SharedString, Subscription, Task, Window, list,
+    Action, App, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable, KeyContext,
+    ListAlignment, ListState, Render, SharedString, Subscription, Task, Window, list,
 };
 use menu::{Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use ui::{
-    CloseButton, CloseButtonSize, ContextMenu, ScrollAxes, Scrollbars, Tooltip, WithScrollbar as _,
-    prelude::*, right_click_menu,
+    CloseButton, CloseButtonSize, ContextMenu, ContextMenuEntry, ScrollAxes, Scrollbars, Tooltip,
+    WithScrollbar as _, prelude::*, right_click_menu,
 };
 use zed_actions::editor::{MoveDown, MoveUp};
 
 use crate::{
     ArchiveSelectedSession, DeleteSelectedSession, RestoreSelectedSession, folder_name,
     sidebar::{
-        SessionSummary, format_timestamp, fuzzy_match_positions, row_fills, search_field,
-        session_item, splice_changed_items,
+        SIDE_INSET, SessionSummary, format_timestamp, fuzzy_match_positions, row_fills,
+        search_field, session_item, splice_changed_items, turning_ring,
     },
     thread_store::{ThreadId, ThreadStore},
 };
@@ -78,6 +78,7 @@ struct HistoryRow {
 enum HistoryItem {
     Bucket(TimeBucket),
     InConversations,
+    ReadingConversations,
     Session(Box<HistoryRow>),
 }
 
@@ -85,6 +86,7 @@ enum HistoryItem {
 enum ItemId {
     Bucket(TimeBucket),
     InConversations,
+    ReadingConversations,
     /// The flag tells whether an excerpt makes the row taller.
     Session(ThreadId, bool),
 }
@@ -94,13 +96,14 @@ impl HistoryItem {
         match self {
             Self::Bucket(bucket) => ItemId::Bucket(*bucket),
             Self::InConversations => ItemId::InConversations,
+            Self::ReadingConversations => ItemId::ReadingConversations,
             Self::Session(row) => ItemId::Session(row.summary.id, row.excerpt.is_some()),
         }
     }
 
     fn session(&self) -> Option<&HistoryRow> {
         match self {
-            Self::Bucket(_) | Self::InConversations => None,
+            Self::Bucket(_) | Self::InConversations | Self::ReadingConversations => None,
             Self::Session(row) => Some(row),
         }
     }
@@ -123,6 +126,7 @@ pub(crate) struct HistoryView {
     store: Entity<ThreadStore>,
     list_state: ListState,
     items: Vec<HistoryItem>,
+    active_session: Option<ThreadId>,
     selection: Option<ThreadId>,
     hovered_session: Option<ThreadId>,
     problem: Option<SharedString>,
@@ -147,12 +151,13 @@ impl Focusable for HistoryView {
 impl HistoryView {
     pub(crate) fn new(
         store: &Entity<ThreadStore>,
+        active_session: Option<ThreadId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let filter_editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Search history…", window, cx);
+            editor.set_placeholder_text("Search sessions", window, cx);
             editor
         });
         let subscriptions = [
@@ -184,6 +189,7 @@ impl HistoryView {
             store: store.clone(),
             list_state: ListState::new(0, ListAlignment::Top, LIST_OVERDRAW),
             items: Vec::new(),
+            active_session,
             selection: None,
             hovered_session: None,
             problem: None,
@@ -195,6 +201,17 @@ impl HistoryView {
         };
         this.update_items(cx);
         this
+    }
+
+    pub(crate) fn set_active_session(
+        &mut self,
+        active_session: Option<ThreadId>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_session != active_session {
+            self.active_session = active_session;
+            cx.notify();
+        }
     }
 
     fn update_items(&mut self, cx: &mut Context<Self>) {
@@ -257,6 +274,9 @@ impl HistoryView {
             items.push(HistoryItem::InConversations);
             items.extend(found_in_text.into_iter().map(HistoryItem::Session));
         }
+        if self.text_search.is_some() {
+            items.push(HistoryItem::ReadingConversations);
+        }
         self.items = items;
         let ids = self.items.iter().map(HistoryItem::id).collect::<Vec<_>>();
         splice_changed_items(&self.list_state, &previous_ids, &ids);
@@ -272,12 +292,18 @@ impl HistoryView {
                 .map(|(_, id)| id);
         }
         // While a search runs, what was said about the previous one stays.
-        if !self.items.is_empty() {
+        if self.has_rows() {
             self.says_nothing_found = false;
         } else if self.text_search.is_none() {
             self.says_nothing_found = true;
         }
         cx.notify();
+    }
+
+    fn has_rows(&self) -> bool {
+        self.items
+            .iter()
+            .any(|item| !matches!(item, HistoryItem::ReadingConversations))
     }
 
     pub(crate) fn refresh_timestamps(&mut self, now: DateTime<Utc>, cx: &mut Context<Self>) {
@@ -473,6 +499,7 @@ impl HistoryView {
         match self.items.get(index) {
             Some(HistoryItem::Bucket(bucket)) => heading(bucket.label()),
             Some(HistoryItem::InConversations) => heading("In Conversations"),
+            Some(HistoryItem::ReadingConversations) => reading_conversations(),
             Some(HistoryItem::Session(row)) => self.render_session(row, window, cx),
             None => Empty.into_any_element(),
         }
@@ -490,26 +517,40 @@ impl HistoryView {
             let open = history.clone();
             let move_session = history.clone();
             let delete = history.clone();
-            let (move_label, move_event) = if is_archived {
-                ("Restore", HistoryEvent::Restore(id))
-            } else {
-                ("Archive", HistoryEvent::Archive(id))
-            };
-            menu.entry("Open", None, move |_, cx| {
+            let (move_label, move_event, move_action): (&str, HistoryEvent, Box<dyn Action>) =
+                if is_archived {
+                    (
+                        "Restore",
+                        HistoryEvent::Restore(id),
+                        Box::new(RestoreSelectedSession),
+                    )
+                } else {
+                    (
+                        "Archive",
+                        HistoryEvent::Archive(id),
+                        Box::new(ArchiveSelectedSession),
+                    )
+                };
+            menu.entry("Open", Some(Box::new(Confirm)), move |_, cx| {
                 open.update(cx, |this, cx| this.request(HistoryEvent::Open(id), cx))
                     .ok();
             })
-            .entry(move_label, None, move |_, cx| {
+            .entry(move_label, Some(move_action), move |_, cx| {
                 move_session
                     .update(cx, |this, cx| this.request(move_event, cx))
                     .ok();
             })
             .separator()
-            .entry("Delete", None, move |_, cx| {
-                delete
-                    .update(cx, |this, cx| this.request(HistoryEvent::Delete(id), cx))
-                    .ok();
-            })
+            .item(
+                ContextMenuEntry::new("Delete")
+                    .action(Box::new(DeleteSelectedSession))
+                    .handler(move |_, cx| {
+                        delete
+                            .update(cx, |this, cx| this.request(HistoryEvent::Delete(id), cx))
+                            .ok();
+                    })
+                    .danger(),
+            )
         })
     }
 
@@ -523,6 +564,7 @@ impl HistoryView {
         let is_hovered = self.hovered_session == Some(id);
         let has_keyboard_cursor =
             self.selection == Some(id) && self.focus_handle.contains_focused(window, cx);
+        let is_active = self.active_session == Some(id);
         let item = session_item(id.element("agents-history-item"), &row.summary, Vec::new())
             .fills(row_fills(cx))
             .project_name(row.project_name.clone())
@@ -533,6 +575,10 @@ impl HistoryView {
             })
             .when(row.is_archived, |this| {
                 this.archived(true).title_label_color(Color::Muted)
+            })
+            .selected(is_active)
+            .when(is_active, |this| {
+                this.title_label_color(Color::Custom(ui::strong_text(cx)))
             })
             .focused(has_keyboard_cursor)
             .hovered(is_hovered)
@@ -551,14 +597,14 @@ impl HistoryView {
         let history = cx.weak_entity();
         let is_archived = row.is_archived;
         div()
-            .px_2()
-            .pb_px()
+            .px(SIDE_INSET)
+            .pb(px(2.))
             .child(
                 right_click_menu(SharedString::from(format!("agents-history-row-menu-{id}")))
-                    .trigger(move |_, _, _| {
+                    .trigger(move |menu_open, _, _| {
                         div()
                             .debug_selector(move || format!("agents-history-row-{id}"))
-                            .child(item)
+                            .child(item.menu_open(menu_open))
                     })
                     .maybe_menu(move |window, cx| {
                         history
@@ -579,19 +625,17 @@ impl HistoryView {
             div()
                 .debug_selector(move || format!("agents-history-restore-{id}"))
                 .child(
-                    IconButton::new(
-                        id.element("restore-agent-session"),
-                        IconName::GenericRestore,
-                    )
-                    .icon_size(IconSize::Small)
-                    .tooltip(Tooltip::for_action_title_in(
-                        "Restore Session",
-                        &RestoreSelectedSession,
-                        &self.focus_handle,
-                    ))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.request(HistoryEvent::Restore(id), cx)
-                    })),
+                    IconButton::new(id.element("restore-agent-session"), IconName::Undo)
+                        .icon_size(IconSize::Small)
+                        .icon_color(Color::Muted)
+                        .tooltip(Tooltip::for_action_title_in(
+                            "Restore Session",
+                            &RestoreSelectedSession,
+                            &self.focus_handle,
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.request(HistoryEvent::Restore(id), cx)
+                        })),
                 )
         } else {
             div()
@@ -602,6 +646,7 @@ impl HistoryView {
                         IconName::Archive,
                     )
                     .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
                     .tooltip(Tooltip::for_action_title_in(
                         "Archive Session",
                         &ArchiveSelectedSession,
@@ -612,12 +657,13 @@ impl HistoryView {
                     })),
                 )
         };
-        h_flex().gap_0p5().child(move_button).child(
+        h_flex().gap(px(2.)).child(move_button).child(
             div()
                 .debug_selector(move || format!("agents-history-delete-{id}"))
                 .child(
                     IconButton::new(id.element("delete-agent-session"), IconName::Trash)
                         .icon_size(IconSize::Small)
+                        .icon_color(Color::Muted)
                         .tooltip(Tooltip::for_action_title_in(
                             "Delete Session",
                             &DeleteSelectedSession,
@@ -635,15 +681,16 @@ impl HistoryView {
         Some(
             h_flex()
                 .debug_selector(|| "agents-history-problem".into())
+                .w_full()
                 .flex_none()
                 .items_start()
-                .px_3()
-                .py_2()
-                .gap_1p5()
+                .px(px(12.))
+                .py(px(8.))
+                .gap(px(8.))
                 .child(
                     Icon::new(IconName::Warning)
-                        .size(IconSize::Small)
-                        .color(Color::Warning),
+                        .size(IconSize::Medium)
+                        .color(ui::waiting_color(cx)),
                 )
                 .child(
                     div()
@@ -666,10 +713,34 @@ impl HistoryView {
 fn heading(label: &'static str) -> AnyElement {
     div()
         .w_full()
-        .px_4()
-        .pt_2()
-        .pb_1()
-        .child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
+        .h(px(34.))
+        .px(px(12.))
+        .pt(px(10.))
+        .flex()
+        .items_center()
+        .child(
+            Label::new(label)
+                .size(LabelSize::Small)
+                .color(Color::Placeholder),
+        )
+        .into_any_element()
+}
+
+fn reading_conversations() -> AnyElement {
+    h_flex()
+        .debug_selector(|| "agents-history-reading".into())
+        .w_full()
+        .h(px(34.))
+        .px(px(12.))
+        .pt(px(10.))
+        .items_center()
+        .gap(px(8.))
+        .child(
+            Label::new("In Conversations")
+                .size(LabelSize::Small)
+                .color(Color::Placeholder),
+        )
+        .child(turning_ring())
         .into_any_element()
 }
 
@@ -680,7 +751,7 @@ impl Render for HistoryView {
             .tooltip(Tooltip::text("Clear Search"))
             .on_click(cx.listener(|this, _, window, cx| this.clear_filter(window, cx)));
         let shows_message =
-            self.items.is_empty() && (!self.has_filter_query(cx) || self.says_nothing_found);
+            !self.has_rows() && (!self.has_filter_query(cx) || self.says_nothing_found);
         let message = shows_message.then(|| {
             if self.has_filter_query(cx) {
                 "No sessions match your search."
@@ -708,6 +779,7 @@ impl Render for HistoryView {
             .min_h_0()
             .child(
                 search_field(&self.filter_editor, Some(clear), window, cx)
+                    .mx(SIDE_INSET)
                     .debug_selector(|| "agents-history-filter".into()),
             )
             .child(
@@ -719,7 +791,7 @@ impl Render for HistoryView {
                     .child(
                         list(self.list_state.clone(), cx.processor(Self::render_item))
                             .size_full()
-                            .pb_2(),
+                            .pb(px(8.)),
                     )
                     .children(message.map(|message| {
                         div()
@@ -728,7 +800,8 @@ impl Render for HistoryView {
                             .top_0()
                             .left_0()
                             .w_full()
-                            .p_4()
+                            .px(px(12.))
+                            .pt(px(16.))
                             .child(
                                 Label::new(message)
                                     .size(LabelSize::Small)
@@ -761,7 +834,7 @@ impl HistoryView {
     }
 
     fn says_nothing_found(&self) -> bool {
-        self.items.is_empty() && self.says_nothing_found
+        !self.has_rows() && self.says_nothing_found
     }
 }
 

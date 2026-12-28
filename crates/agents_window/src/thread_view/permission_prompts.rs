@@ -13,7 +13,6 @@ use gpui::{
     Action, AnyElement, App, Bounds, ClickEvent, Context, Entity, Pixels, ScrollHandle, actions,
     canvas,
 };
-use theme::ActiveTheme as _;
 use ui::{ButtonCommon as _, GLASS_RADIUS_MEDIUM, KeyBinding, Tooltip, prelude::*};
 
 use super::named;
@@ -274,14 +273,13 @@ impl PermissionPrompts {
             } else if is_primary {
                 accepting.insert(0, button);
             } else {
-                let begins_after_refusals = refusals_first && accepting.is_empty();
-                accepting.push(button.when(begins_after_refusals, |button| button.ml_1()));
+                accepting.push(button);
             }
         }
         let v_flex = v_flex()
             .w_full()
             .min_w_0()
-            .gap_2()
+            .gap(px(8.))
             .children(Self::render_consent(this, index, permission, cx));
         let actions = answer_row();
         if refusals_first {
@@ -322,7 +320,7 @@ impl PermissionPrompts {
             h_flex()
                 .w_full()
                 .min_w_0()
-                .gap_2()
+                .gap(px(8.))
                 .child(div().flex_1().min_w_0().children(subject.map(|subject| {
                     Label::new(subject)
                         .size(LabelSize::Small)
@@ -351,7 +349,8 @@ impl PermissionPrompts {
             ("kiro-consent-scope", index),
             format!("Always: {}", scope.label()),
         )
-        .size(ButtonSize::Compact)
+        .style(ButtonStyle::Ghost)
+        .size(ButtonSize::Medium)
         .label_size(LabelSize::Small)
         .color(Color::Muted)
         .end_icon(
@@ -382,7 +381,7 @@ pub(super) enum AnswerWeight {
 }
 
 pub(super) fn answer_row() -> Div {
-    h_flex().w_full().min_w_0().flex_wrap().gap_2()
+    h_flex().w_full().min_w_0().flex_wrap().gap(px(8.))
 }
 
 /// An answer to a question of the agent. Only the primary one is filled and shows its key; the
@@ -396,62 +395,40 @@ pub(super) fn answer_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
-    if weight != AnswerWeight::Primary {
-        let tooltip_action = action.map(|action| action.boxed_clone());
-        let tooltip_name = description.clone().unwrap_or_else(|| name.clone());
-        return Button::new(id, name)
-            .style(if weight == AnswerWeight::Refusing {
-                ButtonStyle::Subtle
-            } else {
-                ButtonStyle::Filled
-            })
-            .when(weight == AnswerWeight::Refusing, |button| {
-                button.color(Color::Muted)
-            })
-            .size(ButtonSize::Medium)
-            .corner_radius(GLASS_RADIUS_MEDIUM)
-            .truncate(true)
-            .when(weight == AnswerWeight::Refusing, |button| {
-                button.natural_width()
-            })
-            .when(
-                tooltip_action.is_some() || description.is_some(),
-                |button| match tooltip_action {
-                    Some(action) => button.tooltip(move |_, cx| {
-                        Tooltip::for_action(tooltip_name.clone(), action.as_ref(), cx)
-                    }),
-                    None => button.tooltip(Tooltip::text(tooltip_name)),
-                },
-            )
-            .on_click(on_click)
-            .into_any_element();
-    }
-    let on_accent = Color::Custom(gpui::white().opacity(0.7));
-    // No button style fills with the solid accent, so the fill is behind the button.
-    div()
-        .max_w_full()
-        .min_w_0()
-        .rounded(GLASS_RADIUS_MEDIUM)
-        .bg(cx.theme().colors().text_accent)
-        .hover(|style| style.opacity(0.9))
-        .child(
-            Button::new(id, name)
-                .style(ButtonStyle::Transparent)
-                .size(ButtonSize::Medium)
-                .corner_radius(GLASS_RADIUS_MEDIUM)
-                .color(Color::Custom(gpui::white()))
-                .truncate(true)
-                .key_binding(action.map(|action| {
-                    KeyBinding::for_action(action, cx)
-                        .size(rems(0.75))
-                        .color(on_accent)
-                }))
-                .when_some(description, |button, description| {
-                    button.tooltip(Tooltip::text(description))
-                })
-                .on_click(on_click),
+    let tooltip_action = action.map(|action| action.boxed_clone());
+    let tooltip_name = description.clone().unwrap_or_else(|| name.clone());
+    let button = Button::new(id, name)
+        .style(match weight {
+            AnswerWeight::Primary => ButtonStyle::Primary,
+            AnswerWeight::Other => ButtonStyle::Secondary,
+            AnswerWeight::Refusing => ButtonStyle::Ghost,
+        })
+        .when(weight == AnswerWeight::Refusing, |button| {
+            button.color(Color::Muted)
+        })
+        .size(ButtonSize::Medium)
+        .truncate(true)
+        .when(weight == AnswerWeight::Refusing, |button| {
+            button.natural_width()
+        })
+        .when(
+            tooltip_action.is_some() || description.is_some(),
+            |button| match tooltip_action {
+                Some(action) => button.tooltip(move |_, cx| {
+                    Tooltip::for_action(tooltip_name.clone(), action.as_ref(), cx)
+                }),
+                None => button.tooltip(Tooltip::text(tooltip_name)),
+            },
         )
-        .into_any_element()
+        .when(weight == AnswerWeight::Primary, |button| {
+            button.key_binding(action.map(|action| {
+                KeyBinding::for_action(action, cx)
+                    .size(px(12.))
+                    .color(Color::Custom(gpui::white().opacity(0.7)))
+            }))
+        })
+        .on_click(on_click);
+    button.into_any_element()
 }
 
 /// What `asker` wants to do with a tool of this kind, as the title of the question.
@@ -487,10 +464,10 @@ pub(super) fn question_header(title: SharedString, trailing: Option<AnyElement>,
     h_flex()
         .w_full()
         .min_w_0()
-        .gap_2()
+        .gap(px(8.))
         .child(
             Icon::new(IconName::Warning)
-                .size(IconSize::Small)
+                .size(IconSize::Medium)
                 .color(ui::waiting_color(cx)),
         )
         .child(
@@ -500,9 +477,8 @@ pub(super) fn question_header(title: SharedString, trailing: Option<AnyElement>,
                 .debug_selector(|| "question-title".into())
                 .child(
                     Label::new(title)
-                        .size(LabelSize::Custom(rems_from_px(15_f32)))
-                        .color(design::question_title_color(cx))
-                        .truncate(),
+                        .size(LabelSize::Custom(rems(1.)))
+                        .color(design::question_title_color(cx)),
                 ),
         )
         .children(trailing)
@@ -513,11 +489,11 @@ pub(super) fn command_box(text: SharedString, cx: &App) -> Div {
     div()
         .w_full()
         .min_w_0()
-        .px_3()
-        .py(px(9.))
+        .px(px(12.))
+        .py(px(8.))
         .rounded(GLASS_RADIUS_MEDIUM)
         .bg(design::question_code_fill(cx))
-        .agent_text(AgentText::Output, cx)
+        .agent_text(AgentText::Code, cx)
         .child(text)
 }
 

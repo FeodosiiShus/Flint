@@ -11,20 +11,19 @@ use std::{
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FollowMode, FontWeight, ListAlignment,
-    ListState, SharedString, Subscription, Task, Window, list, px,
+    ListState, Role, SharedString, Subscription, Task, Window, list, px,
 };
 use markdown::Markdown;
-use theme::ActiveTheme as _;
-use ui::{ContextMenu, GLASS_RADIUS_SMALL, Tooltip, prelude::*, right_click_menu};
+use ui::{ContextMenu, ListItem, Tooltip, prelude::*, right_click_menu};
 
 use super::{
     format::{format_duration, subagent_model_line, subagent_stats, thought_preview},
     named,
     timeline::{
         CardPart, EntryKey, TIMELINE_OVERDRAW, Timeline, TimelineEvent, activity_line, on_rail,
-        tool_detail,
+        render_progress, state_icon, tool_detail,
     },
-    tool_body::{ToolLook, render_sections},
+    tool_body::{ToolLook, render_sections, tool_running},
 };
 use crate::{
     StopTurn, design,
@@ -94,7 +93,7 @@ impl SubagentState {
 
     pub(super) fn icon(self) -> (IconName, Color) {
         match self {
-            Self::Pending => (IconName::Circle, Color::Muted),
+            Self::Pending => (IconName::TodoPending, Color::Placeholder),
             Self::Running => (IconName::ArrowCircle, Color::Accent),
             Self::NeedsInput => (IconName::Warning, Color::Warning),
             Self::Completed => (IconName::Check, Color::Success),
@@ -159,6 +158,14 @@ fn child_model_line(child: &ChildSession) -> Option<String> {
         Some(model) => format!("{model} · thinking {effort}"),
         None => format!("thinking {effort}"),
     })
+}
+
+fn subagent_header_model(subagent: &Subagent) -> Option<SharedString> {
+    let badge = model_badge(subagent)?;
+    let line = subagent_model_line(subagent)?;
+    let mut parts = line.split(" · ").map(str::to_owned).collect::<Vec<_>>();
+    parts[0] = badge.to_string();
+    Some(parts.join(" · ").into())
 }
 
 fn child_time(child: &ChildSession, now: Instant) -> Option<Duration> {
@@ -457,24 +464,6 @@ pub(crate) fn child_summary(child: &ChildSession, elapsed: Duration) -> String {
 }
 
 impl Timeline {
-    fn state_icon(&self, state: SubagentState, cx: &Context<Self>) -> AnyElement {
-        let (icon, color) = state.icon();
-        match state {
-            SubagentState::Running => self
-                .pulses
-                .icon(icon, IconSize::Small, color, cx)
-                .into_any_element(),
-            SubagentState::Pending
-            | SubagentState::NeedsInput
-            | SubagentState::Completed
-            | SubagentState::Failed
-            | SubagentState::Stopped => div()
-                .flex_none()
-                .child(Icon::new(icon).size(IconSize::Small).color(color))
-                .into_any_element(),
-        }
-    }
-
     pub(super) fn render_child_session(
         &self,
         index: usize,
@@ -489,44 +478,53 @@ impl Timeline {
         let now = cx.background_executor().now();
         let summary = child_summary(child, now.saturating_duration_since(child.started));
         let selector = format!("thread-child-{index}-{}", child.id);
-        h_flex()
-            .id(SharedString::from(format!("subagent-line-{}", child.id)))
-            .debug_selector(move || selector)
-            .w_full()
-            .min_w_0()
-            .gap_2()
-            .rounded(GLASS_RADIUS_SMALL)
-            .cursor_pointer()
-            .hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
-            .child(self.state_icon(SubagentState::of_child(thread, child), cx))
-            .child(
-                div().min_w_0().child(
-                    Label::new(child.label())
-                        .size(LabelSize::Default)
-                        .truncate(),
+        let state = SubagentState::of_child(thread, child);
+        named(
+            selector,
+            ListItem::new(SharedString::from(format!("subagent-line-{}", child.id)))
+                .rounded()
+                .horizontal_padding(px(8.), px(8.))
+                .tab_index(0isize)
+                .aria_role(Role::ListItem)
+                .aria_label(child.label())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_subagent(key.clone(), window, cx)
+                }))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(8.))
+                        .child(state_icon(state, &self.pulses, cx))
+                        .child(
+                            div().min_w_0().child(
+                                Label::new(child.label())
+                                    .size(LabelSize::Default)
+                                    .truncate(),
+                            ),
+                        )
+                        .when_some(child_role(child), |this, role| {
+                            this.child(
+                                div().min_w_0().child(
+                                    Label::new(role)
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted)
+                                        .truncate(),
+                                ),
+                            )
+                        })
+                        .child(div().flex_1())
+                        .child(tool_detail(summary.into()))
+                        .child(
+                            Icon::new(IconName::ChevronRight)
+                                .size(IconSize::Medium)
+                                .color(Color::Placeholder),
+                        ),
                 ),
-            )
-            .when_some(child_role(child), |this, role| {
-                this.child(
-                    div().min_w_0().child(
-                        Label::new(role)
-                            .size(LabelSize::Small)
-                            .color(Color::Muted)
-                            .truncate(),
-                    ),
-                )
-            })
-            .child(div().flex_1())
-            .child(tool_detail(summary.into()))
-            .child(
-                Icon::new(IconName::ChevronRight)
-                    .size(IconSize::Small)
-                    .color(Color::Placeholder),
-            )
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.open_subagent(key.clone(), window, cx)),
-            )
-            .into_any_element()
+        )
+        .min_w_0()
+        .mx(px(-8.))
+        .into_any_element()
     }
 
     pub(super) fn opened_subagent_is_running(&self, cx: &App) -> bool {
@@ -796,7 +794,7 @@ impl Timeline {
         let subject = Subject::find(thread, &opened.key)?;
         let now = cx.background_executor().now();
         let state = subject.state(thread);
-        let (name, role, model, numbers, model_line, is_fallback, stop) = match &subject {
+        let (name, role, model, numbers, is_fallback, stop) = match &subject {
             Subject::Child(child) => {
                 let stop = (child.is_running() && child.can_cancel).then(|| {
                     let weak_thread = self.thread.downgrade();
@@ -807,6 +805,7 @@ impl Timeline {
                             SharedString::from(format!("stop-subagent-{child_id}")),
                             IconName::Stop,
                         )
+                        .size(ButtonSize::Medium)
                         .icon_size(IconSize::Small)
                         .icon_color(Color::Error)
                         .aria_label("Stop this subagent")
@@ -818,12 +817,14 @@ impl Timeline {
                         }),
                     )
                 });
+                let model = child_model_line(child)
+                    .map(SharedString::from)
+                    .or_else(|| child.model.clone());
                 (
                     child.label(),
                     child_role(child),
-                    child.model.clone(),
+                    model,
                     child_summary(child, now.saturating_duration_since(child.started)),
-                    child_model_line(child),
                     false,
                     stop,
                 )
@@ -835,9 +836,8 @@ impl Timeline {
                 (
                     subagent_name(subagent),
                     subagent_role(subagent),
-                    model_badge(subagent),
+                    subagent_header_model(subagent),
                     subagent_stats(&timed),
-                    subagent_model_line(subagent),
                     subagent.model_is_fallback,
                     None,
                 )
@@ -857,84 +857,60 @@ impl Timeline {
         let back = named(
             "subagent-back",
             IconButton::new("subagent-back", IconName::ArrowLeft)
-                .icon_size(IconSize::Small)
+                .size(ButtonSize::Medium)
+                .icon_size(IconSize::Medium)
                 .aria_label("Back")
                 .tooltip(Tooltip::text("Back to the conversation"))
                 .on_click(cx.listener(|this, _, _, cx| this.close_subagent(cx))),
         );
         Some(
-            div()
+            h_flex()
                 .flex_none()
                 .w_full()
                 .min_w_0()
-                .px(design::COLUMN_MARGIN)
+                .justify_center()
+                .border_b_1()
+                .border_color(ui::separator_color(cx))
+                .debug_selector(|| "subagent-header".into())
                 .child(
-                    v_flex()
-                        .mx_auto()
+                    h_flex()
                         .w_full()
                         .min_w_0()
                         .max_w(design::COLUMN_WIDTH)
-                        .px(design::COLUMN_INSET)
-                        .py_2()
-                        .gap_1()
-                        .border_b_1()
-                        .border_color(cx.theme().colors().border_variant)
-                        .debug_selector(|| "subagent-header".into())
+                        .h(px(44.))
+                        .px(px(8.))
+                        .gap(px(8.))
+                        .items_center()
+                        .child(back)
+                        .child(state_icon(state, &self.pulses, cx))
                         .child(
-                            h_flex()
-                                .w_full()
+                            div()
                                 .min_w_0()
-                                .flex_wrap()
-                                .gap_2()
-                                .items_center()
-                                .child(back)
-                                .child(self.state_icon(state, cx))
+                                .debug_selector(|| "subagent-name".into())
                                 .child(
-                                    div()
-                                        .min_w_0()
-                                        .debug_selector(|| "subagent-name".into())
-                                        .child(
-                                            Label::new(name)
-                                                .size(LabelSize::Default)
-                                                .weight(FontWeight::SEMIBOLD)
-                                                .truncate(),
-                                        ),
-                                )
-                                .children(
-                                    role.map(|role| part("subagent-role", role, Color::Accent)),
-                                )
-                                .children(model.map(|model| {
-                                    part(
-                                        "subagent-model",
-                                        model,
-                                        if is_fallback {
-                                            Color::Warning
-                                        } else {
-                                            Color::Accent
-                                        },
-                                    )
-                                }))
-                                .child(div().flex_1())
-                                .when(!numbers.is_empty(), |this| {
-                                    this.child(part(
-                                        "subagent-stats",
-                                        numbers.into(),
-                                        Color::Placeholder,
-                                    ))
-                                })
-                                .children(stop),
+                                    Label::new(name)
+                                        .color(Color::Custom(ui::strong_text(cx)))
+                                        .weight(FontWeight::SEMIBOLD)
+                                        .truncate(),
+                                ),
                         )
-                        .children(model_line.map(|line| {
+                        .children(role.map(|role| part("subagent-role", role, Color::Muted)))
+                        .children(model.map(|model| {
                             part(
-                                "subagent-model-line",
-                                line.into(),
+                                "subagent-model",
+                                model,
                                 if is_fallback {
                                     Color::Warning
                                 } else {
-                                    Color::Placeholder
+                                    Color::Muted
                                 },
                             )
-                        })),
+                        }))
+                        .child(div().flex_1().min_w(px(16.)))
+                        .when(!numbers.is_empty(), |this| {
+                            this.child(part("subagent-stats", numbers.into(), Color::Placeholder))
+                        })
+                        .children(stop),
                 )
                 .into_any_element(),
         )
@@ -1156,7 +1132,7 @@ impl Timeline {
                 v_flex()
                     .w_full()
                     .min_w_0()
-                    .gap_0p5()
+                    .gap(px(4.))
                     .debug_selector(move || selector)
                     .child(
                         Label::new(label)
@@ -1204,7 +1180,7 @@ impl Timeline {
                             .w_full()
                             .min_w_0()
                             .min_h(px(28.))
-                            .gap_2()
+                            .gap(px(8.))
                             .child(
                                 Icon::new(IconName::ToolThink)
                                     .size(IconSize::Medium)
@@ -1227,8 +1203,8 @@ impl Timeline {
                                     .w_full()
                                     .min_w_0()
                                     .child(row)
-                                    .child(div().w_full().min_w_0().pb_2().child(text)),
-                                cx.theme().colors().border_variant,
+                                    .child(div().w_full().min_w_0().pb(px(8.)).child(text)),
+                                ui::separator_color(cx),
                             ))
                             .into_any_element()
                     })
@@ -1240,7 +1216,7 @@ impl Timeline {
                             .debug_selector(move || selector)
                             .w_full()
                             .min_w_0()
-                            .gap_2()
+                            .gap(px(8.))
                             .items_start()
                             .child(
                                 Icon::new(IconName::ArrowRight)
@@ -1364,14 +1340,16 @@ impl Timeline {
                 v_flex()
                     .w_full()
                     .min_w_0()
-                    .pt_1()
-                    .pb_2()
-                    .gap_2()
+                    .pt(px(4.))
+                    .pb(px(8.))
+                    .gap(px(8.))
                     .children(render_sections(
                         &format!("child-{cache_key}-{}", tool.id),
                         sections,
                         &self.thread.read(cx).directory,
                         Some(&prepared.summary.label),
+                        tool_running(tool),
+                        true,
                         Some(&cx.weak_entity()),
                         window,
                         cx,
@@ -1384,7 +1362,7 @@ impl Timeline {
             .debug_selector(move || row_selector)
             .child(on_rail(
                 v_flex().w_full().min_w_0().child(line).children(details),
-                cx.theme().colors().border_variant,
+                ui::separator_color(cx),
             ))
             .into_any_element()
     }
@@ -1419,59 +1397,6 @@ fn subagent_conversation_text(
     }
     conversation.truncate(conversation.trim_end().len());
     conversation
-}
-
-fn render_progress(id: &SharedString, subagent: &Subagent) -> Option<AnyElement> {
-    let activity = subagent
-        .activity
-        .clone()
-        .filter(|activity| !activity.trim().is_empty());
-    if activity.is_none() && subagent.recent_tools.is_empty() {
-        return None;
-    }
-    let selector = format!("subagent-progress-{id}");
-    Some(
-        v_flex()
-            .debug_selector(move || selector)
-            .w_full()
-            .min_w_0()
-            .gap_0p5()
-            .children(activity.map(|activity| {
-                let selector = format!("subagent-progress-activity-{id}");
-                div().debug_selector(move || selector).min_w_0().child(
-                    Label::new(activity)
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-            }))
-            .children(
-                subagent
-                    .recent_tools
-                    .iter()
-                    .enumerate()
-                    .map(|(place, tool)| {
-                        let selector = format!("subagent-progress-tool-{id}-{place}");
-                        h_flex()
-                            .debug_selector(move || selector)
-                            .w_full()
-                            .min_w_0()
-                            .gap_2()
-                            .child(
-                                Icon::new(IconName::ToolHammer)
-                                    .size(IconSize::Small)
-                                    .color(Color::Placeholder),
-                            )
-                            .child(
-                                Label::new(tool.clone())
-                                    .flex_1()
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted)
-                                    .truncate(),
-                            )
-                    }),
-            )
-            .into_any_element(),
-    )
 }
 
 #[cfg(test)]

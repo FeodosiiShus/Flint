@@ -31,7 +31,7 @@ use gpui::{
     Render, Task, UniformListScrollHandle, Window, px, size,
 };
 use project::{Project, git_store::Repository};
-use ui::{CommonAnimationExt as _, DialogButton, Tooltip, prelude::*};
+use ui::{DIALOG_METRICS, ModalHeader, Tooltip, prelude::*};
 use util::ResultExt as _;
 
 use self::menus::RowContextMenu;
@@ -42,25 +42,23 @@ use crate::merge_tool::conflict_resolution::dialog_texts::DialogTexts;
 use crate::merge_tool::conflict_resolution::rich_text::RichText;
 use crate::merge_tool::dialog_window::{
     CloseDecision, CloseRequest, DialogOwner, DialogWindow, DialogWindowContent, DialogWindowSpec,
-    open_dialog_window,
+    attach_window_drag, open_dialog_window,
 };
 use crate::merge_tool::merge_model::iterative_data_holder::MergeConflictIterativeDataHolder;
 
 pub(crate) use self::flows::{FileText, write_file_text};
 pub(crate) use self::request::{ConflictsDialogRequest, ConflictsDialogResult};
 
-const DIALOG_WIDTH: f32 = 874.;
-const DIALOG_HEIGHT_FEW_FILES: f32 = 505.;
-const DIALOG_HEIGHT_MANY_FILES: f32 = 605.;
+const DIALOG_WIDTH: f32 = 720.;
+const DIALOG_HEIGHT_FEW_FILES: f32 = 440.;
+const DIALOG_HEIGHT_MANY_FILES: f32 = 540.;
 const DIALOG_MIN_WIDTH: f32 = 574.;
 const DIALOG_MIN_HEIGHT: f32 = 312.;
 const FEW_FILES_LIMIT: usize = 6;
 const BOUNDS_KEY: &str = "MultipleFileMergeDialog";
-const SOUTH_BUTTON_GAP: f32 = 12.;
-const SOUTH_TOP_GAP: f32 = 32.;
-const CONTROLS_GAP: f32 = 16.;
-const TABLE_VERTICAL_PADDING: f32 = 6.;
-const ALL_RESOLVED_ICON_GAP: f32 = 4.;
+const SOUTH_BUTTON_GAP: f32 = 8.;
+const CONTROLS_GAP: f32 = 8.;
+const ALL_RESOLVED_ICON_GAP: f32 = 8.;
 const ALL_RESOLVED_ICON_DEBUG_SELECTOR: &str = "conflicts-all-resolved-icon";
 pub(crate) const RESOLVE_ALL_DEBUG_SELECTOR: &str = "conflicts-resolve-all";
 const ALL_RESOLVED_TEXT_DEBUG_SELECTOR: &str = "conflicts-all-resolved-text";
@@ -307,25 +305,16 @@ impl ConflictsDialog {
     }
 
     fn render_description(&self, all_reviewed: bool, cx: &App) -> AnyElement {
-        let content = if all_reviewed {
+        if all_reviewed {
             h_flex()
                 .gap(px(ALL_RESOLVED_ICON_GAP))
                 .child(
                     div()
                         .debug_selector(|| ALL_RESOLVED_ICON_DEBUG_SELECTOR.into())
-                        .relative()
-                        .size(px(16.))
                         .child(
-                            Icon::new(IconName::StatusSuccessDisc)
+                            Icon::new(IconName::Check)
                                 .color(Color::Success)
                                 .size(IconSize::Medium),
-                        )
-                        .child(
-                            div().absolute().top_0().left_0().child(
-                                Icon::new(IconName::StatusSuccessCheck)
-                                    .color(Color::Custom(gpui::white()))
-                                    .size(IconSize::Medium),
-                            ),
                         ),
                 )
                 .child(
@@ -336,22 +325,16 @@ impl ConflictsDialog {
                 .into_any_element()
         } else {
             match &self.description {
-                Description::Loading => {
-                    Label::new(messages::LOADING_DESCRIPTION).into_any_element()
-                }
+                Description::Loading => Label::new(messages::LOADING_DESCRIPTION)
+                    .color(Color::Muted)
+                    .into_any_element(),
                 Description::Loaded(text) => div()
                     .w_full()
                     .text_ui(cx)
                     .child(rich_label(text, cx))
                     .into_any_element(),
             }
-        };
-        div()
-            .w_full()
-            .pt(px(14.))
-            .pb(px(10.))
-            .child(content)
-            .into_any_element()
+        }
     }
 
     fn render_resolve_all_button(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -369,17 +352,12 @@ impl ConflictsDialog {
         } else {
             Some(messages::RESOLVE_ALL_DISABLED_TOOLTIP)
         };
-        let button = DialogButton::new("conflicts-resolve-all-simple", label).disabled(!enabled);
-        let button = if resolving {
-            button.start_slot(
-                Icon::new(IconName::LoadCircle)
-                    .size(IconSize::Small)
-                    .color(Color::Muted)
-                    .with_keyed_rotate_animation("conflicts-resolve-all-spinner", 2),
-            )
-        } else {
-            button.icon(IconName::DiffMagicResolve)
-        };
+        let button = Button::new("conflicts-resolve-all-simple", label)
+            .style(ButtonStyle::Secondary)
+            .size(ButtonSize::Medium)
+            .start_icon(Icon::new(IconName::DiffMagicResolve))
+            .loading(resolving)
+            .disabled(!enabled);
         let button = button
             .when_some(tooltip, |button, text| button.tooltip(Tooltip::text(text)))
             .when(enabled, |button| {
@@ -396,18 +374,21 @@ impl ConflictsDialog {
     fn render_controls_row(&self, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
             .w_full()
-            .py(px(6.))
+            .h(px(28.))
+            .flex_none()
             .gap(px(CONTROLS_GAP))
             .items_center()
             .child(self.render_resolve_all_button(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .when_some(self.auto_resolve_status.clone(), |this, status| {
-                        this.child(Label::new(status))
-                    }),
-            )
+            .child(div().flex_1().min_w_0().when_some(
+                self.auto_resolve_status.clone(),
+                |this, status| {
+                    this.child(
+                        Label::new(status)
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder),
+                    )
+                },
+            ))
             .child(self.render_view_options(cx))
             .into_any_element()
     }
@@ -419,40 +400,49 @@ impl ConflictsDialog {
         let review_visible = self.state.review_button_visible();
         let review_label = self.state.review_button_label();
 
+        let close_button = Button::new("conflicts-close", messages::CLOSE)
+            .size(ButtonSize::Medium)
+            .style(ButtonStyle::Secondary)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.close_button_pressed(window, cx);
+            }));
+        let accept_button = Button::new("conflicts-accept-and-finish", messages::ACCEPT_AND_FINISH)
+            .size(ButtonSize::Medium)
+            .style(if default_button == DefaultButton::AcceptAndFinish {
+                ButtonStyle::Primary
+            } else {
+                ButtonStyle::Secondary
+            })
+            .disabled(!accept_enabled)
+            .when(accept_enabled, |button| {
+                button.on_click(cx.listener(|this, _, window, cx| {
+                    this.accept_and_finish(window, cx);
+                }))
+            });
+        let review_button = Button::new("conflicts-review-or-resolve", review_label)
+            .size(ButtonSize::Medium)
+            .style(if default_button == DefaultButton::ReviewOrResolve {
+                ButtonStyle::Primary
+            } else {
+                ButtonStyle::Secondary
+            })
+            .disabled(!enabled)
+            .when(enabled, |button| {
+                button.on_click(cx.listener(|this, _, window, cx| {
+                    this.review_button_pressed(window, cx);
+                }))
+            });
         h_flex()
             .w_full()
-            .pt(px(SOUTH_TOP_GAP))
+            .flex_none()
+            .px(px(12.))
+            .pt(px(12.))
+            .pb(px(12.))
             .gap(px(SOUTH_BUTTON_GAP))
             .justify_end()
-            .child(
-                DialogButton::new("conflicts-close", messages::CLOSE).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.close_button_pressed(window, cx);
-                    },
-                )),
-            )
-            .child(
-                DialogButton::new("conflicts-accept-and-finish", messages::ACCEPT_AND_FINISH)
-                    .default_button(default_button == DefaultButton::AcceptAndFinish)
-                    .disabled(!accept_enabled)
-                    .when(accept_enabled, |button| {
-                        button.on_click(cx.listener(|this, _, window, cx| {
-                            this.accept_and_finish(window, cx);
-                        }))
-                    }),
-            )
-            .when(review_visible, |this| {
-                this.child(
-                    DialogButton::new("conflicts-review-or-resolve", review_label)
-                        .default_button(default_button == DefaultButton::ReviewOrResolve)
-                        .disabled(!enabled)
-                        .when(enabled, |button| {
-                            button.on_click(cx.listener(|this, _, window, cx| {
-                                this.review_button_pressed(window, cx);
-                            }))
-                        }),
-                )
-            })
+            .child(close_button)
+            .child(accept_button)
+            .when(review_visible, |this| this.child(review_button))
             .into_any_element()
     }
 }
@@ -478,10 +468,21 @@ impl DialogWindowContent for ConflictsDialog {
 impl Render for ConflictsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let all_reviewed = self.state.derived().all_files_resolved_and_reviewed;
+        let title = self.texts.dialog_title.clone();
+        let title_inset = if PlatformStyle::platform() == PlatformStyle::Mac
+            && !window.is_fullscreen()
+            && !window.is_simple_fullscreen()
+        {
+            px((ui::utils::TRAFFIC_LIGHT_PADDING - f32::from(DIALOG_METRICS.padding_x)).max(0.))
+        } else {
+            px(0.)
+        };
         v_flex()
             .id("conflicts-dialog")
             .key_context("ConflictsDialog")
             .track_focus(&self.focus_handle)
+            .size_full()
+            .max_h_full()
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::select_first))
@@ -502,20 +503,32 @@ impl Render for ConflictsDialog {
             .on_action(cx.listener(Self::extend_to_last_row))
             .on_key_down(cx.listener(Self::handle_key_down))
             .relative()
-            .size_full()
-            .px(px(12.))
-            .py(px(8.))
-            .child(self.render_description(all_reviewed, cx))
-            .child(self.render_controls_row(cx))
-            .child(
+            .child(attach_window_drag(
                 div()
-                    .relative()
-                    .flex_1()
-                    .min_h(px(60.))
+                    .id("conflicts-dialog-title-row")
                     .w_full()
-                    .py(px(TABLE_VERTICAL_PADDING))
-                    .child(self.render_tree_table(window, cx))
-                    .children(self.render_speed_search(cx)),
+                    .flex_none()
+                    .pl(title_inset)
+                    .child(ModalHeader::new().headline(title).show_dismiss_button(true)),
+            ))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .px(px(12.))
+                    .gap(px(12.))
+                    .child(self.render_description(all_reviewed, cx))
+                    .child(self.render_controls_row(cx))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h(px(48.))
+                            .w_full()
+                            .child(self.render_tree_table(window, cx))
+                            .children(self.render_speed_search(cx)),
+                    ),
             )
             .child(self.render_south_buttons(cx))
             .children(self.render_context_menu())

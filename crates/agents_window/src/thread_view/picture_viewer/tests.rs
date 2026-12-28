@@ -45,8 +45,8 @@ async fn an_attached_picture_opens_large_and_closes_again(cx: &mut TestAppContex
     let (view, mut cx) = window::open(app_state, Vec::new(), seeing_agent(), cx);
     let cx = &mut cx;
     cx.simulate_input("Look ");
-    paste(cx, b"first");
-    paste(cx, b"second");
+    paste(cx, &png(40, 20));
+    paste(cx, &png(30, 20));
     let text = window::prompt_text(&view, cx);
 
     click_painted("attached-image-1", cx);
@@ -97,6 +97,20 @@ async fn a_sent_picture_opens_large(cx: &mut TestAppContext) {
 
     click_painted("sent-image-1-1", cx);
     assert!(painted(cx, "picture-viewer-1"));
+    assert!(!painted(cx, "picture-viewer-open"));
+}
+
+#[gpui::test]
+async fn a_pasted_picture_has_no_open_in_app_action(cx: &mut TestAppContext) {
+    let app_state = window::init(cx);
+    cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+    let (_view, mut cx) = window::open(app_state, Vec::new(), seeing_agent(), cx);
+    let cx = &mut cx;
+    paste(cx, &png(40, 20));
+    click_painted("attached-image-1", cx);
+    assert!(painted(cx, "picture-viewer-copy"));
+    assert!(painted(cx, "picture-viewer-close"));
+    assert!(!painted(cx, "picture-viewer-open"));
 }
 
 #[gpui::test]
@@ -234,6 +248,7 @@ fn answer_and_click(
         .unwrap_or_else(|| panic!("no {suffix} among {cards:?}"));
     click(cx, card.center());
     assert!(painted(cx, "picture-viewer"));
+    assert!(painted(cx, "picture-viewer-open"));
 }
 
 #[gpui::test]
@@ -256,4 +271,27 @@ async fn a_picture_file_of_an_answer_opens_large(cx: &mut TestAppContext) {
     let content = json!({"type": "resource_link", "name": "shot.png",
         "uri": "file:///shots/shot.png"});
     answer_and_click(content, app_state, "-file-0", cx);
+}
+
+#[gpui::test]
+async fn a_picture_file_with_a_hash_opens_in_the_system_app(cx: &mut TestAppContext) {
+    let app_state = window::init(cx);
+    cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let path: PathBuf = std::fs::canonicalize(folder.path())
+        .expect("the folder is there")
+        .join("shot #1?.png");
+    std::fs::write(&path, png(20, 10)).expect("the picture is written");
+    let (_view, mut cx) = window::open(app_state, Vec::new(), seeing_agent(), cx);
+    let cx = &mut cx;
+    cx.executor().allow_parking();
+    let action = ViewPictures {
+        pictures: Arc::from([ViewedPicture::File(path.clone())]),
+        index: 0,
+    };
+    cx.update(|window, cx| window.dispatch_action(Box::new(action), cx));
+    draw(cx);
+    click_painted("picture-viewer-open", cx);
+    cx.run_until_parked();
+    assert_eq!(cx.opened_with_system(), [path]);
 }

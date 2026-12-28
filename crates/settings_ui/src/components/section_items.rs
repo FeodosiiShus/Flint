@@ -1,15 +1,14 @@
-use gpui::{IntoElement, ParentElement, Role, Styled};
-use ui::prelude::*;
+use gpui::{FontWeight, IntoElement, ParentElement, Role, Styled};
+use ui::{HighlightedLabel, prelude::*, strong_text};
 
-const TITLE_TOP_INSET: Pixels = px(7.);
-const TITLE_BOTTOM_INSET: Pixels = px(5.);
-const SEPARATOR_LEFT_INSET: Pixels = px(6.);
-const GROUP_VERTICAL_GAP: Pixels = px(20.);
+const SECTION_HEADER_HEIGHT: Pixels = px(28.);
+const SECTION_HEADER_TOP_GAP: Pixels = px(24.);
 
 #[derive(IntoElement)]
 pub struct SettingsSectionHeader {
     label: SharedString,
     first: bool,
+    highlight_positions: Vec<usize>,
 }
 
 impl SettingsSectionHeader {
@@ -17,6 +16,7 @@ impl SettingsSectionHeader {
         Self {
             label: label.into(),
             first: false,
+            highlight_positions: Vec::new(),
         }
     }
 
@@ -24,33 +24,46 @@ impl SettingsSectionHeader {
         self.first = first;
         self
     }
+
+    pub fn highlight_positions(mut self, highlight_positions: Vec<usize>) -> Self {
+        self.highlight_positions = highlight_positions;
+        self
+    }
 }
 
 impl RenderOnce for SettingsSectionHeader {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let top_padding = if self.first {
-            TITLE_TOP_INSET
-        } else {
-            GROUP_VERTICAL_GAP + TITLE_TOP_INSET
-        };
-
-        h_flex()
-            .id(self.label.clone())
-            .role(Role::Heading)
-            .aria_level(2)
-            .aria_label(self.label.clone())
+        v_flex()
             .w_full()
             .min_w_0()
-            .pt(top_padding)
-            .pb(TITLE_BOTTOM_INSET)
-            .child(Label::new(self.label).single_line())
+            .when(!self.first, |this| this.pt(SECTION_HEADER_TOP_GAP))
             .child(
-                div()
-                    .flex_1()
+                h_flex()
+                    .id(self.label.clone())
+                    .role(Role::Heading)
+                    .aria_level(2)
+                    .aria_label(self.label.clone())
+                    .w_full()
                     .min_w_0()
-                    .ml(SEPARATOR_LEFT_INSET)
-                    .h_px()
-                    .bg(cx.theme().colors().border_variant),
+                    .h(SECTION_HEADER_HEIGHT)
+                    .child(if self.highlight_positions.is_empty() {
+                        Label::new(self.label)
+                            .size(LabelSize::Large)
+                            .weight(FontWeight::SEMIBOLD)
+                            .color(Color::Custom(strong_text(cx)))
+                            .single_line()
+                            .truncate()
+                            .into_any_element()
+                    } else {
+                        HighlightedLabel::new(self.label, self.highlight_positions)
+                            .marked()
+                            .size(LabelSize::Large)
+                            .weight(FontWeight::SEMIBOLD)
+                            .color(Color::Custom(strong_text(cx)))
+                            .single_line()
+                            .truncate()
+                            .into_any_element()
+                    }),
             )
     }
 }

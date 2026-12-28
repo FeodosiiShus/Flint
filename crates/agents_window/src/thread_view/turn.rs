@@ -3,7 +3,7 @@
 
 use gpui::{AnyElement, ClipboardItem, Context};
 use theme::ActiveTheme as _;
-use ui::{Tooltip, prelude::*};
+use ui::{CopyButton, Tooltip, prelude::*};
 
 use super::{format::turn_summary, named, timeline::Timeline};
 use crate::{
@@ -77,15 +77,16 @@ impl Timeline {
                 .icon_color(Color::Muted)
                 .tooltip(Tooltip::text(tooltip))
         };
+        let thread_for_copy = self.thread.clone();
         let copy = has_answer.then(|| {
-            button("copy-turn", IconName::Copy, "Copy This Agent Response").on_click(cx.listener(
-                move |this, _, _, cx| {
-                    let answer = answers_before(this.thread.read(cx).shown_entries(), end)
+            CopyButton::new(("copy-turn", end), "")
+                .tooltip_label("Copy This Agent Response")
+                .custom_on_click(move |_, cx| {
+                    let answer = answers_before(thread_for_copy.read(cx).shown_entries(), end)
                         .collect::<Vec<_>>()
                         .join("\n\n");
                     cx.write_to_clipboard(ClipboardItem::new_string(answer));
-                },
-            ))
+                })
         });
         let to_prompt = prompt.map(|prompt| {
             button(
@@ -103,7 +104,8 @@ impl Timeline {
                 .debug_selector(move || format!("turn-footer-{end}"))
                 .w_full()
                 .min_w_0()
-                .gap_2()
+                .h(px(22.))
+                .gap(px(8.))
                 .children(stats.map(|stats| {
                     div().min_w_0().child(
                         Label::new(turn_summary(stats))
@@ -116,7 +118,7 @@ impl Timeline {
                 .child(
                     h_flex()
                         .flex_none()
-                        .gap_0p5()
+                        .gap(px(2.))
                         .opacity(0.5)
                         .group_hover(group, |style| style.opacity(1.))
                         .children(copy.map(|copy| named(format!("copy-turn-{end}"), copy)))
@@ -161,8 +163,17 @@ impl Timeline {
                 .debug_selector(|| "thread-generating".into())
                 .w_full()
                 .min_w_0()
-                .gap_2()
-                .child(self.pulses.spinner(IconSize::Small, Color::Muted, cx))
+                .min_h(px(23.))
+                .gap(px(8.))
+                .child(
+                    h_flex()
+                        .w(px(16.))
+                        .h(px(16.))
+                        .flex_none()
+                        .justify_center()
+                        .items_center()
+                        .child(self.pulses.spinner(IconSize::Small, Color::Muted, cx)),
+                )
                 .child(
                     div()
                         .agent_text(AgentText::Message, cx)

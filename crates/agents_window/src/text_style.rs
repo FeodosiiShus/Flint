@@ -3,10 +3,13 @@
 
 use editor::{Editor, EditorElement, EditorStyle};
 use gpui::{
-    AbsoluteLength, App, CornersRefinement, DefiniteLength, Entity, Font, Hsla, Pixels, Styled,
-    TextStyle, TextStyleRefinement, Window, px, relative,
+    AbsoluteLength, App, CornersRefinement, DefiniteLength, Entity, Font, FontWeight, Hsla, Length,
+    Pixels, Styled, TextStyle, TextStyleRefinement, UnderlineStyle, Window, point, px, relative,
 };
-use markdown::{MarkdownFont, MarkdownStyle};
+use markdown::{
+    BlockQuoteKindColors, CodeBlockFold, CodeBlockPadding, HeadingLevelMetrics, LinkUnderline,
+    MarkdownFont, MarkdownStyle,
+};
 use settings::Settings as _;
 use theme::ActiveTheme as _;
 use theme_settings::ThemeSettings;
@@ -17,7 +20,62 @@ const BODY_LINE_HEIGHT: f32 = 1.5;
 /// The line height of short notes and single-line fields.
 const NOTE_LINE_HEIGHT: f32 = 1.4;
 const OUTPUT_LINE_HEIGHT: f32 = 1.55;
-const INLINE_CODE_OUTSET: Pixels = px(2.5);
+const PARAGRAPH_SPACING: Pixels = px(12.);
+const HEADING_GAP_BEFORE: Pixels = px(20.);
+const HEADING_GAP_AFTER: Pixels = px(8.);
+const HEADING_REFERENCE_FONT_SIZE: Pixels = px(15.);
+const INLINE_CODE_REFERENCE_FONT_SIZE: Pixels = px(13.);
+const HEADING_LEVEL_METRICS: [HeadingLevelMetrics; 6] = [
+    HeadingLevelMetrics {
+        font_size: px(22.),
+        line_height: px(30.),
+    },
+    HeadingLevelMetrics {
+        font_size: px(18.),
+        line_height: px(26.),
+    },
+    HeadingLevelMetrics {
+        font_size: px(16.),
+        line_height: px(24.),
+    },
+    HeadingLevelMetrics {
+        font_size: px(15.),
+        line_height: px(23.),
+    },
+    HeadingLevelMetrics {
+        font_size: px(15.),
+        line_height: px(23.),
+    },
+    HeadingLevelMetrics {
+        font_size: px(15.),
+        line_height: px(23.),
+    },
+];
+const INLINE_CODE_OUTSET: Pixels = px(5.);
+const INLINE_CODE_HEIGHT: Pixels = px(20.);
+const INLINE_CODE_PADDING: Pixels = px(5.);
+const QUOTE_BAR_WIDTH: Pixels = px(2.);
+const QUOTE_TEXT_GAP: Pixels = px(12.);
+const TABLE_CELL_VERTICAL_PADDING: Pixels = px(6.);
+const TABLE_COLUMN_GAP: Pixels = px(24.);
+const TABLE_HEADER_FONT_SIZE: Pixels = px(13.);
+const TABLE_HEADER_LINE_HEIGHT: Pixels = px(20.);
+const LIST_MARKER_WIDTH: Pixels = px(24.);
+const CODE_BLOCK_PADDING: CodeBlockPadding = CodeBlockPadding {
+    horizontal: px(12.),
+    vertical: px(8.),
+};
+const CODE_BLOCK_FOLD: CodeBlockFold = CodeBlockFold {
+    fold_above_lines: 20,
+    visible_lines: 16,
+};
+
+fn scaled_heading_metrics(scale: f32) -> [HeadingLevelMetrics; 6] {
+    HEADING_LEVEL_METRICS.map(|metrics| HeadingLevelMetrics {
+        font_size: metrics.font_size * scale,
+        line_height: metrics.line_height * scale,
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AgentText {
@@ -138,25 +196,58 @@ pub(crate) fn text_field(editor: &Entity<Editor>, text: AgentText, cx: &App) -> 
 pub(crate) fn markdown_style(body: AgentText, window: &Window, cx: &App) -> MarkdownStyle {
     let mut style = MarkdownStyle::themed(MarkdownFont::Preview, window, cx);
     let body_size = body.size(cx);
-    style.soft_break_as_hard_break = true;
-    style.link.color = Some(crate::design::link_color(cx));
+    let scale = body_size / HEADING_REFERENCE_FONT_SIZE;
+    let colors = cx.theme().colors();
+    let link = ui::link_color(cx);
     let text_color = if body == AgentText::Message {
         crate::design::message_color(cx)
     } else {
-        cx.theme().colors().text
+        colors.text
     };
+    style.soft_break_as_hard_break = true;
     style.base_text_style = body.text_style(text_color, cx);
     style.container_style.text.font_size = Some(body_size.into());
     style.paragraph_line_height = body.line_height(cx);
-    style.code_block.text = AgentText::Code.refinement(cx);
-    style.code_block.background = Some(ui::flat_card_fill(cx).into());
-    style.code_block.border_color = Some(gpui::transparent_black());
-    style.code_block.corner_radii = CornersRefinement {
-        top_left: Some(GLASS_RADIUS_MEDIUM.into()),
-        top_right: Some(GLASS_RADIUS_MEDIUM.into()),
-        bottom_right: Some(GLASS_RADIUS_MEDIUM.into()),
-        bottom_left: Some(GLASS_RADIUS_MEDIUM.into()),
+    style.paragraph_spacing = PARAGRAPH_SPACING;
+    style.list_spacing = PARAGRAPH_SPACING;
+    style.link.color = Some(link);
+    style.link.background_color = None;
+    style.link.underline = Some(UnderlineStyle {
+        color: Some(link.opacity(0.5)),
+        thickness: px(1.),
+        wavy: false,
+    });
+    style.link_underline = LinkUnderline::OnHover;
+    style.block_quote_bar_width = QUOTE_BAR_WIDTH;
+    style.block_quote_text_gap = QUOTE_TEXT_GAP;
+    style.block_quote_border_color = ui::light_fill(0.18, cx);
+    style.block_quote_kind_colors = BlockQuoteKindColors {
+        note: link,
+        tip: cx.theme().status().created,
+        important: cx.theme().status().modified,
+        warning: ui::waiting_color(cx).color(cx),
+        caution: ui::danger_color(cx),
     };
+    style.table_cell_padding = point(px(0.), TABLE_CELL_VERTICAL_PADDING);
+    style.table_outline_width = px(0.);
+    style.table_cell_borders = false;
+    style.table_row_stripes = false;
+    style.table_header_background = Some(gpui::transparent_black());
+    style.table_header_bottom_border_color = Some(ui::separator_color(cx));
+    style.table_column_gap = TABLE_COLUMN_GAP;
+    style.table_header_text_color = Some(colors.text_muted);
+    style.table_header_font_size = Some(TABLE_HEADER_FONT_SIZE * scale);
+    style.table_header_line_height = Some(TABLE_HEADER_LINE_HEIGHT * scale);
+    style.table_header_font_weight = FontWeight::NORMAL;
+    style.heading_border_color = None;
+    style.heading.text.color = Some(text_color);
+    style.heading_level_metrics = Some(scaled_heading_metrics(scale));
+    style.heading_gap_before = Some(HEADING_GAP_BEFORE);
+    style.heading_gap_after = Some(HEADING_GAP_AFTER);
+    style.list_indent = px(0.);
+    style.list_marker_width = Some(LIST_MARKER_WIDTH);
+    style.list_marker_color = Some(colors.text_muted);
+    style.list_level_two_marker = Some(gpui::SharedString::new_static("\u{25e6}"));
     let inline_code = AgentText::Code.refinement(cx);
     style.inline_code.font_family = inline_code.font_family;
     style.inline_code.font_features = inline_code.font_features;
@@ -164,6 +255,40 @@ pub(crate) fn markdown_style(body: AgentText, window: &Window, cx: &App) -> Mark
     style.inline_code.font_weight = inline_code.font_weight;
     style.inline_code.font_size = inline_code.font_size;
     style.inline_code_outset = INLINE_CODE_OUTSET;
+    style.inline_code_height =
+        Some(INLINE_CODE_HEIGHT * (AgentText::Code.size(cx) / INLINE_CODE_REFERENCE_FONT_SIZE));
+    style.inline_code_padding = Some(INLINE_CODE_PADDING);
+    style.code_block.text = AgentText::Code.refinement(cx);
+    style.code_block.background = Some(ui::flat_card_fill(cx).into());
+    style.code_block.border_color = Some(gpui::transparent_black());
+    style.code_block.border_widths.top = Some(AbsoluteLength::Pixels(px(0.)));
+    style.code_block.border_widths.left = Some(AbsoluteLength::Pixels(px(0.)));
+    style.code_block.border_widths.right = Some(AbsoluteLength::Pixels(px(0.)));
+    style.code_block.border_widths.bottom = Some(AbsoluteLength::Pixels(px(0.)));
+    style.code_block.padding = gpui::EdgesRefinement {
+        top: Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(
+            CODE_BLOCK_PADDING.vertical,
+        ))),
+        bottom: Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(
+            CODE_BLOCK_PADDING.vertical,
+        ))),
+        left: Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(
+            CODE_BLOCK_PADDING.horizontal,
+        ))),
+        right: Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(
+            CODE_BLOCK_PADDING.horizontal,
+        ))),
+    };
+    style.code_block_padding = Some(CODE_BLOCK_PADDING);
+    style.code_block_fold = Some(CODE_BLOCK_FOLD);
+    style.code_block.margin.top = Some(Length::Definite(PARAGRAPH_SPACING.into()));
+    style.code_block.margin.bottom = Some(Length::Definite(PARAGRAPH_SPACING.into()));
+    style.code_block.corner_radii = CornersRefinement {
+        top_left: Some(GLASS_RADIUS_MEDIUM.into()),
+        top_right: Some(GLASS_RADIUS_MEDIUM.into()),
+        bottom_right: Some(GLASS_RADIUS_MEDIUM.into()),
+        bottom_left: Some(GLASS_RADIUS_MEDIUM.into()),
+    };
     if let Some(levels) = &mut style.heading_level_styles {
         for level in [
             &mut levels.h1,
@@ -173,177 +298,19 @@ pub(crate) fn markdown_style(body: AgentText, window: &Window, cx: &App) -> Mark
             &mut levels.h5,
             &mut levels.h6,
         ] {
-            // The preview sizes headings in rems of its own text.
             if let Some(level) = level
                 && let Some(AbsoluteLength::Rems(size)) = level.font_size
             {
+                // The preview sizes headings in rems of its own text.
                 level.font_size = Some((body_size * size.0).into());
             }
+        }
+        if let Some(level) = &mut levels.h6 {
+            level.color = None;
         }
     }
     style
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::{Context, Empty, IntoElement, Render, TestAppContext, UpdateGlobal as _};
-    use settings::SettingsStore;
-    use std::path::{Path, PathBuf};
-
-    struct EmptyWindow;
-
-    impl Render for EmptyWindow {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            Empty
-        }
-    }
-
-    fn set_fonts(cx: &mut App, ui: (&str, f32), buffer: (&str, f32)) {
-        SettingsStore::update_global(cx, |store, cx| {
-            store.update_user_settings(cx, |settings| {
-                settings.theme.ui_font_family = Some(settings::FontFamilyName(ui.0.into()));
-                settings.theme.ui_font_size = Some(ui.1.into());
-                settings.theme.buffer_font_family = Some(settings::FontFamilyName(buffer.0.into()));
-                settings.theme.buffer_font_size = Some(buffer.1.into());
-            });
-        });
-    }
-
-    #[gpui::test]
-    fn the_font_settings_reach_every_text_style(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            workspace::AppState::test(cx);
-        });
-        let (_, cx) = cx.add_window_view(|_, _| EmptyWindow);
-        cx.update(|window, cx| {
-            let measure = |ui: (&str, f32), buffer: (&str, f32), cx: &mut App| {
-                set_fonts(cx, ui, buffer);
-                let ui_font = ui.0;
-                let buffer_font = buffer.0;
-                for text in [AgentText::Body, AgentText::Caption] {
-                    assert_eq!(text.font(cx).family.as_ref(), ui_font, "{text:?}");
-                }
-                assert_eq!(AgentText::Code.font(cx).family.as_ref(), buffer_font);
-                let body = AgentText::Body.size(cx);
-                assert_eq!(body, TextSize::Default.pixels(cx), "as every label");
-                assert_eq!(AgentText::Code.size(cx), px(buffer.1));
-
-                let markdown = markdown_style(AgentText::Body, window, cx);
-                assert_eq!(markdown.base_text_style.font_family.as_ref(), ui_font);
-                assert_eq!(markdown.base_text_style.font_size, body.into());
-                assert_eq!(
-                    markdown.code_block.text.font_family.as_deref(),
-                    Some(buffer_font)
-                );
-                assert_eq!(
-                    markdown.code_block.text.font_size,
-                    Some(px(buffer.1).into())
-                );
-                assert_eq!(
-                    markdown.inline_code.font_family.as_deref(),
-                    Some(buffer_font)
-                );
-                assert_eq!(markdown.inline_code.font_size, Some(px(buffer.1).into()));
-                let heading = markdown
-                    .heading_level_styles
-                    .and_then(|levels| levels.h1)
-                    .and_then(|level| level.font_size)
-                    .expect("a heading size");
-                let AbsoluteLength::Pixels(heading) = heading else {
-                    panic!("headings follow the body size, not the window's rem: {heading:?}");
-                };
-                assert!(heading > body);
-                [
-                    AgentText::Body.size(cx),
-                    AgentText::Caption.size(cx),
-                    heading,
-                    AgentText::Code.size(cx),
-                    AgentText::Code.row_height(cx),
-                ]
-            };
-            let small = measure(("Zed Sans", 14.), ("Zed Mono", 12.), cx);
-            let large = measure(("Lilex", 20.), ("IBM Plex Sans", 18.), cx);
-            for (small, large) in small.into_iter().zip(large) {
-                assert!(large > small, "{small:?} did not grow: {large:?}");
-            }
-        });
-    }
-
-    fn rust_sources(directory: &Path, sources: &mut Vec<PathBuf>) {
-        for entry in std::fs::read_dir(directory).expect("the crate's sources") {
-            let path = entry.expect("a directory entry").path();
-            if path.is_dir() {
-                rust_sources(&path, sources);
-            } else if path.extension().is_some_and(|extension| extension == "rs") {
-                sources.push(path);
-            }
-        }
-    }
-
-    /// The text sizes a line sets by itself, which ignore the font settings.
-    fn fixed_text_size(line: &str) -> Option<&'static str> {
-        let line = line.trim_start();
-        if line.starts_with("//") {
-            return None;
-        }
-        [
-            ".text_size(px(",
-            ".text_size(rems(",
-            "font_size: px(",
-            "font_size: rems(",
-            "font_size: Some(px(",
-            "font_size: Some(rems(",
-            ".text_xs()",
-            ".text_sm()",
-            ".text_base()",
-            ".text_lg()",
-            ".text_xl()",
-            ".text_2xl()",
-            ".text_3xl()",
-            "GLASS_TEXT_SIZE",
-            "GLASS_LINE_HEIGHT",
-        ]
-        .into_iter()
-        .find(|fixed| line.contains(fixed))
-    }
-
-    #[test]
-    fn no_source_sets_a_text_size_of_its_own() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut sources = Vec::new();
-        rust_sources(&root, &mut sources);
-        assert!(sources.len() > 10, "the sources are found");
-        let mut found = Vec::new();
-        for path in sources {
-            if path.ends_with("text_style.rs") {
-                continue;
-            }
-            let text = std::fs::read_to_string(&path).expect("a source file");
-            for (index, line) in text.lines().enumerate() {
-                if let Some(fixed) = fixed_text_size(line) {
-                    found.push(format!("{}:{}: {fixed}", path.display(), index + 1));
-                }
-            }
-        }
-        assert!(
-            found.is_empty(),
-            "take text sizes from `text_style::AgentText`:\n{}",
-            found.join("\n")
-        );
-    }
-
-    #[test]
-    fn the_scan_finds_fixed_text_sizes() {
-        for line in [
-            "        .text_size(px(13.))",
-            "font_size: px(13.).into(),",
-            ".text_xs()",
-        ] {
-            assert!(fixed_text_size(line).is_some(), "{line}");
-        }
-        for line in ["// .text_xs()", ".text_size(AgentText::Code.size(cx))"] {
-            assert!(fixed_text_size(line).is_none(), "{line}");
-        }
-    }
-}
+mod tests;

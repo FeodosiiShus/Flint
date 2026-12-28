@@ -1,8 +1,22 @@
 //! The project folder and the repository that the title bar names.
 
+use std::path::Path;
+
 use gpui::{App, Entity};
 
 use crate::TitleBar;
+
+pub(crate) fn linked_worktree_name_anchor<'a>(
+    main_worktree_path: Option<&'a Path>,
+    repository_identity_path: Option<&'a Path>,
+    is_linked_worktree: bool,
+) -> Option<&'a Path> {
+    main_worktree_path.or_else(|| {
+        is_linked_worktree
+            .then_some(repository_identity_path)
+            .flatten()
+    })
+}
 
 impl TitleBar {
     /// Returns the worktree to display in the title bar.

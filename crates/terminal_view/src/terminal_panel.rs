@@ -23,8 +23,8 @@ use settings::{Settings, TerminalApp, TerminalDockPosition};
 use task::RevealStrategy;
 use terminal::{Terminal, terminal_settings::TerminalSettings};
 use ui::{
-    ButtonLike, Clickable, CommonAnimationExt, ContextMenu, FluentBuilder, LoadingGate,
-    PopoverMenu, SplitButton, Toggleable, Tooltip, prelude::*,
+    ButtonLike, Clickable, ContextMenu, FluentBuilder, LoadingGate, PopoverMenu, Spinner,
+    SplitButton, Tooltip, prelude::*, tab_row_button,
 };
 use util::{
     ResultExt, TryFutureExt, defer,
@@ -44,9 +44,6 @@ use workspace::{
 };
 
 use anyhow::{Result, anyhow};
-
-const TERMINAL_LEFT_INSET: Pixels = gpui::px(9.);
-const TERMINAL_TOP_INSET: Pixels = gpui::px(5.);
 
 const TERMINAL_PANEL_KEY: &str = "TerminalPanel";
 
@@ -174,9 +171,11 @@ impl TerminalPanel {
                     .child(
                         PopoverMenu::new("terminal-tab-bar-popover-menu")
                             .trigger_with_tooltip(
-                                IconButton::new("plus", IconName::Plus)
-                                    .icon_size(IconSize::Small)
-                                    .chrome_region(ui::ChromeRegion::TabBar),
+                                tab_row_button(
+                                    IconButton::new("plus", IconName::Plus)
+                                        .chrome_region(ui::ChromeRegion::TabBar),
+                                    cx,
+                                ),
                                 Tooltip::text("New…"),
                             )
                             .anchor(Anchor::TopRight)
@@ -201,9 +200,11 @@ impl TerminalPanel {
                     .child(
                         PopoverMenu::new("terminal-pane-tab-bar-split")
                             .trigger_with_tooltip(
-                                IconButton::new("terminal-pane-split", IconName::Split)
-                                    .icon_size(IconSize::Small)
-                                    .chrome_region(ui::ChromeRegion::TabBar),
+                                tab_row_button(
+                                    IconButton::new("terminal-pane-split", IconName::Split)
+                                        .chrome_region(ui::ChromeRegion::TabBar),
+                                    cx,
+                                ),
                                 Tooltip::text("Split Pane"),
                             )
                             .anchor(Anchor::TopRight)
@@ -226,21 +227,26 @@ impl TerminalPanel {
                     )
                     .child({
                         let zoomed = pane.is_zoomed();
-                        IconButton::new("toggle_zoom", IconName::Maximize)
-                            .icon_size(IconSize::Small)
-                            .chrome_region(ui::ChromeRegion::TabBar)
-                            .toggle_state(zoomed)
-                            .selected_icon(IconName::Minimize)
-                            .on_click(cx.listener(|pane, _, window, cx| {
-                                pane.toggle_zoom(&workspace::ToggleZoom, window, cx);
-                            }))
-                            .tooltip(move |_window, cx| {
-                                Tooltip::for_action(
-                                    if zoomed { "Zoom Out" } else { "Zoom In" },
-                                    &ToggleZoom,
-                                    cx,
-                                )
-                            })
+                        let zoom_icon = if zoomed {
+                            IconName::Minimize
+                        } else {
+                            IconName::Maximize
+                        };
+                        tab_row_button(
+                            IconButton::new("toggle_zoom", zoom_icon)
+                                .chrome_region(ui::ChromeRegion::TabBar)
+                                .on_click(cx.listener(|pane, _, window, cx| {
+                                    pane.toggle_zoom(&workspace::ToggleZoom, window, cx);
+                                }))
+                                .tooltip(move |_window, cx| {
+                                    Tooltip::for_action(
+                                        if zoomed { "Zoom Out" } else { "Zoom In" },
+                                        &ToggleZoom,
+                                        cx,
+                                    )
+                                }),
+                            cx,
+                        )
                     })
                     .into_any_element()
                     .into();
@@ -1164,8 +1170,10 @@ impl Render for FailedToSpawnTerminal {
         let background = cx.theme().colors().editor_background;
         let popover_menu = PopoverMenu::new("settings-popover")
             .trigger(
-                IconButton::new("icon-button-popover", IconName::ChevronDown)
-                    .icon_size(IconSize::XSmall),
+                ButtonLike::new_rounded_right("icon-button-popover")
+                    .size(ButtonSize::Medium)
+                    .horizontal_padding(px(4.), px(4.))
+                    .child(Icon::new(IconName::ChevronDown).color(Color::Muted)),
             )
             .menu(move |window, cx| {
                 Some(ContextMenu::build(window, cx, |context_menu, _, _| {
@@ -1177,16 +1185,13 @@ impl Render for FailedToSpawnTerminal {
                         )
                 }))
             })
-            .anchor(Anchor::TopRight)
-            .offset(gpui::Point {
-                x: px(0.0),
-                y: px(2.0),
-            });
+            .anchor(Anchor::TopRight);
 
         v_flex()
             .track_focus(&self.focus_handle)
             .size_full()
-            .p_4()
+            .px(px(16.))
+            .py(px(16.))
             .items_center()
             .justify_center()
             .bg(background)
@@ -1199,25 +1204,38 @@ impl Render for FailedToSpawnTerminal {
             ))
             .child(
                 v_flex()
-                    .max_w_112()
+                    .max_w(px(360.))
+                    .gap(px(4.))
                     .items_center()
                     .justify_center()
                     .text_center()
+                    .child(
+                        div().mb(px(8.)).child(
+                            Icon::new(IconName::Warning)
+                                .size(IconSize::Custom(rems_from_px(24_f32)))
+                                .color(ui::waiting_color(cx)),
+                        ),
+                    )
                     .child(Label::new("Failed to spawn terminal"))
                     .child(
                         Label::new(self.error.to_string())
                             .size(LabelSize::Small)
-                            .color(Color::Muted)
-                            .mb_4(),
+                            .color(Color::Placeholder),
                     )
-                    .child(SplitButton::new(
-                        ButtonLike::new("open-settings-ui")
-                            .child(Label::new("Edit Settings").size(LabelSize::Small))
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(zed_actions::OpenSettings.boxed_clone(), cx);
-                            }),
-                        popover_menu.into_any_element(),
-                    )),
+                    .child(
+                        div().pt(px(12.)).child(SplitButton::new(
+                            ButtonLike::new_rounded_left("open-settings-ui")
+                                .size(ButtonSize::Medium)
+                                .child(Label::new("Edit Settings"))
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(
+                                        zed_actions::OpenSettings.boxed_clone(),
+                                        cx,
+                                    );
+                                }),
+                            popover_menu.into_any_element(),
+                        )),
+                    ),
             )
     }
 }
@@ -1260,12 +1278,14 @@ impl Render for TerminalPanel {
                 .absolute()
                 .inset_0()
                 .justify_center()
-                .gap_2()
+                .gap(px(8.))
                 .child(
-                    Icon::new(IconName::ArrowCircle)
-                        .color(Color::Muted)
-                        .size(IconSize::Small)
-                        .with_rotate_animation(2),
+                    h_flex()
+                        .w(px(16.))
+                        .h(px(16.))
+                        .flex_none()
+                        .justify_center()
+                        .child(Spinner::new("terminal-panel-loading-spinner")),
                 )
                 .child(Label::new(label).color(Color::Muted))
         });
@@ -1276,9 +1296,6 @@ impl Render for TerminalPanel {
                     .size_full()
                     .relative()
                     // The text of the terminal starts under the tabs of its side.
-                    .when(!self.active_pane.read(cx).is_zoomed(), |this| {
-                        this.pl(TERMINAL_LEFT_INSET).pt(TERMINAL_TOP_INSET)
-                    })
                     .child(self.center.render(
                         workspace.zoomed_item(),
                         None,
@@ -1621,7 +1638,6 @@ mod tests {
     use project::FakeFs;
     use settings::{SettingsStore, WorkingDirectory};
     use workspace::{MultiWorkspace, WorkspaceId};
-
     #[gpui::test]
     async fn test_bypass_max_tabs_limit(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
@@ -1663,7 +1679,6 @@ mod tests {
             "Terminal panel should bypass max_tabs limit and have all 5 terminals"
         );
     }
-
     #[gpui::test]
     async fn renders_error_if_default_shell_fails(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
@@ -1723,7 +1738,6 @@ mod tests {
             })
             .unwrap();
     }
-
     #[gpui::test]
     async fn test_pending_terminal_count_tracks_spawn_lifecycle(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
@@ -1764,7 +1778,6 @@ mod tests {
             assert_eq!(terminal_panel.active_pane.read(cx).items_len(), 1);
         });
     }
-
     #[gpui::test]
     async fn test_pending_terminal_count_resets_when_spawn_cancelled(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
@@ -1804,7 +1817,6 @@ mod tests {
             assert_eq!(terminal_panel.pending_terminals_to_add, 0);
         });
     }
-
     #[gpui::test]
     async fn test_load_without_serialized_state_does_not_persist_empty_state(
         cx: &mut TestAppContext,
@@ -1847,7 +1859,6 @@ mod tests {
             .unwrap();
         assert_eq!(serialized_state, None);
     }
-
     #[gpui::test]
     async fn test_terminal_added_during_restore_is_serialized_after_restore(
         cx: &mut TestAppContext,
@@ -1925,7 +1936,6 @@ mod tests {
             "terminal added during restore must be serialized once restoration finishes"
         );
     }
-
     #[gpui::test]
     async fn test_legacy_serialized_restore_keeps_interim_terminal_active(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
@@ -1998,7 +2008,6 @@ mod tests {
             );
         });
     }
-
     #[gpui::test]
     async fn test_split_restore_grafts_interim_pane(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
@@ -2084,7 +2093,6 @@ mod tests {
             );
         });
     }
-
     #[gpui::test]
     async fn test_local_terminal_in_local_project(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
@@ -2165,7 +2173,6 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
     }
-
     #[gpui::test]
     async fn test_center_terminal_keeps_focus_on_active_modal(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
@@ -2208,7 +2215,6 @@ mod tests {
             );
         });
     }
-
     #[gpui::test]
     async fn test_center_terminal_takes_focus_without_modal(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
@@ -2241,7 +2247,6 @@ mod tests {
             );
         });
     }
-
     #[gpui::test]
     async fn test_panel_terminal_keeps_focus_on_active_modal(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
@@ -2290,7 +2295,6 @@ mod tests {
             );
         });
     }
-
     #[gpui::test]
     async fn test_panel_terminal_takes_focus_without_modal(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
@@ -2320,7 +2324,6 @@ mod tests {
             );
         });
     }
-
     #[gpui::test]
     async fn test_finished_restoration_keeps_focus_on_active_modal(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
@@ -2407,7 +2410,6 @@ mod tests {
 
         (window_handle, terminal_panel)
     }
-
     #[gpui::test]
     async fn only_a_terminal_that_takes_long_shows_a_placeholder(cx: &mut TestAppContext) {
         init_test(cx);
@@ -2439,7 +2441,6 @@ mod tests {
         assert_eq!(cx.debug_bounds("terminal-panel-loading"), None);
         assert!(terminal.await.is_err());
     }
-
     #[gpui::test]
     async fn test_terminal_panel_starts_open_follows_setting(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
@@ -2475,7 +2476,6 @@ mod tests {
             })
             .expect("Failed to read configured terminal panel starts_open");
     }
-
     #[gpui::test]
     async fn test_new_terminal_opens_in_panel_by_default(cx: &mut TestAppContext) {
         cx.executor().allow_parking();

@@ -3,7 +3,6 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1565 lines")
 )]
-use anyhow::anyhow;
 use commit_modal::CommitModal;
 use editor::Editor;
 
@@ -18,20 +17,18 @@ use git::{
 };
 use gpui::{
     App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    SharedString, Subscription, Task, WeakEntity, Window,
+    SharedString, Task, WeakEntity, Window,
 };
 use menu::{Cancel, Confirm};
 use project::git_store::Repository;
 use project_diff::ProjectDiff;
 use time::OffsetDateTime;
 use ui::{
-    ButtonLike, ContextMenu, DIALOG_METRICS, DialogWidth, ElevationIndex, Modal, ModalHeader,
-    PopoverMenuHandle, TintColor, prelude::*,
+    ButtonLike, ButtonLink, ContextMenu, DialogButton, DialogWidth, Modal, ModalFooter,
+    ModalHeader, PopoverMenuHandle, Section, prelude::*,
 };
-use workspace::{
-    ModalView, Workspace,
-    notifications::{DetachAndPromptErr, NotifyTaskExt},
-};
+use ui_input::InputField;
+use workspace::{ModalView, Workspace, notifications::NotifyTaskExt};
 use zed_actions;
 
 use crate::{
@@ -40,7 +37,43 @@ use crate::{
     solo_diff_view::SoloDiffView,
 };
 
-const CHEVRON_BUTTON_SIZE: f32 = 20.;
+fn dialog_footer(
+    id_prefix: &'static str,
+    confirm_label: &'static str,
+    confirm_disabled: bool,
+    cancel: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    confirm: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> ModalFooter {
+    let cancel_id = format!("{id_prefix}-cancel");
+    ModalFooter::new()
+        .end_button(DialogButton::new(cancel_id, "Cancel").on_click(cancel))
+        .end_button(
+            DialogButton::new(format!("{id_prefix}-confirm"), confirm_label)
+                .default_button(true)
+                .disabled(confirm_disabled)
+                .on_click(confirm),
+        )
+}
+
+fn notify_on_input<T: 'static>(
+    cx: &mut Context<T>,
+    input: &Entity<InputField>,
+    window: &mut Window,
+    edit: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) {
+    let (entity, editor) = (cx.entity().downgrade(), input.read(cx).editor().clone());
+    editor
+        .subscribe(
+            Box::new(move |event, window, cx| {
+                if let ui_input::ErasedEditorEvent::BufferEdited = event {
+                    entity.update(cx, |this, cx| edit(this, window, cx)).ok();
+                }
+            }),
+            window,
+            cx,
+        )
+        .detach();
+}
 
 pub mod branch_diff;
 pub mod branch_operations;
@@ -53,6 +86,7 @@ mod commit_modal;
 pub mod commit_tooltip;
 pub mod commit_view;
 mod conflict_view;
+pub mod diff_hunk_toolbar;
 mod diff_multibuffer;
 pub mod git_graph;
 mod git_log;
@@ -483,99 +517,6 @@ pub fn git_status_icon(status: FileStatus) -> impl IntoElement {
     GitStatusIcon::new(status)
 }
 
-struct RenameBranchModal {
-    current_branch: SharedString,
-    editor: Entity<Editor>,
-    repo: Entity<Repository>,
-}
-
-impl RenameBranchModal {
-    fn new(
-        current_branch: String,
-        repo: Entity<Repository>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let editor = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_text(current_branch.clone(), window, cx);
-            editor
-        });
-        Self {
-            current_branch: current_branch.into(),
-            editor,
-            repo,
-        }
-    }
-
-    fn cancel(&mut self, _: &Cancel, _window: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(DismissEvent);
-    }
-
-    fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        let new_name = self.editor.read(cx).text(cx);
-        if new_name.is_empty() || new_name == self.current_branch.as_ref() {
-            cx.emit(DismissEvent);
-            return;
-        }
-
-        let repo = self.repo.clone();
-        let current_branch = self.current_branch.to_string();
-        cx.spawn(async move |_, cx| {
-            match repo
-                .update(cx, |repo, _| {
-                    repo.rename_branch(current_branch, new_name.clone())
-                })
-                .await
-            {
-                Ok(Ok(_)) => Ok(()),
-                Ok(Err(error)) => Err(error),
-                Err(_) => Err(anyhow!("Operation was canceled")),
-            }
-        })
-        .detach_and_prompt_err("Failed to rename branch", window, cx, |_, _, _| None);
-        cx.emit(DismissEvent);
-    }
-}
-
-impl EventEmitter<DismissEvent> for RenameBranchModal {}
-impl ModalView for RenameBranchModal {}
-impl Focusable for RenameBranchModal {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.editor.focus_handle(cx)
-    }
-}
-
-impl Render for RenameBranchModal {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .key_context("RenameBranchModal")
-            .on_action(cx.listener(Self::cancel))
-            .on_action(cx.listener(Self::confirm))
-            .dialog_surface(DialogWidth::Medium, window, cx)
-            .child(
-                Modal::new("rename-branch-modal", None)
-                    .header(
-                        ModalHeader::new()
-                            .icon(
-                                Icon::new(IconName::GitBranch)
-                                    .size(IconSize::Small)
-                                    .color(Color::Muted),
-                            )
-                            .headline(format!("Rename Branch ({})", self.current_branch))
-                            .show_dismiss_button(true),
-                    )
-                    .child(
-                        div()
-                            .px(DIALOG_METRICS.padding_x)
-                            .pb(DIALOG_METRICS.footer_padding_bottom)
-                            .w_full()
-                            .child(self.editor.clone()),
-                    ),
-            )
-    }
-}
-
 fn rename_current_branch(
     workspace: &mut Workspace,
     window: &mut Window,
@@ -599,9 +540,14 @@ fn rename_current_branch(
         return;
     };
 
-    workspace.toggle_modal(window, cx, |window, cx| {
-        RenameBranchModal::new(current_branch_name, repo, window, cx)
-    });
+    let context = branch_operations::BranchContext::new(workspace.weak_handle(), repo);
+    let app: &mut App = cx;
+    branch_operations::manage::rename_branch(
+        context,
+        crate::branch_refs::RefTarget::local(current_branch_name),
+        window,
+        app,
+    );
 }
 
 fn copy_branch_name(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
@@ -618,15 +564,20 @@ fn copy_branch_name(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     }
 }
 
+enum RefLookup {
+    Idle,
+    Found(CommitDetails),
+    NotFound,
+}
+
 struct RefPickerModal {
-    editor: Entity<Editor>,
+    input: Entity<InputField>,
     repo: Entity<Repository>,
     // The workspace's modal layer owns this modal, so a strong handle would keep the closed
     // window's workspace and project alive.
     workspace: WeakEntity<Workspace>,
-    commit_details: Option<CommitDetails>,
+    lookup: RefLookup,
     lookup_task: Option<Task<()>>,
-    _editor_subscription: Subscription,
 }
 
 impl RefPickerModal {
@@ -636,38 +587,25 @@ impl RefPickerModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let editor = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Enter git ref...", window, cx);
-            editor
+        let input = cx.new(|cx| InputField::new(window, cx, "Enter git ref..."));
+        notify_on_input(cx, &input, window, |this, window, cx| {
+            this.lookup(window, cx)
         });
-
-        let _editor_subscription = cx.subscribe_in(
-            &editor,
-            window,
-            |this, _editor, event: &editor::EditorEvent, window, cx| {
-                if let editor::EditorEvent::BufferEdited = event {
-                    this.lookup_commit_details(window, cx);
-                }
-            },
-        );
-
         Self {
-            editor,
+            input,
             repo,
             workspace,
-            commit_details: None,
+            lookup: RefLookup::Idle,
             lookup_task: None,
-            _editor_subscription,
         }
     }
 
-    fn lookup_commit_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let git_ref = self.editor.read(cx).text(cx);
+    fn lookup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let git_ref = self.input.read(cx).text(cx);
         let git_ref = git_ref.trim().to_string();
 
         if git_ref.is_empty() {
-            self.commit_details = None;
+            self.lookup = RefLookup::Idle;
             cx.notify();
             return;
         }
@@ -678,26 +616,16 @@ impl RefPickerModal {
                 .timer(std::time::Duration::from_millis(300))
                 .await;
 
-            let show_result = repo
-                .update(cx, |repo, _| repo.show(git_ref.clone()))
-                .await
-                .ok();
+            let result = repo.update(cx, |repo, _| repo.show(git_ref.clone())).await;
 
-            if let Some(show_future) = show_result {
-                if let Ok(details) = show_future {
-                    this.update(cx, |this, cx| {
-                        this.commit_details = Some(details);
-                        cx.notify();
-                    })
-                    .ok();
-                } else {
-                    this.update(cx, |this, cx| {
-                        this.commit_details = None;
-                        cx.notify();
-                    })
-                    .ok();
-                }
-            }
+            this.update(cx, |this, cx| {
+                this.lookup = match result {
+                    Ok(Ok(details)) => RefLookup::Found(details),
+                    Ok(Err(_)) | Err(_) => RefLookup::NotFound,
+                };
+                cx.notify();
+            })
+            .ok();
         }));
     }
 
@@ -706,7 +634,7 @@ impl RefPickerModal {
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        let git_ref = self.editor.read(cx).text(cx);
+        let git_ref = self.input.read(cx).text(cx);
         let git_ref = git_ref.trim();
 
         if git_ref.is_empty() {
@@ -767,46 +695,70 @@ impl EventEmitter<DismissEvent> for RefPickerModal {}
 impl ModalView for RefPickerModal {}
 impl Focusable for RefPickerModal {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.editor.focus_handle(cx)
+        self.input.read(cx).focus_handle(cx)
     }
 }
 
 impl Render for RefPickerModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let commit_preview = self.commit_details.as_ref().map(|details| {
-            let commit_time = OffsetDateTime::from_unix_timestamp(details.commit_timestamp)
-                .unwrap_or_else(|_| OffsetDateTime::now_utc());
-            let local_offset =
-                time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
-            let formatted_time = time_format::format_localized_timestamp(
-                commit_time,
-                OffsetDateTime::now_utc(),
-                local_offset,
-                time_format::TimestampFormat::Relative,
-            );
-
-            let subject = details.message.lines().next().unwrap_or("").to_string();
-            let author_and_subject = format!("{} • {}", details.author_name, subject);
-
-            h_flex()
-                .w_full()
-                .gap_6()
-                .justify_between()
-                .overflow_x_hidden()
-                .child(
-                    div().max_w_96().child(
-                        Label::new(author_and_subject)
-                            .size(LabelSize::Small)
-                            .truncate()
-                            .color(Color::Muted),
-                    ),
+        let commit_preview = match &self.lookup {
+            RefLookup::Found(details) => {
+                let commit_time = OffsetDateTime::from_unix_timestamp(details.commit_timestamp)
+                    .unwrap_or_else(|_| OffsetDateTime::now_utc());
+                let local_offset =
+                    time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
+                let formatted_time = time_format::format_localized_timestamp(
+                    commit_time,
+                    OffsetDateTime::now_utc(),
+                    local_offset,
+                    time_format::TimestampFormat::Relative,
+                );
+                let subject = details.message.lines().next().unwrap_or("").to_string();
+                let author_and_subject = format!("{}  ·  {}", details.author_name, subject);
+                Some(
+                    h_flex()
+                        .w_full()
+                        .h(px(20.))
+                        .px(px(8.))
+                        .gap(px(8.))
+                        .overflow_x_hidden()
+                        .child(
+                            Icon::new(IconName::GitCommit)
+                                .size(IconSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Label::new(author_and_subject)
+                                    .size(LabelSize::Small)
+                                    .truncate()
+                                    .color(Color::Muted),
+                            ),
+                        )
+                        .child(
+                            Label::new(formatted_time)
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder),
+                        ),
                 )
-                .child(
-                    Label::new(formatted_time)
+            }
+            RefLookup::Idle | RefLookup::NotFound => None,
+        };
+        let not_found = matches!(self.lookup, RefLookup::NotFound);
+        let body = v_flex()
+            .w_full()
+            .px(ui::DIALOG_METRICS.padding_x)
+            .gap(px(8.))
+            .child(self.input.clone())
+            .when_some(commit_preview, |this, row| this.child(row))
+            .when(not_found, |this| {
+                this.child(
+                    Label::new("No commit found")
                         .size(LabelSize::Small)
-                        .color(Color::Muted),
+                        .color(Color::Placeholder),
                 )
-        });
+            });
+        let can_view = matches!(self.lookup, RefLookup::Found(_));
 
         v_flex()
             .key_context("RefPickerModal")
@@ -815,24 +767,16 @@ impl Render for RefPickerModal {
             .dialog_surface(DialogWidth::Medium, window, cx)
             .child(
                 Modal::new("ref-picker-modal", None)
-                    .header(
-                        ModalHeader::new()
-                            .icon(
-                                Icon::new(IconName::Hash)
-                                    .size(IconSize::Small)
-                                    .color(Color::Muted),
-                            )
-                            .headline("View Commit")
-                            .show_dismiss_button(true),
-                    )
-                    .child(
-                        v_flex()
-                            .px(DIALOG_METRICS.padding_x)
-                            .pb(DIALOG_METRICS.footer_padding_bottom)
-                            .w_full()
-                            .child(self.editor.clone())
-                            .children(commit_preview),
-                    ),
+                    .header(ModalHeader::new().headline("View Commit"))
+                    .show_dismiss(true)
+                    .child(body)
+                    .footer(dialog_footer(
+                        "ref-picker",
+                        "View",
+                        !can_view,
+                        cx.listener(|_, _, _, cx| cx.emit(DismissEvent)),
+                        cx.listener(|this, _, window, cx| this.confirm(&Confirm, window, cx)),
+                    )),
             )
     }
 }
@@ -860,6 +804,7 @@ fn render_remote_button(
     show_fetch_button: bool,
     in_progress_operation: Option<RemoteOperationKind>,
     menu_handle: PopoverMenuHandle<ContextMenu>,
+    cx: &App,
 ) -> Option<impl IntoElement> {
     let id = id.into();
     let upstream = branch.upstream.as_ref();
@@ -873,6 +818,7 @@ fn render_remote_button(
                 id,
                 in_progress_operation,
                 menu_handle,
+                cx,
             )),
             (0, 0) => None,
             (ahead, 0) => Some(remote_button::render_push_button(
@@ -881,6 +827,7 @@ fn render_remote_button(
                 ahead,
                 in_progress_operation,
                 menu_handle,
+                cx,
             )),
             (ahead, behind) => Some(remote_button::render_pull_button(
                 keybinding_target,
@@ -889,6 +836,7 @@ fn render_remote_button(
                 behind,
                 in_progress_operation,
                 menu_handle,
+                cx,
             )),
         },
         Some(Upstream {
@@ -899,12 +847,14 @@ fn render_remote_button(
             id,
             in_progress_operation,
             menu_handle,
+            cx,
         )),
         None => Some(remote_button::render_publish_button(
             keybinding_target,
             id,
             in_progress_operation,
             menu_handle,
+            cx,
         )),
     }
 }
@@ -913,8 +863,8 @@ mod remote_button {
     use crate::git_panel::RemoteOperationKind;
     use gpui::{Action, Anchor, AnyView, ClickEvent, FocusHandle};
     use ui::{
-        ButtonLike, CommonAnimationExt, ContextMenu, ElevationIndex, PopoverMenu,
-        PopoverMenuHandle, SplitButton, Tooltip, prelude::*,
+        ButtonLike, ContextMenu, PopoverMenu, PopoverMenuHandle, Spinner, SplitButton, Tooltip,
+        prelude::*, strong_text,
     };
 
     pub fn render_fetch_button(
@@ -922,6 +872,7 @@ mod remote_button {
         id: SharedString,
         in_progress_operation: Option<RemoteOperationKind>,
         menu_handle: PopoverMenuHandle<ContextMenu>,
+        cx: &App,
     ) -> SplitButton {
         split_button(
             id,
@@ -932,9 +883,7 @@ mod remote_button {
             keybinding_target.clone(),
             in_progress_operation,
             menu_handle,
-            move |_, window, cx| {
-                window.dispatch_action(Box::new(git::Fetch), cx);
-            },
+            move |_, window, cx| window.dispatch_action(Box::new(git::Fetch), cx),
             move |_window, cx| {
                 git_action_tooltip(
                     "Fetch updates from remote",
@@ -944,6 +893,7 @@ mod remote_button {
                     cx,
                 )
             },
+            cx,
         )
     }
 
@@ -953,6 +903,7 @@ mod remote_button {
         ahead: u32,
         in_progress_operation: Option<RemoteOperationKind>,
         menu_handle: PopoverMenuHandle<ContextMenu>,
+        cx: &App,
     ) -> SplitButton {
         split_button(
             id,
@@ -963,9 +914,7 @@ mod remote_button {
             keybinding_target.clone(),
             in_progress_operation,
             menu_handle,
-            move |_, window, cx| {
-                window.dispatch_action(Box::new(git::Push), cx);
-            },
+            move |_, window, cx| window.dispatch_action(Box::new(git::Push), cx),
             move |_window, cx| {
                 git_action_tooltip(
                     "Push committed changes to remote",
@@ -975,6 +924,7 @@ mod remote_button {
                     cx,
                 )
             },
+            cx,
         )
     }
 
@@ -985,6 +935,7 @@ mod remote_button {
         behind: u32,
         in_progress_operation: Option<RemoteOperationKind>,
         menu_handle: PopoverMenuHandle<ContextMenu>,
+        cx: &App,
     ) -> SplitButton {
         split_button(
             id,
@@ -995,9 +946,7 @@ mod remote_button {
             keybinding_target.clone(),
             in_progress_operation,
             menu_handle,
-            move |_, window, cx| {
-                window.dispatch_action(Box::new(git::Pull), cx);
-            },
+            move |_, window, cx| window.dispatch_action(Box::new(git::Pull), cx),
             move |_window, cx| {
                 git_action_tooltip(
                     "Pull",
@@ -1007,6 +956,7 @@ mod remote_button {
                     cx,
                 )
             },
+            cx,
         )
     }
 
@@ -1015,6 +965,7 @@ mod remote_button {
         id: SharedString,
         in_progress_operation: Option<RemoteOperationKind>,
         menu_handle: PopoverMenuHandle<ContextMenu>,
+        cx: &App,
     ) -> SplitButton {
         split_button(
             id,
@@ -1025,9 +976,7 @@ mod remote_button {
             keybinding_target.clone(),
             in_progress_operation,
             menu_handle,
-            move |_, window, cx| {
-                window.dispatch_action(Box::new(git::Push), cx);
-            },
+            move |_, window, cx| window.dispatch_action(Box::new(git::Push), cx),
             move |_window, cx| {
                 git_action_tooltip(
                     "Publish branch to remote",
@@ -1037,6 +986,7 @@ mod remote_button {
                     cx,
                 )
             },
+            cx,
         )
     }
 
@@ -1045,6 +995,7 @@ mod remote_button {
         id: SharedString,
         in_progress_operation: Option<RemoteOperationKind>,
         menu_handle: PopoverMenuHandle<ContextMenu>,
+        cx: &App,
     ) -> SplitButton {
         split_button(
             id,
@@ -1055,9 +1006,7 @@ mod remote_button {
             keybinding_target.clone(),
             in_progress_operation,
             menu_handle,
-            move |_, window, cx| {
-                window.dispatch_action(Box::new(git::Push), cx);
-            },
+            move |_, window, cx| window.dispatch_action(Box::new(git::Push), cx),
             move |_window, cx| {
                 git_action_tooltip(
                     "Re-publish branch to remote",
@@ -1067,6 +1016,7 @@ mod remote_button {
                     cx,
                 )
             },
+            cx,
         )
     }
 
@@ -1100,12 +1050,9 @@ mod remote_button {
         keybinding_target: Option<FocusHandle>,
         menu_handle: PopoverMenuHandle<ContextMenu>,
     ) -> impl IntoElement {
-        let menu_open = menu_handle.is_deployed();
-
         PopoverMenu::new(id.into())
             .trigger(crate::render_split_button_chevron_trigger(
                 "split-button-right",
-                menu_open,
             ))
             .with_handle(menu_handle)
             .menu(move |window, cx| {
@@ -1125,10 +1072,6 @@ mod remote_button {
                 }))
             })
             .anchor(Anchor::TopRight)
-            .offset(gpui::Point {
-                x: px(0.),
-                y: px(2.),
-            })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1143,66 +1086,66 @@ mod remote_button {
         menu_handle: PopoverMenuHandle<ContextMenu>,
         left_on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
+        cx: &App,
     ) -> SplitButton {
-        fn count(count: usize) -> impl IntoElement {
-            h_flex()
-                .ml_neg_px()
-                .h(rems(0.875))
-                .overflow_hidden()
-                .px_0p5()
-                .child(
-                    Label::new(count.to_string())
-                        .size(LabelSize::XSmall)
-                        .line_height_style(LineHeightStyle::UiLabel),
-                )
-        }
-
         let left_label: SharedString = left_label.into();
         let label_selector = left_label.clone();
         let should_render_counts = left_icon.is_none() && (ahead_count > 0 || behind_count > 0);
         let is_in_progress = in_progress_operation.is_some();
-        let icon_size = IconSize::XSmall;
+        let spinner_id = ElementId::Name(format!("remote-button-spinner-{left_label}").into());
+
+        let count = |icon: IconName, count: usize| {
+            h_flex()
+                .child(Icon::new(icon).size(IconSize::XSmall).color(Color::Muted))
+                .child(
+                    Label::new(count.to_string())
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder),
+                )
+        };
+
+        let icon = left_icon.map(|icon| {
+            h_flex()
+                .w(px(16.))
+                .h(px(16.))
+                .flex_none()
+                .justify_center()
+                .child(if is_in_progress {
+                    Spinner::new(spinner_id)
+                        .size(IconSize::Small)
+                        .color(Color::Disabled)
+                        .into_any_element()
+                } else {
+                    Icon::new(icon)
+                        .size(IconSize::Small)
+                        .color(Color::Muted)
+                        .into_any_element()
+                })
+        });
 
         let left = ButtonLike::new_rounded_left(format!("split-button-left-{}", id))
-            .layer(ElevationIndex::ModalSurface)
-            .size(ButtonSize::Compact)
+            .size(ButtonSize::Default)
             .disabled(is_in_progress)
-            .when(should_render_counts, |this| {
-                this.child(
-                    h_flex()
-                        .ml_neg_0p5()
-                        .when(behind_count > 0, |this| {
-                            this.child(Icon::new(IconName::ArrowDown).size(icon_size))
-                                .child(count(behind_count))
+            .child(
+                h_flex()
+                    .gap(px(4.))
+                    .when_some(icon, |this, icon| this.child(icon))
+                    .when(should_render_counts, |this| {
+                        this.when(behind_count > 0, |this| {
+                            this.child(count(IconName::ArrowDown, behind_count))
                         })
                         .when(ahead_count > 0, |this| {
-                            this.child(Icon::new(IconName::ArrowUp).size(icon_size))
-                                .child(count(ahead_count))
-                        }),
-                )
-            })
-            .when_some(left_icon, |this, left_icon| {
-                this.map(|this| {
-                    if is_in_progress {
-                        this.child(
-                            Icon::new(IconName::LoadCircle)
-                                .size(icon_size)
-                                .color(Color::Disabled)
-                                .with_rotate_animation(2),
-                        )
-                    } else {
-                        this.child(Icon::new(left_icon).size(icon_size))
-                    }
-                })
-            })
-            .child(
-                div()
-                    .debug_selector(move || format!("remote-button-{label_selector}"))
+                            this.child(count(IconName::ArrowUp, ahead_count))
+                        })
+                    })
                     .child(
-                        Label::new(left_label)
-                            .size(LabelSize::Small)
-                            .when(is_in_progress, |this| this.color(Color::Disabled))
-                            .mr_0p5(),
+                        div()
+                            .debug_selector(move || format!("remote-button-{label_selector}"))
+                            .child(
+                                Label::new(left_label)
+                                    .color(Color::Custom(strong_text(cx)))
+                                    .when(is_in_progress, |this| this.color(Color::Disabled)),
+                            ),
                     ),
             )
             .on_click(left_on_click)
@@ -1225,23 +1168,12 @@ mod remote_button {
     }
 }
 
-pub(crate) fn render_split_button_chevron_trigger(
-    id: impl Into<ElementId>,
-    menu_open: bool,
-) -> ButtonLike {
-    let chevron_side = DefiniteLength::from(rems_from_px(CHEVRON_BUTTON_SIZE));
-    let chevron_icon = if menu_open {
-        IconName::ChevronUp
-    } else {
-        IconName::ChevronDown
-    };
-
+pub(crate) fn render_split_button_chevron_trigger(id: impl Into<ElementId>) -> ButtonLike {
     ButtonLike::new_rounded_right(id)
-        .layer(ElevationIndex::ModalSurface)
-        .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-        .width(chevron_side)
-        .height(chevron_side)
-        .child(Icon::new(chevron_icon).size(IconSize::XSmall))
+        .size(ButtonSize::Default)
+        .width(DefiniteLength::from(px(22.)))
+        .height(DefiniteLength::from(px(22.)))
+        .child(Icon::new(IconName::ChevronDown).color(Color::Muted))
 }
 
 /// A visual representation of a file's Git status.
@@ -1315,7 +1247,7 @@ impl Component for GitStatusIcon {
         .into();
 
         v_flex()
-            .gap_6()
+            .gap(px(24.))
             .children(vec![example_group(vec![
                 single_example("Modified", GitStatusIcon::new(modified).into_any_element()),
                 single_example("Added", GitStatusIcon::new(added).into_any_element()),
@@ -1329,83 +1261,98 @@ impl Component for GitStatusIcon {
     }
 }
 
+fn clone_address_problem(address: &str) -> Option<&'static str> {
+    let address = address.trim();
+    if address.is_empty() {
+        return None;
+    }
+    // A single word is a folder next to the chosen one, which git clones too.
+    let has_remote_prefix = address.contains("://") || address.contains('@');
+    let has_whitespace = has_remote_prefix && address.chars().any(char::is_whitespace);
+    has_whitespace.then_some("This isn\u{2019}t the address of a repository.")
+}
+
 struct GitCloneModal {
     panel: Entity<GitPanel>,
-    repo_input: Entity<Editor>,
-    focus_handle: FocusHandle,
+    input: Entity<InputField>,
 }
 
 impl GitCloneModal {
     pub fn show(panel: Entity<GitPanel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let repo_input = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Enter repository URL…", window, cx);
-            editor
+        let input = cx.new(|cx| InputField::new(window, cx, "Enter repository URL…"));
+        notify_on_input(cx, &input, window, |this, _window, cx| {
+            this.refresh_address_error(cx)
         });
-        let focus_handle = repo_input.focus_handle(cx);
-
+        let focus_handle = input.read(cx).focus_handle(cx);
         window.focus(&focus_handle, cx);
+        Self { panel, input }
+    }
 
-        Self {
-            panel,
-            repo_input,
-            focus_handle,
+    fn address_problem(&self, cx: &App) -> Option<&'static str> {
+        clone_address_problem(&self.input.read(cx).text(cx))
+    }
+
+    fn refresh_address_error(&mut self, cx: &mut Context<Self>) {
+        let problem = self.address_problem(cx);
+        self.input
+            .update(cx, |input, cx| input.set_error(problem, cx));
+        cx.notify();
+    }
+
+    fn can_clone(&self, cx: &App) -> bool {
+        !self.input.read(cx).is_empty(cx) && self.address_problem(cx).is_none()
+    }
+
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_clone(cx) {
+            return;
         }
+        let repo = self.input.read(cx).text(cx);
+        self.panel
+            .update(cx, |panel, cx| panel.git_clone(repo, window, cx));
+        cx.emit(DismissEvent);
     }
 }
 
 impl Focusable for GitCloneModal {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.read(cx).focus_handle(cx)
     }
 }
 
 impl Render for GitCloneModal {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .popup_surface(cx)
-            .w(rems(34.))
-            .flex_1()
-            .overflow_hidden()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let clone_disabled = !self.can_clone(cx);
+        let help = h_flex()
+            .flex_none()
+            .mt(px(4.))
+            .gap(px(8.))
             .child(
-                div()
-                    .w_full()
-                    .p_2()
-                    .border_b_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .child(self.repo_input.clone()),
+                Label::new("Clone a repository from GitHub or other sources.")
+                    .size(LabelSize::Small)
+                    .color(Color::Placeholder),
             )
             .child(
-                h_flex()
-                    .w_full()
-                    .p_2()
-                    .gap_0p5()
-                    .rounded_b_sm()
-                    .bg(cx.theme().colors().editor_background)
-                    .child(
-                        Label::new("Clone a repository from GitHub or other sources.")
-                            .color(Color::Muted)
-                            .size(LabelSize::Small),
-                    )
-                    .child(
-                        Button::new("learn-more", "Learn More")
-                            .label_size(LabelSize::Small)
-                            .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::XSmall))
-                            .on_click(|_, _, cx| {
-                                cx.open_url("https://github.com/git-guides/git-clone");
-                            }),
-                    ),
+                ButtonLink::new("Learn More", "https://github.com/git-guides/git-clone")
+                    .label_size(LabelSize::Small),
+            );
+        v_flex()
+            .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
+            .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| this.confirm(window, cx)))
+            .dialog_surface(DialogWidth::Medium, window, cx)
+            .child(
+                Modal::new("git-clone-modal", None)
+                    .header(ModalHeader::new().headline("Git Clone"))
+                    .show_dismiss(true)
+                    .section(Section::new().child(self.input.clone()).child(help))
+                    .footer(dialog_footer(
+                        "git-clone",
+                        "Clone",
+                        clone_disabled,
+                        cx.listener(|_, _, _, cx| cx.emit(DismissEvent)),
+                        cx.listener(|this, _, window, cx| this.confirm(window, cx)),
+                    )),
             )
-            .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| {
-                cx.emit(DismissEvent);
-            }))
-            .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
-                let repo = this.repo_input.read(cx).text(cx);
-                this.panel.update(cx, |panel, cx| {
-                    panel.git_clone(repo, window, cx);
-                });
-                cx.emit(DismissEvent);
-            }))
     }
 }
 
@@ -1556,3 +1503,7 @@ mod view_commit_tests {
         assert!(weak_project.upgrade().is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "clone_address_tests.rs"]
+mod clone_address_tests;

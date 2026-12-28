@@ -1,13 +1,11 @@
-use gpui::{
-    AnyElement, Hsla, Interactivity, MouseButton, Rgba, Role, Stateful, linear_color_stop,
-    linear_gradient,
-};
+use gpui::{AnyElement, Hsla, Interactivity, MouseButton, Rgba, Role, Stateful};
 use smallvec::SmallVec;
 
 use crate::prelude::*;
 use crate::{
     CloseButtonSize, GLASS_RADIUS_XSMALL, IconButton, IconButtonShape, PILL_TAB_HEIGHT,
-    PILL_TAB_PADDING, PILL_TAB_RADIUS, strong_text, window_fills,
+    PILL_TAB_PADDING, PILL_TAB_RADIUS, PRESSED_FILL_OPACITY, keyboard_focus_ring, light_fill,
+    strong_text, window_fills,
 };
 
 const SIDE_TAB_HEIGHT: Pixels = px(24.);
@@ -17,11 +15,19 @@ const TAB_FOCUS_BORDER: Pixels = px(1.);
 /// How far the focus outline of a text tab stands around its text, without taking room.
 const SIDE_TAB_OUTLINE_PADDING: Pixels = px(3.);
 const PILL_TAB_GROUP: &str = "pill-tab";
+type PillTabName = Box<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>;
+
+enum PillTabChild {
+    Fixed(AnyElement),
+    Name {
+        render: PillTabName,
+        debug_selector: Option<Box<dyn Fn() -> String + 'static>>,
+    },
+}
+
 /// How far a button in the [`TabCloseSlot`] reaches beyond the room it takes, on each side. The
 /// gap to the name and the padding of the tab absorb it, at every icon scale.
 const CLOSE_SLOT_OVERHANG: Pixels = px(3.);
-/// Over how far the name fades out before the cross that lies on it.
-const CLOSE_FADE_WIDTH: Pixels = px(12.);
 /// How far past the middle of a tab the cross that lies over its name starts at the least, so
 /// that a click in the middle opens the tab.
 const CROSS_CLEARANCE: Pixels = px(4.);
@@ -83,11 +89,13 @@ impl RenderOnce for SideTab {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus_color = cx.theme().colors().border_focused;
         let color = side_tab_label_color(self.selected, cx);
+        let hover_color = Color::Muted.color(cx);
         let count = (self.count > 0).then(|| {
             Label::new(self.count.to_string())
                 .size(LabelSize::Small)
                 .color(self.count_color)
         });
+        let padding = SIDE_TAB_OUTLINE_PADDING + TAB_FOCUS_BORDER;
 
         self.base
             .flex()
@@ -95,17 +103,21 @@ impl RenderOnce for SideTab {
             .items_center()
             .h(SIDE_TAB_HEIGHT)
             .gap(SIDE_TAB_COUNT_GAP)
-            .px(SIDE_TAB_OUTLINE_PADDING)
-            .mx(-(SIDE_TAB_OUTLINE_PADDING + TAB_FOCUS_BORDER))
-            .border_1()
-            .border_color(gpui::transparent_black())
+            .px(padding)
+            .mx(-padding)
             .rounded(GLASS_RADIUS_XSMALL)
+            .text_ui(cx)
+            .line_height(px(20.))
+            .text_color(color.color(cx))
+            .when(!self.selected, |this| {
+                this.hover(move |style| style.text_color(hover_color))
+            })
             .cursor_pointer()
-            .focus_visible(move |style| style.border_color(focus_color))
+            .focus_visible(move |style| style.shadow(vec![keyboard_focus_ring(focus_color)]))
             .role(Role::Tab)
             .aria_label(self.label.clone())
             .aria_selected(self.selected)
-            .child(Label::new(self.label).color(color))
+            .child(self.label)
             .children(count)
     }
 }
@@ -200,34 +212,27 @@ impl TabCloseSlot {
         (PILL_TAB_PADDING - CLOSE_SLOT_OVERHANG + self.side() + CROSS_CLEARANCE) * 2.
     }
 
+    fn has_content(&self) -> bool {
+        self.content.is_some()
+    }
+
+    fn gives_way(&self) -> Pixels {
+        self.side() - CLOSE_SLOT_OVERHANG * 2. + TAB_CONTENT_GAP
+    }
+
     /// The content over the end of the name, as far from the edge as in a slot with room of its
-    /// own. `fill` is the opaque colour of the hovered tab.
-    fn into_overlay(self, fill: Hsla) -> Option<Div> {
+    /// own.
+    fn into_overlay(self, always_shown: bool, before_control: bool) -> Option<Div> {
         let side = self.side();
         let at_start = self.at_start;
         let content = self.content?;
-        let edge = PILL_TAB_PADDING - CLOSE_SLOT_OVERHANG - TAB_FOCUS_BORDER;
-        let (from, to) = if at_start {
-            (fill, fill.opacity(0.))
-        } else {
-            (fill.opacity(0.), fill)
-        };
-        let fade = div()
-            .flex_none()
-            .w(CLOSE_FADE_WIDTH)
-            .h(side)
-            .bg(linear_gradient(
-                90.,
-                linear_color_stop(from, 0.),
-                linear_color_stop(to, 1.),
-            ));
+        let edge = PILL_TAB_PADDING - CLOSE_SLOT_OVERHANG;
         let button = div()
             .flex_none()
             .size(side)
             .flex()
             .items_center()
             .justify_center()
-            .bg(fill)
             .child(content);
         let overlay = div()
             .absolute()
@@ -235,11 +240,16 @@ impl TabCloseSlot {
             .bottom_0()
             .flex()
             .items_center()
-            .visible_on_hover(PILL_TAB_GROUP);
-        Some(if at_start {
-            overlay.left(edge).child(button).child(fade)
+            .when(!always_shown, |this| this.visible_on_hover(PILL_TAB_GROUP));
+        Some(if before_control {
+            overlay
+                .right(relative(1.))
+                .mr(TAB_CONTENT_GAP - CLOSE_SLOT_OVERHANG)
+                .child(button)
+        } else if at_start {
+            overlay.left(edge).child(button)
         } else {
-            overlay.right(edge).child(fade).child(button)
+            overlay.right(edge).child(button)
         })
     }
 }
@@ -255,11 +265,14 @@ pub struct PillTab {
     base: Stateful<Div>,
     selected: bool,
     tint: Option<Hsla>,
-    backdrop: Option<Hsla>,
     shrinkable: bool,
+    fill: bool,
+    min_shrunk_width: Option<Pixels>,
     end_slot: Option<AnyElement>,
+    end_slot_stays: bool,
     close_slot: Option<TabCloseSlot>,
-    children: SmallVec<[AnyElement; 1]>,
+    menu_open: bool,
+    children: SmallVec<[PillTabChild; 1]>,
 }
 
 impl PillTab {
@@ -268,10 +281,13 @@ impl PillTab {
             base: focusable_tab(id.into()),
             selected: false,
             tint: None,
-            backdrop: None,
             shrinkable: false,
+            fill: false,
+            min_shrunk_width: None,
             end_slot: None,
+            end_slot_stays: false,
             close_slot: None,
+            menu_open: false,
             children: SmallVec::new(),
         }
     }
@@ -282,15 +298,36 @@ impl PillTab {
         self
     }
 
-    /// What is behind the row of tabs, if it isn't the background of a tab bar.
-    pub fn backdrop(mut self, backdrop: Hsla) -> Self {
-        self.backdrop = Some(backdrop);
-        self
-    }
-
     /// Lets the tab get narrower than its content, which then has to truncate itself.
     pub fn shrinkable(mut self) -> Self {
         self.shrinkable = true;
+        self
+    }
+
+    pub fn fill(mut self) -> Self {
+        self.shrinkable = true;
+        self.fill = true;
+        self
+    }
+
+    pub fn min_shrunk_width(mut self, width: Pixels) -> Self {
+        self.shrinkable = true;
+        self.min_shrunk_width = Some(width);
+        self
+    }
+
+    pub fn name(mut self, render: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
+        self.children.push(PillTabChild::Name {
+            render: Box::new(render),
+            debug_selector: None,
+        });
+        self
+    }
+
+    pub fn name_debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
+        if let Some(PillTabChild::Name { debug_selector, .. }) = self.children.last_mut() {
+            *debug_selector = Some(Box::new(selector));
+        }
         self
     }
 
@@ -299,12 +336,25 @@ impl PillTab {
         self
     }
 
+    /// An end slot that is clicked, such as the lock of a read-only file. It stays under the
+    /// mouse, and a cross over the name stands before it.
+    pub fn end_control(mut self, element: impl IntoElement) -> Self {
+        self.end_slot_stays = true;
+        self.end_slot(element)
+    }
+
     pub fn close_slot(mut self, slot: TabCloseSlot) -> Self {
         self.close_slot = Some(slot);
         self
     }
 
-    fn fill(selected: bool, tint: Option<Hsla>, cx: &App) -> Option<Hsla> {
+    /// While the menu of the tab is open it looks as it does under the mouse.
+    pub fn menu_open(mut self, menu_open: bool) -> Self {
+        self.menu_open = menu_open;
+        self
+    }
+
+    fn rest_ground(selected: bool, tint: Option<Hsla>, cx: &App) -> Option<Hsla> {
         let open = selected.then(|| window_fills(cx).open);
         match (tint, open) {
             (Some(tint), Some(open)) => Some(layered(tint, open)),
@@ -349,14 +399,78 @@ impl Toggleable for PillTab {
 
 impl ParentElement for PillTab {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        self.children.extend(elements)
+        self.children
+            .extend(elements.into_iter().map(PillTabChild::Fixed))
+    }
+}
+
+fn render_pill_tab_child(
+    child: PillTabChild,
+    giving_way: Option<(Pixels, bool)>,
+    menu_open: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    match child {
+        PillTabChild::Fixed(element) => element,
+        PillTabChild::Name {
+            render,
+            debug_selector,
+        } => {
+            let name = render(window, cx);
+            let mut slot = div().relative().flex().items_center().min_w_0();
+            if let Some(selector) = debug_selector {
+                slot = slot.debug_selector(move || selector());
+            }
+            let name_layer = div().flex().items_center().min_w_0().overflow_hidden();
+            let name_layer = if giving_way.is_some() && menu_open {
+                name_layer.invisible()
+            } else if giving_way.is_some() {
+                name_layer.group_hover(PILL_TAB_GROUP, |style| style.invisible())
+            } else {
+                name_layer
+            };
+            slot = slot.child(name_layer.child(name));
+            if let Some((give_way, at_start)) = giving_way {
+                let shortened = render(window, cx);
+                let copy = div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .when(!menu_open, |this| this.visible_on_hover(PILL_TAB_GROUP));
+                let copy = if at_start {
+                    copy.left(give_way).right_0()
+                } else {
+                    copy.left_0().right(give_way)
+                };
+                slot = slot.child(copy.child(shortened));
+            }
+            slot.into_any_element()
+        }
     }
 }
 
 impl RenderOnce for PillTab {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let PillTab {
+            base,
+            selected,
+            tint,
+            shrinkable,
+            fill,
+            min_shrunk_width,
+            end_slot,
+            end_slot_stays,
+            close_slot,
+            menu_open,
+            children,
+        } = self;
         let focus_color = cx.theme().colors().border_focused;
-        let (slot_under_mouse, slot) = match self.close_slot {
+        let (slot_under_mouse, slot) = match close_slot {
             Some(slot) if slot.only_under_mouse => (Some(slot), None),
             slot => (None, slot),
         };
@@ -364,38 +478,51 @@ impl RenderOnce for PillTab {
             Some(slot) if slot.at_start => (Some(slot.into_element()), None),
             slot => (None, slot.map(TabCloseSlot::into_element)),
         };
-        let rest = Self::fill(self.selected, self.tint, cx);
-        let hovered = if self.selected {
+        let rest = Self::rest_ground(selected, tint, cx);
+        let hovered = if selected {
             rest
         } else {
             let hover = window_fills(cx).hover;
-            Some(self.tint.map_or(hover, |tint| layered(tint, hover)))
+            Some(tint.map_or(hover, |tint| layered(tint, hover)))
         };
-        let backdrop = self
-            .backdrop
-            .unwrap_or(cx.theme().colors().tab_bar_background);
-        let under_cross = hovered.map_or(backdrop, |fill| layered(backdrop, fill));
-        let min_width = slot_under_mouse.as_ref().map(TabCloseSlot::min_tab_width);
-        let overlay = slot_under_mouse.and_then(|slot| slot.into_overlay(under_cross));
+        let slot_min_width = slot_under_mouse.as_ref().map(TabCloseSlot::min_tab_width);
+        let min_width = match (min_shrunk_width, slot_min_width) {
+            (Some(floor), Some(slot)) => Some(floor.max(slot)),
+            (Some(floor), None) => Some(floor),
+            (None, Some(slot)) => Some(slot),
+            (None, None) => None,
+        };
+        let cross = slot_under_mouse.as_ref().filter(|slot| slot.has_content());
+        let cross_at_end = end_slot.is_some() && cross.is_some_and(|slot| !slot.at_start);
+        // At the end of a tab with a mark the cross takes the place of the mark, which is at
+        // least as wide, so the name has nothing to give up.
+        let covers_mark = cross_at_end && !end_slot_stays;
+        let giving_way = cross
+            .filter(|_| !covers_mark)
+            .map(|slot| (slot.gives_way(), slot.at_start));
+        let (end_slot, overlay) = place_cross(
+            end_slot,
+            slot_under_mouse,
+            cross_at_end.then_some(end_slot_stays),
+            menu_open,
+        );
+        let content = children
+            .into_iter()
+            .map(|child| render_pill_tab_child(child, giving_way, menu_open, window, cx))
+            .collect::<SmallVec<[AnyElement; 2]>>();
 
-        self.base
-            .group(PILL_TAB_GROUP)
+        base.group(PILL_TAB_GROUP)
             .flex()
-            .map(|this| match self.shrinkable {
-                true => this
-                    .flex_grow_1()
-                    .flex_shrink_1()
-                    .min_w_0()
-                    .justify_center(),
-                false => this.flex_none(),
+            .map(|this| match (shrinkable, fill) {
+                (_, true) => this.flex_1().min_w_0().justify_center(),
+                (true, false) => this.flex_initial().min_w_0().justify_center(),
+                (false, false) => this.flex_none(),
             })
             .when_some(min_width, |this, width| this.min_w(width).justify_center())
             .items_center()
             .h(PILL_TAB_HEIGHT)
-            .px(PILL_TAB_PADDING - TAB_FOCUS_BORDER)
+            .px(PILL_TAB_PADDING)
             .gap(TAB_CONTENT_GAP)
-            .border_1()
-            .border_color(gpui::transparent_black())
             .rounded(PILL_TAB_RADIUS)
             .cursor_pointer()
             .fade_hover_within(std::time::Duration::ZERO)
@@ -404,14 +531,52 @@ impl RenderOnce for PillTab {
                 Some(fill) => style.bg(fill),
                 None => style,
             })
-            .focus_visible(move |style| style.border_color(focus_color))
+            .focus_visible(move |style| style.shadow(vec![keyboard_focus_ring(focus_color)]))
             .role(Role::Tab)
-            .aria_selected(self.selected)
+            .aria_selected(selected)
             .children(leading_slot)
-            .children(self.children)
-            .children(self.end_slot)
+            .children(content)
+            .children(end_slot)
             .children(trailing_slot)
             .children(overlay)
+    }
+}
+
+/// The end slot of a tab and the cross that lies over the tab. `beside_slot` is set when the
+/// cross stands at the end, where the slot is: whether the slot then stays or gives the cross
+/// its place.
+fn place_cross(
+    end_slot: Option<AnyElement>,
+    cross: Option<TabCloseSlot>,
+    beside_slot: Option<bool>,
+    menu_open: bool,
+) -> (Option<AnyElement>, Option<Div>) {
+    match (end_slot, beside_slot) {
+        (Some(control), Some(true)) => {
+            let overlay = cross.and_then(|cross| cross.into_overlay(menu_open, true));
+            let place = div()
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .child(control)
+                .children(overlay);
+            (Some(place.into_any_element()), None)
+        }
+        (Some(mark), Some(false)) => {
+            let place = div().flex().flex_none().items_center().child(mark);
+            let place = if menu_open {
+                place.invisible()
+            } else {
+                place.group_hover(PILL_TAB_GROUP, |style| style.invisible())
+            };
+            let overlay = cross.and_then(|cross| cross.into_overlay(menu_open, false));
+            (Some(place.into_any_element()), overlay)
+        }
+        (end_slot, _) => {
+            let overlay = cross.and_then(|cross| cross.into_overlay(menu_open, false));
+            (end_slot, overlay)
+        }
     }
 }
 
@@ -425,9 +590,9 @@ pub fn tab_row_button(button: IconButton, cx: &App) -> IconButton {
         .box_size(PILL_TAB_HEIGHT)
         .corner_radius(PILL_TAB_RADIUS)
         .icon_color(Color::Muted)
-        .selected_icon_color(Color::Default)
+        .selected_icon_color(Color::Custom(strong_text(cx)))
         .hover_background(fills.hover)
-        .active_background(fills.open)
+        .active_background(light_fill(PRESSED_FILL_OPACITY, cx))
 }
 
 /// A tab the keyboard can reach. A click on it leaves the focus where it was.
@@ -505,11 +670,14 @@ mod tests {
                                 )),
                             )
                         })
-                        .child(
+                        .name(move |_, _| {
                             div()
-                                .debug_selector(move || format!("PILL_TAB_NAME-{index}"))
-                                .child(Label::new(name)),
-                        )
+                                .debug_selector(move || format!("PILL_TAB_TEXT-{index}"))
+                                .min_w_0()
+                                .child(Label::new(name).truncate())
+                                .into_any_element()
+                        })
+                        .name_debug_selector(move || format!("PILL_TAB_NAME-{index}"))
                 });
             div()
                 .track_focus(&self.focus_handle)
@@ -518,7 +686,18 @@ mod tests {
                 .flex_col()
                 .items_start()
                 .gap_4()
-                .child(div().flex().gap(SIDE_TAB_GAP).children(side_tabs))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(SIDE_TAB_GAP)
+                        .children(side_tabs)
+                        .child(
+                            div()
+                                .debug_selector(|| "SIDE_TAB_LABEL_REFERENCE".into())
+                                .child(Label::new("Project")),
+                        ),
+                )
                 .child(div().flex().gap(PILL_TAB_GAP).children(pill_tabs))
         }
     }
@@ -591,6 +770,7 @@ mod tests {
         let first = bounds(cx, "PILL_TAB-0");
         let second = bounds(cx, "PILL_TAB-1");
         let name = bounds(cx, "PILL_TAB_NAME-1");
+        let text = bounds(cx, "PILL_TAB_TEXT-1");
         assert_eq!(
             second.right() - name.right(),
             PILL_TAB_PADDING,
@@ -601,6 +781,10 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(bounds(cx, "PILL_TAB-0"), first);
         assert_eq!(bounds(cx, "PILL_TAB-1"), second);
+        assert_eq!(bounds(cx, "PILL_TAB_NAME-1"), name);
+        let shortened = bounds(cx, "PILL_TAB_TEXT-1");
+        assert_eq!(shortened.left(), text.left());
+        assert_eq!(shortened.right(), text.right() - px(18.));
 
         let close = bounds(cx, "PILL_TAB_CLOSE-1");
         assert_eq!(second.right() - close.right(), px(7.));
@@ -650,6 +834,15 @@ mod tests {
                 "{close:?} in {tab:?}, at the start: {at_start}"
             );
         }
+    }
+
+    #[gpui::test]
+    fn side_tabs_use_the_default_ui_label_size(cx: &mut TestAppContext) {
+        let (_, cx) = open_probe(cx);
+
+        let tab = bounds(cx, "SIDE_TAB-0");
+        let reference = bounds(cx, "SIDE_TAB_LABEL_REFERENCE");
+        assert_eq!(tab.size.width, reference.size.width + px(8.));
     }
 
     #[gpui::test]

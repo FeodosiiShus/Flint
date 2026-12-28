@@ -3,7 +3,7 @@
     expect(file_too_long, reason = "at most 1076 lines")
 )]
 mod empty_state;
-
+pub(crate) mod hunk_controls;
 use crate::{
     commit_modal::ForceMode, conflict_view, git_panel::GitPanel,
     git_panel_settings::GitPanelSettings,
@@ -34,7 +34,7 @@ use project::{
 use settings::{GitPanelGroupBy, GitPanelSortBy, Settings, SettingsStore};
 use std::{collections::BTreeMap, sync::Arc};
 use theme::ActiveTheme;
-use ui::{CommonAnimationExt as _, prelude::*};
+use ui::{Spinner, prelude::*};
 use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{
     ItemNavHistory, Workspace,
@@ -45,7 +45,6 @@ use ztracing::instrument;
 /// Loading every changed file at once makes the first one land no sooner than the
 /// last, leaving a large diff on a spinner. Throughput flattens past this point.
 const MAX_CONCURRENT_BUFFER_LOADS: usize = 16;
-
 struct BufferSubscriptions {
     _diff: Entity<BufferDiff>,
     display_buffer: Entity<Buffer>,
@@ -53,7 +52,6 @@ struct BufferSubscriptions {
     _conflict_set: Option<Entity<ConflictSet>>,
     _conflict_set_subscription: Option<Subscription>,
 }
-
 pub struct DiffMultibuffer {
     multibuffer: Entity<MultiBuffer>,
     branch_diff: Entity<diff_buffer_list::DiffBufferList>,
@@ -913,12 +911,12 @@ impl Render for DiffMultibuffer {
         let is_empty = self.multibuffer.read(cx).is_empty();
         let is_loading = self.branch_diff.read(cx).is_tree_base_loading()
             || (!self.loaded && !self._task.is_ready());
-        let empty_label = if self.branch_diff.read(cx).tree_diff_error().is_some() {
+        let tree_diff_error = self.branch_diff.read(cx).tree_diff_error().is_some();
+        let empty_label = if tree_diff_error {
             SharedString::from("Could not load diff")
         } else {
             self.empty_label.clone()
         };
-
         div()
             .track_focus(&self.focus_handle)
             .key_context(if is_empty { "EmptyPane" } else { "GitDiff" })
@@ -948,11 +946,10 @@ impl Render for DiffMultibuffer {
             .size_full()
             .when(is_empty && is_loading, |el| {
                 el.child(
-                    Icon::new(IconName::LoadCircle)
-                        .size(IconSize::Medium)
-                        .color(Color::Accent)
-                        .with_rotate_animation(3)
-                        .into_any_element(),
+                    h_flex()
+                        .gap(px(8.))
+                        .child(Spinner::new("diff-multibuffer-loading"))
+                        .child(Label::new("Loading…").color(Color::Muted)),
                 )
             })
             .when(is_empty && !is_loading, |el| {
@@ -969,6 +966,8 @@ impl Render for DiffMultibuffer {
                 el.child(empty_state::empty_state(
                     empty_label,
                     &self.not_shown,
+                    tree_diff_error,
+                    self.diff_base(cx),
                     remote_button,
                     keybinding_focus_handle,
                     cx,

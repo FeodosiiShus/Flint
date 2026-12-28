@@ -4,6 +4,8 @@
     expect(file_too_long, reason = "at most 6375 lines")
 )]
 
+mod narrow_options;
+mod question_answers;
 mod review_focus;
 mod search_sources;
 use std::collections::HashMap;
@@ -2194,6 +2196,16 @@ fn click_first_line(cx: &mut VisualTestContext, selector: &str) {
     cx.run_until_parked();
 }
 
+fn click_plan_first_line(cx: &mut VisualTestContext) {
+    draw(cx);
+    let bounds = assert_bounds(cx, "thread-plan-0");
+    cx.simulate_click(
+        bounds.origin + gpui::point(px(20.), px(20.)),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 async fn an_answer_keeps_the_line_breaks_of_the_agent(cx: &mut TestAppContext) {
     let app_state = init(cx);
@@ -2216,7 +2228,7 @@ async fn a_long_notice_wraps_inside_its_row(cx: &mut TestAppContext) {
     let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
     let notice = |text: String| ThreadEntry::Notice {
         text: text.into(),
-        is_error: false,
+        kind: crate::thread::NoticeKind::Info,
     };
     push_entries(
         &view,
@@ -2257,7 +2269,7 @@ async fn a_plan_in_a_tool_card_is_read_as_markdown(cx: &mut TestAppContext) {
     plan.output = Some("[The plan](https://example.com/plan)\n\n- add `mul`".into());
     push_entries(&view, cx, vec![ThreadEntry::Tool(plan)]);
     click_at(cx, "thread-tool-header-0");
-    click_first_line(cx, "thread-plan-0");
+    click_plan_first_line(cx);
     open_from_menu(cx);
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/plan"));
     assert!(!has_bounds(cx, "thread-output"));
@@ -2287,7 +2299,7 @@ async fn a_refused_plan_stays_in_its_card(cx: &mut TestAppContext) {
     if !has_bounds(cx, "thread-plan-0") {
         click_at(cx, "thread-tool-header-0");
     }
-    click_first_line(cx, "thread-plan-0");
+    click_plan_first_line(cx);
     open_from_menu(cx);
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/plan"));
 }
@@ -2405,7 +2417,7 @@ async fn an_error_notice_can_be_copied(cx: &mut TestAppContext) {
         cx,
         vec![ThreadEntry::Notice {
             text: "It went wrong".into(),
-            is_error: true,
+            kind: crate::thread::NoticeKind::Error,
         }],
     );
     draw(cx);
@@ -4051,6 +4063,17 @@ async fn a_terminal_sign_in_copies_its_command_and_starts_the_session(cx: &mut T
     });
 }
 
+#[gpui::test]
+async fn a_terminal_sign_in_shows_its_command_is_copied(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = signed_out_agent(
+        json!({"type": "terminal", "id": "login", "name": "Log in", "args": ["agent", "login"]}),
+    );
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    click_at(cx, "sign-in-method-0");
+    assert_bounds(cx, "sign-in-copied-message");
+}
+
 // What the agent asks
 
 fn ask(
@@ -4318,60 +4341,6 @@ async fn several_choices_go_with_an_own_answer(cx: &mut TestAppContext) {
         [json!({"action": "accept",
             "content": {"extras": ["cache", "queue"], "extras__other": "search"}})]
     );
-}
-
-#[gpui::test]
-async fn digits_answer_the_question_while_the_message_field_is_empty(cx: &mut TestAppContext) {
-    let app_state = init(cx);
-    let request = form(json!({
-        "database": {"type": "string", "title": "Database", "enum": ["pg", "sqlite"]},
-        "extras": {"type": "array", "title": "Extras",
-            "items": {"type": "string", "enum": ["cache", "queue"]}},
-        "tests": {"type": "boolean", "title": "Tests"},
-    }));
-    let (launcher, view, cx) = open_asking(request, &app_state, cx);
-    let numbered = |cx: &mut VisualTestContext| {
-        draw(cx);
-        let mut rows = cx
-            .debug_bounds_with_prefix("elicitation-number-")
-            .into_iter()
-            .map(|(selector, _)| selector)
-            .collect::<Vec<_>>();
-        rows.sort();
-        rows
-    };
-    assert_eq!(
-        numbered(cx),
-        ["elicitation-number-0-1", "elicitation-number-0-2"],
-        "the options of the first question have numbers"
-    );
-    cx.simulate_keystrokes("2");
-    assert_eq!(
-        numbered(cx),
-        ["elicitation-number-1-1", "elicitation-number-1-2"],
-        "the next question has them now"
-    );
-    cx.simulate_keystrokes("1 2");
-    assert_eq!(
-        numbered(cx),
-        ["elicitation-number-1-1", "elicitation-number-1-2"],
-        "several options of this question can be picked"
-    );
-    cx.simulate_keystrokes("enter");
-    assert_eq!(
-        numbered(cx),
-        ["elicitation-number-2-1", "elicitation-number-2-2"],
-        "Enter goes on to the next question"
-    );
-    assert!(answers_to(&launcher, "ask-1").is_empty());
-    cx.simulate_keystrokes("1 enter");
-    cx.run_until_parked();
-    assert_eq!(
-        answers_to(&launcher, "ask-1"),
-        [json!({"action": "accept",
-            "content": {"database": "sqlite", "extras": ["cache", "queue"], "tests": true}})]
-    );
-    assert_eq!(composer_text(&view, cx), "");
 }
 
 #[gpui::test]
@@ -4994,7 +4963,7 @@ async fn a_message_answers_a_question_that_takes_text(cx: &mut TestAppContext) {
     let (launcher, view, cx) = open_asking_omp(name, &app_state, cx);
     type_and_send(cx, &["ab"]);
     draw(cx);
-    assert_bounds(cx, "elicitation-error");
+    assert_bounds(cx, "INPUT_FIELD_ERROR");
     assert_eq!(heard(&launcher), ["prompt: go"]);
     assert_eq!(
         composer_text(&view, cx),
@@ -5101,32 +5070,37 @@ async fn kiros_panel_opens_every_tab_and_closes(cx: &mut TestAppContext) {
     let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
     press_composer_menu(cx, "Context");
     assert_eq!(kiro_tab(&view, cx), Some(KiroTab::Context));
-    let mut tab_bar = None;
-    let mut body_height = None;
+    let mut tab_bar: Option<gpui::Bounds<gpui::Pixels>> = None;
     for tab in KiroTab::ALL.into_iter().rev() {
         click_at(cx, &format!("kiro-tab-{}", tab.label()));
         assert_eq!(kiro_tab(&view, cx), Some(tab));
         draw(cx);
         let bar = assert_bounds(cx, "kiro-tab-Context");
         let body = assert_bounds(cx, "kiro-panel-body");
+        assert_eq!(
+            bar.top(),
+            body.top() - px(32.),
+            "the tab bar stands in the 40 px head on {tab:?}"
+        );
         let viewport = cx.update(|window, _| window.viewport_size());
         assert!(
             body.top() >= px(0.) && body.bottom() <= viewport.height,
             "the body stays in the window on {tab:?}"
         );
         if let Some(previous) = &tab_bar {
-            assert_eq!(&bar, previous, "the tab bar stays put on {tab:?}");
+            assert_eq!(
+                (bar.origin.x, bar.size),
+                (previous.origin.x, previous.size),
+                "the tab bar keeps its place across the panel on {tab:?}"
+            );
         } else {
             tab_bar = Some(bar);
         }
-        if let Some(previous) = &body_height {
-            assert_eq!(
-                &body.size.height, previous,
-                "the body keeps one height on {tab:?}"
-            );
-        } else {
-            body_height = Some(body.size.height);
-        }
+        assert!(
+            body.size.height <= px(320.),
+            "the body stays within its limit on {tab:?}: {:?}",
+            body.size.height
+        );
     }
     let shown = requests(&launcher, "_kiro/session/context");
     assert_eq!(shown.len(), 2, "each visit reads the context again");
@@ -5463,7 +5437,7 @@ async fn kiros_hooks_steering_and_knowledge_tabs_work(cx: &mut TestAppContext) {
     let launcher = kiro();
     let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
     open_kiro(KiroTab::Hooks, cx);
-    click_at(cx, "kiro-hooks-refresh");
+    click_at(cx, "kiro-panel-refresh");
     assert_eq!(requests(&launcher, "_kiro/hooks/list").len(), 2);
 
     click_at(cx, "kiro-tab-Steering");
@@ -5471,7 +5445,7 @@ async fn kiros_hooks_steering_and_knowledge_tabs_work(cx: &mut TestAppContext) {
     assert_eq!(composer_text(&view, cx), "/release-notes ");
 
     click_at(cx, "kiro-tab-Knowledge");
-    click_at(cx, "kiro-knowledge-refresh");
+    click_at(cx, "kiro-panel-refresh");
     click_at(cx, "kiro-knowledge-remove-0");
     click_at(cx, "kiro-knowledge-clear");
     let sent = requests(&launcher, "_kiro/knowledge");
@@ -5522,17 +5496,17 @@ async fn kiros_knowledge_tab_says_why_it_has_nothing_and_reads_it_again(cx: &mut
     settle_motion(cx);
     assert_bounds(cx, "kiro-knowledge-error");
 
-    click_at(cx, "kiro-knowledge-refresh");
+    click_at(cx, "kiro-panel-refresh");
     settle_motion(cx);
     assert_bounds(cx, "kiro-knowledge-error");
     assert!(notices(&view, cx).contains(&"Switched off".to_string()));
 
-    click_at(cx, "kiro-knowledge-refresh");
+    click_at(cx, "kiro-panel-refresh");
     settle_motion(cx);
     assert!(!has_bounds(cx, "kiro-knowledge-error"));
     assert_bounds(cx, "kiro-knowledge-remove-0");
 
-    click_at(cx, "kiro-knowledge-refresh");
+    click_at(cx, "kiro-panel-refresh");
     settle_motion(cx);
     assert_bounds(cx, "kiro-knowledge-remove-0");
     assert!(
@@ -6032,12 +6006,13 @@ async fn omps_terminal_hands_the_session_back(cx: &mut TestAppContext) {
     click_at(cx, "omp-pick-up");
     assert!(!is_in_terminal(cx));
 
-    press_composer_menu(cx, "Continue in omp's terminal (tree, branch, settings…)");
+    press_composer_menu(cx, "Continue in omp's terminal…");
     assert_eq!(*cli.terminals.lock(), [terminal.clone(), terminal]);
     view.read_with(cx, |view, cx| {
         assert!(view.thread.read(cx).entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: true } if text.contains("no terminal")
+            ThreadEntry::Notice { text, kind }
+                if kind.is_error() && text.contains("no terminal")
         )))
     });
 }

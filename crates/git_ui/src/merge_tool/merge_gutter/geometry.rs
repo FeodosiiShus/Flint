@@ -2,19 +2,13 @@ use std::ops::Range;
 
 use crate::merge_tool::palette::highlights::PaneChange;
 
-pub(crate) const ICON_SIZE: f32 = 14.0;
+pub(crate) const ICON_BUTTON_SIZE: f32 = 22.0;
 pub(crate) const FOLD_CHEVRON_SIZE: f32 = 9.0;
-pub(crate) const ICON_GAP: f32 = 3.0;
-pub(crate) const ICON_LEFT_INSET: f32 = 2.0;
+pub(crate) const FOLDING_AREA_WIDTH: f32 = 12.0;
+pub(crate) const WAND_AREA_WIDTH: f32 = 24.0;
 pub(crate) const MAX_ICONS_PER_LINE: usize = 4;
-pub(crate) const ANNOTATION_PLACEHOLDER_WIDTH: f32 = 4.0;
-pub(crate) const GAP_BEFORE_LINE_NUMBERS: f32 = 4.0;
-pub(crate) const MIN_LINE_NUMBER_WIDTH: f32 = 14.0;
-pub(crate) const GAP_AFTER_LINE_NUMBERS: f32 = 4.0;
-pub(crate) const GAP_AFTER_ICONS: f32 = 0.0;
-pub(crate) const FOLDING_AREA_WIDTH: f32 = 11.0;
-pub(crate) const VCS_LANE_WIDTH: f32 = 8.0;
-pub(crate) const TRAILING_GAP: f32 = 1.0;
+pub(crate) const MIN_LINE_NUMBER_WIDTH: f32 = 32.0;
+pub(crate) const MIRRORED_NUMBER_GAP: f32 = 4.0;
 pub(crate) const OUTLINE_STRIP_WIDTH: f32 = 3.0;
 pub(crate) const DOTTED_STEP: i32 = 4;
 pub(crate) const EMPTY_MARKER_MAX_HEIGHT: f32 = 2.0;
@@ -49,6 +43,7 @@ impl PixelRect {
 pub(crate) enum FillRole {
     Solid,
     Faded,
+    Dotted,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,7 +56,6 @@ pub(crate) struct RoledRect {
 pub(crate) enum MarkerBackground {
     None,
     Default,
-    Ignored,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,32 +69,10 @@ impl MarkerMode {
         background: MarkerBackground::Default,
         dotted_border: false,
     };
-    pub(crate) const IGNORED: MarkerMode = MarkerMode {
-        background: MarkerBackground::Ignored,
-        dotted_border: false,
-    };
     pub(crate) const RESOLVED: MarkerMode = MarkerMode {
         background: MarkerBackground::None,
         dotted_border: true,
     };
-
-    pub(crate) fn gutter_for(change: &PaneChange) -> MarkerMode {
-        if change.resolved {
-            MarkerMode::RESOLVED
-        } else {
-            MarkerMode::DEFAULT
-        }
-    }
-
-    pub(crate) fn editor_for(change: &PaneChange) -> MarkerMode {
-        if change.resolved {
-            MarkerMode::RESOLVED
-        } else if change.word_diff_ready {
-            MarkerMode::IGNORED
-        } else {
-            MarkerMode::DEFAULT
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -108,54 +80,47 @@ pub(crate) struct GutterLayout {
     pub width: f32,
     pub line_numbers: Range<f32>,
     pub icons: Range<f32>,
-    pub folding: Range<f32>,
-    pub vcs_lane: Range<f32>,
     pub separator: f32,
 }
 
 pub(crate) fn icons_area_width(max_icons_per_row: usize) -> f32 {
-    if max_icons_per_row == 0 {
-        return 0.0;
-    }
-    let count = max_icons_per_row as f32;
-    let row_width = 1.0 + count * ICON_SIZE + ICON_GAP * (count - 1.0);
-    row_width + 1.0
+    max_icons_per_row as f32 * ICON_BUTTON_SIZE
 }
 
 pub(crate) fn gutter_layout(
     line_number_text_width: f32,
     icons_area: f32,
     show_line_numbers: bool,
+    mirrored: bool,
+    reserve_wand: bool,
 ) -> GutterLayout {
-    let (numbers_start, numbers_end, icons_start) = if show_line_numbers {
-        let numbers_width = line_number_text_width.max(MIN_LINE_NUMBER_WIDTH);
-        let start = ANNOTATION_PLACEHOLDER_WIDTH + GAP_BEFORE_LINE_NUMBERS;
-        let end = start + numbers_width;
-        (start, end, end + GAP_AFTER_LINE_NUMBERS)
+    let icons_width = if reserve_wand {
+        icons_area.max(WAND_AREA_WIDTH)
     } else {
-        (
-            ANNOTATION_PLACEHOLDER_WIDTH,
-            ANNOTATION_PLACEHOLDER_WIDTH,
-            ANNOTATION_PLACEHOLDER_WIDTH,
-        )
+        icons_area
     };
-    let icons_end = icons_start + icons_area;
-    let folding_start = icons_end + GAP_AFTER_ICONS;
-    let folding_end = folding_start + FOLDING_AREA_WIDTH;
-    let vcs_end = folding_end + VCS_LANE_WIDTH;
-    let width = vcs_end + TRAILING_GAP;
+    let numbers_width = if show_line_numbers {
+        line_number_text_width.max(MIN_LINE_NUMBER_WIDTH)
+    } else {
+        0.0
+    };
+    let numbers_start = if show_line_numbers && mirrored {
+        icons_width + MIRRORED_NUMBER_GAP
+    } else {
+        icons_width
+    };
+    let numbers_end = numbers_start + numbers_width;
+    let width = numbers_end;
     GutterLayout {
         width,
         line_numbers: numbers_start..numbers_end,
-        icons: icons_start..icons_end,
-        folding: folding_start..folding_end,
-        vcs_lane: folding_end..vcs_end,
-        separator: width - OUTLINE_STRIP_WIDTH,
+        icons: 0.0..icons_width,
+        separator: (width - OUTLINE_STRIP_WIDTH).max(0.0),
     }
 }
 
 pub(crate) fn icon_left(layout: &GutterLayout, index: usize) -> f32 {
-    layout.icons.start + ICON_LEFT_INSET + index as f32 * (ICON_SIZE + ICON_GAP)
+    layout.icons.start + index as f32 * ICON_BUTTON_SIZE
 }
 
 pub(crate) fn line_baseline(line_height: f32, text_ascent: f32, text_descent: f32) -> f32 {
@@ -163,8 +128,8 @@ pub(crate) fn line_baseline(line_height: f32, text_ascent: f32, text_descent: f3
 }
 
 pub(crate) fn icon_top_offset(line_height: f32, baseline: f32) -> f32 {
-    let centered = ((line_height - ICON_SIZE) / 2.0).trunc();
-    centered.max(baseline.trunc() - ICON_SIZE)
+    let centered = ((line_height - ICON_BUTTON_SIZE) / 2.0).trunc();
+    centered.max(baseline.trunc() - ICON_BUTTON_SIZE).max(0.0)
 }
 
 pub(crate) fn fold_chevron_top(line_top: f32, line_height: f32) -> f32 {
@@ -173,7 +138,7 @@ pub(crate) fn fold_chevron_top(line_top: f32, line_height: f32) -> f32 {
 
 pub(crate) fn line_number_left(layout: &GutterLayout, mirrored: bool, text_width: f32) -> f32 {
     if mirrored {
-        layout.width - layout.line_numbers.end - 1.0
+        layout.width - layout.line_numbers.start - text_width
     } else {
         layout.line_numbers.end - text_width
     }
@@ -214,7 +179,7 @@ pub(crate) fn dotted_line_rects(x1: i32, x2: i32, y: i32) -> Vec<RoledRect> {
     while dot_x < x2 {
         rects.push(RoledRect {
             rect: PixelRect::new(dot_x as f32, y as f32, 2.0, 2.0),
-            role: FillRole::Solid,
+            role: FillRole::Dotted,
         });
         dot_x += DOTTED_STEP;
     }
@@ -252,8 +217,7 @@ pub(crate) fn marker_rects(x1: f32, x2: f32, y1: f32, y2: f32, mode: MarkerMode)
     let mut rects = Vec::new();
     let role = match mode.background {
         MarkerBackground::None => None,
-        MarkerBackground::Default => Some(FillRole::Solid),
-        MarkerBackground::Ignored => Some(FillRole::Faded),
+        MarkerBackground::Default => Some(FillRole::Faded),
     };
     if let Some(role) = role {
         rects.push(RoledRect {
@@ -275,19 +239,17 @@ pub(crate) fn gutter_band_rects(
     y2: f32,
     show_line_numbers: bool,
 ) -> Vec<RoledRect> {
-    let gutter_mode = MarkerMode::gutter_for(change);
-    let editor_mode = MarkerMode::editor_for(change);
     let start_x = if change.hide_without_line_numbers && !show_line_numbers {
         layout.separator
     } else {
         0.0
     };
-    if gutter_mode == editor_mode {
-        return marker_rects(start_x, layout.width, y1, y2, gutter_mode);
-    }
-    let mut rects = marker_rects(layout.separator, layout.width, y1, y2, editor_mode);
-    rects.extend(marker_rects(start_x, layout.separator, y1, y2, gutter_mode));
-    rects
+    let mode = if change.resolved {
+        MarkerMode::RESOLVED
+    } else {
+        MarkerMode::DEFAULT
+    };
+    marker_rects(start_x, layout.width, y1, y2, mode)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -359,33 +321,48 @@ mod tests {
     #[test]
     fn merge_tool_icons_area_matches_spec_widths() {
         assert_eq!(icons_area_width(0), 0.0);
-        assert_eq!(icons_area_width(1), 16.0);
-        assert_eq!(icons_area_width(2), 33.0);
+        assert_eq!(icons_area_width(1), 22.0);
+        assert_eq!(icons_area_width(2), 44.0);
     }
 
     #[test]
-    fn merge_tool_gutter_layout_matches_spec_lanes() {
-        let layout = gutter_layout(10.0, 33.0, true);
-        assert_eq!(layout.line_numbers, 8.0..22.0);
-        assert_eq!(layout.icons, 26.0..59.0);
-        assert_eq!(layout.folding, 59.0..70.0);
-        assert_eq!(layout.vcs_lane, 70.0..78.0);
-        assert_eq!(layout.width, 79.0);
-        assert_eq!(layout.separator, 76.0);
+    fn merge_tool_gutter_layout_puts_buttons_at_the_divider_then_numbers() {
+        let left = gutter_layout(10.0, icons_area_width(2), true, true, false);
+        assert_eq!(left.icons, 0.0..44.0);
+        assert_eq!(left.line_numbers, 48.0..80.0);
+        assert_eq!(left.width, 80.0);
+        assert_eq!(left.separator, 77.0);
+
+        let right = gutter_layout(10.0, icons_area_width(2), true, false, false);
+        assert_eq!(right.icons, 0.0..44.0);
+        assert_eq!(right.line_numbers, 44.0..76.0);
+        assert_eq!(right.width, 76.0);
+        assert_eq!(right.width + FOLDING_AREA_WIDTH, 88.0);
+        assert_eq!(right.separator, 73.0);
+    }
+
+    #[test]
+    fn merge_tool_result_gutter_reserves_the_wand_column_before_the_numbers() {
+        let result = gutter_layout(10.0, icons_area_width(1), true, false, true);
+        assert_eq!(result.icons, 0.0..24.0);
+        assert_eq!(result.line_numbers, 24.0..56.0);
+        assert_eq!(result.width, 56.0);
+        assert_eq!(result.width + FOLDING_AREA_WIDTH, 68.0);
+        assert_eq!(result.separator, 53.0);
     }
 
     #[test]
     fn merge_tool_gutter_layout_grows_with_wide_line_numbers() {
-        let layout = gutter_layout(30.0, 16.0, true);
-        assert_eq!(layout.line_numbers, 8.0..38.0);
-        assert_eq!(layout.width, 32.0 + 30.0 + 16.0);
+        let layout = gutter_layout(40.0, icons_area_width(2), true, false, false);
+        assert_eq!(layout.line_numbers, 44.0..84.0);
+        assert_eq!(layout.width, 84.0);
     }
 
     #[test]
     fn merge_tool_icon_positions_follow_icon_lane() {
-        let layout = gutter_layout(14.0, 33.0, true);
-        assert_eq!(icon_left(&layout, 0), layout.icons.start + 2.0);
-        assert_eq!(icon_left(&layout, 1), layout.icons.start + 2.0 + 17.0);
+        let layout = gutter_layout(14.0, 44.0, true, false, false);
+        assert_eq!(icon_left(&layout, 0), 0.0);
+        assert_eq!(icon_left(&layout, 1), 22.0);
     }
 
     #[test]
@@ -397,17 +374,18 @@ mod tests {
 
     #[test]
     fn merge_tool_icon_top_offset_uses_larger_of_center_and_baseline() {
-        assert_eq!(icon_top_offset(20.0, 12.0), 3.0);
-        assert_eq!(icon_top_offset(17.0, 16.0), 2.0);
+        assert_eq!(icon_top_offset(20.0, 12.0), 0.0);
+        assert_eq!(icon_top_offset(17.0, 16.0), 0.0);
         assert_eq!(icon_top_offset(14.0, 10.0), 0.0);
-        assert_eq!(icon_top_offset(21.0, 10.0), 3.0);
+        assert_eq!(icon_top_offset(44.0, 33.0), 11.0);
     }
 
     #[test]
     fn merge_tool_line_numbers_align_per_mirroring() {
-        let layout = gutter_layout(14.0, 33.0, true);
-        assert_eq!(line_number_left(&layout, false, 6.0), 16.0);
-        assert_eq!(line_number_left(&layout, true, 6.0), 56.0);
+        let right = gutter_layout(14.0, 44.0, true, false, false);
+        assert_eq!(line_number_left(&right, false, 6.0), 70.0);
+        let left = gutter_layout(14.0, 44.0, true, true, false);
+        assert_eq!(line_number_left(&left, true, 6.0), 26.0);
     }
 
     #[test]
@@ -477,11 +455,9 @@ mod tests {
             rects,
             vec![RoledRect {
                 rect: PixelRect::new(0.0, 40.0, 79.0, 40.0),
-                role: FillRole::Solid,
+                role: FillRole::Faded,
             }]
         );
-        let faded = marker_rects(0.0, 79.0, 40.0, 80.0, MarkerMode::IGNORED);
-        assert_eq!(faded[0].role, FillRole::Faded);
     }
 
     #[test]
@@ -500,28 +476,23 @@ mod tests {
     fn merge_tool_resolved_marker_has_no_fill_and_dotted_edges() {
         let rects = marker_rects(0.0, 79.0, 40.0, 80.0, MarkerMode::RESOLVED);
         assert!(rects.iter().all(|dot| dot.rect.width == 2.0));
+        assert!(rects.iter().all(|dot| dot.role == FillRole::Dotted));
         let rows: Vec<f32> = rects.iter().map(|dot| dot.rect.y).collect();
         assert!(rows.contains(&39.0));
         assert!(rows.contains(&78.0));
     }
 
     #[test]
-    fn merge_tool_gutter_band_uses_faded_outline_strip_when_word_diff_ready() {
-        let layout = gutter_layout(14.0, 33.0, true);
-        let rects = gutter_band_rects(&layout, &change(2..4, false, true), 40.0, 80.0, true);
-        assert_eq!(rects.len(), 2);
-        assert_eq!(rects[0].role, FillRole::Faded);
-        assert_eq!(rects[0].rect.x, layout.separator);
-        assert_eq!(rects[1].role, FillRole::Solid);
-        assert_eq!(rects[1].rect.width, layout.separator);
-    }
-
-    #[test]
-    fn merge_tool_gutter_band_is_single_fill_without_word_diff() {
-        let layout = gutter_layout(14.0, 33.0, true);
-        let rects = gutter_band_rects(&layout, &change(2..4, false, false), 40.0, 80.0, true);
-        assert_eq!(rects.len(), 1);
-        assert_eq!(rects[0].rect.width, layout.width);
+    fn merge_tool_gutter_band_uses_one_faded_fill_across_the_whole_gutter() {
+        let layout = gutter_layout(14.0, 44.0, true, false, false);
+        let with_word_diff =
+            gutter_band_rects(&layout, &change(2..4, false, true), 40.0, 80.0, true);
+        assert_eq!(with_word_diff.len(), 1);
+        assert_eq!(with_word_diff[0].role, FillRole::Faded);
+        assert_eq!(with_word_diff[0].rect.x, 0.0);
+        assert_eq!(with_word_diff[0].rect.width, layout.width);
+        let without = gutter_band_rects(&layout, &change(2..4, false, false), 40.0, 80.0, true);
+        assert_eq!(without, with_word_diff);
     }
 
     #[test]
@@ -580,10 +551,20 @@ mod tests {
 
     #[test]
     fn merge_tool_resolved_gutter_band_is_only_dotted_edges_across_the_whole_gutter() {
-        let layout = gutter_layout(14.0, 33.0, true);
+        let layout = gutter_layout(
+            MIN_LINE_NUMBER_WIDTH,
+            icons_area_width(2),
+            true,
+            false,
+            false,
+        );
         let rects = gutter_band_rects(&layout, &change(2..4, true, true), 40.0, 80.0, true);
-        assert_eq!(rects.len(), 40);
-        assert!(rects.iter().all(|dot| dot.role == FillRole::Solid));
+        let dots_per_edge = (0..layout.width as i32)
+            .step_by(DOTTED_STEP as usize)
+            .count();
+        let last_dot_x = ((layout.width as i32 - 1) / DOTTED_STEP * DOTTED_STEP) as f32;
+        assert_eq!(rects.len(), dots_per_edge * 2);
+        assert!(rects.iter().all(|dot| dot.role == FillRole::Dotted));
         assert!(
             rects
                 .iter()
@@ -595,14 +576,17 @@ mod tests {
             .map(|dot| dot.rect.x)
             .collect();
         assert_eq!(top_xs.first(), Some(&0.0));
-        assert_eq!(top_xs.last(), Some(&76.0));
-        assert_eq!(top_xs.len(), 20);
-        assert_eq!(rects.iter().filter(|dot| dot.rect.y == 78.0).count(), 20);
+        assert_eq!(top_xs.last(), Some(&last_dot_x));
+        assert_eq!(top_xs.len(), dots_per_edge);
+        assert_eq!(
+            rects.iter().filter(|dot| dot.rect.y == 78.0).count(),
+            dots_per_edge
+        );
     }
 
     #[test]
-    fn merge_tool_empty_marker_ignores_the_faded_background_and_keeps_the_full_colour() {
-        let rects = marker_rects(0.0, 79.0, 60.0, 60.0, MarkerMode::IGNORED);
+    fn merge_tool_empty_marker_keeps_the_full_colour() {
+        let rects = marker_rects(0.0, 79.0, 60.0, 60.0, MarkerMode::DEFAULT);
         assert_eq!(
             rects,
             vec![RoledRect {
@@ -624,6 +608,7 @@ mod tests {
         );
         let taller = marker_rects(0.0, 79.0, 40.0, 43.0, MarkerMode::DEFAULT);
         assert_eq!(taller[0].rect, PixelRect::new(0.0, 40.0, 79.0, 3.0));
+        assert_eq!(taller[0].role, FillRole::Faded);
         assert!(marker_rects(10.0, 10.0, 40.0, 80.0, MarkerMode::DEFAULT).is_empty());
     }
 
@@ -631,25 +616,24 @@ mod tests {
     fn merge_tool_empty_resolved_marker_is_a_dotted_three_row_line() {
         let rects = marker_rects(0.0, 79.0, 60.0, 60.0, MarkerMode::RESOLVED);
         assert_eq!(rects.len(), 40);
+        assert!(rects.iter().all(|dot| dot.role == FillRole::Dotted));
         assert_eq!(rects.iter().filter(|dot| dot.rect.y == 58.0).count(), 20);
         assert_eq!(rects.iter().filter(|dot| dot.rect.y == 59.0).count(), 20);
     }
 
     #[test]
     fn merge_tool_gutter_without_line_numbers_drops_the_number_column_and_its_gaps() {
-        let layout = gutter_layout(30.0, 33.0, false);
-        assert_eq!(layout.line_numbers, 4.0..4.0);
-        assert_eq!(layout.icons, 4.0..37.0);
-        assert_eq!(layout.folding, 37.0..48.0);
-        assert_eq!(layout.vcs_lane, 48.0..56.0);
-        assert_eq!(layout.width, 57.0);
-        assert_eq!(layout.separator, 54.0);
+        let layout = gutter_layout(30.0, icons_area_width(2), false, true, false);
+        assert_eq!(layout.line_numbers, 44.0..44.0);
+        assert_eq!(layout.icons, 0.0..44.0);
+        assert_eq!(layout.width, 44.0);
+        assert_eq!(layout.separator, 41.0);
     }
 
     #[test]
     fn merge_tool_result_band_of_a_right_only_change_shrinks_to_the_outline_strip_without_line_numbers()
      {
-        let layout = gutter_layout(14.0, 33.0, false);
+        let layout = gutter_layout(14.0, icons_area_width(1), false, false, true);
         let hidden = PaneChange {
             hide_without_line_numbers: true,
             ..change(2..4, false, false)

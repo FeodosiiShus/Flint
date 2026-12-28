@@ -4,24 +4,27 @@ use gpui::App;
 use ui::Window;
 
 use crate::preview;
-use crate::shape::{self, Centered, RelativeHeight, RelativeWidth, Shape, ViewportFraction};
+use crate::shape::{
+    self, Centered, PreviewSize, RelativeHeight, RelativeWidth, Shape, ViewportFraction,
+};
 
 const PICKERS_NAMESPACE: &str = "pickers_v2";
 
 pub(crate) fn store_shape_for_this_layout(
     picker_delegate: &'static str,
-    preview_layout: Option<preview::Layout>,
+    shape_layout: Option<preview::Layout>,
+    last_layout: Option<preview::Layout>,
     shape: shape::Centered,
     window: &ui::Window,
     cx: &App,
 ) {
-    let shape = PickerConfig::from_centered(shape, window);
+    let shape = PickerConfig::from_centered(shape, shape_layout, window);
 
     let kvp = KeyValueStore::global(cx);
     db::write_and_log(cx, async move || {
         kvp.scoped(PICKERS_NAMESPACE)
             .write(
-                shape_key(picker_delegate, preview_layout),
+                shape_key(picker_delegate, shape_layout),
                 serde_json::to_string(&shape).context("Could not serialize size of picker")?,
             )
             .await?;
@@ -30,7 +33,7 @@ pub(crate) fn store_shape_for_this_layout(
         kvp.scoped(PICKERS_NAMESPACE)
             .write(
                 last_layout_key(picker_delegate),
-                layout_as_str(preview_layout).to_string(),
+                layout_as_str(last_layout).to_string(),
             )
             .await
     });
@@ -132,11 +135,18 @@ pub(crate) struct PickerConfig {
 }
 
 impl PickerConfig {
-    pub(crate) fn from_centered(shape: Centered, window: &Window) -> Self {
+    pub(crate) fn from_centered(
+        shape: Centered,
+        preview_layout: Option<preview::Layout>,
+        window: &Window,
+    ) -> Self {
         PickerConfig {
             width: shape.width.as_viewport_fraction(window).raw(),
             height: shape.height.as_viewport_fraction(window).raw(),
-            preview_size: shape.preview_size.raw(),
+            preview_size: shape
+                .preview_size
+                .as_viewport_fraction(preview_layout, window)
+                .raw(),
         }
     }
 
@@ -144,7 +154,9 @@ impl PickerConfig {
         Centered {
             width: RelativeWidth::viewport(self.width.clamp(0.0, 1.0)),
             height: RelativeHeight::viewport(self.height.clamp(0.0, 1.0)),
-            preview_size: ViewportFraction::fraction(self.preview_size.clamp(0.0, 1.0)),
+            preview_size: PreviewSize::ViewportFraction(ViewportFraction::fraction(
+                self.preview_size.clamp(0.0, 1.0),
+            )),
         }
     }
 }

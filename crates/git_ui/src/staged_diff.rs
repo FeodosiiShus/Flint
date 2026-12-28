@@ -2,17 +2,16 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1005 lines")
 )]
+use crate::diff_multibuffer::hunk_controls::{
+    hunk_controls, next_hunk_button, previous_hunk_button, stage_toggle_button,
+};
 use crate::{diff_multibuffer::DiffMultibuffer, git_panel::GitPanelAddon};
 use anyhow::{Context as _, Result};
 use buffer_diff::DiffHunkStatus;
-use editor::{
-    DiffHunkRenderer, Editor, EditorEvent, SplittableEditor,
-    actions::{GoToHunk, GoToPreviousHunk},
-};
-use git::{Commit, UnstageAll, UnstageAndNext};
+use editor::{DiffHunkRenderer, Editor, EditorEvent, SplittableEditor};
 use gpui::{
-    Action, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Render,
-    SharedString, Subscription, Task, WeakEntity,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Render, SharedString,
+    Subscription, Task, WeakEntity,
 };
 use language::Capability;
 use project::{
@@ -26,13 +25,16 @@ use std::{
     ops::Range,
     sync::Arc,
 };
-use ui::{DiffStat, Divider, Icon, Tooltip, Window, prelude::*};
+use ui::{Window, prelude::*};
 use workspace::{
-    ItemNavHistory, SerializableItem, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView,
-    Workspace,
-    item::{Item, ItemEvent, ItemHandle, SaveOptions},
+    ItemNavHistory, SerializableItem, Workspace,
+    item::{Item, ItemEvent, SaveOptions},
     searchable::SearchableItemHandle,
 };
+
+mod toolbar;
+
+pub use toolbar::StagedDiffToolbar;
 
 pub(crate) struct StagedDiffHunkRenderer;
 
@@ -43,7 +45,7 @@ impl DiffHunkRenderer for StagedDiffHunkRenderer {
         status: &DiffHunkStatus,
         hunk_range: Range<editor::Anchor>,
         _is_created_file: bool,
-        line_height: Pixels,
+        _line_height: Pixels,
         editor: &Entity<Editor>,
         _window: &mut Window,
         cx: &mut App,
@@ -54,39 +56,16 @@ impl DiffHunkRenderer for StagedDiffHunkRenderer {
         {
             return gpui::Empty.into_any_element();
         }
-        let hunk_range = hunk_range.start..hunk_range.start;
-        h_flex()
-            .h(line_height)
-            .mr_1()
-            .gap_1()
-            .px_0p5()
-            .pb_1()
-            .border_x_1()
-            .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
-            .rounded_b_lg()
-            .bg(cx.theme().colors().editor_background)
-            .block_mouse_except_scroll()
-            .shadow_md()
-            .child(
-                Button::new(("unstage", row as u64), "Unstage")
-                    .alpha(if status.is_pending() { 0.66 } else { 1.0 })
-                    .tooltip(Tooltip::text("Unstage Hunk"))
-                    .on_click({
-                        let editor = editor.clone();
-                        move |_event, window, cx| {
-                            editor.update(cx, |editor, cx| {
-                                editor.stage_or_unstage_diff_hunks(
-                                    false,
-                                    vec![hunk_range.clone()],
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }
-                    }),
-            )
-            .into_any_element()
+        let hunk_range_for_next = hunk_range.clone();
+        let hunk_range_for_prev = hunk_range.clone();
+        hunk_controls(
+            cx,
+            vec![
+                stage_toggle_button(false, row, status, hunk_range, editor),
+                previous_hunk_button(row, hunk_range_for_prev, editor, cx),
+                next_hunk_button(row, hunk_range_for_next, editor, cx),
+            ],
+        )
     }
 }
 
@@ -101,6 +80,11 @@ pub struct StagedDiff {
 }
 
 impl StagedDiff {
+    #[cfg(test)]
+    pub(crate) fn editor(&self, cx: &App) -> Entity<SplittableEditor> {
+        self.diff.read(cx).editor().clone()
+    }
+
     pub(crate) fn register(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
         let _ = workspace;
         workspace::register_serializable_item::<Self>(cx);
@@ -241,10 +225,6 @@ impl Focusable for StagedDiff {
 
 impl Item for StagedDiff {
     type Event = EditorEvent;
-
-    fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
-        Some(Icon::new(IconName::GitBranch).color(Color::Muted))
-    }
 
     fn to_item_events(event: &EditorEvent, f: &mut dyn FnMut(ItemEvent)) {
         Editor::to_item_events(event, f)
@@ -458,196 +438,11 @@ impl Render for StagedDiff {
     }
 }
 
-pub struct StagedDiffToolbar {
-    staged_diff: Option<WeakEntity<StagedDiff>>,
-}
-
-impl StagedDiffToolbar {
-    pub fn new(_: &Workspace, _: &mut Context<Self>) -> Self {
-        Self { staged_diff: None }
-    }
-
-    fn staged_diff(&self, _: &App) -> Option<Entity<StagedDiff>> {
-        self.staged_diff.as_ref()?.upgrade()
-    }
-
-    fn dispatch_action(&self, action: &dyn Action, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(staged_diff) = self.staged_diff(cx) {
-            staged_diff.focus_handle(cx).focus(window, cx);
-        }
-        let action = action.boxed_clone();
-        cx.defer(move |cx| {
-            cx.dispatch_action(action.as_ref());
-        })
-    }
-
-    fn unstage_selected_staged_hunks(
-        &mut self,
-        move_to_next: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(staged_diff) = self.staged_diff(cx) else {
-            return;
-        };
-        staged_diff.update(cx, |staged_diff, cx| {
-            staged_diff.unstage_selected_staged_hunks(move_to_next, window, cx);
-        });
-    }
-
-    fn unstage_all(&mut self, cx: &mut Context<Self>) {
-        if let Some(staged_diff) = self.staged_diff(cx) {
-            let diff = staged_diff.read(cx).diff.clone();
-            diff.update(cx, |diff, cx| diff.change_all_files_stage(false, cx));
-        }
-    }
-}
-
-impl EventEmitter<ToolbarItemEvent> for StagedDiffToolbar {}
-
-impl ToolbarItemView for StagedDiffToolbar {
-    fn set_active_pane_item(
-        &mut self,
-        active_pane_item: Option<&dyn ItemHandle>,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> ToolbarItemLocation {
-        self.staged_diff = active_pane_item
-            .and_then(|item| item.act_as::<StagedDiff>(cx))
-            .map(|entity| entity.downgrade());
-        if self.staged_diff.is_some() {
-            ToolbarItemLocation::PrimaryRight
-        } else {
-            ToolbarItemLocation::Hidden
-        }
-    }
-
-    fn pane_focus_update(
-        &mut self,
-        _pane_focused: bool,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-    }
-}
-
-impl Render for StagedDiffToolbar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(staged_diff) = self.staged_diff(cx) else {
-            return div();
-        };
-        let focus_handle = staged_diff.focus_handle(cx);
-        let button_states = staged_diff.read(cx).button_states(cx);
-
-        let diff = staged_diff.read(cx).diff.read(cx);
-        let (additions, deletions) = diff.calculate_changed_lines(cx);
-        let is_multibuffer_empty = diff.multibuffer().read(cx).is_empty();
-
-        h_flex()
-            .my_neg_1()
-            .py_1()
-            .gap_1p5()
-            .flex_wrap()
-            .justify_between()
-            .when(!is_multibuffer_empty, |this| {
-                this.child(DiffStat::new(
-                    "staged-diff-stat",
-                    additions as usize,
-                    deletions as usize,
-                ))
-                .child(Divider::vertical().ml_1())
-            })
-            // n.b. the only reason these arrows are here is because we don't
-            // support "undo" for staging so we need a way to go back.
-            .child(
-                h_group_sm()
-                    .child(
-                        IconButton::new("up", IconName::ArrowUp)
-                            .icon_size(IconSize::Small)
-                            .disabled(!button_states.prev_next)
-                            .tooltip(Tooltip::for_action_title_in(
-                                "Go to Previous Hunk",
-                                &GoToPreviousHunk,
-                                &focus_handle,
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.dispatch_action(&GoToPreviousHunk, window, cx)
-                            })),
-                    )
-                    .child(
-                        IconButton::new("down", IconName::ArrowDown)
-                            .icon_size(IconSize::Small)
-                            .disabled(!button_states.prev_next)
-                            .tooltip(Tooltip::for_action_title_in(
-                                "Go to Next Hunk",
-                                &GoToHunk,
-                                &focus_handle,
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.dispatch_action(&GoToHunk, window, cx)
-                            })),
-                    ),
-            )
-            .child(Divider::vertical())
-            .child(
-                h_group_sm()
-                    .when(button_states.selection, |this| {
-                        this.child(
-                            Button::new("unstage", "Unstage")
-                                .disabled(!button_states.unstage)
-                                .tooltip(Tooltip::text("Unstage Selected Hunks"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.unstage_selected_staged_hunks(false, window, cx)
-                                })),
-                        )
-                    })
-                    .when(!button_states.selection, |this| {
-                        this.child(
-                            Button::new("unstage", "Unstage")
-                                .disabled(!button_states.unstage)
-                                .tooltip(Tooltip::for_action_title_in(
-                                    "Unstage and Go to Next Hunk",
-                                    &UnstageAndNext,
-                                    &focus_handle,
-                                ))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.unstage_selected_staged_hunks(true, window, cx)
-                                })),
-                        )
-                    }),
-            )
-            .child(Divider::vertical())
-            .child(
-                Button::new("unstage-all", "Unstage All")
-                    .width(rems_from_px(80_f32))
-                    .disabled(!button_states.unstage_all)
-                    .tooltip(Tooltip::for_action_title_in(
-                        "Unstage All Changes",
-                        &UnstageAll,
-                        &focus_handle,
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| this.unstage_all(cx))),
-            )
-            .child(Divider::vertical())
-            .child(
-                Button::new("commit", "Commit")
-                    .tooltip(Tooltip::for_action_title_in(
-                        "Commit",
-                        &Commit,
-                        &focus_handle,
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.dispatch_action(&Commit, window, cx);
-                    })),
-            )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use crate::project_diff::{self, ProjectDiff};
     use git::repository::RepoPath;
-    use gpui::TestAppContext;
+    use gpui::{Action as _, TestAppContext, VisualTestContext};
     use language::Point;
     use project::{FakeFs, Fs as _};
     use serde_json::json;
@@ -999,6 +794,191 @@ mod tests {
             assert_eq!(
                 diff.read_with(cx, |diff, cx| diff.diff_base(cx).clone()),
                 DiffBase::Staged
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn staged_toolbar_shows_narrow_actions_only_for_a_narrow_pane(cx: &mut TestAppContext) {
+        use gpui::Pixels;
+        use std::{cell::Cell, rc::Rc};
+
+        struct Probe {
+            room: Rc<Cell<Pixels>>,
+            pane: Entity<workspace::Pane>,
+        }
+
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(self.room.get()).h_full().child(self.pane.clone())
+            }
+        }
+
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/project"), json!({ ".git": {}, "foo.txt": "a\n" }))
+            .await;
+        fs.set_head_and_index_for_repo(
+            Path::new(path!("/project/.git")),
+            &[("foo.txt", "a\n".to_string())],
+        );
+        let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        workspace.update_in(cx, |workspace, window, cx| {
+            StagedDiff::deploy_at(workspace, window, cx);
+        });
+        cx.run_until_parked();
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        let toolbar = cx.new_window_entity(|_, cx| StagedDiffToolbar::new(cx));
+        let pane_toolbar = pane.read_with(cx, |pane, _| pane.toolbar().clone());
+        pane_toolbar.update_in(cx, |pane_toolbar, window, cx| {
+            pane_toolbar.add_item(toolbar, window, cx);
+        });
+        let room = Rc::new(Cell::new(px(420.)));
+        let probe = cx.replace_root_view(|_, _| Probe {
+            room: room.clone(),
+            pane: pane.clone(),
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("staged-diff-more-actions-trigger")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("staged-diff-wide-actions").is_none());
+
+        room.set(px(360.));
+        probe.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let more = cx
+            .debug_bounds("staged-diff-more-actions-trigger")
+            .expect("the rest is behind More Actions");
+        assert!(more.right() <= px(360.), "{more:?}");
+        assert!(
+            cx.debug_bounds("staged-diff-navigation").is_none(),
+            "the arrows moved into the menu"
+        );
+
+        room.set(px(900.));
+        probe.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("staged-diff-wide-actions").is_some());
+        assert!(
+            cx.debug_bounds("staged-diff-more-actions-trigger")
+                .is_none()
+        );
+    }
+
+    #[gpui::test]
+    async fn test_staged_hunk_controls_offer_unstage_only_and_unstage_on_click(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+
+        let committed_contents = "fn main() {}\n";
+        let staged_contents = "fn main() { println!(); }\n";
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/project"),
+            json!({
+                ".git": {},
+                "src": {
+                    "main.rs": staged_contents,
+                }
+            }),
+        )
+        .await;
+        fs.set_head_for_repo(
+            Path::new(path!("/project/.git")),
+            &[("src/main.rs", committed_contents.to_string())],
+            "deadbeef",
+        );
+        fs.set_index_for_repo(
+            Path::new(path!("/project/.git")),
+            &[("src/main.rs", staged_contents.to_string())],
+        );
+        let repo = fs
+            .open_repo(path!("/project/.git").as_ref(), Some("git".as_ref()))
+            .unwrap();
+
+        let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+
+        workspace.update_in(&mut cx, |workspace, window, cx| {
+            StagedDiff::deploy_at(workspace, window, cx);
+        });
+        cx.run_until_parked();
+        let editor = workspace.update(&mut cx, |workspace, cx| {
+            workspace
+                .active_item_as::<StagedDiff>(cx)
+                .unwrap()
+                .read(cx)
+                .editor(cx)
+                .read(cx)
+                .rhs_editor()
+                .clone()
+        });
+        editor.update_in(&mut cx, |editor, window, cx| {
+            editor.focus_handle(cx).focus(window, cx);
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([Point::zero()..Point::zero()]);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let unstage = cx
+            .debug_bounds_with_prefix("unstage-hunk-")
+            .into_iter()
+            .next()
+            .map(|(_, bounds)| bounds)
+            .expect("the staged hunk offers Unstage");
+        assert!(
+            cx.debug_bounds_with_prefix("restore-hunk-").is_empty(),
+            "the staged hunk offers no Restore"
+        );
+        assert!(
+            cx.debug_bounds_with_prefix("stage-hunk-").is_empty(),
+            "the staged hunk offers no Stage"
+        );
+
+        cx.simulate_click(unstage.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+
+        assert_eq!(
+            repo.load_index_text(RepoPath::from_rel_path(rel_path("src/main.rs")))
+                .await
+                .unwrap(),
+            committed_contents.as_bytes()
+        );
+        cx.run_until_parked();
+        editor.read_with(&cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            assert_eq!(
+                editor
+                    .diff_hunks_in_ranges(&[editor::Anchor::Min..editor::Anchor::Max], &snapshot)
+                    .count(),
+                0
             );
         });
     }

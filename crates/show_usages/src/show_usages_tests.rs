@@ -128,7 +128,7 @@ const LENS_SOURCE: &str = indoc! {"
     hello();
 "};
 
-const CODE_VISION_CLICK_OFFSET: Pixels = px(11.);
+const CODE_VISION_CLICK_OFFSET: Pixels = px(30.);
 
 const QASE_REPORTER_SOURCE: &str = indoc! {"
     interface QaseReporterOptions {
@@ -585,16 +585,18 @@ async fn test_show_usages_popup_chrome_uses_intellij_insets(cx: &mut TestAppCont
     let spinner = cx
         .debug_bounds("show-usages-spinner")
         .expect("the spinner should be painted while searching");
-    let status_gap = cx
-        .debug_bounds("show-usages-status-gap")
-        .expect("the status gap should be painted");
     assert_pixels(
-        status_gap.left() - spinner.right(),
-        px(6.),
-        "the spinner should sit on the right, just before the status, like ShowUsagesHeader",
+        spinner.size.width,
+        px(16.),
+        "the spinner should sit in a 16 px slot",
+    );
+    assert_pixels(
+        spinner.size.height,
+        px(16.),
+        "the spinner should sit in a 16 px slot",
     );
     assert!(
-        spinner.left() - title.right() >= px(11.),
+        spinner.left() - title.right() >= px(12.),
         "the flexible gap should come between the title and the spinner"
     );
 
@@ -607,23 +609,26 @@ async fn test_show_usages_popup_chrome_uses_intellij_insets(cx: &mut TestAppCont
     let title = cx
         .debug_bounds("show-usages-title")
         .expect("the title should be painted");
-    let status_gap = cx
-        .debug_bounds("show-usages-status-gap")
-        .expect("the status gap should be painted");
+    let open_in_find_window = cx
+        .debug_bounds("show-usages-open-in-find-window")
+        .expect("the Open in Find Tool Window button should be painted");
+    let surface = cx
+        .debug_bounds("SURFACE-Popup")
+        .expect("the popup should paint its surface");
     assert_pixels(
-        header.size.height,
-        px(41.),
-        "the header should use ComplexPopup.headerInsets (13 above and 11 below the title) and its bottom line",
+        header.bottom() - surface.top(),
+        px(40.),
+        "header ends 40 px in",
     );
     assert_pixels(
-        title.left() - header.left(),
-        px(20.),
-        "the title should start 20 px from the popup edge",
+        title.left() - surface.left(),
+        px(14.),
+        "the title should start 14 px from the popup edge",
     );
     assert_pixels(
-        header.right() - status_gap.right() - px(22.),
-        px(15.),
-        "the Open in Find Tool Window button should end 15 px from the popup edge",
+        surface.right() - open_in_find_window.right(),
+        px(10.),
+        "the Open in Find Tool Window button should end 10 px from the popup edge",
     );
 
     let toolbar = cx
@@ -633,34 +638,29 @@ async fn test_show_usages_popup_chrome_uses_intellij_insets(cx: &mut TestAppCont
         .debug_bounds("show-usages-toolbar-row")
         .expect("the toolbar row should be painted");
     assert_pixels(
-        toolbar.top(),
-        header.bottom(),
-        "the toolbar follows the header",
+        toolbar.top() - header.bottom(),
+        px(1.),
+        "one line separates the header and the toolbar",
     );
     assert_pixels(
         toolbar.size.height,
-        px(39.),
-        "the toolbar should be 6 + 22 + 6 px of buttons, the line and a 4 px gap",
+        px(36.),
+        "the toolbar should be 36 px high",
     );
     assert_pixels(
         toolbar_row.size.height,
-        px(35.),
-        "the toolbar buttons should have 6 px above and below them",
+        px(36.),
+        "the toolbar buttons should have 7 px above and below them",
     );
     assert_pixels(
         toolbar_row.left() - toolbar.left(),
-        px(12.),
-        "the toolbar line should be inset 12 px from the left popup edge",
+        px(0.),
+        "the toolbar spans the popup",
     );
     assert_pixels(
         toolbar.right() - toolbar_row.right(),
-        px(12.),
-        "the toolbar line should be inset 12 px from the right popup edge",
-    );
-    assert_pixels(
-        toolbar.bottom() - toolbar_row.bottom(),
-        px(4.),
-        "the list should start 4 px below the toolbar line",
+        px(0.),
+        "the toolbar spans the popup",
     );
 }
 

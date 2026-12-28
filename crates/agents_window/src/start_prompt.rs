@@ -165,7 +165,7 @@ impl Completes for StartPrompt {
 }
 
 impl Render for StartPrompt {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_searching = self
             .completion
             .suggestions
@@ -174,7 +174,7 @@ impl Render for StartPrompt {
         self.completion
             .suggestions_loading
             .set_loading(is_searching, cx);
-        match self.render_suggestions(cx) {
+        match self.render_suggestions(window, cx) {
             // Above the card, which stays where it is.
             Some(list) => div()
                 .absolute()

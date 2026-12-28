@@ -7,7 +7,9 @@ use workspace::{ToastAction, ToastView};
 #[derive(RegisterComponent)]
 pub struct StatusToast {
     icon: Option<Icon>,
+    severity: Severity,
     text: SharedString,
+    message: Option<SharedString>,
     action: Option<ToastAction>,
     auto_dismiss: bool,
     this_handle: Entity<Self>,
@@ -27,6 +29,8 @@ impl StatusToast {
                 Self {
                     text: text.into(),
                     icon: None,
+                    severity: Severity::Info,
+                    message: None,
                     action: None,
                     auto_dismiss: true,
                     this_handle: cx.entity(),
@@ -44,6 +48,16 @@ impl StatusToast {
 
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn severity(mut self, severity: Severity) -> Self {
+        self.severity = severity;
+        self
+    }
+
+    pub fn message(mut self, message: impl Into<SharedString>) -> Self {
+        self.message = Some(message.into());
         self
     }
 
@@ -74,9 +88,12 @@ impl StatusToast {
 impl Render for StatusToast {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let handle = self.this_handle.clone();
-        Balloon::new("status-toast", Severity::Info)
+        Balloon::new("status-toast", self.severity)
             .when_some(self.icon.clone(), |balloon, icon| balloon.icon(icon))
             .title(self.text.clone())
+            .when_some(self.message.clone(), |balloon, message| {
+                balloon.message(message)
+            })
             .when_some(self.action.as_ref(), |balloon, action| {
                 let handler = action.on_click.clone();
                 balloon.action(action.label.clone(), move |_, window, cx| {

@@ -38,6 +38,8 @@ use super::*;
 use crate::branch_refs::RefTarget;
 use crate::git_panel::GitPanel;
 
+mod force_push_confirmation;
+
 const ROOT: &str = path!("/project");
 
 fn commit(sha: &str) -> CommitSummary {
@@ -478,7 +480,15 @@ async fn every_branch_operation_shows_its_intellij_progress_title(cx: &mut TestA
     fixture.cx.run_until_parked();
 
     fixture.start(|context, window, cx| {
-        manage::perform_rename(context, "main".into(), "trunk".into(), false, window, cx)
+        manage::perform_rename_with_completion(
+            context,
+            "main".into(),
+            "trunk".into(),
+            false,
+            window,
+            cx,
+            None,
+        )
     });
     assert_eq!(
         fixture.progress_titles(),
@@ -551,55 +561,38 @@ async fn force_push_asks_first_and_can_stop_warning_about_the_target(cx: &mut Te
 }
 
 #[gpui::test]
-async fn the_force_push_confirmation_answers_escape_and_enter_from_the_keyboard(
-    cx: &mut TestAppContext,
-) {
+async fn a_long_branch_name_leaves_the_push_target_inside_the_dialog(cx: &mut TestAppContext) {
+    const BRANCH: &str =
+        "feature/a-very-long-branch-name-that-must-be-truncated-somewhere-in-the-push-dialog-route";
     let mut fixture = Fixture::open(cx, |fs, dot_git| {
-        fs.insert_branches(dot_git, &["feature", "origin/feature"]);
-        fs.set_upstream_for_repo(dot_git, "feature", "origin/feature", tracked());
+        fs.insert_branches(dot_git, &[BRANCH]);
     })
     .await;
+
     fixture.run(|context, window, cx| {
-        manage::push_branch(context, RefTarget::local("feature"), window, cx)
+        manage::push_branch(context, RefTarget::local(BRANCH), window, cx)
     });
-    let dialog = fixture
-        .modal::<PushDialog>()
-        .expect("the push dialog is open");
+    for width in [1920., 560.] {
+        fixture
+            .cx
+            .simulate_resize(gpui::size(gpui::px(width), gpui::px(700.)));
+        fixture.cx.update(|window, _| window.refresh());
+        fixture.cx.run_until_parked();
 
-    dialog.update_in(&mut fixture.cx, |dialog, window, cx| {
-        dialog.click_force_push(window, cx)
-    });
-    fixture.cx.run_until_parked();
-    fixture.cx.dispatch_action(menu::Cancel);
-    assert_eq!(
-        dialog.read_with(&fixture.cx, |dialog, _| dialog.force_push_confirmation()),
-        None,
-        "Escape leaves the confirmation"
-    );
-    assert!(
-        fixture.modal::<PushDialog>().is_some(),
-        "and goes back to the push dialog"
-    );
-    let editor_focused = dialog.update_in(&mut fixture.cx, |dialog, window, cx| {
-        gpui::Focusable::focus_handle(dialog, cx).is_focused(window)
-    });
-    assert!(editor_focused, "the branch editor has the focus again");
-
-    dialog.update_in(&mut fixture.cx, |dialog, window, cx| {
-        dialog.click_force_push(window, cx)
-    });
-    fixture.cx.run_until_parked();
-    fixture.cx.dispatch_action(menu::Confirm);
-    fixture.cx.run_until_parked();
-    let pushes = fixture
-        .fs
-        .with_git_state(&fixture.dot_git, false, |state| state.pushes.clone())
-        .expect("the repository exists");
-    assert_eq!(
-        pushes.iter().map(|push| push.options).collect::<Vec<_>>(),
-        vec![Some(PushOptions::Force)],
-        "Enter confirms the force push"
-    );
+        let dialog = fixture
+            .cx
+            .debug_bounds(ui::SurfaceKind::Dialog.debug_selector())
+            .expect("the push dialog is painted");
+        let target = fixture
+            .cx
+            .debug_bounds("INPUT_FIELD")
+            .expect("the target field is painted");
+        assert!(
+            target.right() <= dialog.right(),
+            "{target:?} vs {dialog:?} at {width}"
+        );
+        assert!(target.size.width >= gpui::px(120.), "{target:?} at {width}");
+    }
 }
 
 #[gpui::test]

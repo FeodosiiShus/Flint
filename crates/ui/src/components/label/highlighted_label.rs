@@ -12,6 +12,7 @@ pub struct HighlightedLabel {
     label: SharedString,
     highlight_indices: Vec<usize>,
     highlight_style: Option<HighlightStyle>,
+    marked: bool,
 }
 
 impl HighlightedLabel {
@@ -37,6 +38,7 @@ impl HighlightedLabel {
             label,
             highlight_indices,
             highlight_style: None,
+            marked: false,
         }
     }
 
@@ -65,6 +67,7 @@ impl HighlightedLabel {
             label,
             highlight_indices,
             highlight_style: None,
+            marked: false,
         }
     }
 
@@ -83,16 +86,32 @@ impl HighlightedLabel {
         self
     }
 
+    /// Draws the found letters on the match ground instead of in the accent colour.
+    pub fn marked(mut self) -> Self {
+        self.marked = true;
+        self
+    }
+
     pub fn custom_highlight_style(&self) -> Option<&HighlightStyle> {
         self.highlight_style.as_ref()
     }
 
-    /// The style the matched characters are drawn with: the custom one, else the accent text.
+    /// The style the matched characters are drawn with: the custom one, else the match ground
+    /// when marked, else the accent text.
     pub fn effective_highlight_style(&self, cx: &App) -> HighlightStyle {
-        self.highlight_style.unwrap_or_else(|| HighlightStyle {
+        if let Some(style) = self.highlight_style {
+            return style;
+        }
+        if self.marked {
+            return HighlightStyle {
+                background_color: Some(cx.theme().colors().search_match_background),
+                ..Default::default()
+            };
+        }
+        HighlightStyle {
             color: Some(cx.theme().colors().text_accent),
             ..Default::default()
-        })
+        }
     }
 
     /// Truncates the label from the start, keeping the end visible.
@@ -308,6 +327,15 @@ impl Component for HighlightedLabel {
                     ],
                 ),
                 example_group_with_title(
+                    "Marked",
+                    vec![single_example(
+                        "Found letters on the match ground",
+                        HighlightedLabel::new("Highlighted Text", vec![0, 1, 2, 3])
+                            .marked()
+                            .into_any_element(),
+                    )],
+                ),
+                example_group_with_title(
                     "Sizes",
                     vec![
                         single_example(
@@ -421,6 +449,22 @@ mod tests {
             cx.update(|cx| plain.effective_highlight_style(cx)).color,
             Some(accent)
         );
+    }
+
+    #[gpui::test]
+    fn test_marked_highlight_uses_the_match_ground(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let label = HighlightedLabel::new("main", vec![0, 1]).marked();
+        let style = cx.update(|cx| label.effective_highlight_style(cx));
+        let ground = cx.update(|cx| cx.theme().colors().search_match_background);
+        assert_eq!(style.background_color, Some(ground));
+        assert_eq!(style.color, None);
+        let plain = HighlightedLabel::new("main", vec![0, 1]);
+        assert!(cx.update(|cx| plain.effective_highlight_style(cx).color.is_some()));
     }
 
     #[test]

@@ -3,6 +3,7 @@
     expect(file_too_long, reason = "at most 15777 lines")
 )]
 mod conflict_set;
+mod console_content_type;
 pub mod diff_buffer_list;
 mod forced_checkout;
 pub mod git_traversal;
@@ -10,6 +11,7 @@ pub mod job_debug_queue;
 pub mod pending_op;
 mod recent_edits;
 mod remote_reset;
+use console_content_type::{console_content_type_from_proto, console_content_type_to_proto};
 use remote_reset::{ensure_head_is_still_confirmed, send_remote_reset};
 
 use crate::{
@@ -44,9 +46,7 @@ use futures::{
 use git::{
     BuildPermalinkParams, GitHostingProviderRegistry, Oid, OidIndex, RunHook,
     blame::Blame,
-    console::{
-        GitConsoleChunk, GitConsoleContentType, GitConsoleLine, GitConsoleSink, MAX_CONSOLE_LINES,
-    },
+    console::{GitConsoleChunk, GitConsoleLine, GitConsoleSink, MAX_CONSOLE_LINES},
     parse_git_remote_url,
     repository::{
         Branch, BranchesScanResult, CherryPickOutcome, CommitData, CommitDetails, CommitFileStatus,
@@ -968,6 +968,8 @@ pub enum RepositoryEvent {
     GitWorktreeListChanged,
     PendingOpsChanged { pending_ops: SumTree<PendingOps> },
     GraphEvent((LogSource, LogOrder), GitGraphEvent),
+    ScanCompleted,
+    ScanError(Option<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -12603,12 +12605,7 @@ impl Repository {
         if scan_error == self.reported_scan_error {
             return;
         }
-        if let Some(error) = &scan_error
-            && let Some(git_store) = self.git_store()
-        {
-            let error = anyhow::Error::msg(error.clone());
-            git_store.update(cx, |_, cx| cx.emit(GitStoreEvent::IndexWriteError(error)));
-        }
+        cx.emit(RepositoryEvent::ScanError(scan_error.clone()));
         self.reported_scan_error = scan_error;
     }
 
@@ -13548,24 +13545,6 @@ fn console_line_from_proto(line: proto::GitConsoleLine) -> Option<GitConsoleLine
             })
             .collect(),
     )
-}
-
-fn console_content_type_to_proto(content_type: GitConsoleContentType) -> i32 {
-    match content_type {
-        GitConsoleContentType::NormalOutput => proto::GitConsoleContentType::NormalOutput as i32,
-        GitConsoleContentType::ErrorOutput => proto::GitConsoleContentType::ErrorOutput as i32,
-        GitConsoleContentType::SystemOutput => proto::GitConsoleContentType::SystemOutput as i32,
-    }
-}
-
-fn console_content_type_from_proto(
-    content_type: proto::GitConsoleContentType,
-) -> GitConsoleContentType {
-    match content_type {
-        proto::GitConsoleContentType::NormalOutput => GitConsoleContentType::NormalOutput,
-        proto::GitConsoleContentType::ErrorOutput => GitConsoleContentType::ErrorOutput,
-        proto::GitConsoleContentType::SystemOutput => GitConsoleContentType::SystemOutput,
-    }
 }
 
 fn branch_to_proto(branch: &git::repository::Branch) -> proto::Branch {
@@ -14605,8 +14584,13 @@ mod tests {
             |cx| {
                 let git_store = project.read(cx).git_store().clone();
                 cx.subscribe(&git_store, move |_, event, _| {
-                    if let GitStoreEvent::IndexWriteError(error) = event {
-                        errors.borrow_mut().push(error.to_string());
+                    if let GitStoreEvent::RepositoryUpdated(
+                        _,
+                        RepositoryEvent::ScanError(Some(error)),
+                        _,
+                    ) = event
+                    {
+                        errors.borrow_mut().push(error.clone());
                     }
                 })
             }
@@ -14785,8 +14769,13 @@ mod tests {
             |cx| {
                 let git_store = project.read(cx).git_store().clone();
                 cx.subscribe(&git_store, move |_, event, _| {
-                    if let GitStoreEvent::IndexWriteError(error) = event {
-                        errors.borrow_mut().push(error.to_string());
+                    if let GitStoreEvent::RepositoryUpdated(
+                        _,
+                        RepositoryEvent::ScanError(Some(error)),
+                        _,
+                    ) = event
+                    {
+                        errors.borrow_mut().push(error.clone());
                     }
                 })
             }
@@ -15559,6 +15548,7 @@ async fn compute_snapshot(
     };
 
     this.update(cx, |this, cx| {
+        let was_loading = this.snapshot.scan_id < 2;
         this.snapshot.scan_id += 1;
 
         if let Some((statuses_by_path, merge_details, conflicts_changed)) = scanned_statuses {
@@ -15576,6 +15566,9 @@ async fn compute_snapshot(
         }
 
         this.report_scan_error(scan_error, cx);
+        if was_loading && this.snapshot.scan_id >= 2 {
+            cx.emit(RepositoryEvent::ScanCompleted);
+        }
 
         this.snapshot.clone()
     })

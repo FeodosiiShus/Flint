@@ -1,5 +1,4 @@
 mod action_link;
-mod combo_box;
 mod control_metrics;
 mod dropdown;
 mod font_picker;
@@ -10,7 +9,6 @@ mod section_items;
 mod theme_picker;
 
 pub use action_link::*;
-pub use combo_box::*;
 pub use control_metrics::*;
 pub use dropdown::*;
 pub use font_picker::font_picker;

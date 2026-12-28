@@ -176,7 +176,7 @@ fn general_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Use System Prompts",
-                description: "Use native OS dialogs for confirmations.",
+                description: "Use native OS dialogs for confirmations. Off by default: Flint shows its own prompts.",
                 field: Box::new(SettingField {
                     json_path: Some("use_system_prompts"),
                     pick: |settings_content| settings_content.workspace.use_system_prompts.as_ref(),
@@ -3211,7 +3211,6 @@ fn languages_and_tools_page(cx: &App) -> SettingsPage {
                     description: None,
                     search_aliases: &[],
                     json_path: Some(link.leak()),
-                    in_json: true,
                     files: USER | PROJECT,
                     render: |this, scroll_handle, window, cx| {
                         let items: Box<[SettingsPageItem]> = concat_sections!(
@@ -4574,7 +4573,7 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
-    fn pane_modifiers_section() -> [SettingsPageItem; 4] {
+    fn pane_modifiers_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader("Pane Modifiers"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -4596,19 +4595,6 @@ fn window_and_layout_page() -> SettingsPage {
                             .active_pane_modifiers
                             .get_or_insert_default()
                             .inactive_opacity = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Zoomed Padding",
-                description: "Show padding for zoomed panes.",
-                field: Box::new(SettingField {
-                    json_path: Some("zoomed_padding"),
-                    pick: |settings_content| settings_content.workspace.zoomed_padding.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.zoomed_padding = value;
                     },
                 }),
                 metadata: None,
@@ -7267,38 +7253,6 @@ fn version_control_page() -> SettingsPage {
         ]
     }
 
-    fn git_blame_view_section() -> [SettingsPageItem; 2] {
-        [
-            SettingsPageItem::SectionHeader("Git Blame View"),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Show Avatar",
-                description: "Show the avatar of the author of the commit.",
-                field: Box::new(SettingField {
-                    json_path: Some("git.blame.show_avatar"),
-                    pick: |settings_content| {
-                        settings_content
-                            .git
-                            .as_ref()?
-                            .blame
-                            .as_ref()?
-                            .show_avatar
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git
-                            .get_or_insert_default()
-                            .blame
-                            .get_or_insert_default()
-                            .show_avatar = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-        ]
-    }
-
     fn branch_picker_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Branch Picker"),
@@ -7468,7 +7422,6 @@ fn version_control_page() -> SettingsPage {
             git_integration_section(),
             git_gutter_section(),
             inline_git_blame_section(),
-            git_blame_view_section(),
             branch_picker_section(),
             file_diff_section(),
             merge_tool_section(),

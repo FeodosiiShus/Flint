@@ -3,13 +3,14 @@ mod bounds;
 #[cfg(test)]
 mod tests;
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use anyhow::{Context as _, Result, anyhow};
 use gpui::{
-    AnyView, AnyWindowHandle, Bounds, Entity, FocusHandle, Focusable, Global, Size, Subscription,
-    TitlebarOptions, WeakEntity, WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions,
-    point, size,
+    AnyView, AnyWindowHandle, Bounds, Entity, FocusHandle, Focusable, MouseButton, Size, Stateful,
+    Subscription, TitlebarOptions, WeakEntity, WindowBounds, WindowControlArea, WindowHandle,
+    WindowId, WindowKind, WindowOptions, point, size,
 };
 use release_channel::ReleaseChannel;
 use ui::prelude::*;
@@ -24,8 +25,9 @@ use self::bounds::{
 
 pub(crate) const DIALOG_WINDOW_KEY_CONTEXT: &str = "DialogWindow";
 
-const ESTIMATED_TITLE_BAR_HEIGHT: f32 = 28.;
 const SIZE_TOLERANCE: f32 = 0.5;
+const TRAFFIC_LIGHT_X: f32 = 9.;
+const TRAFFIC_LIGHT_Y: f32 = 12.;
 
 pub(crate) struct DialogWindowSpec {
     pub title: SharedString,
@@ -221,10 +223,9 @@ fn open_dialog_window_now<V: DialogWindowContent>(
         .context("the owner window of the dialog window is not available")?;
     let project_scope = owner.project_scope(cx);
     let saved = load_saved_bounds(spec.bounds_key, project_scope.as_deref(), cx);
-    let title_bar_height = title_bar_height(cx);
     let minimum = FrameSize {
         width: spec.min_size.width.as_f32(),
-        height: spec.min_size.height.as_f32() + title_bar_height,
+        height: spec.min_size.height.as_f32(),
     };
     let planned = plan_bounds(
         FrameSize::from_size(spec.initial_size),
@@ -233,7 +234,7 @@ fn open_dialog_window_now<V: DialogWindowContent>(
         &owner_placement,
         &screens,
     );
-    let options = window_options(&spec, &planned, title_bar_height, cx);
+    let options = window_options(&spec, &planned, cx);
     let tracked = TrackedBounds::new(spec.bounds_key, project_scope, &planned);
 
     owner
@@ -261,21 +262,13 @@ fn open_dialog_window_now<V: DialogWindowContent>(
     }
 }
 
-fn window_options(
-    spec: &DialogWindowSpec,
-    planned: &PlannedBounds,
-    title_bar_height: f32,
-    cx: &App,
-) -> WindowOptions {
-    let content_size = size(
-        px(planned.frame.width),
-        px((planned.frame.height - title_bar_height).max(1.)),
-    );
+fn window_options(spec: &DialogWindowSpec, planned: &PlannedBounds, cx: &App) -> WindowOptions {
+    let content_size = size(px(planned.frame.width), px(planned.frame.height));
     WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some(spec.title.clone()),
-            appears_transparent: false,
-            traffic_light_position: None,
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(TRAFFIC_LIGHT_X), px(TRAFFIC_LIGHT_Y))),
         }),
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             point(px(planned.frame.x), px(planned.frame.y)),
@@ -285,6 +278,7 @@ fn window_options(
         show: false,
         kind: WindowKind::Normal,
         is_movable: true,
+        app_owns_titlebar_drag: true,
         is_resizable: true,
         is_minimizable: false,
         display_id: planned.display,
@@ -295,18 +289,31 @@ fn window_options(
     }
 }
 
-struct MeasuredTitleBar {
-    height: f32,
+pub(crate) fn attach_window_drag(row: Stateful<Div>) -> Stateful<Div> {
+    let dragging = Rc::new(Cell::new(false));
+    let down = dragging.clone();
+    let up = dragging.clone();
+    let out = dragging.clone();
+    let moved = dragging;
+    row.window_control_area(WindowControlArea::Drag)
+        .on_mouse_down(MouseButton::Left, move |event, window, _| {
+            if event.click_count == 2 {
+                down.set(false);
+                window.titlebar_double_click();
+            } else {
+                down.set(!window.default_prevented());
+            }
+        })
+        .on_mouse_up(MouseButton::Left, move |_, _, _| up.set(false))
+        .on_mouse_down_out(move |_, _, _| out.set(false))
+        .on_mouse_move(move |_, window, _| {
+            if moved.replace(false) {
+                window.start_window_move();
+            }
+        })
 }
 
-impl Global for MeasuredTitleBar {}
-
-fn title_bar_height(cx: &App) -> f32 {
-    cx.try_global::<MeasuredTitleBar>()
-        .map_or(ESTIMATED_TITLE_BAR_HEIGHT, |measured| measured.height)
-}
-
-fn align_frame_size(window: &mut Window, desired: FrameSize, cx: &mut App) -> bool {
+fn align_frame_size(window: &mut Window, desired: FrameSize, cx: &App) -> bool {
     if window.display(cx).is_none() {
         return false;
     }
@@ -314,9 +321,6 @@ fn align_frame_size(window: &mut Window, desired: FrameSize, cx: &mut App) -> bo
     let content = window.viewport_size();
     let chrome_width = (frame.width - content.width).as_f32().max(0.);
     let chrome_height = (frame.height - content.height).as_f32().max(0.);
-    cx.set_global(MeasuredTitleBar {
-        height: chrome_height,
-    });
     let target_width = (desired.width - chrome_width).max(1.);
     let target_height = (desired.height - chrome_height).max(1.);
     let needs_resize = (content.width.as_f32() - target_width).abs() >= SIZE_TOLERANCE
@@ -499,7 +503,7 @@ impl Render for DialogWindowShell {
             }))
             .font(ui_font)
             .text_color(cx.theme().colors().text)
-            .bg(ui::dialog_fill(cx))
+            .bg(cx.theme().colors().background)
             .child(self.content.clone())
             .when(self.blocking_children > 0, |this| {
                 this.child(div().absolute().top_0().left_0().size_full().occlude())

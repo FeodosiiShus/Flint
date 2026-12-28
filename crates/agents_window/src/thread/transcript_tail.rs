@@ -12,12 +12,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    ComputedDiff, DiffLine, FileDiff, ThreadEntry, ToolEntry, ToolFailure, ToolOutput,
+    ComputedDiff, DiffLine, FileDiff, NoticeKind, ThreadEntry, ToolEntry, ToolFailure, ToolOutput,
     ToolReadings, TurnStats,
 };
 
 /// To be raised when a tail that is already stored no longer reads as what it was.
-pub(crate) const TAIL_FORMAT: i64 = 1;
+pub(crate) const TAIL_FORMAT: i64 = 2;
 
 const MAX_ENTRIES: usize = 60;
 const MAX_BYTES: usize = 128 * 1024;
@@ -47,7 +47,7 @@ enum TailEntry {
     Tool(Box<TailTool>),
     Notice {
         text: SharedString,
-        is_error: bool,
+        kind: NoticeKind,
     },
     TurnEnd(TurnStats),
 }
@@ -195,7 +195,7 @@ impl TranscriptTail {
                     duration: Some(duration),
                 },
                 TailEntry::Tool(tool) => ThreadEntry::Tool(tool.into_entry()),
-                TailEntry::Notice { text, is_error } => ThreadEntry::Notice { text, is_error },
+                TailEntry::Notice { text, kind } => ThreadEntry::Notice { text, kind },
                 TailEntry::TurnEnd(stats) => ThreadEntry::TurnEnd(stats),
             })
             .collect()
@@ -216,9 +216,9 @@ impl TailEntry {
                 duration: duration.unwrap_or_default(),
             },
             ThreadEntry::Tool(tool) => Self::Tool(Box::new(TailTool::of(tool))),
-            ThreadEntry::Notice { text, is_error } => Self::Notice {
+            ThreadEntry::Notice { text, kind } => Self::Notice {
                 text: text.clone(),
-                is_error: *is_error,
+                kind: *kind,
             },
             ThreadEntry::TurnEnd(stats) => Self::TurnEnd(stats.clone()),
             // What it shows is in the session it runs as, which only the agent has.
@@ -255,9 +255,9 @@ impl TailEntry {
                 text: shorten(text)?,
                 duration,
             },
-            Self::Notice { text, is_error } => Self::Notice {
+            Self::Notice { text, kind } => Self::Notice {
                 text: shorten(text)?,
-                is_error,
+                kind,
             },
             Self::Tool(mut tool) => {
                 tool.diffs.clear();
@@ -467,7 +467,7 @@ mod tests {
                 ThreadEntry::TurnEnd(stats.clone()),
                 ThreadEntry::Notice {
                     text: "Stopped.".into(),
-                    is_error: false,
+                    kind: NoticeKind::Info,
                 },
             ]
         });
@@ -490,7 +490,7 @@ mod tests {
         assert!(matches!(
             &entries[6],
             ThreadEntry::Notice {
-                is_error: false,
+                kind: NoticeKind::Info,
                 ..
             }
         ));
@@ -570,5 +570,23 @@ mod tests {
         let other = zstd::encode_all(&b"[{\"Unknown\": 1}]"[..], COMPRESSION_LEVEL)
             .expect("it can be compressed");
         assert!(TranscriptTail::decode(&other).is_err());
+    }
+
+    #[gpui::test]
+    fn a_limit_notice_keeps_its_kind(cx: &mut TestAppContext) {
+        let entries = cx.update(|cx| {
+            let entries = vec![ThreadEntry::Notice {
+                text: "Limit reached".into(),
+                kind: NoticeKind::LimitReached,
+            }];
+            stored(&entries).into_entries(None, cx)
+        });
+        assert!(matches!(
+            &entries[0],
+            ThreadEntry::Notice {
+                kind: NoticeKind::LimitReached,
+                ..
+            }
+        ));
     }
 }

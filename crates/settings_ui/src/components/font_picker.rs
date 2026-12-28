@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{AnyElement, App, Context, DismissEvent, SharedString, Task, Window};
-use picker::{Picker, PickerDelegate};
+use picker::{Picker, PickerDelegate, RelativeHeight};
 use theme::FontFamilyCache;
 use ui::{ListItem, ListItemSpacing, prelude::*};
 
@@ -160,11 +160,16 @@ impl PickerDelegate for FontPickerDelegate {
         let font_match = self.filtered_fonts.get(ix)?;
 
         Some(
-            ListItem::new(ix)
-                .inset(true)
-                .spacing(ListItemSpacing::Sparse)
-                .toggle_state(selected)
-                .child(Label::new(font_match.string.clone()))
+            div()
+                .px(px(5.))
+                .child(
+                    ListItem::new(ix)
+                        .spacing(ListItemSpacing::Dense)
+                        .horizontal_padding(px(8.), px(8.))
+                        .rounded()
+                        .toggle_state(selected)
+                        .child(Label::new(font_match.string.clone()).truncate()),
+                )
                 .into_any_element(),
         )
     }
@@ -179,8 +184,9 @@ pub fn font_picker(
     let delegate = FontPickerDelegate::new(current_font, on_font_changed, cx);
 
     Picker::uniform_list(delegate, window, cx)
+        .head_height(px(36.))
         .show_scrollbar(true)
-        .initial_width(rems_from_px(210_f32))
-        .max_height(rems(18.))
+        .initial_width(rems_from_px(238_f32))
+        .max_height(RelativeHeight::pixels(px(264.)))
         .popover()
 }

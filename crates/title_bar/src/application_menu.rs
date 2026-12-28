@@ -1,4 +1,7 @@
-use gpui::{Action, Entity, OwnedMenu, OwnedMenuItem, Subscription, actions};
+use gpui::{
+    Action, Anchor, ClickEvent, CursorStyle, Entity, OwnedMenu, OwnedMenuItem, Subscription,
+    actions,
+};
 use settings::{Settings, SettingsStore};
 use workspace::AccessibleMode;
 
@@ -6,9 +9,14 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use smallvec::SmallVec;
-use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
+use ui::{
+    ButtonLike, ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*, tab_row_button,
+};
 
 use crate::title_bar_settings::TitleBarSettings;
+
+const MENU_WORD_PADDING: Pixels = px(8.);
+const MENU_WORD_GROUP: &str = "application_menu_word";
 
 actions!(
     app_menu,
@@ -108,6 +116,16 @@ impl ApplicationMenu {
         cleaned
     }
 
+    /// A system menu isn't drawn here. It is taken out first, so that the separators around it
+    /// don't stay as two lines.
+    fn drawn_items(items: Vec<OwnedMenuItem>) -> Vec<OwnedMenuItem> {
+        let drawn = items
+            .into_iter()
+            .filter(|item| !matches!(item, OwnedMenuItem::SystemMenu(_)))
+            .collect();
+        Self::sanitize_menu_items(drawn)
+    }
+
     fn build_menu_from_items(
         entry: MenuEntry,
         window: &mut Window,
@@ -116,49 +134,36 @@ impl ApplicationMenu {
         ContextMenu::build(window, cx, |menu, window, cx| {
             // Grab current focus handle so menu can shown items in context with the focused element
             let menu = menu.when_some(window.focused(cx), |menu, focused| menu.context(focused));
-            let sanitized_items = Self::sanitize_menu_items(entry.menu.items);
-
-            sanitized_items
-                .into_iter()
-                .fold(menu, |menu, item| match item {
-                    OwnedMenuItem::Separator => menu.separator(),
-                    OwnedMenuItem::Action {
-                        name,
-                        action,
-                        checked,
-                        disabled,
-                        ..
-                    } => menu.action_checked_with_disabled(name, action, checked, disabled),
-                    OwnedMenuItem::Submenu(submenu) => {
-                        submenu
-                            .items
-                            .into_iter()
-                            .fold(menu, |menu, item| match item {
-                                OwnedMenuItem::Separator => menu.separator(),
-                                OwnedMenuItem::Action {
-                                    name,
-                                    action,
-                                    checked,
-                                    disabled,
-                                    ..
-                                } => menu
-                                    .action_checked_with_disabled(name, action, checked, disabled),
-                                OwnedMenuItem::Submenu(_) => menu,
-                                OwnedMenuItem::SystemMenu(_) => {
-                                    // A system menu doesn't make sense in this context, so ignore it
-                                    menu
-                                }
-                            })
-                    }
-                    OwnedMenuItem::SystemMenu(_) => {
-                        // A system menu doesn't make sense in this context, so ignore it
-                        menu
-                    }
-                })
+            let sanitized_items = Self::drawn_items(entry.menu.items);
+            Self::extend_menu_with_items(menu, sanitized_items)
         })
     }
 
-    fn render_application_menu(&self, entry: &MenuEntry) -> impl IntoElement {
+    fn extend_menu_with_items(menu: ContextMenu, items: Vec<OwnedMenuItem>) -> ContextMenu {
+        items.into_iter().fold(menu, |menu, item| match item {
+            OwnedMenuItem::Separator => menu.separator(),
+            OwnedMenuItem::Action {
+                name,
+                action,
+                checked,
+                disabled,
+                ..
+            } => menu.action_checked_with_disabled(name, action, checked, disabled),
+            OwnedMenuItem::Submenu(submenu) => {
+                let label = submenu.name;
+                let items = submenu.items;
+                menu.submenu(label, move |menu, _, _| {
+                    Self::extend_menu_with_items(menu, items.clone())
+                })
+            }
+            OwnedMenuItem::SystemMenu(_) => {
+                // A system menu doesn't make sense in this context, so ignore it
+                menu
+            }
+        })
+    }
+
+    fn render_application_menu(&self, entry: &MenuEntry, cx: &App) -> impl IntoElement {
         let handle = entry.handle.clone();
 
         let menu_name = entry.menu.name.clone();
@@ -174,22 +179,28 @@ impl ApplicationMenu {
                         Self::build_menu_from_items(entry.clone(), window, cx).into()
                     })
                     .trigger_with_tooltip(
-                        IconButton::new(
-                            SharedString::from(format!("{}-menu-trigger", menu_name)),
-                            ui::IconName::Menu,
-                        )
-                        .style(ButtonStyle::Subtle)
-                        .icon_size(IconSize::Small)
-                        .chrome_region(ui::ChromeRegion::TitleBar)
-                        .tab_index(0isize)
-                        .aria_label("Application menu"),
+                        tab_row_button(
+                            IconButton::new(
+                                SharedString::from(format!("{}-menu-trigger", menu_name)),
+                                ui::IconName::Menu,
+                            )
+                            .chrome_region(ui::ChromeRegion::TitleBar)
+                            .tab_index(0isize)
+                            .aria_label("Application menu"),
+                            cx,
+                        ),
                         Tooltip::text("Open Application Menu"),
                     )
+                    .anchor(Anchor::TopLeft)
                     .with_handle(handle),
             )
     }
 
-    fn render_standard_menu(&self, entry: &MenuEntry) -> impl IntoElement {
+    fn render_standard_menu(
+        &self,
+        entry: &MenuEntry,
+        strong_label_color: Color,
+    ) -> impl IntoElement {
         let current_handle = entry.handle.clone();
 
         let menu_name = entry.menu.name.clone();
@@ -201,6 +212,12 @@ impl ApplicationMenu {
             .map(|entry| entry.handle.clone())
             .collect();
 
+        let word = MenuWord::new(
+            SharedString::from(format!("{}-menu-trigger", menu_name)),
+            menu_name.clone(),
+            strong_label_color,
+        );
+
         div()
             .id(format!("{}-menu-item", menu_name))
             .occlude()
@@ -209,16 +226,8 @@ impl ApplicationMenu {
                     .menu(move |window, cx| {
                         Self::build_menu_from_items(entry.clone(), window, cx).into()
                     })
-                    .trigger(
-                        Button::new(
-                            SharedString::from(format!("{}-menu-trigger", menu_name)),
-                            menu_name,
-                        )
-                        .style(ButtonStyle::Subtle)
-                        .label_size(LabelSize::Small)
-                        .chrome_region(ui::ChromeRegion::TitleBar)
-                        .tab_index(0isize),
-                    )
+                    .trigger(word)
+                    .anchor(Anchor::TopLeft)
                     .with_handle(current_handle.clone()),
             )
             .on_hover(move |hover_enter, window, cx| {
@@ -303,6 +312,91 @@ impl ApplicationMenu {
     }
 }
 
+#[derive(IntoElement)]
+struct MenuWord {
+    label_id: ElementId,
+    label: SharedString,
+    strong_label_color: Color,
+    selected: bool,
+    button: ButtonLike,
+}
+
+impl MenuWord {
+    fn new(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        strong_label_color: Color,
+    ) -> Self {
+        let label = label.into();
+        let id: ElementId = id.into();
+        let label_id: ElementId = (id.clone(), "label").into();
+        let button = ButtonLike::new(id)
+            .style(ButtonStyle::Subtle)
+            .size(ButtonSize::Medium)
+            .hug_content()
+            .height(ui::TITLE_ROW_BUTTON_SIDE.into())
+            .chrome_region(ui::ChromeRegion::TitleBar)
+            .tab_index(0isize)
+            .aria_label(label.clone());
+        Self {
+            label_id,
+            label,
+            strong_label_color,
+            selected: false,
+            button,
+        }
+    }
+}
+
+impl Clickable for MenuWord {
+    fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.button = self.button.on_click(handler);
+        self
+    }
+
+    fn cursor_style(mut self, cursor_style: CursorStyle) -> Self {
+        self.button = self.button.cursor_style(cursor_style);
+        self
+    }
+}
+
+impl Toggleable for MenuWord {
+    fn toggle_state(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self.button = self.button.toggle_state(selected);
+        self
+    }
+}
+
+impl RenderOnce for MenuWord {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let strong = self.strong_label_color.color(cx);
+        let label_color = if self.selected {
+            strong
+        } else {
+            Color::Muted.color(cx)
+        };
+        let label = div()
+            .id(self.label_id)
+            .text_ui(cx)
+            .font_weight(theme::theme_settings(cx).ui_font(cx).weight)
+            .text_color(label_color)
+            .when(!self.selected, move |label| {
+                label.group_hover(MENU_WORD_GROUP, move |style| style.text_color(strong))
+            })
+            .child(self.label);
+        div().group(MENU_WORD_GROUP).flex_none().child(
+            self.button.child(
+                h_flex()
+                    .h_full()
+                    .px(MENU_WORD_PADDING)
+                    .items_center()
+                    .child(label),
+            ),
+        )
+    }
+}
+
 pub(crate) fn show_menus(cx: &mut App) -> bool {
     TitleBarSettings::get_global(cx).show_menus
         && (cfg!(not(target_os = "macos")) || option_env!("ZED_USE_CROSS_PLATFORM_MENU").is_some())
@@ -348,19 +442,20 @@ impl Render for ApplicationMenu {
             }
         }
 
+        let app: &App = cx;
+        let closed_menu = (!all_menus_shown && !self.entries.is_empty())
+            .then(|| self.render_application_menu(&self.entries[0], app));
+        let strong_label_color = Color::Custom(ui::strong_text(app));
         div()
             .key_context("ApplicationMenu")
             .flex()
             .flex_row()
-            .gap_x_1()
-            .when(!all_menus_shown && !self.entries.is_empty(), |this| {
-                this.child(self.render_application_menu(&self.entries[0]))
-            })
+            .children(closed_menu)
             .when(all_menus_shown, |this| {
                 this.children(
                     self.entries
                         .iter()
-                        .map(|entry| self.render_standard_menu(entry)),
+                        .map(|entry| self.render_standard_menu(entry, strong_label_color)),
                 )
             })
     }
@@ -578,6 +673,26 @@ mod tests {
                 "{description:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_skipped_system_menu_leaves_one_separator() {
+        let services = OwnedMenuItem::SystemMenu(gpui::OwnedOsMenu {
+            name: "Services".into(),
+            menu_type: gpui::SystemMenuType::Services,
+        });
+        let items = vec![
+            action_item("Open"),
+            separator(),
+            services,
+            separator(),
+            action_item("Quit"),
+        ];
+
+        assert_eq!(
+            describe(&ApplicationMenu::drawn_items(items)),
+            ["Open", "-", "Quit"]
+        );
     }
 
     #[test]

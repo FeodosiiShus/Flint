@@ -4,8 +4,8 @@ use theme::UiDensity;
 use super::background_image::paint_layer_picture;
 use crate::prelude::*;
 use crate::{
-    BackgroundImageArea, BackgroundImageLayers, BackgroundImageTarget, COMPONENT_CORNER_RADII,
-    GLASS_RADIUS_MEDIUM, GLASS_TINT, ToolbarWidgetColors, background_image_layer,
+    BAR_TINT, BackgroundImageArea, BackgroundImageLayers, BackgroundImageTarget,
+    COMPONENT_CORNER_RADII, GLASS_RADIUS_MEDIUM, ToolbarWidgetColors, background_image_layer,
     frame_image_opacity, separator_color, window_background_image_area,
 };
 
@@ -120,7 +120,7 @@ fn paint_frame_glass(
             window,
         );
     }
-    window.paint_quad(gpui::fill(bounds, tint.opacity(GLASS_TINT)).corner_radii(corner_radii));
+    window.paint_quad(gpui::fill(bounds, tint.opacity(BAR_TINT)).corner_radii(corner_radii));
 }
 
 pub fn frame_control_layer(

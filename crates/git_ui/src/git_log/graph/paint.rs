@@ -7,12 +7,12 @@ use super::{
     color::GraphPalette,
 };
 
-const WIDTH_NODE: f64 = 16.0;
+const WIDTH_NODE: f64 = 12.0;
 const CIRCLE_RADIUS: f64 = 4.0;
 const THICK_LINE: f64 = 1.5;
 const SELECT_THICK_LINE: f64 = 2.5;
-const GRAPH_TEXT_GAP: f64 = 2.0;
-const REFERENCE_ROW_HEIGHT: f64 = 22.0;
+const GRAPH_TEXT_GAP: f64 = 8.0;
+const REFERENCE_ROW_HEIGHT: f64 = 24.0;
 const HEAD_NODE_RADIUS_DELTA: f64 = 2.0;
 const ARROW_ANGLE_COS2: f64 = 0.7;
 const ARROW_LENGTH: f64 = 0.3;
@@ -627,7 +627,7 @@ mod tests {
     fn shapes(elements: &[PrintElement], row_background: Hsla) -> Vec<GraphShape> {
         row_shapes(
             elements,
-            GraphGeometry::new(26.0, 1.0),
+            GraphGeometry::new(24.0, 1.0),
             row_background,
             &palette(),
         )
@@ -642,71 +642,71 @@ mod tests {
 
     #[test]
     fn geometry_aligns_metrics_to_odd_device_pixels() {
-        let geometry = GraphGeometry::new(26.0, 1.0);
-        assert_eq!(geometry.row_center, 13.0);
-        assert_eq!(geometry.element_width, 17.0);
-        assert_eq!(geometry.element_center, 9.0);
+        let geometry = GraphGeometry::new(24.0, 1.0);
+        assert_eq!(geometry.row_center, 11.0);
+        assert_eq!(geometry.element_width, 11.0);
+        assert_eq!(geometry.element_center, 6.0);
         assert_eq!(geometry.line_thickness, 1.0);
         assert_eq!(geometry.selected_line_thickness, 3.0);
-        assert_eq!(geometry.circle_diameter, 9.0);
-        assert_eq!(geometry.circle_radius, 4.0);
-        assert_eq!(geometry.selected_circle_diameter, 11.0);
-        assert_eq!(geometry.selected_circle_radius, 5.0);
-        assert_eq!(geometry.head_outer_diameter, 13.0);
-        assert_eq!(geometry.head_outer_radius, 6.0);
-        assert_eq!(geometry.head_selected_outer_diameter, 15.0);
-        assert_eq!(geometry.head_selected_outer_radius, 7.0);
+        assert_eq!(geometry.circle_diameter, 7.0);
+        assert_eq!(geometry.circle_radius, 3.0);
+        assert_eq!(geometry.selected_circle_diameter, 9.0);
+        assert_eq!(geometry.selected_circle_radius, 4.0);
+        assert_eq!(geometry.head_outer_diameter, 11.0);
+        assert_eq!(geometry.head_outer_radius, 5.0);
+        assert_eq!(geometry.head_selected_outer_diameter, 13.0);
+        assert_eq!(geometry.head_selected_outer_radius, 6.0);
         assert_eq!(geometry.head_ring_delta, 2.0);
 
-        let retina = GraphGeometry::new(26.0, 2.0);
-        assert_eq!(retina.row_center, 12.5);
-        assert_eq!(retina.element_width, 18.5);
-        assert_eq!(retina.element_center, 9.0);
+        let retina = GraphGeometry::new(24.0, 2.0);
+        assert_eq!(retina.row_center, 11.5);
+        assert_eq!(retina.element_width, 11.5);
+        assert_eq!(retina.element_center, 6.0);
         assert_eq!(retina.line_thickness, 1.5);
         assert_eq!(retina.selected_line_thickness, 2.5);
-        assert_eq!(retina.circle_diameter, 8.5);
-        assert_eq!(retina.circle_radius, 4.0);
-        assert_eq!(retina.selected_circle_diameter, 9.5);
-        assert_eq!(retina.selected_circle_radius, 4.5);
-        assert_eq!(retina.head_outer_diameter, 13.5);
-        assert_eq!(retina.head_outer_radius, 6.5);
-        assert_eq!(retina.head_selected_outer_diameter, 14.5);
-        assert_eq!(retina.head_selected_outer_radius, 7.0);
+        assert_eq!(retina.circle_diameter, 7.5);
+        assert_eq!(retina.circle_radius, 3.5);
+        assert_eq!(retina.selected_circle_diameter, 8.5);
+        assert_eq!(retina.selected_circle_radius, 4.0);
+        assert_eq!(retina.head_outer_diameter, 11.5);
+        assert_eq!(retina.head_outer_radius, 5.5);
+        assert_eq!(retina.head_selected_outer_diameter, 12.5);
+        assert_eq!(retina.head_selected_outer_radius, 6.0);
         assert_eq!(retina.head_ring_delta, 2.0);
     }
 
     #[test]
     fn graph_width_uses_recommended_width_up_to_six_lanes() {
         let elements = [node(1), solid_edge(1, 2, EdgeDirection::Down)];
-        assert_eq!(graph_width(&elements, 3, px(26.)), px(58.));
-        assert_eq!(graph_width(&elements, 10, px(26.)), px(115.));
-        assert_eq!(graph_width(&[], 10, px(26.)), Pixels::ZERO);
+        assert_eq!(graph_width(&elements, 3, px(24.)), px(44.));
+        assert_eq!(graph_width(&elements, 10, px(24.)), px(80.));
+        assert_eq!(graph_width(&[], 10, px(24.)), Pixels::ZERO);
     }
 
     #[test]
     fn element_at_prefers_nodes_over_edges() {
         let elements = [solid_edge(0, 0, EdgeDirection::Down), node(0)];
-        let found = element_at(&elements, point(px(9.), px(13.)), px(26.), 1.0);
+        let found = element_at(&elements, point(px(6.), px(11.)), px(24.), 1.0);
         assert!(matches!(
             found.map(|element| element.kind),
             Some(PrintElementKind::Node(_))
         ));
-        let found = element_at(&elements, point(px(9.), px(22.)), px(26.), 1.0);
+        let found = element_at(&elements, point(px(6.), px(18.)), px(24.), 1.0);
         assert!(matches!(
             found.map(|element| element.kind),
             Some(PrintElementKind::Edge(_))
         ));
-        assert!(element_at(&elements, point(px(40.), px(13.)), px(26.), 1.0).is_none());
+        assert!(element_at(&elements, point(px(40.), px(11.)), px(24.), 1.0).is_none());
     }
 
     #[test]
     fn dashes_start_with_half_a_dash_and_keep_the_space() {
-        let (dash, space) = dash_pattern(26.0, 26.0);
-        assert_eq!((dash, space), (15.0, 11.0));
+        let (dash, space) = dash_pattern(24.0, 24.0);
+        assert_eq!((dash, space), (14.0, 10.0));
         let segments = dash_segments(13.0, dash, space);
-        assert_eq!(segments.into_vec(), vec![(0.0, 7.5)]);
+        assert_eq!(segments.into_vec(), vec![(0.0, 7.0)]);
         let segments = dash_segments(40.0, dash, space);
-        assert_eq!(segments.into_vec(), vec![(0.0, 7.5), (18.5, 33.5)]);
+        assert_eq!(segments.into_vec(), vec![(0.0, 7.0), (17.0, 31.0)]);
     }
 
     #[test]
@@ -725,8 +725,8 @@ mod tests {
         assert_eq!(
             shapes(&[solid_edge(0, 0, EdgeDirection::Down)], Hsla::black()),
             vec![GraphShape::Segment {
-                from: (9.0, 13.0),
-                to: (9.0, 26.0),
+                from: (6.0, 11.0),
+                to: (6.0, 24.0),
                 thickness: 1.0,
                 color,
             }]
@@ -744,8 +744,8 @@ mod tests {
                 Hsla::black()
             ),
             vec![GraphShape::Segment {
-                from: (9.0, 13.0),
-                to: (9.0, 20.5),
+                from: (6.0, 11.0),
+                to: (6.0, 18.0),
                 thickness: 1.0,
                 color,
             }]
@@ -762,8 +762,8 @@ mod tests {
             )],
             Hsla::black(),
         );
-        let line_length = 17.0f64.hypot(26.0);
-        let space = 11.0;
+        let line_length = 11.0f64.hypot(24.0);
+        let space = 10.0;
         let dash = line_length - space;
         assert_eq!(dashes.len(), 2);
         assert!((segment_length(&dashes[0]) - dash / 2.0).abs() < 1e-9);
@@ -787,8 +787,8 @@ mod tests {
         assert_eq!(
             painted[0],
             GraphShape::Segment {
-                from: (9.0, 13.0),
-                to: (9.0, 26.0),
+                from: (6.0, 11.0),
+                to: (6.0, 24.0),
                 thickness: 1.0,
                 color: palette().color(1),
             }
@@ -797,9 +797,9 @@ mod tests {
             let GraphShape::Segment { from, to, .. } = *arm else {
                 panic!("arrow arms are segments");
             };
-            assert_eq!(from, (9.0, 26.0));
-            assert!(to.1 < 26.0);
-            assert!((segment_length(arm) - ARROW_LENGTH * 26.0).abs() < 1e-9);
+            assert_eq!(from, (6.0, 24.0));
+            assert!(to.1 < 24.0);
+            assert!((segment_length(arm) - ARROW_LENGTH * 24.0).abs() < 1e-9);
         }
     }
 
@@ -817,8 +817,8 @@ mod tests {
         assert_eq!(
             painted[0],
             GraphShape::Segment {
-                from: (9.0, 13.0),
-                to: (9.0, 23.0),
+                from: (6.0, 11.0),
+                to: (6.0, 21.5),
                 thickness: 1.0,
                 color,
             }
@@ -826,8 +826,8 @@ mod tests {
         assert_eq!(
             painted[3],
             GraphShape::Segment {
-                from: (26.0, 13.0),
-                to: (26.0, 3.0),
+                from: (17.0, 11.0),
+                to: (17.0, 2.5),
                 thickness: 1.0,
                 color,
             }
@@ -846,21 +846,21 @@ mod tests {
             ),
             vec![
                 GraphShape::Segment {
-                    from: (26.0, 13.0),
-                    to: (26.0, 26.0),
+                    from: (17.0, 11.0),
+                    to: (17.0, 24.0),
                     thickness: 1.0,
                     color: palette.color(1),
                 },
                 GraphShape::Circle {
-                    x: 4.0,
-                    y: 8.0,
-                    diameter: 11.0,
+                    x: 2.0,
+                    y: 7.0,
+                    diameter: 9.0,
                     color: palette.mark_color(),
                 },
                 GraphShape::Circle {
-                    x: 5.0,
-                    y: 9.0,
-                    diameter: 9.0,
+                    x: 3.0,
+                    y: 8.0,
+                    diameter: 7.0,
                     color: palette.color(1),
                 },
             ]
@@ -876,21 +876,21 @@ mod tests {
         head.kind = PrintElementKind::Node(NodeType::OutlineAndFill);
         let ring = [
             GraphShape::Circle {
-                x: 3.0,
-                y: 7.0,
-                diameter: 13.0,
+                x: 1.0,
+                y: 6.0,
+                diameter: 11.0,
                 color,
             },
             GraphShape::Circle {
-                x: 5.0,
-                y: 9.0,
-                diameter: 9.0,
+                x: 3.0,
+                y: 8.0,
+                diameter: 7.0,
                 color: background,
             },
             GraphShape::Circle {
-                x: 7.0,
-                y: 11.0,
-                diameter: 5.0,
+                x: 5.0,
+                y: 10.0,
+                diameter: 3.0,
                 color,
             },
         ];
@@ -898,9 +898,9 @@ mod tests {
 
         head.is_selected = true;
         let mut selected = vec![GraphShape::Circle {
-            x: 2.0,
-            y: 6.0,
-            diameter: 15.0,
+            x: 0.0,
+            y: 5.0,
+            diameter: 13.0,
             color: palette.mark_color(),
         }];
         selected.extend(ring);

@@ -20,6 +20,7 @@ mod session_titles;
 mod shell_environment;
 mod sidebar;
 mod start_mode;
+mod start_page;
 mod start_prompt;
 mod text_style;
 mod thread;
@@ -50,19 +51,18 @@ use git_ui_core::worktree_dialog::{
     WorktreeFormRepository, recent_repositories,
 };
 use gpui::{
-    Anchor, AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, AsyncApp,
-    BorrowAppContext as _, Context, Corners, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
-    ExternalPaths, FocusHandle, Focusable, Global, KeyContext, KeyDownEvent, Modifiers,
-    MouseButton, MouseUpEvent, PathPromptOptions, Pixels, PromptLevel, Render, SharedString,
-    StyleRefinement, Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds,
-    WindowControlArea, WindowHandle, WindowId, WindowOptions, actions, deferred, point, px, size,
+    AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, AsyncApp, BorrowAppContext as _,
+    Context, Corners, DragMoveEvent, Empty, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
+    Global, KeyContext, KeyDownEvent, Modifiers, MouseButton, MouseUpEvent, PathPromptOptions,
+    Pixels, PromptLevel, Render, SharedString, StyleRefinement, Subscription, Task,
+    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowControlArea, WindowHandle, WindowId,
+    WindowOptions, actions, deferred, point, px, size,
 };
-use picker::Picker;
+use picker::{Picker, RelativeHeight, RelativeWidth};
 use theme::ActiveTheme as _;
 use ui::{
     ActivityIndicatorKind, AgentThreadStatus, ContextMenu, ContextMenuEntry, Indicator,
-    IslandMetrics, PanelEdge, PopoverMenu, PopoverMenuHandle, SurfaceMotion, SurfacePresence,
-    Tooltip, prelude::*,
+    IslandMetrics, PanelEdge, PopoverMenuHandle, SurfaceMotion, SurfacePresence, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::{
@@ -84,10 +84,9 @@ use opening::StoredConversation;
 use session_switcher::{SessionSwitcher, SessionSwitcherEvent, SwitcherEntry};
 use sidebar::{
     AgentsSidebar, AgentsSidebarEvent, DraggedAgentsSidebar, SessionSummary, SessionWorktree,
-    SidebarSnapshot, row_fills,
+    SidebarSnapshot,
 };
 use start_mode::StartModes;
-use text_style::{AgentText, text_field};
 use thread::{
     AgentOffer, AgentThread, OptionCategory, OptionChoice, SessionChange, StartOptions,
     ThreadEvent, ThreadOption, ThreadStatus, command_changes::Checkout, message_queue::UserMessage,
@@ -95,15 +94,14 @@ use thread::{
 };
 use thread_store::{ModelCatalog, ThreadId, ThreadMetadata, ThreadStore, WindowState};
 use thread_view::attachments::{
-    Attachment, Incoming, PastedImage, accept_file_drops, append_written, attach, attach_button,
-    attached_images_strip, hide_image_markers, images_still_marked, insert_written, pick_files,
-    written_attachments,
+    Attachment, Incoming, PastedImage, append_written, attach, hide_image_markers,
+    images_still_marked, insert_written, written_attachments,
 };
 use thread_view::composer::ComposerDraft;
 use thread_view::model_picker::{ModelPickerDelegate, ModelsProblem, OnPick, model_button_label};
 use thread_view::{KnownCounts, ThreadView};
 use usage::{CommandRunner, SystemCommandRunner, UsageEnvironment, UsageMonitor, UsageSources};
-use worktree::{CheckoutChoice, FolderWorktreeFormBackend, WorktreeEntry};
+use worktree::{CheckoutChoice, FolderWorktreeFormBackend};
 
 actions!(
     agents_window,
@@ -158,7 +156,6 @@ const SIDEBAR_DIVIDER_END_INSET: Pixels = px(12.);
 const SIDEBAR_WIDTH_SAVE_DELAY: Duration = Duration::from_millis(300);
 /// How long the user stops typing or moving around before what they left is saved.
 const STATE_SAVE_DELAY: Duration = Duration::from_millis(300);
-const START_PAGE_BOTTOM_SPACE: Pixels = px(74.);
 /// How long the user rests on a session they step to before its agent starts.
 const STEP_LOAD_DELAY: Duration = Duration::from_millis(300);
 /// How long the user rests on a previewed session before its panel reads the disk again.
@@ -913,6 +910,8 @@ pub struct AgentsWindow {
     agent_versions: HashMap<Harness, String>,
     checkout_mode: CheckoutMode,
     selected_worktree: Option<PathBuf>,
+    folder_chip_hovered: bool,
+    checkout_chip_hovered: bool,
     prompt_editor: Entity<Editor>,
     start_prompt: Entity<start_prompt::StartPrompt>,
     prompt_images: Vec<PastedImage>,
@@ -1046,6 +1045,7 @@ impl AgentsWindow {
             }),
             cx.subscribe_in(&sidebar, window, Self::handle_sidebar_event),
             cx.observe_global::<AgentActivity>(|this, cx| this.sync_sidebar(cx)),
+            cx.observe(&usage, |_, _, cx| cx.notify()),
             cx.observe_in(&store, window, |this, _, window, cx| {
                 this.sync_sidebar(cx);
                 this.restore_state(window, cx);
@@ -1173,6 +1173,8 @@ impl AgentsWindow {
             agent_versions: HashMap::new(),
             checkout_mode: CheckoutMode::Local,
             selected_worktree: None,
+            folder_chip_hovered: false,
+            checkout_chip_hovered: false,
             prompt_editor,
             start_prompt,
             prompt_images: Vec::new(),
@@ -2316,8 +2318,8 @@ impl AgentsWindow {
             Some(cx.new(|cx| {
                 Picker::list(delegate, window, cx)
                     .popover()
-                    .initial_width(rems(26.))
-                    .max_height(rems(28.))
+                    .initial_width(RelativeWidth::pixels(px(416.)))
+                    .max_height(RelativeHeight::pixels(px(448.)))
             }))
         })
     }
@@ -3029,8 +3031,10 @@ impl AgentsWindow {
 
     /// The sidebar's width now: what the user chose, as long as the window has room for it.
     fn fitted_sidebar_width(&self, window: &Window, cx: &App) -> Pixels {
+        let metrics = IslandMetrics::current(cx);
         let room = window.viewport_size().width
-            - IslandMetrics::current(cx).column_gap * 3.
+            - metrics.column_gap * 2.
+            - metrics.gap
             - MIN_CONTENT_WIDTH;
         self.sidebar_width
             .unwrap_or(DEFAULT_SIDEBAR_WIDTH)
@@ -3041,13 +3045,16 @@ impl AgentsWindow {
 
     /// The width beside the sidebar.
     fn content_width(&self, window: &Window, cx: &App) -> Pixels {
-        let gap = IslandMetrics::current(cx).column_gap;
-        let sidebar = if self.sidebar_hidden {
-            px(0.)
+        let metrics = IslandMetrics::current(cx);
+        let (left, beside_sidebar) = if self.sidebar_hidden {
+            (metrics.gap, px(0.))
         } else {
-            self.fitted_sidebar_width(window, cx) + gap
+            (
+                metrics.column_gap,
+                self.fitted_sidebar_width(window, cx) + metrics.column_gap,
+            )
         };
-        (window.viewport_size().width - gap * 2. - sidebar).max(px(0.))
+        (window.viewport_size().width - left - metrics.gap - beside_sidebar).max(px(0.))
     }
 
     fn drag_sidebar_edge(
@@ -4843,6 +4850,15 @@ impl AgentsWindow {
         let checkout = match self.checkout_mode {
             CheckoutMode::Local => CheckoutChoice::Local,
             CheckoutMode::NewWorktree => {
+                // The form asks for the start again once it has checked what it was given.
+                if let Some(form) = &self.worktree_form
+                    && !form.read(cx).is_settled()
+                    && form.read(cx).branch_problem(cx).is_none()
+                    && form.read(cx).location_problem(cx).is_none()
+                {
+                    form.update(cx, |form, cx| form.submit(false, cx));
+                    return;
+                }
                 let request = match &self.worktree_form {
                     Some(form) => form.update(cx, |form, cx| form.confirm(cx)),
                     None => Err("Name the branch for the new worktree.".to_string()),
@@ -6184,612 +6200,6 @@ impl AgentsWindow {
                 ),
         )
     }
-
-    fn render_harness_button(&self, harness: Harness, cx: &mut Context<Self>) -> AnyElement {
-        let selected = harness == self.selected_harness;
-        let missing = self.harnesses_detected && !self.is_installed(harness);
-        let color = if selected {
-            Color::Default
-        } else {
-            Color::Muted
-        };
-        let fills = row_fills(cx);
-        let button =
-            ui::ButtonLike::new(SharedString::from(format!("harness-{}", harness.program())))
-                .style(ButtonStyle::Transparent)
-                .size(ButtonSize::Default)
-                .height(px(30.).into())
-                .child(
-                    h_flex()
-                        .px(px(7.))
-                        .gap(design::HARNESS_ICON_GAP)
-                        .child(
-                            Icon::new(harness.icon())
-                                .size(IconSize::Medium)
-                                .color(color),
-                        )
-                        .child(
-                            Label::new(harness.name())
-                                .size(LabelSize::Default)
-                                .color(color),
-                        ),
-                )
-                .aria_label(harness.name())
-                .tab_index(1isize)
-                .when(missing, |this| {
-                    this.tooltip(Tooltip::text(format!(
-                        "{} is not installed. Install it with: {}",
-                        harness.name(),
-                        harness.install_hint()
-                    )))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| this.select_harness(harness, cx)));
-        div()
-            .debug_selector(move || format!("harness-pill-{}", harness.program()))
-            .flex()
-            .items_center()
-            .h(px(30.))
-            .rounded(px(9.))
-            .when(missing, |this| this.opacity(0.45))
-            .when(selected, |this| this.bg(fills.open))
-            .when(!selected, |this| {
-                this.hover(move |style| style.bg(fills.hover))
-            })
-            .child(button)
-            .into_any_element()
-    }
-
-    fn render_start_model_picker(
-        &self,
-        is_narrow: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let harness = self.selected_harness;
-        let catalog = self.model_catalogs.get(&harness);
-        let full_label = self.start_model_label(harness, catalog);
-        let name = full_label.strip_prefix("Claude ").unwrap_or(&full_label);
-        // A narrow window's card has no room for a long one.
-        let limit = if is_narrow { 24 } else { 60 };
-        let label = SharedString::from(util::truncate_and_trailoff(name, limit));
-        let tooltip = format!("Model: {name}");
-        let weak_this = cx.weak_entity();
-        let builder = Self::start_model_menu_builder(weak_this.clone(), harness);
-        let open_weak_this = weak_this;
-        let is_refreshing = self.is_model_menu_refreshing.clone();
-        div()
-            .debug_selector(|| "start-page-model-picker".into())
-            .child(
-                PopoverMenu::new("start-page-model-menu")
-                    .with_handle(self.model_menu.clone())
-                    .anchor(Anchor::TopLeft)
-                    .on_open(Rc::new(move |_window, cx| {
-                        if is_refreshing.get() {
-                            return;
-                        }
-                        let weak_this = open_weak_this.clone();
-                        cx.defer(move |cx| {
-                            weak_this
-                                .update(cx, |this, cx| this.ensure_model_catalog(cx))
-                                .ok();
-                        });
-                    }))
-                    .menu(move |window, cx| builder(window, cx))
-                    .trigger_with_tooltip(
-                        Button::new("start-page-model-picker-trigger", label)
-                            .style(ButtonStyle::Subtle)
-                            .size(ButtonSize::Default)
-                            .label_size(LabelSize::Default)
-                            .color(Color::Default)
-                            .truncate(true)
-                            .tab_index(3isize),
-                        Tooltip::text(tooltip),
-                    ),
-            )
-    }
-
-    fn render_start_effort_picker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let harness = self.selected_harness;
-        let StartEffort { label, levels } = self.start_effort(harness, cx)?;
-        let weak_this = cx.weak_entity();
-        let builder = Self::start_effort_menu_builder(
-            weak_this.clone(),
-            harness,
-            levels,
-            self.effort_status(harness),
-        );
-        let is_refreshing = self.is_effort_menu_refreshing.clone();
-        Some(
-            div()
-                .debug_selector(|| "start-page-effort-picker".into())
-                .child(
-                    PopoverMenu::new("start-page-effort-menu")
-                        .with_handle(self.effort_menu.clone())
-                        .anchor(Anchor::TopLeft)
-                        .on_open(Rc::new(move |_window, cx| {
-                            if is_refreshing.get() {
-                                return;
-                            }
-                            let weak_this = weak_this.clone();
-                            cx.defer(move |cx| {
-                                weak_this
-                                    .update(cx, |this, cx| this.ensure_effort_levels(cx))
-                                    .ok();
-                            });
-                        }))
-                        .menu(move |window, cx| builder(window, cx))
-                        .trigger_with_tooltip(
-                            Button::new("start-page-effort-picker-trigger", label)
-                                .style(ButtonStyle::Subtle)
-                                .size(ButtonSize::Default)
-                                .label_size(LabelSize::Default)
-                                .color(Color::Muted)
-                                .truncate(true)
-                                .tab_index(4isize)
-                                .icon_gap(design::CHEVRON_GAP)
-                                .end_icon(
-                                    Icon::new(IconName::ChevronDown)
-                                        .size(IconSize::XSmall)
-                                        .color(Color::Muted),
-                                ),
-                            Tooltip::text("Effort"),
-                        ),
-                )
-                .into_any_element(),
-        )
-    }
-
-    fn render_folder_chip(&self, is_narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let label: SharedString = self
-            .selected_folder
-            .as_deref()
-            .map(folder_name)
-            .unwrap_or_else(|| "Choose a folder…".into());
-        let folder_arrow = Icon::new(IconName::ChevronDown)
-            .size(IconSize::XSmall)
-            .color(Color::Placeholder);
-        let full_path: SharedString = self
-            .selected_folder
-            .as_ref()
-            .map(|folder| folder.to_string_lossy().to_string().into())
-            .unwrap_or_else(|| SharedString::new_static("The folder the agent works in"));
-        let mut folders = self.folders.clone();
-        for folder in self.session_folders(cx) {
-            if !folders.contains(&folder) {
-                folders.push(folder);
-            }
-        }
-        let selected = self.selected_folder.clone();
-        let this = cx.weak_entity();
-        PopoverMenu::new("agent-folder-menu")
-            .with_handle(self.folder_menu.clone())
-            .anchor(Anchor::TopLeft)
-            .trigger_with_tooltip(
-                Button::new(
-                    "agent-folder",
-                    // A narrow window has no room for a long name beside the branch.
-                    util::truncate_and_trailoff(&label, if is_narrow { 24 } else { 80 }),
-                )
-                .style(ButtonStyle::Subtle)
-                .tab_index(5isize)
-                .label_size(LabelSize::Small)
-                .color(Color::Placeholder)
-                .icon_gap(design::LOCATION_ICON_GAP)
-                .start_icon(
-                    Icon::new(IconName::Folder)
-                        .size(IconSize::Small)
-                        .color(Color::Placeholder),
-                )
-                .end_icon(folder_arrow),
-                Tooltip::text(full_path),
-            )
-            .menu(move |window, cx| {
-                let this = this.clone();
-                let folders = folders.clone();
-                let selected = selected.clone();
-                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
-                    for folder in folders {
-                        let this = this.clone();
-                        let is_selected = selected.as_ref() == Some(&folder);
-                        menu = menu.toggleable_entry(
-                            folder.to_string_lossy().to_string(),
-                            is_selected,
-                            IconPosition::Start,
-                            None,
-                            move |_, cx| {
-                                let folder = folder.clone();
-                                this.update(cx, |this, cx| this.select_folder(folder, cx))
-                                    .ok();
-                            },
-                        );
-                    }
-                    menu.separator()
-                        .entry("Choose Folder…", None, move |_, cx| {
-                            this.update(cx, |this, cx| this.pick_folder(cx)).ok();
-                        })
-                }))
-            })
-    }
-
-    fn render_checkout_chip(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let label: SharedString = match self.checkout_mode {
-            CheckoutMode::Local => match self.checkouts.current_branch() {
-                Some(branch) => format!("Local · {branch}").into(),
-                None => "Local".into(),
-            },
-            CheckoutMode::NewWorktree => "New worktree".into(),
-            CheckoutMode::ExistingWorktree => self
-                .selected_worktree
-                .as_ref()
-                .and_then(|path| {
-                    self.checkouts
-                        .worktrees
-                        .iter()
-                        .find(|worktree| &worktree.path == path)
-                })
-                .and_then(|worktree| worktree.branch.clone())
-                .map(SharedString::from)
-                .unwrap_or_else(|| "Worktree".into()),
-        };
-        let mode = self.checkout_mode;
-        let worktrees = self
-            .checkouts
-            .worktrees
-            .iter()
-            .filter(|worktree| {
-                !self.checkouts.is_current(worktree)
-                    && self
-                        .selected_folder
-                        .as_ref()
-                        .is_none_or(|folder| !folder.starts_with(&worktree.path))
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        let selected_worktree = self.selected_worktree.clone();
-        let this = cx.weak_entity();
-        // The label is cut short when the row has no room for it.
-        let tooltip = format!("Where the agent works: {label}");
-        PopoverMenu::new("agent-checkout-menu")
-            .with_handle(self.checkout_menu.clone())
-            .anchor(Anchor::TopLeft)
-            .trigger_with_tooltip(
-                Button::new("agent-checkout", label)
-                    .style(ButtonStyle::Subtle)
-                    .truncate(true)
-                    .tab_index(6isize)
-                    .label_size(LabelSize::Small)
-                    .color(Color::Placeholder)
-                    .icon_gap(design::LOCATION_ICON_GAP)
-                    .start_icon(
-                        Icon::new(IconName::GitBranch)
-                            .size(IconSize::Small)
-                            .color(Color::Placeholder),
-                    )
-                    .end_icon(
-                        Icon::new(IconName::ChevronDown)
-                            .size(IconSize::XSmall)
-                            .color(Color::Placeholder),
-                    ),
-                Tooltip::text(tooltip),
-            )
-            .menu(move |window, cx| {
-                let this = this.clone();
-                let worktrees = worktrees.clone();
-                let selected_worktree = selected_worktree.clone();
-                Some(ContextMenu::build(window, cx, move |menu, _, _| {
-                    let choice = |mode: CheckoutMode, worktree: Option<PathBuf>| {
-                        let this = this.clone();
-                        move |window: &mut Window, cx: &mut App| {
-                            let worktree = worktree.clone();
-                            this.update(cx, |this, cx| {
-                                this.set_checkout_mode(mode, worktree, window, cx)
-                            })
-                            .ok();
-                        }
-                    };
-                    let mut menu = menu
-                        .toggleable_entry(
-                            "Work in the folder",
-                            mode == CheckoutMode::Local,
-                            IconPosition::Start,
-                            None,
-                            choice(CheckoutMode::Local, None),
-                        )
-                        .toggleable_entry(
-                            "New worktree",
-                            mode == CheckoutMode::NewWorktree,
-                            IconPosition::Start,
-                            None,
-                            choice(CheckoutMode::NewWorktree, None),
-                        );
-                    if !worktrees.is_empty() {
-                        menu = menu.header("Existing worktrees");
-                        for worktree in worktrees {
-                            let is_selected = mode == CheckoutMode::ExistingWorktree
-                                && selected_worktree.as_ref() == Some(&worktree.path);
-                            menu = menu.toggleable_entry(
-                                worktree_label(&worktree),
-                                is_selected,
-                                IconPosition::Start,
-                                None,
-                                choice(CheckoutMode::ExistingWorktree, Some(worktree.path)),
-                            );
-                        }
-                    }
-                    menu
-                }))
-            })
-    }
-
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let harness_buttons = Harness::ALL
-            .iter()
-            .map(|harness| self.render_harness_button(*harness, cx))
-            .collect::<Vec<_>>();
-        let missing_harness = (self.harnesses_detected
-            && !self.is_installed(self.selected_harness))
-        .then(|| missing_harness_message(self.selected_harness));
-        let is_repository = self.checkouts.is_repository;
-        let is_narrow = window.viewport_size().width < px(900.);
-        let mode_picker = self.render_start_mode_picker(cx).into_any_element();
-        let model_picker = self
-            .render_start_model_picker(is_narrow, cx)
-            .into_any_element();
-        let effort_picker = self.render_start_effort_picker(cx);
-        let folder_chip = self.render_folder_chip(is_narrow, cx).into_any_element();
-        let checkout_chip = is_repository.then(|| self.render_checkout_chip(cx).into_any_element());
-        let worktree_form = self
-            .worktree_form
-            .clone()
-            .filter(|_| self.checkout_mode == CheckoutMode::NewWorktree);
-        let error = self.error.clone().filter(|error| {
-            worktree_form.as_ref().is_none_or(|form| {
-                let form = form.read(cx);
-                let error: &str = error.as_ref();
-                form.shown_branch_problem(cx).as_deref() != Some(error)
-                    && form.shown_location_problem(cx).as_deref() != Some(error)
-            })
-        });
-        let local_base = self
-            .failed_fetch
-            .as_ref()
-            .and_then(NewWorktreeRequest::remote_to_fetch)
-            .map(|remote| remote.display_name());
-        let starting = self.starting || self.start_when_detected;
-        let prompt_focus_handle = self
-            .prompt_editor
-            .focus_handle(cx)
-            .tab_index(0)
-            .tab_stop(true);
-
-        let start_button = ui::ButtonLike::new("start-agent-session")
-            .style(ButtonStyle::Transparent)
-            .width(design::ROUND_BUTTON_SIDE)
-            .height(design::ROUND_BUTTON_SIDE.into())
-            .child(
-                Icon::new(IconName::ArrowUp)
-                    .size(IconSize::Medium)
-                    .color(Color::Custom(gpui::white())),
-            )
-            .disabled(starting)
-            .tab_index(2isize)
-            .aria_label(if starting { "Starting…" } else { "Start" })
-            .when(starting, |this| this.tooltip(Tooltip::text("Starting…")))
-            .when(!starting, |this| {
-                this.tooltip(Tooltip::for_action_title_in(
-                    "Start",
-                    &StartSession,
-                    &prompt_focus_handle,
-                ))
-            })
-            .on_click(
-                cx.listener(|this, _, window, cx| this.start_session(&StartSession, window, cx)),
-            );
-        let card = composer_card(cx)
-            .debug_selector(|| "start-session-card".into())
-            .capture_action(cx.listener(|this, _: &editor::actions::Paste, window, cx| {
-                if this.paste_into_prompt(window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .children(
-                attached_images_strip(&self.prompt_images, &self.prompt_editor, cx)
-                    .map(|strip| strip.px(px(12.)).pt(px(12.))),
-            )
-            .child(
-                start_prompt::capture_keys(&self.start_prompt, div())
-                    .key_context("AgentPrompt")
-                    .track_focus(&prompt_focus_handle)
-                    .px(px(15.))
-                    .pt(px(12.))
-                    .pb(px(2.))
-                    .child(text_field(&self.prompt_editor, AgentText::Message, cx)),
-            )
-            .child(
-                h_flex()
-                    .px(px(8.))
-                    .pb(px(8.))
-                    .pt(px(2.))
-                    .gap(px(2.))
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .items_center()
-                            .gap(px(2.))
-                            .child(attach_button(cx.listener(|_, _, window, cx| {
-                                pick_files(window, cx, |this: &mut Self, paths, window, cx| {
-                                    this.attach_to_prompt(Incoming::Files(paths), window, cx)
-                                })
-                            })))
-                            .child(div().min_w_0().ml(design::PLUS_GAP).child(mode_picker)),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(2.))
-                            .child(model_picker)
-                            .children(
-                                effort_picker
-                                    .map(|picker| div().ml(design::EFFORT_PULL).child(picker)),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(|| "start-agent-session".into())
-                                    .ml(px(10.))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .size(design::ROUND_BUTTON_SIDE)
-                                            .rounded_full()
-                                            .bg(cx.theme().colors().text_accent)
-                                            .child(start_button),
-                                    ),
-                            ),
-                    ),
-            );
-        let card = accept_file_drops(
-            card,
-            cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                this.attach_to_prompt(Incoming::Files(paths.paths().to_vec()), window, cx)
-            }),
-        );
-
-        let card = start_prompt::with_list(&self.start_prompt, card);
-
-        let location = h_flex()
-            .w_full()
-            .h(px(30.))
-            .px(px(9.))
-            .gap(px(2.))
-            .items_center()
-            .child(
-                // The branch gives way, so that a short name stays whole.
-                div()
-                    .flex_none()
-                    .debug_selector(|| "agent-folder".into())
-                    .child(folder_chip),
-            )
-            .children(checkout_chip.map(|chip| {
-                div()
-                    .min_w_0()
-                    .debug_selector(|| "agent-checkout".into())
-                    .child(chip)
-            }));
-        let worktree_card = worktree_form.map(|form| {
-            composer_card(cx)
-                .debug_selector(|| "agent-new-worktree".into())
-                .id("agent-new-worktree")
-                .px_4()
-                .py_3()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .gap_1p5()
-                        .child(
-                            Icon::new(IconName::GitWorktree)
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .child(Label::new("New Worktree").size(LabelSize::Small)),
-                )
-                .child(form)
-        });
-
-        v_flex()
-            .id("agent-composer")
-            .on_action(|_: &menu::SelectNext, window, cx| window.focus_next(cx))
-            .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
-            .size_full()
-            .overflow_y_scroll()
-            .items_center()
-            .justify_center()
-            .px(design::COLUMN_MARGIN)
-            .child(
-                design::column()
-                    .flex_col()
-                    .pb(START_PAGE_BOTTOM_SPACE)
-                    .child(
-                        div()
-                            .px(design::COLUMN_INSET)
-                            .pb(px(20.))
-                            .child(Headline::new("New session").size(HeadlineSize::XLarge)),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap(px(4.))
-                            .px(px(8.))
-                            .pb(px(10.))
-                            .children(harness_buttons),
-                    )
-                    .child(card)
-                    .child(location)
-                    .children(worktree_card.map(|card| div().pt(px(12.)).child(card)))
-                    .when_some(missing_harness, |this, warning| {
-                        this.child(
-                            h_flex()
-                                .debug_selector(|| "missing-harness".into())
-                                .pt(px(12.))
-                                .px(px(8.))
-                                .gap_2()
-                                .child(
-                                    Icon::new(IconName::Warning)
-                                        .size(IconSize::Small)
-                                        .color(Color::Warning),
-                                )
-                                .child(
-                                    Label::new(warning)
-                                        .size(LabelSize::Small)
-                                        .color(Color::Warning),
-                                ),
-                        )
-                    })
-                    .when_some(error, |this, error| {
-                        this.child(
-                            h_flex()
-                                .debug_selector(|| "start-session-error".into())
-                                .pt(px(12.))
-                                .px(px(8.))
-                                .gap_2()
-                                .child(
-                                    Icon::new(IconName::XCircle)
-                                        .size(IconSize::Small)
-                                        .color(Color::Error),
-                                )
-                                .child(div().min_w_0().child(
-                                    Label::new(error).size(LabelSize::Small).color(Color::Error),
-                                ))
-                                .children(local_base.map(|branch| {
-                                    div()
-                                        .flex_none()
-                                        .debug_selector(|| "use-local-base".into())
-                                        .child(
-                                            Button::new(
-                                                "use-local-base",
-                                                format!("Use local {branch}"),
-                                            )
-                                            .style(ButtonStyle::Outlined)
-                                            .label_size(LabelSize::Small)
-                                            .on_click(
-                                                cx.listener(|this, _, window, cx| {
-                                                    this.start_session_with(
-                                                        BaseFetch::UseLocal,
-                                                        window,
-                                                        cx,
-                                                    )
-                                                }),
-                                            ),
-                                        )
-                                })),
-                        )
-                    }),
-            )
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -7183,7 +6593,12 @@ impl Render for AgentsWindow {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .px(metrics.column_gap)
+                    .pl(if self.sidebar_hidden {
+                        metrics.gap
+                    } else {
+                        metrics.column_gap
+                    })
+                    .pr(metrics.gap)
                     .pb(metrics.gap)
                     .gap(metrics.column_gap)
                     .children(sidebar)
@@ -7278,16 +6693,6 @@ fn folder_and_branch(project: &Path, branch: Option<&SharedString>) -> String {
     parts.join(" · ")
 }
 
-pub(crate) fn floating_card(cx: &App) -> Div {
-    let fill = cx
-        .theme()
-        .colors()
-        .editor_background
-        .alpha(1.)
-        .blend(ui::raised_fill(cx));
-    composer_card(cx).bg(fill)
-}
-
 pub(crate) fn composer_card(cx: &App) -> Div {
     ui::raised_card(design::CARD_RADIUS, cx)
         .border_color(design::composer_border(cx))
@@ -7329,11 +6734,6 @@ fn unanswered_prompt(entries: &[thread::ThreadEntry]) -> Option<String> {
         return None;
     };
     Some(text.to_string())
-}
-
-fn worktree_label(worktree: &WorktreeEntry) -> SharedString {
-    let branch = worktree.branch.as_deref().unwrap_or("detached");
-    format!("{branch} — {}", worktree.path.display()).into()
 }
 
 /// When the user last signed in to `harness` or out of it, if a file tells that.

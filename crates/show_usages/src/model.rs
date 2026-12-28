@@ -1,7 +1,3 @@
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1626 lines")
-)]
 use std::ops::Range;
 use std::path::Path;
 
@@ -15,8 +11,6 @@ pub const MAX_LINE_LENGTH_TO_SHOW: usize = 200;
 
 const CHARS_BEFORE_FIRST_MATCH: usize = 40;
 const CHARS_AFTER_FIRST_MATCH: usize = 100;
-const FOOTER_PATH_MAX_LENGTH: usize = 80;
-const FOOTER_PATH_TRUNCATION: &str = "...";
 const HOME_PREFIX: &str = "~/";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -130,7 +124,7 @@ pub struct ShowUsagesState {
     pub short_file_path: bool,
     pub file_structure: bool,
     pub popup_size: Option<(f32, f32)>,
-    pub preview_ratio: f32,
+    pub source_ratio: f32,
 }
 
 impl Default for ShowUsagesState {
@@ -142,7 +136,7 @@ impl Default for ShowUsagesState {
             short_file_path: false,
             file_structure: false,
             popup_size: None,
-            preview_ratio: 0.6,
+            source_ratio: 0.6,
         }
     }
 }
@@ -368,20 +362,44 @@ impl<L: Clone> UsagesModel<L> {
     }
 
     pub fn initial_selection(&self) -> Option<usize> {
-        let first_row = self.display_rows.first()?;
-        let first_is_origin = match first_row {
-            DisplayRow::Usage(row_index) => {
-                self.rows.get(*row_index).is_some_and(|row| row.is_origin)
-            }
-            DisplayRow::MoreUsages | DisplayRow::OutOfScope(_) | DisplayRow::FilteredOut(_) => {
-                false
-            }
-        };
-        if first_is_origin && self.display_rows.len() > 1 {
-            Some(1)
-        } else {
-            Some(0)
+        if self.display_rows.is_empty() {
+            return None;
         }
+        let mut first_usage = None;
+        let mut origin = None;
+        for (display_index, display_row) in self.display_rows.iter().enumerate() {
+            let DisplayRow::Usage(row_index) = display_row else {
+                continue;
+            };
+            if first_usage.is_none() {
+                first_usage = Some(display_index);
+            }
+            if origin.is_none() && self.rows.get(*row_index).is_some_and(|row| row.is_origin) {
+                origin = Some(display_index);
+            }
+        }
+        let Some(first_usage) = first_usage else {
+            return Some(0);
+        };
+        let Some(origin) = origin else {
+            return Some(first_usage);
+        };
+        let next_usage = self
+            .display_rows
+            .iter()
+            .enumerate()
+            .skip(origin + 1)
+            .find_map(|(display_index, display_row)| match display_row {
+                DisplayRow::Usage(_) => Some(display_index),
+                DisplayRow::MoreUsages | DisplayRow::OutOfScope(_) | DisplayRow::FilteredOut(_) => {
+                    None
+                }
+            });
+        Some(next_usage.unwrap_or(if first_usage == origin {
+            origin
+        } else {
+            first_usage
+        }))
     }
 
     pub fn file_label(&self, row: &UsageRow<L>, short_file_path: bool) -> SharedString {
@@ -566,23 +584,12 @@ pub fn second_invocation_hint(shortcut: &str, scope: UsageScope) -> Option<Strin
 }
 
 pub fn footer_path(path: &Path, home_dir: &Path) -> String {
-    let display_path = match path.strip_prefix(home_dir) {
+    match path.strip_prefix(home_dir) {
         Ok(relative_path) if !relative_path.as_os_str().is_empty() => {
             format!("{HOME_PREFIX}{}", relative_path.display())
         }
         _ => path.display().to_string(),
-    };
-    shorten_with_trailing_dots(display_path, FOOTER_PATH_MAX_LENGTH)
-}
-
-fn shorten_with_trailing_dots(text: String, max_length: usize) -> String {
-    if text.chars().count() <= max_length {
-        return text;
     }
-    let kept_length = max_length.saturating_sub(FOOTER_PATH_TRUNCATION.chars().count());
-    let mut shortened = text.chars().take(kept_length).collect::<String>();
-    shortened.push_str(FOOTER_PATH_TRUNCATION);
-    shortened
 }
 
 fn group_usages<L>(raw_usages: &[RawUsage<L>]) -> Vec<Vec<usize>> {
@@ -1072,18 +1079,16 @@ mod tests {
     }
 
     #[test]
-    fn footer_path_is_shortened_to_eighty_characters_with_trailing_dots() {
+    fn footer_path_keeps_the_file_name_for_the_start_truncating_label() {
         let path = format!("/Users/zed/{}/file.ts", "nested".repeat(20));
 
         let footer = footer_path(Path::new(&path), Path::new("/Users/zed"));
 
-        assert_eq!(footer.chars().count(), 80);
-        assert!(footer.starts_with("~/nestednested"));
-        assert!(footer.ends_with("nes..."), "got {footer:?}");
+        assert_eq!(footer, format!("~/{}/file.ts", "nested".repeat(20)));
+        assert!(footer.ends_with("/file.ts"), "got {footer:?}");
         assert_eq!(
             footer_path(Path::new("/Users/zed/short.ts"), Path::new("/Users/zed")),
-            "~/short.ts",
-            "paths within the limit are not shortened"
+            "~/short.ts"
         );
     }
 
@@ -1448,35 +1453,6 @@ mod tests {
     }
 
     #[test]
-    fn initial_selection_skips_a_top_origin_row() {
-        let origin_first = model(vec![
-            RawUsage {
-                is_origin: true,
-                ..usage(0, "a.ts", 0, "foo", "foo")
-            },
-            usage(1, "a.ts", 1, "foo", "foo"),
-        ]);
-        assert_eq!(origin_first.initial_selection(), Some(1));
-
-        let origin_second = model(vec![
-            usage(0, "a.ts", 0, "foo", "foo"),
-            RawUsage {
-                is_origin: true,
-                ..usage(1, "a.ts", 1, "foo", "foo")
-            },
-        ]);
-        assert_eq!(origin_second.initial_selection(), Some(0));
-
-        let origin_only = model(vec![RawUsage {
-            is_origin: true,
-            ..usage(0, "a.ts", 0, "foo", "foo")
-        }]);
-        assert_eq!(origin_only.initial_selection(), Some(0));
-
-        assert_eq!(model(Vec::new()).initial_selection(), None);
-    }
-
-    #[test]
     fn short_file_path_uses_shortest_unique_suffix() {
         let model = model(vec![
             usage(0, "a/index.ts", 0, "foo", "foo"),
@@ -1609,7 +1585,7 @@ mod tests {
             short_file_path: true,
             file_structure: true,
             popup_size: Some((640.0, 420.0)),
-            preview_ratio: 0.4,
+            source_ratio: 0.4,
         };
         let json = serde_json::to_string(&state).unwrap();
         assert_eq!(
@@ -1621,6 +1597,19 @@ mod tests {
         assert_eq!(defaults, ShowUsagesState::default());
         assert!(defaults.filters.all_shown());
         assert_eq!(defaults.scope, UsageScope::ProjectFiles);
-        assert_eq!(defaults.preview_ratio, 0.6);
+        assert_eq!(defaults.source_ratio, 0.6);
+
+        let legacy =
+            serde_json::from_str::<ShowUsagesState>(r#"{"preview":true,"preview_ratio":0.4}"#)
+                .unwrap();
+        assert!(legacy.preview);
+        assert_eq!(
+            legacy.source_ratio,
+            ShowUsagesState::default().source_ratio,
+            "a split stored before the source took the ratio must not come back inverted"
+        );
     }
 }
+
+#[cfg(test)]
+mod initial_selection_tests;

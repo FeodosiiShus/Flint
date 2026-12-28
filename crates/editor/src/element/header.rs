@@ -12,8 +12,7 @@ use gpui::{
     Action, AnyElement, App, AvailableSpace, Bounds, ClickEvent, ClipboardItem, ContentMask,
     CursorStyle, DefiniteLength, Entity, Focusable as _, Hitbox, HitboxBehavior, Hsla, IntoElement,
     Length, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
-    ShapedLine, SharedString, Styled, TextAlign, Window, WindowBackgroundAppearance, div, fill,
-    linear_color_stop, linear_gradient, point, px, size,
+    ShapedLine, SharedString, Styled, TextAlign, Window, div, fill, point, px, size,
 };
 use language::language_settings::ShowWhitespaceSetting;
 use multi_buffer::{Anchor, ExcerptBoundaryInfo, MultiBuffer};
@@ -24,20 +23,24 @@ use sum_tree::Bias;
 use text::BufferId;
 use theme::ActiveTheme;
 use ui::{
-    ButtonLike, ContextMenu, DiffStat, Indicator, KeyBinding, Tooltip, prelude::*,
-    right_click_menu, text_for_keystroke, utils::WithRemSize,
+    ButtonLike, ContextMenu, DiffStat, Disclosure, GLASS_RADIUS_MEDIUM, KeyBinding, Tooltip,
+    keyboard_focus_ring, prelude::*, raised_fill, right_click_menu, separator_color,
+    text_for_keystroke, utils::WithRemSize, window_fills,
 };
 use util::ResultExt;
 use workspace::{ItemHandle, ItemSettings, OpenInTerminal, OpenTerminal, RevealInProjectPanel};
 
+pub(crate) use super::header_parts::{
+    BufferHeaderGeometry, buffer_header_geometry, header_jump_data,
+};
 use super::{
     BlockLayout, EditorElement, EditorLayout, LineWithInvisibles, layout_line,
     render_breadcrumb_text,
 };
 use crate::{
-    BUFFER_HEADER_PADDING, DisplayRow, Editor, EditorSettings, EditorSnapshot, FILE_HEADER_HEIGHT,
-    GutterDimensions, JumpData, MULTI_BUFFER_EXCERPT_HEADER_HEIGHT, OpenExcerpts, Point, RowExt,
-    SelectionEffects, StickyHeaderExcerpt, ToPoint, ToggleFold, ToggleFoldAll,
+    DisplayRow, Editor, EditorSettings, EditorSnapshot, FILE_HEADER_HEIGHT, GutterDimensions,
+    JumpData, MULTI_BUFFER_EXCERPT_HEADER_HEIGHT, OpenExcerpts, Point, RowExt, SelectionEffects,
+    StickyHeaderExcerpt, ToPoint, ToggleFold, ToggleFoldAll,
     display_map::ToDisplayPoint,
     scroll::{Autoscroll, ScrollOffset, ScrollPixelOffset},
 };
@@ -174,36 +177,29 @@ impl EditorElement {
         let selected = selected_buffer_ids.contains(&excerpt.buffer_id());
 
         let available_width = hitbox.bounds.size.width - right_margin;
-        let covers_text_with_island = window.on_glass_surface();
+        let header_geometry =
+            buffer_header_geometry(&self.editor, snapshot, excerpt.buffer_id(), line_height, cx);
+        let backdrop = div()
+            .w(available_width)
+            .h(header_geometry.height)
+            .absolute()
+            .top_0();
+        let backdrop = if window.on_glass_surface() {
+            backdrop.child(ui::island_cover_layer())
+        } else {
+            backdrop.bg(editor_bg_color)
+        };
 
         let mut header = v_flex()
             .w_full()
             .relative()
-            .child(
-                div()
-                    .w(available_width)
-                    .h(FILE_HEADER_HEIGHT as f32 * line_height)
-                    .absolute()
-                    .top_0()
-                    .map(|backdrop| {
-                        if covers_text_with_island {
-                            backdrop.child(ui::island_cover_layer())
-                        } else {
-                            backdrop.bg(linear_gradient(
-                                0.,
-                                linear_color_stop(editor_bg_color.opacity(0.), 0.),
-                                linear_color_stop(editor_bg_color, 0.6),
-                            ))
-                        }
-                    }),
-            )
+            .child(backdrop)
             .child(
                 render_buffer_header(
                     &self.editor,
                     excerpt,
                     false,
                     selected,
-                    true,
                     jump_data,
                     window,
                     cx,
@@ -423,10 +419,10 @@ impl EditorElement {
         let border_top = text_bounds.top() + last_line_offset + layout.position_map.line_height;
         let separator_height = px(1.);
         let border_bounds = window.pixel_snap_bounds(Bounds::from_corners(
-            point(layout.gutter_hitbox.bounds.left(), border_top),
-            point(text_bounds.right(), border_top + separator_height),
+            point(layout.hitbox.bounds.left(), border_top),
+            point(layout.hitbox.bounds.right(), border_top + separator_height),
         ));
-        window.paint_quad(fill(border_bounds, cx.theme().colors().border_variant));
+        window.paint_quad(fill(border_bounds, separator_color(cx)));
 
         layout.sticky_headers = Some(sticky_headers);
     }
@@ -441,6 +437,7 @@ impl StickyHeaders {
         cx: &mut App,
     ) {
         let line_height = layout.position_map.line_height;
+        let hover_fill = window_fills(cx).hover;
 
         for line in self.lines.iter_mut().rev() {
             let layer_bounds = Bounds::new(
@@ -489,9 +486,8 @@ impl StickyHeaders {
 
             window.paint_layer(layer_bounds, |window| {
                 if line.hitbox.is_hovered(window) {
-                    let hover_overlay = cx.theme().colors().panel_overlay_hover;
-                    window.paint_quad(fill(gutter_bounds, hover_overlay));
-                    window.paint_quad(fill(text_bounds, hover_overlay));
+                    window.paint_quad(fill(gutter_bounds, hover_fill));
+                    window.paint_quad(fill(text_bounds, hover_fill));
                 }
 
                 line.paint(
@@ -608,68 +604,12 @@ impl StickyHeaderLine {
     }
 }
 
-pub(crate) fn header_jump_data(
-    editor_snapshot: &EditorSnapshot,
-    block_row_start: DisplayRow,
-    height: u32,
-    first_excerpt: &ExcerptBoundaryInfo,
-    latest_selection_anchors: &HashMap<BufferId, Anchor>,
-) -> JumpData {
-    let multibuffer_snapshot = editor_snapshot.buffer_snapshot();
-    let buffer = first_excerpt.buffer(multibuffer_snapshot);
-    let (jump_anchor, jump_buffer, excerpt_start) = if let Some(anchor) =
-        latest_selection_anchors.get(&first_excerpt.buffer_id())
-        && let Some((jump_anchor, selection_buffer)) =
-            multibuffer_snapshot.anchor_to_buffer_anchor(*anchor)
-    {
-        let jump_offset = text::ToOffset::to_offset(&jump_anchor, selection_buffer);
-        let selection_excerpt_start = multibuffer_snapshot
-            .excerpts_for_buffer(jump_anchor.buffer_id)
-            .find(|excerpt| {
-                let start = text::ToOffset::to_offset(&excerpt.context.start, selection_buffer);
-                let end = text::ToOffset::to_offset(&excerpt.context.end, selection_buffer);
-                start <= jump_offset && jump_offset <= end
-            })
-            .map(|excerpt| excerpt.context.start)
-            .unwrap_or(first_excerpt.range.context.start);
-        (jump_anchor, selection_buffer, selection_excerpt_start)
-    } else {
-        (
-            first_excerpt.range.primary.start,
-            buffer,
-            first_excerpt.range.context.start,
-        )
-    };
-    let jump_position = language::ToPoint::to_point(&jump_anchor, jump_buffer);
-    let rows_from_excerpt_start = if jump_anchor == excerpt_start {
-        0
-    } else {
-        let excerpt_start_point = language::ToPoint::to_point(&excerpt_start, jump_buffer);
-        jump_position.row.saturating_sub(excerpt_start_point.row)
-    };
-
-    let line_offset_from_top = (block_row_start.0 + height + rows_from_excerpt_start)
-        .saturating_sub(
-            editor_snapshot
-                .scroll_anchor
-                .scroll_position(&editor_snapshot.display_snapshot)
-                .y as u32,
-        );
-
-    JumpData::MultiBufferPoint {
-        anchor: jump_anchor,
-        position: jump_position,
-        line_offset_from_top,
-    }
-}
-
 #[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub(crate) fn render_buffer_header(
     editor: &Entity<Editor>,
     for_excerpt: &ExcerptBoundaryInfo,
     is_folded: bool,
     is_selected: bool,
-    is_sticky: bool,
     jump_data: JumpData,
     window: &mut Window,
     cx: &mut App,
@@ -687,6 +627,11 @@ pub(crate) fn render_buffer_header(
     let editor_handle: &dyn ItemHandle = editor;
     let multibuffer_snapshot = multi_buffer.snapshot(cx);
     let buffer = for_excerpt.buffer(&multibuffer_snapshot);
+    let header_geometry = BufferHeaderGeometry::new(
+        multi_buffer.all_diff_hunks_expanded()
+            && multibuffer_snapshot.diff_for_buffer_id(buffer_id).is_some(),
+        window.line_height(),
+    );
 
     let breadcrumbs = if is_selected {
         editor_read.breadcrumbs_inner(cx)
@@ -708,10 +653,16 @@ pub(crate) fn render_buffer_header(
         let buffer = buffer.read(cx);
         let indicator_color = match (buffer.has_conflict(), buffer.is_dirty()) {
             (true, _) => Some(Color::Warning),
-            (_, true) => Some(Color::Accent),
+            (_, true) => Some(Color::Muted),
             (false, false) => None,
         };
-        indicator_color.map(|indicator_color| Indicator::dot().color(indicator_color))
+        indicator_color.map(|indicator_color| {
+            div()
+                .flex_none()
+                .size(px(8.))
+                .rounded_full()
+                .bg(indicator_color.color(cx))
+        })
     });
 
     let include_root = editor_read
@@ -738,9 +689,8 @@ pub(crate) fn render_buffer_header(
     // On transparent windows, only render an opaque `editor_subheader_background` so it masks
     // the editor content beneath it without creating a darker bar. Sticky shadows still require
     // an opaque window to avoid rendering as a halo.
-    let opaque_window =
-        cx.theme().window_background_appearance() == WindowBackgroundAppearance::Opaque;
-    let show_header_background = opaque_window || colors.editor_subheader_background.is_opaque();
+    let fills = window_fills(cx);
+    let is_folded_focused = is_selected && is_folded && focus_handle.contains_focused(window, cx);
 
     let show_open_file_button =
         can_open_excerpts && relative_path.is_some() && (is_selected || header_hovered);
@@ -755,96 +705,68 @@ pub(crate) fn render_buffer_header(
                 }
             });
         })
-        .p(BUFFER_HEADER_PADDING)
+        .px(px(8.))
+        .py(header_geometry.padding_y)
         .w_full()
-        .h(FILE_HEADER_HEIGHT as f32 * window.line_height())
+        .h(header_geometry.height)
         .child(
             h_flex()
                 .group("buffer-header-group")
                 .size_full()
                 .flex_basis(Length::Definite(DefiniteLength::Fraction(0.667)))
-                .pl_1()
-                .pr_2()
-                .rounded_sm()
-                .gap_1p5()
-                .border_1()
-                .map(|border| {
-                    let border_color =
-                        if is_selected && is_folded && focus_handle.contains_focused(window, cx) {
-                            colors.border_focused
-                        } else {
-                            colors.border
-                        };
-                    border.border_color(border_color)
+                .px(px(8.))
+                .gap(px(8.))
+                .rounded(GLASS_RADIUS_MEDIUM)
+                .bg(raised_fill(cx))
+                .when(is_folded_focused, |s| {
+                    s.shadow(vec![keyboard_focus_ring(colors.border_focused)])
                 })
-                .when(is_sticky && opaque_window, |s| s.shadow_md())
-                .when(show_header_background, |s| {
-                    s.bg(colors.editor_subheader_background)
-                })
-                .hover(|s| {
-                    s.bg(colors
-                        .editor_subheader_background
-                        .blend(colors.element_hover))
-                })
+                .hover(|s| s.bg(fills.open))
                 .map(|header| {
                     let editor = editor.clone();
                     let buffer_id = for_excerpt.buffer_id();
-                    let toggle_chevron_icon =
-                        FileIcons::get_chevron_icon(!is_folded, cx).map(Icon::from_path);
-                    let button_size = rems_from_px(28_f32);
 
                     header.child(
-                        div()
-                            .hover(|style| style.bg(colors.element_selected))
-                            .rounded_xs()
-                            .child(
-                                ButtonLike::new("toggle-buffer-fold")
-                                    .style(ButtonStyle::Transparent)
-                                    .height(button_size.into())
-                                    .width(button_size)
-                                    .children(toggle_chevron_icon)
-                                    .tooltip({
-                                        let focus_handle = focus_handle.clone();
-                                        let is_folded_for_tooltip = is_folded;
-                                        move |_window, cx| {
-                                            Tooltip::with_meta_in(
-                                                if is_folded_for_tooltip {
-                                                    "Unfold Excerpt"
-                                                } else {
-                                                    "Fold Excerpt"
-                                                },
-                                                Some(&ToggleFold),
-                                                format!(
-                                                    "{} to toggle all",
-                                                    text_for_keystroke(
-                                                        &Modifiers::alt(),
-                                                        "click",
-                                                        cx
-                                                    )
-                                                ),
-                                                &focus_handle,
-                                                cx,
-                                            )
-                                        }
-                                    })
-                                    .on_click(move |event, window, cx| {
-                                        if event.modifiers().alt {
+                        div().flex_none().w(px(16.)).flex().justify_center().child(
+                            Disclosure::new("toggle-buffer-fold", !is_folded)
+                                .tooltip({
+                                    let focus_handle = focus_handle.clone();
+                                    let is_folded_for_tooltip = is_folded;
+                                    move |_window, cx| {
+                                        Tooltip::with_meta_in(
+                                            if is_folded_for_tooltip {
+                                                "Unfold Excerpt"
+                                            } else {
+                                                "Fold Excerpt"
+                                            },
+                                            Some(&ToggleFold),
+                                            format!(
+                                                "{} to toggle all",
+                                                text_for_keystroke(&Modifiers::alt(), "click", cx)
+                                            ),
+                                            &focus_handle,
+                                            cx,
+                                        )
+                                    }
+                                })
+                                .on_click(move |event, window, cx| {
+                                    if event.modifiers().alt {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.toggle_fold_all(&ToggleFoldAll, window, cx);
+                                        });
+                                    } else {
+                                        if is_folded {
                                             editor.update(cx, |editor, cx| {
-                                                editor.toggle_fold_all(&ToggleFoldAll, window, cx);
+                                                editor.unfold_buffer(buffer_id, cx);
                                             });
                                         } else {
-                                            if is_folded {
-                                                editor.update(cx, |editor, cx| {
-                                                    editor.unfold_buffer(buffer_id, cx);
-                                                });
-                                            } else {
-                                                editor.update(cx, |editor, cx| {
-                                                    editor.fold_buffer(buffer_id, cx);
-                                                });
-                                            }
+                                            editor.update(cx, |editor, cx| {
+                                                editor.fold_buffer(buffer_id, cx);
+                                            });
                                         }
-                                    }),
-                            ),
+                                    }
+                                }),
+                        ),
                     )
                 })
                 .children(
@@ -856,109 +778,149 @@ pub(crate) fn render_buffer_header(
                         })
                         .take(1),
                 )
-                .when(!is_read_only, |this| {
-                    this.child(
-                        h_flex()
-                            .size_3()
-                            .justify_center()
-                            .flex_shrink_0()
-                            .children(indicator),
-                    )
-                })
                 .child(
                     h_flex()
                         .cursor_pointer()
                         .id("path_header_block")
                         .min_w_0()
                         .size_full()
-                        .gap_1()
+                        .gap(px(8.))
                         .justify_between()
                         .overflow_hidden()
-                        .child(h_flex().min_w_0().flex_1().gap_0p5().overflow_hidden().map(
-                            |path_header| {
-                                let filename = filename
-                                    .map(SharedString::from)
-                                    .unwrap_or_else(|| MultiBuffer::DEFAULT_TITLE.into());
-
-                                let full_path = match parent_path.as_deref() {
-                                    Some(parent) if !parent.is_empty() => {
-                                        format!("{}{}", parent, filename.as_str())
-                                    }
-                                    _ => filename.as_str().to_string(),
-                                };
-
-                                path_header
-                                    .child(
-                                        ButtonLike::new("filename-button")
-                                            .when(ItemSettings::get_global(cx).file_icons, |this| {
-                                                let path = std::path::Path::new(filename.as_str());
-                                                let icon = FileIcons::get_icon(path, cx)
-                                                    .unwrap_or_default();
-
-                                                this.child(
-                                                    Icon::from_path(icon).color(Color::Muted),
-                                                )
-                                            })
-                                            .child(
-                                                Label::new(filename)
-                                                    .single_line()
-                                                    .color(file_status_label_color(file_status))
-                                                    .when(
-                                                        file_status.is_some_and(|s| s.is_deleted()),
-                                                        |label| label.strikethrough(),
-                                                    ),
-                                            )
-                                            .tooltip(move |_, cx| {
-                                                Tooltip::with_meta(
-                                                    "Open File",
-                                                    None,
-                                                    full_path.clone(),
-                                                    cx,
-                                                )
-                                            })
-                                            .on_click(window.listener_for(editor, {
-                                                let jump_data = jump_data.clone();
-                                                move |editor, e: &ClickEvent, window, cx| {
-                                                    editor.open_excerpts_common(
-                                                        Some(jump_data.clone()),
-                                                        e.modifiers().secondary(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }
-                                            })),
-                                    )
-                                    .when_some(parent_path, |then, path| {
-                                        then.child(Label::new(path).truncate_start().color(
-                                            if file_status.is_some_and(FileStatus::is_deleted) {
-                                                Color::Custom(colors.text_disabled)
-                                            } else {
-                                                Color::Custom(colors.text_muted)
-                                            },
-                                        ))
-                                    })
-                                    .when(!buffer.capability.editable(), |el| {
-                                        el.child(Icon::new(IconName::FileLock).color(Color::Muted))
-                                    })
-                                    .when_some(breadcrumbs, |then, breadcrumbs| {
-                                        let font = theme_settings::ThemeSettings::get_global(cx)
-                                            .buffer_font
-                                            .clone();
-                                        then.child(render_breadcrumb_text(
-                                            breadcrumbs,
-                                            Some(font),
-                                            None,
-                                            editor_handle,
-                                            true,
-                                            window,
-                                            cx,
-                                        ))
-                                    })
-                            },
-                        ))
                         .child(
                             h_flex()
-                                .gap_2()
+                                .min_w_0()
+                                .flex_grow_1()
+                                .gap(px(8.))
+                                .overflow_hidden()
+                                .map(|path_header| {
+                                    let filename = filename
+                                        .map(SharedString::from)
+                                        .unwrap_or_else(|| MultiBuffer::DEFAULT_TITLE.into());
+
+                                    let full_path = match parent_path.as_deref() {
+                                        Some(parent) if !parent.is_empty() => {
+                                            format!("{}{}", parent, filename.as_str())
+                                        }
+                                        _ => filename.as_str().to_string(),
+                                    };
+
+                                    path_header
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .debug_selector(|| "buffer_header_filename".into())
+                                                .child(ButtonLike::new("filename-button")
+                                                .style(ButtonStyle::Transparent)
+                                                .hug_content()
+                                                .shrinkable()
+                                                .child(
+                                                    h_flex()
+                                                        .debug_selector(|| {
+                                                            "file-head-file-name".into()
+                                                        })
+                                                        .min_w_0()
+                                                        .gap(px(8.))
+                                                        .when(
+                                                            ItemSettings::get_global(cx).file_icons,
+                                                            |this| {
+                                                                let path = std::path::Path::new(
+                                                                    filename.as_str(),
+                                                                );
+                                                                let icon =
+                                                                    FileIcons::get_icon(path, cx)
+                                                                        .unwrap_or_default();
+
+                                                                this.child(
+                                                                    Icon::from_path(icon)
+                                                                        .color(Color::Muted),
+                                                                )
+                                                            },
+                                                        )
+                                                        .child(
+                                                            Label::new(filename)
+                                                                .single_line()
+                                                                .truncate()
+                                                                .color(file_status_label_color(
+                                                                    file_status,
+                                                                ))
+                                                                .when(
+                                                                    file_status.is_some_and(|s| {
+                                                                        s.is_deleted()
+                                                                    }),
+                                                                    |label| label.strikethrough(),
+                                                                ),
+                                                        ),
+                                                )
+                                                .tooltip(move |_, cx| {
+                                                    Tooltip::with_meta(
+                                                        "Open File",
+                                                        None,
+                                                        full_path.clone(),
+                                                        cx,
+                                                    )
+                                                })
+                                                .on_click(window.listener_for(editor, {
+                                                    let jump_data = jump_data.clone();
+                                                    move |editor, e: &ClickEvent, window, cx| {
+                                                        editor.open_excerpts_common(
+                                                            Some(jump_data.clone()),
+                                                            e.modifiers().secondary(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }
+                                                })),
+                                        ),
+                                        )
+                                        // The name keeps its width: the path and what follows it get what is left.
+                                        .child(
+                                            h_flex()
+                                                .w(px(0.))
+                                                .flex_grow_1()
+                                                .min_w_0()
+                                                .gap(px(8.))
+                                                .overflow_hidden()
+                                                .when_some(parent_path, |then, path| {
+                                            then.child(
+                                                div().min_w_0().flex_shrink(1000.).child(
+                                                    Label::new(path)
+                                                        .size(LabelSize::Small)
+                                                        .truncate()
+                                                        .color(Color::Placeholder),
+                                                ),
+                                            )
+                                        })
+                                        .when(!is_read_only, |then| {
+                                            then.when_some(indicator, |then, indicator| {
+                                                then.child(indicator)
+                                            })
+                                        })
+                                        .when(!buffer.capability.editable(), |el| {
+                                            el.child(
+                                                Icon::new(IconName::FileLock)
+                                                    .size(header_geometry.lock_size)
+                                                    .color(Color::Placeholder),
+                                            )
+                                        })
+                                        .when_some(breadcrumbs, |then, breadcrumbs| {
+                                            then.child(render_breadcrumb_text(
+                                                breadcrumbs,
+                                                None,
+                                                editor_handle,
+                                                true,
+                                                window,
+                                                cx,
+                                            ))
+                                        })
+                                        )
+                                }),
+                        )
+                        .child(
+                            h_flex()
+                                .min_w_0()
+                                .flex_shrink(1000.)
+                                .gap(px(8.))
                                 .when_some(diff_stat, |this, (added, removed)| {
                                     let ui_font_size =
                                         theme_settings::ThemeSettings::get_global(cx)
@@ -970,44 +932,61 @@ pub(crate) fn render_buffer_header(
                                     )))
                                 })
                                 .when(show_open_file_button, |this| {
+                                    // Without room for all of it the button wraps out of
+                                    // sight; the file name opens the file too.
                                     this.child(
-                                        Button::new("open-file-button", "Open File")
-                                            .style(ButtonStyle::OutlinedCustom(
-                                                cx.theme().colors().border.opacity(0.6),
-                                            ))
-                                            .layer(ui::ElevationIndex::ElevatedSurface)
-                                            .when(is_selected, |this| {
-                                                this.key_binding(KeyBinding::for_action_in(
-                                                    &OpenExcerpts,
-                                                    &focus_handle,
-                                                    cx,
-                                                ))
-                                            })
-                                            .on_click(window.listener_for(editor, {
-                                                let jump_data = jump_data.clone();
-                                                move |editor, e: &ClickEvent, window, cx| {
-                                                    editor.open_excerpts_common(
-                                                        Some(jump_data.clone()),
-                                                        e.modifiers().secondary(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }
-                                            })),
+                                        h_flex()
+                                            .h(px(22.))
+                                            .min_w_0()
+                                            .flex_wrap()
+                                            .overflow_hidden()
+                                            .child(div().h(px(22.)))
+                                            .child(
+                                                Button::new("open-file-button", "Open File")
+                                                    .style(ButtonStyle::Ghost)
+                                                    .color(Color::Muted)
+                                                    .when(is_selected, |this| {
+                                                        this.key_binding(KeyBinding::for_action_in(
+                                                            &OpenExcerpts,
+                                                            &focus_handle,
+                                                            cx,
+                                                        ))
+                                                    })
+                                                    .on_click(window.listener_for(editor, {
+                                                        let jump_data = jump_data.clone();
+                                                        move |editor, e: &ClickEvent, window, cx| {
+                                                            editor.open_excerpts_common(
+                                                                Some(jump_data.clone()),
+                                                                e.modifiers().secondary(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        }
+                                                    })),
+                                            ),
                                     )
-                                }),
+                                })
+                                .children(
+                                    editor_read
+                                        .addons
+                                        .values()
+                                        .filter_map(|addon| {
+                                            addon.render_buffer_header_trailing_controls(
+                                                for_excerpt,
+                                                buffer,
+                                                window,
+                                                cx,
+                                            )
+                                        })
+                                        .take(1),
+                                ),
                         )
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(window.listener_for(editor, {
                             let buffer_id = for_excerpt.buffer_id();
                             move |editor, e: &ClickEvent, window, cx| {
                                 if e.modifiers().alt {
-                                    editor.open_excerpts_common(
-                                        Some(jump_data.clone()),
-                                        e.modifiers().secondary(),
-                                        window,
-                                        cx,
-                                    );
+                                    editor.toggle_fold_all(&ToggleFoldAll, window, cx);
                                     return;
                                 }
 
@@ -1033,90 +1012,109 @@ pub(crate) fn render_buffer_header(
             let file = file.clone();
             let buffer_snapshot = buffer_snapshot.clone();
             ContextMenu::build(window, cx, move |mut menu, window, cx| {
-                if let Some(file) = file
-                    && let Some(project) = editor.read(cx).project()
-                    && let Some(worktree) =
-                        project.read(cx).worktree_for_id(file.worktree_id(cx), cx)
-                {
-                    let path_style = file.path_style(cx);
-                    let worktree = worktree.read(cx);
-                    let relative_path = file.path();
-                    let entry_for_path = worktree.entry_for_path(relative_path);
-                    let abs_path = entry_for_path.map(|e| {
-                        e.canonical_path
-                            .as_deref()
-                            .map_or_else(|| worktree.absolutize(relative_path), Path::to_path_buf)
-                    });
-                    let has_relative_path = worktree.root_entry().is_some_and(Entry::is_dir);
-
-                    let parent_abs_path = abs_path
-                        .as_ref()
-                        .and_then(|abs_path| Some(abs_path.parent()?.to_path_buf()));
-                    let relative_path = has_relative_path
-                        .then_some(relative_path)
-                        .map(ToOwned::to_owned);
-
-                    let visible_in_project_panel = relative_path.is_some() && worktree.is_visible();
-                    let reveal_in_project_panel = entry_for_path
-                        .filter(|_| visible_in_project_panel)
-                        .map(|entry| entry.id);
-                    menu = menu
-                        .when_some(abs_path, |menu, abs_path| {
-                            menu.entry(
-                                "Copy Path",
-                                Some(Box::new(zed_actions::workspace::CopyPath)),
-                                window.handler_for(&editor, move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        abs_path.to_string_lossy().into_owned(),
-                                    ));
-                                }),
+                let (abs_path, relative_path, reveal_in_project_panel, parent_abs_path) =
+                    if let Some(file) = file.as_ref() {
+                        let local_abs_path = file.as_local().map(|local| local.abs_path(cx));
+                        if let Some(project) = editor.read(cx).project()
+                            && let Some(worktree) =
+                                project.read(cx).worktree_for_id(file.worktree_id(cx), cx)
+                        {
+                            let path_style = file.path_style(cx);
+                            let worktree = worktree.read(cx);
+                            let relative_path = file.path();
+                            let entry_for_path = worktree.entry_for_path(relative_path);
+                            let abs_path = entry_for_path
+                                .map(|e| {
+                                    e.canonical_path.as_deref().map_or_else(
+                                        || worktree.absolutize(relative_path),
+                                        Path::to_path_buf,
+                                    )
+                                })
+                                .or_else(|| local_abs_path.clone());
+                            let has_relative_path =
+                                worktree.root_entry().is_some_and(Entry::is_dir);
+                            let parent_abs_path = abs_path
+                                .as_ref()
+                                .and_then(|abs_path| Some(abs_path.parent()?.to_path_buf()));
+                            let relative_path = has_relative_path
+                                .then(|| relative_path.display(path_style).to_string());
+                            let visible_in_project_panel =
+                                relative_path.is_some() && worktree.is_visible();
+                            let reveal_in_project_panel = entry_for_path
+                                .filter(|_| visible_in_project_panel)
+                                .map(|entry| entry.id);
+                            (
+                                abs_path,
+                                relative_path,
+                                reveal_in_project_panel,
+                                parent_abs_path,
                             )
-                        })
-                        .when_some(relative_path, |menu, relative_path| {
-                            menu.entry(
-                                "Copy Relative Path",
-                                Some(Box::new(zed_actions::workspace::CopyRelativePath)),
-                                window.handler_for(&editor, move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        relative_path.display(path_style).to_string(),
-                                    ));
-                                }),
-                            )
-                        })
-                        .when(
-                            reveal_in_project_panel.is_some() || parent_abs_path.is_some(),
-                            |menu| menu.separator(),
+                        } else {
+                            let parent_abs_path = local_abs_path
+                                .as_ref()
+                                .and_then(|abs_path| Some(abs_path.parent()?.to_path_buf()));
+                            (local_abs_path, None, None, parent_abs_path)
+                        }
+                    } else {
+                        (None, None, None, None)
+                    };
+
+                menu = menu
+                    .when_some(abs_path, |menu, abs_path| {
+                        menu.entry(
+                            "Copy Path",
+                            Some(Box::new(zed_actions::workspace::CopyPath)),
+                            window.handler_for(&editor, move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    abs_path.to_string_lossy().into_owned(),
+                                ));
+                            }),
                         )
-                        .when_some(reveal_in_project_panel, |menu, entry_id| {
-                            menu.entry(
-                                "Reveal In Project Panel",
-                                Some(Box::new(RevealInProjectPanel::default())),
-                                window.handler_for(&editor, move |editor, _, cx| {
-                                    if let Some(project) = &mut editor.project {
-                                        project.update(cx, |_, cx| {
-                                            cx.emit(project::Event::RevealInProjectPanel(entry_id))
-                                        });
+                    })
+                    .when_some(relative_path, |menu, relative_path| {
+                        menu.entry(
+                            "Copy Relative Path",
+                            Some(Box::new(zed_actions::workspace::CopyRelativePath)),
+                            window.handler_for(&editor, move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    relative_path.clone(),
+                                ));
+                            }),
+                        )
+                    })
+                    .when(
+                        reveal_in_project_panel.is_some() || parent_abs_path.is_some(),
+                        |menu| menu.separator(),
+                    )
+                    .when_some(reveal_in_project_panel, |menu, entry_id| {
+                        menu.entry(
+                            "Reveal In Project Panel",
+                            Some(Box::new(RevealInProjectPanel::default())),
+                            window.handler_for(&editor, move |editor, _, cx| {
+                                if let Some(project) = &mut editor.project {
+                                    project.update(cx, |_, cx| {
+                                        cx.emit(project::Event::RevealInProjectPanel(entry_id))
+                                    });
+                                }
+                            }),
+                        )
+                    })
+                    .when_some(parent_abs_path, |menu, parent_abs_path| {
+                        menu.entry(
+                            "Open in Terminal",
+                            Some(Box::new(OpenInTerminal)),
+                            window.handler_for(&editor, move |_, window, cx| {
+                                window.dispatch_action(
+                                    OpenTerminal {
+                                        working_directory: parent_abs_path.clone(),
+                                        local: false,
                                     }
-                                }),
-                            )
-                        })
-                        .when_some(parent_abs_path, |menu, parent_abs_path| {
-                            menu.entry(
-                                "Open in Terminal",
-                                Some(Box::new(OpenInTerminal)),
-                                window.handler_for(&editor, move |_, window, cx| {
-                                    window.dispatch_action(
-                                        OpenTerminal {
-                                            working_directory: parent_abs_path.clone(),
-                                            local: false,
-                                        }
-                                        .boxed_clone(),
-                                        cx,
-                                    );
-                                }),
-                            )
-                        });
-                }
+                                    .boxed_clone(),
+                                    cx,
+                                );
+                            }),
+                        )
+                    });
 
                 menu = editor.update(cx, |editor, cx| {
                     let mut menu = menu;
@@ -1143,7 +1141,7 @@ pub fn file_status_label_color(file_status: Option<FileStatus>) -> Color {
         } else if status.is_modified() {
             Color::Modified
         } else if status.is_deleted() {
-            Color::Disabled
+            Color::Deleted
         } else if status.is_created() {
             Color::Created
         } else {

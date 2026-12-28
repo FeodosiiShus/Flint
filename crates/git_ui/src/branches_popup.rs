@@ -19,8 +19,8 @@ use ui::{GatedSurface as _, ReadyGate, SurfaceKind, SurfaceMotion, prelude::*};
 use workspace::{ModalView, Workspace};
 
 use self::delegate::{
-    BranchesDelegate, HEADER_BOTTOM_GAP_PX, HEADER_TOP_INSET_PX, LeafDirection, ROW_HEIGHT_PX,
-    RunningFetches, SEARCH_BOX_HEIGHT_PX, SEARCH_SEPARATOR_PX,
+    BranchesDelegate, DRAG_AREA_HEIGHT_PX, HEADER_HEIGHT_PX, LeafDirection, ROW_HEIGHT_PX,
+    RunningFetches, SEARCH_SEPARATOR_PX,
 };
 use self::rows::is_filtering;
 use self::state::PopupSize;
@@ -30,7 +30,8 @@ const KEY_CONTEXT: &str = "BranchesPopup";
 pub(crate) const DEBUG_SELECTOR: &str = "branches-popup";
 // `GitBranchesPopupBase`: the New UI popup is at least 375 px wide and 300 px plus the 12 px drag
 // area tall, and opens with at most 20 visible tree rows.
-pub(crate) const MIN_WIDTH_PX: f32 = 375.;
+pub(crate) const MIN_WIDTH_PX: f32 = 320.;
+pub(crate) const DEFAULT_WIDTH_PX: f32 = 400.;
 /// IntelliJ fits the popup to its widest row; Flint stops at the standard popup width and elides
 /// long branch names instead.
 pub(crate) const MAX_WIDTH: Pixels = ui::POPUP_MAX_CONTENT_WIDTH;
@@ -97,20 +98,15 @@ pub(crate) fn packed_size(
     let chrome = chrome_height(list_padding);
     size(
         (widest_row + px(2. * BORDER_PX))
-            .max(px(MIN_WIDTH_PX))
+            .max(px(DEFAULT_WIDTH_PX))
             .min(MAX_WIDTH),
-        (chrome + px(ROW_HEIGHT_PX) * rows).max(px(MIN_HEIGHT_PX)),
+        chrome + px(ROW_HEIGHT_PX) * rows,
     )
 }
 
 /// Everything of the popup's height but its rows.
 fn chrome_height(list_padding: Pixels) -> Pixels {
-    px(HEADER_TOP_INSET_PX
-        + SEARCH_BOX_HEIGHT_PX
-        + HEADER_BOTTOM_GAP_PX
-        + SEARCH_SEPARATOR_PX
-        + 2. * BORDER_PX)
-        + list_padding * 2.
+    px(HEADER_HEIGHT_PX + SEARCH_SEPARATOR_PX + 2. * BORDER_PX) + list_padding * 2.
 }
 
 pub(crate) fn rows_that_fit(popup_height: Pixels, list_padding: Pixels) -> usize {
@@ -119,7 +115,7 @@ pub(crate) fn rows_that_fit(popup_height: Pixels, list_padding: Pixels) -> usize
 
 fn clamp_to_minimum(popup_size: Size<Pixels>) -> Size<Pixels> {
     size(
-        popup_size.width.max(px(MIN_WIDTH_PX)),
+        popup_size.width.max(px(MIN_WIDTH_PX)).min(MAX_WIDTH),
         popup_size.height.max(px(MIN_HEIGHT_PX)),
     )
 }
@@ -326,7 +322,7 @@ impl BranchesPopup {
             .top_0()
             .left_0()
             .right_0()
-            .h(px(HEADER_TOP_INSET_PX))
+            .h(px(DRAG_AREA_HEIGHT_PX))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, _| {

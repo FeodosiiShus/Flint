@@ -53,10 +53,13 @@ async fn a_long_popup_opens_at_the_top_when_the_current_branch_fits(cx: &mut Tes
 }
 
 #[test]
-fn packed_sizes_respect_the_intellij_minimum_and_the_twenty_row_cap() {
+fn packed_sizes_hug_their_rows_and_stop_at_the_twenty_row_cap() {
     let minimum = packed_size(px(100.), 3, px(4.));
-    assert_eq!(minimum.width, px(MIN_WIDTH_PX));
-    assert_eq!(minimum.height, px(MIN_HEIGHT_PX));
+    assert_eq!(minimum.width, px(DEFAULT_WIDTH_PX));
+    assert_eq!(
+        minimum.height,
+        chrome_height(px(4.)) + px(ROW_HEIGHT_PX) * 3.
+    );
     let wide = packed_size(px(500.), 3, px(4.));
     assert_eq!(wide.width, px(502.));
     assert_eq!(packed_size(px(2000.), 3, px(4.)).width, MAX_WIDTH);

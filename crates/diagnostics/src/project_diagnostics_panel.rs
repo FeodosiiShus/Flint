@@ -4,13 +4,13 @@ use anyhow::Result;
 use editor::Editor;
 use fs::Fs;
 use gpui::{
-    Action, AnyView, AsyncWindowContext, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    Subscription, Task, WeakEntity,
+    Action, AnyElement, AnyView, AsyncWindowContext, Entity, EntityId, EventEmitter, FocusHandle,
+    Focusable, Subscription, Task, WeakEntity,
 };
 use language::Buffer;
 use project::{DiagnosticSummary, Project, ProjectPath, lsp_store::StaleDiagnostics};
 use settings::{IntoGpui, RegisterSetting, Settings};
-use ui::{PillTab, Tooltip, prelude::*};
+use ui::{ButtonLink, PillTab, Spinner, Tooltip, prelude::*};
 use util::ResultExt;
 use workspace::{
     HideButtonSetting, Workspace,
@@ -221,6 +221,7 @@ pub(crate) struct ActiveFile {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EmptyState {
+    pub(crate) icon: IconName,
     pub(crate) title: SharedString,
     pub(crate) detail: Option<&'static str>,
 }
@@ -228,6 +229,7 @@ pub(crate) struct EmptyState {
 impl EmptyState {
     fn no_selected_file() -> Self {
         Self {
+            icon: IconName::FileTextOutlined,
             title: NO_SELECTED_FILE_TEXT.into(),
             detail: None,
         }
@@ -437,6 +439,7 @@ impl ProjectDiagnosticsPanel {
             None => path.display(project.path_style(cx)).to_string(),
         };
         Some(EmptyState {
+            icon: IconName::InspectionsOk,
             title: format!("No problems in {file_name}").into(),
             detail: (!include_warnings).then_some(PROBLEMS_FILTERED_OUT_TEXT),
         })
@@ -568,7 +571,10 @@ impl ProjectDiagnosticsPanel {
         PillTab::new(tab.element_id())
             .debug_selector(move || tab.element_id().into())
             .toggle_state(self.selected_tab == tab)
-            .child(Label::new(tab.title()))
+            .child(
+                Label::new(tab.title())
+                    .color(ui::pill_tab_label_color(self.selected_tab == tab, cx)),
+            )
             .when(problem_count > 0, |this| {
                 this.child(
                     Label::new(problem_count.to_string())
@@ -588,37 +594,66 @@ impl ProjectDiagnosticsPanel {
             Some(view) => view.clone().into_any_element(),
             None => v_flex()
                 .size_full()
-                .p_2()
-                .child(Label::new("Checking diagnostics…").color(Color::Muted))
+                .px(px(16.))
+                .py(px(16.))
+                .items_center()
+                .justify_center()
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .gap(px(8.))
+                        .child(
+                            h_flex()
+                                .w(px(16.))
+                                .h(px(16.))
+                                .flex_none()
+                                .justify_center()
+                                .child(Spinner::new("problems-checking")),
+                        )
+                        .child(Label::new("Checking diagnostics…").color(Color::Muted)),
+                )
                 .into_any_element(),
         }
     }
 
-    fn render_file_content(&self, cx: &App) -> AnyElement {
+    fn render_file_content(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(file_problems) = &self.file_problems else {
-            return render_empty_state(EmptyState::no_selected_file()).into_any_element();
+            return render_empty_state(EmptyState::no_selected_file(), None).into_any_element();
         };
         match self.no_problems_state(file_problems, cx) {
-            Some(empty_state) => render_empty_state(empty_state)
-                .track_focus(&file_problems.view.focus_handle(cx))
-                .into_any_element(),
+            Some(empty_state) => {
+                let action = empty_state.detail.map(|_| {
+                    ButtonLink::action(
+                        "problems-show-warnings",
+                        "Show warnings",
+                        cx.listener(|_, _, _, cx| {
+                            cx.set_global(IncludeWarnings(true));
+                        }),
+                    )
+                    .into_any_element()
+                });
+                render_empty_state(empty_state, action)
+                    .track_focus(&file_problems.view.focus_handle(cx))
+                    .into_any_element()
+            }
             None => file_problems.view.clone().into_any_element(),
         }
     }
 }
 
-fn render_empty_state(empty_state: EmptyState) -> Div {
+fn render_empty_state(empty_state: EmptyState, action: Option<AnyElement>) -> Div {
+    let mut state = ui::EmptyState::new(empty_state.icon, empty_state.title);
+    if let Some(detail) = empty_state.detail {
+        state = state.detail(detail);
+    }
+    if let Some(action) = action {
+        state = state.action(action);
+    }
     v_flex()
         .size_full()
-        .p_2()
-        .gap_1()
         .items_center()
         .justify_center()
-        .text_center()
-        .child(Label::new(empty_state.title).color(Color::Muted))
-        .when_some(empty_state.detail, |this, detail| {
-            this.child(Label::new(detail).color(Color::Muted))
-        })
+        .child(state)
 }
 
 impl EventEmitter<PanelEvent> for ProjectDiagnosticsPanel {}
@@ -675,7 +710,7 @@ impl Render for ProblemsHeaderTabs {
                     ),
                     StaleDiagnostics::Unanswered => (
                         "May be outdated",
-                        Color::Warning,
+                        ui::waiting_color(cx),
                         "A language server did not check this project again. Restart it in Language Services",
                     ),
                 };
@@ -683,7 +718,7 @@ impl Render for ProblemsHeaderTabs {
                     div()
                         .id("stale-diagnostics")
                         .debug_selector(|| "stale-diagnostics".into())
-                        .px_1()
+                        .pl(px(10.))
                         .child(Label::new(label).color(color))
                         .tooltip(Tooltip::text(tooltip)),
                 )
@@ -792,18 +827,21 @@ impl Panel for ProjectDiagnosticsPanel {
             } else {
                 PanelHeaderAction::new(
                     "refresh-diagnostics",
-                    IconName::ArrowCircle,
+                    IconName::GeneralRefresh,
                     "Refresh Diagnostics",
                     Box::new(ToggleDiagnosticsRefresh),
                 )
             });
         }
-        actions.push(PanelHeaderAction::new(
-            "toggle-warnings",
-            IconName::Warning,
-            "Toggle Warnings",
-            Box::new(ToggleWarnings),
-        ));
+        actions.push(
+            PanelHeaderAction::new(
+                "toggle-warnings",
+                IconName::Warning,
+                "Toggle Warnings",
+                Box::new(ToggleWarnings),
+            )
+            .toggled(IncludeWarnings::current(cx)),
+        );
         actions
     }
 }

@@ -32,6 +32,7 @@ use super::*;
 use crate::branch_operations::integrate;
 
 mod opening;
+mod toggle_favorite;
 
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -365,11 +366,11 @@ fn dialog_focus(
         {
             Some("name")
         } else if form
-            .branch_list()
+            .branch_filter()
             .focus_handle(cx)
             .contains_focused(window, cx)
         {
-            Some("list")
+            Some("filter")
         } else if form
             .folder_name_editor()
             .focus_handle(cx)
@@ -976,6 +977,17 @@ async fn multiple_repositories_add_repository_rows_and_switching_changes_the_tre
         cx: visual_cx,
     };
 
+    fixture.open_in_modal_layer();
+    draw_window(&mut fixture);
+    assert_eq!(
+        fixture
+            .cx
+            .debug_bounds_with_prefix("branches-popup-repository-arrow-")
+            .len(),
+        2,
+        "the design shows the arrow of every repository, not only of the selected one"
+    );
+
     let rows = fixture.rows();
     assert!(rows.contains(&"repo:branches-popup-multi-alpha".to_string()));
     assert!(rows.contains(&"repo:branches-popup-multi-beta".to_string()));
@@ -1236,17 +1248,14 @@ fn commit_count_tooltip_names_only_the_directions_that_have_commits() {
 }
 
 #[test]
-fn popup_metrics_follow_the_intellij_new_ui_header_and_tree_rows() {
-    assert_eq!(delegate::SEPARATOR_HEIGHT_PX, delegate::ROW_HEIGHT_PX);
-    assert_eq!(delegate::ROW_HEIGHT_PX, 24.);
-    assert_eq!(
-        delegate::HEADER_TOP_INSET_PX + delegate::SEARCH_BOX_HEIGHT_PX,
-        40.
-    );
-    assert_eq!(delegate::HEADER_TOP_INSET_PX, 12.);
-    assert_eq!(delegate::HEADER_LEFT_INSET_PX, 10.);
-    assert_eq!(delegate::HEADER_RIGHT_INSET_PX, 8.);
-    assert_eq!(delegate::HEADER_TOOLBAR_GAP_PX, 6.);
+fn popup_metrics_follow_the_picker_header_and_tree_rows() {
+    assert_eq!(delegate::ROW_HEIGHT_PX, 28.);
+    assert_eq!(delegate::SEPARATOR_HEIGHT_PX, 13.);
+    assert_eq!(delegate::HEADER_HEIGHT_PX, 40.);
+    assert_eq!(delegate::HEADER_LEFT_INSET_PX, 14.);
+    assert_eq!(delegate::HEADER_RIGHT_INSET_PX, 10.);
+    assert_eq!(delegate::HEADER_ICON_GAP_PX, 8.);
+    assert_eq!(delegate::HEADER_BUTTON_GAP_PX, 2.);
 }
 
 #[test]
@@ -1569,17 +1578,15 @@ async fn the_search_field_is_drawn_red_when_nothing_matches(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn search_matches_use_the_intellij_search_match_colors(cx: &mut TestAppContext) {
+fn search_matches_use_the_theme_search_background(cx: &mut TestAppContext) {
     init_test(cx);
     cx.update(|cx| {
         let style = delegate::search_match_style(cx);
-        let (background, foreground) = if cx.theme().appearance().is_light() {
-            (0xFEE6B1, 0x323232)
-        } else {
-            (0xBA9752, 0x000000)
-        };
-        assert_eq!(style.background_color, Some(gpui::rgb(background).into()));
-        assert_eq!(style.color, Some(gpui::rgb(foreground).into()));
+        assert_eq!(
+            style.background_color,
+            Some(cx.theme().colors().search_match_background)
+        );
+        assert_eq!(style.color, None);
     });
 }
 
@@ -1988,8 +1995,8 @@ async fn the_popup_opens_at_the_intellij_size_and_keeps_its_height_while_expandi
     let size = fixture
         .popup
         .read_with(&fixture.cx, |popup, cx| popup.popup_size(cx));
-    let list_padding = fixture.cx.update(|_, cx| DynamicSpacing::Base04.px(cx));
-    assert_eq!(size.width, px(MIN_WIDTH_PX));
+    let list_padding = px(6.);
+    assert_eq!(size.width, px(DEFAULT_WIDTH_PX));
     assert_eq!(
         size.height,
         packed_size(px(0.), visible_rows, list_padding).height
@@ -2019,7 +2026,7 @@ async fn the_popup_grows_to_the_widest_row(cx: &mut TestAppContext) {
     let size = fixture
         .popup
         .read_with(&fixture.cx, |popup, cx| popup.popup_size(cx));
-    assert!(size.width > px(MIN_WIDTH_PX), "{size:?}");
+    assert!(size.width > px(DEFAULT_WIDTH_PX), "{size:?}");
 }
 
 #[gpui::test]
@@ -2102,11 +2109,8 @@ async fn a_separator_keeps_the_rows_clear_of_the_search_field(cx: &mut TestAppCo
     assert_eq!(separator.size.width, popup.size.width - px(2.));
     assert_eq!(
         separator.top() - popup.top(),
-        px(1.
-            + delegate::HEADER_TOP_INSET_PX
-            + delegate::SEARCH_BOX_HEIGHT_PX
-            + delegate::HEADER_BOTTOM_GAP_PX),
-        "the separator sits a gap below the search field"
+        px(1. + delegate::HEADER_HEIGHT_PX),
+        "the separator sits under the search field"
     );
     for (selector, label) in fixture
         .cx
@@ -2193,15 +2197,17 @@ async fn the_drag_area_moves_the_popup(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_ref_menu_opens_two_pixels_inside_the_popup_right_edge(cx: &mut TestAppContext) {
+async fn a_ref_menu_opens_four_pixels_beside_the_popup_right_edge(cx: &mut TestAppContext) {
     let mut fixture =
         Fixture::open(cx, path!("/branches-popup-submenu"), standard_repository).await;
     fixture.open_in_modal_layer();
+    fixture.select("  ref:topic");
+    draw_window(&mut fixture);
     let index = fixture.index_of("  ref:topic");
     let popup = bounds_of(&mut fixture.cx, DEBUG_SELECTOR.to_string());
     let arrow = bounds_of(&mut fixture.cx, format!("branches-popup-ref-arrow-{index}"));
     let offset = delegate::ref_menu_offset();
-    assert_eq!(arrow.right() + offset.x, popup.right() - px(2.));
+    assert_eq!(arrow.right() + offset.x, popup.right() + px(4.));
 }
 
 fn move_popup_by(fixture: &mut Fixture, horizontal_distance: Pixels) {
@@ -2254,7 +2260,7 @@ async fn a_ref_menu_opens_left_of_a_popup_moved_to_the_window_edge(cx: &mut Test
     let label = bounds_of(&mut fixture.cx, format!("branches-popup-ref-label-{index}"));
     assert_ne!(menu, popup, "the ref menu is open");
     assert!(
-        (menu.right() - (popup.left() + px(2.))).abs() <= px(1.),
+        (menu.right() - (popup.left() - px(4.))).abs() <= px(1.),
         "{menu:?} {popup:?}"
     );
     assert!(menu.right() <= label.left(), "{menu:?} {label:?}");
@@ -2297,7 +2303,7 @@ async fn a_ref_menu_follows_the_rendered_width_of_a_popup_resized_past_the_windo
     let menu = bounds_of(&mut fixture.cx, "SURFACE-Popup".to_string());
     assert_ne!(menu, popup, "the ref menu is open");
     assert!(
-        (menu.right() - (popup.left() + px(2.))).abs() <= px(1.),
+        (menu.right() - (popup.left() - px(4.))).abs() <= px(1.),
         "{menu:?} {popup:?}"
     );
 }
@@ -2321,6 +2327,8 @@ async fn long_branch_names_are_truncated_inside_a_narrow_popup(cx: &mut TestAppC
         );
         cx.notify();
     });
+    fixture.select(&format!("  ref:{long_name}"));
+    draw_window(&mut fixture);
     let index = fixture.index_of(&format!("  ref:{long_name}"));
     let popup = bounds_of(&mut fixture.cx, DEBUG_SELECTOR.to_string());
     let arrow = bounds_of(&mut fixture.cx, format!("branches-popup-ref-arrow-{index}"));
@@ -2401,39 +2409,25 @@ fn row_icons_are_the_sixteen_pixel_intellij_size() {
 }
 
 #[gpui::test]
-fn repositories_take_the_intellij_new_ui_colors_in_name_order(cx: &mut TestAppContext) {
+fn repositories_take_theme_accents_in_name_order(cx: &mut TestAppContext) {
     init_test(cx);
     cx.update(|cx| {
-        let light = cx.theme().appearance().is_light();
-        let expected = |light_color: u32, dark_color: u32| -> gpui::Hsla {
-            gpui::rgb(if light { light_color } else { dark_color }).into()
-        };
-        assert_eq!(
-            delegate::repository_color(0, cx),
-            expected(0xFF6285, 0x865762)
-        );
-        assert_eq!(
-            delegate::repository_color(1, cx),
-            expected(0x89C398, 0x436946)
-        );
-        assert_eq!(
-            delegate::repository_color(14, cx),
-            expected(0xFF6285, 0x865762)
-        );
+        for index in [0usize, 1, 14] {
+            assert_eq!(
+                delegate::repository_color(index, cx),
+                cx.theme().accents().color_for_index(index as u32)
+            );
+        }
     });
 }
 
 #[gpui::test]
-fn incoming_and_outgoing_counters_use_the_intellij_colors(cx: &mut TestAppContext) {
+fn incoming_and_outgoing_counters_use_theme_colors(cx: &mut TestAppContext) {
     init_test(cx);
     cx.update(|cx| {
-        let light = cx.theme().appearance().is_light();
         let (incoming, outgoing) = delegate::commit_counter_colors(cx);
-        let expected = |light_color: u32, dark_color: u32| -> gpui::Hsla {
-            gpui::rgb(if light { light_color } else { dark_color }).into()
-        };
-        assert_eq!(incoming, expected(0x3574F0, 0x548AF7));
-        assert_eq!(outgoing, expected(0x369650, 0x57965C));
+        assert_eq!(incoming, ui::link_color(cx));
+        assert_eq!(outgoing, cx.theme().status().created);
     });
 }
 
@@ -2532,7 +2526,7 @@ async fn delete_ref_deletes_the_ref_of_the_open_menu_after_the_selection_moved(
 }
 
 #[gpui::test]
-async fn branch_rows_are_intellijs_whole_24_pixel_rows(cx: &mut TestAppContext) {
+async fn branch_rows_are_whole_28_pixel_rows(cx: &mut TestAppContext) {
     let mut fixture =
         Fixture::open(cx, path!("/branches-popup-row-height"), standard_repository).await;
     fixture.open_in_modal_layer();
@@ -2556,7 +2550,7 @@ async fn branch_rows_are_intellijs_whole_24_pixel_rows(cx: &mut TestAppContext) 
     assert_eq!(
         second.top() - first.top(),
         px(delegate::ROW_HEIGHT_PX),
-        "rows are 24 px like IntelliJ's trees, not 24/16 of the rem"
+        "rows are 28 px like the design rows, not a rem multiple"
     );
 }
 
@@ -3106,7 +3100,7 @@ async fn new_worktree_from_a_free_local_branch_creates_it_from_the_popup(cx: &mu
         assert_eq!(form.folder_name(cx), "topic");
         assert_eq!(form.branch_problem(cx), None);
     });
-    assert_eq!(dialog_focus(&form, &mut fixture.cx), Some("list"));
+    assert_eq!(dialog_focus(&form, &mut fixture.cx), Some("filter"));
     let expected = form.read_with(&fixture.cx, |form, cx| {
         form.request(cx).expect("the form is valid").path
     });
@@ -3292,7 +3286,7 @@ async fn new_worktree_from_a_remote_only_branch_creates_a_tracking_branch(cx: &m
             Some("Creates local branch review tracking origin/review")
         );
     });
-    assert_eq!(dialog_focus(&form, &mut fixture.cx), Some("list"));
+    assert_eq!(dialog_focus(&form, &mut fixture.cx), Some("filter"));
     let expected = form.read_with(&fixture.cx, |form, cx| {
         let request = form.request(cx).expect("the form is valid");
         assert_eq!(request.branch_name(), "review");
@@ -3363,7 +3357,7 @@ async fn new_worktree_from_a_remote_branch_with_a_local_twin_checks_out_the_twin
         assert_eq!(chosen.kind, RefKind::Local);
         assert_eq!(form.folder_name(cx), "topic");
     });
-    assert_eq!(dialog_focus(&form, &mut fixture.cx), Some("list"));
+    assert_eq!(dialog_focus(&form, &mut fixture.cx), Some("filter"));
     let expected = form.read_with(&fixture.cx, |form, cx| {
         let request = form.request(cx).expect("the form is valid");
         assert_eq!(

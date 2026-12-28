@@ -1,12 +1,14 @@
 use gpui::{AnyView, ClickEvent};
 
-use crate::{ROUND_BUTTON_SIDE, prelude::*};
+use super::button_like::STRONG_PRESSED_FILL_OPACITY;
+use crate::{PRESSED_FILL_OPACITY, ROUND_BUTTON_SIDE, light_fill, prelude::*};
 
 /// The round button at the end of a message field: [`ButtonStyle::Primary`] to send,
 /// [`ButtonStyle::Secondary`] to stop.
 #[derive(IntoElement, RegisterComponent)]
 pub struct RoundButton {
     button: IconButton,
+    style: ButtonStyle,
 }
 
 impl RoundButton {
@@ -17,10 +19,12 @@ impl RoundButton {
                 .style(ButtonStyle::Primary)
                 .box_size(ROUND_BUTTON_SIDE)
                 .corner_radius(ROUND_BUTTON_SIDE / 2.),
+            style: ButtonStyle::Primary,
         }
     }
 
     pub fn style(mut self, style: ButtonStyle) -> Self {
+        self.style = style;
         self.button = self.button.style(style);
         self
     }
@@ -56,8 +60,14 @@ impl Clickable for RoundButton {
 }
 
 impl RenderOnce for RoundButton {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        self.button
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mut button = self.button;
+        if self.style == ButtonStyle::Secondary {
+            button = button
+                .rest_background(light_fill(PRESSED_FILL_OPACITY, cx))
+                .hover_background(light_fill(STRONG_PRESSED_FILL_OPACITY, cx));
+        }
+        button
     }
 }
 

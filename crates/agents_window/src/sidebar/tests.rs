@@ -525,7 +525,7 @@ async fn a_click_on_a_project_folds_its_sessions(cx: &mut TestAppContext) {
 }
 
 /// The marks painted beside the name of a folded project.
-fn project_marks(window: &mut TestWindow, project: &str) -> Vec<&'static str> {
+pub(crate) fn project_marks(window: &mut TestWindow, project: &str) -> Vec<&'static str> {
     window.draw();
     ["waiting", "failed", "running", "finished"]
         .into_iter()
@@ -947,7 +947,7 @@ fn activity(window: &TestWindow, id: ThreadId) -> Option<ui::ActivityIndicatorKi
     })
 }
 
-fn bring_window_to_front(window: &mut TestWindow) {
+pub(crate) fn bring_window_to_front(window: &mut TestWindow) {
     window.cx.update(|window, _| window.activate_window());
     window.draw();
 }
@@ -1162,9 +1162,8 @@ async fn dragging_the_edge_resizes_the_sidebar(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
     assert_eq!(window.sidebar_width(), px(252.));
     window.drag_sidebar_edge_to(px(320.));
-    let gap = window
-        .cx
-        .update(|_, cx| ui::IslandMetrics::current(cx).column_gap);
+    let metrics = window.cx.update(|_, cx| ui::IslandMetrics::current(cx));
+    let gap = metrics.column_gap;
     assert_eq!(window.sidebar_width(), px(320.) - gap);
 
     window.drag_sidebar_edge_to(px(20.));
@@ -1174,7 +1173,7 @@ async fn dragging_the_edge_resizes_the_sidebar(cx: &mut TestAppContext) {
     window.cx.simulate_resize(size(px(700.), px(800.)));
     assert_eq!(
         window.sidebar_width(),
-        px(700.) - gap * 3. - px(360.),
+        px(700.) - gap * 2. - metrics.gap - px(360.),
         "a narrow window keeps room for the session"
     );
 }
@@ -1332,7 +1331,7 @@ fn render_counts(window: &TestWindow) -> [usize; 5] {
     })
 }
 
-fn keep_caret_still(window: &mut TestWindow) {
+pub(crate) fn keep_caret_still(window: &mut TestWindow) {
     window.cx.update(|_, cx| {
         settings::SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |settings| settings.editor.cursor_blink = Some(false))
@@ -1340,7 +1339,7 @@ fn keep_caret_still(window: &mut TestWindow) {
     });
 }
 
-fn let_time_pass(window: &mut TestWindow, seconds: u64) {
+pub(crate) fn let_time_pass(window: &mut TestWindow, seconds: u64) {
     for _ in 0..seconds * 10 {
         window
             .cx
@@ -1534,8 +1533,7 @@ async fn a_closed_session_leaves_nothing_in_memory(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn streamed_text_does_not_invalidate_the_sidebar(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
-    // The working session's spinner redraws the sidebar on its own clock, which would hide
-    // what the stream does.
+    // A row that joins fades in on the real clock, which would hide what the stream does.
     window.cx.update(|_, cx| cx.set_reduce_motion(true));
     let id = window.add("/code/app", "work");
     window.draw();

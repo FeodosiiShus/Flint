@@ -47,6 +47,7 @@ mod lsp_ext;
 mod mouse_context_menu;
 pub mod movement;
 mod persistence;
+mod prompt_editor;
 mod rust_analyzer_ext;
 pub mod scroll;
 mod selections_collection;
@@ -86,11 +87,17 @@ mod input;
 mod invisibles_unit_tests;
 mod markdown_actions;
 mod navigation;
+#[cfg(test)]
+mod rename_field_tests;
+#[cfg(test)]
+mod review_repair_tests;
 mod rewrap;
 #[cfg(test)]
 mod scroll_unit_tests;
 mod selection;
 mod signature_help;
+#[cfg(test)]
+mod signature_help_narrow_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
 
@@ -108,7 +115,7 @@ use crate::{
     semantic_tokens::SemanticTokenState,
     signature_help::{SignatureHelpHiddenBy, SignatureHelpState},
 };
-use ::git::{Blame, status::FileStatus};
+use ::git::{Blame, Oid, status::FileStatus};
 pub(crate) use actions::*;
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, BuildError};
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -219,7 +226,6 @@ use multi_buffer::{
     ExcerptBoundaryInfo, ExpandExcerptDirection, MultiBufferDiffHunk, MultiBufferPoint,
     MultiBufferRow,
 };
-use parking_lot::Mutex;
 use persistence::EditorDb;
 use project::{
     BreakpointWithPosition, CodeAction, Completion, CompletionDisplayOptions, CompletionIntent,
@@ -276,8 +282,9 @@ pub use text_editor_with_preview::{EditorPreview, PreviewLayout};
 use theme::{AccentColors, ActiveTheme, GlobalTheme, PlayerColor, Theme};
 use theme_settings::{ThemeSettings, observe_buffer_font_size_adjustment};
 use ui::{
-    CloseButton, CloseButtonSize, ContextMenu, IconButtonShape, Indicator, KeyBinding, Tooltip,
-    prelude::*, scrollbars::ScrollbarAutoHide, tooltip_container, utils::WithRemSize,
+    ActivityIndicator, ActivityIndicatorKind, ContextMenu, GLASS_RADIUS_XSMALL, IconButtonShape,
+    IconSize, Indicator, KeyBinding, Tooltip, keyboard_focus_ring, prelude::*,
+    scrollbars::ScrollbarAutoHide, tooltip_container,
 };
 use ui_input::ErasedEditor;
 use util::{RangeExt, ResultExt, TryFutureExt, maybe, post_inc};
@@ -641,6 +648,16 @@ pub trait Addon: 'static {
         None
     }
 
+    fn render_buffer_header_trailing_controls(
+        &self,
+        _: &ExcerptBoundaryInfo,
+        _: &language::BufferSnapshot,
+        _: &Window,
+        _: &App,
+    ) -> Option<AnyElement> {
+        None
+    }
+
     fn extend_buffer_header_context_menu(
         &self,
         menu: ui::ContextMenu,
@@ -875,6 +892,7 @@ pub struct Editor {
     hovered_cursors: HashMap<HoveredCursor, Task<()>>,
     pub show_local_selections: bool,
     mode: EditorMode,
+    pub(crate) is_inline_input: bool,
     breadcrumbs_visibility: BreadcrumbsVisibility,
     show_gutter: bool,
     show_scrollbars: ScrollbarAxes,
@@ -925,6 +943,7 @@ pub struct Editor {
     linked_editing_range_task: Option<Task<Option<()>>>,
     linked_edit_ranges: linked_editing_ranges::LinkedEditingRanges,
     pending_rename: Option<RenameState>,
+    rename_pending_block: Option<CustomBlockId>,
     pending_inline_input: Option<InlineInputState>,
     searchable: bool,
     cursor_shape: CursorShape,
@@ -1008,6 +1027,8 @@ pub struct Editor {
     has_gutter_icons: bool,
     gutter_hover_button: (Option<GutterHoverButton>, Option<Task<()>>),
     hovered_diff_hunk_row: Option<DisplayRow>,
+    hovered_blame_sha: Option<Oid>,
+    hovered_blame_row: Option<usize>,
     pull_diagnostics_task: Task<()>,
     in_project_search: bool,
     previous_search_ranges: Option<Arc<[Range<Anchor>]>>,
@@ -1667,17 +1688,35 @@ impl Render for GutterButtonTooltip {
         tooltip_container(cx, move |this, _| {
             this.child(
                 h_flex()
-                    .justify_between()
+                    .gap(px(12.))
                     .child(intent.as_str())
                     .child(key_binding),
             )
             .child(
-                Label::new(meta_text)
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
+                div().line_height(px(18.)).child(
+                    Label::new(meta_text)
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder),
+                ),
             )
         })
     }
+}
+
+/// The width of the name in the rename field, with room for the cursor after it.
+fn rename_name_width(
+    rename_editor: &Entity<Editor>,
+    text_style: &TextStyle,
+    cx: &mut BlockContext,
+) -> Pixels {
+    let letters = rename_editor.read(cx.app).text(cx.app).chars().count() + 1;
+    let text_system = cx.window.text_system();
+    let font_id = text_system.resolve_font(&text_style.font());
+    let font_size = text_style.font_size.to_pixels(cx.window.rem_size());
+    let advance = text_system
+        .em_advance(font_id, font_size)
+        .unwrap_or(cx.em_width);
+    advance * letters as f32
 }
 
 impl Editor {
@@ -1891,23 +1930,27 @@ impl Editor {
             constrain_width: false,
             render: Arc::new(move |fold_id, fold_range, cx| {
                 let editor = editor.clone();
-                FoldPlaceholder::fold_element(fold_id, cx)
-                    .cursor_pointer()
-                    .child("...")
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, _window, cx| {
-                        editor
-                            .update(cx, |editor, cx| {
-                                editor.unfold_ranges(
-                                    &[fold_range.start..fold_range.end],
-                                    true,
-                                    false,
-                                    cx,
-                                );
-                                cx.stop_propagation();
-                            })
-                            .ok();
-                    })
+                div()
+                    .px(px(2.))
+                    .child(
+                        FoldPlaceholder::fold_element(fold_id, cx)
+                            .cursor_pointer()
+                            .child("...")
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, _window, cx| {
+                                editor
+                                    .update(cx, |editor, cx| {
+                                        editor.unfold_ranges(
+                                            &[fold_range.start..fold_range.end],
+                                            true,
+                                            false,
+                                            cx,
+                                        );
+                                        cx.stop_propagation();
+                                    })
+                                    .ok();
+                            }),
+                    )
                     .into_any()
             }),
             merge_adjacent: true,
@@ -1946,6 +1989,10 @@ impl Editor {
                 project,
                 window,
                 |editor, _, event, window, cx| match event {
+                    project::Event::DiskBasedDiagnosticsStarted { .. }
+                    | project::Event::DiskBasedDiagnosticsFinished { .. } => {
+                        cx.notify();
+                    }
                     project::Event::RemoteIdChanged(Some(_))
                     | project::Event::Reshared
                     | project::Event::HostReshared => {
@@ -2285,6 +2332,7 @@ impl Editor {
             document_highlights_task: None,
             linked_editing_range_task: None,
             pending_rename: None,
+            rename_pending_block: None,
             pending_inline_input: None,
             searchable: true,
             cursor_shape: EditorSettings::get_global(cx)
@@ -2355,6 +2403,8 @@ impl Editor {
             has_gutter_icons: false,
             gutter_hover_button: (None, None),
             hovered_diff_hunk_row: None,
+            hovered_blame_sha: None,
+            hovered_blame_row: None,
             _subscriptions: vec![
                 cx.observe_pending_input(window, Self::observe_pending_input),
                 cx.observe(&multi_buffer, Self::on_buffer_changed),
@@ -2395,6 +2445,7 @@ impl Editor {
             diff_hunk_action_target: None,
             change_list: ChangeList::new(),
             mode,
+            is_inline_input: false,
             selection_drag_state: SelectionDragState::None,
             folding_newlines: Task::ready(()),
             folded_regions_initialized_for: HashSet::default(),
@@ -2624,7 +2675,7 @@ impl Editor {
 
         match self.context_menu.borrow().as_ref() {
             Some(CodeContextMenu::Completions(menu)) => {
-                if menu.visible() {
+                if menu.visible() && !menu.is_placeholder() {
                     key_context.add("menu");
                     key_context.add("showing_completions");
                 }
@@ -5944,6 +5995,7 @@ impl Editor {
         anchor: Anchor,
         base_text: &str,
         placeholder_text: &str,
+        field_font: inline_input::FieldBetweenLinesFont,
         confirm: Option<PromptEditorCallback>,
         cancel: Option<PromptEditorCallback>,
         window: &mut Window,
@@ -5951,8 +6003,14 @@ impl Editor {
     ) {
         let weak_editor = cx.weak_entity();
         let bp_prompt = cx.new(|cx| {
-            let mut prompt_editor =
-                PromptEditor::new(weak_editor, placeholder_text, base_text, window, cx);
+            let mut prompt_editor = prompt_editor::PromptEditor::new(
+                weak_editor,
+                placeholder_text,
+                base_text,
+                field_font,
+                window,
+                cx,
+            );
 
             if let Some(callback) = confirm {
                 prompt_editor = prompt_editor.on_confirm(callback);
@@ -5964,9 +6022,12 @@ impl Editor {
             prompt_editor
         });
 
+        let line_height = self.style(cx).text.line_height_in_pixels(window.rem_size());
         let height = bp_prompt.update(cx, |this, cx| {
-            this.prompt
-                .update(cx, |prompt, cx| prompt.max_point(cx).row().0 + 1 + 2)
+            let prompt_lines = this
+                .prompt
+                .update(cx, |prompt, cx| prompt.max_point(cx).row().0 as usize + 1);
+            inline_input::field_between_lines_rows(prompt_lines, Pixels::ZERO, line_height)
         });
         let cloned_prompt = bp_prompt.clone();
         let blocks = vec![BlockProperties {
@@ -5986,6 +6047,7 @@ impl Editor {
         let block_ids = self.insert_blocks(blocks, None, cx);
         bp_prompt.update(cx, |prompt, _| {
             prompt.add_block_ids(block_ids);
+            prompt.block_height = Some(height);
         });
     }
 
@@ -6015,11 +6077,18 @@ impl Editor {
             BreakpointPromptEditAction::HitCondition => "How many breakpoint hits to ignore",
         };
 
+        let field_font = match edit_action {
+            BreakpointPromptEditAction::Condition => inline_input::FieldBetweenLinesFont::Code,
+            BreakpointPromptEditAction::Log | BreakpointPromptEditAction::HitCondition => {
+                inline_input::FieldBetweenLinesFont::Ui
+            }
+        };
         let breakpoint = breakpoint.clone();
         self.add_edit_block(
             anchor,
             base_text,
             placeholder_text,
+            field_font,
             Some(Box::new(move |message: String, editor: &mut Self, cx| {
                 editor.edit_breakpoint_at_anchor(
                     anchor,
@@ -7908,7 +7977,6 @@ impl Editor {
                         cursor_offset.saturating_sub_usize(cursor_offset_in_rename_range);
                     let rename_end = rename_start + rename_buffer_range.len();
                     let range = buffer.anchor_before(rename_start)..buffer.anchor_after(rename_end);
-                    let mut old_highlight_id = None;
                     let old_name: Arc<str> = buffer
                         .chunks(
                             rename_start..rename_end,
@@ -7917,12 +7985,7 @@ impl Editor {
                                 diagnostics: true,
                             },
                         )
-                        .map(|chunk| {
-                            if old_highlight_id.is_none() {
-                                old_highlight_id = chunk.syntax_highlight_id;
-                            }
-                            chunk.text
-                        })
+                        .map(|chunk| chunk.text)
                         .collect::<String>()
                         .into();
 
@@ -7976,20 +8039,21 @@ impl Editor {
                         this.clear_background_highlights(HighlightKey::DocumentHighlightWrite, cx);
                     let read_highlights =
                         this.clear_background_highlights(HighlightKey::DocumentHighlightRead, cx);
-                    let ranges = write_highlights
+                    let mut ranges = write_highlights
                         .iter()
                         .flat_map(|(_, ranges)| ranges.iter())
                         .chain(read_highlights.iter().flat_map(|(_, ranges)| ranges.iter()))
                         .cloned()
-                        .collect();
+                        .collect::<Vec<_>>();
+                    {
+                        let snapshot = this.buffer.read(cx).read(cx);
+                        ranges.sort_by_key(|range| range.start.to_offset(&snapshot));
+                    }
 
-                    this.highlight_text(
+                    this.highlight_background(
                         HighlightKey::Rename,
-                        ranges,
-                        HighlightStyle {
-                            fade_out: Some(0.6),
-                            ..Default::default()
-                        },
+                        &ranges,
+                        |_, theme| theme.colors().text_accent.opacity(0.14),
                         cx,
                     );
                     let rename_focus_handle = rename_editor.focus_handle(cx);
@@ -8002,31 +8066,54 @@ impl Editor {
                             render: Arc::new({
                                 let rename_editor = rename_editor.clone();
                                 move |cx: &mut BlockContext| {
+                                    let focused = rename_editor
+                                        .read(cx.app)
+                                        .focus_handle(cx.app)
+                                        .contains_focused(cx.window, cx.app);
                                     let mut text_style = cx.editor_style.text.clone();
-                                    if let Some(highlight_style) = old_highlight_id
-                                        .and_then(|h| cx.editor_style.syntax.get(h).cloned())
-                                    {
-                                        text_style = text_style.highlight(highlight_style);
-                                    }
+                                    text_style.color = ui::strong_text(cx.app);
+                                    // One letter of room for the cursor after the name.
+                                    let name_width =
+                                        rename_name_width(&rename_editor, &text_style, cx);
                                     div()
                                         .block_mouse_except_scroll()
                                         .pl(cx.anchor_x)
-                                        .child(EditorElement::new(
-                                            &rename_editor,
-                                            EditorStyle {
-                                                background: cx.theme().system().transparent,
-                                                local_player: cx.editor_style.local_player,
-                                                text: text_style,
-                                                scrollbar_width: cx.editor_style.scrollbar_width,
-                                                syntax: cx.editor_style.syntax.clone(),
-                                                status: cx.editor_style.status.clone(),
-                                                inlay_hints_style: HighlightStyle {
-                                                    font_weight: Some(FontWeight::BOLD),
-                                                    ..make_inlay_hints_style(cx.app)
-                                                },
-                                                ..EditorStyle::default()
-                                            },
-                                        ))
+                                        .child(
+                                            div()
+                                                .debug_selector(|| "rename-field".into())
+                                                .relative()
+                                                .ml(px(-6.))
+                                                .h(cx.line_height)
+                                                .px(px(6.))
+                                                .w((name_width + px(12.))
+                                                    .min(cx.text_width - cx.anchor_x + px(6.))
+                                                    .max(px(40.)))
+                                                .rounded(GLASS_RADIUS_XSMALL)
+                                                .bg(cx.theme().colors().elevated_surface_background)
+                                                .when(focused, |this| {
+                                                    this.shadow(vec![keyboard_focus_ring(
+                                                        cx.theme().colors().border_focused,
+                                                    )])
+                                                })
+                                                .child(EditorElement::new(
+                                                    &rename_editor,
+                                                    EditorStyle {
+                                                        background: cx.theme().system().transparent,
+                                                        local_player: cx.editor_style.local_player,
+                                                        text: text_style,
+                                                        scrollbar_width: cx
+                                                            .editor_style
+                                                            .scrollbar_width,
+                                                        syntax: cx.editor_style.syntax.clone(),
+                                                        status: cx.editor_style.status.clone(),
+                                                        inlay_hints_style: HighlightStyle {
+                                                            font_weight: Some(FontWeight::BOLD),
+                                                            ..make_inlay_hints_style(cx.app)
+                                                        },
+                                                        ..EditorStyle::default()
+                                                    },
+                                                )),
+                                        )
                                         .into_any_element()
                                 }
                             }),
@@ -8064,6 +8151,15 @@ impl Editor {
             return Some(Task::ready(Ok(())));
         }
 
+        if let Some(previous_block) = self.rename_pending_block.take() {
+            self.remove_blocks(HashSet::from_iter([previous_block]), None, cx);
+        }
+        let pending_line_end = {
+            let snapshot = self.buffer.read(cx).read(cx);
+            let point = rename.range.start.to_point(&snapshot);
+            let line_len = snapshot.line_len(MultiBufferRow(point.row));
+            snapshot.anchor_after(snapshot.point_to_offset(Point::new(point.row, line_len)))
+        };
         let workspace = self.workspace()?.downgrade();
         let (buffer, start) = self
             .buffer
@@ -8087,21 +8183,61 @@ impl Editor {
             cx,
         )?;
 
-        Some(cx.spawn_in(window, async move |editor, cx| {
-            let project_transaction = rename.await?;
-            Self::open_project_transaction(
-                &editor,
-                workspace,
-                project_transaction,
-                format!("Rename: {} → {}", old_name, new_name),
-                cx,
-            )
-            .await?;
+        let pending_block_id = self.insert_blocks(
+            [BlockProperties {
+                style: BlockStyle::Fixed,
+                placement: BlockPlacement::Near(pending_line_end),
+                height: Some(1),
+                render: Arc::new(|_| {
+                    h_flex()
+                        .h(px(22.))
+                        .pl(px(4.))
+                        .gap(px(6.))
+                        .items_center()
+                        .child(
+                            ActivityIndicator::new(ActivityIndicatorKind::Running)
+                                .size(IconSize::Small),
+                        )
+                        .child(
+                            div().line_height(px(18.)).child(
+                                Label::new("Renaming…")
+                                    .size(LabelSize::Small)
+                                    .color(Color::Placeholder),
+                            ),
+                        )
+                        .into_any_element()
+                }),
+                priority: 0,
+            }],
+            None,
+            cx,
+        )[0];
+        self.rename_pending_block = Some(pending_block_id);
 
-            editor.update(cx, |editor, cx| {
-                editor.refresh_document_highlights(cx);
-            })?;
-            Ok(())
+        Some(cx.spawn_in(window, async move |editor, cx| {
+            let result: anyhow::Result<()> = async {
+                let project_transaction = rename.await?;
+                Self::open_project_transaction(
+                    &editor,
+                    workspace,
+                    project_transaction,
+                    format!("Rename: {} → {}", old_name, new_name),
+                    cx,
+                )
+                .await?;
+
+                editor.update(cx, |editor, cx| {
+                    editor.refresh_document_highlights(cx);
+                })?;
+                Ok(())
+            }
+            .await;
+            editor
+                .update(cx, |editor, cx| {
+                    editor.finish_pending_rename(pending_block_id, cx)
+                })
+                .ok();
+            result
         }))
     }
 
@@ -8122,6 +8258,7 @@ impl Editor {
             cx,
         );
         self.clear_highlights(HighlightKey::Rename, cx);
+        self.clear_background_highlights(HighlightKey::Rename, cx);
         self.show_local_selections = true;
 
         if moving_cursor {
@@ -8153,6 +8290,13 @@ impl Editor {
 
     pub fn pending_rename(&self) -> Option<&RenameState> {
         self.pending_rename.as_ref()
+    }
+
+    fn finish_pending_rename(&mut self, block_id: CustomBlockId, cx: &mut Context<Self>) {
+        if self.rename_pending_block == Some(block_id) {
+            self.rename_pending_block = None;
+            self.remove_blocks(HashSet::from_iter([block_id]), None, cx);
+        }
     }
 
     fn can_format_selections(&self, cx: &App) -> bool {
@@ -8557,6 +8701,27 @@ impl Editor {
     pub fn set_gutter_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
         if hovered != self.gutter_hovered {
             self.gutter_hovered = hovered;
+            cx.notify();
+        }
+    }
+
+    pub fn hovered_blame_sha(&self) -> Option<Oid> {
+        self.hovered_blame_sha
+    }
+
+    pub fn hovered_blame_row(&self) -> Option<usize> {
+        self.hovered_blame_row
+    }
+
+    pub fn set_hovered_blame(
+        &mut self,
+        sha: Option<Oid>,
+        row: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if sha != self.hovered_blame_sha || row != self.hovered_blame_row {
+            self.hovered_blame_sha = sha;
+            self.hovered_blame_row = row;
             cx.notify();
         }
     }
@@ -11880,13 +12045,18 @@ impl EditorSnapshot {
             let show_line_numbers = self
                 .show_line_numbers
                 .unwrap_or(gutter_settings.line_numbers);
+            let gaps = GutterGaps::for_density(ThemeSettings::get_global(cx).ui_density);
             let line_numbers_width = if show_line_numbers {
                 // Avoid flicker-like gutter resizes when the line number gains another digit by
                 // only resizing the gutter on files with > 10**min_line_number_digits lines.
                 let min_digits = gutter_settings
                     .min_line_number_digits
                     .max(self.sticky_line_number_digits);
-                let digits = (self.widest_line_number().max(1).ilog10() + 1) as usize;
+                let digits = if gaps.icons_before_numbers {
+                    ((self.widest_line_number().max(1).ilog10() + 1) as usize).max(3)
+                } else {
+                    (self.widest_line_number().max(1).ilog10() + 1) as usize
+                };
                 let digit_advance = cx
                     .text_system()
                     .ch_advance(font_id, line_number_font_size(font_size))
@@ -11934,7 +12104,6 @@ impl EditorSnapshot {
                 && self.mode.is_full()
                 && self.display_snapshot.companion_snapshot().is_none();
 
-            let gaps = GutterGaps::for_density(ThemeSettings::get_global(cx).ui_density);
             let areas = GutterContent {
                 gaps,
                 leading_area_width,
@@ -12447,222 +12616,6 @@ enum BreakpointPromptEditAction {
 }
 
 type PromptEditorCallback = Box<dyn FnOnce(String, &mut Editor, &mut Context<Editor>) + 'static>;
-
-struct PromptEditor {
-    pub(crate) prompt: Entity<Editor>,
-    editor: WeakEntity<Editor>,
-    confirm_callback: Option<PromptEditorCallback>,
-    cancel_callback: Option<PromptEditorCallback>,
-    block_ids: HashSet<CustomBlockId>,
-    editor_margins: Arc<Mutex<EditorMargins>>,
-    _subscriptions: Vec<Subscription>,
-}
-
-impl PromptEditor {
-    const MAX_LINES: u8 = 4;
-
-    fn new(
-        editor: WeakEntity<Editor>,
-        placeholder_text: &str,
-        base_text: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let buffer = cx.new(|cx| Buffer::local(base_text, cx));
-        let buffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
-
-        let prompt = cx.new(|cx| {
-            let mut prompt = Editor::new(
-                EditorMode::AutoHeight {
-                    min_lines: 1,
-                    max_lines: Some(Self::MAX_LINES as usize),
-                },
-                buffer,
-                None,
-                window,
-                cx,
-            );
-            prompt.set_soft_wrap_mode(language::language_settings::SoftWrap::EditorWidth, cx);
-            prompt.set_show_cursor_when_unfocused(false, cx);
-            prompt.set_placeholder_text(placeholder_text, window, cx);
-
-            prompt
-        });
-
-        Self {
-            prompt,
-            editor,
-            confirm_callback: None,
-            cancel_callback: None,
-            editor_margins: Arc::new(Mutex::new(EditorMargins::default())),
-            block_ids: Default::default(),
-            _subscriptions: vec![],
-        }
-    }
-
-    fn on_confirm(mut self, confirm: PromptEditorCallback) -> Self {
-        self.confirm_callback = Some(confirm);
-        self
-    }
-
-    fn on_cancel(mut self, cancel: PromptEditorCallback) -> Self {
-        self.cancel_callback = Some(cancel);
-        self
-    }
-
-    pub(crate) fn add_block_ids(&mut self, block_ids: Vec<CustomBlockId>) {
-        self.block_ids.extend(block_ids)
-    }
-
-    fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = self.editor.upgrade() {
-            let message = self
-                .prompt
-                .read(cx)
-                .buffer
-                .read(cx)
-                .as_singleton()
-                .expect("A multi buffer in prompt isn't possible")
-                .read(cx)
-                .as_rope()
-                .to_string();
-
-            editor.update(cx, |editor, cx| {
-                if let Some(confirm) = self.confirm_callback.take() {
-                    confirm(message, editor, cx);
-                }
-
-                editor.remove_blocks(self.block_ids.clone(), None, cx);
-                cx.focus_self(window);
-            });
-        }
-    }
-
-    fn cancel(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor
-            .update(cx, |editor, cx| {
-                let message = self
-                    .prompt
-                    .read(cx)
-                    .buffer
-                    .read(cx)
-                    .as_singleton()
-                    .expect("A multi buffer in prompt isn't possible")
-                    .read(cx)
-                    .as_rope()
-                    .to_string();
-
-                if let Some(cancel) = self.cancel_callback.take() {
-                    cancel(message, editor, cx);
-                }
-
-                editor.remove_blocks(self.block_ids.clone(), None, cx);
-                window.focus(&editor.focus_handle, cx);
-            })
-            .log_err();
-    }
-
-    fn render_prompt_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let settings = ThemeSettings::get_global(cx);
-        let text_style = TextStyle {
-            color: if self.prompt.read(cx).read_only(cx) {
-                cx.theme().colors().text_disabled
-            } else {
-                cx.theme().colors().text
-            },
-            font_family: settings.buffer_font.family.clone(),
-            font_fallbacks: settings.buffer_font.fallbacks.clone(),
-            font_size: settings.buffer_font_size(cx).into(),
-            font_weight: settings.buffer_font.weight,
-            line_height: relative(settings.buffer_line_height.value()),
-            ..Default::default()
-        };
-        EditorElement::new(
-            &self.prompt,
-            EditorStyle {
-                background: cx.theme().colors().editor_background,
-                local_player: cx.theme().players().local(),
-                text: text_style,
-                ..Default::default()
-            },
-        )
-    }
-
-    fn render_close_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let focus_handle = self.prompt.focus_handle(cx);
-        CloseButton::new("cancel", CloseButtonSize::Header)
-            .tooltip(move |_window, cx| {
-                Tooltip::for_action_in("Cancel", &menu::Cancel, &focus_handle, cx)
-            })
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.cancel(&menu::Cancel, window, cx);
-            }))
-    }
-
-    fn render_confirm_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let focus_handle = self.prompt.focus_handle(cx);
-        IconButton::new("confirm", IconName::Return)
-            .icon_color(Color::Muted)
-            .shape(IconButtonShape::Square)
-            .tooltip(move |_window, cx| {
-                Tooltip::for_action_in("Confirm", &menu::Confirm, &focus_handle, cx)
-            })
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.confirm(&menu::Confirm, window, cx);
-            }))
-    }
-}
-
-impl Render for PromptEditor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui_font_size = ThemeSettings::get_global(cx).ui_font_size(cx);
-        let editor_margins = *self.editor_margins.lock();
-        let gutter_dimensions = editor_margins.gutter;
-        let left_gutter_width = gutter_dimensions.full_width() + (gutter_dimensions.margin / 2.0);
-        let right_padding = editor_margins.right + px(9.);
-        h_flex()
-            .key_context("Editor")
-            .bg(cx.theme().colors().editor_background)
-            .border_y_1()
-            .border_color(cx.theme().status().info_border)
-            .size_full()
-            .py(window.line_height() / 2.5)
-            .pr(right_padding)
-            .on_action(cx.listener(Self::confirm))
-            .on_action(cx.listener(Self::cancel))
-            .child(
-                WithRemSize::new(ui_font_size)
-                    .h_full()
-                    .w(left_gutter_width)
-                    .flex()
-                    .flex_row()
-                    .flex_shrink_0()
-                    .items_center()
-                    .justify_center()
-                    .gap_1()
-                    .child(self.render_close_button(cx)),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .justify_between()
-                    .child(div().flex_1().child(self.render_prompt_editor(cx)))
-                    .child(
-                        WithRemSize::new(ui_font_size)
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .child(self.render_confirm_button(cx)),
-                    ),
-            )
-    }
-}
-
-impl Focusable for PromptEditor {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.prompt.focus_handle(cx)
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LineHighlight {

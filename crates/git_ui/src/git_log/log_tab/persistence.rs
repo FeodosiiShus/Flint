@@ -30,8 +30,8 @@ pub(super) fn load_app_properties(cx: &App) -> LogAppProperties {
 fn deserialize_app_properties(raw: &str) -> Option<LogAppProperties> {
     let properties = serde_json::from_str::<LogAppProperties>(raw).log_err()?;
     Some(LogAppProperties {
-        branches_splitter_proportion: properties.branches_splitter_proportion.clamp(0., 1.),
-        changes_splitter_proportion: properties.changes_splitter_proportion.clamp(0., 1.),
+        branches_splitter_width: properties.branches_splitter_width.clamp(0., 10_000.),
+        changes_splitter_width: properties.changes_splitter_width.clamp(0., 10_000.),
         details_splitter_proportion: properties.details_splitter_proportion.clamp(0., 1.),
         ..properties
     })
@@ -133,7 +133,7 @@ mod tests {
         let app_properties = LogAppProperties {
             compact_references: false,
             prefer_commit_date: true,
-            branches_splitter_proportion: 0.25,
+            branches_splitter_width: 260.,
             details_splitter_proportion: 0.55,
             ..LogAppProperties::default()
         };
@@ -181,18 +181,21 @@ mod tests {
     }
 
     #[test]
-    fn stored_app_properties_fill_missing_fields_and_clamp_proportions() {
+    fn stored_app_properties_fill_missing_fields_and_clamp_sizes() {
         let properties = deserialize_app_properties(
-            r#"{"compact_references":false,"branches_splitter_proportion":1.5,"changes_splitter_proportion":-0.25}"#,
+            r#"{"compact_references":false,"branches_splitter_width":-10.0,"changes_splitter_width":400.0,"details_splitter_proportion":2.0}"#,
         )
         .expect("partial app properties deserialize");
         let defaults = LogAppProperties::default();
         assert!(!properties.compact_references);
-        assert_eq!(properties.branches_splitter_proportion, 1.);
-        assert_eq!(properties.changes_splitter_proportion, 0.);
+        assert_eq!(properties.branches_splitter_width, 0.);
+        assert_eq!(properties.changes_splitter_width, 400.);
+        assert_eq!(properties.details_splitter_proportion, 1.);
         assert_eq!(
-            properties.details_splitter_proportion,
-            defaults.details_splitter_proportion
+            deserialize_app_properties(r#"{}"#)
+                .expect("empty app properties deserialize")
+                .branches_splitter_width,
+            defaults.branches_splitter_width
         );
         assert_eq!(properties.column_order, defaults.column_order);
         assert_eq!(deserialize_app_properties("not json"), None);

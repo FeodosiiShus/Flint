@@ -323,6 +323,16 @@ fn update_conflict_highlighting(
     );
 }
 
+// Longer names would push the other buttons out of a narrow editor.
+const BRANCH_LABEL_MAX_CHARS: usize = 28;
+
+fn use_branch_label(branch_name: &str) -> String {
+    format!(
+        "Use {}",
+        util::truncate_and_trailoff(branch_name, BRANCH_LABEL_MAX_CHARS)
+    )
+}
+
 fn render_conflict_buttons(
     conflict: &ConflictRegion,
     editor: WeakEntity<Editor>,
@@ -330,66 +340,75 @@ fn render_conflict_buttons(
 ) -> AnyElement {
     h_flex()
         .id(cx.block_id)
+        .w_full()
         .h(cx.line_height)
-        .ml(cx.margins.gutter.width)
-        .gap_1()
-        .bg(cx.theme().colors().editor_background)
+        .items_center()
         .child(
-            Button::new("head", format!("Use {}", conflict.ours_branch_name))
-                .label_size(LabelSize::Small)
-                .on_click({
-                    let editor = editor.clone();
-                    let conflict = conflict.clone();
-                    let ours = conflict.ours.clone();
-                    move |_, window, cx| {
-                        resolve_conflict(
-                            editor.clone(),
-                            conflict.clone(),
-                            vec![ours.clone()],
-                            window,
-                            cx,
-                        )
-                        .detach()
-                    }
-                }),
+            h_flex()
+                .w(cx.margins.gutter.full_width() - px(6.))
+                .flex_none(),
         )
         .child(
-            Button::new("origin", format!("Use {}", conflict.theirs_branch_name))
-                .label_size(LabelSize::Small)
-                .on_click({
-                    let editor = editor.clone();
-                    let conflict = conflict.clone();
-                    let theirs = conflict.theirs.clone();
-                    move |_, window, cx| {
-                        resolve_conflict(
-                            editor.clone(),
-                            conflict.clone(),
-                            vec![theirs.clone()],
-                            window,
-                            cx,
-                        )
-                        .detach()
-                    }
-                }),
-        )
-        .child(
-            Button::new("both", "Use Both")
-                .label_size(LabelSize::Small)
-                .on_click({
-                    let conflict = conflict.clone();
-                    let ours = conflict.ours.clone();
-                    let theirs = conflict.theirs.clone();
-                    move |_, window, cx| {
-                        resolve_conflict(
-                            editor.clone(),
-                            conflict.clone(),
-                            vec![ours.clone(), theirs.clone()],
-                            window,
-                            cx,
-                        )
-                        .detach()
-                    }
-                }),
+            h_flex()
+                .flex_none()
+                .gap(px(2.))
+                .child(
+                    Button::new("head", use_branch_label(&conflict.ours_branch_name))
+                        .style(ButtonStyle::Ghost)
+                        .on_click({
+                            let editor = editor.clone();
+                            let conflict = conflict.clone();
+                            let ours = conflict.ours.clone();
+                            move |_, window, cx| {
+                                resolve_conflict(
+                                    editor.clone(),
+                                    conflict.clone(),
+                                    vec![ours.clone()],
+                                    window,
+                                    cx,
+                                )
+                                .detach()
+                            }
+                        }),
+                )
+                .child(
+                    Button::new("origin", use_branch_label(&conflict.theirs_branch_name))
+                        .style(ButtonStyle::Ghost)
+                        .on_click({
+                            let editor = editor.clone();
+                            let conflict = conflict.clone();
+                            let theirs = conflict.theirs.clone();
+                            move |_, window, cx| {
+                                resolve_conflict(
+                                    editor.clone(),
+                                    conflict.clone(),
+                                    vec![theirs.clone()],
+                                    window,
+                                    cx,
+                                )
+                                .detach()
+                            }
+                        }),
+                )
+                .child(
+                    Button::new("both", "Use Both")
+                        .style(ButtonStyle::Ghost)
+                        .on_click({
+                            let conflict = conflict.clone();
+                            let ours = conflict.ours.clone();
+                            let theirs = conflict.theirs.clone();
+                            move |_, window, cx| {
+                                resolve_conflict(
+                                    editor.clone(),
+                                    conflict.clone(),
+                                    vec![ours.clone(), theirs.clone()],
+                                    window,
+                                    cx,
+                                )
+                                .detach()
+                            }
+                        }),
+                ),
         )
         .into_any()
 }
@@ -438,4 +457,19 @@ pub(crate) fn resolve_conflict(
             })
             .ok();
     })
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::use_branch_label;
+
+    #[test]
+    fn a_long_branch_name_is_shortened_on_its_button() {
+        assert_eq!(use_branch_label("HEAD"), "Use HEAD");
+        let label = use_branch_label(&"feature/long-name-".repeat(5));
+        assert!(
+            label.ends_with('…') && label.chars().count() <= 33,
+            "{label}"
+        );
+    }
 }

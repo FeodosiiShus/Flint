@@ -28,6 +28,7 @@ fn path(relative: &str) -> PathBuf {
     root().join(relative)
 }
 
+mod change_file_menu;
 mod disk;
 mod media;
 
@@ -381,6 +382,10 @@ async fn the_changes_tab_closes_like_a_file_and_the_last_tab_closes_the_panel(
     inspector.update_in(cx, |inspector, window, cx| {
         inspector.open_file(path("b.txt"), window, cx)
     });
+    draw(cx);
+    let changes_tab = assert_bounds(cx, "inspector-changes-tab");
+    cx.simulate_mouse_move(changes_tab.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
     click("inspector-close-changes", cx);
     inspector.read_with(cx, |inspector, _| {
         assert_eq!(inspector.active_file(), Some(path("b.txt").as_path()));
@@ -704,7 +709,7 @@ fn draw(cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-async fn the_panels_dividers_use_the_border_that_shows_on_light_themes(cx: &mut TestAppContext) {
+async fn the_review_panel_has_no_divider_lines(cx: &mut TestAppContext) {
     use theme::ActiveTheme as _;
 
     init(cx);
@@ -727,16 +732,8 @@ async fn the_panels_dividers_use_the_border_that_shows_on_light_themes(cx: &mut 
         .map(|quad| quad.border_widths)
         .collect::<Vec<_>>();
     assert!(
-        dividers
-            .iter()
-            .any(|widths| widths.bottom.as_f32() > 0. && widths.top.as_f32() == 0.),
-        "under the tabs and the header: {dividers:?}"
-    );
-    assert!(
-        dividers
-            .iter()
-            .any(|widths| widths.left.as_f32() > 0. && widths.right.as_f32() == 0.),
-        "beside the tree: {dividers:?}"
+        dividers.is_empty(),
+        "the review panel has no divider lines: {dividers:?}"
     );
 }
 
@@ -1681,13 +1678,16 @@ async fn the_review_shows_a_long_diff_to_its_last_line(cx: &mut TestAppContext) 
     cx.simulate_resize(gpui::size(px(1400.), px(760.)));
     cx.run_until_parked();
     let text = |word: &str| {
-        (0..500)
+        (0..501)
             .map(|line| format!("{word} {line}\n"))
             .collect::<String>()
     };
     let last_row = inspector.update(cx, |inspector, cx| {
         let change = changed_file("src/main.rs", Some(&text("old")), &text("new"));
-        let last_row = change.lines.len() - 1;
+        let last_row =
+            PreparedDiff::whole_with_file(change.lines.clone(), Some(change.diff.clone()))
+                .row_count()
+                - 1;
         inspector.changes = vec![change];
         inspector.sync_changes();
         cx.notify();
@@ -2169,7 +2169,7 @@ async fn the_review_stays_at_the_file_being_read(cx: &mut TestAppContext) {
     draw(cx);
     let last_row = inspector.read_with(cx, |inspector, _| {
         let last = inspector.changes.last().expect("there are changes");
-        last.lines.len() - 1
+        PreparedDiff::whole_with_file(last.lines.clone(), Some(last.diff.clone())).row_count() - 1
     });
     let row = assert_bounds(cx, &format!("diff-row-{last_row}"));
     assert!(row.bottom() <= list.bottom(), "the end can be reached");
@@ -2257,61 +2257,6 @@ async fn a_search_that_does_not_show_everything_says_so(cx: &mut TestAppContext)
     assert_bounds(cx, "inspector-search-note");
     search(cx, "");
     assert!(!has_bounds(cx, "inspector-search-note"));
-}
-
-#[gpui::test]
-async fn changed_files_and_rows_of_the_tree_have_a_menu(cx: &mut TestAppContext) {
-    init(cx);
-    let fs = project_fs(cx).await;
-    let (inspector, cx) = open_inspector(fs, None, cx);
-    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
-    cx.run_until_parked();
-    let opened_in_flint = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let _events = cx.update(|_, cx| {
-        let opened_in_flint = opened_in_flint.clone();
-        cx.subscribe(&inspector, move |_, event: &InspectorEvent, _| {
-            if let InspectorEvent::OpenInFlint(path) = event {
-                opened_in_flint.borrow_mut().push(path.clone());
-            }
-        })
-    });
-    inspector.update(cx, |inspector, cx| {
-        inspector.changes = vec![changed_file("src/main.rs", Some("old\n"), "new\n")];
-        inspector.sync_changes();
-        cx.notify();
-    });
-    click_at(cx, "inspector-tree-src");
-    let choose = |cx: &mut VisualTestContext, target: &str, entry: &str| {
-        right_click_at(cx, target);
-        click_at(cx, &format!("MENU_ITEM-{entry}"));
-        assert!(!has_bounds(cx, &format!("MENU_ITEM-{entry}")));
-    };
-    let reveal = ui::utils::reveal_in_file_manager_label(false);
-    let file = path("src/main.rs");
-    for (index, target) in ["inspector-change-0", "inspector-tree-main.rs"]
-        .into_iter()
-        .enumerate()
-    {
-        choose(cx, target, "Copy Path");
-        assert_eq!(clipboard_text(cx), file.to_str().map(str::to_string));
-        choose(cx, target, "Copy Relative Path");
-        assert_eq!(clipboard_text(cx).as_deref(), Some("src/main.rs"));
-        choose(cx, target, reveal);
-        assert_eq!(cx.revealed_paths(), vec![file.clone(); index + 1]);
-        choose(cx, target, "Open in Flint");
-        assert_eq!(*opened_in_flint.borrow(), vec![file.clone(); index + 1]);
-        choose(cx, target, "Open");
-        inspector.update_in(cx, |inspector, window, cx| {
-            assert_eq!(inspector.active_file(), Some(file.as_path()));
-            inspector.close_file(&file, window, cx);
-        });
-    }
-
-    right_click_at(cx, "inspector-tree-src");
-    assert!(!has_bounds(cx, "MENU_ITEM-Open"));
-    assert_bounds(cx, &format!("MENU_ITEM-{reveal}"));
-    click_at(cx, "MENU_ITEM-Copy Relative Path");
-    assert_eq!(clipboard_text(cx).as_deref(), Some("src"));
 }
 
 #[gpui::test]

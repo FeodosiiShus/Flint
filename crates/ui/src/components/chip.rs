@@ -29,7 +29,7 @@ impl Chip {
     pub fn new(label: impl Into<SharedString>) -> Self {
         Self {
             label: label.into(),
-            label_color: Color::Default,
+            label_color: Color::Muted,
             label_size: LabelSize::Small,
             icon: None,
             icon_color: Color::Default,
@@ -105,8 +105,8 @@ impl RenderOnce for Chip {
             .h(CHIP_HEIGHT)
             .when(self.truncate, |this| this.min_w_0())
             .when(!self.truncate, |this| this.flex_none())
-            .gap_0p5()
-            .px_1()
+            .gap(px(4.))
+            .px(px(6.))
             .rounded(GLASS_RADIUS_XSMALL)
             .when_some(self.border_color, |this, color| {
                 this.border_1().border_color(color)
@@ -152,14 +152,22 @@ impl Component for Chip {
                         Chip::new("main").icon(IconName::Check).into_any_element(),
                     ),
                     single_example(
-                        "A hash or code",
-                        Chip::new("7df1ac1").monospace().into_any_element(),
+                        "Waits",
+                        Chip::new("Conflict")
+                            .label_color(Color::Custom(crate::waiting_color(cx).color(cx)))
+                            .bg_color(crate::waiting_color(cx).color(cx).opacity(0.1))
+                            .into_any_element(),
                     ),
                     single_example(
-                        "Muted",
-                        Chip::new("Theme")
-                            .label_color(Color::Muted)
+                        "Failed",
+                        Chip::new("Failed")
+                            .label_color(Color::Custom(crate::danger_color(cx)))
+                            .bg_color(crate::danger_color(cx).opacity(0.1))
                             .into_any_element(),
+                    ),
+                    single_example(
+                        "A hash or code",
+                        Chip::new("7df1ac1").monospace().into_any_element(),
                     ),
                     single_example(
                         "Too long",

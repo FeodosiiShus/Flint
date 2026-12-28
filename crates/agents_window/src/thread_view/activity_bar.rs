@@ -11,42 +11,41 @@ use std::{path::PathBuf, rc::Rc};
 use agent_client_protocol_schema::v1::PlanEntryStatus;
 use editor::{Editor, EditorEvent};
 use gpui::{AnyElement, App, Context, Entity, Focusable as _, SharedString, Stateful, Window};
-use theme::ActiveTheme as _;
 use ui::{
-    CloseButton, CloseButtonSize, ContextMenu, GLASS_RADIUS_SMALL, Tooltip, prelude::*,
-    right_click_menu,
+    ButtonLink, ContextMenu, GLASS_RADIUS_MEDIUM, ListItem, Tooltip, prelude::*, right_click_menu,
+    separator_color, window_fills,
 };
-use util::ResultExt as _;
 use workspace::AppState;
 
 use self::plan_item::render_plan_item;
+use self::queue::{render_queued_edit, render_queued_row};
 use super::{
-    attachments::{
-        PastedImage, attached_images_strip, hide_image_markers, images_still_marked, shown_text,
-    },
+    attachments::{hide_image_markers, images_still_marked, shown_text},
     child_session_view::{ListedSubagent, SubagentState, listed_subagents},
     composer::{ComposerArea, ComposerDraft, ComposerEvent},
-    format::{KnownCounts, change_name, line_counts, total_counts_if_known},
+    format::{KnownCounts, change_name, line_counts, relative_path, total_counts_if_known},
     named,
+    timeline::state_icon,
 };
 use crate::{
-    SendMessage, StopTurn, composer_card, design,
+    composer_card, design,
     inspector::{PathMenuAction, PathMenuActions, file_icon, path_menu, reveal_in_file_manager},
     open_in_editor,
-    text_style::{AgentText, text_field},
     thread::{
         ThreadEntry, ThreadStatus,
         message_queue::{QueuedMessageId, UserMessage},
     },
 };
 
+pub(super) mod harness_status;
 mod plan_item;
+mod queue;
 
 /// How high the rows of one part get before they scroll.
 /// What stands before a message that only its Send Now lets go.
 const HELD_LABEL: &str = "Waits for you";
-const MAX_ROWS_HEIGHT: Rems = rems(11.);
-const QUEUED_TEXT_MIN_WIDTH: Rems = rems(5.);
+const MAX_ROWS_HEIGHT: Pixels = px(205.);
+const QUEUED_TEXT_MIN_WIDTH: Pixels = px(48.);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum ActivitySection {
@@ -97,7 +96,7 @@ impl ComposerArea {
         if sections.is_empty() {
             return None;
         }
-        let border = cx.theme().colors().border_variant.opacity(0.6);
+        let border = separator_color(cx);
         Some(
             composer_card(cx)
                 .debug_selector(|| "thread-activity".into())
@@ -161,41 +160,22 @@ impl ComposerArea {
             .debug_selector(move || selector.into())
             .w_full()
             .min_w_0()
-            .map(|this| match section {
-                // The plan has no fold arrow; the whole header opens and closes it.
-                ActivitySection::Plan => this
-                    .px(design::PLAN_INSET)
-                    .pt(design::PLAN_PADDING_TOP)
-                    .h(design::PLAN_PADDING_TOP + design::PLAN_ROW_HEIGHT)
-                    // Closed, the line is the whole card, so it has the same room below it.
-                    .when(!is_open, |this| {
-                        this.pb(design::PLAN_PADDING_TOP)
-                            .h(design::PLAN_PADDING_TOP * 2. + design::PLAN_ROW_HEIGHT)
-                    }),
-                ActivitySection::Subagents | ActivitySection::Edits | ActivitySection::Queue => {
-                    this.px_2().py_1p5()
-                }
-            })
-            .gap_2()
+            .px(px(15.))
+            .when(is_open, |this| this.pt(px(9.)).h(px(37.)))
+            .when(!is_open, |this| this.py(px(7.)).h(px(42.)))
+            .gap(px(8.))
             .cursor_pointer()
-            .hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
-            .when(section != ActivitySection::Plan, |this| {
-                this.child(
-                    Icon::new(if is_open {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    })
-                    .size(IconSize::Small)
-                    .color(Color::Placeholder),
-                )
-            })
-            .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+            .hover(|style| style.bg(window_fills(cx).hover))
+            .child(Icon::new(icon).size(IconSize::Medium).color(Color::Muted))
             .child(
                 div()
                     .debug_selector(move || format!("{selector}-title"))
                     .min_w_0()
-                    .child(Label::new(title).truncate()),
+                    .child(
+                        Label::new(title)
+                            .color(Color::Custom(ui::strong_text(cx)))
+                            .truncate(),
+                    ),
             )
             .child(detail)
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -230,8 +210,8 @@ impl ComposerArea {
             named(
                 "thread-background-stop",
                 Button::new("thread-background-stop", "Stop")
-                    .size(ButtonSize::Compact)
-                    .label_size(LabelSize::Small)
+                    .style(ButtonStyle::Ghost)
+                    .color(Color::Muted)
                     .tooltip(Tooltip::text("Stop Background Work"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.thread
@@ -285,15 +265,29 @@ impl ComposerArea {
             .iter()
             .filter(|item| item.status == PlanEntryStatus::Completed)
             .count();
-        let current = thread
+        let current_index = thread
             .plan
             .iter()
-            .find(|item| item.status == PlanEntryStatus::InProgress)
+            .position(|item| item.status == PlanEntryStatus::InProgress);
+        if !is_open {
+            self.plan_in_view.set(None);
+        } else if current_index != self.plan_in_view.get() {
+            self.plan_in_view.set(current_index);
+            if let Some(index) = current_index {
+                self.section_scrolls
+                    .borrow_mut()
+                    .entry(ActivitySection::Plan)
+                    .or_default()
+                    .scroll_to_item(index);
+            }
+        }
+        let current = current_index
+            .and_then(|index| thread.plan.get(index))
             .filter(|_| !is_open);
         let detail = h_flex()
             .flex_1()
             .min_w_0()
-            .gap_2()
+            .gap(px(8.))
             .child(div().flex_1().min_w_0().children(current.map(|item| {
                 Label::new(item.content.clone())
                     .size(LabelSize::Small)
@@ -323,10 +317,10 @@ impl ComposerArea {
                 .when(is_open, |this| {
                     this.child(
                         self.section_rows(ActivitySection::Plan, "thread-plan-items")
-                            .px(design::PLAN_INSET)
-                            .pb(design::PLAN_PADDING_BOTTOM)
-                            .gap_0()
-                            .children(thread.plan.iter().enumerate().map(render_plan_item)),
+                            .px(px(15.))
+                            .children(thread.plan.iter().enumerate().map(|(index, item)| {
+                                render_plan_item((index, item), &self.pulses, cx)
+                            })),
                     )
                 })
                 .into_any_element(),
@@ -363,7 +357,7 @@ impl ComposerArea {
         let detail = h_flex()
             .flex_1()
             .min_w_0()
-            .gap_2()
+            .gap(px(8.))
             .child(div().flex_1().min_w_0().children(current.map(|doing| {
                 Label::new(doing)
                     .size(LabelSize::Small)
@@ -373,14 +367,14 @@ impl ComposerArea {
             .when(waits_for_answer && !is_open, |this| {
                 this.child(
                     Icon::new(IconName::Warning)
-                        .size(IconSize::Small)
-                        .color(Color::Warning),
+                        .size(IconSize::Medium)
+                        .color(ui::waiting_color(cx)),
                 )
             })
             .child(
                 Label::new(format!("{done} of {} done", subagents.len()))
                     .size(LabelSize::Small)
-                    .color(Color::Muted),
+                    .color(design::plan_count_color(cx)),
             )
             .into_any_element();
         let header = SectionHeader {
@@ -393,6 +387,7 @@ impl ComposerArea {
         };
         let rows = is_open.then(|| {
             self.section_rows(ActivitySection::Subagents, "thread-subagents-rows")
+                .px(px(7.))
                 .children(
                     subagents
                         .into_iter()
@@ -429,11 +424,11 @@ impl ComposerArea {
             numbers,
         } = subagent;
         let is_shown = self.opened_subagent.as_ref() == Some(&key);
-        let (icon, icon_color) = state.icon();
-        let colors = cx.theme().colors();
-        let hover = colors.ghost_element_hover;
-        let selected = colors.ghost_element_selected;
-        let selector = format!("thread-subagent-row-{id}");
+        let name_color = if is_shown {
+            Color::Custom(ui::strong_text(cx))
+        } else {
+            Color::Default
+        };
         let muted = |text: SharedString| {
             div().min_w_0().child(
                 Label::new(text)
@@ -442,89 +437,95 @@ impl ComposerArea {
                     .truncate(),
             )
         };
-        h_flex()
-            .id(("thread-subagent-row", index))
-            .debug_selector(move || selector)
-            .flex_none()
-            .w_full()
-            .min_w_0()
-            .px_1()
-            .py_0p5()
-            .when(depth > 0, |this| this.pl(rems(depth as f32)))
-            .gap_2()
-            .rounded(GLASS_RADIUS_SMALL)
-            .cursor_pointer()
-            .when(is_shown, |this| this.bg(selected))
-            .hover(|style| style.bg(hover))
-            .child(
-                div()
-                    .flex_none()
-                    .child(Icon::new(icon).size(IconSize::Small).color(icon_color)),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .child(Label::new(name).size(LabelSize::Small).truncate()),
-            )
-            .children(role.map(muted))
-            .children(model.map(muted))
-            .child(div().flex_1().min_w_0().children(doing.map(|doing| {
-                Label::new(doing)
-                    .size(LabelSize::Small)
-                    .color(Color::Placeholder)
-                    .truncate()
-            })))
-            .when(!numbers.is_empty(), |this| {
-                let selector = format!("thread-subagent-numbers-{id}");
-                this.child(
-                    div().flex_none().debug_selector(move || selector).child(
-                        Label::new(numbers)
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    ),
-                )
-            })
-            .when(is_shown, |this| {
-                let selector = format!("thread-subagent-row-open-{id}");
-                this.child(
-                    div().flex_none().debug_selector(move || selector).child(
-                        Icon::new(IconName::ChevronRight)
-                            .size(IconSize::Small)
-                            .color(Color::Placeholder),
-                    ),
-                )
-            })
+        let numbers_selector = format!("thread-subagent-numbers-{id}");
+        let open_selector = format!("thread-subagent-row-open-{id}");
+        let item = ListItem::new(("thread-subagent-row", index))
+            .rounded()
+            .corner_radius(GLASS_RADIUS_MEDIUM)
+            .toggle_state(is_shown)
+            .horizontal_padding(px(8.), px(8.))
+            .indent_level(depth)
+            .indent_step_size(px(16.))
             .on_click(
                 cx.listener(move |_, _, _, cx| cx.emit(ComposerEvent::ToggleSubagent(key.clone()))),
             )
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .child(state_icon(state, &self.pulses, cx))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .child(Label::new(name).color(name_color).truncate()),
+                    )
+                    .children(role.map(muted))
+                    .children(model.map(muted))
+                    .child(div().flex_1().min_w_0().children(doing.map(|doing| {
+                        Label::new(doing)
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder)
+                            .truncate()
+                    })))
+                    .when(!numbers.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .debug_selector(move || numbers_selector)
+                                .child(
+                                    Label::new(numbers)
+                                        .size(LabelSize::Small)
+                                        .color(Color::Placeholder),
+                                ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .when(is_shown, |this| this.debug_selector(move || open_selector))
+                            .child(
+                                Icon::new(IconName::ChevronRight)
+                                    .size(IconSize::Medium)
+                                    .color(Color::Placeholder),
+                            ),
+                    ),
+            );
+        named(format!("thread-subagent-row-{id}"), item)
     }
 
     pub(super) fn render_strip(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let harness = self.render_harness_status(cx);
+        let harness_status = harness
+            .as_ref()
+            .map(|status| self.render_harness_status_text(status, cx));
+        let harness_action = harness.and_then(|status| status.action);
         let status = self.render_status(cx);
         let background = self.render_background(cx);
         let edits = self.render_edits(cx);
-        if status.is_none() && background.is_none() && edits.is_none() {
+        if status.is_none() && harness_status.is_none() && background.is_none() && edits.is_none() {
             return None;
         }
         let has_changes = edits.is_some();
+        let pushes_end = harness_action.is_some() || has_changes;
         Some(
             h_flex()
                 .debug_selector(|| "thread-strip".into())
                 .w_full()
                 .min_w_0()
                 .h(px(36.))
-                .items_center()
-                .gap(px(14.))
+                .gap(px(16.))
                 .pl(px(15.))
-                .pr(px(8.))
+                .pr(px(15.))
                 .border_b_1()
-                .border_color(crate::design::strip_border(cx))
+                .border_color(separator_color(cx))
                 .children(status)
+                .children(harness_status)
                 .children(background)
                 .children(edits)
-                .when(has_changes, |this| {
-                    this.child(div().flex_1()).child(self.render_review(cx))
-                })
+                .when(pushes_end, |this| this.child(div().flex_1().min_w(px(16.))))
+                .children(harness_action.map(|action| self.render_harness_action(action, cx)))
+                .when(has_changes, |this| this.child(self.render_review(cx)))
                 .into_any_element(),
         )
     }
@@ -547,9 +548,16 @@ impl ComposerArea {
             h_flex()
                 .debug_selector(move || selector.into())
                 .items_center()
-                .gap(px(6.))
+                .gap(px(8.))
                 .when(shows_spinner, |this| {
-                    this.child(self.pulses.spinner(IconSize::Small, Color::Muted, cx))
+                    this.child(
+                        h_flex()
+                            .w(px(16.))
+                            .h(px(16.))
+                            .flex_none()
+                            .justify_center()
+                            .child(self.pulses.spinner(IconSize::Small, Color::Muted, cx)),
+                    )
                 })
                 .child(Label::new(text).size(LabelSize::Small).color(color))
                 .into_any_element(),
@@ -599,20 +607,19 @@ impl ComposerArea {
     }
 
     fn render_review(&self, cx: &Context<Self>) -> AnyElement {
+        let view = cx.weak_entity();
         named(
             "review-changes",
-            Button::new("review-changes", "Review")
-                .size(ButtonSize::Compact)
-                .label_size(LabelSize::Small)
-                .color(Color::Custom(crate::design::link_color(cx)))
-                .tooltip(Tooltip::for_action_title(
-                    "Review Changes",
-                    &crate::ToggleReview,
-                ))
-                .on_click(cx.listener(|_, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(ComposerEvent::ShowChanges(None));
-                })),
+            ButtonLink::action("review-changes", "Review", move |_, _window, cx| {
+                cx.stop_propagation();
+                view.update(cx, |_, cx| cx.emit(ComposerEvent::ShowChanges(None)))
+                    .ok();
+            })
+            .label_size(LabelSize::Small)
+            .tooltip(Tooltip::for_action_title(
+                "Review Changes",
+                &crate::ToggleReview,
+            )),
         )
         .into_any_element()
     }
@@ -623,47 +630,75 @@ impl ComposerArea {
         if changed.is_empty() || !self.is_section_open(ActivitySection::Edits, cx) {
             return None;
         }
-        let hover = cx.theme().colors().ghost_element_hover;
         let composer_area = cx.weak_entity();
         Some(
             self.section_rows(ActivitySection::Edits, "thread-edits-files")
-                .pt(px(6.))
+                .px(px(7.))
+                .pt(px(8.))
+                .pb(px(7.))
+                .max_h(px(184.))
+                .border_b_1()
+                .border_color(separator_color(cx))
                 .children(changed.iter().enumerate().map(|(index, diff)| {
                     let path = diff.file.path.clone();
                     let menu_path = path.clone();
                     let menu_area = composer_area.clone();
-                    let row = h_flex()
-                        .id(("thread-edit", index))
-                        .debug_selector(move || format!("thread-edit-{index}"))
-                        .w_full()
-                        .min_w_0()
-                        .px_1()
-                        .py_0p5()
-                        .gap_2()
-                        .rounded(GLASS_RADIUS_SMALL)
-                        .cursor_pointer()
-                        .hover(|style| style.bg(hover))
-                        .child(file_icon(&diff.file.path, cx))
-                        .child(
-                            Label::new(change_name(
-                                &diff.file.path,
-                                diff.renamed_from.as_deref(),
-                                &thread.directory,
-                            ))
-                            .size(LabelSize::Small)
-                            .truncate(),
+                    let name = if diff.renamed_from.is_some() {
+                        change_name(
+                            &diff.file.path,
+                            diff.renamed_from.as_deref(),
+                            &thread.directory,
                         )
-                        .child(div().flex_1())
-                        .children(
-                            KnownCounts::of(diff)
-                                .lines()
-                                .map(|(added, removed)| line_counts(added, removed)),
-                        )
+                    } else {
+                        diff.file
+                            .path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| relative_path(&diff.file.path, &thread.directory))
+                    };
+                    let folder = diff
+                        .file
+                        .path
+                        .parent()
+                        .map(|parent| relative_path(parent, &thread.directory))
+                        .filter(|folder| !folder.is_empty());
+                    let row = ListItem::new(("thread-edit", index))
+                        .rounded()
+                        .horizontal_padding(px(8.), px(8.))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(ComposerEvent::ShowChanges(Some(path.clone())))
-                        }));
+                        }))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap(px(8.))
+                                .child(file_icon(&diff.file.path, cx))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_shrink(1.)
+                                        .child(Label::new(name).truncate()),
+                                )
+                                .when_some(folder, |this, folder| {
+                                    this.child(
+                                        div().min_w_0().flex_shrink(1000.).child(
+                                            Label::new(folder)
+                                                .size(LabelSize::Small)
+                                                .color(Color::Placeholder)
+                                                .truncate(),
+                                        ),
+                                    )
+                                })
+                                .child(div().flex_1().min_w_0())
+                                .children(
+                                    KnownCounts::of(diff)
+                                        .lines()
+                                        .map(|(added, removed)| line_counts(added, removed)),
+                                ),
+                        );
                     right_click_menu(("thread-edit-menu", index))
-                        .trigger(move |_, _, _| row)
+                        .trigger(move |_, _, _| named(format!("thread-edit-{index}"), row))
                         .maybe_menu(move |window, cx| {
                             menu_area
                                 .update(cx, |this, cx| {
@@ -768,12 +803,10 @@ impl ComposerArea {
                 .w_full()
                 .min_w_0()
                 .border_b_1()
-                .border_color(cx.theme().colors().border_variant)
+                .border_color(separator_color(cx))
                 .child(
                     self.section_rows(ActivitySection::Queue, "thread-queue-messages")
-                        .px_0()
-                        .pb_0()
-                        .gap_0()
+                        .pb(px(0.))
                         .children(queued.iter().enumerate().map(|(index, row)| {
                             match (row.is_edited, &self.queued_edit) {
                                 (true, Some((editor, _))) => {
@@ -889,212 +922,6 @@ fn section_rows(id: &'static str) -> Stateful<Div> {
         .min_w_0()
         .max_h(MAX_ROWS_HEIGHT)
         .overflow_y_scroll()
-        .px_2()
-        .pb_2()
-        .gap_1()
-}
-
-/// The box in place of a message that is being changed, with the keys of the composer.
-fn render_queued_edit(
-    index: usize,
-    editor: &Entity<Editor>,
-    images: &[PastedImage],
-    note: Option<Div>,
-    cx: &Context<ComposerArea>,
-) -> impl IntoElement {
-    h_flex()
-        .key_context("AgentComposer")
-        .debug_selector(move || format!("thread-queue-edit-{index}"))
-        .flex_none()
-        .w_full()
-        .min_w_0()
-        .pl(px(15.))
-        .pr(px(8.))
-        .py(px(6.))
-        .gap_2()
-        .on_action(cx.listener(|this, _: &SendMessage, window, cx| {
-            this.save_queued_edit(window, cx);
-        }))
-        .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
-            this.cancel_queued_edit(window, cx);
-        }))
-        .capture_action(cx.listener(|this, _: &editor::actions::Paste, window, cx| {
-            if this.paste_into_queued_edit(window, cx) {
-                cx.stop_propagation();
-            }
-        }))
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_1()
-                .children(attached_images_strip(images, editor, cx))
-                .children(note)
-                .child(text_field(editor, AgentText::Body, cx)),
-        )
-        .child(named(
-            "thread-queue-edit-save",
-            IconButton::new("queued-edit-save", IconName::Check)
-                .icon_size(IconSize::Small)
-                .aria_label("Save")
-                .tooltip(Tooltip::text("Save"))
-                .on_click(cx.listener(|this, _, window, cx| this.save_queued_edit(window, cx))),
-        ))
-        .child(named(
-            "thread-queue-edit-cancel",
-            IconButton::new("queued-edit-cancel", IconName::Undo)
-                .icon_size(IconSize::Small)
-                .icon_color(Color::Muted)
-                .aria_label("Discard Changes")
-                .tooltip(Tooltip::text("Discard Changes"))
-                .on_click(cx.listener(|this, _, window, cx| this.cancel_queued_edit(window, cx))),
-        ))
-}
-
-fn render_queued_row(
-    index: usize,
-    row: &QueuedRow,
-    has_earlier: bool,
-    has_later: bool,
-    cx: &Context<ComposerArea>,
-) -> impl IntoElement {
-    // Named after the message, so that the keyboard stays on the one it moves.
-    let move_button = |id: QueuedMessageId,
-                       name: &'static str,
-                       icon: IconName,
-                       label: &'static str,
-                       step: isize,
-                       is_possible: bool| {
-        named(
-            format!("thread-queue-{name}-{index}"),
-            IconButton::new(SharedString::from(format!("queued-{name}-{}", id.0)), icon)
-                .icon_size(IconSize::Small)
-                .icon_color(Color::Muted)
-                .disabled(!is_possible)
-                .tab_index(0isize)
-                .aria_label(label)
-                .tooltip(Tooltip::text(label))
-                .on_click(cx.listener(move |this, _, _, cx| this.move_queued(id, step, cx))),
-        )
-    };
-    let buttons = row.id.map(|id| {
-        h_flex()
-            .flex_none()
-            .gap(px(18.))
-            .when(row.label == HELD_LABEL, |this| {
-                this.child(named(
-                    format!("thread-queue-send-{index}"),
-                    IconButton::new(("queued-send", index), IconName::Send)
-                        .icon_size(IconSize::Small)
-                        .icon_color(Color::Muted)
-                        .aria_label("Send Now")
-                        .tooltip(Tooltip::text("Send Now"))
-                        .on_click(cx.listener(move |this, _, _, cx| this.send_queued_now(id, cx))),
-                ))
-            })
-            .when(has_earlier || has_later, |this| {
-                this.child(move_button(
-                    id,
-                    "up",
-                    IconName::ChevronUp,
-                    "Move Up",
-                    -1,
-                    has_earlier,
-                ))
-                .child(move_button(
-                    id,
-                    "down",
-                    IconName::ChevronDown,
-                    "Move Down",
-                    1,
-                    has_later,
-                ))
-            })
-            .child(named(
-                format!("thread-queue-change-{index}"),
-                IconButton::new(("queued-change", index), IconName::Pencil)
-                    .icon_size(IconSize::Small)
-                    .icon_color(Color::Muted)
-                    .aria_label("Edit")
-                    .tooltip(Tooltip::text("Edit"))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.edit_queued(id, window, cx)),
-                    ),
-            ))
-            .child(named(
-                format!("thread-queue-remove-{index}"),
-                CloseButton::new(("queued-remove", index), CloseButtonSize::Header)
-                    .aria_label("Remove")
-                    .tooltip(Tooltip::text("Remove"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.remove_queued(id, cx))),
-            ))
-    });
-    let element = h_flex()
-        .debug_selector(move || format!("thread-queue-item-{index}"))
-        .flex_none()
-        .w_full()
-        .min_w_0()
-        .h(px(36.))
-        .pl(px(15.))
-        .pr(px(8.))
-        .gap(px(6.))
-        .child(
-            Icon::new(IconName::QueueMessage)
-                .size(IconSize::Small)
-                .color(Color::Muted),
-        )
-        .child(
-            Label::new(row.label)
-                .size(LabelSize::Small)
-                .color(Color::Muted),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(QUEUED_TEXT_MIN_WIDTH)
-                .debug_selector(move || format!("thread-queue-text-{index}"))
-                .child(
-                    Label::new(if row.text.is_empty() && row.pictures > 0 {
-                        match row.pictures {
-                            1 => "1 picture".to_string(),
-                            count => format!("{count} pictures"),
-                        }
-                        .into()
-                    } else {
-                        row.text.clone()
-                    })
-                    .size(LabelSize::Small)
-                    .single_line()
-                    .truncate(),
-                ),
-        )
-        .children(buttons);
-    let Some(id) = row.id else {
-        return element.into_any_element();
-    };
-    let view = cx.weak_entity();
-    right_click_menu(("thread-queue-row-menu", id.0))
-        .trigger(move |_, _, _| element)
-        .menu(move |window, cx| {
-            let view = view.clone();
-            ContextMenu::build(window, cx, move |menu, _, _| {
-                let send = view.clone();
-                let edit = view.clone();
-                let remove = view;
-                menu.entry("Send Now", None, move |_, cx| {
-                    send.update(cx, |this, cx| this.send_queued_now(id, cx))
-                        .log_err();
-                })
-                .entry("Edit", None, move |window, cx| {
-                    edit.update(cx, |this, cx| this.edit_queued(id, window, cx))
-                        .log_err();
-                })
-                .entry("Remove", None, move |_, cx| {
-                    remove
-                        .update(cx, |this, cx| this.remove_queued(id, cx))
-                        .log_err();
-                })
-            })
-        })
-        .into_any_element()
+        .pb(px(9.))
+        .gap(px(0.))
 }

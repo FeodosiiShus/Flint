@@ -16,9 +16,9 @@ use gpui::{
 };
 use settings::SettingsStore;
 use ui::{
-    BALLOON_METRICS, Balloon, CloseButton, CloseButtonSize, DIALOG_METRICS, DialogButton,
-    DialogWidth, Modal, ModalFooter, ModalHeader, Section, Severity, StyledSurface, SurfaceKind,
-    prelude::*,
+    AlertModal, BALLOON_METRICS, Balloon, CloseButton, CloseButtonSize, DIALOG_METRICS,
+    DialogButton, DialogWidth, Modal, ModalFooter, ModalHeader, Section, Severity, StyledSurface,
+    SurfaceKind, Tooltip, prelude::*,
 };
 
 /// (rem size, scale factor): a non-Retina display at IntelliJ's 13 px, Retina at Flint's default
@@ -259,7 +259,7 @@ fn dialogs_take_the_standard_width_and_shrink_to_fit_small_windows(cx: &mut Test
         let wide = bounds_of(cx, SurfaceKind::Dialog.debug_selector());
         assert_px(
             wide.size.width,
-            DialogWidth::Large.pixels(px(rem_size)),
+            DialogWidth::Large.pixels(),
             &format!("Large dialog at rem {rem_size}"),
         );
         assert!(
@@ -357,6 +357,25 @@ fn dialog_header_and_footer_follow_the_standard(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn alert_modal_is_480_px_wide_and_112_px_high(cx: &mut TestAppContext) {
+    init(cx);
+    let cx = open_probe(cx, 15., 2., |_, _| {
+        div()
+            .child(
+                AlertModal::new("alert")
+                    .title("Close the project?")
+                    .child("2 files have unsaved changes.")
+                    .primary_action("Close")
+                    .dismiss_label("Cancel"),
+            )
+            .into_any_element()
+    });
+    let dialog = bounds_of(cx, SurfaceKind::Dialog.debug_selector());
+    assert_px(dialog.size.width, px(480.), "alert modal width");
+    assert_px(dialog.size.height, px(112.), "alert modal height");
+}
+
+#[gpui::test]
 fn balloon_titles_wrap_and_the_close_button_has_no_tooltip(cx: &mut TestAppContext) {
     init(cx);
     for (rem_size, scale) in CONFIGURATIONS {
@@ -412,6 +431,32 @@ fn balloon_titles_wrap_and_the_close_button_has_no_tooltip(cx: &mut TestAppConte
         cx.simulate_mouse_move(point(px(1.), px(1.)), None, Default::default());
         redraw(cx);
     }
+}
+
+#[gpui::test]
+fn a_tooltip_pads_its_content_by_seven_pixels_above_and_below_and_eleven_at_the_sides(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let cx = open_probe(cx, 15., 2., |window, cx| {
+        let tooltip = window.use_keyed_state("tooltip-padding", cx, |_, _| {
+            Tooltip::new_element(|_, _| {
+                div()
+                    .debug_selector(|| "TOOLTIP_BODY".into())
+                    .w(px(100.))
+                    .h(px(20.))
+                    .into_any_element()
+            })
+        });
+        div()
+            .flex()
+            .items_start()
+            .child(div().flex_none().child(tooltip))
+            .into_any_element()
+    });
+    let tooltip = bounds_of(cx, SurfaceKind::Tooltip.debug_selector());
+    assert_px(tooltip.size.width, px(124.), "tooltip width");
+    assert_px(tooltip.size.height, px(36.), "tooltip height");
 }
 
 #[gpui::test]

@@ -2,7 +2,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use git::console::{GitConsoleChunk, GitConsoleContentType, GitConsoleLine};
-use gpui::{Entity, SharedString, TestAppContext, VisualTestContext, px};
+use gpui::{
+    Context, Entity, Modifiers, ParentElement, Render, SharedString, Styled, TestAppContext,
+    VisualContext as _, VisualTestContext, Window, div, px,
+};
 use project::{FakeFs, Project};
 use serde_json::json;
 use settings::SettingsStore;
@@ -14,9 +17,7 @@ use super::content_tabs::{
     CONSOLE_TAB_ORDER_WEIGHT, ContentTabKey, ContentTabs, TabSlot, layout_tab_strip,
     order_weight_for_tab_name,
 };
-use super::header::{
-    TabMenuCommand, TabMenuItem, pill_vertical_geometry, tab_decoration, tab_menu_items, tab_width,
-};
+use super::header::{TabMenuCommand, TabMenuItem, tab_menu_items, tab_width};
 use super::persistence::{self, PersistedLogTab, PersistedTabs, restore_plan, uuid_from_random};
 use super::*;
 
@@ -311,27 +312,9 @@ fn tab_strip_drops_non_selected_tabs_from_the_edges_and_squeezes_the_last_one() 
 
 #[test]
 fn tab_metrics_follow_content_label() {
-    assert_eq!(tab_width(px(40.), false), px(62.));
-    assert_eq!(tab_width(px(40.), true), px(81.));
+    assert_eq!(tab_width(px(40.), false), px(60.));
+    assert_eq!(tab_width(px(40.), true), px(78.));
     assert_eq!(tab_width(px(1000.), false), px(400.));
-    assert_eq!(pill_vertical_geometry(px(40.)), (px(6.), px(28.)));
-    assert_eq!(pill_vertical_geometry(px(32.)), (px(4.), px(24.)));
-}
-
-#[gpui::test]
-fn header_tabs_fill_the_open_one_without_an_outline(cx: &mut TestAppContext) {
-    init_test(cx);
-    cx.update(|cx| {
-        let fills = ui::window_fills(cx);
-
-        let open = tab_decoration(true, cx);
-        assert_eq!(open.fill, Some(fills.open));
-        assert_eq!(open.hover_fill, None);
-
-        let other = tab_decoration(false, cx);
-        assert_eq!(other.fill, None);
-        assert_eq!(other.hover_fill, Some(fills.hover));
-    });
 }
 
 #[test]
@@ -584,6 +567,45 @@ async fn header_tab_titles_follow_log_tab_titles(cx: &mut TestAppContext) {
     });
     assert_eq!(header_title, Some(log_title.clone()));
     assert_eq!(log_title.as_ref(), "Log: HEAD");
+}
+
+struct HeaderProbe {
+    header: Entity<super::header::GitToolWindowHeader>,
+}
+
+impl Render for HeaderProbe {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.header.clone())
+    }
+}
+
+#[gpui::test]
+async fn a_click_on_the_neighbour_of_a_short_git_tab_hits_the_neighbour(cx: &mut TestAppContext) {
+    let (_fs, tool_window, mut cx) = tool_window_for_repository(cx).await;
+    tool_window.update_in(&mut cx, |tool_window, window, cx| {
+        tool_window.open_another_log_tab(window, cx);
+        tool_window.select_tab(&main_key(), true, window, cx);
+    });
+    let keys = tab_keys(&tool_window, &cx);
+    let neighbour = keys.get(1).cloned().expect("the second tab");
+    let header = tool_window.read_with(&cx, |tool_window, _| tool_window.header.clone());
+    cx.replace_root_view(|_, _| HeaderProbe { header });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+
+    let short = cx
+        .debug_bounds("GIT_TAB-0")
+        .expect("the short tab is drawn");
+    let neighbour_bounds = cx
+        .debug_bounds("GIT_TAB-1")
+        .expect("the neighbour tab is drawn");
+    assert!(
+        short.right() <= neighbour_bounds.left(),
+        "the short tab does not run into its neighbour: {short:?}, {neighbour_bounds:?}"
+    );
+    cx.simulate_click(neighbour_bounds.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(selected_key(&tool_window, &cx), Some(neighbour));
 }
 
 #[gpui::test]

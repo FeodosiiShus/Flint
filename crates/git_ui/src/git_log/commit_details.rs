@@ -12,14 +12,17 @@ use git::repository::CommitData;
 use gpui::{
     AnyElement, App, AsyncApp, Context, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle,
     Hsla, InteractiveText, Pixels, ScrollHandle, SharedString, StyledText, Subscription, Task,
-    TextStyleRefinement, WeakEntity, Window, canvas, px, rgb,
+    TextStyleRefinement, WeakEntity, Window, canvas, px,
 };
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 use project::git_store::{CommitDataState, Repository, RepositoryEvent};
 use release_channel::ReleaseChannel;
 use settings::Settings as _;
 use theme_settings::ThemeSettings;
-use ui::{LoadingGate, TextSize, WithScrollbar, prelude::*};
+use ui::{
+    ButtonLink, Chip, LabelSize, LoadingGate, TextSize, WithScrollbar, prelude::*, separator_color,
+    strong_text,
+};
 use workspace::Workspace;
 
 use self::presentation::{
@@ -29,18 +32,17 @@ use self::presentation::{
     showing_selected_text, split_references,
 };
 use super::log_dates::{format_date, format_time};
-use super::ref_labels::{label_icon, ref_label_color};
 
 const KEY_CONTEXT: &str = "GitLogDetails";
 const COMMIT_DETAILS_TEXT: &str = "Commit details";
 const NO_COMMITS_SELECTED_TEXT: &str = "No commits selected";
 const ERROR_LOADING_DETAILS_TEXT: &str = "Error loading commit details";
-const SIDE_BORDER: Pixels = px(14.);
-const INTERNAL_BORDER: Pixels = px(10.);
-const EXTERNAL_BORDER: Pixels = px(14.);
+const SIDE_BORDER: Pixels = px(16.);
+const VERTICAL_PADDING: Pixels = px(12.);
+const SECTION_GAP: Pixels = px(12.);
+const SUBJECT_GAP: Pixels = px(4.);
 const REFERENCES_GAP: Pixels = px(4.);
-const REFERENCE_ICON_TEXT_GAP: Pixels = px(2.);
-const COMMITTER_GRAY: u32 = 0x808080;
+const REFERENCE_CHIP_HEIGHT: Pixels = px(18.);
 
 struct CommitEntry {
     data: Arc<CommitData>,
@@ -316,7 +318,6 @@ impl CommitDetailsPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = cx.theme().colors();
-        let background = colors.panel_background;
         let link_color = colors.text_accent;
         let font_size = TextSize::Default.pixels(cx);
         let text_style = window.text_style();
@@ -333,14 +334,6 @@ impl CommitDetailsPanel {
                     .width,
             )
         };
-        let probe = text_system.shape_line(
-            SharedString::new_static("Gl"),
-            font_size,
-            &[text_style.to_run(2)],
-            None,
-        );
-        let icon_height = probe.ascent + probe.descent;
-
         let data = &entry.data;
         let sha = data.sha;
         let hash = sha.to_string();
@@ -364,30 +357,27 @@ impl CommitDetailsPanel {
         let author_line = metadata_text(
             ("git-log-details-author", index),
             &metadata.author,
-            None,
+            Some(colors.text_muted),
             link_color,
+            window,
+            cx,
         );
         let committer_line = metadata.committer.as_ref().map(|parts| {
             metadata_text(
                 ("git-log-details-committer", index),
                 parts,
-                Some(Hsla::from(rgb(COMMITTER_GRAY))),
+                Some(colors.text_placeholder),
                 link_color,
+                window,
+                cx,
             )
         });
 
         let (branches, tags) = split_references(refs_for_commit(source, &hash));
         let branches_line_refs = reference_line(&branches);
         let tags_line_refs = reference_line(&tags);
-        let tags_visible = !tags_line_refs.entries.is_empty();
-        let branch_references = render_references(
-            branches_line_refs,
-            !tags_visible,
-            icon_height,
-            background,
-            cx,
-        );
-        let tag_references = render_references(tags_line_refs, true, icon_height, background, cx);
+        let branch_references = render_references(branches_line_refs);
+        let tag_references = render_references(tags_line_refs);
 
         let any_branches_loaded = self
             .entries
@@ -406,16 +396,20 @@ impl CommitDetailsPanel {
         });
 
         let message_style = message_style(false, window, cx);
-        let subject_style = message_style_with_weight(message_style.clone(), FontWeight::BOLD);
+        let subject_style = message_style_with_weight(
+            message_style_with_color(message_style.clone(), strong_text(cx)),
+            FontWeight::SEMIBOLD,
+        );
         v_flex()
             .w_full()
-            .pr(SIDE_BORDER)
+            .px(SIDE_BORDER)
+            .py(VERTICAL_PADDING)
+            .gap(SECTION_GAP)
             .child(
                 v_flex()
                     .w_full()
-                    .pt(EXTERNAL_BORDER)
-                    .pl(SIDE_BORDER)
-                    .pb(INTERNAL_BORDER)
+                    .flex_none()
+                    .gap(SUBJECT_GAP)
                     .children(
                         entry
                             .subject
@@ -432,9 +426,8 @@ impl CommitDetailsPanel {
             .child(
                 v_flex()
                     .w_full()
-                    .pt(INTERNAL_BORDER)
-                    .pl(SIDE_BORDER)
-                    .pb(INTERNAL_BORDER)
+                    .flex_none()
+                    .gap(px(2.))
                     .text_size(TextSize::Default.pixels(cx))
                     .child(author_line)
                     .children(committer_line),
@@ -452,17 +445,26 @@ impl CommitDetailsPanel {
         line: BranchesLine,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let link = |text: &'static str, cx: &mut Context<Self>| {
-            div()
-                .id(("git-log-details-branches-link", index))
-                .flex_none()
-                .cursor_pointer()
-                .child(Label::new(text).color(Color::Accent).single_line())
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_branches(sha, cx)))
+        let panel = cx.weak_entity();
+        let link = |text: &'static str| {
+            let panel = panel.clone();
+            ButtonLink::action(
+                ("git-log-details-branches-link", index),
+                text,
+                move |_, _, cx| {
+                    panel
+                        .update(cx, |this, cx| this.toggle_branches(sha, cx))
+                        .ok();
+                },
+            )
         };
         let content = match line {
-            BranchesLine::Loading => Label::new(BRANCHES_LOADING_TEXT).into_any_element(),
-            BranchesLine::Empty => Label::new(NOT_IN_ANY_BRANCH_TEXT).into_any_element(),
+            BranchesLine::Loading => Label::new(BRANCHES_LOADING_TEXT)
+                .color(Color::Muted)
+                .into_any_element(),
+            BranchesLine::Empty => Label::new(NOT_IN_ANY_BRANCH_TEXT)
+                .color(Color::Muted)
+                .into_any_element(),
             BranchesLine::Collapsed {
                 head,
                 shown,
@@ -470,26 +472,37 @@ impl CommitDetailsPanel {
             } => h_flex()
                 .w_full()
                 .overflow_hidden()
-                .child(Label::new(format!("{head}{shown}")).single_line())
+                .child(
+                    Label::new(format!("{head}{shown}"))
+                        .color(Color::Muted)
+                        .single_line(),
+                )
                 .when(show_all, |this| {
-                    this.child(Label::new(BRANCHES_TAIL_PREFIX).single_line())
-                        .child(link(SHOW_ALL_LINK, cx))
+                    this.child(
+                        Label::new(BRANCHES_TAIL_PREFIX)
+                            .color(Color::Muted)
+                            .single_line(),
+                    )
+                    .child(link(SHOW_ALL_LINK))
                 })
                 .into_any_element(),
             BranchesLine::Expanded { head, branches } => v_flex()
                 .w_full()
                 .child(
                     h_flex()
-                        .child(Label::new(head).single_line())
-                        .child(link(HIDE_LINK, cx)),
+                        .child(Label::new(head).single_line().color(Color::Muted))
+                        .child(link(HIDE_LINK)),
                 )
-                .children(branches.into_iter().map(Label::new))
+                .children(
+                    branches
+                        .into_iter()
+                        .map(|branch| Label::new(branch).single_line().color(Color::Muted)),
+                )
                 .into_any_element(),
         };
         v_flex()
             .w_full()
-            .pl(SIDE_BORDER)
-            .pb(EXTERNAL_BORDER)
+            .flex_none()
             .child(content)
             .into_any_element()
     }
@@ -500,10 +513,9 @@ impl CommitDetailsPanel {
                 .absolute()
                 .size_full()
                 .items_center()
-                .child(div().flex_1())
+                .justify_center()
+                .gap(px(4.))
                 .child(Label::new(self.status_text.clone()).color(Color::Muted))
-                .child(div().flex_1())
-                .child(div().flex_1())
                 .into_any_element()
         })
     }
@@ -513,10 +525,10 @@ fn message_style(bold: bool, window: &Window, cx: &App) -> MarkdownStyle {
     let settings = ThemeSettings::get_global(cx);
     let colors = cx.theme().colors();
     let mut base_text_style = window.text_style();
-    base_text_style.font_family = settings.buffer_font.family.clone();
-    base_text_style.font_features = settings.buffer_font.features.clone();
-    base_text_style.font_fallbacks = settings.buffer_font.fallbacks.clone();
-    base_text_style.font_size = settings.buffer_font_size(cx).into();
+    base_text_style.font_family = settings.ui_font.family.clone();
+    base_text_style.font_features = settings.ui_font.features.clone();
+    base_text_style.font_fallbacks = settings.ui_font.fallbacks.clone();
+    base_text_style.font_size = TextSize::Default.pixels(cx).into();
     base_text_style.color = colors.text;
     if bold {
         base_text_style.font_weight = FontWeight::BOLD;
@@ -537,19 +549,40 @@ fn message_style_with_weight(mut style: MarkdownStyle, weight: FontWeight) -> Ma
     style
 }
 
+fn message_style_with_color(mut style: MarkdownStyle, color: Hsla) -> MarkdownStyle {
+    style.base_text_style.color = color;
+    style
+}
+
 fn metadata_text(
     id: (&'static str, usize),
     parts: &[MetadataPart],
     base_color: Option<Hsla>,
     link_color: Hsla,
+    window: &Window,
+    cx: &App,
 ) -> AnyElement {
     let mut text = String::new();
     let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+    let mut code_ranges: Vec<Range<usize>> = Vec::new();
     let mut email_ranges = Vec::new();
     let mut emails = Vec::new();
     for part in parts {
         let start = text.len();
         match part {
+            MetadataPart::Hash(hash) => {
+                text.push_str(hash);
+                code_ranges.push(start..text.len());
+                if let Some(color) = base_color {
+                    highlights.push((
+                        start..text.len(),
+                        HighlightStyle {
+                            color: Some(color),
+                            ..Default::default()
+                        },
+                    ));
+                }
+            }
             MetadataPart::Text(value) => {
                 text.push_str(value);
                 if let Some(color) = base_color {
@@ -578,7 +611,43 @@ fn metadata_text(
             }
         }
     }
-    InteractiveText::new(id, StyledText::new(text).with_highlights(highlights))
+    let base_style = window.text_style();
+    let buffer_font = ThemeSettings::get_global(cx).buffer_font.clone();
+    let mut boundaries = vec![0, text.len()];
+    for (range, _) in &highlights {
+        boundaries.push(range.start);
+        boundaries.push(range.end);
+    }
+    for range in &code_ranges {
+        boundaries.push(range.start);
+        boundaries.push(range.end);
+    }
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    let mut runs = Vec::with_capacity(boundaries.len().saturating_sub(1));
+    for pair in boundaries.windows(2) {
+        let start = pair[0];
+        let end = pair[1];
+        if start == end {
+            continue;
+        }
+        let highlight = highlights.iter().find_map(|(range, style)| {
+            (range.start <= start && end <= range.end).then_some(*style)
+        });
+        let style = match highlight {
+            Some(highlight) => base_style.clone().highlight(highlight),
+            None => base_style.clone(),
+        };
+        let mut run = style.to_run(end - start);
+        if code_ranges
+            .iter()
+            .any(|range| range.start <= start && end <= range.end)
+        {
+            run.font = buffer_font.clone();
+        }
+        runs.push(run);
+    }
+    InteractiveText::new(id, StyledText::new(text).with_runs(runs))
         .on_click(email_ranges, move |index, _, cx| {
             if let Some(email) = emails.get(index) {
                 cx.open_url(&format!("mailto:{email}"));
@@ -587,13 +656,7 @@ fn metadata_text(
         .into_any_element()
 }
 
-fn render_references(
-    line: ReferenceLine,
-    bottom_padding: bool,
-    icon_height: Pixels,
-    background: Hsla,
-    cx: &App,
-) -> Option<AnyElement> {
+fn render_references(line: ReferenceLine) -> Option<AnyElement> {
     if line.entries.is_empty() {
         return None;
     }
@@ -601,31 +664,31 @@ fn render_references(
     Some(
         h_flex()
             .w_full()
+            .flex_none()
             .flex_wrap()
-            .pl(SIDE_BORDER - REFERENCES_GAP)
-            .when(bottom_padding, |this| this.pb(INTERNAL_BORDER))
+            .gap(REFERENCES_GAP)
             .children(line.entries.into_iter().map(|entry| {
-                let icon = entry.icon.map(|(kind, doubled)| {
-                    let color = ref_label_color(kind, cx);
-                    let colors = if doubled {
-                        vec![color, color]
+                let icon = entry.icon.map(|(kind, _)| {
+                    if kind.is_branch() {
+                        IconName::GitBranch
                     } else {
-                        vec![color]
-                    };
-                    label_icon(colors, icon_height, background)
+                        IconName::TagLabel
+                    }
                 });
-                h_flex()
-                    .ml(REFERENCES_GAP)
-                    .gap(REFERENCE_ICON_TEXT_GAP)
-                    .items_center()
-                    .children(icon)
-                    .child(Label::new(entry.text).single_line())
+                let mut chip = Chip::new(entry.text).truncate().icon_color(Color::Muted);
+                if let Some(icon) = icon {
+                    chip = chip.icon(icon);
+                }
+                chip
             }))
             .when(hidden > 0, |this| {
                 this.child(
-                    div()
-                        .ml(REFERENCES_GAP)
-                        .child(Label::new(format!("... {hidden} more")).single_line()),
+                    div().h(REFERENCE_CHIP_HEIGHT).flex().items_center().child(
+                        Label::new(format!("... {hidden} more"))
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder)
+                            .single_line(),
+                    ),
                 )
             })
             .into_any_element(),
@@ -657,9 +720,7 @@ impl Focusable for CommitDetailsPanel {
 
 impl Render for CommitDetailsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors();
-        let background = colors.panel_background;
-        let separator = colors.border;
+        let separator = separator_color(cx);
         let source = self.ref_source(cx);
         let mut content = Vec::new();
         for index in 0..self.entries.len() {
@@ -674,11 +735,16 @@ impl Render for CommitDetailsPanel {
             content.push(div().w_full().h(px(1.)).bg(separator).into_any_element());
             content.push(
                 div()
-                    .pl(SIDE_BORDER)
-                    .child(Label::new(showing_selected_text(
-                        MAX_COMMITS_TO_LOAD,
-                        self.requested_count,
-                    )))
+                    .px(SIDE_BORDER)
+                    .py(VERTICAL_PADDING)
+                    .child(
+                        Label::new(showing_selected_text(
+                            MAX_COMMITS_TO_LOAD,
+                            self.requested_count,
+                        ))
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder),
+                    )
                     .into_any_element(),
             );
         }
@@ -689,7 +755,6 @@ impl Render for CommitDetailsPanel {
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()
-            .bg(background)
             .child(
                 div()
                     .relative()

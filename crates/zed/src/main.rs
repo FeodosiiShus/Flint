@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod empty_launch;
+mod files_not_created;
 mod reliability;
 mod watcher_debug;
 mod zed;
@@ -28,6 +29,7 @@ use collections::HashMap;
 use db::kvp::KeyValueStore;
 use empty_launch::show_empty_file_at_once;
 use extension::ExtensionHostProxy;
+use files_not_created::files_not_created_on_launch;
 use fs::{Fs, RealFs};
 use futures::{
     FutureExt, StreamExt,
@@ -36,7 +38,7 @@ use futures::{
 };
 use git::GitHostingProviderRegistry;
 use git_ui::clone::clone_and_open;
-use gpui::{App, AppContext, Application, AsyncApp, QuitMode, Task, TaskExt, UpdateGlobal as _};
+use gpui::{App, AppContext, Application, AsyncApp, Task, TaskExt, UpdateGlobal as _};
 use gpui_platform;
 
 use gpui_tokio::Tokio;
@@ -93,63 +95,6 @@ fn build_application() -> Application {
     } else {
         Application::new_inaccessible(platform)
     }
-}
-
-fn files_not_created_on_launch(errors: HashMap<io::ErrorKind, Vec<&Path>>) {
-    let message = "Flint failed to launch";
-    let error_details = errors
-        .into_iter()
-        .flat_map(|(kind, paths)| {
-            #[allow(unused_mut)] // for non-unix platforms
-            let mut error_kind_details = match paths.len() {
-                0 => return None,
-                1 => format!(
-                    "{kind} when creating directory {:?}",
-                    paths.first().expect("match arm checks for a single entry")
-                ),
-                _many => format!("{kind} when creating directories {paths:?}"),
-            };
-
-            #[cfg(unix)]
-            {
-                if kind == io::ErrorKind::PermissionDenied {
-                    error_kind_details.push_str("\n\nConsider using chown and chmod tools for altering the directories permissions if your user has corresponding rights.\
-                        \nFor example, `sudo chown $(whoami):staff ~/.config` and `chmod +uwrx ~/.config`");
-                }
-            }
-
-            Some(error_kind_details)
-        })
-        .collect::<Vec<_>>().join("\n\n");
-
-    eprintln!("{message}: {error_details}");
-    build_application()
-        .with_quit_mode(QuitMode::Explicit)
-        .run(move |cx| {
-            if let Ok(window) = cx.open_window(gpui::WindowOptions::default(), |_, cx| {
-                cx.new(|_| gpui::Empty)
-            }) {
-                window
-                    .update(cx, |_, window, cx| {
-                        let response = window.prompt(
-                            gpui::PromptLevel::Critical,
-                            message,
-                            Some(&error_details),
-                            &["Exit"],
-                            cx,
-                        );
-
-                        cx.spawn_in(window, async move |_, cx| {
-                            response.await?;
-                            cx.update(|_, cx| cx.quit())
-                        })
-                        .detach_and_log_err(cx);
-                    })
-                    .log_err();
-            } else {
-                fail_to_open_window(anyhow::anyhow!("{message}: {error_details}"), cx)
-            }
-        })
 }
 
 fn fail_to_open_window_async(e: anyhow::Error, cx: &mut AsyncApp) {

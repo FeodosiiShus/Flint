@@ -9,10 +9,11 @@ use gpui::{AppContext, Entity, Focusable, WeakEntity};
 use language::{BufferId, Diagnostic, DiagnosticEntryRef, LanguageRegistry};
 use lsp::DiagnosticSeverity;
 use markdown::{CopyButtonVisibility, Markdown, MarkdownElement};
-use settings::Settings;
 use text::Point;
-use theme_settings::ThemeSettings;
-use ui::{CopyButton, prelude::*};
+use ui::{
+    CopyButton, GLASS_RADIUS_SMALL, danger_color, link_color, prelude::*, waiting_color,
+    window_fills,
+};
 use util::maybe;
 
 use crate::toolbar_controls::DiagnosticsToolbarEditor;
@@ -154,7 +155,7 @@ impl editor::DiagnosticRenderer for DiagnosticRenderer {
             .map(|block| {
                 let editor = editor.clone();
                 BlockProperties {
-                    placement: BlockPlacement::Near(
+                    placement: BlockPlacement::Below(
                         snapshot
                             .buffer_snapshot()
                             .anchor_after(block.initial_range.start),
@@ -211,22 +212,36 @@ pub(crate) struct DiagnosticBlock {
 impl DiagnosticBlock {
     pub fn render_block(&self, editor: WeakEntity<Editor>, bcx: &BlockContext) -> AnyElement {
         let cx = &bcx.app;
-        let status_colors = cx.theme().status();
 
-        let max_width = bcx.em_width * 120.;
+        // The block is as wide as the longest line, so what is visible caps the card.
+        let max_width = (bcx.em_width * 120.).min((bcx.text_width - px(16.)).max(px(120.)));
 
-        let (background_color, border_color) = match self.severity {
-            DiagnosticSeverity::ERROR => (status_colors.error_background, status_colors.error),
-            DiagnosticSeverity::WARNING => {
-                (status_colors.warning_background, status_colors.warning)
+        let (severity_color, background_color, icon) = match self.severity {
+            DiagnosticSeverity::ERROR => {
+                let color = danger_color(cx);
+                (
+                    Color::Custom(color),
+                    color.opacity(0.1),
+                    IconName::InspectionsErrorEmpty,
+                )
             }
-            DiagnosticSeverity::INFORMATION => (status_colors.info_background, status_colors.info),
-            DiagnosticSeverity::HINT => (status_colors.hint_background, status_colors.hint),
-            _ => (status_colors.ignored_background, status_colors.ignored),
+            DiagnosticSeverity::WARNING => {
+                let color = waiting_color(cx);
+                (color, color.color(cx).opacity(0.1), IconName::Warning)
+            }
+            DiagnosticSeverity::INFORMATION => {
+                let color = link_color(cx);
+                (Color::Custom(color), color.opacity(0.1), IconName::Info)
+            }
+            DiagnosticSeverity::HINT => {
+                (Color::Placeholder, window_fills(cx).hover, IconName::Info)
+            }
+            _ => {
+                let color = Color::Ignored.color(cx);
+                (Color::Ignored, color.opacity(0.1), IconName::Info)
+            }
         };
-        let settings = ThemeSettings::get_global(cx);
-        let editor_line_height = (settings.line_height() * settings.buffer_font_size(cx)).round();
-        let line_height = editor_line_height;
+        let line_height = px(20.);
         let diagnostics_editor = self.diagnostics_editor.clone();
 
         let copy_button_id = format!(
@@ -237,41 +252,63 @@ impl DiagnosticBlock {
             self.initial_range.end.column
         );
 
-        h_flex()
-            .max_w(max_width)
-            .pl_1p5()
-            .pr_0p5()
-            .items_start()
-            .gap_1()
-            .border_l_2()
-            .line_height(line_height)
-            .bg(background_color)
-            .border_color(border_color)
+        let mut markdown_style = diagnostics_markdown_style(bcx.window, cx);
+        markdown_style.base_text_style.line_height = line_height.into();
+        markdown_style.paragraph_line_height = line_height.into();
+
+        div()
+            .pl(bcx.margins.gutter.full_width())
+            .pr(px(16.))
+            .py(px(2.))
             .child(
-                div().flex_1().min_w_0().child(
-                    MarkdownElement::new(
-                        self.markdown.clone(),
-                        diagnostics_markdown_style(bcx.window, cx),
+                h_flex()
+                    .debug_selector(|| "diagnostic-card".into())
+                    .max_w(max_width)
+                    .min_h(px(28.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .items_start()
+                    .gap(px(8.))
+                    .rounded(GLASS_RADIUS_SMALL)
+                    .line_height(line_height)
+                    .bg(background_color)
+                    .child(
+                        h_flex()
+                            .h(line_height)
+                            .flex_none()
+                            .child(Icon::new(icon).color(severity_color)),
                     )
-                    .code_block_renderer(markdown::CodeBlockRenderer::Default {
-                        copy_button_visibility: CopyButtonVisibility::Hidden,
-                        wrap_button_visibility: markdown::WrapButtonVisibility::Hidden,
-                        border: false,
-                    })
-                    .on_url_click({
-                        move |link, window, cx| {
-                            editor
-                                .update(cx, |editor, cx| {
-                                    Self::open_link(editor, &diagnostics_editor, link, window, cx)
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            MarkdownElement::new(self.markdown.clone(), markdown_style)
+                                .code_block_renderer(markdown::CodeBlockRenderer::Default {
+                                    copy_button_visibility: CopyButtonVisibility::Hidden,
+                                    wrap_button_visibility: markdown::WrapButtonVisibility::Hidden,
+                                    border: false,
                                 })
-                                .ok();
-                        }
-                    }),
-                ),
-            )
-            .child(
-                CopyButton::new(copy_button_id, self.copy_message.clone())
-                    .tooltip_label("Copy Diagnostic"),
+                                .on_url_click({
+                                    move |link, window, cx| {
+                                        editor
+                                            .update(cx, |editor, cx| {
+                                                Self::open_link(
+                                                    editor,
+                                                    &diagnostics_editor,
+                                                    link,
+                                                    window,
+                                                    cx,
+                                                )
+                                            })
+                                            .ok();
+                                    }
+                                }),
+                        ),
+                    )
+                    .child(
+                        h_flex().h(line_height).flex_none().child(
+                            CopyButton::new(copy_button_id, self.copy_message.clone())
+                                .tooltip_label("Copy Diagnostic"),
+                        ),
+                    ),
             )
             .into_any_element()
     }

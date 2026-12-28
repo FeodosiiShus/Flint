@@ -12,14 +12,14 @@ use git::repository::{Branch, FetchOptions, RepositoryOperation, Tag, Worktree};
 use gpui::{
     Anchor, AnyElement, App, Context, DismissEvent, Entity, EntityId, FocusHandle, Global,
     HighlightStyle, Hsla, Pixels, SharedString, Subscription, Task, TextStyle, WeakEntity, Window,
-    point, rgb,
+    point,
 };
 use picker::{Picker, PickerDelegate};
 use project::git_store::{GitStore, Repository, RepositoryEvent, RepositoryId, RepositorySnapshot};
 use ui::{
-    CommonAnimationExt as _, ContextMenu, Divider, HighlightedLabel, KeyBinding, KeyBindingStyle,
-    ListItem, ListItemSpacing, PopoverMenu, PopoverMenuHandle, SurfaceKind, TextSize, Tooltip,
-    component_corner_radii, prelude::*,
+    ContextMenu, Divider, HighlightedLabel, KeyBinding, KeyBindingStyle, ListItem, ListItemSpacing,
+    PopoverMenu, PopoverMenuHandle, Spinner, SurfaceKind, TextSize, Tooltip, prelude::*,
+    separator_color,
 };
 use ui_input::ErasedEditor;
 use util::ResultExt as _;
@@ -44,59 +44,33 @@ mod sizing;
 const MAX_RECENT_BRANCHES: usize = 5;
 const SHORT_SHA_LENGTH: usize = 8;
 const MAX_COMMIT_COUNT_LABEL: u32 = 99;
-pub(super) const ROW_HEIGHT_PX: f32 = 24.;
-// IntelliJ's new UI header puts an 8 px drag area with 2 px top and bottom borders above the field.
-pub(super) const HEADER_TOP_INSET_PX: f32 = 12.;
-pub(super) const HEADER_LEFT_INSET_PX: f32 = 10.;
-pub(super) const HEADER_RIGHT_INSET_PX: f32 = 8.;
-pub(super) const HEADER_TOOLBAR_GAP_PX: f32 = 6.;
-pub(super) const SEARCH_BOX_HEIGHT_PX: f32 = 28.;
-/// IntelliJ's list popups draw a separator under the search field (`Popup.SearchField`), so rows
-/// scrolled up pass under a line instead of running into the field.
-pub(super) const HEADER_BOTTOM_GAP_PX: f32 = 6.;
+pub(super) const ROW_HEIGHT_PX: f32 = 28.;
+pub(super) const DRAG_AREA_HEIGHT_PX: f32 = 12.;
+pub(super) const HEADER_HEIGHT_PX: f32 = 40.;
+pub(super) const HEADER_LEFT_INSET_PX: f32 = 14.;
+pub(super) const HEADER_RIGHT_INSET_PX: f32 = 10.;
+pub(super) const HEADER_ICON_GAP_PX: f32 = 8.;
+pub(super) const HEADER_BUTTON_GAP_PX: f32 = 2.;
 pub(super) const SEARCH_SEPARATOR_PX: f32 = 1.;
 const ICON_SLOT_PX: f32 = 16.;
 const INDENT_STEP_PX: f32 = 16.;
-// Separators are tree rows of the full row height in IntelliJ, with the line half a row down.
-pub(super) const SEPARATOR_HEIGHT_PX: f32 = ROW_HEIGHT_PX;
-const REF_MENU_OVERLAP: Pixels = px(2.);
+pub(super) const SEPARATOR_HEIGHT_PX: f32 = 13.;
+const SEPARATOR_VERTICAL_PADDING_PX: f32 = 6.;
+const REF_MENU_GAP: Pixels = px(4.);
+const ARROW_BOX_SIDE_PX: f32 = 16.;
+const TOOLBAR_BUTTON_SIDE_PX: f32 = 22.;
+const COUNTER_ICON_SIDE_PX: f32 = 12.;
 pub(super) const FOLDER_ICON: IconName = IconName::Folder;
 pub(super) const ROW_ICON_SIZE: IconSize = IconSize::Medium;
 // `GitDefaultBranchesTreeRenderer` borders: incoming (1, 10, 0, 1), outgoing (1, 2, 0, 10), 10 px
 // before the tracked branch, and a 1 px gap between each arrow and its count.
-const INCOMING_MARGIN_LEFT_PX: f32 = 10.;
-const INCOMING_MARGIN_RIGHT_PX: f32 = 1.;
-const OUTGOING_MARGIN_LEFT_PX: f32 = 2.;
-const OUTGOING_MARGIN_RIGHT_PX: f32 = 10.;
-const COUNTER_MARGIN_TOP_PX: f32 = 1.;
-const COUNTER_ICON_TEXT_GAP_PX: f32 = 1.;
-const SECONDARY_TEXT_MARGIN_LEFT_PX: f32 = 10.;
-const REPOSITORY_COLOR_SIDE_PX: f32 = 14.;
-const REPOSITORY_COLOR_RADIUS_PX: f32 = 2.;
-// `RepositoryColors.NEW_UI_REPOSITORY_COLORS` as (light, dark).
-const REPOSITORY_COLORS: [(u32, u32); 14] = [
-    (0xFF6285, 0x865762),
-    (0x89C398, 0x436946),
-    (0x6D5FF3, 0x5B53AF),
-    (0xF2B181, 0x825845),
-    (0x32E0D9, 0x389895),
-    (0xFED277, 0x826A41),
-    (0xF95CFF, 0x88458A),
-    (0xBE906D, 0x947259),
-    (0x4FF2B7, 0x178E63),
-    (0xA177F4, 0x583D7A),
-    (0x3FB3B8, 0x227985),
-    (0xB979B9, 0x875887),
-    (0xECCA88, 0x8C7B58),
-    (0xC9CCD6, 0x5A5D6B),
-];
-// `GitIncomingOutgoingUi` as (light, dark).
-const INCOMING_COLOR: (u32, u32) = (0x3574F0, 0x548AF7);
-const OUTGOING_COLOR: (u32, u32) = (0x369650, 0x57965C);
-// `SearchMatch.startBackground` of the New UI themes and the text `SimpleColoredComponent` draws on
-// it, as (light, dark).
-const SEARCH_MATCH_BACKGROUND: (u32, u32) = (0xFEE6B1, 0xBA9752);
-const SEARCH_MATCH_FOREGROUND: (u32, u32) = (0x323232, 0x000000);
+const INCOMING_MARGIN_LEFT_PX: f32 = 8.;
+const INCOMING_MARGIN_RIGHT_PX: f32 = 0.;
+const OUTGOING_MARGIN_LEFT_PX: f32 = 8.;
+const OUTGOING_MARGIN_RIGHT_PX: f32 = 0.;
+const COUNTER_ICON_TEXT_GAP_PX: f32 = 2.;
+const SECONDARY_TEXT_MARGIN_LEFT_PX: f32 = 8.;
+const REPOSITORY_COLOR_SIDE_PX: f32 = 12.;
 const FETCH_SUCCESSFUL: &str = "Fetch successful";
 const FETCH_FAILED: &str = "Fetch failed";
 const SEARCH_PLACEHOLDER_WITH_ACTIONS: &str = "Search for branches and actions";
@@ -293,39 +267,22 @@ pub fn ref_row_icon(is_current: bool, is_favorite: bool, is_tag: bool, selected:
     }
 }
 
-fn appearance_color((light, dark): (u32, u32), cx: &App) -> Hsla {
-    if cx.theme().appearance().is_light() {
-        rgb(light).into()
-    } else {
-        rgb(dark).into()
-    }
-}
-
 /// The filled background IntelliJ draws behind speed-search matches.
 pub fn search_match_style(cx: &App) -> HighlightStyle {
     HighlightStyle {
-        color: Some(appearance_color(SEARCH_MATCH_FOREGROUND, cx)),
-        background_color: Some(appearance_color(SEARCH_MATCH_BACKGROUND, cx)),
+        background_color: Some(cx.theme().colors().search_match_background),
         ..Default::default()
     }
 }
 
 /// The incoming and outgoing counter colors of `GitIncomingOutgoingUi`.
 pub fn commit_counter_colors(cx: &App) -> (Hsla, Hsla) {
-    (
-        appearance_color(INCOMING_COLOR, cx),
-        appearance_color(OUTGOING_COLOR, cx),
-    )
+    (ui::link_color(cx), cx.theme().status().created)
 }
 
 /// IntelliJ colors the repositories by their position among the repositories sorted by name.
 pub fn repository_color(index: usize, cx: &App) -> Hsla {
-    let palette_index = index % REPOSITORY_COLORS.len();
-    let colors = REPOSITORY_COLORS
-        .get(palette_index)
-        .copied()
-        .unwrap_or(REPOSITORY_COLORS[0]);
-    appearance_color(colors, cx)
+    cx.theme().accents().color_for_index(index as u32)
 }
 
 /// Fetches started from a branches popup, by git store: like IntelliJ's project-wide
@@ -1116,7 +1073,7 @@ impl BranchesDelegate {
         self.user_size()
             .map(|user_size| super::clamp_to_minimum(super::to_pixels(user_size)))
             .or(self.packed_size)
-            .unwrap_or_else(|| gpui::size(px(super::MIN_WIDTH_PX), px(super::MIN_HEIGHT_PX)))
+            .unwrap_or_else(|| gpui::size(px(super::DEFAULT_WIDTH_PX), px(super::MIN_HEIGHT_PX)))
     }
 
     pub fn set_user_size(&mut self, size: PopupSize, cx: &App) {
@@ -1139,7 +1096,7 @@ impl BranchesDelegate {
         self.packed_size = Some(super::packed_size(
             self.preferred_row_width(window, cx),
             self.visible_row_count().max(self.selected_index + 1),
-            DynamicSpacing::Base04.px(cx),
+            px(6.),
         ));
     }
 
@@ -1397,21 +1354,18 @@ fn icon_slot(icon: Option<impl IntoElement>) -> AnyElement {
         .into_any_element()
 }
 
-fn indent(depth: usize) -> Div {
-    div().flex_none().w(px(INDENT_STEP_PX * depth as f32))
-}
-
 fn base_row(ix: usize, selected: bool) -> ListItem {
     ListItem::new(("branches-popup-row", ix))
+        .popup_row_style(ui::PopupRowStyle::Picker)
         .inset(true)
-        .height(px(ROW_HEIGHT_PX))
         .spacing(ListItemSpacing::Dense)
         .toggle_state(selected)
 }
 
 fn menu_arrow(ix: usize) -> IconButton {
     IconButton::new(("branches-popup-ref-arrow", ix), IconName::MenuArrow)
-        .icon_size(IconSize::XSmall)
+        .box_size(px(ARROW_BOX_SIDE_PX))
+        .icon_size(IconSize::Small)
         .icon_color(Color::Muted)
         .style(ButtonStyle::Transparent)
 }
@@ -1421,15 +1375,18 @@ fn menu_arrow(ix: usize) -> IconButton {
 /// The arrow sits inside the row's pill and content padding and is centered in the row; the
 /// popup's 1 px border lies outside the row.
 pub fn ref_menu_offset() -> gpui::Point<Pixels> {
-    let metrics = ui::PopupRowMetrics::for_style(ui::PopupRowStyle::List);
+    let metrics = ui::PopupRowMetrics::for_style(ui::PopupRowStyle::Picker);
     let arrow_to_row_right = metrics.pill_inset_x + metrics.content_padding_x;
-    let arrow_height = px(22.);
+    let arrow_height = px(ARROW_BOX_SIDE_PX);
     let arrow_top_in_row = (px(ROW_HEIGHT_PX) - arrow_height) / 2.;
-    point(arrow_to_row_right - px(1.), -arrow_top_in_row)
+    point(
+        arrow_to_row_right + px(1.) + REF_MENU_GAP,
+        -arrow_top_in_row - px(7.),
+    )
 }
 
 pub fn ref_menu_left_side_distance(popup_width: Pixels) -> Pixels {
-    popup_width + ref_menu_offset().x - REF_MENU_OVERLAP * 2.
+    popup_width + REF_MENU_GAP * 2.
 }
 
 fn highlighted(label: &SharedString, positions: &[usize], cx: &App) -> HighlightedLabel {
@@ -1441,11 +1398,13 @@ fn highlighted(label: &SharedString, positions: &[usize], cx: &App) -> Highlight
 }
 
 fn render_separator() -> AnyElement {
+    let metrics = ui::PopupRowMetrics::for_style(ui::PopupRowStyle::Picker);
     h_flex()
         .w_full()
         .h(px(SEPARATOR_HEIGHT_PX))
-        .px_2()
-        .child(div().w_full().child(Divider::horizontal()))
+        .px(metrics.pill_inset_x + metrics.content_padding_x)
+        .py(px(SEPARATOR_VERTICAL_PADDING_PX))
+        .child(Divider::horizontal())
         .into_any_element()
 }
 
@@ -1457,16 +1416,20 @@ fn render_section_row(
 ) -> AnyElement {
     base_row(ix, selected)
         .start_slot(icon_slot(Some(chevron(section.expanded))))
-        .child(Label::new(section.kind.title(repository_name)).truncate())
+        .child(
+            Label::new(section.kind.title(repository_name))
+                .color(Color::Muted)
+                .truncate(),
+        )
         .into_any_element()
 }
 
 fn render_folder_row(ix: usize, selected: bool, folder: &FolderRow) -> AnyElement {
     base_row(ix, selected)
+        .indent_level(folder.depth.saturating_sub(1))
         .start_slot(
             h_flex()
-                .gap_1()
-                .child(indent(folder.depth))
+                .gap(px(HEADER_ICON_GAP_PX))
                 .child(icon_slot(Some(chevron(folder.expanded))))
                 .child(icon_slot(Some(
                     Icon::new(FOLDER_ICON)
@@ -1484,7 +1447,7 @@ fn render_repository_row(ix: usize, selected: bool, row: &RepositoryRow, cx: &Ap
     let choice = &row.choice;
     let color = div()
         .size(px(REPOSITORY_COLOR_SIDE_PX))
-        .rounded(px(REPOSITORY_COLOR_RADIUS_PX))
+        .rounded(ui::GLASS_RADIUS_XSMALL)
         .bg(repository_color(choice.color_index, cx));
     base_row(ix, selected)
         .start_slot(icon_slot(Some(color)))
@@ -1505,15 +1468,19 @@ fn render_repository_row(ix: usize, selected: bool, row: &RepositoryRow, cx: &Ap
                         .pl(px(SECONDARY_TEXT_MARGIN_LEFT_PX))
                         .justify_end()
                         .overflow_hidden()
-                        .children(
-                            choice
-                                .branch
-                                .clone()
-                                .map(|branch| Label::new(branch).color(Color::Muted).truncate()),
-                        ),
+                        .children(choice.branch.clone().map(|branch| {
+                            Label::new(branch)
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder)
+                                .truncate()
+                        })),
                 ),
         )
-        .end_slot(menu_arrow(ix))
+        .end_slot(
+            div()
+                .debug_selector(move || format!("branches-popup-repository-arrow-{ix}"))
+                .child(menu_arrow(ix)),
+        )
         .into_any_element()
 }
 
@@ -1526,18 +1493,17 @@ fn render_commit_counter(
 ) -> impl IntoElement {
     h_flex()
         .flex_none()
-        .mt(px(COUNTER_MARGIN_TOP_PX))
         .ml(px(margin_left))
         .mr(px(margin_right))
         .gap(px(COUNTER_ICON_TEXT_GAP_PX))
         .child(
             Icon::new(icon)
-                .size(ROW_ICON_SIZE)
+                .size(IconSize::XSmall)
                 .color(Color::Custom(color)),
         )
         .child(
             Label::new(commit_count_label(count))
-                .size(LabelSize::XSmall)
+                .size(LabelSize::Small)
                 .color(Color::Custom(color)),
         )
 }
@@ -1604,7 +1570,7 @@ impl BranchesDelegate {
         let icon_color = if icon_name == IconName::FavoriteOutline {
             Color::Muted
         } else if row.is_current || row.is_favorite {
-            Color::Warning
+            Color::Custom(ui::amber())
         } else {
             Color::Muted
         };
@@ -1656,19 +1622,21 @@ impl BranchesDelegate {
             .pl(px(SECONDARY_TEXT_MARGIN_LEFT_PX))
             .justify_end()
             .overflow_hidden()
-            .children(
-                row.tracked
-                    .clone()
-                    .map(|tracked| Label::new(tracked).color(Color::Muted).truncate()),
-            );
+            .children(row.tracked.clone().map(|tracked| {
+                Label::new(tracked)
+                    .size(LabelSize::Small)
+                    .color(Color::Placeholder)
+                    .truncate()
+            }));
 
         let arrow = self.render_ref_menu_trigger(ix, entry, window, cx);
+        let arrow_visible = selected || entry.menu_handle.is_deployed();
 
         base_row(ix, selected)
+            .indent_level(row.depth.saturating_sub(1))
             .start_slot(
                 h_flex()
-                    .gap_1()
-                    .child(indent(row.depth))
+                    .gap(px(HEADER_ICON_GAP_PX))
                     .child(icon_slot(None::<Icon>))
                     .child(icon_area),
             )
@@ -1681,7 +1649,11 @@ impl BranchesDelegate {
                     .children(outgoing)
                     .child(tracked),
             )
-            .end_slot(arrow)
+            .end_slot(
+                div()
+                    .when(!arrow_visible, |this| this.visible_on_hover("list_item"))
+                    .child(arrow),
+            )
             .when(has_commit_counts, |item| {
                 item.tooltip(Tooltip::text(commit_counts_tooltip(
                     row.incoming,
@@ -1751,13 +1723,8 @@ impl BranchesDelegate {
                 .id("branches-popup-fetching")
                 .flex_none()
                 .justify_center()
-                .size(px(SEARCH_BOX_HEIGHT_PX))
-                .child(
-                    Icon::new(IconName::ArrowCircle)
-                        .size(IconSize::Small)
-                        .color(Color::Muted)
-                        .with_rotate_animation(2),
-                )
+                .size(px(TOOLBAR_BUTTON_SIDE_PX))
+                .child(Spinner::new("branches-popup-fetching-spinner"))
                 .tooltip(Tooltip::text("Fetching…"))
                 .into_any_element();
         }
@@ -1787,7 +1754,6 @@ impl BranchesDelegate {
             .menu(move |window, cx| Some(build_gear_menu(options, picker.clone(), window, cx)))
             .anchor(Anchor::TopRight)
             .attach(Anchor::BottomRight)
-            .offset(point(px(0.), px(2.)))
             .into_any_element()
     }
 }
@@ -1939,11 +1905,8 @@ impl PickerDelegate for BranchesDelegate {
         cx.notify();
     }
 
-    fn rows_kept_above_selection(&self, cx: &App) -> usize {
-        let rows = super::rows_that_fit(
-            self.settled_popup_size().height,
-            DynamicSpacing::Base04.px(cx),
-        );
+    fn rows_kept_above_selection(&self, _cx: &App) -> usize {
+        let rows = super::rows_that_fit(self.settled_popup_size().height, px(6.));
         // A selection that fits needs no scrolling, so the list stays at its first row.
         if !is_filtering(&self.query) && self.selected_index < rows {
             self.selected_index
@@ -2092,43 +2055,33 @@ impl PickerDelegate for BranchesDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Div> {
-        let border_color = cx.theme().colors().border_variant;
         let text_color = self.search_text_color(cx);
         Some(
             v_flex()
                 .w_full()
                 .child(
                     h_flex()
-                        .pt(px(HEADER_TOP_INSET_PX))
-                        .pb(px(HEADER_BOTTOM_GAP_PX))
+                        .h(px(HEADER_HEIGHT_PX))
                         .pl(px(HEADER_LEFT_INSET_PX))
                         .pr(px(HEADER_RIGHT_INSET_PX))
+                        .gap(px(HEADER_ICON_GAP_PX))
                         .flex_none()
+                        .overflow_hidden()
                         .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .h(px(SEARCH_BOX_HEIGHT_PX))
-                                .px_2()
-                                .gap_1p5()
-                                .rounded(component_corner_radii(cx).input)
-                                .border_1()
-                                .border_color(border_color)
-                                .child(
-                                    Icon::new(IconName::MagnifyingGlass)
-                                        .size(IconSize::Small)
-                                        .color(Color::Muted),
-                                )
-                                .child(
-                                    div().flex_1().min_w_0().child(
-                                        editor.render_with_text_color(text_color, window, cx),
-                                    ),
-                                ),
+                            Icon::new(IconName::MagnifyingGlass)
+                                .size(ROW_ICON_SIZE)
+                                .color(Color::Placeholder),
                         )
+                        .child(div().flex_1().min_w_0().child(editor.render_with_style(
+                            text_color,
+                            ui_input::FieldTextStyle::default(),
+                            window,
+                            cx,
+                        )))
                         .child(
                             h_flex()
                                 .flex_none()
-                                .ml(px(HEADER_TOOLBAR_GAP_PX))
+                                .gap(px(HEADER_BUTTON_GAP_PX))
                                 .child(self.render_fetch_button(cx))
                                 .child(self.render_gear_button(cx)),
                         ),
@@ -2138,7 +2091,7 @@ impl PickerDelegate for BranchesDelegate {
                         .debug_selector(|| "branches-popup-search-separator".into())
                         .w_full()
                         .h(px(SEARCH_SEPARATOR_PX))
-                        .bg(border_color),
+                        .bg(separator_color(cx)),
                 ),
         )
     }

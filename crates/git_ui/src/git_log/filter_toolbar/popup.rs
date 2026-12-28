@@ -3,8 +3,8 @@ use std::rc::Rc;
 
 use gpui::{
     App, Bounds, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, KeyDownEvent, MouseDownEvent, Pixels, Point, SharedString, Subscription, Window,
-    anchored, canvas, deferred, point, px,
+    FontWeight, HighlightStyle, KeyDownEvent, MouseDownEvent, Pixels, Point, SharedString,
+    Subscription, Window, anchored, canvas, deferred, point, px,
 };
 use ui::{
     HighlightedLabel, ListItem, POPUP_MENU_METRICS, PopupRowMetrics, PopupRowStyle, SurfaceMotion,
@@ -17,9 +17,12 @@ pub(super) type PopupHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(super) type FavoriteHandler = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 
 const KEY_CONTEXT: &str = "GitLogFilterPopup";
-const ADVERTISER_HORIZONTAL_INSET: Pixels = px(12.);
-const ADVERTISER_VERTICAL_INSET: Pixels = px(6.);
-const MAXIMUM_HEIGHT_FRACTION: f32 = 0.75;
+const POPUP_PADDING: Pixels = px(6.);
+const SUBMENU_GAP: Pixels = px(4.);
+const FOOT_HEIGHT: Pixels = px(30.);
+const FOOT_HORIZONTAL_PADDING: Pixels = px(14.);
+const QUERY_ROW_HEIGHT: Pixels = px(28.);
+const MAXIMUM_HEIGHT_FRACTION: f32 = 0.6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PopupIcon {
@@ -325,9 +328,17 @@ impl FilterPopup {
         let row_bounds = self.row_bounds.borrow().get(row).copied().flatten();
         let popup_bounds = *self.bounds.borrow();
         let position = match (row_bounds, popup_bounds) {
-            (Some(row_bounds), Some(popup_bounds)) => point(popup_bounds.right(), row_bounds.top()),
-            (Some(row_bounds), None) => row_bounds.top_right(),
-            (None, Some(popup_bounds)) => popup_bounds.top_right(),
+            (Some(row_bounds), Some(popup_bounds)) => point(
+                popup_bounds.right() + SUBMENU_GAP,
+                row_bounds.top() - POPUP_PADDING,
+            ),
+            (Some(row_bounds), None) => point(
+                row_bounds.right() + SUBMENU_GAP,
+                row_bounds.top() - POPUP_PADDING,
+            ),
+            (None, Some(popup_bounds)) => {
+                point(popup_bounds.right() + SUBMENU_GAP, popup_bounds.top())
+            }
             (None, None) => Point::default(),
         };
         let performed = cx.subscribe_in(&popup, window, |this, _, _: &FilterPopupEvent, _, cx| {
@@ -470,8 +481,8 @@ impl FilterPopup {
                 h_flex()
                     .w_full()
                     .px(row_metrics.pill_inset_x + row_metrics.content_padding_x)
-                    .pt_1()
-                    .gap(DynamicSpacing::Base06.rems(cx))
+                    .pt(px(4.))
+                    .gap(px(6.))
                     .when(reserve_icon_column, |this| {
                         this.child(div().flex_none().w(POPUP_MENU_METRICS.icon_column_width))
                     })
@@ -505,6 +516,10 @@ impl FilterPopup {
                     Label::new(action.text.clone()).into_any_element()
                 } else {
                     HighlightedLabel::new(action.text.clone(), highlights.clone())
+                        .highlight_style(HighlightStyle {
+                            background_color: Some(cx.theme().colors().search_match_background),
+                            ..Default::default()
+                        })
                         .into_any_element()
                 };
                 let tooltip = action.tooltip.clone();
@@ -607,7 +622,6 @@ impl Render for FilterPopup {
             .enumerate()
             .map(|(index, row)| self.render_row(index, row, cx))
             .collect();
-        let colors = cx.theme().colors();
         let maximum_height = window.viewport_size().height * MAXIMUM_HEIGHT_FRACTION;
         let bounds_cell = self.bounds.clone();
         let submenu = self.submenu.as_ref().map(|submenu| {
@@ -636,36 +650,46 @@ impl Render for FilterPopup {
             .min_w(self.minimum_width)
             .max_h(maximum_height)
             .overflow_y_scroll()
-            .py(POPUP_MENU_METRICS.vertical_padding)
-            .when(!self.query.is_empty(), |this| {
-                this.child(
-                    h_flex()
-                        .px(ADVERTISER_HORIZONTAL_INSET)
-                        .pb_1()
-                        .gap_1()
-                        .border_b_1()
-                        .border_color(colors.border_variant)
-                        .child(
-                            Icon::new(IconName::MagnifyingGlass)
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
+            .child(
+                v_flex()
+                    .w_full()
+                    .py(POPUP_PADDING)
+                    .when(!self.query.is_empty(), |this| {
+                        this.child(
+                            h_flex()
+                                .mx(POPUP_PADDING)
+                                .h(QUERY_ROW_HEIGHT)
+                                .px(px(8.))
+                                .gap(px(8.))
+                                .items_center()
+                                .child(
+                                    Icon::new(IconName::MagnifyingGlass)
+                                        .size(IconSize::Medium)
+                                        .color(Color::Placeholder),
+                                )
+                                .child(
+                                    Label::new(self.query.clone())
+                                        .color(Color::Custom(ui::strong_text(cx))),
+                                ),
                         )
-                        .child(Label::new(self.query.clone())),
-                )
-            })
-            .children(rows)
+                    })
+                    .children(rows),
+            )
             .when_some(self.advertisement.clone(), |this, advertisement| {
                 this.child(
-                    div()
-                        .mt_1()
-                        .px(ADVERTISER_HORIZONTAL_INSET)
-                        .py(ADVERTISER_VERTICAL_INSET)
+                    h_flex()
+                        .w_full()
+                        .h(FOOT_HEIGHT)
+                        .flex_none()
+                        .items_center()
+                        .px(FOOT_HORIZONTAL_PADDING)
                         .border_t_1()
-                        .border_color(colors.border_variant)
+                        .border_color(separator_color(cx))
                         .child(
                             Label::new(advertisement)
                                 .size(LabelSize::Small)
-                                .color(Color::Muted),
+                                .color(Color::Placeholder)
+                                .truncate(),
                         ),
                 )
             })

@@ -57,6 +57,12 @@ async fn closing_brings_the_conflict_back(
 
     close(&mut dialog);
     dialog.confirm();
+    assert_eq!(dialog.question(), None, "Enter keeps the merge");
+    assert!(open_conflicts(&mut fixture).is_some());
+    assert_eq!(read_file(root.join("file.txt")), partial);
+
+    close(&mut dialog);
+    dialog.press_red_button();
     fixture
         .wait_for("the dialog to close", |fixture| {
             open_conflicts(fixture).is_none()

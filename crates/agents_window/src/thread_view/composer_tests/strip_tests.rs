@@ -127,6 +127,25 @@ async fn the_strip_shows_the_working_turn_background_and_changes(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn the_terminal_hint_keeps_the_turn_status_in_sight(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = working_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.omp.wants_terminal = Some("setup".into());
+            cx.notify();
+        });
+    });
+    draw(cx);
+    assert_bounds(cx, "footer-status");
+    assert_bounds(cx, "omp-open-terminal");
+}
+
+#[gpui::test]
 async fn the_plus_menu_attaches_opens_history_and_lists_the_harness_entries(
     cx: &mut TestAppContext,
 ) {
@@ -285,7 +304,20 @@ async fn the_line_under_the_composer_shows_folder_branch_and_limits_with_details
         "the speed is in the details: {details:?}"
     );
     hover(cx, "footer-quota");
-    assert_bounds(cx, "SURFACE-Tooltip");
+    assert_bounds(cx, "SURFACE-Popup");
+    assert_bounds(cx, "usage-card");
+
+    for width in [560., 720., 1512.] {
+        cx.simulate_mouse_move(gpui::point(px(0.), px(0.)), None, Modifiers::none());
+        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        cx.run_until_parked();
+        hover(cx, "footer-quota");
+        let card = assert_bounds(cx, "usage-card");
+        assert!(
+            card.left() >= px(0.) && card.right() <= px(width),
+            "cut off at {width}: {card:?}"
+        );
+    }
 }
 
 #[gpui::test]

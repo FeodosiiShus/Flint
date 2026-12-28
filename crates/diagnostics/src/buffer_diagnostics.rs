@@ -5,7 +5,7 @@
 use crate::{
     DIAGNOSTICS_UPDATE_DEBOUNCE, IncludeWarnings, ToggleWarnings, context_range_for_entry,
     diagnostic_renderer::{DiagnosticBlock, DiagnosticRenderer},
-    toolbar_controls::DiagnosticsToolbarEditor,
+    toolbar_controls::render_controls,
 };
 use anyhow::Result;
 use collections::HashMap;
@@ -17,7 +17,7 @@ use editor::{
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
-    Task, TaskExt, WeakEntity, Window, actions, div,
+    Task, TaskExt, Window, actions, div,
 };
 use language::{Buffer, Capability, DiagnosticEntry, DiagnosticEntryRef, Point};
 use project::{
@@ -32,7 +32,10 @@ use std::{
     sync::Arc,
 };
 use text::{Anchor, BufferSnapshot, OffsetRangeExt};
-use ui::{Button, ButtonStyle, Icon, IconName, Label, Tooltip, h_flex, prelude::*};
+use ui::{
+    Button, ButtonLink, ButtonStyle, Icon, IconName, Label, danger_color, h_flex, prelude::*,
+    waiting_color,
+};
 use workspace::{
     ItemHandle, ItemNavHistory, Workspace,
     item::{Item, ItemEvent, TabContentParams},
@@ -273,6 +276,8 @@ impl BufferDiagnosticsEditor {
         let project = self.project.read(cx);
 
         self.summary = project.diagnostic_summary_for_path(&self.project_path, cx);
+        cx.emit(EditorEvent::TitleChanged);
+        cx.notify();
     }
 
     /// Enqueue an update to the excerpts and diagnostic blocks being shown in
@@ -305,11 +310,13 @@ impl BufferDiagnosticsEditor {
             )]
             let _ = editor.update(cx, |editor, cx| {
                 editor.update_excerpts_task = None;
+                cx.emit(EditorEvent::TitleChanged);
                 cx.notify();
             });
 
             Ok(())
         }));
+        cx.emit(EditorEvent::TitleChanged);
     }
 
     /// Updates the excerpts in the `BufferDiagnosticsEditor` for a single
@@ -558,7 +565,7 @@ impl BufferDiagnosticsEditor {
                         let editor = buffer_diagnostics_editor.editor.downgrade();
 
                         BlockProperties {
-                            placement: BlockPlacement::Near(anchor.start),
+                            placement: BlockPlacement::Below(anchor.start),
                             height: Some(1),
                             style: BlockStyle::Flex,
                             render: Arc::new(move |block_context| {
@@ -666,6 +673,8 @@ impl BufferDiagnosticsEditor {
         self.include_warnings = include_warnings;
         self.diagnostics.clear();
         self.update_all_diagnostics(window, cx);
+        cx.emit(EditorEvent::TitleChanged);
+        cx.notify();
     }
 
     fn max_diagnostics_severity(include_warnings: bool) -> DiagnosticSeverity {
@@ -833,44 +842,61 @@ impl Item for BufferDiagnosticsEditor {
 
     // Builds the content to be displayed in the tab.
     fn tab_content(&self, params: TabContentParams, _window: &Window, cx: &App) -> AnyElement {
-        let path_style = self.project.read(cx).path_style(cx);
         let error_count = self.summary.error_count;
         let warning_count = self.summary.warning_count;
-        let label = Label::new(
-            self.project_path
-                .path
-                .file_name()
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| self.project_path.path.display(path_style).to_string()),
-        );
 
         h_flex()
-            .gap_1()
-            .child(label)
+            .gap(px(4.))
             .when(error_count == 0 && warning_count == 0, |parent| {
                 parent.child(
                     h_flex()
-                        .gap_1()
-                        .child(Icon::new(IconName::Check).color(Color::Success)),
+                        .gap(px(6.))
+                        .child(Icon::new(IconName::Check).color(Color::Created))
+                        .child(Label::new("No problems").color(params.text_color())),
                 )
             })
             .when(error_count > 0, |parent| {
                 parent.child(
                     h_flex()
-                        .gap_1()
-                        .child(Icon::new(IconName::XCircle).color(Color::Error))
+                        .gap(px(4.))
+                        .child(Icon::new(IconName::XCircle).color(Color::Custom(danger_color(cx))))
                         .child(Label::new(error_count.to_string()).color(params.text_color())),
                 )
             })
             .when(warning_count > 0, |parent| {
                 parent.child(
                     h_flex()
-                        .gap_1()
-                        .child(Icon::new(IconName::Warning).color(Color::Warning))
+                        .gap(px(4.))
+                        .child(Icon::new(IconName::Warning).color(waiting_color(cx)))
                         .child(Label::new(warning_count.to_string()).color(params.text_color())),
                 )
             })
             .into_any_element()
+    }
+
+    fn tab_bar_actions(&self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let is_updating = self.update_excerpts_task.is_some()
+            || self
+                .project
+                .read(cx)
+                .language_servers_running_disk_based_diagnostics(cx)
+                .next()
+                .is_some();
+        Some(render_controls(
+            self.include_warnings,
+            is_updating,
+            cx,
+            |this, _, cx| {
+                this.update_excerpts_task = None;
+                cx.emit(EditorEvent::TitleChanged);
+                cx.notify();
+            },
+            |this, window, cx| this.update_all_excerpts(window, cx),
+            |this, window, cx| {
+                this.toggle_warnings(&Default::default(), window, cx);
+                cx.notify();
+            },
+        ))
     }
 
     fn tab_content_text(&self, _detail: usize, _app: &App) -> SharedString {
@@ -909,14 +935,49 @@ impl Render for BufferDiagnosticsEditor {
                 0 => "No problems in",
                 _ => "No errors in",
             };
-
+            let icon = if self.summary.warning_count == 0 {
+                IconName::InspectionsOk
+            } else {
+                IconName::Warning
+            };
+            let action: AnyElement = if self.summary.warning_count > 0 {
+                let label = match self.summary.warning_count {
+                    1 => "Show 1 warning".to_string(),
+                    warning_count => format!("Show {} warnings", warning_count),
+                };
+                Button::new("diagnostics-show-warning-label", label)
+                    .size(ButtonSize::Medium)
+                    .style(ButtonStyle::Secondary)
+                    .on_click(cx.listener(|buffer_diagnostics_editor, _, window, cx| {
+                        buffer_diagnostics_editor.toggle_warnings(&Default::default(), window, cx);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            } else {
+                ButtonLink::action(
+                    "open-file",
+                    "Open File",
+                    cx.listener(|buffer_diagnostics, _, window, cx| {
+                        if let Some(workspace) = Workspace::for_window(window, cx) {
+                            workspace.update(cx, |workspace, cx| {
+                                workspace
+                                    .open_path(
+                                        buffer_diagnostics.project_path.clone(),
+                                        None,
+                                        true,
+                                        window,
+                                        cx,
+                                    )
+                                    .detach_and_log_err(cx);
+                            })
+                        }
+                    }),
+                )
+                .into_any_element()
+            };
             v_flex()
                 .key_context("EmptyPane")
                 .size_full()
-                .gap_1()
-                .justify_center()
-                .items_center()
-                .text_center()
                 .bg(background)
                 .child(ui::background_image_layer(
                     ui::BackgroundImageTarget::EditorAndTools,
@@ -925,50 +986,7 @@ impl Render for BufferDiagnosticsEditor {
                     true,
                     gpui::Corners::default(),
                 ))
-                .child(
-                    div()
-                        .h_flex()
-                        .child(Label::new(label).color(Color::Muted))
-                        .child(
-                            Button::new("open-file", filename)
-                                .style(ButtonStyle::Transparent)
-                                .tooltip(Tooltip::text("Open File"))
-                                .on_click(cx.listener(|buffer_diagnostics, _, window, cx| {
-                                    if let Some(workspace) = Workspace::for_window(window, cx) {
-                                        workspace.update(cx, |workspace, cx| {
-                                            workspace
-                                                .open_path(
-                                                    buffer_diagnostics.project_path.clone(),
-                                                    None,
-                                                    true,
-                                                    window,
-                                                    cx,
-                                                )
-                                                .detach_and_log_err(cx);
-                                        })
-                                    }
-                                })),
-                        ),
-                )
-                .when(self.summary.warning_count > 0, |div| {
-                    let label = match self.summary.warning_count {
-                        1 => "Show 1 warning".into(),
-                        warning_count => format!("Show {} warnings", warning_count),
-                    };
-
-                    div.child(
-                        Button::new("diagnostics-show-warning-label", label).on_click(cx.listener(
-                            |buffer_diagnostics_editor, _, window, cx| {
-                                buffer_diagnostics_editor.toggle_warnings(
-                                    &Default::default(),
-                                    window,
-                                    cx,
-                                );
-                                cx.notify();
-                            },
-                        )),
-                    )
-                })
+                .child(ui::EmptyState::new(icon, format!("{label} {filename}")).action(action))
         } else {
             div().size_full().child(self.editor.clone())
         };
@@ -978,69 +996,5 @@ impl Render for BufferDiagnosticsEditor {
             .track_focus(&self.focus_handle(cx))
             .size_full()
             .child(child)
-    }
-}
-
-impl DiagnosticsToolbarEditor for WeakEntity<BufferDiagnosticsEditor> {
-    fn include_warnings(&self, cx: &App) -> bool {
-        self.read_with(cx, |buffer_diagnostics_editor, _cx| {
-            buffer_diagnostics_editor.include_warnings
-        })
-        .unwrap_or(false)
-    }
-
-    fn is_updating(&self, cx: &App) -> bool {
-        self.read_with(cx, |buffer_diagnostics_editor, cx| {
-            buffer_diagnostics_editor.update_excerpts_task.is_some()
-                || buffer_diagnostics_editor
-                    .project
-                    .read(cx)
-                    .language_servers_running_disk_based_diagnostics(cx)
-                    .next()
-                    .is_some()
-        })
-        .unwrap_or(false)
-    }
-
-    fn stop_updating(&self, cx: &mut App) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "The error has to be handled"
-        )]
-        let _ = self.update(cx, |buffer_diagnostics_editor, cx| {
-            buffer_diagnostics_editor.update_excerpts_task = None;
-            cx.notify();
-        });
-    }
-
-    fn refresh_diagnostics(&self, window: &mut Window, cx: &mut App) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "The error has to be handled"
-        )]
-        let _ = self.update(cx, |buffer_diagnostics_editor, cx| {
-            buffer_diagnostics_editor.update_all_excerpts(window, cx);
-        });
-    }
-
-    fn toggle_warnings(&self, window: &mut Window, cx: &mut App) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "The error has to be handled"
-        )]
-        let _ = self.update(cx, |buffer_diagnostics_editor, cx| {
-            buffer_diagnostics_editor.toggle_warnings(&Default::default(), window, cx);
-        });
-    }
-
-    fn get_diagnostics_for_buffer(
-        &self,
-        _buffer_id: text::BufferId,
-        cx: &App,
-    ) -> Vec<language::DiagnosticEntry<text::Anchor>> {
-        self.read_with(cx, |buffer_diagnostics_editor, _cx| {
-            buffer_diagnostics_editor.diagnostics.clone()
-        })
-        .unwrap_or_default()
     }
 }

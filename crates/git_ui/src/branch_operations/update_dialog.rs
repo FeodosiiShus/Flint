@@ -1,13 +1,14 @@
-use editor::Editor;
 use git::repository::Branch;
 
 use crate::branch_refs::remote_names;
 use gpui::{DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Role, SharedString};
 use menu::{Cancel, Confirm};
 use ui::{
-    Checkbox, ChoiceCard, DIALOG_METRICS, DialogButton, DialogWidth, Modal, ModalFooter,
-    ModalHeader, prelude::*,
+    Button, ButtonSize, ButtonStyle, Checkbox, ChoiceCard, DIALOG_METRICS, DialogWidth,
+    DynamicToggleButtonGroup, Modal, ModalFooter, ModalHeader, ToggleButtonGroupSize,
+    ToggleButtonSimple, prelude::*,
 };
+use ui_input::InputField;
 use workspace::ModalView;
 
 use super::BranchContext;
@@ -90,8 +91,9 @@ impl Render for UpdateOptionsDialog {
         let merge_selected = self.method == UpdateMethod::Merge;
         let rebase_selected = self.method == UpdateMethod::Rebase;
         let reset_button = self.reset_target.as_ref().map(|target| {
-            DialogButton::new("update-reset", "Reset to the Remote Branch")
-                .default_button(false)
+            Button::new("update-reset", "Reset to the Remote Branch")
+                .size(ButtonSize::Medium)
+                .style(ButtonStyle::Secondary)
                 .tooltip(ui::Tooltip::text(format!(
                     "Reset {} to {}",
                     target.branch, target.upstream
@@ -114,55 +116,69 @@ impl Render for UpdateOptionsDialog {
                     )
                     .child(
                         v_flex()
-                            .id("update-method")
-                            .role(Role::RadioGroup)
                             .px(DIALOG_METRICS.padding_x)
-                            .py_1()
-                            .gap_1()
+                            .gap(px(12.))
                             .child(
-                                ChoiceCard::radio(
-                                    "update-merge",
-                                    "Merge incoming changes into the current branch",
-                                    merge_selected,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| this.select_method(UpdateMethod::Merge, cx),
-                                )),
+                                v_flex()
+                                    .id("update-method")
+                                    .role(Role::RadioGroup)
+                                    .gap(px(8.))
+                                    .child(
+                                        ChoiceCard::radio(
+                                            "update-merge",
+                                            "Merge incoming changes into the current branch",
+                                            merge_selected,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.select_method(UpdateMethod::Merge, cx)
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        ChoiceCard::radio(
+                                            "update-rebase",
+                                            "Rebase the current branch on top of incoming changes",
+                                            rebase_selected,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.select_method(UpdateMethod::Rebase, cx)
+                                            }),
+                                        ),
+                                    ),
                             )
                             .child(
-                                ChoiceCard::radio(
-                                    "update-rebase",
-                                    "Rebase the current branch on top of incoming changes",
-                                    rebase_selected,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| this.select_method(UpdateMethod::Rebase, cx),
-                                )),
+                                h_flex().h(px(28.)).items_center().child(
+                                    Checkbox::new(
+                                        "update-dont-show-again",
+                                        self.dont_show_again.into(),
+                                    )
+                                    .label("Don't show this dialog again")
+                                    .on_click(cx.listener(
+                                        |this, state: &ToggleState, _, cx| {
+                                            this.dont_show_again = state.selected();
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
                             ),
-                    )
-                    .child(
-                        div().px(DIALOG_METRICS.padding_x).py_1().child(
-                            Checkbox::new("update-dont-show-again", self.dont_show_again.into())
-                                .label("Don't show this dialog again")
-                                .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
-                                    this.dont_show_again = state.selected();
-                                    cx.notify();
-                                })),
-                        ),
                     )
                     .footer(
                         ModalFooter::new()
-                            .start_slot::<DialogButton>(reset_button)
+                            .when_some(reset_button, |this, button| this.start_slot(button))
                             .end_button(
-                                DialogButton::new("update-cancel", "Cancel")
-                                    .default_button(false)
+                                Button::new("update-cancel", "Cancel")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Secondary)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.cancel(&Cancel, window, cx)
                                     })),
                             )
                             .end_button(
-                                DialogButton::new("update-confirm", "OK")
-                                    .default_button(true)
+                                Button::new("update-confirm", "OK")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Primary)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm(&Confirm, window, cx)
                                     })),
@@ -205,7 +221,7 @@ pub struct FixTrackedBranchDialog {
     remotes: Vec<SharedString>,
     remote: Option<SharedString>,
     remote_branches: Vec<String>,
-    branch_editor: Entity<Editor>,
+    input: Entity<InputField>,
     set_as_tracked: bool,
     method: UpdateMethod,
 }
@@ -228,13 +244,12 @@ impl FixTrackedBranchDialog {
             .map(|name| name.to_string())
             .unwrap_or_default();
         let (remote, initial_branch) = initial_tracked_branch(&current, &remote_branch_list);
-        let branch_editor = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text(BRANCH_PLACEHOLDER, window, cx);
-            editor.set_text(initial_branch, window, cx);
-            editor
+        let input = cx.new(|cx| {
+            let field = InputField::new(window, cx, BRANCH_PLACEHOLDER);
+            field.set_text(&initial_branch, window, cx);
+            field
         });
-        cx.observe(&branch_editor, |_, _, cx| cx.notify()).detach();
+        cx.observe(&input, |_, _, cx| cx.notify()).detach();
         Self {
             context,
             remotes: remote_names(&remote_branch_list),
@@ -243,7 +258,7 @@ impl FixTrackedBranchDialog {
                 .iter()
                 .map(|branch| branch.name().to_string())
                 .collect(),
-            branch_editor,
+            input,
             set_as_tracked: false,
             method,
         }
@@ -251,7 +266,7 @@ impl FixTrackedBranchDialog {
 
     fn choice(&self, cx: &App) -> Option<TrackedBranchChoice> {
         let remote = self.remote.clone()?;
-        let branch = self.branch_editor.read(cx).text(cx).trim().to_string();
+        let branch = self.input.read(cx).text(cx).trim().to_string();
         if branch.is_empty() {
             return None;
         }
@@ -296,24 +311,41 @@ impl ModalView for FixTrackedBranchDialog {}
 
 impl Focusable for FixTrackedBranchDialog {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.branch_editor.focus_handle(cx)
+        self.input.focus_handle(cx)
     }
 }
 
 impl Render for FixTrackedBranchDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let can_update = self.choice(cx).is_some();
-        let colors = cx.theme().colors();
-        let remote_buttons = self.remotes.iter().enumerate().map(|(index, remote)| {
-            let selected = self.remote.as_ref() == Some(remote);
-            let remote = remote.clone();
-            Button::new(("fix-tracked-remote", index), remote.clone())
-                .style(ButtonStyle::Subtle)
-                .toggle_state(selected)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.remote = Some(remote.clone());
-                    cx.notify();
-                }))
+        let single_remote = (self.remotes.len() == 1).then(|| self.remotes[0].clone());
+        let remote_selector = (self.remotes.len() > 1).then(|| {
+            let selected = self
+                .remotes
+                .iter()
+                .position(|remote| self.remote.as_ref() == Some(remote))
+                .unwrap_or(0);
+            DynamicToggleButtonGroup::new(
+                "fix-tracked-remote",
+                self.remotes
+                    .iter()
+                    .map(|remote| {
+                        let remote = remote.clone();
+                        ToggleButtonSimple::new(
+                            remote.clone(),
+                            cx.listener(move |this, _, _, cx| {
+                                this.remote = Some(remote.clone());
+                                cx.notify();
+                            }),
+                        )
+                    })
+                    .collect(),
+            )
+            .size(ToggleButtonGroupSize::Medium)
+            .label_size(LabelSize::Default)
+            .auto_width()
+            .selected_index(selected)
+            .into_any_element()
         });
 
         v_flex()
@@ -329,89 +361,89 @@ impl Render for FixTrackedBranchDialog {
                             .show_dismiss_button(true),
                     )
                     .child(
-                        h_flex()
-                            .px(DIALOG_METRICS.padding_x)
-                            .py_1()
-                            .gap_1()
-                            .w_full()
-                            .children(remote_buttons)
-                            .child(Label::new("/").color(Color::Muted))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_sm()
-                                    .border_1()
-                                    .border_color(colors.border)
-                                    .bg(colors.editor_background)
-                                    .child(self.branch_editor.clone()),
-                            ),
-                    )
-                    .child(
-                        div().px(DIALOG_METRICS.padding_x).py_1().child(
-                            Checkbox::new("fix-tracked-set-as-tracked", self.set_as_tracked.into())
-                                .label(SET_AS_TRACKED_LABEL)
-                                .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
-                                    this.set_as_tracked = state.selected();
-                                    cx.notify();
-                                })),
-                        ),
-                    )
-                    .child(
                         v_flex()
-                            .id("fix-tracked-update-method")
-                            .role(Role::RadioGroup)
                             .px(DIALOG_METRICS.padding_x)
-                            .py_1()
-                            .gap_1()
+                            .gap(px(12.))
                             .child(
-                                ChoiceCard::radio(
-                                    "fix-tracked-merge",
-                                    UpdateMethod::Merge.label(),
-                                    self.method == UpdateMethod::Merge,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.method = UpdateMethod::Merge;
-                                        cx.notify();
-                                    },
-                                )),
+                                h_flex()
+                                    .w_full()
+                                    .gap(px(8.))
+                                    .items_center()
+                                    .when_some(remote_selector, |this, selector| {
+                                        this.child(selector)
+                                    })
+                                    .when_some(single_remote, |this, remote| {
+                                        this.child(Label::new(remote).color(Color::Muted))
+                                    })
+                                    .child(Label::new("/").color(Color::Placeholder))
+                                    .child(div().flex_1().min_w_0().child(self.input.clone())),
                             )
                             .child(
-                                ChoiceCard::radio(
-                                    "fix-tracked-rebase",
-                                    UpdateMethod::Rebase.label(),
-                                    self.method == UpdateMethod::Rebase,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.method = UpdateMethod::Rebase;
-                                        cx.notify();
-                                    },
-                                )),
+                                h_flex().h(px(28.)).items_center().child(
+                                    Checkbox::new(
+                                        "fix-tracked-set-as-tracked",
+                                        self.set_as_tracked.into(),
+                                    )
+                                    .label(SET_AS_TRACKED_LABEL)
+                                    .on_click(cx.listener(
+                                        |this, state: &ToggleState, _, cx| {
+                                            this.set_as_tracked = state.selected();
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                            )
+                            .child(
+                                v_flex()
+                                    .id("fix-tracked-update-method")
+                                    .role(Role::RadioGroup)
+                                    .gap(px(8.))
+                                    .child(
+                                        ChoiceCard::radio(
+                                            "fix-tracked-merge",
+                                            UpdateMethod::Merge.label(),
+                                            self.method == UpdateMethod::Merge,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.method = UpdateMethod::Merge;
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        ChoiceCard::radio(
+                                            "fix-tracked-rebase",
+                                            UpdateMethod::Rebase.label(),
+                                            self.method == UpdateMethod::Rebase,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.method = UpdateMethod::Rebase;
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
                             ),
                     )
                     .footer(
                         ModalFooter::new()
                             .end_button(
-                                DialogButton::new("fix-tracked-cancel", "Cancel")
-                                    .default_button(false)
+                                Button::new("fix-tracked-cancel", "Cancel")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Secondary)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.cancel(&Cancel, window, cx)
                                     })),
                             )
                             .end_button(
-                                DialogButton::new(
-                                    "fix-tracked-confirm",
-                                    FIX_TRACKED_BRANCH_OK_LABEL,
-                                )
-                                .default_button(true)
-                                .disabled(!can_update)
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| this.confirm(&Confirm, window, cx),
-                                )),
+                                Button::new("fix-tracked-confirm", FIX_TRACKED_BRANCH_OK_LABEL)
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Primary)
+                                    .disabled(!can_update)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm(&Confirm, window, cx)
+                                    })),
                             ),
                     ),
             )

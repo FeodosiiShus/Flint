@@ -1,19 +1,21 @@
 use gpui::{
-    AnyElement, ElementId, Hsla, IntoElement, KeybindingKeystroke, Keystroke, Role, Stateful,
-    Styled, Toggled, Window, div, prelude::*, white,
+    AnyElement, BoxShadow, ElementId, Hsla, IntoElement, KeybindingKeystroke, Keystroke, Role,
+    Stateful, Styled, Toggled, Window, div, prelude::*, white,
 };
 use std::rc::Rc;
 
 use super::mark::{TOGGLE_GROUP, ToggleFills, toggle_focus_color};
 use crate::{
-    Color, ExampleState, HOVER_FILL_OPACITY, KeyBinding, PRESSED_FILL_OPACITY, SWITCH_HEIGHT,
-    SWITCH_OFF_KNOB_INSET, SWITCH_OFF_KNOB_SIDE, SWITCH_ON_KNOB_INSET, SWITCH_ON_KNOB_SIDE,
-    SWITCH_SLOT_HEIGHT, SWITCH_SLOT_WIDTH, SWITCH_WIDTH, ToggleState, keyboard_focus_ring,
-    light_fill, prelude::*, toggle_motion,
+    Color, ExampleState, KeyBinding, PRESSED_FILL_OPACITY, SWITCH_HEIGHT, SWITCH_KNOB_INSET,
+    SWITCH_KNOB_SIDE, SWITCH_SLOT_HEIGHT, SWITCH_SLOT_WIDTH, SWITCH_WIDTH, ToggleState,
+    keyboard_focus_ring, light_fill, prelude::*, toggle_motion,
 };
 
-const OFF_OPACITY_DARK: f32 = 59. / 255.;
-const OFF_OPACITY_LIGHT: f32 = 48. / 255.;
+const OFF_OPACITY_DARK: f32 = 46. / 255.;
+const OFF_OPACITY_LIGHT: f32 = 51. / 255.;
+const OFF_HOVER_OPACITY: f32 = 0.19;
+const KNOB_SHADOW_DARK: f32 = 0.3;
+const KNOB_SHADOW_LIGHT: f32 = 0.2;
 
 /// Creates a new switch.
 pub fn switch(id: impl Into<ElementId>, toggle_state: ToggleState) -> Switch {
@@ -153,37 +155,21 @@ fn off_fills(cx: &App) -> ToggleFills {
     };
     ToggleFills {
         rest: light_fill(opacity, cx),
-        hover: light_fill(opacity + HOVER_FILL_OPACITY, cx),
+        hover: light_fill(OFF_HOVER_OPACITY, cx),
         pressed: light_fill(opacity + PRESSED_FILL_OPACITY, cx),
     }
 }
 
-/// The knob, which is a ring while the switch is off. In between one fades into the other.
-fn knobs(position: f32, off_color: Hsla, on_color: Hsla) -> [Option<Div>; 2] {
-    let on_left = SWITCH_WIDTH - SWITCH_ON_KNOB_INSET - SWITCH_ON_KNOB_SIDE;
-    let travel = on_left - SWITCH_OFF_KNOB_INSET;
-    let on = (position > 0.).then(|| {
-        div()
-            .absolute()
-            .left(on_left - travel * (1. - position))
-            .top(SWITCH_ON_KNOB_INSET)
-            .size(SWITCH_ON_KNOB_SIDE)
-            .rounded_full()
-            .bg(on_color)
-            .opacity(position)
-    });
-    let off = (position < 1.).then(|| {
-        div()
-            .absolute()
-            .left(SWITCH_OFF_KNOB_INSET + travel * position)
-            .top(SWITCH_OFF_KNOB_INSET)
-            .size(SWITCH_OFF_KNOB_SIDE)
-            .rounded_full()
-            .border_2()
-            .border_color(off_color)
-            .opacity(1. - position)
-    });
-    [on, off]
+fn knob(position: f32, color: Hsla, shadow: Option<BoxShadow>) -> Div {
+    let travel = SWITCH_WIDTH - SWITCH_KNOB_INSET * 2. - SWITCH_KNOB_SIDE;
+    div()
+        .absolute()
+        .left(SWITCH_KNOB_INSET + travel * position)
+        .top(SWITCH_KNOB_INSET)
+        .size(SWITCH_KNOB_SIDE)
+        .rounded_full()
+        .bg(color)
+        .when_some(shadow, |this, shadow| this.shadow(vec![shadow]))
 }
 
 impl Switch {
@@ -235,18 +221,24 @@ impl Switch {
 impl RenderOnce for Switch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let disabled = self.disabled;
-        let theme_colors = cx.theme().colors();
-        let (off, on, off_knob, on_knob) = if disabled {
-            let fills = ToggleFills::disabled(cx);
-            let knob = theme_colors.text_disabled;
-            (fills, fills, knob, knob)
+        let shadow_alpha = if cx.theme().appearance().is_light() {
+            KNOB_SHADOW_LIGHT
         } else {
-            let off_knob = if cx.theme().appearance().is_light() {
-                white()
-            } else {
-                theme_colors.text
-            };
-            (off_fills(cx), ToggleFills::on(cx), off_knob, white())
+            KNOB_SHADOW_DARK
+        };
+        let (off, on, knob_color, knob_shadow) = if disabled {
+            let fills = ToggleFills::disabled(cx);
+            (fills, fills, cx.theme().colors().text_disabled, None)
+        } else {
+            (
+                off_fills(cx),
+                ToggleFills::on(cx),
+                white(),
+                Some(
+                    BoxShadow::new(px(0.), px(1.), gpui::black().opacity(shadow_alpha))
+                        .blur_radius(px(2.)),
+                ),
+            )
         };
         let track = toggle_motion(
             (self.id.clone(), "switch-motion"),
@@ -254,14 +246,12 @@ impl RenderOnce for Switch {
             self.track(window, cx),
             move |this, position| {
                 let fills = ToggleFills::between(off, on, position);
-                let [on, off] = knobs(position, off_knob, on_knob);
                 this.bg(fills.rest)
                     .when(!disabled, |this| {
                         this.group_hover(TOGGLE_GROUP, move |style| style.bg(fills.hover))
                             .group_active(TOGGLE_GROUP, move |style| style.bg(fills.pressed))
                     })
-                    .children(on)
-                    .children(off)
+                    .child(knob(position, knob_color, knob_shadow))
             },
             cx,
         );

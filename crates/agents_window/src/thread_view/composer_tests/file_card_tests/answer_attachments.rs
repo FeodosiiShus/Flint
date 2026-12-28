@@ -503,3 +503,23 @@ async fn what_waits_in_the_card_stays_when_the_answer_cannot_take_it(cx: &mut Te
     assert!(kept, "the picture and the file are still in the card");
     assert_eq!(typed, "see");
 }
+
+#[gpui::test]
+async fn a_file_with_a_long_name_stays_on_a_narrow_question(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let name = format!("/outside/{}.txt", "a_report_about_every_day_".repeat(6));
+    write(&app_state, Path::new(&name), b"PK").await;
+    let (_launcher, cx) = asked(json!({"note": {"type": "string"}}), &app_state, cx);
+    pick(0, &[&name], cx);
+    for width in [560., 720., 1512.] {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        cx.run_until_parked();
+        draw(cx);
+        let card = assert_bounds(cx, "elicitation-card");
+        let chip = assert_bounds(cx, "attached-file-0-0");
+        assert!(
+            chip.left() >= card.left() && chip.right() <= card.right(),
+            "cut off at {width}: {chip:?} in {card:?}"
+        );
+    }
+}

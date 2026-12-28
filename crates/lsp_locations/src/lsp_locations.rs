@@ -31,13 +31,15 @@ use project::{Location, LocationLink, Project, ProjectPath};
 use settings::{GoToDefinitionFallback, Settings as _};
 use text::{Anchor, Point};
 use theme_settings::ThemeSettings;
-use ui::{Divider, FluentBuilder};
-use ui::{ListItem, ListItemSpacing, prelude::*};
+use ui::{ListItem, PopupRowMetrics, PopupRowStyle, prelude::*};
 use util::ResultExt as _;
 use workspace::item::ItemSettings;
 use workspace::notifications::NotificationId;
 use workspace::pane::NavigationEntry;
 use workspace::{ModalView, Toast, Workspace};
+
+const ROW_METRICS: PopupRowMetrics = PopupRowMetrics::for_style(PopupRowStyle::Picker);
+const ROW_PADDING: Pixels = ROW_METRICS.content_padding_x;
 
 pub fn init(cx: &mut App) {
     cx.observe_new(register).detach();
@@ -487,7 +489,6 @@ struct LocationMatch {
 enum Entry {
     Header(ProjectPath),
     Match(usize),
-    Separator,
 }
 
 struct LspLocationsDelegate {
@@ -500,7 +501,6 @@ struct LspLocationsDelegate {
     matches: Vec<usize>,
     entries: Vec<Entry>,
     selected_index: usize,
-    max_line_number: u32,
 }
 
 impl LspLocationsDelegate {
@@ -538,7 +538,6 @@ impl LspLocationsDelegate {
             matches,
             entries: Vec::new(),
             selected_index: 0,
-            max_line_number: 0,
         };
         this.rebuild_entries();
         this
@@ -550,21 +549,15 @@ impl LspLocationsDelegate {
     fn rebuild_entries(&mut self) {
         let mut entries = Vec::with_capacity(self.matches.len());
         let mut last_path: Option<&ProjectPath> = None;
-        let mut max_line_number = 0;
         for &match_index in &self.matches {
             let location_match = &self.all_matches[match_index];
             if last_path != Some(&location_match.path) {
-                if last_path.is_some() {
-                    entries.push(Entry::Separator);
-                }
                 entries.push(Entry::Header(location_match.path.clone()));
                 last_path = Some(&location_match.path);
             }
-            max_line_number = max_line_number.max(location_match.line_number);
             entries.push(Entry::Match(match_index));
         }
         self.entries = entries;
-        self.max_line_number = max_line_number;
         self.selected_index = self.first_selectable_index().unwrap_or(0);
     }
 
@@ -577,7 +570,7 @@ impl LspLocationsDelegate {
     fn selected_location_match(&self) -> Option<&LocationMatch> {
         match self.entries.get(self.selected_index)? {
             Entry::Match(match_index) => self.all_matches.get(*match_index),
-            Entry::Header(_) | Entry::Separator => None,
+            Entry::Header(_) => None,
         }
     }
 
@@ -794,12 +787,6 @@ impl PickerDelegate for LspLocationsDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         match self.entries.get(ix)? {
-            Entry::Separator => Some(
-                div()
-                    .py(DynamicSpacing::Base04.rems(cx))
-                    .child(Divider::horizontal())
-                    .into_any_element(),
-            ),
             Entry::Header(path) => {
                 let path_style = self.project.read(cx).path_style(cx);
                 let file_name = path
@@ -820,57 +807,53 @@ impl PickerDelegate for LspLocationsDelegate {
                     .map(|icon| {
                         Icon::from_path(icon)
                             .color(Color::Muted)
-                            .size(IconSize::Small)
+                            .size(IconSize::Medium)
                     });
-                Some(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .px(DynamicSpacing::Base06.rems(cx))
-                        .py_1()
-                        .gap_1p5()
-                        .children(file_icon)
+                Some(inset_row(
+                    ListItem::new(("lsp-locations-header", ix))
+                        .height(ui::LIST_ROW_HEIGHT)
+                        .rounded()
+                        .horizontal_padding(ROW_PADDING, ROW_PADDING)
+                        .selectable(false)
+                        .start_slot::<Icon>(file_icon)
                         .child(
                             h_flex()
-                                .gap_1()
-                                .child(Label::new(file_name).size(LabelSize::Small))
+                                .w_full()
+                                .min_w_0()
+                                .gap(px(8.))
+                                .child(Label::new(file_name).single_line().truncate())
                                 .when(!directory.is_empty(), |this| {
                                     this.child(
                                         Label::new(directory)
                                             .size(LabelSize::Small)
-                                            .color(Color::Muted)
+                                            .color(Color::Placeholder)
+                                            .single_line()
                                             .truncate_start(),
                                     )
                                 }),
-                        )
-                        .into_any_element(),
-                )
+                        ),
+                ))
             }
             Entry::Match(match_index) => {
                 let location_match = self.all_matches.get(*match_index)?;
-                Some(
+                Some(inset_row(
                     ListItem::new(ix)
-                        .spacing(ListItemSpacing::Sparse)
-                        .inset(true)
+                        .height(ui::LIST_ROW_HEIGHT)
+                        .rounded()
+                        .horizontal_padding(ROW_PADDING, ROW_PADDING)
                         .toggle_state(selected)
                         .child(
                             h_flex()
                                 .w_full()
                                 .min_w_0()
-                                .gap_2p5()
+                                .gap(px(12.))
                                 .text_ui(cx)
                                 .child(
-                                    h_flex()
-                                        .w(rems(
-                                            (self.max_line_number.max(1).ilog10() + 1) as f32 * 0.5,
-                                        ))
-                                        .justify_end()
-                                        .child(
-                                            Label::new(location_match.line_number.to_string())
-                                                .color(Color::Custom(
-                                                    cx.theme().colors().text_muted.opacity(0.5),
-                                                )),
-                                        ),
+                                    h_flex().flex_none().w(px(24.)).justify_end().child(
+                                        Label::new(location_match.line_number.to_string())
+                                            .size(LabelSize::Small)
+                                            .color(Color::Placeholder),
+                                    ),
                                 )
                                 .child(
                                     div()
@@ -879,12 +862,19 @@ impl PickerDelegate for LspLocationsDelegate {
                                         .truncate()
                                         .child(render_matched_line(location_match, cx)),
                                 ),
-                        )
-                        .into_any_element(),
-                )
+                        ),
+                ))
             }
         }
     }
+}
+
+fn inset_row(row: impl IntoElement) -> AnyElement {
+    div()
+        .w_full()
+        .px(ROW_METRICS.pill_inset_x)
+        .child(row)
+        .into_any_element()
 }
 
 /// Renders the precomputed displayed line, resolving the stored syntax highlight

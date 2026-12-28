@@ -14,17 +14,21 @@ const MAX_THOUGHT_PREVIEW_CHARS: usize = 200;
 
 pub(crate) fn line_counts(added: usize, removed: usize) -> AnyElement {
     h_flex()
-        .gap_1()
-        .child(
-            Label::new(format!("+{added}"))
-                .size(LabelSize::Small)
-                .color(Color::Created),
-        )
-        .child(
-            Label::new(format!("−{removed}"))
-                .size(LabelSize::Small)
-                .color(Color::Deleted),
-        )
+        .gap(px(6.))
+        .when(added > 0, |this| {
+            this.child(
+                Label::new(format!("+{added}"))
+                    .size(LabelSize::Small)
+                    .color(Color::Created),
+            )
+        })
+        .when(removed > 0, |this| {
+            this.child(
+                Label::new(format!("−{removed}"))
+                    .size(LabelSize::Small)
+                    .color(Color::Deleted),
+            )
+        })
         .into_any_element()
 }
 
@@ -97,9 +101,9 @@ pub(crate) fn total_counts_if_known(diffs: &[ComputedDiff]) -> Option<(usize, us
 
 pub(crate) fn files_changed_label(count: usize) -> String {
     if count == 1 {
-        "1 File Changed".to_string()
+        "1 file changed".to_string()
     } else {
-        format!("{count} Files Changed")
+        format!("{count} files changed")
     }
 }
 

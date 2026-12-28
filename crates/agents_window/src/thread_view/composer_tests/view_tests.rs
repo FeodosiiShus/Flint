@@ -8,47 +8,15 @@ use editor::Editor;
 use gpui::{Modifiers, MouseButton};
 use workspace::MultiWorkspace;
 
+mod helpers;
+
 use super::super::pulse::PULSE_STEP;
 use super::*;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Renders {
-    timeline: usize,
-    composer: usize,
-    inspector: usize,
-}
-
-fn renders(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Renders {
-    view.read_with(cx, |view, cx| Renders {
-        timeline: view.timeline.read(cx).renders,
-        composer: view.composer_area.read(cx).renders,
-        inspector: view
-            .inspector
-            .as_ref()
-            .map_or(0, |inspector| inspector.read(cx).renders),
-    })
-}
+use helpers::{renders, settle, steps_of_time};
 
 pub(super) fn show_inspector(view: &Entity<ThreadView>, cx: &mut VisualTestContext) {
     view.update_in(cx, |view, window, cx| view.show_panel(window, cx));
     cx.run_until_parked();
-}
-
-/// Draws until every part is kept from the frame before and the editors have hidden their
-/// scrollbars.
-fn settle(cx: &mut VisualTestContext) {
-    steps_of_time(cx, Duration::from_secs(1), 2);
-    for _ in 0..3 {
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.run_until_parked();
-    }
-}
-
-fn steps_of_time(cx: &mut VisualTestContext, step: Duration, count: usize) {
-    for _ in 0..count {
-        cx.executor().advance_clock(step);
-        cx.run_until_parked();
-    }
 }
 
 fn set_status(view: &Entity<ThreadView>, cx: &mut VisualTestContext, status: ThreadStatus) {
@@ -231,10 +199,23 @@ async fn running_icons_breathe_without_drawing_any_part_again(cx: &mut TestAppCo
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.children.upsert_kiro_child(
+                "main",
+                "child".into(),
+                Some("Inspect".into()),
+                None,
+                cx.background_executor().now(),
+            );
+            cx.notify();
+        });
+    });
     push_entries(
         &view,
         cx,
         vec![
+            ThreadEntry::Subagent("child".into()),
             read_tool(0, ToolCallStatus::Completed),
             read_tool(1, ToolCallStatus::InProgress),
         ],
@@ -252,8 +233,8 @@ async fn running_icons_breathe_without_drawing_any_part_again(cx: &mut TestAppCo
     settle(cx);
     assert_eq!(
         view.read_with(cx, |view, _| view.pulses.len()),
-        1,
-        "only the running tool's icon breathes"
+        2,
+        "the running tool and the subagent breathe"
     );
     let before = renders(&view, cx);
     let shell_before = view.read_with(cx, |view, _| view.renders);
@@ -263,7 +244,7 @@ async fn running_icons_breathe_without_drawing_any_part_again(cx: &mut TestAppCo
     let shell_after = view.read_with(cx, |view, _| view.renders);
     assert!(
         shell_after >= shell_before + 15,
-        "the icon is painted again for each step: {shell_before} {shell_after}"
+        "the icons are painted again for each step: {shell_before} {shell_after}"
     );
     assert_eq!(renders(&view, cx), before);
 
@@ -272,6 +253,13 @@ async fn running_icons_breathe_without_drawing_any_part_again(cx: &mut TestAppCo
             if let Some(ThreadEntry::Tool(tool)) = thread.entries.last_mut() {
                 tool.status = ToolCallStatus::Completed;
             }
+            assert!(thread.children.finish_kiro_child(
+                "child",
+                None,
+                None,
+                "cancelled",
+                cx.background_executor().now(),
+            ));
             thread.status = ThreadStatus::Idle;
             cx.notify();
         })
@@ -769,10 +757,10 @@ async fn typing_takes_the_error_of_a_form_away(cx: &mut TestAppContext) {
     cx.simulate_input("a");
     cx.simulate_keystrokes("enter");
     draw(cx);
-    assert_bounds(cx, "elicitation-error");
+    assert_bounds(cx, "INPUT_FIELD_ERROR");
     cx.simulate_input("b");
     draw(cx);
-    assert!(!has_bounds(cx, "elicitation-error"));
+    assert!(!has_bounds(cx, "INPUT_FIELD_ERROR"));
 }
 
 #[gpui::test]

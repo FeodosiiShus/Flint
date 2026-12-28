@@ -1,6 +1,6 @@
 use gpui::{App, Hsla, Pixels, Window, px};
 use theme::ActiveTheme as _;
-use ui::{GLASS_RADIUS_XLARGE, prelude::*, utils::TRAFFIC_LIGHT_PADDING};
+use ui::{GLASS_RADIUS_XLARGE, prelude::*};
 
 pub(crate) const COLUMN_WIDTH: Pixels = px(768.);
 pub(crate) const COLUMN_INSET: Pixels = px(16.);
@@ -14,43 +14,24 @@ pub(crate) const THUMBNAIL_HEIGHT: Pixels = px(80.);
 pub(crate) const THUMBNAIL_MAX_WIDTH: Pixels = px(144.);
 pub(crate) const ROUND_BUTTON_SIDE: Pixels = px(28.);
 /// How far the effort button moves over the empty end of the model button beside it.
-pub(crate) const EFFORT_PULL: Pixels = px(-4.);
+pub(crate) const EFFORT_PULL: Pixels = px(-6.);
 pub(crate) const HARNESS_ICON_GAP: Pixels = px(8.);
-/// From the sides of the plan's card to its header and steps, and the room above and below them.
-pub(crate) const PLAN_INSET: Pixels = px(16.);
-pub(crate) const PLAN_PADDING_TOP: Pixels = px(9.);
-pub(crate) const PLAN_PADDING_BOTTOM: Pixels = px(11.);
 pub(crate) const PLAN_ROW_HEIGHT: Pixels = px(28.);
-const QUESTION_PADDING: Pixels = px(16.);
-const QUESTION_PADDING_BOTTOM: Pixels = px(14.);
+const QUESTION_PADDING: Pixels = px(15.);
 const QUESTION_GAP: Pixels = px(12.);
-/// Between the plus button and the choice beside it.
-pub(crate) const PLUS_GAP: Pixels = px(6.);
+const QUESTION_FILL_OPACITY: f32 = 0.06;
 /// Between the text of a choice and its chevron.
 pub(crate) const CHEVRON_GAP: Pixels = px(6.);
-/// Between the context ring and the round button.
-pub(crate) const RING_GAP: Pixels = px(4.);
 /// Between an icon and its name in the line under the message field.
-pub(crate) const LOCATION_ICON_GAP: Pixels = px(5.);
+pub(crate) const LOCATION_ICON_GAP: Pixels = px(6.);
 /// The room the line under the message field of a conversation takes, less than the line is high,
 /// and the room below it. Together they put the line as close to the card and as far from the
 /// window's edge as the design has it.
 pub(crate) const FOOTER_ROOM: Pixels = px(18.);
 pub(crate) const FOOTER_BOTTOM: Pixels = px(15.);
 
-const DARK_LINK_LIGHTENING: f32 = 0.25;
 const DARK_COMPOSER_BORDER: f32 = 0.12;
 const LIGHT_COMPOSER_BORDER: f32 = 0.12;
-
-/// Links and "Review". On a dark theme lighter than its accent, which is too dim on these surfaces.
-pub(crate) fn link_color(cx: &App) -> Hsla {
-    let accent = cx.theme().colors().text_accent;
-    if cx.theme().appearance().is_light() {
-        accent
-    } else {
-        accent.blend(gpui::white().opacity(DARK_LINK_LIGHTENING))
-    }
-}
 
 /// The outline of the message field, which the theme's border colors are too dark for.
 pub(crate) fn composer_border(cx: &App) -> Hsla {
@@ -61,17 +42,23 @@ pub(crate) fn composer_border(cx: &App) -> Hsla {
     }
 }
 
-/// A question that waits for an answer: warm, so that it stands out from what only reports.
-pub(crate) fn question_card(cx: &App) -> Div {
+fn question_surface(cx: &App) -> Div {
     ui::raised_card(CARD_RADIUS, cx)
         .flex()
         .flex_col()
-        .px(QUESTION_PADDING)
-        .pt(QUESTION_PADDING)
-        .pb(QUESTION_PADDING_BOTTOM)
+        .p(QUESTION_PADDING)
         .gap(QUESTION_GAP)
+}
+
+/// A question that waits for an answer.
+pub(crate) fn question_card(cx: &App) -> Div {
+    question_surface(cx).border_color(composer_border(cx))
+}
+
+pub(crate) fn approval_card(cx: &App) -> Div {
+    question_surface(cx)
         .border_color(question_border())
-        .bg(ui::amber().opacity(0.06))
+        .bg(ui::amber().opacity(QUESTION_FILL_OPACITY))
 }
 
 /// The title of a question is as bright as the title of the conversation on a dark theme.
@@ -117,15 +104,6 @@ pub(crate) fn option_color(light: Color, cx: &App) -> Color {
     }
 }
 
-/// The line under what the turn does, which the theme's border colors are too dark for.
-pub(crate) fn strip_border(cx: &App) -> Hsla {
-    if cx.theme().appearance().is_light() {
-        cx.theme().colors().border_variant
-    } else {
-        composer_border(cx)
-    }
-}
-
 /// What people read and write in a conversation, brighter than the text around it in dark themes.
 pub(crate) fn message_color(cx: &App) -> Hsla {
     if cx.theme().appearance().is_light() {
@@ -151,11 +129,5 @@ pub(crate) fn column() -> Div {
 
 /// Where the contents of the title row start, to keep clear of the window's buttons.
 pub(crate) fn window_controls_inset(window: &Window) -> Pixels {
-    let hides_controls = window.is_fullscreen() || window.is_simple_fullscreen();
-    match PlatformStyle::platform() {
-        PlatformStyle::Mac if !hides_controls => px(TRAFFIC_LIGHT_PADDING),
-        PlatformStyle::Mac | PlatformStyle::Linux | PlatformStyle::Windows => {
-            ui::TITLE_ROW_EDGE_PADDING
-        }
-    }
+    platform_title_bar::title_bar_start_padding(window, false)
 }

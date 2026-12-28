@@ -9,17 +9,14 @@ const GUTTER_SEPARATOR_WIDTH: Pixels = px(1.);
 const LINE_NUMBER_FONT_SIZE_DELTA: Pixels = px(-1.);
 const MINIMUM_LINE_NUMBER_FONT_SIZE: Pixels = px(1.);
 
-/// Puts the numbers and the code where the design has them.
-const NUMBERS_SHIFT_IN_DESIGN: Pixels = px(3.);
-/// The fold arrows reach this far into the side bearing of the digits.
-const FOLDS_OVER_SIDE_BEARING: Pixels = px(2.);
 const LINE_NUMBER_AREA_MINIMUM_WIDTH: Pixels = px(14.);
 const GAP_AFTER_ANNOTATIONS: Pixels = px(5.);
 const GUTTER_ICON_WIDTH: Pixels = px(14.);
 const GUTTER_ICON_INSET: Pixels = px(2.);
 pub(crate) const ICON_AREA_WIDTH: Pixels = px(16.);
-pub(crate) const FOLD_ICON_WIDTH: Pixels = px(9.);
-const FOLD_AREA_WIDTH: Pixels = px(11.);
+pub(crate) const FOLD_ICON_WIDTH: Pixels = px(8.);
+const FOLD_AREA_WIDTH: Pixels = px(8.);
+const CHANGE_MARK_OFFSET_FROM_FOLD: Pixels = px(7.);
 const VCS_AREA_WIDTH: Pixels = px(8.);
 const GAP_AFTER_VCS_AREA: Pixels = px(1.);
 const VCS_MARKER_AREA_INSET: Pixels = px(1.);
@@ -52,8 +49,8 @@ impl GutterGaps {
             },
             UiDensity::Default | UiDensity::Comfortable => Self {
                 empty_annotation_area: px(4.),
-                before_line_numbers: px(4.),
-                after_line_numbers: Pixels::ZERO,
+                before_line_numbers: Pixels::ZERO,
+                after_line_numbers: px(1.),
                 after_icons: px(4.),
                 icons_before_numbers: true,
             },
@@ -112,9 +109,9 @@ impl GutterContent {
         let (line_numbers_x, line_numbers_end, icon_area_x, fold_area_x) =
             match self.line_numbers_width {
                 Some(width) if self.gaps.icons_before_numbers && self.icons => {
-                    let x = numbers_start + icon_width + NUMBERS_SHIFT_IN_DESIGN;
+                    let x = numbers_start + icon_width;
                     let end = x + width;
-                    let folds = end + self.gaps.after_line_numbers - FOLDS_OVER_SIDE_BEARING;
+                    let folds = end + self.gaps.after_line_numbers;
                     (x, end, numbers_start, folds)
                 }
                 Some(width) => {
@@ -135,8 +132,14 @@ impl GutterContent {
             fold_area_x
         };
 
-        let vcs_marker = vcs_marker_width
-            .map(|marker_width| (vcs_area_x + vcs_marker_inset(marker_width), marker_width));
+        let vcs_marker = vcs_marker_width.map(|marker_width| {
+            let x = if self.gaps.icons_before_numbers {
+                fold_area_x + CHANGE_MARK_OFFSET_FROM_FOLD
+            } else {
+                vcs_area_x + vcs_marker_inset(marker_width)
+            };
+            (x, marker_width)
+        });
         let separator_x = match vcs_marker {
             Some(_) => {
                 vcs_area_x + VCS_AREA_WIDTH + GAP_AFTER_VCS_AREA - SEPARATOR_OFFSET_FROM_GUTTER_END
@@ -373,8 +376,8 @@ mod tests {
                 line_numbers_end: px(16.),
                 icon_area_x: px(18.),
                 fold_area_x: px(36.),
-                vcs_marker_x: Some(px(50.)),
-                width: px(54.),
+                vcs_marker_x: Some(px(47.)),
+                width: px(51.),
                 text_margin: Some(px(2.)),
             },
             "2 px gap, 14 px numbers, 2 px gap, 16 px icons, 2 px gap, 11 px folds, \
@@ -393,16 +396,11 @@ mod tests {
         );
         assert_eq!(areas.icon_area_x, px(26.));
         assert_eq!(areas.fold_area_x, px(44.));
-        assert_eq!(areas.vcs_marker_x, Some(px(58.)));
-        assert_eq!(
-            areas.width - GUTTER_SEPARATOR_WIDTH,
-            px(61.),
-            "WebStorm's separator is at 62 because its icon area is 1 px wider"
-        );
+        assert_eq!(areas.vcs_marker_x, Some(px(55.)));
+        assert_eq!(areas.width - GUTTER_SEPARATOR_WIDTH, px(58.));
         assert_eq!(
             areas.text_margin.map(|margin| areas.width + margin),
-            Some(px(64.)),
-            "the code starts 3 px after the separator, WebStorm's starts at 65"
+            Some(px(61.)),
         );
     }
 
@@ -413,12 +411,12 @@ mod tests {
         assert_eq!(
             areas,
             GutterAreas {
-                line_numbers_x: px(31.),
-                line_numbers_end: px(53.),
-                icon_area_x: px(8.),
-                fold_area_x: px(51.),
-                vcs_marker_x: Some(px(65.)),
-                width: px(69.),
+                line_numbers_x: px(24.),
+                line_numbers_end: px(46.),
+                icon_area_x: px(4.),
+                fold_area_x: px(47.),
+                vcs_marker_x: Some(px(54.)),
+                width: px(62.),
                 text_margin: Some(px(2.)),
             }
         );
@@ -455,8 +453,8 @@ mod tests {
                 line_numbers_end: Pixels::ZERO,
                 icon_area_x: Pixels::ZERO,
                 fold_area_x: px(18.),
-                vcs_marker_x: Some(px(32.)),
-                width: px(36.),
+                vcs_marker_x: Some(px(29.)),
+                width: px(33.),
                 text_margin: Some(px(2.)),
             }
         );
@@ -474,7 +472,7 @@ mod tests {
             assert_eq!(areas.vcs_marker_x, None);
             assert_eq!(
                 areas.width,
-                px(48.),
+                px(45.),
                 "no VCS area is reserved when markers can never appear"
             );
         }
@@ -504,11 +502,7 @@ mod tests {
         }
         .layout();
 
-        assert_eq!(
-            areas.line_numbers_x,
-            px(72.),
-            "the annotations, their 5 px gap, a 4 px gap, the icon area and its 7 px gap come before the numbers"
-        );
+        assert_eq!(areas.line_numbers_x, px(65.));
     }
 
     #[test]
@@ -519,12 +513,8 @@ mod tests {
             "a 14 px icon starts 2 px into the icon area"
         );
         assert_eq!(gutter_button_x(px(18.), px(12.)), px(21.));
-        assert_eq!(
-            crease_toggle_x(px(36.), px(9.)),
-            px(36.),
-            "a 9 px fold icon starts at the folding area"
-        );
-        assert_eq!(crease_toggle_x(px(36.), px(14.)), px(33.5));
+        assert_eq!(crease_toggle_x(px(36.), px(8.)), px(36.));
+        assert_eq!(crease_toggle_x(px(36.), px(14.)), px(33.));
     }
 
     #[test]
@@ -618,10 +608,10 @@ mod tests {
         .layout();
         assert_eq!(
             areas.vcs_marker_x,
-            Some(px(48.)),
+            Some(px(45.)),
             "markers of 5 px and wider skip IntelliJ's extra 2 px inset"
         );
-        assert_eq!(areas.width, px(54.));
+        assert_eq!(areas.width, px(51.));
     }
 
     #[test]
@@ -749,8 +739,8 @@ mod tests {
             px(4.),
             "IntelliJ reserves no icon area without gutter icons, only the 2 px gaps after the numbers and after the icons"
         );
-        assert_eq!(areas.vcs_marker_x, Some(px(42.)));
-        assert_eq!(areas.width, px(46.));
+        assert_eq!(areas.vcs_marker_x, Some(px(39.)));
+        assert_eq!(areas.width, px(43.));
     }
 
     #[test]
@@ -761,8 +751,8 @@ mod tests {
         }
         .layout();
 
-        assert_eq!(areas.line_numbers_end, px(37.));
-        assert_eq!(areas.fold_area_x - areas.line_numbers_end, px(-2.));
+        assert_eq!(areas.line_numbers_end, px(30.));
+        assert_eq!(areas.fold_area_x - areas.line_numbers_end, px(1.));
     }
 
     #[test]
