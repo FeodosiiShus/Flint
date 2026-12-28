@@ -10,8 +10,7 @@ use gpui::{
     Window, div, hsla,
 };
 use ui::{
-    BackgroundImageArea, BackgroundImageTarget, ButtonLike, ContextMenu, KeyBinding, PopoverMenu,
-    SideTab, SidebarButton, Tooltip, background_image_layer, prelude::*,
+    ButtonLike, ContextMenu, KeyBinding, PopoverMenu, SideTab, SidebarButton, Tooltip, prelude::*,
 };
 
 /// `ToolWindow.Stripe.separatorColor` (`toolbar-border`): `transparent-white-30`, `#FFFFFF21`,
@@ -207,21 +206,14 @@ pub(crate) fn more_tool_windows_menu(
     menu
 }
 
-/// `⋯` after the tabs. It stands there while a tool window of the side is hidden. While the
-/// tabs only don't fit, it lies over their end, so that nothing moves to make room for it.
+/// `⋯` after the tabs, in a room of its own. It is drawn while a tool window of the side is
+/// hidden or the tabs don't fit.
 pub(crate) fn more_tool_windows_button(
     dock: Entity<Dock>,
     position_key: &'static str,
-    on_frame: bool,
     has_hidden: bool,
     tabs_scroll_handle: ScrollHandle,
-    cx: &App,
 ) -> impl IntoElement {
-    let background = if on_frame {
-        cx.theme().colors().background
-    } else {
-        cx.theme().colors().editor_background
-    };
     let menu_dock = dock;
     let button = PopoverMenu::new(("tool-window-more", menu_dock.entity_id()))
         .menu(move |window, cx| {
@@ -242,21 +234,6 @@ pub(crate) fn more_tool_windows_button(
     let slot = div()
         .flex_none()
         .debug_selector(move || format!("tool_window_more_{position_key}"))
-        .when(!has_hidden, |this| {
-            this.absolute()
-                .right_0()
-                .occlude()
-                .bg(background)
-                .when(!on_frame, |this| {
-                    this.child(background_image_layer(
-                        BackgroundImageTarget::EditorAndTools,
-                        BackgroundImageArea::Window,
-                        background,
-                        true,
-                        gpui::Corners::default(),
-                    ))
-                })
-        })
         .child(button);
     ShownIf {
         shown: Box::new(move || has_hidden || tabs_scroll_handle.max_offset().x > px(0.5)),

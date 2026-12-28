@@ -1395,6 +1395,36 @@ mod tests {
         (picker, cx)
     }
 
+    #[gpui::test]
+    fn a_long_folder_of_the_project_stays_on_its_own_two_lines(cx: &mut TestAppContext) {
+        init_test(cx);
+        let long = "a-folder-with-a-very-long-name-".repeat(6);
+        for width in [560., 1512.] {
+            let long = long.clone();
+            let (_, cx) = cx.add_window_view(move |window, cx| {
+                let mut folder = open_folder(0);
+                folder.name = long.clone().into();
+                folder.path = PathBuf::from(format!("/projects/{long}/{long}"));
+                let delegate = RecentProjectsDelegate::new(
+                    WeakEntity::new_invalid(),
+                    false,
+                    cx.focus_handle(),
+                    vec![folder, open_folder(1)],
+                    Vec::new(),
+                );
+                Picker::list(delegate, window, cx).list_measure_all()
+            });
+            cx.simulate_resize(gpui::size(px(width), px(600.)));
+            draw(cx);
+
+            for selector in ["open_folder_name_0", "open_folder_path_0"] {
+                let line = cx.debug_bounds(selector).expect("the folder is listed");
+                assert!(line.size.height <= px(22.), "{selector}, {width}: {line:?}");
+                assert!(line.right() <= px(width), "{selector}, {width}: {line:?}");
+            }
+        }
+    }
+
     fn scroll_to_and_select(
         picker: &Entity<Picker<RecentProjectsDelegate>>,
         cx: &mut VisualTestContext,

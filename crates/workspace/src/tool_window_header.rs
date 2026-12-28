@@ -20,6 +20,10 @@ const HEADER_ACTION_BUTTON_SIZE: Pixels = px(22.);
 const HEADER_ACTION_BUTTON_GAP: Pixels = px(2.);
 const HEADER_ACTION_ICON_SIZE: Pixels = px(16.);
 const HEADER_ACTION_ICON_MARGIN: Pixels = px(3.);
+/// What the shown window puts into the row keeps at least this, and scrolls beyond it.
+const HEADER_CONTENT_MIN_WIDTH: Pixels = px(120.);
+/// The room of `⋯`, which it has also while it isn't drawn, so that nothing lies under it.
+const MORE_SLOT_WIDTH: Pixels = px(22.);
 const CONTENT_SEPARATOR_HEIGHT: Pixels = px(16.);
 const CONTENT_SEPARATOR_LEFT_GAP: Pixels = px(16.);
 const CONTENT_SEPARATOR_RIGHT_GAP: Pixels = px(12.);
@@ -301,12 +305,13 @@ pub(crate) fn render_tool_window_header(
             h_flex()
                 .relative()
                 .flex_initial()
-                .min_w_0()
+                .min_w(MORE_SLOT_WIDTH)
                 .h_full()
                 .items_center()
                 .child(
                     h_flex()
                         .id(("tool-window-tabs", position as usize))
+                        .debug_selector(move || format!("tool_window_words_{position_key}"))
                         .flex_initial()
                         .min_w_0()
                         .h_full()
@@ -320,10 +325,8 @@ pub(crate) fn render_tool_window_header(
                 .child(more_tool_windows_button(
                     dock_entity.clone(),
                     position_key,
-                    position == DockPosition::Left,
                     has_hidden,
                     scroll_handle,
-                    cx,
                 )),
         )
         .map(|this| match header_content {
@@ -331,7 +334,8 @@ pub(crate) fn render_tool_window_header(
                 .child(
                     div()
                         .flex_none()
-                        .ml(CONTENT_SEPARATOR_LEFT_GAP)
+                        // Without a hidden window the room of `⋯` is already the gap.
+                        .when(has_hidden, |this| this.ml(CONTENT_SEPARATOR_LEFT_GAP))
                         .mr(CONTENT_SEPARATOR_RIGHT_GAP)
                         .w(px(1.))
                         .h(CONTENT_SEPARATOR_HEIGHT)
@@ -339,13 +343,14 @@ pub(crate) fn render_tool_window_header(
                 )
                 .child(
                     h_flex()
+                        .id(("tool-window-header-content", position as usize))
                         .debug_selector(move || {
                             format!("tool_window_header_content_{position_key}")
                         })
                         .flex_1()
-                        .min_w_0()
+                        .min_w(HEADER_CONTENT_MIN_WIDTH)
                         .h_full()
-                        .overflow_hidden()
+                        .overflow_x_scroll()
                         .child(content),
                 ),
             None => this.child(div().flex_1()),
