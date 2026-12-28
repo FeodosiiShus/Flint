@@ -493,6 +493,74 @@ fn set_close_button(cx: &mut App, show: settings::ShowCloseButton) {
     });
 }
 
+/// A locked file with an icon of its own, which the settings can turn off.
+struct LockedItem {
+    focus_handle: FocusHandle,
+}
+
+impl EventEmitter<()> for LockedItem {}
+
+impl Focusable for LockedItem {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for LockedItem {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().track_focus(&self.focus_handle)
+    }
+}
+
+impl crate::Item for LockedItem {
+    type Event = ();
+
+    fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
+        "locked.rs".into()
+    }
+
+    fn tab_width_text(&self, _: usize, _: &App) -> Option<SharedString> {
+        Some("locked.rs".into())
+    }
+
+    fn tab_icon(&self, _: &Window, cx: &App) -> Option<ui::Icon> {
+        <crate::item::ItemSettings as settings::Settings>::get_global(cx)
+            .file_icons
+            .then(|| ui::Icon::new(ui::IconName::File))
+    }
+
+    fn capability(&self, _: &App) -> language::Capability {
+        language::Capability::Read
+    }
+}
+
+#[gpui::test]
+async fn a_locked_tab_is_measured_again_when_file_icons_go(cx: &mut TestAppContext) {
+    use gpui::UpdateGlobal as _;
+
+    let (pane, cx) = open_pane(cx).await;
+    let set_file_icons = |cx: &mut App, shown: bool| {
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.tabs.get_or_insert_default().file_icons = Some(shown);
+            });
+        });
+    };
+    cx.update(|_, cx| set_file_icons(cx, true));
+    let item = cx.new(|cx| LockedItem {
+        focus_handle: cx.focus_handle(),
+    });
+    pane.update_in(cx, |pane, window, cx| {
+        pane.add_item(Box::new(item), true, true, None, window, cx)
+    });
+    settle_tab_widths(cx);
+    let with_icon = cx.update(|_, cx| tab_widths_of(&pane, cx)[0]);
+
+    let without_icon = first_frame_after(&pane, cx, |_, cx| set_file_icons(cx, false));
+
+    assert!(without_icon < with_icon, "{with_icon:?} {without_icon:?}");
+}
+
 #[gpui::test]
 async fn a_squeezed_tab_is_laid_out_once_a_frame(cx: &mut TestAppContext) {
     use super::super::tab_slot::layouts::{MEASURED, PLACED};
