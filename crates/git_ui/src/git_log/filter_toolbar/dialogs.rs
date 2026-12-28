@@ -284,7 +284,7 @@ impl DatePeriodDialog {
         let create_input = |value: Option<i64>, window: &mut Window, cx: &mut Context<Self>| {
             let text = log_dates::format_date(value.unwrap_or(now)).to_string();
             cx.new(|cx| {
-                let input = InputField::new(window, cx, "");
+                let input = InputField::new(window, cx, "").label_min_width(px(0.));
                 input.set_text(&text, window, cx);
                 input
             })
@@ -392,7 +392,13 @@ impl DatePeriodDialog {
                         }),
                 ),
             )
-            .child(div().flex_1().min_w_0().child(input.clone()))
+            .child(
+                div()
+                    .debug_selector(move || format!("{id}-field"))
+                    .flex_1()
+                    .min_w_0()
+                    .child(input.clone()),
+            )
     }
 }
 
