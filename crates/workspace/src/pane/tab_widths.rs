@@ -20,6 +20,8 @@ pub(super) fn tab_slot(tab: impl IntoElement, shrink_floor: Option<Pixels>) -> D
         Some(floor) => div().min_w(floor),
         None => div().flex_none(),
     }
+    // A name longer than the whole row is cut off, so that the cross stays in view.
+    .max_w_full()
     .child(tab)
 }
 

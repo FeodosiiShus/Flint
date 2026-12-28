@@ -24,7 +24,7 @@ use crate::{
     },
     move_item,
     notifications::NotifyResultExt,
-    shows_as_unsaved,
+    prompt_detail, shows_as_unsaved,
     tab_context_menu::{
         TAB_BAR_MORE_MENU_TOOLTIP, build_tab_bar_more_menu, build_tab_context_menu,
     },
@@ -71,12 +71,7 @@ use ui::{
     has_any_background_image, has_background_image, prelude::*, right_click_menu,
 };
 use util::{
-    ResultExt, debug_panic,
-    markdown::{MarkdownInlineCode, markdown_detail},
-    maybe,
-    paths::PathStyle,
-    serde::default_true,
-    truncate_and_remove_front,
+    ResultExt, debug_panic, maybe, paths::PathStyle, serde::default_true, truncate_and_remove_front,
 };
 
 /// A selected entry in e.g. project panel.
@@ -2542,7 +2537,13 @@ impl Pane {
                     let answer_task = pane.update_in(cx, |pane, window, cx| {
                         if pane.save_modals_spawned.insert(item_id) {
                             pane.activate_item(item_ix, true, true, window, cx);
-                            let prompt = dirty_message_for(item.project_path(cx), path_style);
+                            let system_prompts =
+                                WorkspaceSettings::get_global(cx).use_system_prompts;
+                            let prompt = dirty_message_for(
+                                item.project_path(cx),
+                                path_style,
+                                system_prompts,
+                            );
                             Some(window.prompt(
                                 PromptLevel::Warning,
                                 &prompt,
@@ -5059,7 +5060,11 @@ impl NavHistoryState {
     }
 }
 
-fn dirty_message_for(buffer_path: Option<ProjectPath>, path_style: PathStyle) -> String {
+fn dirty_message_for(
+    buffer_path: Option<ProjectPath>,
+    path_style: PathStyle,
+    system_prompts: bool,
+) -> String {
     let path = buffer_path.as_ref().and_then(|p| {
         let path = p.path.display(path_style);
         if path.is_empty() { None } else { Some(path) }
@@ -5067,10 +5072,11 @@ fn dirty_message_for(buffer_path: Option<ProjectPath>, path_style: PathStyle) ->
     match path {
         Some(path) => {
             let path = truncate_and_remove_front(&path, 80);
-            markdown_detail(format!(
-                "{} contains unsaved edits. Do you want to save it?",
-                MarkdownInlineCode(path.as_str())
-            ))
+            prompt_detail::question_about(
+                &path,
+                "contains unsaved edits. Do you want to save it?",
+                system_prompts,
+            )
         }
         None => "This buffer contains unsaved edits. Do you want to save it?".to_string(),
     }
@@ -11324,11 +11330,17 @@ mod tests {
             path: util::rel_path::rel_path("dir/__init__.py").into(),
         };
         assert_eq!(
-            dirty_message_for(Some(project_path), PathStyle::Unix),
-            markdown_detail("`dir/__init__.py` contains unsaved edits. Do you want to save it?")
+            dirty_message_for(Some(project_path.clone()), PathStyle::Unix, false),
+            util::markdown::markdown_detail(
+                "`dir/__init__.py` contains unsaved edits. Do you want to save it?"
+            )
         );
         assert_eq!(
-            dirty_message_for(None, PathStyle::Unix),
+            dirty_message_for(Some(project_path), PathStyle::Unix, true),
+            "dir/__init__.py contains unsaved edits. Do you want to save it?"
+        );
+        assert_eq!(
+            dirty_message_for(None, PathStyle::Unix, false),
             "This buffer contains unsaved edits. Do you want to save it?"
         );
     }

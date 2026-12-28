@@ -477,6 +477,25 @@ async fn a_right_click_on_a_tab_shows_where_its_window_can_go(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn the_menu_of_a_tool_window_tab_is_not_covered_by_its_tooltip(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(&DESIGN_PANELS, cx).await;
+    open(&setup, DockPosition::Left, cx);
+    let tab = bounds(cx, "tool_window_tab_left_0").center();
+    cx.simulate_mouse_move(tab, None, Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    bounds(cx, "SURFACE-Tooltip");
+
+    right_click(cx, "tool_window_tab_left_0");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+
+    assert_eq!(cx.debug_bounds("SURFACE-Tooltip"), None);
+}
+
+#[gpui::test]
 async fn the_row_menu_has_what_the_header_buttons_did(cx: &mut TestAppContext) {
     let (setup, cx) = setup(&DESIGN_PANELS, cx).await;
     open(&setup, DockPosition::Bottom, cx);

@@ -297,6 +297,21 @@ async fn forty_file_tabs_shrink_to_the_floor_but_a_short_one_keeps_its_width(
 }
 
 #[gpui::test]
+async fn an_open_tab_wider_than_its_row_cuts_the_name_and_keeps_its_cross(cx: &mut TestAppContext) {
+    let (pane, cx) = open_pane(cx).await;
+    add_named_item(&pane, &LONG_NAME.repeat(2), false, cx);
+    let width = px(400.);
+    cx.simulate_resize(size(width, px(600.)));
+    settle_tab_widths(cx);
+    move_away(cx);
+
+    let tab = drawn(cx, "TAB-0".to_string());
+    let close = cross(cx);
+    assert!(tab.right() <= width, "{tab:?}");
+    assert!(close.right() <= tab.right(), "{close:?} {tab:?}");
+}
+
+#[gpui::test]
 async fn the_menu_of_a_tab_is_not_covered_by_its_tooltip(cx: &mut TestAppContext) {
     let (pane, cx) = open_pane(cx).await;
     add_named_item(&pane, "a.rs", false, cx);
