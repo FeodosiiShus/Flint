@@ -904,7 +904,7 @@ impl Pane {
 
     /// A zoomed panel shows no tool window header, so its pane keeps its own tab bar then.
     pub(crate) fn shows_tab_bar_in_tool_window_header(&self) -> bool {
-        self.tab_bar_in_tool_window_header && !self.zoomed
+        self.tab_bar_in_tool_window_header
     }
 
     /// `None` while there is nothing to switch between.

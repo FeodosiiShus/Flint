@@ -184,7 +184,11 @@ impl Render for MigrationBanner {
                 Banner::new()
                     .severity(Severity::Warning)
                     .when_some(self.text.clone(), |banner, text| {
-                        banner.child(Label::new(text))
+                        banner.child(
+                            div()
+                                .debug_selector(|| "MIGRATION_TEXT".into())
+                                .child(Label::new(text)),
+                        )
                     })
                     .action_slot(
                         div().debug_selector(|| "BACKUP_AND_MIGRATE".into()).child(
