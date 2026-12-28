@@ -1272,8 +1272,10 @@ impl ComposerArea {
             .items_center()
             .gap(CONTROL_GAP)
             .children(left_options);
+        // The model has the long name, so it is cut before a mode such as "Auto" loses letters.
         let right_options = h_flex()
-            .min_w_0()
+            .min_w(MIN_OPTION_WIDTH.to_pixels(rem_size) * right_options.len() as f32)
+            .flex_shrink(1000.)
             .items_center()
             .gap(CONTROL_GAP)
             .children(right_options);
