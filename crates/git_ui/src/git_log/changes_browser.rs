@@ -1048,8 +1048,7 @@ impl ChangesBrowser {
                 Label::new(name.clone())
                     .single_line()
                     .color(change_color(change.kind))
-                    .truncate()
-                    .flex_none(),
+                    .truncate(),
                 parent_path.clone(),
             ),
             NodeKind::Tag { label, .. } => (
@@ -1057,6 +1056,12 @@ impl ChangesBrowser {
                 Label::new(label.clone()).single_line(),
                 row.count_text.clone(),
             ),
+        };
+        let full_name = match &row.kind {
+            NodeKind::Change { change, .. } => {
+                Some(SharedString::from(change.path.as_unix_str().to_string()))
+            }
+            NodeKind::Directory { .. } | NodeKind::Tag { .. } => None,
         };
         let left_id = row.id.clone();
         let right_id = row.id.clone();
@@ -1069,14 +1074,22 @@ impl ChangesBrowser {
             .toggle_state(selected)
             .focused(keyboard_focus)
             .when_some(icon, |this, icon| this.start_slot(icon))
-            .child(label)
+            .child(
+                div()
+                    .debug_selector(|| "git-log-changes-name".into())
+                    .min_w_0()
+                    .child(label),
+            )
             .when_some(extra, |this, text| {
+                // Takes only what the name leaves, so the path gives way first.
                 this.child(
-                    Label::new(text)
-                        .size(LabelSize::Small)
-                        .single_line()
-                        .color(Color::Placeholder)
-                        .truncate(),
+                    div().flex_1().min_w_0().child(
+                        Label::new(text)
+                            .size(LabelSize::Small)
+                            .single_line()
+                            .color(Color::Placeholder)
+                            .truncate(),
+                    ),
                 )
             })
             .when(row.has_children, |this| {
@@ -1097,6 +1110,9 @@ impl ChangesBrowser {
             })
             .w_full()
             .cursor_pointer()
+            .when_some(full_name, |this, full_name| {
+                this.tooltip(Tooltip::text(full_name))
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
