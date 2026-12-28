@@ -179,10 +179,7 @@ impl LayoutFixingMatcher {
     }
 
     fn uses_main(&self, main_fragments: &Option<Vec<Range<usize>>>) -> bool {
-        self.fallback.is_none()
-            || main_fragments
-                .as_ref()
-                .is_some_and(|fragments| !fragments.is_empty())
+        self.fallback.is_none() || main_fragments.as_ref().is_some_and(|f| !f.is_empty())
     }
 
     fn match_fragments(&self, name: &[char]) -> Option<Vec<Range<usize>>> {
@@ -201,15 +198,13 @@ impl LayoutFixingMatcher {
         value_start_case_match: bool,
         fragments: Option<&[Range<usize>]>,
     ) -> i32 {
-        let main_fragments = self.main.match_fragments(name);
-        match &self.fallback {
-            Some(fallback) if !self.uses_main(&main_fragments) => {
-                fallback.matching_degree(name, value_start_case_match, fragments)
-            }
-            _ => self
-                .main
-                .matching_degree(name, value_start_case_match, fragments),
+        if let Some(fallback) = &self.fallback
+            && !self.uses_main(&self.main.match_fragments(name))
+        {
+            return fallback.matching_degree(name, value_start_case_match, fragments);
         }
+        self.main
+            .matching_degree(name, value_start_case_match, fragments)
     }
 }
 

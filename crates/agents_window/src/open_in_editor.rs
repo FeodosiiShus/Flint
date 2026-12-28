@@ -8,8 +8,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use fs::Fs;
+use futures::{StreamExt as _, channel::mpsc, stream};
 use gpui::{
-    AnyWindowHandle, App, AsyncWindowContext, PromptLevel, Task, TaskExt as _, Window, WindowHandle,
+    AnyWindowHandle, App, AsyncApp, AsyncWindowContext, Entity, PromptLevel, Task, TaskExt as _,
+    Window, WindowHandle,
+};
+use project::{
+    ProjectPath,
+    git_store::{GitStore, GitStoreEvent},
 };
 use workspace::{
     AppState, MultiWorkspace, OpenOptions, OpenResult, invalid_item_view::InvalidItemView,
@@ -43,6 +49,86 @@ pub(crate) fn show_file_in_editor(path: PathBuf, window: &Window, cx: &mut App) 
 /// Like [`show_in_editor`], for a folder that may be gone.
 pub(crate) fn show_folder_in_editor(path: PathBuf, window: &Window, cx: &mut App) {
     show_existing_in_editor(path, FOLDER_IS_MISSING, window, cx);
+}
+
+pub(crate) fn show_uncommitted_changes(path: PathBuf, window: &Window, cx: &mut App) {
+    let message = format!("Could not open uncommitted changes in {}", path.display());
+    let agents_window = window.window_handle();
+    let open = open_paths(vec![path.clone()], false, cx);
+    cx.spawn(async move |cx| -> Result<()> {
+        let OpenResult {
+            window: editor_window,
+            workspace,
+            ..
+        } = open.await?;
+        let project = cx.update(|cx| workspace.read(cx).project().clone());
+        let project_path = cx
+            .update(|cx| project.read(cx).find_project_path(&path, cx))
+            .with_context(|| format!("Flint could not find {} in the editor", path.display()))?;
+        let git_store = cx.update(|cx| project.read(cx).git_store().clone());
+        let scan_complete = cx
+            .update(|cx| {
+                let (worktree, _) = project.read(cx).find_worktree(&path, cx)?;
+                Some(worktree.read(cx).as_local()?.scan_complete())
+            })
+            .with_context(|| format!("{} is not a local folder", path.display()))?;
+        if !wait_for_repository(&git_store, &path, &project_path, scan_complete, cx).await {
+            bail!("{} is not in a Git repository", path.display());
+        }
+        cx.update(|cx| -> Result<()> {
+            git_store.update(cx, |git_store, cx| {
+                git_store.set_active_repo_for_path(&project_path, cx);
+            });
+            editor_window.update(cx, |_, window, cx| {
+                show_editor_window(window, agents_window, cx);
+                window.refresh();
+                window.on_next_frame(|window, _| {
+                    window.on_next_frame(|window, cx| {
+                        window.dispatch_action(
+                            Box::new(zed_actions::git::ViewUncommittedChanges),
+                            cx,
+                        );
+                    });
+                });
+            })?;
+            Ok(())
+        })?;
+        anyhow::Ok(())
+    })
+    .detach_and_prompt_err(&message, window, cx, |_, _, _| None);
+}
+
+async fn wait_for_repository(
+    git_store: &Entity<GitStore>,
+    path: &Path,
+    project_path: &ProjectPath,
+    scan_complete: impl Future<Output = ()>,
+    cx: &mut AsyncApp,
+) -> bool {
+    let (changes_tx, changes) = mpsc::unbounded();
+    let _subscription = cx.subscribe(git_store, move |_, event: &GitStoreEvent, _| {
+        if matches!(
+            event,
+            GitStoreEvent::RepositoryAdded | GitStoreEvent::RepositoryUpdated(..)
+        ) {
+            changes_tx.unbounded_send(()).ok();
+        }
+    });
+    let mut changes = stream::iter([()])
+        .chain(changes)
+        .take_until(Box::pin(scan_complete));
+    loop {
+        let is_scanning = changes.next().await.is_some();
+        let is_known = git_store.update(cx, |git_store, cx| {
+            git_store.activate_parked_repositories_for_path(path, cx);
+            git_store
+                .repository_and_path_for_project_path(project_path, cx)
+                .is_some()
+        });
+        if is_known || !is_scanning {
+            return is_known;
+        }
+    }
 }
 
 /// The editor opens an empty document in the place of what is missing, and saving that would

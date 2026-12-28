@@ -1309,8 +1309,6 @@ impl Element for TerminalElement {
                     )
                 };
 
-                let search_matches = self.terminal.read(cx).matches.clone();
-
                 let background_color = theme.colors().terminal_background;
 
                 let (hover_tooltip, hover_match) = self.terminal.update(cx, |terminal, cx| {
@@ -1349,6 +1347,7 @@ impl Element for TerminalElement {
                     element
                 });
 
+                let terminal = self.terminal.read(cx);
                 let Content {
                     cells,
                     display_offset,
@@ -1356,13 +1355,13 @@ impl Element for TerminalElement {
                     selection,
                     cursor,
                     ..
-                } = &self.terminal.read(cx).last_content;
+                } = &terminal.last_content;
                 let display_offset = *display_offset;
 
                 // searches, highlights to a single range representations
                 let mut relative_highlighted_ranges = Vec::new();
-                for search_match in search_matches {
-                    relative_highlighted_ranges.push((search_match, match_color))
+                for search_match in crate::viewport_matches(&terminal) {
+                    relative_highlighted_ranges.push((*search_match, match_color))
                 }
                 if let Some(selection) = selection {
                     relative_highlighted_ranges

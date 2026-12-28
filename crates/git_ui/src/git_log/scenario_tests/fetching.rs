@@ -72,3 +72,31 @@ async fn external_git_checkout_moves_the_mark_of_the_current_branch(cx: &mut Tes
         })
         .await;
 }
+
+#[gpui::test]
+async fn external_git_checkout_in_a_linked_worktree_moves_the_mark_of_the_current_branch(
+    cx: &mut TestAppContext,
+) {
+    let sandbox = Sandbox::new(cx);
+    let history = branched_history(&sandbox);
+    let linked = sandbox.root.join("linked");
+    let linked_text = linked.to_str().expect("the temporary path is UTF-8");
+    git(
+        &history.repository,
+        &["worktree", "add", "-q", "-b", "linked", linked_text, "main"],
+    );
+    let mut scenario = Scenario::open(cx, sandbox, &[&linked]).await;
+    scenario.center_of("BRANCH_ROW-refs/heads/linked").await;
+    scenario
+        .wait_for("the mark of linked", |scenario| {
+            marked_as_current(scenario) == ["refs/heads/linked"]
+        })
+        .await;
+
+    git(&linked, &["checkout", "-q", "-b", "made-outside"]);
+    scenario
+        .wait_for("the mark of the new branch", |scenario| {
+            marked_as_current(scenario) == ["refs/heads/made-outside"]
+        })
+        .await;
+}

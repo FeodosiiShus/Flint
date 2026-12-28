@@ -141,10 +141,8 @@ async fn the_changed_files_are_those_of_omp_and_all_its_subagents(cx: &mut TestA
         "omp sends no texts with an edit of a large file"
     );
 
-    session.keep_text("created", "fn new() {}\n").await;
     session.keep_text("gone", "old\n").await;
     session.keep_text("same", "kept\n").await;
-    session.keep_text("scratch", "print()\n").await;
     for (tool, path, change) in [
         (
             "edit",
@@ -154,7 +152,7 @@ async fn the_changed_files_are_those_of_omp_and_all_its_subagents(cx: &mut TestA
         (
             "write",
             "/code/app/new.rs",
-            json!({"base": null, "edit": "created"}),
+            json!({"base": null, "edit": [[0, 0, ["fn new() {}", ""]]]}),
         ),
         (
             "bash",
@@ -174,12 +172,12 @@ async fn the_changed_files_are_those_of_omp_and_all_its_subagents(cx: &mut TestA
         (
             "bash",
             "/tmp/scratch.py",
-            json!({"base": null, "edit": "scratch"}),
+            json!({"base": null, "edit": [[0, 0, ["print()", ""]]]}),
         ),
         (
             "write",
             "/code/other/notes.md",
-            json!({"base": null, "edit": "scratch"}),
+            json!({"base": null, "edit": [[0, 0, ["print()", ""]]]}),
         ),
         (
             "edit",
@@ -416,17 +414,210 @@ fn hunks_replace_lines_and_reject_a_text_they_do_not_fit() {
         )
     };
     assert_eq!(
-        with_hunks("a\nb\nc\nd", &[hunk(0, 1, &["A"]), hunk(3, 1, &["D", "E"])]).as_deref(),
-        Some("A\nb\nc\nD\nE")
+        with_hunks(
+            Some("a\nb\nc\nd"),
+            &[hunk(0, 1, &["A"]), hunk(3, 1, &["D", "E"])]
+        ),
+        Some(Some("A\nb\nc\nD\nE".to_string()))
     );
     assert_eq!(
-        with_hunks("", &[hunk(0, 0, &["a", ""])]).as_deref(),
-        Some("a\n")
+        with_hunks(None, &[hunk(0, 0, &["a", ""])]),
+        Some(Some("a\n".to_string()))
     );
-    assert_eq!(with_hunks("a\nb", &[hunk(0, 2, &[])]).as_deref(), Some(""));
-    assert_eq!(with_hunks("a", &[hunk(3, 1, &["x"])]), None);
+    assert_eq!(with_hunks(Some("a\nb"), &[hunk(0, 2, &[])]), Some(None));
+    assert_eq!(with_hunks(Some("a"), &[hunk(3, 1, &["x"])]), None);
     assert_eq!(
-        with_hunks("a\nb\nc", &[hunk(2, 1, &["x"]), hunk(0, 1, &["y"])]),
+        with_hunks(Some("a\nb\nc"), &[hunk(2, 1, &["x"]), hunk(0, 1, &["y"])]),
         None
     );
+    assert_eq!(
+        with_hunks(None, &[hunk(0, 0, &[""])]),
+        Some(Some(String::new()))
+    );
+    assert_eq!(with_hunks(Some(""), &[hunk(0, 1, &[])]), Some(None));
+}
+
+#[gpui::test]
+async fn large_blob_edit_and_gap_chain_replay_as_line_hunks(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    let mut session = Session::new(&launcher, cx).await;
+    let fs = session.fs.clone();
+    thread.update(cx, |thread, _| thread.fs = Some(fs));
+    let path = "/code/app/large.rs";
+    let prefix = "top one\ntop two\ntop three\n";
+    let suffix = "bottom one\nbottom two\n";
+    let old_text = format!("{prefix}old target line\n{suffix}");
+    let long_lines = [
+        format!("added one {}", "a".repeat(1_500)),
+        format!("added two {}", "b".repeat(1_500)),
+        format!("added three {}", "c".repeat(1_500)),
+    ];
+    let edit_delta = json!([[3, 1, long_lines.clone()]]);
+    let edit_json = serde_json::to_string(&edit_delta).unwrap();
+    assert!(edit_json.len() > 4096);
+    session.keep_text("base-blob", &old_text).await;
+    session.keep_text("edit-blob", &edit_json).await;
+    session
+        .record(
+            MAIN,
+            "edit",
+            path,
+            json!({"base": "base-blob", "edit": "edit-blob"}),
+        )
+        .await;
+    finish_tool(&launcher, "blob", "edit", json!([]));
+    let after_edit = format!(
+        "{prefix}{}\n{}\n{}\n{suffix}",
+        long_lines[0], long_lines[1], long_lines[2]
+    );
+    assert_eq!(
+        changes(&thread, cx),
+        [(path.to_string(), Some(old_text.clone()), after_edit.clone())]
+    );
+    thread.read_with(cx, |thread, _| {
+        let diff = &thread.changed_diffs()[0];
+        assert_eq!(diff.file.old_text.as_deref(), Some(old_text.as_str()));
+        assert_eq!(diff.file.new_text, after_edit);
+        assert_eq!((diff.added, diff.removed), (3, 1));
+    });
+
+    let gap_lines = [
+        format!("gap one {}", "d".repeat(1_500)),
+        format!("gap two {}", "e".repeat(1_500)),
+        format!("gap three {}", "f".repeat(1_500)),
+    ];
+    let gap_delta = json!([[6, 1, gap_lines.clone()]]);
+    let gap_json = serde_json::to_string(&gap_delta).unwrap();
+    assert!(gap_json.len() > 4096);
+    session.keep_text("gap-blob", &gap_json).await;
+    let follow_up = "follow up line".to_string();
+    session
+        .record(
+            MAIN,
+            "edit",
+            path,
+            json!({"gap": "gap-blob", "edit": [[8, 1, [follow_up.clone()]]]}),
+        )
+        .await;
+    finish_tool(&launcher, "gap", "edit", json!([]));
+    let final_text = format!(
+        "{prefix}{}\n{}\n{}\n{}\n{}\n{}\nbottom two\n",
+        long_lines[0], long_lines[1], long_lines[2], gap_lines[0], gap_lines[1], follow_up
+    );
+    assert_eq!(
+        changes(&thread, cx),
+        [(path.to_string(), Some(old_text.clone()), final_text.clone())]
+    );
+    thread.read_with(cx, |thread, _| {
+        let diff = &thread.changed_diffs()[0];
+        assert_eq!(diff.file.old_text.as_deref(), Some(old_text.as_str()));
+        assert_eq!(diff.file.new_text, final_text);
+        assert_eq!((diff.added, diff.removed), (6, 2));
+    });
+}
+
+#[gpui::test]
+async fn json_base_absent_empty_and_deleted_files_keep_their_texts(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    let mut session = Session::new(&launcher, cx).await;
+    let fs = session.fs.clone();
+    thread.update(cx, |thread, _| thread.fs = Some(fs));
+    let json_path = "/code/app/config.json";
+    let old_json = "{\n  \"value\": 1\n}\n";
+    session.keep_text("base-json", old_json).await;
+    session
+        .record(
+            MAIN,
+            "edit",
+            json_path,
+            json!({"base": "base-json", "edit": [[1, 1, ["  \"value\": 2"]]]}),
+        )
+        .await;
+    let empty_path = "/code/app/empty.rs";
+    session
+        .record(
+            MAIN,
+            "write",
+            empty_path,
+            json!({"base": null, "edit": [[0, 0, [""]]]}),
+        )
+        .await;
+    let deleted_path = "/code/app/deleted.rs";
+    session.keep_text("base-gone", "gone\n").await;
+    session
+        .record(
+            MAIN,
+            "edit",
+            deleted_path,
+            json!({"base": "base-gone", "edit": [[0, 2, []]]}),
+        )
+        .await;
+    let empty_deleted_path = "/code/app/empty-deleted.rs";
+    session.keep_text("base-empty", "").await;
+    session
+        .record(
+            MAIN,
+            "edit",
+            empty_deleted_path,
+            json!({"base": "base-empty", "edit": [[0, 1, []]]}),
+        )
+        .await;
+    finish_tool(&launcher, "small", "edit", json!([]));
+    assert_eq!(
+        changes(&thread, cx),
+        [
+            (
+                json_path.to_string(),
+                Some(old_json.to_string()),
+                "{\n  \"value\": 2\n}\n".to_string()
+            ),
+            (empty_path.to_string(), None, String::new()),
+            (
+                deleted_path.to_string(),
+                Some("gone\n".to_string()),
+                String::new()
+            ),
+            (
+                empty_deleted_path.to_string(),
+                Some(String::new()),
+                String::new()
+            ),
+        ]
+    );
+}
+
+#[gpui::test]
+async fn malformed_missing_and_unfitting_deltas_are_not_shown_as_text(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    let mut session = Session::new(&launcher, cx).await;
+    let fs = session.fs.clone();
+    thread.update(cx, |thread, _| thread.fs = Some(fs));
+    session.keep_text("corrupt-blob", "{not json").await;
+    session.keep_text("wrong-blob", "{\"line\": 1}").await;
+    for (path, change) in [
+        (
+            "/code/app/corrupt.rs",
+            json!({"base": null, "edit": "corrupt-blob"}),
+        ),
+        (
+            "/code/app/wrong.rs",
+            json!({"base": null, "edit": "wrong-blob"}),
+        ),
+        (
+            "/code/app/missing.rs",
+            json!({"base": null, "edit": "missing-blob"}),
+        ),
+        ("/code/app/no-edit.rs", json!({"base": null})),
+        (
+            "/code/app/no-fit.rs",
+            json!({"base": null, "edit": [[3, 1, ["x"]]]}),
+        ),
+    ] {
+        session.record("Editor", "write", path, change).await;
+    }
+    finish_tool(&launcher, "bad", "edit", json!([]));
+    assert_eq!(changes(&thread, cx), []);
 }

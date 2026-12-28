@@ -8,6 +8,7 @@ pub mod diff_buffer_list;
 mod forced_checkout;
 pub mod git_traversal;
 pub mod job_debug_queue;
+mod parked_repositories;
 pub mod pending_op;
 mod recent_edits;
 mod remote_reset;
@@ -3548,51 +3549,6 @@ impl GitStore {
             id
         });
         self.activate_parked_repositories_under(&repository.work_directory_abs_path, cx);
-    }
-
-    fn activate_parked_repositories_under(
-        &mut self,
-        work_directory_abs_path: &Path,
-        cx: &mut Context<Self>,
-    ) {
-        self.activate_parked_repositories(
-            |parked| {
-                parked
-                    .work_directory_abs_path
-                    .starts_with(work_directory_abs_path)
-            },
-            cx,
-        );
-    }
-
-    #[cfg(feature = "test-support")]
-    pub fn parked_repositories(&self) -> &[ParkedRepository] {
-        &self.parked_repositories
-    }
-
-    #[cfg(feature = "test-support")]
-    pub fn activate_all_parked_repositories(&mut self, cx: &mut Context<Self>) {
-        self.activate_parked_repositories(|_| true, cx);
-    }
-
-    fn activate_parked_repositories_for_buffer(
-        &mut self,
-        buffer: &Entity<Buffer>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.parked_repositories.is_empty() {
-            return;
-        }
-        if let Some(abs_path) = buffer
-            .read(cx)
-            .project_path(cx)
-            .and_then(|project_path| self.worktree_store.read(cx).absolutize(&project_path, cx))
-        {
-            self.activate_parked_repositories(
-                |parked| abs_path.starts_with(&parked.work_directory_abs_path),
-                cx,
-            );
-        }
     }
 
     fn on_trusted_worktrees_event(

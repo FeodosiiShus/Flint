@@ -1282,7 +1282,7 @@ impl TerminalBuilder {
                     }
                 };
 
-                let pty_info = PtyProcessInfo::new(ProcessIdGetter::from(&pty));
+                let pid_getter = ProcessIdGetter::from(&pty);
 
                 //And connect them together
                 let pty_tx =
@@ -1291,7 +1291,7 @@ impl TerminalBuilder {
                 (
                     TerminalType::Pty {
                         resources: PtyResources::Active(pty_tx),
-                        info: Arc::new(pty_info),
+                        info: Arc::new(PtyProcessInfo::new(pid_getter)),
                     },
                     None,
                 )

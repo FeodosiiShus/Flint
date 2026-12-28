@@ -232,6 +232,7 @@ impl Inspector {
 
     pub(super) fn render_changes(&self, cx: &mut Context<Self>) -> AnyElement {
         let counts = self.total_line_counts();
+        let directory = self.directory.clone();
         let header = h_flex()
             .debug_selector(|| "inspector-changes-header".into())
             .w_full()
@@ -246,15 +247,25 @@ impl Inspector {
                     .size(LabelSize::Default)
                     .color(Color::Muted),
             )
-            .children(counts.map(|(added, removed)| line_counts(added, removed)));
+            .children(counts.map(|(added, removed)| line_counts(added, removed)))
+            .child(div().flex_1())
+            .child(named(
+                "inspector-worktree-changes",
+                Button::new("inspector-worktree-changes", "Uncommitted Changes")
+                    .style(ButtonStyle::Ghost)
+                    .color(Color::Muted)
+                    .on_click(move |_, window, cx| {
+                        open_in_editor::show_uncommitted_changes(directory.clone(), window, cx);
+                    }),
+            ));
 
         let changes = if self.changes.is_empty() {
             div()
                 .debug_selector(|| "inspector-changes-empty".into())
                 .size_full()
                 .child(
-                    EmptyState::new(IconName::FileDiff, "No changes")
-                        .detail("Changed files show here until you commit them."),
+                    EmptyState::new(IconName::FileDiff, "No changes in this session")
+                        .detail("Files changed by the agent show here until they are committed."),
                 )
                 .into_any_element()
         } else {

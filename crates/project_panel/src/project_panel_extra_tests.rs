@@ -2606,7 +2606,7 @@ async fn pasting_two_same_named_files_keeps_both(cx: &mut TestAppContext) {
     let second = selected_for(&panel, "b/notes.txt", cx);
     panel.update_in(cx, |panel, window, cx| {
         panel.selection = Some(second);
-        panel.marked_entries = vec![first, second];
+        panel.marked_entries = vec![first, second].into();
         panel.copy(&Copy, window, cx);
         panel.marked_entries.clear();
     });
