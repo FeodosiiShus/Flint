@@ -186,7 +186,7 @@ impl RedistributableColumnsState {
     }
 
     pub fn set_cached_container_width(&mut self, width: Pixels) {
-        self.cached_container_width = width - TABLE_SIDE_PADDING * 2.0;
+        self.cached_container_width = width;
     }
 
     pub fn commit_preview(&mut self) {
@@ -362,8 +362,7 @@ impl RedistributableColumnsState {
     ) {
         let drag_position = drag_event.event.position;
         let bounds = drag_event.bounds;
-        let content_left = bounds.left() + TABLE_SIDE_PADDING;
-        let content_width = bounds.right() - bounds.left() - TABLE_SIDE_PADDING * 2.0;
+        let content_width = bounds.right() - bounds.left();
         if content_width <= px(0.) {
             return;
         }
@@ -382,7 +381,7 @@ impl RedistributableColumnsState {
             .committed_widths
             .map_ref(|length| Self::get_fraction(length, available_width, rem_size));
 
-        let drag_fraction = (drag_position.x - content_left) / content_width;
+        let drag_fraction = (drag_position.x - bounds.left()) / content_width;
 
         let widths = Self::compute_drag_preview(
             widths,
@@ -765,7 +764,6 @@ pub fn render_redistributable_columns_resize_handles(
         .absolute()
         .inset_0()
         .w_full()
-        .px(TABLE_SIDE_PADDING)
         .children(children)
         .into_any_element()
 }

@@ -28,7 +28,6 @@ pub mod table_row;
 #[cfg(test)]
 mod tests;
 
-use super::redistributable_columns::TABLE_SIDE_PADDING;
 use cell_layout::{padded_cell, render_cell};
 
 /// Represents an unchecked table row, which is a vector of elements.
@@ -375,7 +374,6 @@ pub struct Table {
     /// The number of columns in the table. Used to assert column numbers in `TableRow` collections
     cols: usize,
     disable_base_cell_style: bool,
-    row_padding: bool,
     pinned_cols: usize,
     /// Optional per-column visibility mask. When set, it overrides any filter derived from the
     /// column width config. Columns whose entry is `true` are hidden.
@@ -396,7 +394,6 @@ impl Table {
             use_ui_font: true,
             empty_table_callback: None,
             disable_base_cell_style: false,
-            row_padding: true,
             column_width_config: ColumnWidthConfig::auto(),
             pinned_cols: 0,
             column_filter: None,
@@ -419,11 +416,6 @@ impl Table {
     /// Doesn't remove overflow-hidden
     pub fn disable_base_style(mut self) -> Self {
         self.disable_base_cell_style = true;
-        self
-    }
-
-    pub fn no_row_padding(mut self) -> Self {
-        self.row_padding = false;
         self
     }
 
@@ -624,7 +616,6 @@ pub fn render_table_row(
         .flex_row()
         .id(("table_row", row_index))
         .size_full()
-        .when(table_context.row_padding, |row| row.px(TABLE_SIDE_PADDING))
         .when_some(bg, |row, bg| row.bg(bg))
         .when(table_context.show_row_hover, |row| {
             let hover = window_fills(cx).hover;
@@ -730,7 +721,6 @@ pub fn render_table_header(
     let outer = h_flex()
         .h(LIST_ROW_HEIGHT)
         .w_full()
-        .px(TABLE_SIDE_PADDING)
         .text_color(cx.theme().colors().text_muted)
         .border_b_1()
         .border_color(separator_color(cx));
@@ -845,7 +835,6 @@ pub struct TableRenderContext {
     pub map_row: Option<Rc<dyn Fn((usize, Stateful<Div>), &mut Window, &mut App) -> AnyElement>>,
     pub use_ui_font: bool,
     pub disable_base_cell_style: bool,
-    pub row_padding: bool,
     pub pinned_cols: usize,
     /// Per-column visibility mask. When `Some`, columns whose entry is `true` are filtered
     /// out (hidden) and not rendered. Indices map to the table's original column positions.
@@ -870,7 +859,6 @@ impl TableRenderContext {
             map_row: table.map_row.clone(),
             use_ui_font: table.use_ui_font,
             disable_base_cell_style: table.disable_base_cell_style,
-            row_padding: table.row_padding,
             pinned_cols: table.pinned_cols,
             column_filter: table.column_filter.clone(),
             h_scroll_handle,
@@ -889,7 +877,6 @@ impl TableRenderContext {
             map_row: None,
             use_ui_font,
             disable_base_cell_style: false,
-            row_padding: true,
             pinned_cols: 0,
             column_filter: None,
             h_scroll_handle: None,

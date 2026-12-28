@@ -3739,7 +3739,6 @@ impl Render for GitGraph {
                             let commits_table = Table::new(4)
                                 .interactable(&self.table_interaction_state)
                                 .hide_row_hover()
-                                .no_row_padding()
                                 .width_config(table_width_config)
                                 .column_filter(table_filter)
                                 .map_row(move |(index, row), _window, _cx| {

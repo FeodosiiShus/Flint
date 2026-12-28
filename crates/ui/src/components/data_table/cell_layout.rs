@@ -26,10 +26,7 @@ pub(super) fn padded_cell(
 ) -> Div {
     let cell = base_cell_style(width, share_fraction_widths);
     let shares_fraction = share_fraction_widths
-        && matches!(
-            width,
-            Some(Length::Definite(DefiniteLength::Fraction(_)))
-        );
+        && matches!(width, Some(Length::Definite(DefiniteLength::Fraction(_))));
     if shares_fraction {
         // Padding on the flex item would count into its basis and move the column away from
         // its resize line, so it goes inside.
