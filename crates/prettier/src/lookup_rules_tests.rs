@@ -45,12 +45,7 @@ fn the_parser_comes_from_the_settings_or_from_the_language() {
             Some("babel"),
             Some("typescript"),
         ),
-        (
-            Some("Makefile"),
-            typescript.clone(),
-            Some("babel"),
-            Some("babel"),
-        ),
+        (Some("Makefile"), typescript, Some("babel"), Some("babel")),
         (Some("a.ts"), None, Some("babel"), Some("babel")),
     ];
     for (path, language, parser, expected) in cases {
