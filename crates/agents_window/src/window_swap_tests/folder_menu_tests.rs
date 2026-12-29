@@ -51,11 +51,14 @@ fn draw_folder_start_page(cx: &mut VisualTestContext) {
 #[gpui::test]
 async fn the_folder_menu_offers_other_projects_open_in_the_editor(cx: &mut TestAppContext) {
     let Setup { app_state, editor } = setup(cx).await;
-    let app_workspace = editor
+    let multi_workspace = editor
+        .downcast::<MultiWorkspace>()
+        .expect("an editor window");
+    let app_workspace = multi_workspace
         .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
         .expect("the editor is open");
     let lib_project = Project::test(app_state.fs.clone(), [Path::new("/code/lib")], cx).await;
-    editor
+    multi_workspace
         .update(cx, |multi_workspace, window, cx| {
             multi_workspace.test_add_workspace(lib_project, window, cx);
             multi_workspace.activate(app_workspace, None, window, cx);

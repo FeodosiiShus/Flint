@@ -14,6 +14,7 @@ use editor::{Bias, DiffViewStyle, EditorSettings};
 use gpui::AnyWindowHandle;
 use gpui::AppContext as _;
 use gpui::Entity;
+use gpui::Focusable as _;
 use gpui::Modifiers;
 use gpui::MouseButton;
 use gpui::TestAppContext;
@@ -92,7 +93,7 @@ async fn app_with_worktree(cx: &mut TestAppContext) -> (Arc<AppState>, AnyWindow
 }
 
 fn open_agents(editor: AnyWindowHandle, cx: &mut TestAppContext) -> WindowHandle<AgentsWindow> {
-    open_agents_window(Vec::new(), Some(editor), cx);
+    cx.update(|cx| open_agents_window(Vec::new(), Some(editor), cx));
     cx.run_until_parked();
     cx.update(|cx| agents_window_handle(cx))
         .expect("the agents window is open")
@@ -179,7 +180,7 @@ fn click_answer_link(agents: WindowHandle<AgentsWindow>, row: usize, cx: &mut Te
     let row_bounds = visual
         .debug_bounds_with_prefix(&selector)
         .into_iter()
-        .find(|(painted, _)| painted == &selector)
+        .find(|(painted, _)| painted == selector.as_str())
         .map(|(_, bounds)| bounds)
         .expect("the answer row is painted");
     let on_link = point(row_bounds.left() + px(24.), row_bounds.bottom() - px(11.));
@@ -368,7 +369,7 @@ async fn a_file_link_in_a_worktree_session_opens_the_worktree_project_at_the_lin
     assert_eq!(active_editor(editor, cx), (PathBuf::from(TOTAL), 1));
     let mut worktree_projects = 0;
     for roots in project_roots(editor, cx) {
-        if roots == [PathBuf::from(WORKTREE)] {
+        if roots.len() == 1 && roots[0].as_path() == Path::new(WORKTREE) {
             worktree_projects += 1;
         }
     }

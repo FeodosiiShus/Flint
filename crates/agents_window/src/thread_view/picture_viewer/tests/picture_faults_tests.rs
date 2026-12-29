@@ -94,9 +94,11 @@ async fn an_svg_in_an_answer_is_shown_as_a_picture(cx: &mut TestAppContext) {
         .find(|(name, _)| name.ends_with("-file-0"))
         .map(|(name, bounds)| (name.clone(), *bounds))
         .unwrap_or_else(|| panic!("no card for the SVG among {cards:?}"));
+    let ready = format!("{selector}-thumbnail-ready");
     assert!(
-        cx.debug_bounds(&format!("{selector}-thumbnail-ready"))
-            .is_some(),
+        cx.debug_bounds_with_prefix(&ready)
+            .iter()
+            .any(|(name, _)| name == &ready),
         "the SVG is drawn as a picture below the answer: {selector}"
     );
     assert_eq!(card.size, size(px(200.), px(100.)));

@@ -1,7 +1,6 @@
 use super::*;
 use crate::sidebar::tests::TestWindow;
 use crate::thread_view::ThreadView;
-use settings::Settings as _;
 
 async fn open_diff_with_message_field(
     cx: &mut gpui::TestAppContext,

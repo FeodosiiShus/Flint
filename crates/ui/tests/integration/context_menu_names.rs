@@ -52,7 +52,10 @@ fn option_entry(
     }
 }
 
-fn open_pair(cx: &mut TestAppContext, choices: &'static [Choice]) -> &mut VisualTestContext {
+fn open_pair<'a>(
+    cx: &'a mut TestAppContext,
+    choices: &'static [Choice],
+) -> &'a mut VisualTestContext {
     open(cx, move |window, cx| {
         let reference: Entity<ContextMenu> =
             window.use_keyed_state("reference-menu", cx, |window, cx| {
@@ -106,8 +109,10 @@ fn label_boxes(cx: &mut VisualTestContext) -> Vec<(String, f64, f64)> {
 fn assert_name_is_whole(labels: &[(String, f64, f64)], name: &str) {
     let found: Vec<(f64, f64)> = labels
         .iter()
-        .filter(|(value, _, _)| value == name)
-        .map(|(_, x, width)| (*x, *width))
+        .filter_map(|entry| {
+            let (text, x, width) = entry;
+            (text.as_str() == name).then_some((*x, *width))
+        })
         .collect();
     assert_eq!(
         found.len(),

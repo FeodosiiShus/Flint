@@ -1,5 +1,4 @@
 use db::kvp::KeyValueStore;
-use fs::Fs as _;
 
 use super::*;
 
