@@ -123,6 +123,7 @@ fn test_positions_are_converted_to_the_utf16_ones_of_language_servers(cx: &mut A
         assert_eq!(snapshot.point_to_point_utf16(point), point_utf16);
         assert_eq!(snapshot.point_utf16_to_point(point_utf16), point);
         assert_eq!(snapshot.point_utf16_to_offset(point_utf16), offset);
+        assert_eq!(snapshot.point_to_offset_utf16(point), utf16(offset_utf16));
     }
     let inside_the_emoji = utf16(2);
     assert_eq!(
