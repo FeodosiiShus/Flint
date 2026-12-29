@@ -9,7 +9,10 @@ use git_ui_core::worktree_service::RemoteBranchName;
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
+mod branch_review_tests;
+mod delete_dirty_worktree_tests;
 mod external_git_tests;
+mod new_worktree_start_page_tests;
 use external_git_tests::session_with_changes_shown;
 
 pub(crate) struct Fixture {

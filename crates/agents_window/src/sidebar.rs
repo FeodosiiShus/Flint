@@ -1823,3 +1823,6 @@ mod look_tests;
 
 #[cfg(test)]
 mod redraw_tests;
+
+#[cfg(test)]
+mod start_page_send_button_tests;

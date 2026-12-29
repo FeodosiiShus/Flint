@@ -664,3 +664,6 @@ async fn the_tree_keys_move_select_open_and_fold(cx: &mut TestAppContext) {
     draw(cx);
     assert!(!has_bounds(cx, "inspector-tree-main.rs"));
 }
+
+#[path = "file_tree_tooltip_menu.rs"]
+mod file_tree_tooltip_menu;

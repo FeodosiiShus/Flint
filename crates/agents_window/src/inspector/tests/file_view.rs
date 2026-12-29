@@ -3,6 +3,8 @@ use editor::{DiffViewStyle, EditorSettings, SelectionEffects};
 use language::Point;
 use settings::Settings as _;
 
+mod worktree_open_in_flint;
+
 fn init_with_keymap(cx: &mut TestAppContext) {
     init(cx);
     cx.update(|cx| {

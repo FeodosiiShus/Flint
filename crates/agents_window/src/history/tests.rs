@@ -10,6 +10,8 @@ use crate::{
     thread::{ThreadEntry, transcript_tail::TranscriptTail},
 };
 
+mod history_rename_tests;
+
 #[test]
 fn sessions_fall_into_calendar_weeks() {
     let date = |month, day| NaiveDate::from_ymd_opt(2026, month, day).expect("a day");

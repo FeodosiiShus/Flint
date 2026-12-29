@@ -36,6 +36,7 @@ mod changed_files;
 use changed_files::{changed, changed_file, computed_file, folder_changes};
 mod change_file_menu;
 mod change_stats;
+mod changes_search_bar;
 mod changes_view;
 mod disk;
 mod file_actions;

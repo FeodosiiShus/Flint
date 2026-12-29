@@ -25,6 +25,8 @@ const FOLDER: &str = "/code/app";
 
 type Change = (&'static str, Option<&'static str>, &'static str);
 
+mod moving_worktree_tests;
+
 pub(crate) struct Checkout {
     pub(crate) fs: Arc<FakeFs>,
     launcher: Arc<FakeLauncher>,

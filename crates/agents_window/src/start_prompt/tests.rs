@@ -14,6 +14,8 @@ use crate::{
     thread_view::{Completes as _, MENTION_SEARCH_DELAY, Suggestion},
 };
 
+mod worktree_suggestions;
+
 async fn folders(cx: &mut TestAppContext) -> Arc<AppState> {
     let app_state = init(cx);
     cx.update(|cx| AppState::set_global(app_state.clone(), cx));

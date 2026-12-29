@@ -263,4 +263,6 @@ impl ThreadView {
 }
 
 #[cfg(test)]
+mod expand_toggle_tests;
+#[cfg(test)]
 mod tests;

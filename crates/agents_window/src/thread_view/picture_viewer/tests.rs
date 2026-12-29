@@ -1,3 +1,6 @@
+mod picture_faults_tests;
+mod zoom;
+
 use std::{path::PathBuf, sync::Arc};
 
 use fs::Fs as _;

@@ -1,5 +1,7 @@
 mod following;
 #[cfg(test)]
+mod renamed_tests;
+#[cfg(test)]
 mod session_tests;
 #[cfg(test)]
 mod tests;
