@@ -690,16 +690,21 @@ mod tests {
     }
 
     #[test]
-    fn images_keep_the_order_they_were_pasted_in() {
-        let images = vec![pasted(2), pasted(1)];
-        assert_eq!(
-            data(images_still_marked(images, "[Image #1] [Image #2]")),
-            ["data-2", "data-1"]
-        );
+    fn pictures_follow_their_markers_in_order() {
+        for (first, second, first_data, second_data) in
+            [(2, 1, "data-2", "data-1"), (1, 2, "data-1", "data-2")]
+        {
+            let images = vec![pasted(first), pasted(second)];
+            assert_eq!(
+                data(images_still_marked(images, "[Image #1] [Image #2]")),
+                [first_data, second_data],
+                "{first:?}"
+            );
+        }
     }
 
     #[test]
-    fn a_marker_repeated_sends_its_image_once() {
+    fn markers_send_each_picture_once() {
         assert_eq!(
             data(images_still_marked(
                 vec![pasted(1)],
@@ -707,10 +712,6 @@ mod tests {
             )),
             ["data-1"]
         );
-    }
-
-    #[test]
-    fn markers_among_unicode_are_found() {
         assert_eq!(
             data(images_still_marked(
                 vec![pasted(1)],
@@ -721,12 +722,8 @@ mod tests {
     }
 
     #[test]
-    fn marker_names_four_digits() {
+    fn marker_is_written_without_padding() {
         assert_eq!(image_marker(1000), "[Image #1000]");
-    }
-
-    #[test]
-    fn marker_has_no_padding() {
         assert_eq!(image_marker(7), "[Image #7]");
     }
 
@@ -749,75 +746,36 @@ mod tests {
     }
 
     #[test]
-    fn images_still_marked_keeps_all_when_all_markers_present() {
-        let images = vec![pasted(1), pasted(2)];
-        assert_eq!(
-            data(images_still_marked(images, "[Image #1] [Image #2]")),
-            ["data-1", "data-2"]
-        );
+    fn only_marked_pictures_are_kept() {
+        for (number, text, kept) in [
+            (2, "[Image #2]", "data-2"),
+            (2, "[Image #1]", "data-1"),
+            (11, "[Image #11]", "data-11"),
+        ] {
+            let images = vec![pasted(1), pasted(number)];
+            assert_eq!(data(images_still_marked(images, text)), [kept], "{text:?}");
+        }
     }
 
     #[test]
-    fn images_still_marked_drops_first_when_only_later_marker() {
-        let images = vec![pasted(1), pasted(2)];
-        assert_eq!(data(images_still_marked(images, "[Image #2]")), ["data-2"]);
+    fn pictures_are_dropped_without_their_exact_marker() {
+        for case @ (input, expected) in
+            [(1, "[Image #10]"), (12, "[Image #123]"), (1, "[Image #1 ]")]
+        {
+            let images = vec![pasted(input)];
+            assert!(images_still_marked(images, expected).is_empty(), "{case:?}");
+        }
     }
 
     #[test]
-    fn images_still_marked_drops_later_when_only_first_marker() {
-        let images = vec![pasted(1), pasted(2)];
-        assert_eq!(data(images_still_marked(images, "[Image #1]")), ["data-1"]);
-    }
-
-    #[test]
-    fn images_still_marked_does_not_confuse_double_digit_markers() {
-        let images = vec![pasted(1), pasted(11)];
-        assert_eq!(
-            data(images_still_marked(images, "[Image #11]")),
-            ["data-11"]
-        );
-    }
-
-    #[test]
-    fn images_still_marked_does_not_match_extra_digits() {
-        let images = vec![pasted(1)];
-        assert!(images_still_marked(images, "[Image #10]").is_empty());
-    }
-
-    #[test]
-    fn images_still_marked_does_not_match_inside_longer_number() {
-        let images = vec![pasted(12)];
-        assert!(images_still_marked(images, "[Image #123]").is_empty());
-    }
-
-    #[test]
-    fn images_still_marked_ignores_spaced_marker() {
-        let images = vec![pasted(1)];
-        assert!(images_still_marked(images, "[Image # 1]").is_empty());
-    }
-
-    #[test]
-    fn images_still_marked_ignores_trailing_space_in_marker() {
-        let images = vec![pasted(1)];
-        assert!(images_still_marked(images, "[Image #1 ]").is_empty());
-    }
-
-    #[test]
-    fn images_still_marked_with_marker_before_text() {
-        let images = vec![pasted(1)];
-        assert_eq!(
-            data(images_still_marked(images, "[Image #1] look at this")),
-            ["data-1"]
-        );
-    }
-
-    #[test]
-    fn images_still_marked_with_marker_on_own_line() {
-        let images = vec![pasted(2)];
-        assert_eq!(
-            data(images_still_marked(images, "first\n[Image #2]\nlast")),
-            ["data-2"]
-        );
+    fn a_marker_anywhere_keeps_its_picture() {
+        for (number, text, kept) in [
+            (1, "[Image #1] look at this", "data-1"),
+            (2, "first\n[Image #2]\nlast", "data-2"),
+        ] {
+            let images = vec![pasted(number)];
+            assert_eq!(data(images_still_marked(images, text)), [kept], "{text:?}");
+        }
     }
 
     #[test]
@@ -836,11 +794,6 @@ mod tests {
     fn images_still_marked_empty_text_returns_empty() {
         let images = vec![pasted(1), pasted(2)];
         assert!(images_still_marked(images, "").is_empty());
-    }
-
-    #[test]
-    fn images_still_marked_empty_images_with_text_returns_empty() {
-        assert!(images_still_marked(Vec::new(), "[Image #1]").is_empty());
     }
 
     #[test]

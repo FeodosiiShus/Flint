@@ -16,10 +16,13 @@ fn token_counts_read_like_omp() {
 }
 
 #[test]
-fn small_token_counts_are_exact() {
+fn token_counts_are_shortened_by_size() {
     assert_eq!(format_tokens(0), "0");
     assert_eq!(format_tokens(1), "1");
     assert_eq!(format_tokens(999), "999");
+    assert_eq!(format_tokens(999_500), "1M");
+    assert_eq!(format_tokens(999_999), "1M");
+    assert_eq!(format_tokens(1_000_000), "1M");
 }
 
 #[test]
@@ -31,13 +34,6 @@ fn thousands_keep_one_decimal_below_ten() {
     assert_eq!(format_tokens(9_960), "10K");
     assert_eq!(format_tokens(10_000), "10K");
     assert_eq!(format_tokens(999_499), "999K");
-}
-
-#[test]
-fn token_counts_never_read_a_thousand_thousands() {
-    assert_eq!(format_tokens(999_500), "1M");
-    assert_eq!(format_tokens(999_999), "1M");
-    assert_eq!(format_tokens(1_000_000), "1M");
 }
 
 #[test]
@@ -172,12 +168,14 @@ fn durations_read_in_seconds_then_minutes() {
 }
 
 #[test]
-fn a_turn_without_usage_shows_only_its_time() {
-    let stats = TurnStats {
-        duration: Duration::from_millis(1_240),
-        ..TurnStats::default()
-    };
-    assert_eq!(turn_summary(&stats), "1.2s");
+fn turn_summary_shows_its_time() {
+    for case @ (input, expected) in [(1_240, "1.2s"), (1_260, "1.3s")] {
+        let stats = TurnStats {
+            duration: Duration::from_millis(input),
+            ..TurnStats::default()
+        };
+        assert_eq!(turn_summary(&stats), expected, "{case:?}");
+    }
 }
 
 #[test]
@@ -201,7 +199,7 @@ fn a_long_turn_shows_its_time_as_the_clock_did() {
 }
 
 #[test]
-fn a_turn_with_a_zero_cost_shows_no_cost() {
+fn turn_summary_words_small_costs() {
     assert_eq!(
         turn_summary(&TurnStats {
             duration: Duration::from_secs(2),
@@ -210,10 +208,6 @@ fn a_turn_with_a_zero_cost_shows_no_cost() {
         }),
         "2.0s"
     );
-}
-
-#[test]
-fn a_cheap_turn_says_its_cost_is_below_a_tenth_of_a_cent() {
     assert_eq!(
         turn_summary(&TurnStats {
             duration: Duration::from_secs(2),
@@ -235,25 +229,35 @@ fn a_turn_shows_tokens_only_with_both_directions() {
 }
 
 #[test]
-fn a_turn_leaves_out_zero_cache_reads() {
-    let stats = TurnStats {
-        duration: Duration::from_secs(1),
-        input_tokens: Some(10),
-        output_tokens: Some(0),
-        cached_read_tokens: Some(0),
-        ..TurnStats::default()
-    };
-    assert_eq!(turn_summary(&stats), "1.0s · ↓10 ↑0");
+fn turn_summary_shows_only_positive_cache_reads() {
+    for (input, output, cached, summary) in [
+        (10, 0, 0, "1.0s · ↓10 ↑0"),
+        (100, 10, 2_500, "1.0s · ↓100 ↑10 · 2.5K cached · 10.0 tok/s"),
+    ] {
+        let stats = TurnStats {
+            duration: Duration::from_secs(1),
+            input_tokens: Some(input),
+            output_tokens: Some(output),
+            cached_read_tokens: Some(cached),
+            ..TurnStats::default()
+        };
+        assert_eq!(turn_summary(&stats), summary, "{summary:?}");
+    }
 }
 
 #[test]
-fn a_kiro_turn_shows_its_credits() {
-    let stats = TurnStats {
-        duration: Duration::from_secs(3),
-        credits: Some(0.5),
-        ..TurnStats::default()
-    };
-    assert_eq!(turn_summary(&stats), "3.0s · 0.50 credits this turn");
+fn turn_summary_shows_credits() {
+    for (seconds, credits, summary) in [
+        (3, 0.5, "3.0s · 0.50 credits this turn"),
+        (4, 2., "4.0s · 2.00 credits this turn"),
+    ] {
+        let stats = TurnStats {
+            duration: Duration::from_secs(seconds),
+            credits: Some(credits),
+            ..TurnStats::default()
+        };
+        assert_eq!(turn_summary(&stats), summary, "{summary:?}");
+    }
 }
 
 fn quiet_subagent() -> Subagent {
@@ -276,11 +280,6 @@ fn quiet_subagent() -> Subagent {
         model_is_fallback: false,
         output: None,
     }
-}
-
-#[test]
-fn a_subagent_that_did_nothing_has_no_stats() {
-    assert_eq!(subagent_stats(&quiet_subagent()), "");
 }
 
 #[test]
@@ -491,93 +490,9 @@ fn a_finished_command_says_it_ran() {
 }
 
 #[test]
-fn format_tokens_zero_is_zero() {
-    assert_eq!(format_tokens(0), "0");
-}
-
-#[test]
-fn format_tokens_single_digit_is_exact() {
+fn token_counts_below_a_thousand_are_exact() {
     assert_eq!(format_tokens(7), "7");
-}
-
-#[test]
-fn format_tokens_ninety_nine_is_exact() {
     assert_eq!(format_tokens(99), "99");
-}
-
-#[test]
-fn format_tokens_999_stays_plain() {
-    assert_eq!(format_tokens(999), "999");
-}
-
-#[test]
-fn format_tokens_1000_drops_decimal_zero() {
-    assert_eq!(format_tokens(1_000), "1K");
-}
-
-#[test]
-fn format_tokens_1049_rounds_down_to_one_k() {
-    assert_eq!(format_tokens(1_049), "1K");
-}
-
-#[test]
-fn format_tokens_1050_rounds_to_one_point_one_k() {
-    assert_eq!(format_tokens(1_050), "1.1K");
-}
-
-#[test]
-fn format_tokens_9940_keeps_one_tenth() {
-    assert_eq!(format_tokens(9_940), "9.9K");
-}
-
-#[test]
-fn format_tokens_9960_promotes_to_ten_k() {
-    assert_eq!(format_tokens(9_960), "10K");
-}
-
-#[test]
-fn format_tokens_10000_has_no_decimal() {
-    assert_eq!(format_tokens(10_000), "10K");
-}
-
-#[test]
-fn format_tokens_999499_stays_in_thousands() {
-    assert_eq!(format_tokens(999_499), "999K");
-}
-
-#[test]
-fn format_tokens_999500_promotes_to_one_million() {
-    assert_eq!(format_tokens(999_500), "1M");
-}
-
-#[test]
-fn format_tokens_999999_rounds_to_one_million() {
-    assert_eq!(format_tokens(999_999), "1M");
-}
-
-#[test]
-fn format_tokens_1000000_is_one_m() {
-    assert_eq!(format_tokens(1_000_000), "1M");
-}
-
-#[test]
-fn format_tokens_1500000_keeps_decimal() {
-    assert_eq!(format_tokens(1_500_000), "1.5M");
-}
-
-#[test]
-fn format_tokens_twelve_million_has_no_decimal() {
-    assert_eq!(format_tokens(12_000_000), "12M");
-}
-
-#[test]
-fn format_tokens_u64_max_does_not_overflow() {
-    assert_eq!(format_tokens(u64::MAX), "18446744073710M");
-}
-
-#[test]
-fn format_cost_zero_has_three_places() {
-    assert_eq!(format_cost(0.), "$0.000");
 }
 
 #[test]
@@ -588,43 +503,8 @@ fn format_cost_below_a_tenth_of_a_cent_is_a_ceiling() {
 }
 
 #[test]
-fn format_cost_below_cent_keeps_three_places() {
-    assert_eq!(format_cost(0.004), "$0.004");
-}
-
-#[test]
-fn format_cost_0099_rounds_to_cent_threshold() {
-    assert_eq!(format_cost(0.0099), "$0.010");
-}
-
-#[test]
-fn format_cost_exact_cent_stays_cent_threshold() {
-    assert_eq!(format_cost(0.01), "$0.01");
-}
-
-#[test]
-fn format_cost_fraction_rounds_to_two_places() {
-    assert_eq!(format_cost(0.215), "$0.21");
-}
-
-#[test]
-fn format_cost_one_and_half() {
-    assert_eq!(format_cost(1.5), "$1.50");
-}
-
-#[test]
-fn format_cost_large_number_keeps_two_places() {
-    assert_eq!(format_cost(1234.567), "$1234.57");
-}
-
-#[test]
 fn format_cost_just_below_ten_dollars() {
     assert_eq!(format_cost(9.999), "$10.00");
-}
-
-#[test]
-fn format_credits_zero() {
-    assert_eq!(format_credits(0.), "0.00 credits");
 }
 
 #[test]
@@ -633,43 +513,8 @@ fn format_credits_fraction() {
 }
 
 #[test]
-fn format_credits_rounds_up_to_singular_one() {
-    assert_eq!(format_credits(0.996), "1 credit");
-}
-
-#[test]
-fn format_credits_exact_one_is_singular() {
-    assert_eq!(format_credits(1.), "1 credit");
-}
-
-#[test]
-fn format_credits_rounds_down_to_singular_one() {
-    assert_eq!(format_credits(1.004), "1 credit");
-}
-
-#[test]
-fn format_credits_just_past_one_is_plural() {
-    assert_eq!(format_credits(1.006), "1.01 credits");
-}
-
-#[test]
-fn format_credits_integer_plural() {
-    assert_eq!(format_credits(2.), "2.00 credits");
-}
-
-#[test]
-fn format_rate_nan_is_zero() {
-    assert_eq!(format_rate(f64::NAN), "0 tok/s");
-}
-
-#[test]
 fn format_rate_infinity_is_zero() {
     assert_eq!(format_rate(f64::INFINITY), "0 tok/s");
-}
-
-#[test]
-fn format_rate_zero_is_zero() {
-    assert_eq!(format_rate(0.), "0 tok/s");
 }
 
 #[test]
@@ -678,102 +523,22 @@ fn format_rate_negative_is_zero() {
 }
 
 #[test]
-fn format_rate_below_one_keeps_one_decimal() {
+fn rates_are_shortened_by_size() {
     assert_eq!(format_rate(0.04), "0.0 tok/s");
-}
-
-#[test]
-fn format_rate_rounds_to_one_decimal_under_ten() {
     assert_eq!(format_rate(0.06), "0.1 tok/s");
-}
-
-#[test]
-fn format_rate_ten_is_one_decimal() {
-    assert_eq!(format_rate(12.34), "12.3 tok/s");
-}
-
-#[test]
-fn format_rate_ninety_nine_is_one_decimal() {
     assert_eq!(format_rate(99.94), "99.9 tok/s");
-}
-
-#[test]
-fn format_rate_hundred_has_no_decimal() {
     assert_eq!(format_rate(100.), "100 tok/s");
-}
-
-#[test]
-fn format_rate_123_rounds_to_whole() {
     assert_eq!(format_rate(123.4), "123 tok/s");
-}
-
-#[test]
-fn format_rate_999_4_stays_plain_whole() {
     assert_eq!(format_rate(999.4), "999 tok/s");
-}
-
-#[test]
-fn format_rate_999_5_promotes_to_one_k() {
     assert_eq!(format_rate(999.5), "1K tok/s");
-}
-
-#[test]
-fn format_rate_1500_reads_as_1_5_k() {
     assert_eq!(format_rate(1_500.), "1.5K tok/s");
-}
-
-#[test]
-fn format_rate_million_reads_as_m() {
     assert_eq!(format_rate(1_000_000.), "1M tok/s");
 }
 
 #[test]
-fn format_duration_zero_seconds() {
-    assert_eq!(format_duration(Duration::ZERO), "0s");
-}
-
-#[test]
-fn format_duration_subsecond_truncates() {
-    assert_eq!(format_duration(Duration::from_millis(999)), "0s");
-}
-
-#[test]
-fn format_duration_one_second() {
+fn durations_are_worded_in_their_largest_units() {
     assert_eq!(format_duration(Duration::from_secs(1)), "1s");
-}
-
-#[test]
-fn format_duration_fifty_nine_seconds() {
-    assert_eq!(format_duration(Duration::from_secs(59)), "59s");
-}
-
-#[test]
-fn format_duration_sixty_seconds_is_one_minute() {
-    assert_eq!(format_duration(Duration::from_secs(60)), "1m 0s");
-}
-
-#[test]
-fn format_duration_sixty_one_seconds() {
-    assert_eq!(format_duration(Duration::from_secs(61)), "1m 1s");
-}
-
-#[test]
-fn format_duration_one_hour_one_second() {
-    assert_eq!(format_duration(Duration::from_secs(3_661)), "61m 1s");
-}
-
-#[test]
-fn format_duration_large_hours_stay_minutes() {
     assert_eq!(format_duration(Duration::from_secs(360_000)), "6000m 0s");
-}
-
-#[test]
-fn turn_summary_rounds_tenths_of_second() {
-    let stats = TurnStats {
-        duration: Duration::from_millis(1_260),
-        ..TurnStats::default()
-    };
-    assert_eq!(turn_summary(&stats), "1.3s");
 }
 
 #[test]
@@ -799,14 +564,22 @@ fn turn_summary_shows_rate_without_directions_when_input_is_missing() {
 }
 
 #[test]
-fn turn_summary_includes_both_token_directions_and_rate() {
-    let stats = TurnStats {
-        duration: Duration::from_secs(1),
-        input_tokens: Some(1_200),
-        output_tokens: Some(300),
-        ..TurnStats::default()
-    };
-    assert_eq!(turn_summary(&stats), "1.0s · ↓1.2K ↑300 · 300 tok/s");
+fn turn_summary_shows_tokens_and_rate() {
+    for (seconds, input, output, summary) in [
+        (1, 1_200, 300, "1.0s · ↓1.2K ↑300 · 300 tok/s"),
+        (2, 400, 200, "2.0s · ↓400 ↑200 · 100 tok/s"),
+        (1, 50_000, 19_300, "1.0s · ↓50K ↑19K · 19K tok/s"),
+        (2, 10_000, 4_000, "2.0s · ↓10K ↑4K · 2K tok/s"),
+        (1, 2_000, 999, "1.0s · ↓2K ↑999 · 999 tok/s"),
+    ] {
+        let stats = TurnStats {
+            duration: Duration::from_secs(seconds),
+            input_tokens: Some(input),
+            output_tokens: Some(output),
+            ..TurnStats::default()
+        };
+        assert_eq!(turn_summary(&stats), summary, "{summary:?}");
+    }
 }
 
 #[test]
@@ -820,83 +593,16 @@ fn turn_summary_omits_zero_cached_reads() {
 }
 
 #[test]
-fn turn_summary_shows_positive_cached_reads() {
-    let stats = TurnStats {
-        duration: Duration::from_secs(1),
-        input_tokens: Some(100),
-        output_tokens: Some(10),
-        cached_read_tokens: Some(2_500),
-        ..TurnStats::default()
-    };
-    assert_eq!(
-        turn_summary(&stats),
-        "1.0s · ↓100 ↑10 · 2.5K cached · 10.0 tok/s"
-    );
-}
-
-#[test]
-fn turn_summary_shows_rate_when_tokens_exist() {
-    let stats = TurnStats {
-        duration: Duration::from_secs(2),
-        input_tokens: Some(400),
-        output_tokens: Some(200),
-        ..TurnStats::default()
-    };
-    assert_eq!(turn_summary(&stats), "2.0s · ↓400 ↑200 · 100 tok/s");
-}
-
-#[test]
-fn turn_summary_high_rate_uses_compact_kilo_suffix() {
-    let stats = TurnStats {
-        duration: Duration::from_secs(1),
-        input_tokens: Some(50_000),
-        output_tokens: Some(19_300),
-        ..TurnStats::default()
-    };
-    assert_eq!(turn_summary(&stats), "1.0s · ↓50K ↑19K · 19K tok/s");
-}
-
-#[test]
-fn turn_summary_faster_than_thousand_uses_compact_suffix() {
-    let stats = TurnStats {
-        duration: Duration::from_secs(2),
-        input_tokens: Some(10_000),
-        output_tokens: Some(4_000),
-        ..TurnStats::default()
-    };
-    assert_eq!(turn_summary(&stats), "2.0s · ↓10K ↑4K · 2K tok/s");
-}
-
-#[test]
-fn turn_summary_whole_rate_under_thousand_keeps_no_decimal() {
-    let stats = TurnStats {
-        duration: Duration::from_secs(1),
-        input_tokens: Some(2_000),
-        output_tokens: Some(999),
-        ..TurnStats::default()
-    };
-    assert_eq!(turn_summary(&stats), "1.0s · ↓2K ↑999 · 999 tok/s");
-}
-
-#[test]
-fn live_rate_label_keeps_decimal_for_slow_rates() {
+fn live_rate_label_shortens_slow_and_fast_rates() {
     assert_eq!(live_rate_label(20.0), "~20.0 tok/s");
     assert_eq!(live_rate_label(12.34), "~12.3 tok/s");
-}
-
-#[test]
-fn live_rate_label_keeps_whole_number_for_hundreds() {
-    assert_eq!(live_rate_label(400.0), "~400 tok/s");
-}
-
-#[test]
-fn live_rate_label_uses_compact_kilo_suffix() {
     assert_eq!(live_rate_label(9_300.0), "~9.3K tok/s");
     assert_eq!(live_rate_label(19_300.0), "~19K tok/s");
 }
 
 #[test]
-fn live_rate_label_uses_compact_mega_suffix() {
+fn live_rate_label_shortens_hundreds_and_millions() {
+    assert_eq!(live_rate_label(400.0), "~400 tok/s");
     assert_eq!(live_rate_label(1_000_000.0), "~1M tok/s");
 }
 
@@ -933,16 +639,6 @@ fn turn_summary_shows_cost_this_turn() {
 }
 
 #[test]
-fn turn_summary_shows_credits_this_turn() {
-    let stats = TurnStats {
-        duration: Duration::from_secs(4),
-        credits: Some(2.),
-        ..TurnStats::default()
-    };
-    assert_eq!(turn_summary(&stats), "4.0s · 2.00 credits this turn");
-}
-
-#[test]
 fn turn_summary_shows_cost_and_credits_together() {
     let stats = TurnStats {
         duration: Duration::from_secs(4),
@@ -957,26 +653,14 @@ fn turn_summary_shows_cost_and_credits_together() {
 }
 
 #[test]
-fn subagent_stats_empty_is_empty() {
-    assert_eq!(subagent_stats(&quiet_subagent()), "");
-}
-
-#[test]
-fn subagent_stats_single_tool() {
-    let subagent = Subagent {
-        tool_count: 1,
-        ..quiet_subagent()
-    };
-    assert_eq!(subagent_stats(&subagent), "1 tool");
-}
-
-#[test]
-fn subagent_stats_multiple_tools() {
-    let subagent = Subagent {
-        tool_count: 7,
-        ..quiet_subagent()
-    };
-    assert_eq!(subagent_stats(&subagent), "7 tools");
+fn subagent_stats_count_tools() {
+    for case @ (input, expected) in [(1, "1 tool"), (7, "7 tools")] {
+        let subagent = Subagent {
+            tool_count: input,
+            ..quiet_subagent()
+        };
+        assert_eq!(subagent_stats(&subagent), expected, "{case:?}");
+    }
 }
 
 #[test]
@@ -1033,21 +717,14 @@ fn subagent_stats_context_percent() {
 }
 
 #[test]
-fn subagent_stats_zero_cost_is_omitted() {
-    let subagent = Subagent {
-        cost: Some(0.),
-        ..quiet_subagent()
-    };
-    assert_eq!(subagent_stats(&subagent), "");
-}
-
-#[test]
-fn subagent_stats_positive_cost_is_shown() {
-    let subagent = Subagent {
-        cost: Some(0.03),
-        ..quiet_subagent()
-    };
-    assert_eq!(subagent_stats(&subagent), "$0.03");
+fn subagent_stats_show_only_a_positive_cost() {
+    for case @ (input, expected) in [(0., ""), (0.03, "$0.03")] {
+        let subagent = Subagent {
+            cost: Some(input),
+            ..quiet_subagent()
+        };
+        assert_eq!(subagent_stats(&subagent), expected, "{case:?}");
+    }
 }
 
 #[test]
@@ -1148,31 +825,19 @@ fn subagent_model_line_all_parts() {
 }
 
 #[test]
-fn relative_path_handles_child_folder() {
+fn relative_path_keeps_folders_that_only_look_alike() {
     assert_eq!(
         relative_path(Path::new("/code/app/src/lib.rs"), Path::new("/code/app")),
         "src/lib.rs"
     );
-}
-
-#[test]
-fn relative_path_keeps_sibling_prefix() {
     assert_eq!(
         relative_path(Path::new("/code/app2/x"), Path::new("/code/app")),
         "/code/app2/x"
     );
-}
-
-#[test]
-fn relative_path_handles_unicode_names() {
     assert_eq!(
         relative_path(Path::new("/проект/док/файл.md"), Path::new("/проект")),
         "док/файл.md"
     );
-}
-
-#[test]
-fn relative_path_keeps_hidden_folders() {
     assert_eq!(
         relative_path(
             Path::new("/code/app/.config/settings.json"),

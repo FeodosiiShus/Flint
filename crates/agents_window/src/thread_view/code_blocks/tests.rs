@@ -1,47 +1,19 @@
 use super::*;
 
 #[test]
-fn hunk_starts_reads_standard_header() {
+fn hunk_starts_reads_line_numbers() {
     assert_eq!(hunk_starts("@@ -1,3 +2,4 @@"), Some((1, 2)));
-}
-
-#[test]
-fn hunk_starts_reads_header_without_counts() {
     assert_eq!(hunk_starts("@@ -5 +9 @@ fn main"), Some((5, 9)));
-}
-
-#[test]
-fn hunk_starts_reads_zero_starts() {
     assert_eq!(hunk_starts("@@ -0,0 +1,2 @@"), Some((0, 1)));
-}
-
-#[test]
-fn hunk_starts_reads_large_line_numbers() {
     assert_eq!(hunk_starts("@@ -12345,6 +12400,7 @@"), Some((12345, 12400)));
 }
 
 #[test]
-fn hunk_starts_rejects_missing_marker() {
+fn hunk_starts_rejects_other_lines() {
     assert_eq!(hunk_starts("-1,3 +2,4"), None);
-}
-
-#[test]
-fn hunk_starts_rejects_wrong_prefix() {
     assert_eq!(hunk_starts("@@-1,3 +2,4 @@"), None);
-}
-
-#[test]
-fn hunk_starts_rejects_wrong_signs() {
     assert_eq!(hunk_starts("@@ +1,3 -2,4 @@"), None);
-}
-
-#[test]
-fn hunk_starts_rejects_non_numeric() {
     assert_eq!(hunk_starts("@@ -a,3 +2,4 @@"), None);
-}
-
-#[test]
-fn hunk_starts_rejects_missing_new_range() {
     assert_eq!(hunk_starts("@@ -1,3 @@"), None);
 }
 
@@ -97,25 +69,23 @@ fn diff_line_numbers_mixed_changes_advance_independently() {
 }
 
 #[test]
-fn diff_line_numbers_second_hunk_resets_counters() {
-    let lines = [
-        DiffLine::Hunk("@@ -1,1 +1,1 @@".into()),
-        DiffLine::Context("a".into()),
-        DiffLine::Hunk("@@ -10,1 +11,1 @@".into()),
-        DiffLine::Added("b".into()),
-    ];
-    assert_eq!(diff_line_numbers(&lines), [None, Some(1), None, Some(11)]);
-}
-
-#[test]
-fn diff_line_numbers_invalid_hunk_keeps_running_counters() {
-    let lines = [
-        DiffLine::Hunk("@@ -2,1 +4,1 @@".into()),
-        DiffLine::Context("a".into()),
-        DiffLine::Hunk("broken".into()),
-        DiffLine::Added("b".into()),
-    ];
-    assert_eq!(diff_line_numbers(&lines), [None, Some(4), None, Some(5)]);
+fn diff_line_numbers_follow_hunk_headers() {
+    for (first_hunk, second_hunk, first_number, second_number) in [
+        ("@@ -1,1 +1,1 @@", "@@ -10,1 +11,1 @@", 1, 11),
+        ("@@ -2,1 +4,1 @@", "broken", 4, 5),
+    ] {
+        let lines = [
+            DiffLine::Hunk(first_hunk.into()),
+            DiffLine::Context("a".into()),
+            DiffLine::Hunk(second_hunk.into()),
+            DiffLine::Added("b".into()),
+        ];
+        assert_eq!(
+            diff_line_numbers(&lines),
+            [None, Some(first_number), None, Some(second_number)],
+            "{second_hunk:?}"
+        );
+    }
 }
 
 #[test]

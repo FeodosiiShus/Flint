@@ -2882,18 +2882,21 @@ async fn whitespace_only_composer_sends_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn unicode_message_is_sent_unchanged(cx: &mut TestAppContext) {
-    let app_state = init(cx);
-    let launcher = agent(json!([]), json!([]));
-    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
-    cx.simulate_input("привет 👋 мир");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    assert_eq!(
-        prompts(&launcher),
-        [json!([{"type": "text", "text": "привет 👋 мир"}])]
-    );
-    assert_eq!(composer_text(&view, cx), "");
+async fn messages_are_sent_as_typed(cx: &mut TestAppContext) {
+    for case in ["привет 👋 мир", "/definitely-not-a-command"] {
+        let app_state = init(cx);
+        let launcher = agent(json!([]), json!([]));
+        let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+        cx.simulate_input(case);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            prompts(&launcher),
+            [json!([{"type": "text", "text": case}])],
+            "{case:?}"
+        );
+        assert_eq!(composer_text(&view, cx), "", "{case:?}");
+    }
 }
 
 #[gpui::test]
@@ -2907,21 +2910,6 @@ async fn composer_clears_after_sending(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(composer_text(&view, cx), "");
     assert_eq!(prompts(&launcher).len(), 1);
-}
-
-#[gpui::test]
-async fn unknown_slash_command_is_sent_as_text(cx: &mut TestAppContext) {
-    let app_state = init(cx);
-    let launcher = agent(json!([]), json!([]));
-    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
-    cx.simulate_input("/definitely-not-a-command");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    assert_eq!(
-        prompts(&launcher),
-        [json!([{"type": "text", "text": "/definitely-not-a-command"}])]
-    );
-    assert_eq!(composer_text(&view, cx), "");
 }
 
 #[gpui::test]

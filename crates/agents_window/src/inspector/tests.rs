@@ -587,7 +587,7 @@ fn sorted(mut entries: Vec<TreeEntry>) -> Vec<String> {
 }
 
 #[test]
-fn folders_come_before_files() {
+fn entries_are_sorted_by_kind_then_name() {
     assert_eq!(
         sorted(vec![
             entry("/r/a.rs", false),
@@ -596,10 +596,6 @@ fn folders_come_before_files() {
         ]),
         ["/r/b", "/r/z", "/r/a.rs"]
     );
-}
-
-#[test]
-fn names_sort_without_regard_to_case() {
     assert_eq!(
         sorted(vec![
             entry("/r/b.rs", false),
@@ -976,7 +972,7 @@ async fn empty_and_pending_changes_and_file_tabs_render_bounded(cx: &mut TestApp
 }
 
 #[test]
-fn sort_entries_groups_folders_before_files_case_insensitively() {
+fn sort_entries_orders_folders_first_ignoring_case() {
     assert_eq!(
         sorted(vec![
             entry("/r/zeta", true),
@@ -985,10 +981,6 @@ fn sort_entries_groups_folders_before_files_case_insensitively() {
         ]),
         ["/r/alpha", "/r/zeta", "/r/A.txt"]
     );
-}
-
-#[test]
-fn sort_entries_orders_mixed_case_names_alphabetically() {
     assert_eq!(
         sorted(vec![
             entry("/r/B.txt", false),
