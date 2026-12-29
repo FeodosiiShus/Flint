@@ -183,18 +183,21 @@ async fn a_kiro_command_with_a_long_hint_keeps_its_description_in_a_narrow_windo
     let wide_hint =
         suggestion_text_bounds(cx, hint, wide_row).expect("the hint is drawn when wide");
 
-    cx.simulate_resize(gpui::size(px(640.), px(800.)));
+    cx.simulate_resize(gpui::size(px(520.), px(800.)));
     cx.run_until_parked();
     draw(cx);
     let row = assert_bounds(cx, "suggestion-0");
+    let list = assert_bounds(cx, "composer-suggestion-list");
     let narrow_hint = suggestion_text_bounds(cx, hint, row).expect("the hint is drawn when narrow");
     let description =
         suggestion_text_bounds(cx, "Show or change how Kiro handles permissions", row)
             .expect("the description is drawn when narrow");
     assert!(
         narrow_hint.right() <= row.right() + px(2.)
-            && narrow_hint.bottom() <= row.bottom() + px(2.),
-        "the hint is cut off: {narrow_hint:?} in {row:?}"
+            && narrow_hint.bottom() <= row.bottom() + px(2.)
+            && narrow_hint.top() >= list.top() - px(2.)
+            && narrow_hint.bottom() <= list.bottom() + px(2.),
+        "the hint is cut off: {narrow_hint:?} in {row:?} and {list:?}"
     );
     assert!(
         narrow_hint.size.width >= wide_hint.size.width - px(2.)
@@ -203,8 +206,10 @@ async fn a_kiro_command_with_a_long_hint_keeps_its_description_in_a_narrow_windo
     );
     assert!(
         description.right() <= row.right() + px(2.)
-            && description.bottom() <= row.bottom() + px(2.),
-        "the description is outside the row: {description:?} in {row:?}"
+            && description.bottom() <= row.bottom() + px(2.)
+            && description.top() >= list.top() - px(2.)
+            && description.bottom() <= list.bottom() + px(2.),
+        "the description is outside the row: {description:?} in {row:?} and {list:?}"
     );
     assert!(
         description.size.width >= px(28.),
