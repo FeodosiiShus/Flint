@@ -2861,6 +2861,25 @@ async fn a_folder_that_is_gone_gives_way_to_the_one_of_the_last_session(cx: &mut
 }
 
 #[gpui::test]
+async fn the_folder_of_a_closed_session_is_filled_in(cx: &mut TestAppContext) {
+    let programs = path_with_codex();
+    let app_state = app(cx).await;
+    let mut window = open(app_state, agent(Harness::Codex, |_, _| false), cx);
+    add_session(&window.view, Harness::Codex, "first", &mut window.cx);
+    window.press("cmd-w");
+    window.view.update(&mut window.cx, |this, cx| {
+        this.select_folder(PathBuf::from("/code/deleted"), cx)
+    });
+    let window = restart_from(
+        window,
+        agent(Harness::Codex, |_, _| false),
+        &[],
+        programs.path(),
+    );
+    assert_eq!(chosen_folder(&window), Some(PathBuf::from("/code/app")));
+}
+
+#[gpui::test]
 async fn a_closed_session_is_not_opened_again_but_keeps_its_draft(cx: &mut TestAppContext) {
     let programs = path_with_codex();
     let app_state = app(cx).await;
@@ -4270,25 +4289,6 @@ async fn a_start_that_waits_for_the_agents_goes_on_behind_another_session(cx: &m
     assert_eq!(prompts(&launcher), [("write docs".to_string(), 0)]);
     assert_eq!(window.active(), Some(first), "the user stays there");
     assert_eq!(prompt_text(&window), "");
-}
-
-#[gpui::test]
-async fn the_folder_of_a_closed_session_is_filled_in(cx: &mut TestAppContext) {
-    let programs = path_with_codex();
-    let app_state = app(cx).await;
-    let mut window = open(app_state, agent(Harness::Codex, |_, _| false), cx);
-    add_session(&window.view, Harness::Codex, "first", &mut window.cx);
-    window.press("cmd-w");
-    window.view.update(&mut window.cx, |this, cx| {
-        this.select_folder(PathBuf::from("/code/deleted"), cx)
-    });
-    let window = restart_from(
-        window,
-        agent(Harness::Codex, |_, _| false),
-        &[],
-        programs.path(),
-    );
-    assert_eq!(chosen_folder(&window), Some(PathBuf::from("/code/app")));
 }
 
 /// Makes the stored models of Claude Code look `age` old.

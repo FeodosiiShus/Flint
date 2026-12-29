@@ -245,27 +245,11 @@ fn assert_streams_steadily(answer: &str) {
 }
 
 #[test]
-fn a_streamed_list_is_never_a_heading() {
+fn streamed_markdown_never_shows_half_written_markup() {
     assert_streams_steadily("Changes:\n- one\n- two\n\n1. first\n2. next\n");
-}
-
-#[test]
-fn streamed_emphasis_never_shows_its_markers() {
     assert_streams_steadily("A **bold** word, *one* more and `code` here.");
-}
-
-#[test]
-fn a_streamed_link_never_shows_its_address() {
     assert_streams_steadily("See [the docs](https://a.dev/b) now.");
-}
-
-#[test]
-fn a_streamed_table_is_a_table_from_its_first_row() {
     assert_streams_steadily("| In | Out |\n|---|---|\n| 1 | 2 |\n");
-}
-
-#[test]
-fn a_streamed_code_block_never_shows_its_fences() {
     assert_streams_steadily("Run:\n```\nlet a = 1;\n```\nDone.");
 }
 

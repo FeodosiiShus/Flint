@@ -1509,13 +1509,19 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_duration_wins_over_the_time_elapsed() {
-        let mut finished = child(ChildState::Idle, None, 0);
-        finished.duration = Some(Duration::from_secs(90));
-        assert_eq!(
-            child_summary(&finished, Duration::from_secs(5)),
-            "Done (0 tool uses · 1m 30s)"
-        );
+    fn child_summary_prefers_the_recorded_duration() {
+        for (recorded, elapsed, summary) in [
+            (90, 5, "Done (0 tool uses · 1m 30s)"),
+            (2, 999, "Done (0 tool uses · 2s)"),
+        ] {
+            let mut finished = child(ChildState::Idle, None, 0);
+            finished.duration = Some(Duration::from_secs(recorded));
+            assert_eq!(
+                child_summary(&finished, Duration::from_secs(elapsed)),
+                summary,
+                "{summary:?}"
+            );
+        }
     }
 
     #[test]
@@ -1530,20 +1536,25 @@ mod tests {
     }
 
     #[test]
-    fn child_summary_uses_elapsed_when_duration_is_unset() {
+    fn child_summary_words_time_and_tools() {
         assert_eq!(
             child_summary(&child(ChildState::Idle, None, 0), Duration::from_secs(5)),
             "Done (0 tool uses · 5s)"
         );
-    }
-
-    #[test]
-    fn child_summary_prefers_recorded_duration_over_elapsed() {
-        let mut finished = child(ChildState::Idle, None, 0);
-        finished.duration = Some(Duration::from_secs(2));
         assert_eq!(
-            child_summary(&finished, Duration::from_secs(999)),
-            "Done (0 tool uses · 2s)"
+            child_summary(&child(ChildState::Idle, None, 1), Duration::from_secs(90)),
+            "Done (1 tool use · 1m 30s)"
+        );
+        assert_eq!(
+            child_summary(
+                &child(ChildState::Idle, None, 1),
+                Duration::from_secs(3_661)
+            ),
+            "Done (1 tool use · 61m 1s)"
+        );
+        assert_eq!(
+            child_summary(&child(ChildState::Idle, None, 150), Duration::from_secs(10)),
+            "Done (150 tool uses · 10s)"
         );
     }
 
@@ -1611,48 +1622,17 @@ mod tests {
     }
 
     #[test]
-    fn child_summary_idle_with_error_failed() {
+    fn child_summary_says_how_an_idle_child_ended() {
         assert_eq!(
             child_summary(&child(ChildState::Idle, Some("error"), 0), Duration::ZERO),
             "Failed (0 tool uses · 0s)"
         );
-    }
-
-    #[test]
-    fn child_summary_idle_with_cancelled_stopped() {
         assert_eq!(
             child_summary(
                 &child(ChildState::Idle, Some("cancelled"), 0),
                 Duration::ZERO
             ),
             "Stopped (0 tool uses · 0s)"
-        );
-    }
-
-    #[test]
-    fn child_summary_idle_without_stop_reason_done() {
-        assert_eq!(
-            child_summary(&child(ChildState::Idle, None, 0), Duration::ZERO),
-            "Done (0 tool uses · 0s)"
-        );
-    }
-
-    #[test]
-    fn child_summary_minutes_duration() {
-        assert_eq!(
-            child_summary(&child(ChildState::Idle, None, 1), Duration::from_secs(90)),
-            "Done (1 tool use · 1m 30s)"
-        );
-    }
-
-    #[test]
-    fn child_summary_hour_duration_stays_minutes() {
-        assert_eq!(
-            child_summary(
-                &child(ChildState::Idle, None, 1),
-                Duration::from_secs(3_661)
-            ),
-            "Done (1 tool use · 61m 1s)"
         );
     }
 
@@ -1664,14 +1644,6 @@ mod tests {
                 Duration::from_millis(999)
             ),
             "Done (0 tool uses · 0s)"
-        );
-    }
-
-    #[test]
-    fn child_summary_large_tool_count_is_plural() {
-        assert_eq!(
-            child_summary(&child(ChildState::Idle, None, 150), Duration::from_secs(10)),
-            "Done (150 tool uses · 10s)"
         );
     }
 
