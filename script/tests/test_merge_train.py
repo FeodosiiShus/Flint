@@ -350,10 +350,8 @@ class TrainTest(unittest.TestCase):
         self.assertIsNone(self.step(2))
         self.assertEqual(self.github.merged(), [])
 
-    def test_drafts_forks_red_performance_and_workflows_leave_the_queue(self):
-        self.open_pulls(1, 2, 3)
-        self.open_pulls(4, files={".github/workflows/checks.yml": "changed\n"})
-        self.open_pulls(5)
+    def test_drafts_forks_and_red_performance_leave_the_queue(self):
+        self.open_pulls(1, 2, 3, 5)
         self.github.pulls[1]["draft"] = True
         self.github.pulls[2]["head"]["repo"]["full_name"] = "someone/fork"
         self.github.performance[self.github.pulls[3]["head"]["sha"]] = {
@@ -372,6 +370,21 @@ class TrainTest(unittest.TestCase):
         self.step(2)
         self.assertEqual(self.github.members(), [1, 2])
         self.assertEqual(self.github.refs, ["topic2"])
+
+    def test_a_train_starts_on_the_branch_that_changes_its_workflows(self):
+        self.open_pulls(1)
+        self.open_pulls(2, files={".github/workflows/checks.yml": "changed\n"})
+        self.open_pulls(3, files={".github/workflows/run-checks.yml": "changed\n"})
+        self.step(1)
+        self.assertEqual(self.github.members(), [1, 2])
+        self.assertEqual(self.github.refs, ["topic2"])
+
+    def test_a_change_of_a_workflow_that_lacks_the_newer_ones_of_main_leaves_the_queue(self):
+        self.open_pulls(1, files={".github/workflows/checks.yml": "changed\n"})
+        self.github.commit("main", {".github/workflows/run-checks.yml": "newer\n"})
+        self.step(1)
+        self.assertEqual(self.github.trains(), [])
+        self.assertEqual(self.github.labels, {})
 
     def test_a_half_merged_train_is_resumed(self):
         self.open_pulls(1, 2)

@@ -24,9 +24,9 @@ from pathlib import Path
 
 DIRECTORY = Path(__file__).resolve().parent.parent
 CHECKS_WORKFLOW = "checks.yml"
-# A run uses these files of the branch that it was started on.
+# A run uses these files of the branch that it was started on, so that branch needs the same ones
+# as the tree that is tested.
 TRAIN_WORKFLOWS = (".github/workflows/checks.yml", ".github/workflows/run-checks.yml")
-WORKFLOWS_DIRECTORY = ".github/workflows"
 QUEUE_LABEL = "merge-queue"
 NOTE = "Merge queue: "
 TITLE = "Train "
@@ -235,22 +235,28 @@ def obstacle(repository, pull, main):
     if reason := repository.pull_obstacle(pull, head):
         return reason
     ensure(main, [(pull["number"], head)])
-    start = git("merge-base", main, head).stdout.strip()
-    if differs(start, head, WORKFLOWS_DIRECTORY):
-        return (
-            "it changes a workflow, which a train can't test. Merge origin/main into the branch, "
-            "push, and wait for script/ci-watch checks"
-        )
     return None
 
 
+def changes_workflows(main, head):
+    start = git("merge-base", main, head).stdout.strip()
+    return differs(start, head, *TRAIN_WORKFLOWS)
+
+
 def assemble(repository, wanted, main):
-    """Merge the wanted pull requests into main locally. Returns those that fit together."""
-    members, commit = [], main
+    """Merge the wanted pull requests into main locally. Returns those that fit together, the
+    commit with all of them, and the one that changes the workflows of a train, if any."""
+    members, commit, changer = [], main, None
     for pull in wanted:
         number, head = pull["number"], pull["head"]["sha"]
+        changes = changes_workflows(main, head)
+        if changes and changer:
+            # A run has the workflows of one branch only.
+            print(f"#{number} waits for the next train: #{changer} changes the workflows")
+            continue
         merged, files = merge_commit(commit, head)
         if merged:
+            changer = number if changes else changer
             commit = merged
             members.append((pull, Member(number, head, tree_of(merged)[:TREE_LENGTH])))
         elif commit == main:
@@ -259,22 +265,22 @@ def assemble(repository, wanted, main):
         else:
             # It may only conflict with a member before it, which can still fail.
             print(f"#{number} waits for the next train: {', '.join(files)}", flush=True)
-    return members
+    return members, commit, changer
 
 
 def start_train(repository, wanted, main):
-    members = assemble(repository, wanted, main)
+    members, commit, changer = assemble(repository, wanted, main)
     if not members:
         return
     for pull, _ in members:
-        if not differs(main, pull["head"]["sha"], *TRAIN_WORKFLOWS):
+        if not differs(commit, pull["head"]["sha"], *TRAIN_WORKFLOWS):
             break
     else:
         take_out(
             repository,
-            members[0][0]["number"],
-            "no branch in the queue has the workflows of main. Merge origin/main into the branch, "
-            "push, and wait for script/ci-watch checks",
+            changer or members[0][0]["number"],
+            "no branch in the train has the workflows that it would test. Merge origin/main into "
+            "the branch, push, and wait for script/ci-watch checks",
         )
         return
     pulls = " ".join(f"{m.number}@{m.head}@{m.tree}" for _, m in members)
