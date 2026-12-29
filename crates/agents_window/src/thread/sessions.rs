@@ -2041,7 +2041,7 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_auth_meta_with_no_arguments_runs_its_command() {
+    fn terminal_auth_meta_runs_its_command() {
         assert_eq!(
             terminal_sign_in(
                 json!({"id": "t", "name": "T", "type": "terminal", "args": ["ignored"],
@@ -2049,6 +2049,24 @@ mod tests {
             )
             .as_deref(),
             Some("/bin/claude")
+        );
+        assert_eq!(
+            terminal_sign_in(json!({
+                "id": "t", "name": "T", "type": "terminal",
+                "args": ["fallback"],
+                "_meta": {"terminal-auth": {"command": "", "args": []}}
+            }))
+            .as_deref(),
+            Some("''")
+        );
+        assert_eq!(
+            terminal_sign_in(json!({
+                "id": "t", "name": "T", "type": "terminal",
+                "args": ["fallback"],
+                "_meta": {"terminal-auth": {"command": "node", "args": []}}
+            }))
+            .as_deref(),
+            Some("node")
         );
     }
 
@@ -2469,32 +2487,6 @@ mod tests {
             }))
             .as_deref(),
             Some("node 'папка' 'a\tb'")
-        );
-    }
-
-    #[test]
-    fn sess_ext_terminal_auth_meta_empty_command_is_quoted() {
-        assert_eq!(
-            terminal_sign_in(json!({
-                "id": "t", "name": "T", "type": "terminal",
-                "args": ["fallback"],
-                "_meta": {"terminal-auth": {"command": "", "args": []}}
-            }))
-            .as_deref(),
-            Some("''")
-        );
-    }
-
-    #[test]
-    fn sess_ext_terminal_auth_meta_single_command_has_no_arguments() {
-        assert_eq!(
-            terminal_sign_in(json!({
-                "id": "t", "name": "T", "type": "terminal",
-                "args": ["fallback"],
-                "_meta": {"terminal-auth": {"command": "node", "args": []}}
-            }))
-            .as_deref(),
-            Some("node")
         );
     }
 

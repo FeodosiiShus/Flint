@@ -8155,20 +8155,12 @@ fn folder_name_uses_last_path_component() {
 }
 
 #[test]
-fn folder_name_keeps_unicode_component() {
+fn folder_name_reads_unusual_paths() {
     assert_eq!(
         folder_name(Path::new("/код/приложение")).as_ref(),
         "приложение"
     );
-}
-
-#[test]
-fn folder_name_falls_back_for_root_path() {
     assert_eq!(folder_name(Path::new("/")).as_ref(), "/");
-}
-
-#[test]
-fn folder_name_handles_relative_path() {
     assert_eq!(folder_name(Path::new("src/app")).as_ref(), "app");
 }
 

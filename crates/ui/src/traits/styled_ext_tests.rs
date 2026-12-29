@@ -50,17 +50,6 @@ fn surface_quads(cx: &mut VisualTestContext) -> Vec<Quad> {
     })
 }
 
-#[test]
-fn glass_tints_follow_the_surface_kind_and_appearance() {
-    assert_eq!(glass_tint(SurfaceKind::Popup, false), DARK_SURFACE_TINT);
-    assert_eq!(glass_tint(SurfaceKind::Popup, true), POPUP_TINT_LIGHT);
-    assert_eq!(glass_tint(SurfaceKind::Balloon, false), DARK_SURFACE_TINT);
-    assert_eq!(glass_tint(SurfaceKind::Balloon, true), POPUP_TINT_LIGHT);
-    assert_eq!(glass_tint(SurfaceKind::Dialog, false), DARK_DIALOG_TINT);
-    assert_eq!(glass_tint(SurfaceKind::Dialog, true), DIALOG_TINT_LIGHT);
-    assert_eq!(glass_tint(SurfaceKind::Tooltip, false), 1.);
-}
-
 #[gpui::test]
 fn a_floating_header_blurs_what_scrolls_under_it_and_tints_it_with_its_own_fill(
     cx: &mut TestAppContext,

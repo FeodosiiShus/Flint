@@ -335,9 +335,6 @@ impl Component for Checkbox {
 }
 
 #[cfg(test)]
-mod coverage_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::TOGGLE_MARK_SIDE;

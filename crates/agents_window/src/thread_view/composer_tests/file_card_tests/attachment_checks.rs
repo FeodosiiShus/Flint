@@ -369,17 +369,16 @@ async fn a_document_name_that_leads_to_another_type_only_shows_it(cx: &mut TestA
 }
 
 #[gpui::test]
-async fn a_program_of_the_answer_is_not_opened(cx: &mut TestAppContext) {
-    let files = Files::new(cx);
-    let path = files.add("run.command").await;
-    assert_eq!(files.click(&path, cx).await, Vec::<PathBuf>::new());
-}
-
-#[gpui::test]
-async fn an_application_of_the_answer_is_not_opened(cx: &mut TestAppContext) {
-    let files = Files::new(cx);
-    let path = files.add("Tool.app").await;
-    assert_eq!(files.click(&path, cx).await, Vec::<PathBuf>::new());
+async fn programs_of_the_answer_are_not_opened(cx: &mut TestAppContext) {
+    for case in ["run.command", "Tool.app"] {
+        let files = Files::new(cx);
+        let path = files.add(case).await;
+        assert_eq!(
+            files.click(&path, cx).await,
+            Vec::<PathBuf>::new(),
+            "{case:?}"
+        );
+    }
 }
 
 #[gpui::test]

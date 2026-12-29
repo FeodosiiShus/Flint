@@ -91,7 +91,6 @@ package(gpui_apple)
     | test(/^spinner_pixels::/)
     | test(/^keys_on_rows::/)
   ))))
-| (package(ui) & kind(lib) & test(platform_style_platform_matches_compile_target))
 | (package(zed) & kind(bin) & binary(flint) & (
     test(design_pixels::)
     | test(tool_window_film::)
@@ -103,8 +102,7 @@ package(gpui_apple)
 | (package(platform_title_bar) & kind(lib) & test(controls_stay_whole_and_centred))
 | (package(title_bar) & kind(lib) & (
     test(title_bar_widgets_stay_visible_beside_the_traffic_lights)
-    | test(title_bar_button_layout_standard_follows)
-    | test(title_bar_button_layout_custom_parses)
+    | test(a_button_layout_is_used_only_where_the_platform_draws)
   ))
 | (package(workspace) & kind(lib) & (
     test(test_close_window_platform_default)

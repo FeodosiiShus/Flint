@@ -158,6 +158,16 @@ class PlanTest(unittest.TestCase):
         head = self.snapshot()
         return {name for name in MEMBERS if head.test_key(name) != self.base.test_key(name)}
 
+    def pending_jobs(self):
+        return set(ci_plan.pending_checks(self.snapshot(), self.base, frozenset()).jobs)
+
+    def raise_version(self, package, old, new, manifest=True, lockfile=True):
+        if manifest:
+            self.replace(f"crates/{package}/Cargo.toml", f'version = "{old}"', f'version = "{new}"')
+        if lockfile:
+            entry = f'name = "{package}"\nversion = '
+            self.replace("Cargo.lock", f'{entry}"{old}"', f'{entry}"{new}"')
+
     def rerun_jobs(self):
         head = self.snapshot()
         return {
@@ -223,10 +233,28 @@ class SelectionTest(PlanTest):
 
 
 class ManifestTest(PlanTest):
-    def test_raising_the_app_version_retests_only_the_app(self):
-        self.replace("crates/zed/Cargo.toml", 'version = "1.0.0"', 'version = "1.1.0"')
-        self.replace("Cargo.lock", 'name = "zed"\nversion = "1.0.0"', 'name = "zed"\nversion = "1.1.0"')
-        self.assertEqual(self.retested(), {"zed"})
+    def test_raising_the_app_version_repeats_nothing(self):
+        self.raise_version("zed", "1.0.0", "1.1.0")
+        self.assertEqual(self.retested(), set())
+        self.assertEqual(self.pending_jobs(), set())
+
+    def test_a_version_that_only_one_of_the_two_files_has_is_checked(self):
+        # `cargo --locked` refuses such a state, so it has to reach a job that runs it.
+        for changed in ({"lockfile": False}, {"manifest": False}):
+            with self.subTest(changed):
+                self.raise_version("zed", "1.0.0", "1.1.0", **changed)
+                self.assertIn("zed", self.retested())
+                self.assertIn("clippy", self.pending_jobs())
+                for path in ("Cargo.lock", "crates/zed/Cargo.toml"):
+                    self.write(path, FILES[path])
+
+    def test_another_change_of_the_app_manifest_still_counts(self):
+        self.append("crates/zed/Cargo.toml", "\n[package.metadata.changed]\n")
+        self.assertIn("zed", self.retested())
+
+    def test_the_version_of_another_crate_counts(self):
+        self.raise_version("panel", "0.1.0", "0.2.0")
+        self.assertIn("panel", self.retested())
 
     def test_a_locked_dependency_retests_the_crates_that_reach_it(self):
         self.replace("Cargo.lock", 'checksum = "bb"', 'checksum = "cc"')
@@ -303,6 +331,84 @@ class ConfigurationTest(PlanTest):
     def test_other_nextest_settings_retest_everything(self):
         self.replace(".config/nextest.toml", "retries = 0", "retries = 1")
         self.assertEqual(self.retested(), set(MEMBERS))
+
+
+class UnreadFileTest(PlanTest):
+    """Files that only some checks read, or none."""
+
+    def test_markdown_inside_a_crate_runs_nothing(self):
+        for path in ("crates/engine/README.md", "crates/engine/docs/guide.md"):
+            self.write(path, "Guide\n")
+        self.assertEqual(self.retested(), set())
+        self.assertEqual(self.pending_jobs(), set())
+
+    def test_a_readme_that_documents_a_crate_is_checked_with_that_crate_only(self):
+        self.write("crates/engine/README.md", "Guide\n")
+        self.append("crates/engine/src/engine.rs", '#![doc = include_str!("../README.md")]\n')
+        self.base = self.snapshot()
+        self.append("crates/engine/README.md", "```\nengine::start();\n```\n")
+        # Its examples are doctests, and `ui` scans only Rust files.
+        self.assertEqual(self.retested(), {"engine"})
+        self.assertIn("clippy", self.pending_jobs())
+        self.assertNotIn("check-app", self.pending_jobs())
+
+    def test_markdown_that_the_program_contains_counts_like_code(self):
+        self.write("crates/engine/src/prompt.md", "Hello\n")
+        self.append(
+            "crates/engine/src/gears.rs", 'pub const PROMPT: &str = include_str!("prompt.md");\n'
+        )
+        self.base = self.snapshot()
+        self.append("crates/engine/src/prompt.md", "again\n")
+        self.assertEqual(self.retested(), {"engine", "panel", "zed"})
+
+    def test_markdown_in_an_embedded_folder_counts(self):
+        self.write("crates/engine/embedded/help.md", "Help\n")
+        self.append(
+            "crates/engine/src/gears.rs",
+            'util::fs_embed! { struct Help, crate_relative = "embedded", }\n',
+        )
+        self.base = self.snapshot()
+        self.append("crates/engine/embedded/help.md", "more\n")
+        self.assertEqual(self.retested(), {"engine", "panel", "zed"})
+
+    def test_the_settings_of_the_audit_run_only_the_audit(self):
+        self.write(".cargo/audit.toml", "[advisories]\n")
+        self.assertEqual(self.retested(), set())
+        self.assertEqual(self.pending_jobs(), {"audit"})
+
+    def test_another_cargo_setting_still_retests_everything(self):
+        self.write(".cargo/config.toml", "[build]\n")
+        self.assertEqual(self.retested(), set(MEMBERS))
+
+    def test_the_formatter_settings_run_only_the_format_check(self):
+        self.write("rustfmt.toml", 'edition = "2024"\n')
+        self.assertEqual(self.retested(), set())
+        self.assertEqual(self.pending_jobs(), {"format"})
+
+    def test_what_no_check_reads_runs_nothing(self):
+        for path in (
+            "sgconfig.yml",
+            "tooling/fast-lints/src/pipeline.js",
+            "design-snapshots/abc/window.webp",
+        ):
+            self.write(path, "changed")
+        self.assertEqual(self.retested(), set())
+        self.assertEqual(self.pending_jobs(), set())
+
+
+class ReadFileTest(PlanTest):
+    def test_the_theme_tests_read_the_icons(self):
+        self.write("crates/theme/Cargo.toml", manifest("theme"))
+        self.write("crates/theme/src/theme.rs", "")
+        self.append("Cargo.lock", '\n[[package]]\nname = "theme"\nversion = "0.1.0"\n')
+        self.append("crates/panel/Cargo.toml", 'theme = { path = "../theme" }\n')
+        self.replace("Cargo.lock", 'dependencies = ["engine"]', 'dependencies = ["engine", "theme"]')
+        self.base = self.snapshot()
+        self.write("assets/icons/file.svg", "<svg/>")
+        head = self.snapshot()
+        self.assertNotEqual(head.test_key("theme"), self.base.test_key("theme"))
+        # Only its tests read them, so nothing built on it has to be tested for them.
+        self.assertEqual(head.test_key("panel"), self.base.test_key("panel"))
 
 
 class PassedKeysTest(PlanTest):
@@ -473,6 +579,24 @@ class ShardTest(PlanTest):
         engine = sorted(shard.partition for shard in shards if shard.packages == ["engine"])
         self.assertEqual(engine, [f"slice:{index}/{len(engine)}" for index in range(1, len(engine) + 1)])
         self.assertGreater(len(engine), 1)
+
+
+class RunnerTest(unittest.TestCase):
+    """The arithmetic in the comment of FULL_RUN_SLOTS."""
+
+    # Every job of run-checks.yml that is not a shard of the tests.
+    OTHER_JOBS = len({ci_plan.SHARED_JOBS.get(job, job) for job in ci_plan.JOBS})
+
+    def test_six_full_runs_and_more_work_at_once(self):
+        self.assertGreaterEqual(ci_plan.FULL_RUN_SLOTS, 6)
+
+    def test_the_tests_of_every_place_and_of_a_train_leave_runners_for_the_short_jobs(self):
+        shards = (ci_plan.FULL_RUN_SLOTS + 1) * ci_plan.MAXIMUM_SHARDS_WHEN_BUSY
+        # The other jobs of the run that began last and of a train.
+        self.assertLessEqual(shards + 2 * self.OTHER_JOBS, ci_plan.RUNNERS)
+
+    def test_a_run_alone_fits(self):
+        self.assertLessEqual(ci_plan.MAXIMUM_SHARDS + self.OTHER_JOBS, ci_plan.RUNNERS)
 
 
 class LoadTest(unittest.TestCase):

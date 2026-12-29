@@ -2298,42 +2298,24 @@ mod tests {
     }
 
     #[test]
-    fn duration_budget_describes_seconds() {
-        let now = Instant::now();
-        assert_eq!(
-            LoopBudget::new(LoopLimit::Duration(Duration::from_secs(1)), now).describe(),
-            "1 second limit"
-        );
-        assert_eq!(
-            LoopBudget::new(LoopLimit::Duration(Duration::from_secs(90)), now).describe(),
-            "90 seconds limit"
-        );
-    }
-
-    #[test]
-    fn duration_budget_describes_minutes() {
-        let now = Instant::now();
-        assert_eq!(
-            LoopBudget::new(LoopLimit::Duration(Duration::from_secs(60)), now).describe(),
-            "1 minute limit"
-        );
-        assert_eq!(
-            LoopBudget::new(LoopLimit::Duration(Duration::from_secs(120)), now).describe(),
-            "2 minutes limit"
-        );
-    }
-
-    #[test]
-    fn duration_budget_describes_hours() {
-        let now = Instant::now();
-        assert_eq!(
-            LoopBudget::new(LoopLimit::Duration(Duration::from_secs(3600)), now).describe(),
-            "1 hour limit"
-        );
-        assert_eq!(
-            LoopBudget::new(LoopLimit::Duration(Duration::from_secs(7200)), now).describe(),
-            "2 hours limit"
-        );
+    fn duration_budget_describes_its_unit() {
+        for case @ (one, one_text, many, many_text) in [
+            (1, "1 second limit", 90, "90 seconds limit"),
+            (60, "1 minute limit", 120, "2 minutes limit"),
+            (3600, "1 hour limit", 7200, "2 hours limit"),
+        ] {
+            let now = Instant::now();
+            assert_eq!(
+                LoopBudget::new(LoopLimit::Duration(Duration::from_secs(one)), now).describe(),
+                one_text,
+                "{case:?}"
+            );
+            assert_eq!(
+                LoopBudget::new(LoopLimit::Duration(Duration::from_secs(many)), now).describe(),
+                many_text,
+                "{case:?}"
+            );
+        }
     }
 
     macro_rules! schedule_command_case {

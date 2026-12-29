@@ -826,13 +826,15 @@ mod tests {
     }
 
     #[test]
-    fn a_child_is_labelled_by_title_then_role() {
-        let mut child = ChildSession::new("c".into(), "p".into(), start());
-        assert_eq!(child.label().as_ref(), "Subagent");
-        child.description = Some("general-purpose".into());
-        assert_eq!(child.label().as_ref(), "general-purpose");
-        child.title = Some("Find the bug".into());
-        assert_eq!(child.label().as_ref(), "Find the bug");
+    fn a_child_is_labelled_by_title_then_role_then_default() {
+        for case in ["Find the bug", "Fix tests"] {
+            let mut child = ChildSession::new("c".into(), "p".into(), start());
+            assert_eq!(child.label().as_ref(), "Subagent", "{case:?}");
+            child.description = Some("general-purpose".into());
+            assert_eq!(child.label().as_ref(), "general-purpose", "{case:?}");
+            child.title = Some(case.into());
+            assert_eq!(child.label().as_ref(), case, "{case:?}");
+        }
     }
 
     #[test]
@@ -1525,16 +1527,6 @@ mod tests {
         false,
         false
     );
-
-    #[test]
-    fn child_ext_label_falls_back_to_role_then_default() {
-        let mut child = ChildSession::new("c".into(), "p".into(), start());
-        assert_eq!(child.label().as_ref(), "Subagent");
-        child.description = Some("general-purpose".into());
-        assert_eq!(child.label().as_ref(), "general-purpose");
-        child.title = Some("Fix tests".into());
-        assert_eq!(child.label().as_ref(), "Fix tests");
-    }
 
     #[test]
     fn child_ext_label_keeps_empty_title_over_role() {

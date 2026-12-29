@@ -259,3 +259,24 @@ fn paint_fading_island_cover(
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn islands_sit_closer_with_tighter_corners_in_compact_density() {
+        for (density, gap, column_gap, corner_radius) in [
+            (UiDensity::Compact, 4., 2., 8.),
+            (UiDensity::Default, 6., 4., 10.),
+            (UiDensity::Comfortable, 6., 4., 10.),
+        ] {
+            let metrics = IslandMetrics::for_density(density);
+            assert_eq!(
+                (metrics.gap, metrics.column_gap, metrics.corner_radius),
+                (px(gap), px(column_gap), px(corner_radius)),
+                "{density:?}"
+            );
+        }
+    }
+}

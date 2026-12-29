@@ -751,14 +751,17 @@ mod tests {
 
     #[gpui::test]
     async fn folders_outside_repositories_have_no_worktrees(cx: &mut TestAppContext) {
-        let fs = FakeFs::new(cx.executor());
-        fs.insert_tree("/notes", json!({"todo.md": ""})).await;
-        assert!(
-            repository_for_folder(fs.as_ref(), Path::new("/notes"), None)
-                .await
-                .unwrap()
-                .is_none()
-        );
+        for case in ["/notes", "/notes/ideas"] {
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(case, json!({"todo.md": ""})).await;
+            assert!(
+                repository_for_folder(fs.as_ref(), Path::new(case), None)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{case:?}"
+            );
+        }
     }
     #[gpui::test]
     async fn the_form_reads_branches_only_from_repositories(cx: &mut TestAppContext) {
@@ -1004,34 +1007,38 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn wt_ext_repository_folder_without_git_ancestor_is_none(cx: &mut TestAppContext) {
-        let fs = FakeFs::new(cx.executor());
-        fs.insert_tree("/notes/ideas", json!({"todo.md": ""})).await;
-        assert!(
-            repository_for_folder(fs.as_ref(), Path::new("/notes/ideas"), None)
-                .await
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[gpui::test]
-    async fn wt_ext_session_directory_joins_unicode_relative_folder(cx: &mut TestAppContext) {
-        let fs = FakeFs::new(cx.executor());
-        fs.insert_tree(
-            "/code/проект",
-            json!({".git": {}, "пакеты": {"веб": {"index.ts": ""}}}),
-        )
-        .await;
-        let repository =
-            repository_for_folder(fs.as_ref(), Path::new("/code/проект/пакеты/веб"), None)
+    async fn session_directory_joins_the_relative_folder(cx: &mut TestAppContext) {
+        for (root, outer, inner, folder, worktree, expected) in [
+            (
+                "/code/проект",
+                "пакеты",
+                "веб",
+                "/code/проект/пакеты/веб",
+                "/code/trees/новый",
+                "/code/trees/новый/пакеты/веб",
+            ),
+            (
+                "/code/app",
+                "packages",
+                "web",
+                "/code/app/packages/web",
+                "/code/trees/one",
+                "/code/trees/one/packages/web",
+            ),
+        ] {
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(root, json!({".git": {}, outer: {inner: {"index.ts": ""}}}))
+                .await;
+            let repository = repository_for_folder(fs.as_ref(), Path::new(folder), None)
                 .await
                 .unwrap()
                 .unwrap();
-        assert_eq!(
-            session_directory(&repository, Path::new("/code/trees/новый")),
-            PathBuf::from("/code/trees/новый/пакеты/веб")
-        );
+            assert_eq!(
+                session_directory(&repository, Path::new(worktree)),
+                PathBuf::from(expected),
+                "{folder:?}"
+            );
+        }
     }
 
     #[gpui::test]
@@ -1259,25 +1266,6 @@ mod tests {
         assert_eq!(
             session_directory(&repository, Path::new("/code/trees/one")),
             PathBuf::from("/code/trees/one")
-        );
-    }
-
-    #[gpui::test]
-    async fn wt_ext_session_directory_with_relative_folder_joins_it(cx: &mut TestAppContext) {
-        let fs = FakeFs::new(cx.executor());
-        fs.insert_tree(
-            "/code/app",
-            json!({".git": {}, "packages": {"web": {"index.ts": ""}}}),
-        )
-        .await;
-        let repository =
-            repository_for_folder(fs.as_ref(), Path::new("/code/app/packages/web"), None)
-                .await
-                .unwrap()
-                .unwrap();
-        assert_eq!(
-            session_directory(&repository, Path::new("/code/trees/one")),
-            PathBuf::from("/code/trees/one/packages/web")
         );
     }
 

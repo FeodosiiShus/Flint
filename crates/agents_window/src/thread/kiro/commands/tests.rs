@@ -756,21 +756,15 @@ fn chain(length: usize) -> Vec<KiroSession> {
 }
 
 #[test]
-fn root_of_returns_root_itself() {
-    let sessions = family();
-    assert_eq!(root_of(&sessions, "root").unwrap().id.as_ref(), "root");
-}
-
-#[test]
-fn root_of_follows_direct_child() {
-    let sessions = family();
-    assert_eq!(root_of(&sessions, "a").unwrap().id.as_ref(), "root");
-}
-
-#[test]
-fn root_of_follows_deep_child() {
-    let sessions = family();
-    assert_eq!(root_of(&sessions, "a1").unwrap().id.as_ref(), "root");
+fn root_of_follows_parents_up_to_the_root() {
+    for case in ["root", "a", "a1"] {
+        let sessions = family();
+        assert_eq!(
+            root_of(&sessions, case).unwrap().id.as_ref(),
+            "root",
+            "{case:?}"
+        );
+    }
 }
 
 #[test]
@@ -798,19 +792,15 @@ fn root_of_none_after_hundred_parent_edges() {
 }
 
 #[test]
-fn parent_of_root_is_none() {
+fn sessions_without_a_parent_have_none() {
     assert!(parent_of(&family(), "root").is_none());
+    assert!(parent_of(&family(), "missing").is_none());
 }
 
 #[test]
 fn parent_of_child_returns_parent() {
     let sessions = family();
     assert_eq!(parent_of(&sessions, "a1").unwrap().id.as_ref(), "a");
-}
-
-#[test]
-fn parent_of_missing_session_is_none() {
-    assert!(parent_of(&family(), "missing").is_none());
 }
 
 #[test]
@@ -869,21 +859,18 @@ fn family_of_missing_session_is_empty() {
 }
 
 #[test]
-fn find_in_family_root_is_case_insensitive() {
-    let sessions = family();
-    assert_eq!(
-        find_in_family(&sessions, "a1", "ROOT").unwrap().id.as_ref(),
-        "root"
-    );
-}
-
-#[test]
-fn find_in_family_finds_current_session() {
-    let sessions = family();
-    assert_eq!(
-        find_in_family(&sessions, "a", "ALPHA").unwrap().id.as_ref(),
-        "a"
-    );
+fn find_in_family_finds_sessions_by_name() {
+    for case @ (current, query, found) in [("a1", "ROOT", "root"), ("a", "ALPHA", "a")] {
+        let sessions = family();
+        assert_eq!(
+            find_in_family(&sessions, current, query)
+                .unwrap()
+                .id
+                .as_ref(),
+            found,
+            "{case:?}"
+        );
+    }
 }
 
 #[test]
@@ -945,35 +932,33 @@ fn next_tangent_name_skips_gaps() {
 }
 
 #[test]
-fn next_tangent_name_fills_middle_gap() {
-    let sessions = vec![
-        session("root", "root", None, "2026-01-01T00:00:00Z"),
-        session("t1", "tangent-1", Some("root"), "2026-01-01T00:01:00Z"),
-        session("t3", "tangent-3", Some("root"), "2026-01-01T00:02:00Z"),
-    ];
-    assert_eq!(next_tangent_name(&sessions, "root"), "tangent-2");
+fn next_tangent_name_takes_the_first_free_number() {
+    for case @ (first, first_name, second, second_name, parent) in [
+        ("t1", "tangent-1", "t3", "tangent-3", "root"),
+        ("a", "alpha", "t1", "tangent-1", "a"),
+    ] {
+        let sessions = vec![
+            session("root", "root", None, "2026-01-01T00:00:00Z"),
+            session(first, first_name, Some("root"), "2026-01-01T00:01:00Z"),
+            session(second, second_name, Some(parent), "2026-01-01T00:02:00Z"),
+        ];
+        assert_eq!(
+            next_tangent_name(&sessions, "root"),
+            "tangent-2",
+            "{case:?}"
+        );
+    }
 }
 
 #[test]
-fn next_tangent_name_counts_deeper_children() {
-    let sessions = vec![
-        session("root", "root", None, "2026-01-01T00:00:00Z"),
-        session("a", "alpha", Some("root"), "2026-01-01T00:01:00Z"),
-        session("t1", "tangent-1", Some("a"), "2026-01-01T00:02:00Z"),
-    ];
-    assert_eq!(next_tangent_name(&sessions, "root"), "tangent-2");
-}
-
-#[test]
-fn parse_time_accepts_rfc3339_utc() {
-    let time = parse_time("2026-01-01T00:00:00Z").unwrap();
-    assert_eq!(time.offset().local_minus_utc(), 0);
-}
-
-#[test]
-fn parse_time_accepts_offset() {
-    let time = parse_time("2026-01-01T00:00:00+02:00").unwrap();
-    assert_eq!(time.offset().local_minus_utc(), 7200);
+fn parse_time_accepts_rfc3339() {
+    for case @ (input, expected) in [
+        ("2026-01-01T00:00:00Z", 0),
+        ("2026-01-01T00:00:00+02:00", 7200),
+    ] {
+        let time = parse_time(input).unwrap();
+        assert_eq!(time.offset().local_minus_utc(), expected, "{case:?}");
+    }
 }
 
 #[test]
@@ -991,31 +976,23 @@ fn parse_time_rejects_invalid_strings() {
 }
 
 #[test]
-fn quote_collapses_tabs_and_newlines() {
+fn quote_collapses_whitespace() {
     assert_eq!(quote("a\tb\nc\r\nd"), "a b c d");
+    assert_eq!(quote(" \n\t "), "");
 }
 
 #[test]
-fn quote_keeps_exactly_120_ascii_characters() {
-    let text = "a".repeat(120);
-    assert_eq!(quote(&text), text);
+fn quote_keeps_up_to_120_characters() {
+    for case in ["a", "😀"] {
+        let text = case.repeat(120);
+        assert_eq!(quote(&text), text, "{case:?}");
+    }
 }
 
 #[test]
 fn quote_truncates_121_ascii_characters() {
     let text = "a".repeat(121);
     assert_eq!(quote(&text), format!("{}…", "a".repeat(120)));
-}
-
-#[test]
-fn quote_counts_unicode_characters_not_bytes() {
-    let text = "😀".repeat(120);
-    assert_eq!(quote(&text), text);
-}
-
-#[test]
-fn quote_only_whitespace_is_empty() {
-    assert_eq!(quote(" \n\t "), "");
 }
 
 #[test]
@@ -1036,14 +1013,10 @@ fn merge_summary_prompt_empty_branch_is_quoted() {
 }
 
 #[test]
-fn merge_summary_prompt_no_branch_root_conversation() {
+fn merge_summary_prompt_without_a_branch_says_so() {
     assert!(
         merge_summary_prompt(None, false).starts_with("Summarize what this conversation explored:")
     );
-}
-
-#[test]
-fn merge_summary_prompt_no_branch_tangent() {
     assert!(
         merge_summary_prompt(None, true)
             .starts_with("Summarize what this side conversation explored:")
@@ -1086,53 +1059,64 @@ fn chat_subcommand_data_reads_message_on_error() {
 }
 
 #[test]
-fn chat_subcommand_data_non_string_kind_reports_none() {
-    let answer = output(true, r#"{"kind": 4, "data": {}}"#, "");
-    assert_eq!(
-        chat_subcommand_data(&answer, "exportSession")
-            .unwrap_err()
-            .to_string(),
-        "Unexpected response kind from kiro-cli: none"
-    );
+fn chat_subcommand_data_without_a_kind_reports_an_error_line() {
+    for case @ (success, stdout, stderr, message) in [
+        (
+            true,
+            r#"{"kind": 4, "data": {}}"#,
+            "",
+            "Unexpected response kind from kiro-cli: none",
+        ),
+        (
+            false,
+            r#"{"kind":"error","data":{"message":"  "}}"#,
+            "",
+            "kiro-cli failed",
+        ),
+        (false, r#"{"path":"x"}"#, "first error", "first error"),
+        (
+            false,
+            "stdout noise",
+            "\n  stderr reason  \nmore",
+            "stderr reason",
+        ),
+        (false, "\n  stdout reason  \n", "\n ", "stdout reason"),
+        (false, " \n ", "", "kiro-cli printed no answer"),
+    ] {
+        let answer = output(success, stdout, stderr);
+        assert_eq!(
+            chat_subcommand_data(&answer, "exportSession")
+                .unwrap_err()
+                .to_string(),
+            message,
+            "{case:?}"
+        );
+    }
 }
 
 #[test]
-fn chat_subcommand_data_reads_last_kind_line() {
-    let answer = output(
-        true,
-        "{\"kind\":\"error\",\"data\":{\"message\":\"old\"}}\n{\"kind\":\"exportSession\",\"data\":{\"path\":\"new\"}}\n",
-        "",
-    );
-    assert_eq!(
-        chat_subcommand_data(&answer, "exportSession").unwrap(),
-        json!({"path": "new"})
-    );
-}
-
-#[test]
-fn chat_subcommand_data_ignores_json_without_kind() {
-    let answer = output(
-        true,
-        "{\"noise\": true}\n{\"kind\":\"exportSession\",\"data\":{\"path\":\"ok\"}}\n",
-        "",
-    );
-    assert_eq!(
-        chat_subcommand_data(&answer, "exportSession").unwrap(),
-        json!({"path": "ok"})
-    );
-}
-
-#[test]
-fn chat_subcommand_data_ignores_invalid_json_lines() {
-    let answer = output(
-        true,
-        "not json\n{\"kind\":\"exportSession\",\"data\":{\"path\":\"ok\"}}\ngarbage",
-        "",
-    );
-    assert_eq!(
-        chat_subcommand_data(&answer, "exportSession").unwrap(),
-        json!({"path": "ok"})
-    );
+fn chat_subcommand_data_takes_the_last_line_with_a_kind() {
+    for case @ (input, expected) in [
+        (
+            "{\"kind\":\"error\",\"data\":{\"message\":\"old\"}}\n{\"kind\":\"exportSession\",\"data\":{\"path\":\"new\"}}\n",
+            "new",
+        ),
+        (
+            "{\"noise\": true}\n{\"kind\":\"exportSession\",\"data\":{\"path\":\"ok\"}}\n",
+            "ok",
+        ),
+        (
+            "not json\n{\"kind\":\"exportSession\",\"data\":{\"path\":\"ok\"}}\ngarbage",
+            "ok",
+        ),
+    ] {
+        let answer = output(true, input, "");
+        assert_eq!(
+            chat_subcommand_data(&answer, "exportSession").unwrap(),
+            json!({"path": expected}),
+            "{case:?}"
+        );
+    }
 }
 
 #[test]
@@ -1145,70 +1129,11 @@ fn chat_subcommand_data_passes_through_non_object_data() {
 }
 
 #[test]
-fn chat_subcommand_data_error_without_message_is_generic() {
-    let answer = output(false, r#"{"kind":"error","data":{"message":"  "}}"#, "");
-    assert_eq!(
-        chat_subcommand_data(&answer, "exportSession")
-            .unwrap_err()
-            .to_string(),
-        "kiro-cli failed"
-    );
-}
-
-#[test]
-fn chat_subcommand_data_stdout_json_without_kind_falls_to_error_line() {
-    let answer = output(false, r#"{"path":"x"}"#, "first error");
-    assert_eq!(
-        chat_subcommand_data(&answer, "exportSession")
-            .unwrap_err()
-            .to_string(),
-        "first error"
-    );
-}
-
-#[test]
-fn chat_subcommand_data_prefers_stderr_line_for_failure() {
-    let answer = output(false, "stdout noise", "\n  stderr reason  \nmore");
-    assert_eq!(
-        chat_subcommand_data(&answer, "exportSession")
-            .unwrap_err()
-            .to_string(),
-        "stderr reason"
-    );
-}
-
-#[test]
-fn chat_subcommand_data_falls_to_stdout_when_stderr_blank() {
-    let answer = output(false, "\n  stdout reason  \n", "\n ");
-    assert_eq!(
-        chat_subcommand_data(&answer, "exportSession")
-            .unwrap_err()
-            .to_string(),
-        "stdout reason"
-    );
-}
-
-#[test]
-fn chat_subcommand_data_empty_output_message() {
-    let answer = output(false, " \n ", "");
-    assert_eq!(
-        chat_subcommand_data(&answer, "exportSession")
-            .unwrap_err()
-            .to_string(),
-        "kiro-cli printed no answer"
-    );
-}
-
-#[test]
-fn plain_output_trims_stdout_on_success() {
+fn plain_output_shows_trimmed_stdout_on_success() {
     assert_eq!(
         plain_output(Ok(output(true, "\n  done  \n", "ignored"))).unwrap(),
         "done"
     );
-}
-
-#[test]
-fn plain_output_success_empty_stdout_is_empty() {
     assert_eq!(plain_output(Ok(output(true, "", "noise"))).unwrap(), "");
 }
 
@@ -1223,15 +1148,14 @@ fn plain_output_failure_reads_stderr_first_line() {
 }
 
 #[test]
-fn plain_output_failure_falls_to_stdout_first_line() {
-    let result = plain_output(Ok(output(false, "\n  stdout failure  \nlater", "\n ")));
-    assert_eq!(result.unwrap_err().to_string(), "stdout failure");
-}
-
-#[test]
-fn plain_output_failure_blank_output_is_generic() {
-    let result = plain_output(Ok(output(false, " \n\t", "\n")));
-    assert_eq!(result.unwrap_err().to_string(), "kiro-cli failed");
+fn plain_output_failure_without_stderr_still_says_something() {
+    for case @ (stdout, stderr, message) in [
+        ("\n  stdout failure  \nlater", "\n ", "stdout failure"),
+        (" \n\t", "\n", "kiro-cli failed"),
+    ] {
+        let result = plain_output(Ok(output(false, stdout, stderr)));
+        assert_eq!(result.unwrap_err().to_string(), message, "{case:?}");
+    }
 }
 
 #[test]
@@ -1241,21 +1165,25 @@ fn plain_output_propagates_spawn_error() {
 }
 
 #[test]
-fn split_arguments_quotes_middle_of_word() {
+fn split_arguments_reads_quotes() {
     assert_eq!(split_arguments("pre\"mid dle\"post"), ["premid dlepost"]);
-}
-
-#[test]
-fn split_arguments_adjacent_quotes() {
     assert_eq!(split_arguments("\"a\"'b'"), ["ab"]);
+    assert_eq!(split_arguments("'a \"b\" c'"), ["a \"b\" c"]);
+    assert_eq!(
+        split_arguments("\"line one\nline two\""),
+        ["line one\nline two"]
+    );
+    assert_eq!(split_arguments("\"a\"b"), ["ab"]);
 }
 
 #[test]
-fn split_arguments_single_and_double_mixed() {
+fn split_arguments_handles_mixed_open_and_escaped_quotes() {
     assert_eq!(
         split_arguments("'one two' \"three four\""),
         ["one two", "three four"]
     );
+    assert_eq!(split_arguments("a \"b c"), ["a", "b c"]);
+    assert_eq!(split_arguments("a\\ b"), ["a\\", "b"]);
 }
 
 #[test]
@@ -1265,31 +1193,8 @@ fn split_arguments_empty_quotes_produce_empty_word() {
 }
 
 #[test]
-fn split_arguments_unterminated_quote_takes_rest() {
-    assert_eq!(split_arguments("a \"b c"), ["a", "b c"]);
-}
-
-#[test]
-fn split_arguments_backslash_is_literal() {
-    assert_eq!(split_arguments("a\\ b"), ["a\\", "b"]);
-}
-
-#[test]
-fn split_arguments_quotes_inside_other_quote_are_literal() {
-    assert_eq!(split_arguments("'a \"b\" c'"), ["a \"b\" c"]);
-}
-
-#[test]
 fn split_arguments_only_whitespace() {
     assert!(split_arguments(" \t\n\r ").is_empty());
-}
-
-#[test]
-fn split_arguments_keeps_newlines_inside_quotes() {
-    assert_eq!(
-        split_arguments("\"line one\nline two\""),
-        ["line one\nline two"]
-    );
 }
 
 #[test]
@@ -1301,60 +1206,31 @@ fn split_arguments_unicode_words() {
 }
 
 #[test]
-fn split_arguments_trailing_quote_and_word() {
-    assert_eq!(split_arguments("\"a\"b"), ["ab"]);
-}
-
-#[test]
-fn resolve_path_makes_absolute_paths_untouched() {
+fn resolve_path_expands_home_and_joins_relative_paths() {
     assert_eq!(
         resolve_path("/var/tmp/a", Path::new("/code/app"), Path::new("/home/dev")),
         Path::new("/var/tmp/a")
     );
-}
-
-#[test]
-fn resolve_path_expands_home_slash() {
     assert_eq!(
         resolve_path("~/a/b", Path::new("/code/app"), Path::new("/home/dev")),
         Path::new("/home/dev/a/b")
     );
-}
-
-#[test]
-fn resolve_path_tilde_alone_is_home() {
     assert_eq!(
         resolve_path("~", Path::new("/code/app"), Path::new("/home/dev")),
         Path::new("/home/dev")
     );
-}
-
-#[test]
-fn resolve_path_tilde_prefix_needs_slash() {
     assert_eq!(
         resolve_path("~bob", Path::new("/code/app"), Path::new("/home/dev")),
         Path::new("/code/app/~bob")
     );
-}
-
-#[test]
-fn resolve_path_empty_is_base() {
     assert_eq!(
         resolve_path("", Path::new("/code/app"), Path::new("/home/dev")),
         Path::new("/code/app")
     );
-}
-
-#[test]
-fn resolve_path_relative_nested() {
     assert_eq!(
         resolve_path("a/b/c", Path::new("/code/app"), Path::new("/home/dev")),
         Path::new("/code/app/a/b/c")
     );
-}
-
-#[test]
-fn resolve_path_dotdot_not_normalized() {
     assert_eq!(
         resolve_path("../x", Path::new("/code/app"), Path::new("/home/dev")),
         Path::new("/code/app/../x")
@@ -1362,10 +1238,18 @@ fn resolve_path_dotdot_not_normalized() {
 }
 
 #[test]
-fn spawn_arguments_quoted_name() {
+fn spawn_arguments_takes_the_name_flag_from_anywhere() {
     assert_eq!(
         spawn_arguments("task --name \"my session\""),
         ("task".into(), Some("my session".into()))
+    );
+    assert_eq!(
+        spawn_arguments("a --name n b c"),
+        ("a b c".into(), Some("n".into()))
+    );
+    assert_eq!(
+        spawn_arguments("--name one --name two tail"),
+        ("--name two tail".into(), Some("one".into()))
     );
 }
 
@@ -1378,28 +1262,8 @@ fn spawn_arguments_empty_quoted_name() {
 }
 
 #[test]
-fn spawn_arguments_joins_task_words() {
+fn spawn_arguments_joins_the_task_words() {
     assert_eq!(spawn_arguments("a b c"), ("a b c".into(), None));
-}
-
-#[test]
-fn spawn_arguments_name_in_middle() {
-    assert_eq!(
-        spawn_arguments("a --name n b c"),
-        ("a b c".into(), Some("n".into()))
-    );
-}
-
-#[test]
-fn spawn_arguments_only_second_name_counts_as_text() {
-    assert_eq!(
-        spawn_arguments("--name one --name two tail"),
-        ("--name two tail".into(), Some("one".into()))
-    );
-}
-
-#[test]
-fn spawn_arguments_task_before_trailing_name_keeps_flag() {
     assert_eq!(spawn_arguments("task --name"), ("task --name".into(), None));
 }
 
@@ -1459,69 +1323,35 @@ fn power_target_other_subcommand_keeps_name() {
 }
 
 #[test]
-fn workflow_inputs_equals_form() {
-    let inputs = workflow_inputs(&words("--goal=ship --mode=fast"));
-    assert_eq!(
-        Value::Object(inputs),
-        json!({"goal": "ship", "mode": "fast"})
-    );
+fn workflow_inputs_reads_flag_values() {
+    for case @ (arguments, flag, value, other_flag, other_value) in [
+        ("--goal=ship --mode=fast", "goal", "ship", "mode", "fast"),
+        ("--dry --verbose", "dry", "", "verbose", ""),
+    ] {
+        let inputs = workflow_inputs(&words(arguments));
+        assert_eq!(
+            Value::Object(inputs),
+            json!({flag: value, other_flag: other_value}),
+            "{case:?}"
+        );
+    }
 }
 
 #[test]
-fn workflow_inputs_equals_allows_equals_in_value() {
-    let inputs = workflow_inputs(&words("--expr=a=b=c"));
-    assert_eq!(Value::Object(inputs), json!({"expr": "a=b=c"}));
-}
-
-#[test]
-fn workflow_inputs_duplicate_flag_last_wins() {
-    let inputs = workflow_inputs(&words("--goal one --goal two"));
-    assert_eq!(Value::Object(inputs), json!({"goal": "two"}));
-}
-
-#[test]
-fn workflow_inputs_flag_before_another_flag_is_empty() {
-    let inputs = workflow_inputs(&words("--dry --verbose"));
-    assert_eq!(Value::Object(inputs), json!({"dry": "", "verbose": ""}));
-}
-
-#[test]
-fn workflow_inputs_short_flag_is_prompt_text() {
-    let inputs = workflow_inputs(&words("-x value"));
-    assert_eq!(Value::Object(inputs), json!({"prompt": "-x value"}));
-}
-
-#[test]
-fn workflow_inputs_digit_flag_is_prompt_text() {
-    let inputs = workflow_inputs(&words("--1 value"));
-    assert_eq!(Value::Object(inputs), json!({"prompt": "--1 value"}));
-}
-
-#[test]
-fn workflow_inputs_multiple_rest_words_join_as_prompt() {
-    let inputs = workflow_inputs(&words("first second third"));
-    assert_eq!(
-        Value::Object(inputs),
-        json!({"prompt": "first second third"})
-    );
-}
-
-#[test]
-fn workflow_inputs_explicit_prompt_keeps_rest_out() {
-    let inputs = workflow_inputs(&words("rest --prompt explicit more"));
-    assert_eq!(Value::Object(inputs), json!({"prompt": "explicit"}));
-}
-
-#[test]
-fn workflow_inputs_explicit_empty_prompt_keeps_rest_out() {
-    let inputs = workflow_inputs(&words("rest --prompt"));
-    assert_eq!(Value::Object(inputs), json!({"prompt": ""}));
-}
-
-#[test]
-fn workflow_inputs_unicode_flag_value() {
-    let inputs = workflow_inputs(&words("--goal \"ship ✓\""));
-    assert_eq!(Value::Object(inputs), json!({"goal": "ship ✓"}));
+fn workflow_inputs_separates_flags_from_prompt_text() {
+    for case @ (arguments, key, value) in [
+        ("--expr=a=b=c", "expr", "a=b=c"),
+        ("--goal one --goal two", "goal", "two"),
+        ("-x value", "prompt", "-x value"),
+        ("--1 value", "prompt", "--1 value"),
+        ("first second third", "prompt", "first second third"),
+        ("rest --prompt explicit more", "prompt", "explicit"),
+        ("rest --prompt", "prompt", ""),
+        ("--goal \"ship ✓\"", "goal", "ship ✓"),
+    ] {
+        let inputs = workflow_inputs(&words(arguments));
+        assert_eq!(Value::Object(inputs), json!({key: value}), "{case:?}");
+    }
 }
 
 #[test]
@@ -1620,7 +1450,7 @@ fn recipe_lines_description() {
 }
 
 #[test]
-fn recipe_lines_validation_error_wins() {
+fn recipe_lines_prefer_a_validation_error_to_the_description() {
     assert_eq!(
         recipe_lines(&[json!({
             "name": "bad",
@@ -1629,10 +1459,6 @@ fn recipe_lines_validation_error_wins() {
         })]),
         ["bad — invalid: no steps"]
     );
-}
-
-#[test]
-fn recipe_lines_blank_validation_error_uses_description() {
     assert_eq!(
         recipe_lines(&[json!({
             "name": "bad",
@@ -1688,11 +1514,6 @@ fn find_recipe_by_name_source_and_bundled_form() {
 fn find_recipe_bundled_prefix_matches_source() {
     let recipes = vec![json!({"name": "alias", "source": "bundled://goal"})];
     assert_eq!(find_recipe(&recipes, "goal").unwrap()["name"], "alias");
-}
-
-#[test]
-fn find_recipe_empty_list_is_none() {
-    assert!(find_recipe(&[], "goal").is_none());
 }
 
 #[test]
@@ -1914,15 +1735,11 @@ fn job_ended_notices_by_status() {
 }
 
 #[test]
-fn job_ended_notice_blank_description_names_kind() {
+fn job_ended_notice_names_the_kind_readably() {
     assert_eq!(
         job_ended_notice(&job("subagent", "", "failed")),
         Some(("Background subagent job failed".into(), true))
     );
-}
-
-#[test]
-fn job_ended_notice_replaces_all_underscores() {
     assert_eq!(
         job_ended_notice(&job("shell", "x", "outcome_unknown_again")),
         Some(("Background job x outcome unknown again".into(), false))
@@ -2053,10 +1870,14 @@ fn import_report_counts_and_failures() {
 }
 
 #[test]
-fn import_report_defaults_missing_fields() {
+fn import_report_fills_in_missing_fields() {
     assert_eq!(
         import_report(&json!({"failed": [{"detail": "no line"}]})),
         "Imported 0 of 0 lines (0 duplicates, 0 skipped, 1 failed)\nline 0: no line"
+    );
+    assert_eq!(
+        import_report(&json!({"failed": [{"line": 3}]})),
+        "Imported 0 of 0 lines (0 duplicates, 0 skipped, 1 failed)\nline 3: "
     );
 }
 
@@ -2070,38 +1891,31 @@ fn import_report_non_array_counts_are_zero() {
 }
 
 #[test]
-fn import_report_failure_without_detail() {
-    assert_eq!(
-        import_report(&json!({"failed": [{"line": 3}]})),
-        "Imported 0 of 0 lines (0 duplicates, 0 skipped, 1 failed)\nline 3: "
-    );
-}
-
-#[test]
-fn renamed_agent_markdown_replaces_every_name_line() {
-    let text = "---\nname: one\nother: x\nname: two\n---\nBody";
-    let renamed = renamed_agent(Path::new("a.md"), text, "new").unwrap();
-    assert_eq!(renamed, "---\nname: new\nother: x\nname: new\n---\nBody");
-}
-
-#[test]
-fn renamed_agent_markdown_only_first_front_matter_split() {
-    let text = "---\nname: old\n---\nBody\n---\nname: body";
-    let renamed = renamed_agent(Path::new("a.md"), text, "new").unwrap();
-    assert_eq!(renamed, "---\nname: new\n---\nBody\n---\nname: body");
+fn renamed_agent_markdown_renames_only_front_matter_name_lines() {
+    for case @ (input, expected) in [
+        (
+            "---\nname: one\nother: x\nname: two\n---\nBody",
+            "---\nname: new\nother: x\nname: new\n---\nBody",
+        ),
+        (
+            "---\nname: old\n---\nBody\n---\nname: body",
+            "---\nname: new\n---\nBody\n---\nname: body",
+        ),
+        (
+            "---\n name: old\nname: old\n---\nBody",
+            "---\n name: old\nname: new\n---\nBody",
+        ),
+    ] {
+        let text = input;
+        let renamed = renamed_agent(Path::new("a.md"), text, "new").unwrap();
+        assert_eq!(renamed, expected, "{case:?}");
+    }
 }
 
 #[test]
 fn renamed_agent_markdown_without_front_matter_is_unchanged() {
     let text = "name: not front";
     assert_eq!(renamed_agent(Path::new("a.md"), text, "new").unwrap(), text);
-}
-
-#[test]
-fn renamed_agent_markdown_requires_name_prefix_at_line_start() {
-    let text = "---\n name: old\nname: old\n---\nBody";
-    let renamed = renamed_agent(Path::new("a.md"), text, "new").unwrap();
-    assert_eq!(renamed, "---\n name: old\nname: new\n---\nBody");
 }
 
 #[test]

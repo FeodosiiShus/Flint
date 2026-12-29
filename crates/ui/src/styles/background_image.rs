@@ -701,8 +701,63 @@ mod tests {
         let empty = plain(image(0, 100), 1., BackgroundImageAlignment::Center);
         assert!(empty.is_empty());
     }
-}
 
-#[cfg(test)]
-#[path = "background_image_deep_tests.rs"]
-mod background_image_deep_tests;
+    #[test]
+    fn every_mode_places_the_image_relative_to_an_area_away_from_the_origin() {
+        let offset = rect(60., 40., 300., 500.);
+        for (mode, alignment, image_size, first) in [
+            (
+                BackgroundImageMode::Plain,
+                BackgroundImageAlignment::BottomRight,
+                image(100, 100),
+                rect(260., 440., 100., 100.),
+            ),
+            (
+                BackgroundImageMode::Scale,
+                BackgroundImageAlignment::Center,
+                image(100, 400),
+                rect(60., -310., 300., 1200.),
+            ),
+            (
+                BackgroundImageMode::Scale,
+                BackgroundImageAlignment::BottomRight,
+                image(100, 400),
+                rect(60., -660., 300., 1200.),
+            ),
+            (
+                BackgroundImageMode::Tile,
+                BackgroundImageAlignment::TopLeft,
+                image(100, 100),
+                rect(60., 40., 100., 100.),
+            ),
+        ] {
+            let rects = background_image_rects(offset, offset, image_size, 1., mode, alignment);
+            assert_eq!(rects.first(), Some(&first), "{mode:?} {alignment:?}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_painted_for_an_invalid_image_scale_or_area() {
+        let empty = rect(0., 0., 0., 0.);
+        for (target, image_size, scale_factor) in [
+            (area(), image(100, 0), 1.),
+            (area(), image(100, -1), 1.),
+            (area(), image(100, 100), 0.),
+            (area(), image(100, 100), -1.),
+            (empty, image(100, 100), 1.),
+        ] {
+            let rects = background_image_rects(
+                target,
+                area(),
+                image_size,
+                scale_factor,
+                BackgroundImageMode::Plain,
+                BackgroundImageAlignment::Center,
+            );
+            assert!(
+                rects.is_empty(),
+                "{target:?}, {image_size:?}, scale {scale_factor}"
+            );
+        }
+    }
+}

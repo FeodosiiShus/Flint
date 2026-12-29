@@ -13,9 +13,6 @@ pub mod repository;
 pub mod stash;
 pub mod status;
 
-#[cfg(test)]
-mod extra_tests;
-
 pub use crate::hosting_provider::*;
 pub use crate::remote::*;
 use anyhow::Result;
@@ -470,6 +467,57 @@ mod tests {
         assert!("".parse::<Oid>().is_err());
         assert!("a".repeat(SHA1_HEX_LENGTH + 1).parse::<Oid>().is_err());
         assert!("a".repeat(SHA256_HEX_LENGTH - 1).parse::<Oid>().is_err());
+    }
+
+    #[test]
+    fn oids_of_any_length_are_read_as_git_prints_them() {
+        for (input, hex) in [
+            ("a", "a000000000000000000000000000000000000000"),
+            ("abc", "abc0000000000000000000000000000000000000"),
+            (
+                "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
+                "abcdef0123456789abcdef0123456789abcdef01",
+            ),
+        ] {
+            let oid = input.parse::<Oid>().expect("failed to parse oid");
+            assert_eq!(oid.to_string(), hex, "{input}");
+            let json = serde_json::to_string(&oid).expect("failed to serialize oid");
+            assert_eq!(json, format!("\"{hex}\""), "{input}");
+            let read_back: Oid = serde_json::from_str(&json).expect("failed to deserialize oid");
+            assert_eq!(read_back, oid, "{input}");
+        }
+    }
+
+    #[test]
+    fn text_and_bytes_that_are_no_oid_are_rejected() {
+        for input in [" abc", "g", "é", "0123_456", "dead-beef"] {
+            assert!(input.parse::<Oid>().is_err(), "{input:?}");
+            assert!(
+                serde_json::from_str::<Oid>(&format!("\"{input}\"")).is_err(),
+                "{input:?}"
+            );
+        }
+        for length in [0, 19, 21, 31, 33] {
+            assert!(Oid::from_bytes(&vec![1; length]).is_err(), "{length} bytes");
+        }
+    }
+
+    #[test]
+    fn an_oid_is_zero_only_when_every_byte_is_zero() {
+        for length in [SHA1_BYTE_LENGTH, SHA256_BYTE_LENGTH] {
+            let mut bytes = vec![0; length];
+            assert!(
+                Oid::from_bytes(&bytes)
+                    .expect("failed to build oid")
+                    .is_zero()
+            );
+            bytes[length - 1] = 1;
+            assert!(
+                !Oid::from_bytes(&bytes)
+                    .expect("failed to build oid")
+                    .is_zero()
+            );
+        }
     }
 }
 

@@ -53,7 +53,7 @@ The tests run in GitHub Actions for every pull request, so there is no need to r
 script/ci-watch checks
 ```
 
-It stops at the first failed job and prints the reason. The last lines name the commit, the run and what to do next. `replaced` means that the branch has a newer commit, so the result doesn't count. `passed (draft checks only)` means that the full checks are still missing: mark the pull request as ready to start them. `script/ci-watch merge <number>` merges only after the full checks passed for the latest commit, merged with the current `main`. If `main` has moved since, it compares what each check reads, and merges at once when nothing of it is different. Otherwise it names the checks to repeat: merge `main` into your branch and push, and only those run again. It needs the repository with its history, because it makes the merge on your machine to compare it.
+It stops at the first failed job and prints the reason. The last lines name the commit, the run and what to do next. `replaced` means that the branch has a newer commit, so the result doesn't count. `passed (draft checks only)` means that the full checks are still missing: mark the pull request as ready to start them. `script/ci-watch merge <number>` merges only after the full checks passed for the latest commit. It merges at once when nothing that the checks read differs in the current `main` and nothing else waits. Otherwise the pull request joins the merge queue: what waits is checked together and then merged, without you merging `main` into your branch. Run it from a checkout of `origin/main`. It needs the repository with its history, because it makes the merges on your machine.
 
 `script/ci-watch status` shows the newest checks and macOS build of the current branch without waiting, and whether they belong to its latest commit. Add `--ref <branch>` for another branch.
 
@@ -130,7 +130,7 @@ Pull requests check every file on Ubuntu, also the code that is only compiled on
 
 | Workflow                                                  | When it runs                                                       | What it does                                                                                                            |
 | --------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, unused dependencies, a security audit when the locked versions changed, a compile check of the app, Clippy for Linux and macOS, custom lints, and the tests of the affected crates, all on Ubuntu. For a draft only the formatting, the dependencies and the tests of the crates it edits |
+| [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, for the merge queue, or by hand             | Formatting, unused dependencies, a security audit when the locked versions changed, a compile check of the app, Clippy for Linux and macOS, custom lints, and the tests of the affected crates, all on Ubuntu. For a draft only the formatting, the dependencies and the tests of the crates it edits |
 | [`performance.yml`](../.github/workflows/performance.yml) | On every pull request outside a draft, or by hand                  | Measures the speed, memory and redraws of the app, separately from the checks |
 | [`mutants.yml`](../.github/workflows/mutants.yml)         | After the checks of a pull request that changes Rust code passed   | Reports [which changed lines the tests don't check](#find-weak-tests)                                                   |
 | [`audit.yml`](../.github/workflows/audit.yml)             | Every day on `main`, or by hand                                    | Looks for new security advisories about the dependencies that are already in use |
@@ -144,15 +144,19 @@ Pushes to `main` and to branches without a pull request are not checked.
 
 The dependency audit in the CI workflows ignores only [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724), configured in [`.cargo/audit.toml`](../.cargo/audit.toml). It affects `zbus` 5.19.0 and 6.7.0, which the workspace uses only through `gpui_linux`; `gpui_platform` depends on `gpui_linux` only on Linux, so the macOS app doesn't build or ship them. The risk is accepted for Linux CI and test runs only. Remove the ignore once the Linux dependency chains use `zbus` 6.9.0 or newer, the first fixed release. Other advisories remain enforced, and `cargo audit` warns when the ignore is no longer needed.
 
-[`script/ci-plan`](../script/ci-plan) decides what a pull request has to run and splits the tests into at most 9 parallel jobs, or 5 while another full run works or waits. A check is skipped when nothing it depends on differs from `main`, or when it already passed for the same code earlier in the same pull request:
+[`script/ci-plan`](../script/ci-plan) decides what a pull request has to run and splits the tests into at most 9 parallel jobs, or 4 while another full run works or waits. A check is skipped when nothing it depends on differs from `main`, or when it already passed for the same code earlier in the same pull request:
 
 - A change to a crate runs its tests and those of the crates built on it. A change that is only in tests runs just that crate.
 - A draft leaves out the crates that are only built on the edited ones, and every check except formatting and dependencies. They run once the pull request is marked as ready, even without a new commit. Turning it back into a draft cancels them.
 - After a failure, the next push repeats what failed and what the push changed.
-- A new version number, or one updated dependency, only affects the crates that use it.
+- One updated dependency only affects the crates that use it. A new version number of the app alone runs nothing.
+- Documentation runs nothing, also inside a crate. A Markdown file that the code includes counts like code, or for the crate's own checks if it is only the crate's documentation.
+- The settings of the audit and of the formatter run only that check.
 - Changes to the checks themselves, to the toolchain or to build profiles run everything. So does starting the workflow by hand.
 
-At most three full runs work at the same time. Others wait for their turn in the order they came, without taking a runner. A new push goes to the end of the queue. Drafts, and pull requests that change nothing the larger checks depend on, don't wait. Closing a pull request, or turning it back into a draft, cancels its run. The number of runs and of parallel test jobs is in one line of `script/ci-plan`, at `FULL_RUN_SLOTS`. The jobs themselves are in [`run-checks.yml`](../.github/workflows/run-checks.yml).
+At most seven full runs work at the same time, and a train of the merge queue never waits for them. Others wait for their turn in the order they came, without taking a runner. A new push goes to the end of the queue. Drafts, and pull requests that change nothing the larger checks depend on, don't wait. Closing a pull request, or turning it back into a draft, cancels its run. The number of runs and of parallel test jobs is in one line of `script/ci-plan`, at `FULL_RUN_SLOTS`. The jobs themselves are in [`run-checks.yml`](../.github/workflows/run-checks.yml).
+
+`script/ci-watch merge` merges a pull request at once when its checks still fit `main`. Otherwise it queues it: what waits is merged on the runner, without a branch, checked once and then merged into `main`. Such a run doesn't wait for one of the seven places.
 
 ### Why a pull request compiles only what it changes
 

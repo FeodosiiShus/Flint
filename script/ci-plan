@@ -11,7 +11,7 @@ import tempfile
 import tomllib
 import xml.etree.ElementTree as ElementTree
 from collections import defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import cache, cached_property
@@ -38,16 +38,25 @@ PACKAGES_READING_PATH_PREFIXES = {
     "assets/icons/": ("icons",),
     "assets/images/": ("theme",),
     "assets/themes/one/": ("syntax_theme",),
+    # The host of extensions builds against these interfaces without depending on the crate.
+    "crates/extension_api/wit/": ("extension_host",),
     "crates/zed/RELEASE_CHANNEL": ("release_channel",),
     "script/uninstall.sh": ("cli",),
+}
+# Read by the tests of these packages only, so nothing built on them has to be tested for it.
+PACKAGES_TESTING_WITH_PATH_PREFIXES = {
+    "assets/icons/": ("theme",),
 }
 SCANNED_SOURCE_PREFIX = "crates/"
 SCANNED_SOURCE_SUFFIX = ".rs"
 SOURCE_SCANNING_PACKAGE = "ui"
 FILE_LENGTHS = "loq.toml"
+FORMAT_SETTINGS = "rustfmt.toml"
 UNCHECKED_FILES = frozenset(
     {
         ".cargo-crap.toml",
+        # Only the job "audit" reads it.
+        ".cargo/audit.toml",
         ".config/typos.toml",
         ".gitignore",
         ".prettierrc",
@@ -55,9 +64,23 @@ UNCHECKED_FILES = frozenset(
         "loq.toml",
         "LICENSE-APACHE",
         "LICENSE-GPL",
+        # Only `cargo fmt` of the job "Format and dependencies" reads it.
+        "rustfmt.toml",
+        # The hooks of coding agents read these, no job of CI.
+        "sgconfig.yml",
     }
 )
-UNCHECKED_PREFIXES = (".agents/", ".claude/", ".codex/", ".github/", ".omp/", ".zed/", "script/")
+UNCHECKED_PREFIXES = (
+    ".agents/",
+    ".claude/",
+    ".codex/",
+    ".github/",
+    ".omp/",
+    ".zed/",
+    "design-snapshots/",
+    "script/",
+    "tooling/fast-lints/",
+)
 UNCHECKED_SUFFIXES = (".md",)
 
 PERFORMANCE_PACKAGE = "performance_checks"
@@ -104,6 +127,15 @@ MODULE_DECLARATION = re.compile(
 )
 MODULE_PATH = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
 
+# Markdown is documentation unless a source includes it or embeds its folder.
+MARKDOWN_SUFFIX = ".md"
+MARKDOWN_INCLUDE = re.compile(
+    r"(?P<documentation>\bdoc\s*=\s*)?\binclude(?:_str|_bytes)?!\s*\(\s*"
+    r'(?P<from_crate>concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*)?'
+    r'"(?P<path>[^"\n]+\.md)"'
+)
+EMBEDDED_FOLDER = re.compile(r'(?:\bcrate_relative|#\[folder)\s*=\s*"([^"\n]+)"')
+
 NEXTEST_TESTS_FAILED = 100
 
 # Every shard sets up its machine and restores the build of main, which takes about a minute. The
@@ -111,10 +143,17 @@ NEXTEST_TESTS_FAILED = 100
 SOURCE_BYTES_PER_COMPILE_SECOND = 116_000
 TESTS_AT_ONCE = 4
 MINIMUM_SHARD_BUDGET_SECONDS = 120
+# How many Linux jobs GitHub runs at once for this repository, x86 and ARM together. Measured with
+# 80 jobs at once; no three days of runs ever had more.
+RUNNERS = 40
 # How many full runs of checks.yml work at once, and into how many shards each splits its tests when
-# it is alone and when it is not. Next to the tests a full run has four jobs, so one run that began
-# alone and two that came later use (4 + 9) + 2 * (4 + 5) = 31 of 40 runners.
-FULL_RUN_SLOTS, MAXIMUM_SHARDS, MAXIMUM_SHARDS_WHEN_BUSY = 3, 9, 5
+# it is alone and when it is not. Next to its tests a full run has four jobs, which end after about
+# three minutes, and a train of the merge queue waits for no place. So the shards of every place and
+# of a train take (7 + 1) * 4 = 32 runners, which leaves 8 for the four jobs of the run that began
+# last and of the train. More places or shards would queue the jobs of a train behind those of single
+# pull requests, because GitHub knows no priority. Fewer shards than 4 would hardly save a runner:
+# each one needs some minutes before its first test, so the run would hold its place much longer.
+FULL_RUN_SLOTS, MAXIMUM_SHARDS, MAXIMUM_SHARDS_WHEN_BUSY = 7, 9, 4
 SLOT_ARTIFACT = "full-checks-{}"
 UNFINISHED_STATUSES = ("in_progress", "queued", "pending", "waiting", "requested")
 MAXIMUM_PLAUSIBLE_TEST_SECONDS = 1_000_000_000
@@ -183,12 +222,20 @@ class Snapshot:
         self.all_files: dict[str, dict[str, str]] = {name: {} for name in packages}
         self.lint_files: dict[str, str] = {}
         test_only = test_only_files(sources)
+
+        def is_shipped(path: str) -> bool:
+            return path not in test_only and not self.is_in_test_target(path)
+
+        self.embedded_folders, self.markdown_readers = self.find_markdown_readers(
+            sources, is_shipped
+        )
         for path, content in sources.items():
-            if path.startswith(LINTS_PREFIX):
+            if path.startswith(LINTS_PREFIX) and not self.is_documentation(path):
                 self.lint_files[path] = self.source_digests[path]
-            for name in self.packages_using(path):
+            for name in self.packages_reading(path):
                 self.all_files[name][path] = self.source_digests[path]
-                if path not in test_only and not self.is_in_test_target(path):
+            for name in self.packages_using(path):
+                if self.markdown_readers.get(path, {}).get(name, is_shipped(path)):
                     self.shipped_files[name][path] = shipped_digest(path, content)
         if SOURCE_SCANNING_PACKAGE in packages:
             self.all_files[SOURCE_SCANNING_PACKAGE].update(self.rust_files)
@@ -218,17 +265,63 @@ class Snapshot:
                 return name
         return None
 
-    def packages_using(self, path: str) -> set[str]:
-        users = {
+    def find_markdown_readers(
+        self, sources: dict[str, bytes], is_shipped: Callable[[str], bool]
+    ) -> tuple[tuple[str, ...], dict[str, dict[str, bool]]]:
+        """The folders that are embedded as a whole, and who includes which Markdown file: for each
+        package whether its program contains the text, or it is only documentation or test data."""
+        folders: set[str] = set()
+        readers: dict[str, dict[str, bool]] = defaultdict(dict)
+        for source, content in sources.items():
+            owner = self.package_containing(source)
+            if owner is None or not source.endswith(".rs"):
+                continue
+            text = content.decode(errors="replace")
+            crate = self.packages[owner].directory
+            for folder in EMBEDDED_FOLDER.findall(text):
+                folders.add(os.path.normpath(os.path.join(crate, folder)) + "/")
+            for include in MARKDOWN_INCLUDE.finditer(text):
+                directory = crate if include["from_crate"] else os.path.dirname(source)
+                relative = include["path"].lstrip("/") if include["from_crate"] else include["path"]
+                target = os.path.normpath(os.path.join(directory, relative))
+                contained = not include["documentation"] and is_shipped(source)
+                readers[target][owner] = readers[target].get(owner, False) or contained
+        return tuple(sorted(folders)), readers
+
+    def is_documentation(self, path: str) -> bool:
+        """Markdown that nothing includes or embeds."""
+        return (
+            path.endswith(MARKDOWN_SUFFIX)
+            and path not in self.markdown_readers
+            and not path.startswith(self.embedded_folders)
+        )
+
+    def packages_with_prefix_of(self, path: str, prefixes: dict[str, tuple[str, ...]]) -> set[str]:
+        return {
             name
-            for prefix, names in PACKAGES_READING_PATH_PREFIXES.items()
+            for prefix, names in prefixes.items()
             if path.startswith(prefix)
             for name in names
             if name in self.packages
         }
+
+    def packages_using(self, path: str) -> set[str]:
+        """Who is built from the file, so that a change of it reaches what depends on them."""
+        if self.is_documentation(path):
+            return set()
+        if path.endswith(MARKDOWN_SUFFIX) and not path.startswith(self.embedded_folders):
+            return set(self.markdown_readers[path])
+        users = self.packages_with_prefix_of(path, PACKAGES_READING_PATH_PREFIXES)
         if owner := self.package_containing(path):
             users.add(owner)
         return users
+
+    def packages_reading(self, path: str) -> set[str]:
+        """Who has to be tested when the file changes, not counting what depends on them."""
+        if self.is_documentation(path):
+            return set()
+        testers = self.packages_with_prefix_of(path, PACKAGES_TESTING_WITH_PATH_PREFIXES)
+        return self.packages_using(path) | testers
 
     def is_in_test_target(self, path: str) -> bool:
         owner = self.package_containing(path)
@@ -296,7 +389,7 @@ class Snapshot:
         files = {
             path: content_digest
             for path, content_digest in self.all_files[name].items()
-            if name in self.packages_using(path)
+            if name in self.packages_reading(path)
         }
         return digest([self.packages[name].declarations_digest(True), files])
 
@@ -329,7 +422,7 @@ class Snapshot:
                 inputs: object = [
                     self.global_digest,
                     self.lint_files,
-                    self.files_named(".rs", FILE_LENGTHS),
+                    self.files_named(".rs", FILE_LENGTHS, FORMAT_SETTINGS),
                 ]
             case "unused-dependencies":
                 inputs = [self.global_digest, self.files_named(".rs", "Cargo.toml")]
@@ -455,6 +548,31 @@ def test_only_files(sources: dict[str, bytes]) -> set[str]:
         test_only |= found
 
 
+def without_app_versions(
+    packages: dict[str, Package], sources: dict[str, bytes]
+) -> dict[str, bytes]:
+    """A new version of the app changes what it shows about itself and nothing that a check looks
+    at. It is only left out when the manifest and the lockfile agree on it, because `--locked`
+    refuses them otherwise, and a job has to run to see that."""
+    result = dict(sources)
+    for name in APP_PACKAGES:
+        if name not in packages or LOCKFILE not in sources:
+            continue
+        path = f"{packages[name].directory}/{ROOT_MANIFEST}"
+        manifest = sources.get(path, b"")
+        version = tomllib.loads(manifest.decode()).get("package", {}).get("version")
+        if not isinstance(version, str):
+            continue
+        written = re.escape(f'version = "{version}"'.encode())
+        locked = rb'(\[\[package\]\]\nname = "%s"\n)%s(?!\nsource)' % (name.encode(), written)
+        result[LOCKFILE], count = re.subn(locked, rb'\1version = "0.0.0"', result[LOCKFILE])
+        if count:
+            result[path] = re.sub(
+                rb"(?m)^" + written, b'version = "0.0.0"', manifest, count=1
+            )
+    return result
+
+
 def read_file(path: Path) -> bytes | None:
     if path.is_symlink():
         return os.fsencode(os.readlink(path))
@@ -509,6 +627,7 @@ def take_snapshot(root: Path) -> Snapshot:
         if package["id"] in member_ids
     }
 
+    sources = without_app_versions(packages, sources)
     special = {
         ROOT_MANIFEST: root_manifest_without_dependencies,
         NEXTEST_CONFIG: nextest_config_for_linux,
@@ -520,9 +639,11 @@ def take_snapshot(root: Path) -> Snapshot:
     for path, content in sources.items():
         if path in special or path == LOCKFILE:
             continue
-        is_global = path in FULL_RUN_FILES or path.startswith(FULL_RUN_PREFIXES)
+        is_global = path in FULL_RUN_FILES or (
+            path.startswith(FULL_RUN_PREFIXES) and path not in UNCHECKED_FILES
+        )
         is_known = (
-            path.startswith(LINTS_PREFIX) or snapshot.packages_using(path) or is_unchecked(path)
+            path.startswith(LINTS_PREFIX) or snapshot.packages_reading(path) or is_unchecked(path)
         )
         if is_global or not is_known:
             global_inputs[path] = snapshot.source_digests[path]

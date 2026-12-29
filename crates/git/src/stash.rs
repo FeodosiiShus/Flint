@@ -148,9 +148,6 @@ fn parse_stash_message(input: &str) -> (Option<&str>, &str) {
 }
 
 #[cfg(test)]
-mod extra_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -222,5 +219,59 @@ mod tests {
 
         let stash = GitStash::from_str("   \n  \n  ").unwrap();
         assert_eq!(stash.entries.len(), 0);
+    }
+
+    #[test]
+    fn test_parse_stash_message_splits_at_the_first_separator() {
+        for (input, expected) in [
+            ("On main: fix a: b", (Some("main"), "fix a: b")),
+            (
+                "On main: WIP on other: x",
+                (Some("main"), "WIP on other: x"),
+            ),
+            (
+                "WIP on feature/nested: fix",
+                (Some("feature/nested"), "fix"),
+            ),
+            ("WIP on main: ", (None, "WIP on main: ")),
+            ("WIP on main:no space", (None, "WIP on main:no space")),
+            (" On main: indented", (None, " On main: indented")),
+        ] {
+            assert_eq!(parse_stash_message(input), expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn test_parse_stash_line_keeps_a_nul_in_the_message_and_rejects_broken_fields() {
+        let entry = parse_stash_line("stash@{0}\0abc123\0-42\0first\0second").unwrap();
+        assert_eq!(entry.message, "first\0second");
+        assert_eq!(entry.timestamp, -42);
+        assert_eq!(entry.branch, None);
+
+        for line in [
+            "stash@{0}\0abc123\x00123",
+            "nope\0abc123\x00123\0message",
+            "stash@{0}\0nothex\x00123\0message",
+            "stash@{0}\0abc123\0yesterday\0message",
+            "stash@{0}\0abc123\0\0message",
+        ] {
+            assert!(parse_stash_line(line).is_err(), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn test_git_stash_keeps_the_readable_entries_in_git_order() {
+        let stash = GitStash::from_str(
+            "garbage\r\nstash@{1}\0abc\x001\0On dev: second\r\n\nstash@{0}\0def\x002\0first\r\n",
+        )
+        .unwrap();
+        let entries = stash
+            .entries
+            .iter()
+            .map(|entry| (entry.index, entry.message.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(entries, [(1, "second"), (0, "first")]);
+
+        assert!(GitStash::from_str("garbage\nmore garbage\n").is_err());
     }
 }
