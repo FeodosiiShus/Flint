@@ -592,3 +592,14 @@ fn settings_store_new_text_for_update_adds_nested_key(cx: &mut App) {
     let value: Value = serde_json::from_str(&updated).expect("valid json");
     assert_eq!(value["title_bar"]["show_branch_name"], json!(true));
 }
+
+#[gpui::test]
+fn a_broken_settings_file_is_not_rewritten(cx: &mut App) {
+    let store = SettingsStore::new(cx, &default_settings());
+    for content in ["{", "{ nope"] {
+        let result = store.new_text_for_update(content.into(), |content| {
+            content.vim_mode = Some(true);
+        });
+        assert!(result.is_err(), "{content:?}: {result:?}");
+    }
+}
