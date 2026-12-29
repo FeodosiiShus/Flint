@@ -136,6 +136,11 @@ mod tests {
                 std::mem::discriminant(&direction),
                 "{amount:?}"
             );
+            assert_eq!(
+                amount.direction().is_upwards(),
+                matches!(direction, ScrollDirection::Upwards),
+                "{amount:?}"
+            );
         }
     }
 }

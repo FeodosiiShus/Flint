@@ -1770,6 +1770,20 @@ mod diagnostic_tests {
     use util::path;
 
     #[test]
+    fn cargo_diagnostics_are_those_of_the_saved_files() {
+        assert_eq!(
+            RustLspAdapter.disk_based_diagnostic_sources(),
+            vec![CARGO_DIAGNOSTICS_SOURCE_NAME.to_owned()]
+        );
+        assert_eq!(
+            RustLspAdapter
+                .disk_based_diagnostics_progress_token()
+                .as_deref(),
+            Some("rust-analyzer/flycheck")
+        );
+    }
+
+    #[test]
     fn every_line_of_a_message_is_its_own_paragraph() {
         for (message, markdown) in [
             ("use of moved value `a`", "use of moved value `a`"),

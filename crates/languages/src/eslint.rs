@@ -1726,6 +1726,27 @@ mod server_tests {
         );
     }
 
+    #[gpui::test]
+    fn the_server_is_installed_by_version_and_started_for_open_files(cx: &mut TestAppContext) {
+        let adapter = EsLintLspAdapter::new(NodeRuntime::unavailable(), FakeFs::new(cx.executor()));
+        assert!(adapter.finds_projects_from_open_files());
+        assert_eq!(
+            adapter.diagnostics_pull_delay(),
+            Some(DIAGNOSTICS_PULL_DELAY)
+        );
+        assert_eq!(
+            adapter.client_file_watchers().len(),
+            CLIENT_FILE_WATCHER_GLOBS.len()
+        );
+        let kinds = adapter.code_action_kinds().unwrap_or_default();
+        assert!(kinds.contains(&CodeActionKind::QUICKFIX));
+        assert!(kinds.contains(&CodeActionKind::new("source.fixAll.eslint")));
+        assert_eq!(
+            EsLintLspAdapter::build_destination_path(Path::new("/servers")),
+            Path::new("/servers/vscode-eslint-3.0.24")
+        );
+    }
+
     #[test]
     fn configs_are_not_searched_for_outside_the_worktree() {
         let directories: Vec<_> =

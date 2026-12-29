@@ -405,6 +405,23 @@ mod completion_tests {
     use lsp::CompletionItemKind;
     use serde_json::json;
 
+    #[gpui::test]
+    fn vtsls_is_started_for_open_files_and_knows_the_language_ids(cx: &mut gpui::TestAppContext) {
+        let adapter =
+            VtslsLspAdapter::new(NodeRuntime::unavailable(), ::fs::FakeFs::new(cx.executor()));
+        assert!(adapter.finds_projects_from_open_files());
+        assert!(adapter.watches_excluded_directories());
+        let kinds = adapter.code_action_kinds().unwrap_or_default();
+        assert!(kinds.contains(&CodeActionKind::QUICKFIX));
+        assert!(kinds.contains(&CodeActionKind::REFACTOR_EXTRACT));
+        let ids = adapter.language_ids();
+        assert_eq!(
+            ids.get(&LanguageName::new_static("TSX"))
+                .map(String::as_str),
+            Some("typescriptreact")
+        );
+    }
+
     #[test]
     fn each_language_keeps_its_own_format_settings() {
         let typescript = json!({ "tabSize": 4 });

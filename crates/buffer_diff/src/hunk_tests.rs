@@ -60,6 +60,7 @@ async fn hunks_cover_the_changed_lines_and_say_how_they_changed(cx: &mut TestApp
     for (base, buffer_text, expected) in cases {
         let (buffer, diff) = make_diff(base, buffer_text, cx);
         assert_hunks::<&str, _>(diff.hunks(&buffer), &buffer, base, expected);
+        assert_eq!(diff.is_empty(), expected.is_empty(), "{buffer_text:?}");
     }
 
     let (buffer, diff) = make_diff("one\ntwo\n", "one\ntwo", cx);
@@ -91,6 +92,51 @@ async fn hunks_cover_the_changed_lines_and_say_how_they_changed(cx: &mut TestApp
         diff.hunks(&buffer).all(|hunk| !hunk.is_created_file()),
         "an empty file that got content is not a new one"
     );
+}
+
+#[test]
+fn a_status_says_how_the_hunk_changed_and_how_far_it_is_staged() {
+    use DiffHunkSecondaryStatus as Secondary;
+    let cases = [
+        (
+            DiffHunkStatus::added_none(),
+            [true, false, false, false, false],
+        ),
+        (
+            DiffHunkStatus::modified(Secondary::HasSecondaryHunk),
+            [false, true, false, true, false],
+        ),
+        (
+            DiffHunkStatus::modified(Secondary::OverlapsWithSecondaryHunk),
+            [false, true, false, true, false],
+        ),
+        (
+            DiffHunkStatus::deleted(Secondary::SecondaryHunkAdditionPending),
+            [false, false, true, true, true],
+        ),
+        (
+            DiffHunkStatus::deleted(Secondary::SecondaryHunkRemovalPending),
+            [false, false, true, false, true],
+        ),
+    ];
+
+    for (status, expected) in cases {
+        let answers = [
+            status.is_added(),
+            status.is_modified(),
+            status.is_deleted(),
+            status.has_secondary_hunk(),
+            status.is_pending(),
+        ];
+        assert_eq!(answers, expected, "{status:?}");
+    }
+}
+
+#[test]
+fn a_diff_that_only_restores_cannot_stage() {
+    assert!(RestoreDiffOperations.supports_restore());
+    assert!(!RestoreDiffOperations.supports_staging());
+    assert!(!RestoreDiffOperations.supports_unstaging());
 }
 
 #[gpui::test]
