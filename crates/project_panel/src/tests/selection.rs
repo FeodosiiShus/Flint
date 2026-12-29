@@ -36,6 +36,10 @@ async fn panel_with_folder(
 #[gpui::test]
 async fn only_a_selected_file_is_opened_in_a_split(cx: &mut TestAppContext) {
     let (panel, workspace, cx) = panel_with_folder(cx).await;
+    // A split needs an open file to stand beside.
+    select_path(&panel, "root/z.rs", cx);
+    panel.update_in(cx, |panel, window, cx| panel.open(&Open, window, cx));
+    cx.run_until_parked();
     for (path, panes) in [("root/folder", 1), ("root/folder/a.rs", 2)] {
         select_path(&panel, path, cx);
         panel.update_in(cx, |panel, window, cx| {
@@ -51,16 +55,21 @@ async fn only_a_selected_file_is_opened_in_a_split(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn the_active_indent_guide_is_that_of_the_selected_folder(cx: &mut TestAppContext) {
     let (panel, _workspace, cx) = panel_with_folder(cx).await;
-    // Rows: the root, the folder, its two files, z.rs.
-    let guide = |level, row, length| IndentGuideLayout {
+    // Rows: the root, the folder, its two files, z.rs. The folder's guide is the outermost one,
+    // because the root's header has none.
+    let guide = |level, row| IndentGuideLayout {
         offset: gpui::point(level, row),
-        length,
+        length: 1,
         continues_offscreen: false,
     };
-    let guides = [guide(0, 1, 4), guide(1, 2, 2)];
-    for path in ["root/folder", "root/folder/b.rs"] {
+    let guides = [guide(1, 2), guide(0, 10), guide(0, 2)];
+    for (path, expected) in [
+        ("root/folder", Some(2)),
+        ("root/folder/b.rs", Some(2)),
+        ("root/z.rs", None),
+    ] {
         select_path(&panel, path, cx);
         let active = panel.read_with(cx, |panel, cx| panel.find_active_indent_guide(&guides, cx));
-        assert_eq!(active, Some(1), "{path}");
+        assert_eq!(active, expected, "{path}");
     }
 }
