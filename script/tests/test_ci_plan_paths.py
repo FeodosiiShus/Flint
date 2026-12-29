@@ -16,6 +16,9 @@ INCLUDE = re.compile(rf"\binclude(?:_str|_bytes)?!\s*\(\s*{STRING}")
 # A path that starts at the folder of the crate, up to the end of the statement.
 FROM_MANIFEST = re.compile(rf"{MANIFEST_DIRECTORY}(?P<rest>[^;]*)")
 EMBEDDED = re.compile(rf"\b(?:crate_relative|folder)\s*=\s*{STRING}")
+# The argument of a macro such as `bindgen!`, from the folder of the crate.
+MACRO_PATH = re.compile(r'\bpath:\s*"(\.\./(?:[^"\\\n]|\\.)*)"')
+COMMENT_LINE = re.compile(r"^[ \t]*//.*$", re.MULTILINE)
 # Build scripts run in the folder of their crate.
 BUILD_SCRIPT_PATH = re.compile(r'"(\.\./(?:[^"\\\n]|\\.)*)"')
 PATH_STEP = re.compile(rf"\.(?P<parent>parent)\(\)|(?:\.join\(\s*|,\s*)(?:{STRING}|(?P<other>\w))")
@@ -33,6 +36,13 @@ NARROWED = {
         "crates/ui/design",
         "crates/workspace/design",
     ),
+    # cbindgen reads the sources that define the types of the shaders.
+    ("gpui_apple", "crates/gpui"): tuple(
+        f"crates/gpui/src/{name}.rs"
+        for name in ("color", "geometry", "platform", "scene", "window")
+    ),
+    # A tool that writes and reads its own results there.
+    ("perf", "."): (),
     # Scans every source, which ci-plan handles by itself.
     ("ui", "."): (),
 }
@@ -54,7 +64,8 @@ def normalized(base: str, *parts: str) -> str:
 
 def paths_in(text: str, source: str, crate: str) -> set[str]:
     """The repository paths that the source names, as far as they are literals."""
-    found = set()
+    text = COMMENT_LINE.sub("", text)
+    found = {normalized(crate, path[1]) for path in MACRO_PATH.finditer(text)}
     for include in INCLUDE.finditer(text):
         found.add(normalized(PurePosixPath(source).parent.as_posix(), include[1]))
     for start in FROM_MANIFEST.finditer(text):
@@ -84,7 +95,8 @@ class OutsidePathTest(unittest.TestCase):
         return [path for path in self.files if target == "." or path.startswith(f"{target}/")]
 
     def is_retested(self, reader: str, path: str, members: set[str]) -> bool:
-        if reader in self.snapshot.packages_reading(path):
+        # What ci-plan doesn't know retests everything.
+        if path in self.snapshot.global_inputs or reader in self.snapshot.packages_reading(path):
             return True
         # A file of a dependency retests the reader if the program of the dependency contains it.
         return any(
@@ -124,6 +136,7 @@ class OutsidePathTest(unittest.TestCase):
 
     def test_every_file_outside_a_crate_retests_the_crate_that_reads_it(self):
         unknown, narrowed_used = self.unknown_reads()
+        self.maxDiff = None
         self.assertEqual(unknown, [], "add the path to the lists in script/ci-plan")
         self.assertEqual(set(NARROWED) - narrowed_used, set(), "no longer read")
 
@@ -145,10 +158,14 @@ class PathTest(unittest.TestCase):
             ('PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("b");', "crates/b"),
             ('PathBuf::from(env::var("CARGO_MANIFEST_DIR")?).join("../b")', "crates/b"),
             ('crate_relative = "../../assets",', "assets"),
+            ('bindgen!({\n    path: "../b/wit",\n})', "crates/b/wit"),
             ('Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(folder).join("d");', "crates"),
         ):
             with self.subTest(text):
                 self.assertIn(path, self.found(text))
+
+    def test_a_comment_names_nothing(self):
+        self.assertEqual(self.found('/// include_str!("../../../x")'), set())
 
     def test_a_build_script_runs_in_the_folder_of_its_crate(self):
         self.assertIn("crates/b/wit", self.found('from("../b/wit")', "crates/a/build.rs"))
