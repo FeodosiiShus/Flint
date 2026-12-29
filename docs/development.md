@@ -47,15 +47,16 @@ When the volume is full, builds stop with "No space left on device". `cargo clea
 
 ## Test
 
-The tests run in GitHub Actions for every pull request, so there is no need to run them on your own machine. Open a pull request as a draft while you work on it: a draft gets only [quick checks](#continuous-integration). After pushing, wait for the result with:
+The tests run in GitHub Actions for every pull request, so there is no need to run them on your own machine, or to wait for them. Open the pull request and turn on auto-merge:
 
 ```sh
-script/ci-watch checks
+gh pr create
+gh pr merge --auto --merge <number>
 ```
 
-It stops at the first failed job and prints the reason. The last lines name the commit, the run and what to do next. `replaced` means that the branch has a newer commit, so the result doesn't count. `passed (draft checks only)` means that the full checks are still missing: mark the pull request as ready to start them. `script/ci-watch merge <number>` merges only after the full checks passed for the latest commit. It merges at once when nothing that the checks read differs in the current `main` and nothing else waits. Otherwise the pull request joins the merge queue: what waits is checked together and then merged, without you merging `main` into your branch. Run it from a checkout of `origin/main`. It needs the repository with its history, because it makes the merges on your machine.
+GitHub merges it as soon as the check "Checks result" is green for its latest commit. The branch doesn't have to contain the newest `main`. After a failure, push the fix: auto-merge stays on. `gh run watch <run>` shows the checks while they run, and `gh run view <run> --log-failed` the reason of a failure.
 
-`script/ci-watch status` shows the newest checks and macOS build of the current branch without waiting, and whether they belong to its latest commit. Add `--ref <branch>` for another branch.
+This needs two settings of the repository on GitHub: "Allow auto-merge" under General, and a ruleset for `main` that requires the status check "Checks result". Leave "Require branches to be up to date before merging" off, or every merge sends all other pull requests back to the checks. The ruleset shouldn't let anyone bypass it, because auto-merge may not wait for a check that you are allowed to skip.
 
 Some tests make random changes to a text or a folder and compare the result with a simpler way to get it. On pull requests they always use the same seeds. "Random seeds" tries 200 new ones for each of them every week. A failure there is a bug on `main`. The log names the seed, and `SEED=<number>` in front of the command below repeats it.
 
@@ -97,7 +98,7 @@ A file that was longer before the limit has a rule of its own in [`loq.toml`](..
 
 Crates that keep a rule everywhere forbid breaking it at the top of their main file, so no attribute can switch it off there. In the other crates a new `#[expect]` still works. It isn't allowed, and a reviewer has to look for it.
 
-Claude Code, Codex and omp run fast Rust checks before finishing a coding task and send problems back to the agent to fix. The checks build nothing and change no source files. A missing tool or a failed check is reported rather than treated as success. Install the tools first:
+Claude Code, Codex and omp run fast Rust checks before finishing a coding task and send problems back to the agent to fix. The checks build nothing and change no source files. A tool that isn't installed is named and skipped, and the pull request's checks cover its part. To find problems before pushing, install the tools:
 
 | Tool                                                     | Install                                      |
 | -------------------------------------------------------- | -------------------------------------------- |
@@ -116,8 +117,6 @@ In omp 19.8.15, the main agent is checked before finishing, and a subagent is ch
 
 The checks are in `tooling/fast-lints`. To run them by hand, use `bun tooling/fast-lints/bin/check.js`; [its instructions](../tooling/fast-lints/AGENTS.md) say how to test them and the hooks.
 
-Before `git push`, [`script/lint-changed`](../script/lint-changed) still runs Clippy and the check for long files, which needs `pipx`. These slower checks and Dylint remain separate from the fast completion hook.
-
 Pull requests check every file on Ubuntu, also the code that is only compiled on macOS: the job "Clippy for macOS" runs [`script/clippy-for-macos`](../script/clippy-for-macos), which compiles the C libraries for a Mac with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild). It links nothing and doesn't compile the Metal shaders. Dylint only sees the code that is compiled on Linux. On a Mac, `bash script/clippy` runs Clippy.
 
 `bash script/clippy` runs Clippy and, if `cargo-dylint` and `dylint-link` are installed, the project's [own lints](../tooling/lints/README.md).
@@ -130,8 +129,8 @@ Pull requests check every file on Ubuntu, also the code that is only compiled on
 
 | Workflow                                                  | When it runs                                                       | What it does                                                                                                            |
 | --------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, for the merge queue, or by hand             | Formatting, unused dependencies, a security audit when the locked versions changed, a compile check of the app, Clippy for Linux and macOS, custom lints, and the tests of the affected crates, all on Ubuntu. For a draft only the formatting, the dependencies and the tests of the crates it edits |
-| [`performance.yml`](../.github/workflows/performance.yml) | On every pull request outside a draft, or by hand                  | Measures the speed, memory and redraws of the app, separately from the checks |
+| [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, unused dependencies, a security audit when the locked versions changed, a compile check of the app, Clippy for Linux and macOS, custom lints, and the tests of the affected crates, all on Ubuntu |
+| [`performance.yml`](../.github/workflows/performance.yml) | On every pull request, or by hand                                  | Measures the speed, memory and redraws of the app, separately from the checks |
 | [`mutants.yml`](../.github/workflows/mutants.yml)         | After the checks of a pull request that changes Rust code passed   | Reports [which changed lines the tests don't check](#find-weak-tests)                                                   |
 | [`audit.yml`](../.github/workflows/audit.yml)             | Every day on `main`, or by hand                                    | Looks for new security advisories about the dependencies that are already in use |
 | [`coverage.yml`](../.github/workflows/coverage.yml)       | Every Sunday on `main`, or by hand                                 | Reports [where tests are missing the most](#find-code-without-tests)                                                    |
@@ -147,16 +146,15 @@ The dependency audit in the CI workflows ignores only [RUSTSEC-2026-0724](https:
 [`script/ci-plan`](../script/ci-plan) decides what a pull request has to run and splits the tests into at most 9 parallel jobs, or 4 while another full run works or waits. A check is skipped when nothing it depends on differs from `main`, or when it already passed for the same code earlier in the same pull request:
 
 - A change to a crate runs its tests and those of the crates built on it. A change that is only in tests runs just that crate.
-- A draft leaves out the crates that are only built on the edited ones, and every check except formatting and dependencies. They run once the pull request is marked as ready, even without a new commit. Turning it back into a draft cancels them.
 - After a failure, the next push repeats what failed and what the push changed.
 - One updated dependency only affects the crates that use it. A new version number of the app alone runs nothing.
 - Documentation runs nothing, also inside a crate. A Markdown file that the code includes counts like code, or for the crate's own checks if it is only the crate's documentation.
 - The settings of the audit and of the formatter run only that check.
 - Changes to the checks themselves, to the toolchain or to build profiles run everything. So does starting the workflow by hand.
 
-At most seven full runs work at the same time, and a train of the merge queue never waits for them. Others wait for their turn in the order they came, without taking a runner. A new push goes to the end of the queue. Drafts, and pull requests that change nothing the larger checks depend on, don't wait. Closing a pull request, or turning it back into a draft, cancels its run. The number of runs and of parallel test jobs is in one line of `script/ci-plan`, at `FULL_RUN_SLOTS`. The jobs themselves are in [`run-checks.yml`](../.github/workflows/run-checks.yml).
+At most eight full runs work at the same time. Others wait for their turn in the order they came, without taking a runner. A new push goes to the end of the queue. Pull requests that change nothing the larger checks depend on don't wait. Closing a pull request cancels its run. The number of runs and of parallel test jobs is in one line of `script/ci-plan`, at `FULL_RUN_SLOTS`. The jobs themselves are in [`run-checks.yml`](../.github/workflows/run-checks.yml).
 
-`script/ci-watch merge` merges a pull request at once when its checks still fit `main`. Otherwise it queues it: what waits is merged on the runner, without a branch, checked once and then merged into `main`. Such a run doesn't wait for one of the seven places.
+A pull request is checked together with the `main` of its last push, not of its merge. Two pull requests that are green alone can therefore break `main` together. `warm-cache.yml` builds `main` after every merge and fails then. GitHub's own merge queue would rule this out, but it only exists for repositories of an organization.
 
 ### Why a pull request compiles only what it changes
 
@@ -185,7 +183,7 @@ The `Performance` workflow builds its programs once in the job "Build the progra
 
 The numbers of the base branch usually come from the pull request that was merged last, or else from the run of `measure-main.yml` after the merge. When several pull requests are merged in a row, `main` is measured for the one being measured and then for the newest only. A pull request looks for numbers of its base in the background while it measures the branch. It waits for numbers that are being measured right now, for a limited time. It builds the base branch itself only when there are none. Both versions run the scenarios of the pull request, unless those don't compile on the base branch; then a warning says so.
 
-A measurement that passed in the same pull request for the same inputs is skipped, per job. A changed base repeats the comparison. Starting the workflow by hand measures everything. Merging does not wait for the performance workflow. A red "Performance result" blocks the merge. If a merge makes the result red, fix it in the next pull request.
+A measurement that passed in the same pull request for the same inputs is skipped, per job. A changed base repeats the comparison. Starting the workflow by hand measures everything. Nothing waits for the performance workflow, neither a merge nor the work after it. Slowdowns that got into `main` are fixed before the next version is published.
 
 Instructions are counted with [Gungraun](https://gungraun.github.io/gungraun/) and Valgrind instead of measuring time, because the speed of the CI machines varies. Work on other threads, waiting and the graphics card are not counted. The numbers of each scenario are in the summary of the job, and every scenario that got slower has its own error. When a change is slower on purpose, say why in the pull request.
 
@@ -316,12 +314,12 @@ cargo update --workspace --offline
 Without a Mac, build in GitHub Actions:
 
 ```sh
-script/ci-watch build
+gh workflow run build-macos.yml --ref main
 ```
 
-It starts the "Build macOS" workflow on `main`, waits for it, and starts it again when GitHub has no Mac runner. The workflow takes the same steps as `script/publish-mac` and publishes the same release. You can also start it under Actions → Build macOS → Run workflow.
+The workflow takes the same steps as `script/publish-mac` and publishes the same release. You can also start it under Actions → Build macOS → Run workflow. When GitHub has no Mac runner for 15 minutes, it gives the job up. Then start the same run again with `gh run rerun <run> --failed`.
 
-`script/ci-watch build --ref <branch>` builds another branch without publishing it. Take the app from the `flint-macos-aarch64` artifact of the run, and the screenshots from `flint-macos-screenshots`. A branch gets both even when one of the macOS tests fails; from `main` nothing is published then.
+With `--ref <branch>` it builds another branch without publishing it. Take the app from the `flint-macos-aarch64` artifact of the run, and the screenshots from `flint-macos-screenshots`. A branch gets both even when one of the macOS tests fails; from `main` nothing is published then.
 
 ### The signing certificate
 

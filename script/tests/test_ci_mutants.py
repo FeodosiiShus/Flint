@@ -526,9 +526,8 @@ class GateTest(unittest.TestCase):
     def test_only_runs_of_pull_requests_start(self):
         self.assertIsNotNone(self.reason(self.run_of_checks(event="workflow_dispatch")))
 
-    def test_only_a_full_run_starts(self):
+    def test_a_run_without_a_green_result_does_not_start(self):
         for jobs in (
-            [{"name": "Draft checks result", "conclusion": "success"}],
             [{"name": "Checks result", "conclusion": "skipped"}],
             [{"name": "Plan", "conclusion": "success"}],
             [],

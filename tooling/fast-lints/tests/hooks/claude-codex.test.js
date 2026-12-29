@@ -4,6 +4,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRepo } from "../support/repo.js";
+import { withOnlyGit } from "../support/environment.js";
 
 const CONFIGS = [
   fileURLToPath(new URL("../../../../.claude/settings.json", import.meta.url)),
@@ -13,17 +14,15 @@ const ENV = { ...process.env, PATH: `${dirname(process.execPath)}:${process.env.
 
 function completionCommands(file) {
   const config = JSON.parse(readFileSync(file, "utf8"));
-  return Object.entries(config.hooks).flatMap(([event, groups]) =>
-    groups
-      .filter((group) => event !== "PreToolUse" || group.matcher !== "Bash")
-      .flatMap((group) => group.hooks.map((hook) => hook.command)),
+  return Object.values(config.hooks).flatMap((groups) =>
+    groups.flatMap((group) => group.hooks.map((hook) => hook.command)),
   );
 }
 
-function runHook(command, cwd) {
+function runHook(command, cwd, env = ENV) {
   const result = spawnSync("/bin/sh", ["-c", command], {
     cwd,
-    env: ENV,
+    env,
     encoding: "utf8",
     input: JSON.stringify({ hook_event_name: "Stop" }),
   });
@@ -79,5 +78,18 @@ test("completion hooks pass silently when check.js is absent", () => {
         expect(runHook(command, repo.root)).toEqual({ status: 0, stdout: "", stderr: "" });
       }
     }
+  });
+});
+
+test("completion hooks pass when bun is not installed", () => {
+  withRepo((repo) => {
+    violate(repo);
+    withOnlyGit((env) => {
+      for (const file of CONFIGS) {
+        for (const command of completionCommands(file)) {
+          expect(runHook(command, repo.root, env)).toEqual({ status: 0, stdout: "", stderr: "" });
+        }
+      }
+    });
   });
 });

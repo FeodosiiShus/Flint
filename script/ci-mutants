@@ -100,8 +100,8 @@ def cost_of(compile_seconds: float, tests: float) -> "Cost":
 
 # Files without Rust code whose change starts mutation testing.
 TRIGGERING_FILES = ("script/ci-mutants", ".github/workflows/mutants.yml")
-# The job of checks.yml that only a full run has.
-FULL_RESULT_JOB = "Checks result"
+# The job of checks.yml that says whether everything that was planned passed.
+RESULT_JOB = "Checks result"
 # Mutation testing waits while this many runs of the checks are queued or running, and starts at
 # most as many runs as are missing to this number.
 MAXIMUM_CHECKED_PULL_REQUESTS = 2
@@ -1256,8 +1256,7 @@ def skip_reason(
         return "the branch is the default branch"
     if branch_head != run["head_sha"]:
         return "the branch has a newer commit or is gone"
-    # A run for a draft ends with "Draft checks result" and checks only a part.
-    if not any(job["name"] == FULL_RESULT_JOB and job["conclusion"] == "success" for job in jobs):
+    if not any(job["name"] == RESULT_JOB and job["conclusion"] == "success" for job in jobs):
         return "the checks did not run in full"
     if not newest or (newest["id"], newest["run_attempt"]) != (run["id"], run["run_attempt"]):
         return "there is a newer run or attempt of the checks"

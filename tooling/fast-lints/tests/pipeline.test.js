@@ -4,13 +4,15 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { withOnlyGit } from "./support/environment.js";
 import { createRepo } from "./support/repo.js";
 
 const SCRIPT = fileURLToPath(new URL("../bin/check.js", import.meta.url));
 
-function runCheck(cwd, script = join(cwd, "tooling/fast-lints/bin/check.js")) {
+function runCheck(cwd, script = join(cwd, "tooling/fast-lints/bin/check.js"), env = process.env) {
   const result = spawnSync(process.execPath, ["--no-install", script], {
     cwd,
+    env,
     encoding: "utf8",
     input: "",
   });
@@ -129,6 +131,27 @@ test("deleted files are ignored", () => {
     repo.commit();
     rmSync(join(repo.root, "crates/removed.rs"));
     expect(runCheck(repo.root)).toEqual({ status: 0, stdout: "", stderr: "" });
+  } finally {
+    repo.remove();
+  }
+});
+
+test("linters that are not installed are named once and don't fail", () => {
+  const repo = createRepo();
+  try {
+    repo.write("crates/lib.rs", "fn main() {\n    dbg!(1);\n}\n");
+    withOnlyGit((env) => {
+      const { status, stdout, stderr } = runCheck(repo.root, undefined, env);
+      const named = stderr
+        .trim()
+        .split("\n")
+        .map((line) => line.replace(/;.*/, ""));
+      expect({ status, stdout, named: named.sort() }).toEqual({
+        status: 0,
+        stdout: "",
+        named: ["ast-grep is not installed", "loq is not installed", "rustfmt is not installed"],
+      });
+    });
   } finally {
     repo.remove();
   }

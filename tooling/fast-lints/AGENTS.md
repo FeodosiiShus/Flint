@@ -23,11 +23,10 @@ work="$(mktemp -d /tmp/fast-lints-XXXXXX)"
 work="$(cd "$work" && pwd -P)"
 for name in claude claude-child codex codex-child omp omp-child; do
     dir="$work/$name"
-    mkdir -p "$dir/.claude" "$dir/.codex" "$dir/.omp/extensions" "$dir/script" "$dir/tooling"
+    mkdir -p "$dir/.claude" "$dir/.codex" "$dir/.omp/extensions" "$dir/tooling"
     cp .claude/settings.json "$dir/.claude/"
     cp .codex/hooks.json "$dir/.codex/"
     cp .omp/extensions/lint-changed.js "$dir/.omp/extensions/"
-    cp script/lint-changed script/reject-foreground-wait "$dir/script/"
     cp rustfmt.toml sgconfig.yml clippy.toml loq.toml "$dir/"
     cp -R tooling/fast-lints "$dir/tooling/"
     git -C "$dir" init -q -b main

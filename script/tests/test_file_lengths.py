@@ -20,9 +20,11 @@ class FileLengthTest(unittest.TestCase):
         )
 
     def test_the_checks_and_the_hook_run_the_same_version(self):
-        command = "pipx run loq==0.2.0 check"
-        self.assertIn(command, (ROOT / ".github" / "workflows" / "run-checks.yml").read_text())
-        self.assertIn(command, (ROOT / "script" / "lint-changed").read_text())
+        checks = (ROOT / ".github" / "workflows" / "run-checks.yml").read_text()
+        self.assertIn("pipx run loq==0.2.0 check", checks)
+        # What the hook tells to install.
+        hook = (ROOT / "tooling" / "fast-lints" / "src" / "tools" / "run.js").read_text()
+        self.assertIn("cargo install --locked loq --version 0.2.0", hook)
 
 
 if __name__ == "__main__":

@@ -16,12 +16,15 @@ function environment() {
   return { ...process.env, PATH };
 }
 
+/** A linter that this machine doesn't have. The checks of the pull request run it anyway. */
+export class MissingLinter extends Error {}
+
 function missingCommand(command) {
   const hint = INSTALL_HINTS.get(command);
   if (hint === undefined) {
     return new Error(`${command} is not installed`);
   }
-  return new Error(`${command} is not installed; install ${command} with ${hint}`);
+  return new MissingLinter(`${command} is not installed; install ${command} with ${hint}`);
 }
 
 function startFailure(command, error) {

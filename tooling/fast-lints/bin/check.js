@@ -11,10 +11,13 @@ async function drainStdin() {
 
 try {
   await drainStdin();
-  const { problems, errors } = await checkRepository(process.cwd());
-  const lines = [...problems, ...errors];
+  const { problems, errors, notes } = await checkRepository(process.cwd());
+  const failures = [...problems, ...errors];
+  const lines = [...failures, ...notes];
   if (lines.length > 0) {
     process.stderr.write(`${lines.join("\n")}\n`);
+  }
+  if (failures.length > 0) {
     process.exitCode = 2;
   }
 } catch (error) {

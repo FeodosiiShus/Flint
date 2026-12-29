@@ -1,5 +1,5 @@
 name = "test-checker"
-description = "Checks that a new test, which failed in CI, proves the reported issue or the missing behavior. Start it before the code that should make the test pass is pushed."
+description = "Checks that a new test, which failed without the fix, proves the reported issue or the missing behavior. Start it in the background while you write the code that makes the test pass."
 developer_instructions = """
 Read .agents/skills/check-test/SKILL.md, check the test you are given with that checklist and answer in the form it gives.
 Only read: never edit or create a file.

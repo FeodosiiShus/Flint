@@ -8,7 +8,7 @@ description: >-
 
 # Check a test
 
-You get the text of the report (or the requested behavior), the file and name of the test, and its failure output from CI. Read the test and the code it runs. Judge from them and the report, not from a theory about the cause or a planned fix.
+You get the text of the report (or the requested behavior), the file and name of the test, and its failure output, from CI or a run by hand. Read the test and the code it runs. Judge from them and the report, not from a theory about the cause or a planned fix.
 
 Answer each question, with `file:line` as evidence:
 
