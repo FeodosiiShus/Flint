@@ -848,7 +848,7 @@ max_lines = 8514
 
 [[rules]]
 path = "crates/multi_buffer/src/multi_buffer_tests.rs"
-max_lines = 7559
+max_lines = 7246
 
 [[rules]]
 path = "crates/node_runtime/src/node_runtime.rs"
@@ -1181,10 +1181,6 @@ max_lines = 1473
 [[rules]]
 path = "crates/workspace/src/persistence.rs"
 max_lines = 5975
-
-[[rules]]
-path = "crates/workspace/src/tab_context_menu.rs"
-max_lines = 1308
 
 [[rules]]
 path = "crates/workspace/src/workspace.rs"
