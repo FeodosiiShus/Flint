@@ -202,3 +202,79 @@ async fn pushing_a_non_default_remote_branch_from_a_branch_named_main_offers_cre
     let actions = push_notice_actions(&fixture);
     assert_eq!(actions, vec!["Create Pull Request".to_string()]);
 }
+
+#[gpui::test]
+async fn a_push_to_a_host_that_cannot_create_pull_requests_does_not_offer_create_pull_request(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = open_fixture(cx, |fs, dot_git| {
+        fs.set_remote_for_repo(dot_git, "origin", "https://gitee.com/octo/repo.git");
+        fs.insert_branches(dot_git, &["feature", "origin/feature"]);
+        fs.set_upstream_for_repo(dot_git, "feature", "origin/feature", tracked());
+    })
+    .await;
+
+    push_and_submit(&mut fixture, "feature");
+
+    push_notice_is_present(&mut fixture);
+    let actions = push_notice_actions(&fixture);
+    assert!(
+        actions.is_empty(),
+        "a host without pull request URLs offered {actions:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_push_to_the_default_branch_of_a_second_remote_does_not_offer_create_pull_request(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = open_fixture(cx, |fs, dot_git| {
+        fs.set_remote_for_repo(dot_git, "origin", KNOWN_REMOTE);
+        fs.set_remote_for_repo(dot_git, "fork", KNOWN_REMOTE);
+        fs.insert_branches(dot_git, &["trunk", "fork/trunk", "origin/main"]);
+        fs.set_upstream_for_repo(dot_git, "trunk", "fork/trunk", tracked());
+        fs.with_git_state(dot_git, false, |state| {
+            state.refs.insert(
+                "refs/remotes/fork/HEAD".to_string(),
+                "refs/remotes/fork/trunk".to_string(),
+            );
+        })
+        .expect("the repository exists");
+    })
+    .await;
+
+    push_and_submit(&mut fixture, "trunk");
+
+    push_notice_is_present(&mut fixture);
+    let actions = push_notice_actions(&fixture);
+    assert!(
+        actions.is_empty(),
+        "the default branch of fork offered {actions:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_push_of_a_feature_branch_to_a_second_remote_offers_create_pull_request(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = open_fixture(cx, |fs, dot_git| {
+        fs.set_remote_for_repo(dot_git, "origin", KNOWN_REMOTE);
+        fs.set_remote_for_repo(dot_git, "fork", KNOWN_REMOTE);
+        fs.insert_branches(dot_git, &["feature", "fork/feature"]);
+        fs.set_upstream_for_repo(dot_git, "feature", "fork/feature", tracked());
+        fs.with_git_state(dot_git, false, |state| {
+            state.refs.insert(
+                "refs/remotes/fork/HEAD".to_string(),
+                "refs/remotes/fork/trunk".to_string(),
+            );
+        })
+        .expect("the repository exists");
+    })
+    .await;
+
+    push_and_submit(&mut fixture, "feature");
+
+    push_notice_is_present(&mut fixture);
+    let actions = push_notice_actions(&fixture);
+    assert_eq!(actions, vec!["Create Pull Request".to_string()]);
+}

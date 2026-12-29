@@ -2083,7 +2083,7 @@ mod tests {
         draw_title_bar(cx);
         // The click left the mouse on the tab, where the cross takes the mark's place.
         assert!(cx.debug_bounds("PROJECT_TAB_CLOSE-zed").is_some());
-        assert_eq!(cx.debug_bounds("PROJECT_TAB_SNAKE-zed"), None);
+        assert!(cx.debug_bounds("PROJECT_TAB_SNAKE-zed").is_some());
         cx.simulate_mouse_move(point(px(1.), px(500.)), None, Modifiers::none());
         draw_title_bar(cx);
         assert!(

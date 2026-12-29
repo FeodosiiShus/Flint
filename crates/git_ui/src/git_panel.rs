@@ -1083,7 +1083,7 @@ impl GitPanel {
     /// The repository's files with edits that aren't saved yet. A file that changed on disk
     /// after it was loaded is left alone, as IntelliJ never saves a document over a file
     /// that changed externally; so are git-ignored files and files of other repositories.
-    fn edited_files_in_repository(
+    pub(crate) fn edited_files_in_repository(
         &self,
         repository: &Entity<Repository>,
         cx: &App,

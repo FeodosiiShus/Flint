@@ -17,7 +17,13 @@ pub(crate) async fn open_project_transaction(
     title: String,
     cx: &mut AsyncWindowContext,
 ) -> anyhow::Result<()> {
-    cx.update(|_, cx| crate::project_transaction_undo::register(&transaction, cx))?;
+    cx.update(|_, cx| {
+        let Some(workspace) = workspace.upgrade() else {
+            return;
+        };
+        let project = workspace.read(cx).project().clone();
+        crate::project_transaction_undo::register(&transaction, &project, cx);
+    })?;
     let mut entries = transaction.0.into_iter().collect::<Vec<_>>();
     cx.update(|_, cx| {
         entries
@@ -54,6 +60,10 @@ pub(crate) async fn open_project_transaction(
         }
     }
 
+    let hidden_buffers = entries
+        .iter()
+        .map(|(buffer, _)| buffer.clone())
+        .collect::<Vec<_>>();
     let notification_id = NotificationId::composite::<ChangedPlacesToast>(title.clone());
     let message = changed_places_message(&title, entries.len());
     let mut ranges_to_highlight = Vec::new();
@@ -107,6 +117,7 @@ pub(crate) async fn open_project_transaction(
         );
     })?;
 
+    crate::project_transaction_save::save_hidden_buffers(hidden_buffers, workspace, cx).await;
     Ok(())
 }
 

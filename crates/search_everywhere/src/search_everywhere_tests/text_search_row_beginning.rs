@@ -1,10 +1,15 @@
-use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui::{
+    AppContext as _, Bounds, Entity, Pixels, TestAppContext, UpdateGlobal as _, VisualTestContext,
+    px,
+};
 use project::Project;
 use serde_json::json;
+use settings::{SettingsStore, ThemeColorsContent, ThemeStyleContent};
+use theme::ActiveTheme as _;
 use util::path;
 use workspace::{DeploySearch, Workspace};
 
-use super::{build_workspace, init_test, settle};
+use super::{build_workspace, draw, init_test, settle};
 
 const LONG_LINE: &str =
     "return this.lines.reduce((sum, item) => sum + item.product.price * item.quantity, 0);";
@@ -22,12 +27,29 @@ fn add_search_panel(
     })
 }
 
+fn colour_matches(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.experimental_theme_overrides = Some(ThemeStyleContent {
+                    colors: ThemeColorsContent {
+                        search_match_background: Some("#00ff00ff".into()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            });
+        });
+    });
+}
+
 async fn open_text_results<'a>(
     line: &str,
     width: f32,
     cx: &'a mut TestAppContext,
 ) -> &'a mut VisualTestContext {
     let app_state = init_test(cx);
+    colour_matches(cx);
     app_state
         .fs
         .as_fake()
@@ -69,6 +91,19 @@ fn text_row(cx: &mut VisualTestContext) -> String {
         .unwrap_or_else(|| panic!("the text result row is shown"))
 }
 
+fn match_highlights(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
+    cx.update(|window, cx| {
+        let color = cx.theme().colors().search_match_background;
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background.as_solid() == Some(color))
+            .map(|quad| quad.bounds.map(|side| px(side.as_f32() / scale)))
+            .collect()
+    })
+}
+
 #[gpui::test]
 async fn a_wide_row_shows_the_beginning_of_a_long_line(cx: &mut TestAppContext) {
     let cx = open_text_results(LONG_LINE, 1512., cx).await;
@@ -91,6 +126,21 @@ async fn a_narrow_row_shortens_the_beginning_to_keep_the_match_visible(cx: &mut 
         row.contains("product.price * item.quantity"),
         "the match stays readable: {row:?}"
     );
+    draw(cx);
+    let row_bounds = cx
+        .debug_bounds("search_everywhere_row-0")
+        .expect("the text result row is rendered");
+    let highlights = match_highlights(cx);
+    assert!(!highlights.is_empty(), "the match highlight is painted");
+    for highlight in &highlights {
+        assert!(
+            highlight.left() >= row_bounds.left()
+                && highlight.right() <= row_bounds.right()
+                && highlight.top() >= row_bounds.top()
+                && highlight.bottom() <= row_bounds.bottom(),
+            "the match highlight {highlight:?} lies inside the row {row_bounds:?}"
+        );
+    }
 }
 
 #[gpui::test]

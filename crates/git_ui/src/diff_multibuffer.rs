@@ -61,6 +61,7 @@ pub struct DiffMultibuffer {
     workspace: WeakEntity<Workspace>,
     focus_handle: FocusHandle,
     pending_scroll: Option<PathKey>,
+    auto_anchor: Option<multi_buffer::Anchor>,
     empty_label: SharedString,
     /// Changed files that couldn't be opened as text.
     not_shown: Vec<RepoPath>,
@@ -164,6 +165,7 @@ impl DiffMultibuffer {
             multibuffer,
             buffer_subscriptions: Default::default(),
             pending_scroll: None,
+            auto_anchor: None,
             empty_label: empty_label.into(),
             not_shown: Vec::new(),
             loaded: false,
@@ -413,6 +415,7 @@ impl DiffMultibuffer {
     ) {
         match event {
             EditorEvent::SelectionsChanged { local: true } => {
+                scroll_reset::selection_changed(&mut self.auto_anchor, editor, cx);
                 // Only follow the git panel selection from the view the user is
                 // actually interacting with. Background (non-active) diff views
                 // refresh on their own and must not hijack the panel selection.
@@ -420,6 +423,11 @@ impl DiffMultibuffer {
                     return;
                 }
                 cx.emit(event.clone());
+            }
+            EditorEvent::ScrollPositionChanged {
+                autoscroll: false, ..
+            } => {
+                self.auto_anchor = None;
             }
             EditorEvent::Saved => {
                 self._task =
@@ -550,18 +558,14 @@ impl DiffMultibuffer {
             (was_empty, is_newly_added)
         });
 
-        self.editor.update(cx, |editor, cx| {
-            editor.rhs_editor().update(cx, |editor, cx| {
-                scroll_reset::reset_selection_if_stale(editor, was_empty, window, cx);
-                if is_excerpt_newly_added
-                    && (file_status.is_deleted()
-                        || (file_status.is_untracked()
-                            && GitPanelSettings::get_global(cx).collapse_untracked_diff))
-                {
-                    needs_fold = true;
-                }
-            })
-        });
+        scroll_reset::reset_if_automatic(self, was_empty, window, cx);
+        if is_excerpt_newly_added
+            && (file_status.is_deleted()
+                || (file_status.is_untracked()
+                    && GitPanelSettings::get_global(cx).collapse_untracked_diff))
+        {
+            needs_fold = true;
+        }
 
         if self.multibuffer.read(cx).is_empty()
             && self
@@ -713,7 +717,7 @@ impl DiffMultibuffer {
                 .ok();
             })?;
         }
-        this.update(cx, |this, cx| {
+        this.update_in(cx, |this, window, cx| {
             if !buffers_to_fold.is_empty() {
                 this.editor.update(cx, |editor, cx| {
                     editor
@@ -724,6 +728,7 @@ impl DiffMultibuffer {
             this.pending_scroll.take();
             this.not_shown = not_shown;
             this.loaded = true;
+            scroll_reset::finish_refresh(this, window, cx);
             cx.notify();
         })?;
 

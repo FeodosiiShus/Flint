@@ -59,11 +59,18 @@ async fn merge_tool_viewer_line_numbers_are_not_cut_by_the_pane_dividers(cx: &mu
     );
 
     let left_gutter_left = divider_left - left_layout.width;
+    let left_icons_start = left_ignore.left().as_f32();
     let left_number_left = left_gutter_left + line_number_left(&left_layout, true, line_width);
     let left_number_right = left_number_left + line_width;
-    let left_icons_start = left_ignore.left().as_f32();
+    let wider_number_right = left_gutter_left
+        + line_number_left(&left_layout, true, line_width * 2.0)
+        + line_width * 2.0;
     assert!(
-        left_number_left - left_gutter_left < left_icons_start - left_number_right,
-        "the left pane's line number sits at {left_number_left} by the divider icons at {left_icons_start}, not by the pane text at {left_gutter_left}"
+        left_number_right <= left_icons_start,
+        "the left pane's line number ends at {left_number_right} under the divider icons at {left_icons_start}"
+    );
+    assert!(
+        (wider_number_right - left_number_right).abs() < 0.001,
+        "the left pane's line numbers are not right-aligned: a wider number ends at {wider_number_right}, a narrower one at {left_number_right}"
     );
 }

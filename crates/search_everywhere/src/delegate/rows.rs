@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::HashMap, path::Path};
+use std::path::Path;
 
 use file_icons::FileIcons;
 use gpui::{
@@ -24,28 +24,6 @@ const NARROW_HEADER_WIDTH: Pixels = px(560.);
 const SIDE_PANEL_FIRST_TABS: usize = 5;
 const DIRECTORY_MIN_WIDTH: Pixels = px(80.);
 const FILE_LINE_HEIGHT: Pixels = px(20.);
-const TEXT_ROW_WIDTH_MARGIN: Pixels = px(160.);
-const MIN_TEXT_ROW_WIDTH: Pixels = px(120.);
-const MODAL_TEXT_ROW_WIDTH_REMS: f32 = (638. - 160.) / 15.;
-
-#[derive(Default)]
-pub(super) struct TextRowWidths {
-    widths: RefCell<HashMap<usize, (Pixels, Pixels, Pixels)>>,
-}
-
-impl TextRowWidths {
-    fn get(&self, index: usize, window: &Window) -> Option<Pixels> {
-        let (width, rem_size, viewport) = *self.widths.borrow().get(&index)?;
-        (rem_size == window.rem_size() && viewport == window.viewport_size().width).then_some(width)
-    }
-
-    fn set(&self, index: usize, width: Pixels, window: &Window) {
-        self.widths.borrow_mut().insert(
-            index,
-            (width, window.rem_size(), window.viewport_size().width),
-        );
-    }
-}
 
 impl SearchEverywhereDelegate {
     fn header_is_narrow(&self, window: &Window) -> bool {
@@ -398,7 +376,6 @@ impl SearchEverywhereDelegate {
         section: Section,
         index: usize,
         selected: bool,
-        window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<AnyElement> {
         match section {
@@ -408,7 +385,7 @@ impl SearchEverywhereDelegate {
                 self.render_symbol_row(section, index, selected, cx)
             }
             Section::Actions => self.render_action_row(index, selected, cx),
-            Section::Text => self.render_text_row(index, window, cx),
+            Section::Text => self.render_text_row(index, cx),
         }
     }
 
@@ -624,28 +601,9 @@ impl SearchEverywhereDelegate {
         )
     }
 
-    fn estimated_text_row_width(&self, window: &Window) -> Pixels {
-        let row_width = match self.presentation {
-            Presentation::Modal => window.rem_size() * MODAL_TEXT_ROW_WIDTH_REMS,
-            Presentation::Panel => window.viewport_size().width - TEXT_ROW_WIDTH_MARGIN,
-        };
-        row_width.max(MIN_TEXT_ROW_WIDTH)
-    }
-
-    fn render_text_row(
-        &self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Picker<Self>>,
-    ) -> Option<AnyElement> {
+    fn render_text_row(&self, index: usize, cx: &App) -> Option<AnyElement> {
         let search_match = self.results.text.get(index)?;
         let location = crate::text::location(self.project.read(cx), search_match, cx);
-        let available_width = self
-            .text_row_measurement
-            .get(index, window)
-            .unwrap_or_else(|| self.estimated_text_row_width(window));
-        let measurement = self.text_row_measurement.clone();
-        let picker = cx.weak_entity();
         Some(
             h_flex()
                 .text_ui(cx)
@@ -654,7 +612,6 @@ impl SearchEverywhereDelegate {
                 .gap(ROW_GAP)
                 .child(
                     div()
-                        .relative()
                         .flex_1()
                         .min_w_0()
                         .truncate()
@@ -662,28 +619,8 @@ impl SearchEverywhereDelegate {
                         .font_buffer(cx)
                         .text_buffer(cx)
                         .font_weight(FontWeight::BOLD)
-                        .child(
-                            canvas(
-                                move |bounds, window, _| {
-                                    let measured = bounds.size.width;
-                                    measurement.set(index, measured, window);
-                                    if (measured - available_width).abs() > px(0.5) {
-                                        window.on_next_frame(move |_, cx| {
-                                            picker.update(cx, |_, cx| cx.notify()).ok();
-                                        });
-                                    }
-                                },
-                                |_, _, _, _| {},
-                            )
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full(),
-                        )
                         .child(search::text_finder::render_matched_line_from_match(
                             search_match,
-                            available_width,
-                            window,
                             cx,
                         )),
                 )

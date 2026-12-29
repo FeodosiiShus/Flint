@@ -11,7 +11,7 @@ use util::rel_path::rel_path;
 use workspace::{CloseActiveItem, MultiWorkspace, Workspace};
 
 use crate::{
-    ConfirmRename, Editor, Rename, SelectionEffects, editor_tests::init_test,
+    ConfirmRename, Editor, MoveToEnd, Rename, SelectionEffects, editor_tests::init_test,
     test::editor_lsp_test_context::EditorLspTestContext,
 };
 
@@ -207,20 +207,19 @@ fn active_editor_id(fixture: &RenameFixture) -> Option<EntityId> {
 }
 
 async fn return_to_cart_file(fixture: &mut RenameFixture) {
-    let closed_rename_tab = active_editor_id(fixture) != Some(fixture.cart_editor.entity_id());
-    if closed_rename_tab {
+    if active_editor_id(fixture) != Some(fixture.cart_editor.entity_id()) {
         fixture.cx.dispatch_action(CloseActiveItem::default());
         fixture.cx.run_until_parked();
-        assert_eq!(
-            fixture
-                .fs
-                .load(&fixture.discount_path)
-                .await
-                .expect("discount.rs is readable"),
-            DISCOUNT_AFTER,
-            "closing the rename tab leaves discount.rs saved with the new name"
-        );
     }
+    assert_eq!(
+        fixture
+            .fs
+            .load(&fixture.discount_path)
+            .await
+            .expect("discount.rs is readable"),
+        DISCOUNT_AFTER,
+        "discount.rs is saved with the new name"
+    );
     assert_eq!(
         active_editor_id(fixture),
         Some(fixture.cart_editor.entity_id()),
@@ -299,5 +298,74 @@ async fn undo_from_another_changed_file_restores_every_changed_file(cx: &mut Tes
             .read_with(&fixture.cx, |editor, cx| editor.text(cx)),
         CART_BEFORE,
         "undo from one changed file restores the other changed file too"
+    );
+}
+
+#[gpui::test]
+async fn undo_with_later_edits_in_another_file_undoes_only_the_current_file(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = open_rename_fixture(cx).await;
+    rename_total_to_grand_total(&mut fixture).await;
+    return_to_cart_file(&mut fixture).await;
+
+    let discount_editor = open_discount(&mut fixture).await;
+    fixture.cx.focus(&discount_editor);
+    discount_editor.update_in(&mut fixture.cx, |editor, window, cx| {
+        editor.move_to_end(&MoveToEnd, window, cx);
+        editor.handle_input("// later edit", window, cx);
+    });
+    fixture.cx.run_until_parked();
+    let edited_discount_text = discount_editor.read_with(&fixture.cx, |editor, cx| editor.text(cx));
+    assert!(
+        edited_discount_text.contains("grandTotal")
+            && edited_discount_text.contains("// later edit"),
+        "the later edit is applied to the other changed file: {edited_discount_text:?}"
+    );
+
+    let cart_editor = fixture.cart_editor.clone();
+    fixture
+        .workspace
+        .update_in(&mut fixture.cx, |workspace, window, cx| {
+            workspace.activate_item(&cart_editor, true, true, window, cx);
+        });
+    fixture.cx.focus(&fixture.cart_editor);
+    let notifications_before = fixture.workspace.read_with(&fixture.cx, |workspace, _| {
+        workspace.notification_ids().len()
+    });
+    fixture.cx.simulate_keystrokes("cmd-z");
+
+    assert_eq!(
+        fixture
+            .cart_editor
+            .read_with(&fixture.cx, |editor, cx| editor.text(cx)),
+        CART_BEFORE,
+        "undo restores only the file where it was pressed"
+    );
+    assert_eq!(
+        discount_editor.read_with(&fixture.cx, |editor, cx| editor.text(cx)),
+        edited_discount_text,
+        "undo keeps the later edit in the other changed file"
+    );
+    let notifications_after = fixture.workspace.read_with(&fixture.cx, |workspace, _| {
+        workspace.notification_ids().len()
+    });
+    assert!(
+        notifications_after > notifications_before,
+        "a message tells the user that only the current file was undone"
+    );
+
+    fixture.cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(
+        fixture
+            .cart_editor
+            .read_with(&fixture.cx, |editor, cx| editor.text(cx)),
+        CART_AFTER,
+        "redo restores only the file where it was pressed"
+    );
+    assert_eq!(
+        discount_editor.read_with(&fixture.cx, |editor, cx| editor.text(cx)),
+        edited_discount_text,
+        "redo keeps the later edit in the other changed file"
     );
 }

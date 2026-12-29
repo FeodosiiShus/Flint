@@ -57,6 +57,7 @@ const DIALOG_MIN_HEIGHT: f32 = 312.;
 const FEW_FILES_LIMIT: usize = 6;
 const BOUNDS_KEY: &str = "MultipleFileMergeDialog";
 const SOUTH_BUTTON_GAP: f32 = 8.;
+const REVIEW_BUTTON_WIDTH: f32 = 144.;
 const CONTROLS_GAP: f32 = 8.;
 const ALL_RESOLVED_ICON_GAP: f32 = 8.;
 const ALL_RESOLVED_ICON_DEBUG_SELECTOR: &str = "conflicts-all-resolved-icon";
@@ -422,6 +423,7 @@ impl ConflictsDialog {
             });
         let review_button = Button::new("conflicts-review-or-resolve", review_label)
             .size(ButtonSize::Medium)
+            .width(px(REVIEW_BUTTON_WIDTH))
             .style(if default_button == DefaultButton::ReviewOrResolve {
                 ButtonStyle::Primary
             } else {

@@ -552,12 +552,19 @@ impl SearchMatch {
     }
 
     pub fn current_position(&self, cx: &App) -> (Range<usize>, text::Point) {
-        let snapshot = self.buffer.read(cx).snapshot();
-        self.resolved_position(&snapshot)
+        let buffer = self.buffer.read(cx);
+        let start_offset: usize = buffer.summary_for_anchor(&self.anchor_range.start);
+        let end_offset: usize = buffer.summary_for_anchor(&self.anchor_range.end);
+        (
+            start_offset..end_offset,
+            buffer.offset_to_point(start_offset),
+        )
     }
 
     pub fn current_line_number(&self, cx: &App) -> u32 {
-        self.current_position(cx).1.row + 1
+        let buffer = self.buffer.read(cx);
+        let start_offset: usize = buffer.summary_for_anchor(&self.anchor_range.start);
+        buffer.offset_to_point(start_offset).row + 1
     }
 }
 

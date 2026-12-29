@@ -1,4 +1,4 @@
-use gpui::Modifiers;
+use gpui::{Bounds, Modifiers, Pixels};
 use merge_diff::Side;
 
 use super::*;
@@ -7,6 +7,23 @@ const CLOSE_SELECTOR: &str = "conflicts-close";
 const ACCEPT_SELECTOR: &str = "conflicts-accept-and-finish";
 const REVIEW_SELECTOR: &str = "conflicts-review-or-resolve";
 const HEADER_CLOSE_SELECTOR: &str = "CLOSE_BUTTON-dismiss";
+
+fn shown_bounds(open: &mut OpenDialog, selector: &'static str) -> Bounds<Pixels> {
+    {
+        let mut dialog_cx =
+            VisualTestContext::from_window(open.dialog.window.into(), &open.harness.cx);
+        dialog_cx.update(|window, cx| window.simulate_next_frame(cx));
+        dialog_cx.run_until_parked();
+    }
+    open.dialog
+        .debug_bounds(selector)
+        .expect("the south button is drawn")
+}
+
+fn assert_same_edges(actual: Bounds<Pixels>, expected: Bounds<Pixels>, what: &str) {
+    assert_close(actual.left().as_f32(), expected.left().as_f32(), what);
+    assert_close(actual.right().as_f32(), expected.right().as_f32(), what);
+}
 
 #[gpui::test]
 async fn south_buttons_keep_their_places_and_disable_the_review_button(cx: &mut TestAppContext) {
@@ -20,66 +37,30 @@ async fn south_buttons_keep_their_places_and_disable_the_review_button(cx: &mut 
     .await;
 
     select_file(&mut open, "a.txt");
+    let close_unresolved = shown_bounds(&mut open, CLOSE_SELECTOR);
+    let accept_unresolved = shown_bounds(&mut open, ACCEPT_SELECTOR);
+    let review_unresolved = shown_bounds(&mut open, REVIEW_SELECTOR);
+
     open.dialog.accept(Side::Right);
-    let close_before = open
-        .dialog
-        .debug_bounds(CLOSE_SELECTOR)
-        .expect("Close is drawn");
-    let accept_before = open
-        .dialog
-        .debug_bounds(ACCEPT_SELECTOR)
-        .expect("Accept and Finish is drawn");
-    let review_before = open
-        .dialog
-        .debug_bounds(REVIEW_SELECTOR)
-        .expect("the review button is drawn while b.txt is unresolved");
+    let close_before = shown_bounds(&mut open, CLOSE_SELECTOR);
+    let accept_before = shown_bounds(&mut open, ACCEPT_SELECTOR);
+    let review_before = shown_bounds(&mut open, REVIEW_SELECTOR);
+    assert_same_edges(close_before, close_unresolved, "Close edges");
+    assert_same_edges(accept_before, accept_unresolved, "Accept and Finish edges");
+    assert_same_edges(review_before, review_unresolved, "review button edges");
 
     select_file(&mut open, "b.txt");
     open.dialog.accept(Side::Right);
     select_file(&mut open, "a.txt");
 
+    let close_after = shown_bounds(&mut open, CLOSE_SELECTOR);
+    assert_same_edges(close_after, close_before, "Close edges");
+    let accept_after = shown_bounds(&mut open, ACCEPT_SELECTOR);
+    assert_same_edges(accept_after, accept_before, "Accept and Finish edges");
+    let review_after = shown_bounds(&mut open, REVIEW_SELECTOR);
+    assert_same_edges(review_after, review_before, "review button edges");
+
     let mut dialog_cx = VisualTestContext::from_window(open.dialog.window.into(), &open.harness.cx);
-    dialog_cx.update(|window, cx| window.simulate_next_frame(cx));
-    dialog_cx.run_until_parked();
-
-    let close_after = open
-        .dialog
-        .debug_bounds(CLOSE_SELECTOR)
-        .expect("Close is drawn after every file is reviewed");
-    assert_close(
-        close_after.left().as_f32(),
-        close_before.left().as_f32(),
-        "Close left edge",
-    );
-    let accept_after = open
-        .dialog
-        .debug_bounds(ACCEPT_SELECTOR)
-        .expect("Accept and Finish is drawn after every file is reviewed");
-    assert_close(
-        accept_after.left().as_f32(),
-        accept_before.left().as_f32(),
-        "Accept and Finish left edge",
-    );
-    assert_close(
-        accept_after.right().as_f32(),
-        accept_before.right().as_f32(),
-        "Accept and Finish right edge",
-    );
-    let review_after = open
-        .dialog
-        .debug_bounds(REVIEW_SELECTOR)
-        .expect("the review button stays in the row when nothing is left to review");
-    assert_close(
-        review_after.left().as_f32(),
-        review_before.left().as_f32(),
-        "review button left edge",
-    );
-    assert_close(
-        review_after.right().as_f32(),
-        review_before.right().as_f32(),
-        "review button right edge",
-    );
-
     dialog_cx.simulate_click(review_after.center(), Modifiers::none());
     dialog_cx.run_until_parked();
     assert!(

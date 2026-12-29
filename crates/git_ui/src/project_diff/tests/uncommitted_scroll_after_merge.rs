@@ -103,3 +103,76 @@ async fn an_already_open_empty_diff_starts_at_the_conflict_after_a_merge(cx: &mu
     let mut editor_cx = EditorTestContext::for_editor_in(editor, cx).await;
     editor_cx.assert_editor_selections(vec![0..0]);
 }
+
+#[gpui::test]
+async fn removing_the_file_under_the_cursor_keeps_the_scrolled_view(cx: &mut TestAppContext) {
+    init_test(cx);
+
+    let long_a = repeated("a", 300);
+    let long_b = repeated("b", 300);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        util::path!("/project"),
+        serde_json::json!({
+            ".git": {},
+            "a.txt": long_a,
+            "b.txt": long_b,
+        }),
+    )
+    .await;
+    fs.set_head_and_index_for_repo(
+        Path::new(util::path!("/project/.git")),
+        &[("a.txt", "a0\n".to_string()), ("b.txt", "b0\n".to_string())],
+    );
+
+    let project = Project::test(fs.clone(), [Path::new(util::path!("/project"))], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    cx.run_until_parked();
+    cx.focus(&workspace);
+    cx.update(|window, cx| {
+        window.dispatch_action(project_diff::Diff.boxed_clone(), cx);
+    });
+    cx.run_until_parked();
+
+    let diff = workspace.update(cx, |workspace, cx| {
+        workspace
+            .active_item_as::<ProjectDiff>(cx)
+            .expect("the diff is open")
+    });
+    let editor = diff.read_with(cx, |diff, cx| diff.editor(cx).read(cx).rhs_editor().clone());
+    let path_b = project.read_with(cx, |project, cx| {
+        project
+            .find_project_path(Path::new(util::path!("/project/b.txt")), cx)
+            .expect("b.txt belongs to the project")
+    });
+    diff.update_in(cx, |diff, window, cx| {
+        diff.move_to_project_path(&path_b, window, cx);
+    });
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let before = editor.update_in(cx, |editor, window, cx| {
+        editor.snapshot(window, cx).scroll_position().y
+    });
+    assert!(
+        before > 0.0,
+        "the diff scrolled to the file under the cursor, got {before}"
+    );
+
+    fs.set_head_and_index_for_repo(
+        Path::new(util::path!("/project/.git")),
+        &[("a.txt", "a0\n".to_string()), ("b.txt", repeated("b", 300))],
+    );
+    cx.run_until_parked();
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let after = editor.update_in(cx, |editor, window, cx| {
+        editor.snapshot(window, cx).scroll_position().y
+    });
+    assert!(
+        after > 0.0,
+        "removing the cursor's file should keep the scrolled view, got {after}"
+    );
+}

@@ -35,6 +35,7 @@ use zed_actions::search_everywhere::Tab;
 
 use crate::{
     SearchEverywhere, actions, files,
+    results::Results,
     symbols::{self, SymbolScope},
     text,
 };
@@ -226,17 +227,6 @@ pub(crate) struct FileRow {
     pub(crate) icon: Option<SharedString>,
 }
 
-#[derive(Default)]
-pub(crate) struct Results {
-    pub(crate) files: Vec<PathMatch>,
-    pub(crate) file_rows: Vec<FileRow>,
-    pub(crate) symbols: Vec<Symbol>,
-    pub(crate) classes: Vec<fuzzy::StringMatch>,
-    pub(crate) other_symbols: Vec<fuzzy::StringMatch>,
-    pub(crate) actions: Vec<fuzzy_nucleo::StringMatch>,
-    pub(crate) text: Vec<SearchMatch>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Presentation {
     Modal,
@@ -281,7 +271,6 @@ pub(crate) struct SearchEverywhereDelegate {
     held_updates: Vec<(Source, ResultsUpdate)>,
     pub(crate) panel_side: bool,
     header_measurement: Rc<Cell<Option<(Pixels, Pixels, Pixels)>>>,
-    text_row_measurement: Rc<rows::TextRowWidths>,
     presentation: Presentation,
     loading: LoadingGate,
     scan_watching: bool,
@@ -330,7 +319,6 @@ impl SearchEverywhereDelegate {
             held_updates: Vec::new(),
             panel_side: false,
             header_measurement: Rc::new(Cell::new(None)),
-            text_row_measurement: Rc::new(rows::TextRowWidths::default()),
             presentation,
             loading: LoadingGate::new(),
             scan_watching: false,
@@ -481,6 +469,7 @@ impl SearchEverywhereDelegate {
         }
         self.apply_held_updates(cx);
         self.apply_update(source, Box::new(update));
+        self.results.sync_text_buffer_observers(cx);
         if source == Source::Files {
             self.rebuild_file_rows(cx);
         }
@@ -515,6 +504,7 @@ impl SearchEverywhereDelegate {
         self.sync_loading(cx);
         self.watch_project_scan(cx);
         self.apply_held_updates(cx);
+        self.results.sync_text_buffer_observers(cx);
         self.latest_search_has_results = true;
         self.rebuild_entries();
         cx.notify();
@@ -1014,6 +1004,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
         self.searching = !self.query.is_empty();
         self.sync_loading(cx);
         self.clear_inactive_results();
+        self.results.sync_text_buffer_observers(cx);
 
         if self.query.is_empty() {
             self.results = Results::default();
@@ -1236,7 +1227,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
         &self,
         index: usize,
         selected: bool,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         let entry = self.entries.get(index).copied()?;
@@ -1267,7 +1258,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                 ))
                 .into_any_element(),
             Entry::Item(section, item_index) => {
-                self.render_item(section, item_index, selected, window, cx)?
+                self.render_item(section, item_index, selected, cx)?
             }
         };
         let fills = window_fills(cx);

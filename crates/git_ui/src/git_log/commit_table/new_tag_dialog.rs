@@ -32,6 +32,12 @@ fn tag_name_problem(name: &str) -> Option<String> {
     if name.is_empty() {
         return Some("Enter a name for the new tag".to_string());
     }
+    if name.starts_with('-') {
+        return Some("A tag name cannot start with '-'".to_string());
+    }
+    if name == "HEAD" {
+        return Some("HEAD is a reserved tag name".to_string());
+    }
     if name.chars().any(char::is_whitespace) {
         return Some("A tag name cannot contain whitespace".to_string());
     }
@@ -239,6 +245,15 @@ mod tests {
     fn tag_names_follow_git_ref_name_rules() {
         assert_eq!(tag_name_problem("v1.0.0"), None);
         assert_eq!(tag_name_problem("refs/tags/x"), None);
+        assert_eq!(tag_name_problem("head"), None);
+        assert_eq!(
+            tag_name_problem("-v1").as_deref(),
+            Some("A tag name cannot start with '-'")
+        );
+        assert_eq!(
+            tag_name_problem("HEAD").as_deref(),
+            Some("HEAD is a reserved tag name")
+        );
         assert!(tag_name_problem("").is_some());
         assert!(tag_name_problem("release 1").is_some());
         assert!(tag_name_problem("v1\t").is_some());

@@ -176,6 +176,12 @@ async fn aborting_the_merge_dismisses_the_merged_with_conflicts_notification(
         })
         .await;
     fixture.cx.run_until_parked();
+    fixture
+        .wait_for(
+            "the merged with conflicts notification to close",
+            |fixture| !fixture.reported(MERGED_WITH_CONFLICTS),
+        )
+        .await;
 
     assert!(!root.join(".git/MERGE_HEAD").exists());
     assert!(
@@ -216,6 +222,12 @@ async fn finishing_the_merge_from_another_entry_dismisses_the_merged_with_confli
     click_notification_action(&mut fixture, "Cannot Merge", RESOLVE_LABEL);
     finish_open_conflicts(&mut fixture, &root).await;
     fixture.cx.run_until_parked();
+    fixture
+        .wait_for(
+            "the merged with conflicts notification to close",
+            |fixture| !fixture.reported(MERGED_WITH_CONFLICTS),
+        )
+        .await;
 
     assert!(!root.join(".git/MERGE_HEAD").exists());
     assert!(
@@ -263,6 +275,12 @@ async fn aborting_the_merge_dismisses_the_pending_unresolved_conflicts_notificat
         })
         .await;
     fixture.cx.run_until_parked();
+    fixture
+        .wait_for(
+            "the pending unresolved conflicts notification to close",
+            |fixture| !fixture.reported(PENDING_UNRESOLVED),
+        )
+        .await;
 
     assert!(!root.join(".git/MERGE_HEAD").exists());
     assert!(

@@ -8,6 +8,7 @@ mod actions;
 mod delegate;
 mod files;
 mod panel;
+mod results;
 mod symbols;
 mod text;
 

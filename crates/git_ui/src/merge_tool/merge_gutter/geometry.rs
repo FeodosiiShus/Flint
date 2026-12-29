@@ -138,7 +138,7 @@ pub(crate) fn fold_chevron_top(line_top: f32, line_height: f32) -> f32 {
 
 pub(crate) fn line_number_left(layout: &GutterLayout, mirrored: bool, text_width: f32) -> f32 {
     if mirrored {
-        layout.width - layout.separator
+        layout.width - layout.line_numbers.start - text_width
     } else {
         layout.separator - text_width
     }
@@ -385,7 +385,7 @@ mod tests {
         let right = gutter_layout(14.0, 44.0, true, false, false);
         assert_eq!(line_number_left(&right, false, 6.0), 67.0);
         let left = gutter_layout(14.0, 44.0, true, true, false);
-        assert_eq!(line_number_left(&left, true, 6.0), 3.0);
+        assert_eq!(line_number_left(&left, true, 6.0), 26.0);
     }
 
     #[test]

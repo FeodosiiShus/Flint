@@ -289,7 +289,9 @@ impl BranchContext {
             .into_iter()
             .map(|action| self.acting_on_repository(action))
             .collect();
-        let notification_id = if notice.tracks_conflicts {
+        let tracks_conflicts = notice.tracks_conflicts;
+        let repository = tracks_conflicts.then(|| self.repository.clone());
+        let notification_id = if tracks_conflicts {
             conflict_notification_id(&self.repository, cx)
         } else {
             next_notification_id()
@@ -299,20 +301,14 @@ impl BranchContext {
             workspace
                 .update(cx, |workspace, cx| {
                     workspace.show_notification(notification_id, cx, |cx| {
-                        cx.new(|cx| BranchNotification::new(notice, cx))
+                        cx.new(|cx| {
+                            let mut notification = BranchNotification::new(notice, cx);
+                            if let Some(repository) = repository {
+                                notification.watch_conflicts(repository, cx);
+                            }
+                            notification
+                        })
                     });
-                })
-                .log_err();
-        });
-    }
-
-    pub(crate) fn dismiss_conflict_notification(&self, cx: &mut App) {
-        let notification_id = conflict_notification_id(&self.repository, cx);
-        let workspace = self.workspace.clone();
-        cx.defer(move |cx| {
-            workspace
-                .update(cx, |workspace, cx| {
-                    workspace.dismiss_notification(&notification_id, cx);
                 })
                 .log_err();
         });
@@ -349,15 +345,7 @@ impl BranchContext {
             window: window.window_handle(),
             repository: self.repository.clone(),
         };
-        let branch_context = self.clone();
-        let resolution = resolve_conflicts(context, params, behavior, mode, cx);
-        cx.spawn(async move |cx| {
-            let outcome = resolution.await;
-            if outcome.proceed {
-                cx.update(|app| branch_context.dismiss_conflict_notification(app));
-            }
-            outcome
-        })
+        resolve_conflicts(context, params, behavior, mode, cx)
     }
 
     pub fn open_modal<V: ModalView>(

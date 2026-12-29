@@ -57,7 +57,7 @@ fn show_missing_declaration_hint(session: &UsagesSession, window: &mut Window, c
     };
     let position = session.popup_position;
     let content = HintContent {
-        message: SharedString::from("Cannot find declaration to go to"),
+        message: SharedString::new_static("Cannot find declaration to go to"),
         warning: false,
         second_invocation: None,
         find_options_binding: None,

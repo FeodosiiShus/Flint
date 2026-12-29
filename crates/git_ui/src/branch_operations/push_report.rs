@@ -1,6 +1,6 @@
 use git::repository::RemoteCommandOutput;
 use git::{GitHostingProviderRegistry, parse_git_remote_url};
-use gpui::AsyncWindowContext;
+use gpui::{AsyncWindowContext, SharedString};
 use util::ResultExt as _;
 
 use super::BranchContext;
@@ -46,22 +46,44 @@ async fn can_create_pull_request(
     let Some(remote_url) = remote_urls.and_then(|urls| urls.get(&*target.remote).cloned()) else {
         return false;
     };
-    let known_host = cx
+    let supports_pull_requests = cx
         .update(|_, cx| {
-            GitHostingProviderRegistry::try_global(cx)
-                .is_some_and(|registry| parse_git_remote_url(registry, &remote_url).is_some())
+            GitHostingProviderRegistry::try_global(cx).is_some_and(|registry| {
+                parse_git_remote_url(registry, &remote_url).is_some_and(|(provider, parsed)| {
+                    provider
+                        .build_create_pull_request_url(&parsed, &target.remote_branch)
+                        .is_some()
+                })
+            })
         })
         .unwrap_or(false);
-    if !known_host {
+    if !supports_pull_requests {
         return false;
     }
-    let default_branch = settle(
+    let default_branch = default_branch_for_target(context, target, cx).await;
+    default_branch.as_deref() != Some(&*target.remote_branch)
+}
+
+async fn default_branch_for_target(
+    context: &BranchContext,
+    target: &PushTarget,
+    cx: &mut AsyncWindowContext,
+) -> Option<SharedString> {
+    let remote_default = settle(context.repository.update(cx, |repository, _| {
+        repository.default_branch_for_remote(target.remote.to_string())
+    }))
+    .await
+    .log_err()
+    .flatten();
+    if remote_default.is_some() {
+        return remote_default;
+    }
+    settle(
         context
             .repository
             .update(cx, |repository, _| repository.default_branch(false)),
     )
     .await
     .log_err()
-    .flatten();
-    default_branch.as_deref() != Some(&*target.remote_branch)
+    .flatten()
 }

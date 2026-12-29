@@ -39,7 +39,6 @@ async fn abort_merge_flow(context: &BranchContext, cx: &mut AsyncWindowContext) 
         .repository
         .update(cx, |repository, _| repository.merge_abort());
     receiver.await??;
-    cx.update(|_, app| context.dismiss_conflict_notification(app))?;
     integrate::restore_stash(
         context,
         stash,

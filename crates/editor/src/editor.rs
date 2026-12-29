@@ -47,6 +47,7 @@ mod lsp_ext;
 mod mouse_context_menu;
 pub mod movement;
 mod persistence;
+mod project_transaction_save;
 mod project_transaction_tab;
 mod project_transaction_undo;
 mod prompt_editor;
@@ -3511,7 +3512,8 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        crate::project_transaction_undo::register(&transaction, cx);
+        let project = workspace.read(cx).project().clone();
+        crate::project_transaction_undo::register(&transaction, &project, cx);
         if transaction.0.is_empty() {
             return;
         }
@@ -7702,7 +7704,17 @@ impl Editor {
             return;
         }
 
-        if let Some(transaction_id) = crate::project_transaction_undo::undo(&self.buffer, cx) {
+        let active_buffer = self.active_buffer(cx);
+        let workspace = self.workspace();
+        let transaction_id = crate::project_transaction_undo::undo(
+            &self.buffer,
+            active_buffer.as_ref(),
+            self.project(),
+            workspace.as_ref(),
+            window,
+            cx,
+        );
+        if let Some(transaction_id) = transaction_id {
             let transaction = self.selection_history.transaction(transaction_id);
             if transaction.is_none() {
                 log::error!("No selection history for undone transaction; selection unchanged");
@@ -7726,7 +7738,17 @@ impl Editor {
             return;
         }
 
-        if let Some(transaction_id) = crate::project_transaction_undo::redo(&self.buffer, cx) {
+        let active_buffer = self.active_buffer(cx);
+        let workspace = self.workspace();
+        let transaction_id = crate::project_transaction_undo::redo(
+            &self.buffer,
+            active_buffer.as_ref(),
+            self.project(),
+            workspace.as_ref(),
+            window,
+            cx,
+        );
+        if let Some(transaction_id) = transaction_id {
             let selections =
                 self.selection_history
                     .transaction(transaction_id)

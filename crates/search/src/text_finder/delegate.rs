@@ -35,18 +35,15 @@ use collections::{HashMap, HashSet};
 use editor::{Editor, MultiBufferSnapshot, PathKey, multibuffer_context_lines};
 use futures::StreamExt;
 use gpui::{
-    AnyElement, App, AppContext, AsyncApp, DismissEvent, EntityId, HighlightStyle, Pixels,
-    StyledText, Task, TextStyle, prelude::*,
+    AnyElement, App, AppContext, AsyncApp, DismissEvent, EntityId, StyledText, Task, prelude::*,
 };
 use gpui::{Entity, FocusHandle, WeakEntity, Window};
-use language::{Buffer, Language, LanguageAwareStyling};
+use language::{Buffer, Language};
 use picker::{Picker, PickerDelegate};
 use project::{Project, ProjectPath, Search};
 use project::{SearchResults, search::SearchQuery, search::SearchResult};
-use settings::Settings;
 use smol::future::yield_now;
 use text::Anchor;
-use theme_settings::ThemeSettings;
 use ui::{Divider, Tooltip, prelude::*};
 use util::ResultExt;
 use workspace::SplitDirection;
@@ -937,6 +934,7 @@ impl PickerDelegate for Delegate {
 #[cfg(test)]
 mod fold_tests;
 mod line_cut;
+mod matched_line;
 mod rows;
 
 enum ImportedMatches {
@@ -1050,123 +1048,12 @@ fn matched_line_window(
 /// Renders the matched source line with syntax highlighting, overlaying the
 /// search match with a highlighted background and bold weight.
 pub fn render_matched_line(search_match: &SearchMatch, cx: &App) -> StyledText {
-    matched_line(search_match, false, Pixels::ZERO, None, cx)
+    matched_line::styled_line(search_match, cx)
 }
 
 /// For a line that is cut at its end: starts shortly before the match, so that it stays visible.
-pub fn render_matched_line_from_match(
-    search_match: &SearchMatch,
-    available_width: Pixels,
-    window: &Window,
-    cx: &App,
-) -> StyledText {
-    matched_line(search_match, true, available_width, Some(window), cx)
-}
-
-fn matched_line(
-    search_match: &SearchMatch,
-    from_match: bool,
-    available_width: Pixels,
-    host: Option<&Window>,
-    cx: &App,
-) -> StyledText {
-    let settings = ThemeSettings::get_global(cx);
-    let text_style = TextStyle {
-        color: cx.theme().colors().text,
-        font_family: settings.buffer_font.family.clone(),
-        font_features: settings.buffer_font.features.clone(),
-        font_fallbacks: settings.buffer_font.fallbacks.clone(),
-        font_size: settings.buffer_font_size(cx).into(),
-        font_weight: settings.buffer_font.weight,
-        line_height: relative(1.),
-        ..Default::default()
-    };
-    let search_match_style = HighlightStyle {
-        background_color: Some(cx.theme().colors().search_match_background),
-        font_weight: Some(gpui::FontWeight::BOLD),
-        ..Default::default()
-    };
-
-    let snapshot = search_match.buffer.read(cx).snapshot();
-
-    // Render a bounded window around the match, not the whole line,
-    // so a minified single-line file stays cheap.
-    let (match_range, match_point) = search_match.resolved_position(&snapshot);
-    let line_start_abs = match_range
-        .start
-        .saturating_sub(match_point.column as usize);
-    let window = matched_line_window(&snapshot, &match_range, match_point.column);
-    let window_text: String = snapshot.text_for_range(window.clone()).collect();
-
-    // Trim leading indentation only when the window starts at the line start;
-    // a mid-line window already begins on content.
-    let trim_offset = if window.start == line_start_abs {
-        window_text.len() - window_text.trim_start().len()
-    } else {
-        0
-    };
-    let visible_start_abs = window.start + trim_offset;
-    let visible_end_abs = window.end;
-    let line_text = &window_text[trim_offset..];
-
-    // Syntax highlights for the visible (trimmed) portion of the line, with
-    // ranges relative to the start of the rendered text.
-    let syntax_theme = cx.theme().syntax();
-    let mut syntax_highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
-    let mut current_offset = 0;
-    for chunk in snapshot.chunks(
-        visible_start_abs..visible_end_abs,
-        LanguageAwareStyling {
-            tree_sitter: true,
-            diagnostics: false,
-        },
-    ) {
-        let chunk_len = chunk.text.len();
-        if let Some(style) = chunk
-            .syntax_highlight_id
-            .and_then(|id| syntax_theme.get(id).copied())
-        {
-            syntax_highlights.push((current_offset..current_offset + chunk_len, style));
-        }
-        current_offset += chunk_len;
-    }
-
-    // The search match range, clamped to the visible area and made relative to
-    // the start of the rendered text.
-    let match_start = match_range.start.clamp(visible_start_abs, visible_end_abs);
-    let match_end = match_range.end.clamp(visible_start_abs, visible_end_abs);
-    let match_highlight = (
-        match_start - visible_start_abs..match_end - visible_start_abs,
-        search_match_style,
-    );
-
-    let highlights = gpui::combine_highlights(syntax_highlights, [match_highlight]);
-
-    let cut = match (from_match, host) {
-        (true, Some(host)) => line_cut::cut_before_match(
-            line_text,
-            match_start - visible_start_abs,
-            match_end - visible_start_abs,
-            available_width,
-            &text_style,
-            settings.buffer_font_size(cx),
-            host.text_system(),
-        ),
-        _ => 0,
-    };
-    if cut == 0 {
-        return StyledText::new(line_text.to_string())
-            .with_default_highlights(&text_style, highlights);
-    }
-    let ellipsis = "…";
-    let highlights = highlights.filter_map(|(range, style)| {
-        (range.end > cut).then(|| {
-            let start = range.start.saturating_sub(cut) + ellipsis.len();
-            (start..range.end - cut + ellipsis.len(), style)
-        })
-    });
-    let text = format!("{ellipsis}{}", line_text.get(cut..).unwrap_or(line_text));
-    StyledText::new(text).with_default_highlights(&text_style, highlights)
+pub fn render_matched_line_from_match(search_match: &SearchMatch, cx: &App) -> impl IntoElement {
+    matched_line::MatchedLine::new(search_match, cx)
 }
 
 impl Delegate {

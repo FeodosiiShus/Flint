@@ -2,6 +2,7 @@ use crate::{
     ConfirmRename, Editor, Rename, editor_tests::init_test,
     test::editor_lsp_test_context::EditorLspTestContext,
 };
+use fs::Fs as _;
 use futures::StreamExt as _;
 use gpui::TestAppContext;
 
@@ -112,4 +113,11 @@ async fn multi_file_rename_keeps_the_current_file_open_and_focused(cx: &mut Test
         .expect("the second file opens")
         .read_with(&cx.cx.cx, |buffer, _| buffer.text());
     assert_eq!(second_file_text, "struct Bar {}\n");
+    assert_eq!(
+        fake_fs
+            .load(&second_abs_path)
+            .await
+            .expect("the hidden file is saved to disk"),
+        "struct Bar {}\n",
+    );
 }
