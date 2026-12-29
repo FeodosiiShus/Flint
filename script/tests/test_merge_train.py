@@ -131,10 +131,11 @@ class FakeGitHub:
 
     def answer_pulls(self, method, parts, query, fields):
         if not parts:
+            state = dict(item.split("=") for item in query.split("&"))["state"]
             return [
                 {**pull, "labels": self.labels_of(number)}
                 for number, pull in self.pulls.items()
-                if pull["state"] == "open"
+                if pull["state"] == state
             ]
         number = int(parts[0])
         pull = self.pulls[number]
@@ -148,7 +149,8 @@ class FakeGitHub:
             Path(self.directory, "foreign").write_text("foreign\n")
             self.git("add", "-A")
             self.git("commit", "--quiet", "--amend", "--no-edit")
-        pull.update(state="closed", merged=True, merge_commit_sha=self.head())
+        when = f"{len(self.merged_by_api):03}"
+        pull.update(state="closed", merged=True, merged_at=when, merge_commit_sha=self.head())
         self.merged_by_api.append(number)
         return {"sha": self.head()}
 
@@ -171,7 +173,10 @@ class FakeGitHub:
 
     def answer_git(self, method, parts, query, fields):
         if parts[0] == "matching-refs":
-            return [{"ref": "refs/heads/main", "object": {"sha": self.head()}}]
+            branch = "/".join(parts[2:])
+            if not self.git("branch", "--list", branch):
+                return []
+            return [{"ref": f"refs/heads/{branch}", "object": {"sha": self.head(branch)}}]
         return {"tree": {"sha": self.tree(parts[1])}}
 
     def answer_actions(self, method, parts, query, fields):
@@ -385,10 +390,35 @@ class TrainTest(unittest.TestCase):
 
     def test_a_change_of_a_workflow_that_lacks_the_newer_ones_of_main_leaves_the_queue(self):
         self.open_pulls(1, files={".github/workflows/checks.yml": "changed\n"})
+        self.open_pulls(2)
         self.github.commit("main", {".github/workflows/run-checks.yml": "newer\n"})
-        self.step(1)
+        self.step(2)
         self.assertEqual(self.github.trains(), [])
-        self.assertEqual(self.github.labels, {})
+        self.assertEqual(list(self.github.labels), [2])
+
+    def merge_alone(self, number, files):
+        self.github.open_pull(number, files=files, queued=False)
+        head = self.github.pulls[number]["head"]["sha"]
+        repository().write("PUT", f"pulls/{number}/merge", sha=head)
+
+    def test_without_a_leading_member_a_merged_branch_with_the_workflows_of_main_leads(self):
+        self.open_pulls(1, 2)
+        self.merge_alone(3, {".github/workflows/checks.yml": "newer\n"})
+        self.merge_alone(4, {"unrelated": "change\n"})
+        self.step(2)
+        self.assertEqual(self.github.members(), [1, 2])
+        # The one merged last, which has them too.
+        self.assertEqual(self.github.refs, ["topic4"])
+
+    def test_a_merged_branch_that_is_gone_or_older_does_not_lead(self):
+        self.open_pulls(1)
+        self.merge_alone(2, {"unrelated": "change\n"})
+        self.merge_alone(3, {".github/workflows/checks.yml": "newer\n"})
+        self.merge_alone(4, {"other": "change\n"})
+        self.github.git("checkout", "--quiet", "-f", "main")
+        self.github.git("branch", "--quiet", "-D", "topic4")
+        self.step(1)
+        self.assertEqual(self.github.refs, ["topic3"])
 
     def test_a_half_merged_train_is_resumed(self):
         self.open_pulls(1, 2)
