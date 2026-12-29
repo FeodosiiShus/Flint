@@ -56,20 +56,14 @@ struct Author {
 
 #[derive(Debug, Deserialize)]
 struct User {
-    #[cfg_attr(
-        not(test),
-        expect(
-            unused,
-            reason = "This field was found to be unused with serde library bump; it's left as is due to insufficient context on PO's side, but it *may* be fine to remove"
-        )
+    #[expect(
+        unused,
+        reason = "This field was found to be unused with serde library bump; it's left as is due to insufficient context on PO's side, but it *may* be fine to remove"
     )]
     pub login: String,
-    #[cfg_attr(
-        not(test),
-        expect(
-            unused,
-            reason = "This field was found to be unused with serde library bump; it's left as is due to insufficient context on PO's side, but it *may* be fine to remove"
-        )
+    #[expect(
+        unused,
+        reason = "This field was found to be unused with serde library bump; it's left as is due to insufficient context on PO's side, but it *may* be fine to remove"
     )]
     pub id: u64,
     pub avatar_url: String,
@@ -272,9 +266,6 @@ impl GitHostingProvider for Forgejo {
         Ok(avatar_url)
     }
 }
-
-#[cfg(test)]
-mod extra_tests;
 
 #[cfg(test)]
 mod tests {

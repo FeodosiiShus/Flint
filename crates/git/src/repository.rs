@@ -8870,7 +8870,7 @@ fn configure_test_repository(common_dir: &Path, user_name: &str, user_email: &st
 }
 
 #[cfg(test)]
-mod extra_tests;
+mod parsing_tests;
 
 #[cfg(test)]
 mod scenario_tests;
