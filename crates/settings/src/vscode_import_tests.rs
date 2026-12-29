@@ -155,16 +155,16 @@ fn vscode_switches_are_imported_into_their_settings() {
     }
 }
 
+macro_rules! check {
+    ($key:literal, $value:literal, $expected:expr, $setting:expr) => {
+        let imported = vscode(&format!(r#"{{"{}": "{}"}}"#, $key, $value));
+        let setting: fn(&SettingsContent) -> _ = $setting;
+        assert_eq!(setting(&imported), Some($expected), "{}: {}", $key, $value);
+    };
+}
+
 #[test]
 fn vscode_choices_are_imported_into_their_settings() {
-    macro_rules! check {
-        ($key:literal, $value:literal, $expected:expr, $setting:expr) => {
-            let imported = vscode(&format!(r#"{{"{}": "{}"}}"#, $key, $value));
-            let setting: fn(&SettingsContent) -> _ = $setting;
-            assert_eq!(setting(&imported), Some($expected), "{}: {}", $key, $value);
-        };
-    }
-
     check!(
         "editor.lineNumbers",
         "relative",
@@ -213,6 +213,10 @@ fn vscode_choices_are_imported_into_their_settings() {
         settings_content::ClosePosition::Left,
         |c| c.tabs.as_ref().and_then(|t| t.close_position)
     );
+}
+
+#[test]
+fn vscode_workspace_choices_are_imported_into_their_settings() {
     check!(
         "explorer.sortOrder",
         "default",
@@ -915,6 +919,10 @@ fn editor_behaviors_are_imported() {
             Some(settings_content::SemanticTokens::Full)
         );
     }
+}
+
+#[test]
+fn cursor_and_hint_behaviors_are_imported() {
     {
         let imported = vscode(
             r#"{
