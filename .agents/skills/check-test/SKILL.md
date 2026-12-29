@@ -1,9 +1,9 @@
 ---
 name: check-test
 description: >-
-  Judge whether a new test proves the reported issue or the missing behavior.
-  The checklist of the subagent `test-checker`; use it when a test has failed in
-  CI and the code that should make it pass isn't written or pushed yet.
+  Checklist of the subagent `test-checker`, which judges whether a new test
+  proves the reported issue or the missing behavior. If you wrote the test,
+  don't use this yourself: start `test-checker`.
 ---
 
 # Check a test
