@@ -302,7 +302,7 @@ async fn a_denied_command_is_not_said_to_have_run(cx: &mut TestAppContext) {
 
     assert_eq!(
         run_words(&view, 0..2, cx).text.as_ref(),
-        "Requested 1 command, 1 denied"
+        "Requested `cargo check`, 1 denied"
     );
     assert_eq!(
         run_words(&view, 0..3, cx).text.as_ref(),
