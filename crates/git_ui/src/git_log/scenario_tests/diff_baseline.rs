@@ -97,7 +97,7 @@ async fn undoing_a_commit_shows_the_returned_change_in_the_diff(cx: &mut TestApp
     scenario.activate_log();
     let committed = head(&repository);
     scenario.right_click_commit(&committed).await;
-    scenario.choose("Undo Commit…").await;
+    scenario.choose("Undo Commit").await;
     scenario
         .wait_for("the undo", |_| head(&repository) != committed)
         .await;

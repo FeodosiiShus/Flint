@@ -83,6 +83,89 @@ async fn neighbouring_steps_fold_into_one_line_and_open_and_close(cx: &mut TestA
 }
 
 #[gpui::test]
+async fn a_one_line_thought_does_not_unfold_a_second_copy_of_its_preview(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    cx.run_until_parked();
+    push_entries(
+        &view,
+        cx,
+        vec![
+            spoken_thought("**Looking at the config**", 2),
+            spoken_thought("**Checking the result**\n\nIt matches the spec.", 2),
+            spoken_thought(
+                "The configuration lists every module, every test target, and the exact formatting rules the scanner reads when it opens the repository, checks each window, and writes a summary for the parent session.",
+                2,
+            ),
+            spoken_thought("2**10", 2),
+            spoken_thought("Run **cargo test** now", 2),
+            spoken_thought("Run `cargo test` now", 2),
+            spoken_thought("## Title", 2),
+            spoken_thought("[the spec](https://example.com/spec)", 2),
+            spoken_thought("![diagram](https://example.com/diagram.png)", 2),
+            spoken_thought("Run `a * b` now", 2),
+            spoken_thought("Run `cargo", 2),
+        ],
+    );
+    draw(cx);
+    click_at(cx, "thread-steps-0");
+    draw(cx);
+
+    assert_bounds(cx, "thread-thought-preview-0");
+    assert_bounds(cx, "thread-thought-preview-1");
+    click_at(cx, "thread-thought-0");
+    draw(cx);
+    let preview = has_bounds(cx, "thread-thought-preview-0");
+    let body = has_bounds(cx, "thread-thought-body-0");
+    assert!(
+        preview ^ body,
+        "a one-line thought shows its text once, not as preview and body: preview={preview} body={body}"
+    );
+
+    let multi_line_collapsed = assert_bounds(cx, "timeline-row-content-1").size.height;
+    click_at(cx, "thread-thought-1");
+    draw(cx);
+    let multi_line_unfolded = assert_bounds(cx, "timeline-row-content-1").size.height;
+    assert!(
+        multi_line_unfolded > multi_line_collapsed + px(10.),
+        "a multiline thought still unfolds its body: {multi_line_unfolded:?} against {multi_line_collapsed:?}"
+    );
+    assert_bounds(cx, "thread-thought-preview-1");
+    assert_bounds(cx, "thread-thought-body-1");
+
+    let long_preview_collapsed = assert_bounds(cx, "thread-thought-preview-2").size.height;
+    click_at(cx, "thread-thought-2");
+    draw(cx);
+    let long_preview_unfolded = assert_bounds(cx, "thread-thought-preview-2").size.height;
+    assert!(
+        long_preview_unfolded > long_preview_collapsed,
+        "a long one-line thought wraps its preview instead of truncating: {long_preview_unfolded:?} against {long_preview_collapsed:?}"
+    );
+    assert!(!has_bounds(cx, "thread-thought-body-2"));
+
+    click_at(cx, "thread-thought-3");
+    draw(cx);
+    assert_bounds(cx, "thread-thought-preview-3");
+    assert_bounds(cx, "thread-thought-body-3");
+
+    for index in 4..=6 {
+        click_at(cx, &format!("thread-thought-{index}"));
+        draw(cx);
+        assert!(
+            !has_bounds(cx, &format!("thread-thought-body-{index}")),
+            "thought {index} repeats its preview"
+        );
+    }
+    for index in 7..=10 {
+        click_at(cx, &format!("thread-thought-{index}"));
+        draw(cx);
+        assert_bounds(cx, &format!("thread-thought-body-{index}"));
+    }
+}
+
+#[gpui::test]
 async fn an_edit_between_commands_is_its_own_line_with_counts(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));

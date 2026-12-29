@@ -17,7 +17,10 @@ use markdown::Markdown;
 use ui::{ContextMenu, ListItem, Tooltip, prelude::*, right_click_menu};
 
 use super::{
-    format::{format_duration, subagent_model_line, subagent_stats, thought_preview},
+    format::{
+        format_duration, same_text, subagent_model_line, subagent_stats,
+        thought_body_repeats_preview, thought_preview,
+    },
     named,
     timeline::{
         CardPart, EntryKey, TIMELINE_OVERDRAW, Timeline, TimelineEvent, activity_line, on_rail,
@@ -33,6 +36,9 @@ use crate::{
         omp::subagent_transcript::{SubagentTranscript, TranscriptFile, TranscriptRead},
     },
 };
+
+mod details;
+use details::{child_role, child_time, family, holds_running_subagent, numbers, subagent_role};
 
 const TRANSCRIPT_POLL: Duration = Duration::from_secs(1);
 pub(super) const TASK_ROW: usize = 0;
@@ -129,12 +135,6 @@ pub(super) fn subagent_name(subagent: &Subagent) -> SharedString {
     }
 }
 
-fn subagent_role(subagent: &Subagent) -> Option<SharedString> {
-    (!subagent.agent.trim().is_empty()
-        && !subagent_name(subagent).eq_ignore_ascii_case(&subagent.agent))
-    .then(|| subagent.agent.clone())
-}
-
 /// The model id without its provider, as omp's badge shows it.
 fn model_badge(subagent: &Subagent) -> Option<SharedString> {
     subagent.model.as_ref().map(|model| {
@@ -142,13 +142,6 @@ fn model_badge(subagent: &Subagent) -> Option<SharedString> {
             .rsplit_once('/')
             .map_or_else(|| model.clone(), |(_, id)| id.to_string().into())
     })
-}
-
-fn child_role(child: &ChildSession) -> Option<SharedString> {
-    child
-        .description
-        .clone()
-        .filter(|role| Some(role) != child.title.as_ref() && *role != child.label())
 }
 
 /// What omp's line under the header says, as far as the agent tells.
@@ -168,39 +161,6 @@ fn subagent_header_model(subagent: &Subagent) -> Option<SharedString> {
     Some(parts.join(" · ").into())
 }
 
-fn child_time(child: &ChildSession, now: Instant) -> Option<Duration> {
-    child.duration.or_else(|| {
-        child
-            .timed
-            .then(|| now.saturating_duration_since(child.started))
-    })
-}
-
-fn family<'a>(thread: &'a AgentThread, id: &str) -> Vec<(usize, &'a ChildSession)> {
-    fn gather<'a>(
-        thread: &'a AgentThread,
-        id: &str,
-        depth: usize,
-        found: &mut Vec<(usize, &'a ChildSession)>,
-    ) {
-        let Some(child) = thread.children.get(id) else {
-            return;
-        };
-        if found.iter().any(|(_, seen)| seen.id == child.id) {
-            return;
-        }
-        found.push((depth, child));
-        for entry in &child.entries {
-            if let ChildEntry::Child(id) = entry {
-                gather(thread, id, depth + 1, found);
-            }
-        }
-    }
-    let mut found = Vec::new();
-    gather(thread, id, 0, &mut found);
-    found
-}
-
 pub(super) struct ListedSubagent {
     pub(super) key: EntryKey,
     pub(super) id: SharedString,
@@ -211,36 +171,6 @@ pub(super) struct ListedSubagent {
     pub(super) model: Option<SharedString>,
     pub(super) doing: Option<SharedString>,
     pub(super) numbers: String,
-}
-
-fn numbers(tool_count: u64, time: Option<Duration>) -> String {
-    let tools = match tool_count {
-        0 => None,
-        1 => Some("1 tool".to_string()),
-        count => Some(format!("{count} tools")),
-    };
-    tools
-        .into_iter()
-        .chain(time.map(format_duration))
-        .collect::<Vec<_>>()
-        .join(" · ")
-}
-
-fn holds_running_subagent(thread: &AgentThread, entry: &ThreadEntry) -> bool {
-    match entry {
-        ThreadEntry::Tool(tool) => tool
-            .reading(ToolEntry::subagents)
-            .iter()
-            .any(|subagent| SubagentState::of_subagent(subagent.status).is_running()),
-        ThreadEntry::Subagent(id) => family(thread, id)
-            .iter()
-            .any(|(_, child)| child.is_running()),
-        ThreadEntry::User { .. }
-        | ThreadEntry::Assistant { .. }
-        | ThreadEntry::Thought { .. }
-        | ThreadEntry::Notice { .. }
-        | ThreadEntry::TurnEnd(_) => false,
-    }
 }
 
 pub(super) fn listed_subagents(
@@ -334,6 +264,19 @@ pub(super) fn listed_subagents(
         }
     }
     listed
+}
+
+fn report_repeats_last_message(report: Option<&str>, entries: &[ChildEntry]) -> bool {
+    report.is_some_and(|report| {
+        entries
+            .iter()
+            .rev()
+            .find_map(|entry| match entry {
+                ChildEntry::Message(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .is_some_and(|message| same_text(report, message))
+    })
 }
 
 enum Subject<'a> {
@@ -667,6 +610,8 @@ impl Timeline {
         };
         let entries = subject.entries(&opened.transcript);
         let entry_count = entries.len();
+        let report_repeats =
+            report_repeats_last_message(subject.report(&opened.transcript), entries);
         let changed = |part: CardPart, text: &str| {
             opened
                 .texts
@@ -681,6 +626,7 @@ impl Timeline {
             .chain(
                 subject
                     .report(&opened.transcript)
+                    .filter(|_| !report_repeats)
                     .and_then(|report| changed(CardPart::Reply, report)),
             )
             .chain(
@@ -699,6 +645,9 @@ impl Timeline {
         let Some(opened) = &mut self.opened else {
             return;
         };
+        if report_repeats {
+            drop(opened.texts.remove(&CardPart::Reply));
+        }
         for (part, text) in texts {
             match opened.texts.entry(part) {
                 Entry::Occupied(entry) => {
@@ -1045,7 +994,10 @@ impl Timeline {
                     if let Some(subject) = subject.as_ref() {
                         text = subject
                             .report(&opened.transcript)
-                            .filter(|report| !report.trim().is_empty())
+                            .filter(|report| {
+                                !report.trim().is_empty()
+                                    && !report_repeats_last_message(Some(report), entries)
+                            })
                             .map(str::to_string);
                     }
                     markdown = opened
@@ -1172,43 +1124,8 @@ impl Timeline {
             };
             return match entry {
                 ChildEntry::Message(_) => said(CardPart::Message(place)),
-                ChildEntry::Thought(thought) => {
-                    let selector = format!("thread-child-said-{id}-Thought({place})");
-                    text_of(CardPart::Thought(place), None).map(|text| {
-                        let preview = thought_preview(thought).unwrap_or_else(|| "Thought".into());
-                        let row = h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .min_h(px(28.))
-                            .gap(px(8.))
-                            .child(
-                                Icon::new(IconName::ToolThink)
-                                    .size(IconSize::Medium)
-                                    .color(Color::Muted),
-                            )
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Label::new(preview)
-                                        .size(LabelSize::Default)
-                                        .color(Color::Muted)
-                                        .truncate(),
-                                ),
-                            );
-                        v_flex()
-                            .debug_selector(move || selector)
-                            .w_full()
-                            .min_w_0()
-                            .child(on_rail(
-                                v_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .child(row)
-                                    .child(div().w_full().min_w_0().pb(px(8.)).child(text)),
-                                ui::separator_color(cx),
-                            ))
-                            .into_any_element()
-                    })
-                }
+                ChildEntry::Thought(thought) => text_of(CardPart::Thought(place), None)
+                    .map(|text| render_child_thought(&id, place, thought, text, cx)),
                 ChildEntry::Received(text) => {
                     let selector = format!("thread-child-received-{id}-{place}");
                     Some(
@@ -1368,6 +1285,54 @@ impl Timeline {
     }
 }
 
+fn render_child_thought(
+    id: &SharedString,
+    place: usize,
+    thought: &str,
+    text: AnyElement,
+    cx: &App,
+) -> AnyElement {
+    let selector = format!("thread-child-said-{id}-Thought({place})");
+    let preview = thought_preview(thought);
+    let repeats = preview
+        .as_deref()
+        .is_some_and(|preview| thought_body_repeats_preview(thought, preview));
+    let preview = preview.unwrap_or_else(|| "Thought".into());
+    let row = h_flex()
+        .w_full()
+        .min_w_0()
+        .min_h(px(28.))
+        .gap(px(8.))
+        .child(
+            Icon::new(IconName::ToolThink)
+                .size(IconSize::Medium)
+                .color(Color::Muted),
+        )
+        .child(
+            div().flex_1().min_w_0().child(
+                Label::new(preview)
+                    .size(LabelSize::Default)
+                    .color(Color::Muted)
+                    .when(!repeats, |label| label.truncate()),
+            ),
+        );
+    v_flex()
+        .debug_selector(move || selector)
+        .w_full()
+        .min_w_0()
+        .child(on_rail(
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .child(row)
+                .when(!repeats, |this| {
+                    this.child(div().w_full().min_w_0().pb(px(8.)).child(text))
+                }),
+            ui::separator_color(cx),
+        ))
+        .into_any_element()
+}
+
 fn subagent_conversation_text(
     subject: Option<&Subject<'_>>,
     opened: &OpenedSubagent,
@@ -1392,6 +1357,7 @@ fn subagent_conversation_text(
     }
     if let Some(report) = subject.and_then(|subject| subject.report(&opened.transcript))
         && !report.trim().is_empty()
+        && !report_repeats_last_message(Some(report), entries)
     {
         write!(conversation, "## Report\n\n{}\n\n", report.trim()).ok();
     }

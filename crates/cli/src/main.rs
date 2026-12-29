@@ -12,6 +12,8 @@
 )]
 
 mod completions;
+#[cfg(target_os = "macos")]
+mod mac_os_launch;
 
 use crate::completions::Shell;
 
@@ -1147,15 +1149,13 @@ mod mac_os {
     use serde::Deserialize;
     use std::{
         ffi::OsStr,
-        fs, io,
+        io,
         path::{Path, PathBuf},
         process::{Command, ExitStatus},
         ptr,
     };
 
-    use cli::FORCE_CLI_MODE_ENV_VAR_NAME;
-
-    use crate::{Detect, InstalledApp};
+    use crate::{Detect, InstalledApp, mac_os_launch::launch_executable};
 
     #[derive(Debug, Deserialize)]
     struct InfoPlist {
@@ -1222,6 +1222,15 @@ mod mac_os {
         fn launch(&self, url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
             match self {
                 Self::App { app_bundle, .. } => {
+                    if user_data_dir.is_some() {
+                        let executable = app_bundle.join("Contents/MacOS/flint");
+                        return launch_executable(
+                            &executable,
+                            paths::data_dir(),
+                            url,
+                            user_data_dir,
+                        );
+                    }
                     let app_path = app_bundle;
 
                     // SAFETY: `url` outlives `CFURLCreateWithBytes`, which copies its bytes, and
@@ -1264,27 +1273,7 @@ mod mac_os {
                     let executable_parent = executable
                         .parent()
                         .with_context(|| format!("Executable {executable:?} path has no parent"))?;
-                    let subprocess_stdout_file = fs::File::create(
-                        executable_parent.join("zed_dev.log"),
-                    )
-                    .with_context(|| format!("Log file creation in {executable_parent:?}"))?;
-                    let subprocess_stdin_file =
-                        subprocess_stdout_file.try_clone().with_context(|| {
-                            format!("Cloning descriptor for file {subprocess_stdout_file:?}")
-                        })?;
-                    let mut command = std::process::Command::new(executable);
-                    command.env(FORCE_CLI_MODE_ENV_VAR_NAME, "");
-                    if let Some(dir) = user_data_dir {
-                        command.arg("--user-data-dir").arg(dir);
-                    }
-                    command
-                        .stderr(subprocess_stdout_file)
-                        .stdout(subprocess_stdin_file)
-                        .arg(url);
-
-                    command
-                        .spawn()
-                        .with_context(|| format!("Spawning {command:?}"))?;
+                    launch_executable(executable, executable_parent, url, user_data_dir)?;
                 }
             }
 

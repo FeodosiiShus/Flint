@@ -188,6 +188,7 @@ fn test_highlighted_display_rows_in_range(cx: &mut TestAppContext) {
     );
 }
 
+mod fold_gutter;
 mod prompt_block_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod property_test;
@@ -1691,64 +1692,6 @@ async fn test_fold_action(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn test_intellij_gutter_fold_region_stays_foldable_after_unfold(cx: &mut TestAppContext) {
-    init_test(cx, |_| {});
-
-    const SOURCE: &str = "import { alpha } from \"module\";\nimport { beta } from \"module\";\n\nconst ready = true;\n";
-    const IMPORTS_LEN: usize =
-        "import { alpha } from \"module\";\nimport { beta } from \"module\";".len();
-
-    let editor = cx.add_window(|window, cx| {
-        let buffer = MultiBuffer::build_simple(SOURCE, cx);
-        build_editor(buffer, window, cx)
-    });
-
-    editor
-        .update(cx, |editor, window, cx| {
-            editor.fold_ranges(
-                vec![MultiBufferOffset(0)..MultiBufferOffset(IMPORTS_LEN)],
-                false,
-                window,
-                cx,
-            );
-            assert!(
-                editor.display_text(cx).contains("⋯"),
-                "the imports are folded"
-            );
-
-            editor.unfold_lines(&UnfoldLines, window, cx);
-            assert_eq!(editor.display_text(cx), SOURCE, "the imports are expanded");
-
-            let snapshot = editor.snapshot(window, cx);
-            assert!(
-                snapshot.crease_for_buffer_row(MultiBufferRow(0)).is_some(),
-                "the folded region must stay registered so the gutter can fold it again"
-            );
-            assert!(
-                snapshot
-                    .render_crease_toggle(
-                        MultiBufferRow(0),
-                        true,
-                        window.line_height(),
-                        None,
-                        cx.entity(),
-                        window,
-                        cx,
-                    )
-                    .is_some(),
-                "the gutter offers a fold arrow for the expanded region"
-            );
-
-            editor.fold_at(MultiBufferRow(0), window, cx);
-            assert!(
-                editor.display_text(cx).contains("⋯"),
-                "the gutter fold arrow collapses the expanded region again"
-            );
-        })
-        .unwrap();
-}
-
-#[gpui::test]
 async fn test_auto_collapse_imports_and_preserve_manual_unfold(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     let fs = FakeFs::new(cx.executor());
@@ -2780,73 +2723,6 @@ fn test_fold_at_level_chain_fold(cx: &mut TestAppContext) {
             "
                 .unindent(),
             );
-        })
-        .unwrap();
-}
-
-#[gpui::test]
-fn test_fold_at_level_with_single_row_crease(cx: &mut TestAppContext) {
-    init_test(cx, |_| {});
-
-    let editor = cx.add_window(|window, cx| {
-        let buffer = MultiBuffer::build_simple("aaaaaa\n@file.txt and more\ncccccc\n", cx);
-        build_editor(buffer, window, cx)
-    });
-
-    editor
-        .update(cx, |editor, window, cx| {
-            let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let range =
-                snapshot.anchor_before(Point::new(1, 0))..snapshot.anchor_after(Point::new(1, 9));
-
-            editor.insert_creases(Some(Crease::simple(range, FoldPlaceholder::test())), cx);
-
-            editor.fold_at_level(&FoldAtLevel(1), window, cx);
-
-            assert_eq!(
-                editor.display_text(cx),
-                "
-                aaaaaa
-                ⋯ and more
-                cccccc
-            "
-                .unindent(),
-            );
-        })
-        .unwrap();
-}
-
-#[gpui::test]
-fn test_fold_at_level_with_crease_on_boundary_row(cx: &mut TestAppContext) {
-    init_test(cx, |_| {});
-
-    let editor = cx.add_window(|window, cx| {
-        let buffer = MultiBuffer::build_simple("aaa\nbbb\nccc\nddd eee\nfff\n", cx);
-        build_editor(buffer, window, cx)
-    });
-
-    editor
-        .update(cx, |editor, window, cx| {
-            let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let outer =
-                snapshot.anchor_before(Point::new(1, 0))..snapshot.anchor_after(Point::new(3, 7));
-            let inner =
-                snapshot.anchor_before(Point::new(3, 0))..snapshot.anchor_after(Point::new(3, 3));
-
-            editor.insert_creases(
-                [
-                    Crease::simple(outer, FoldPlaceholder::test()),
-                    Crease::simple(inner, FoldPlaceholder::test()),
-                ],
-                cx,
-            );
-
-            editor.fold_at_level(&FoldAtLevel(1), window, cx);
-            assert_eq!(editor.display_text(cx), "aaa\n⋯\nfff\n");
-
-            editor.unfold_all(&UnfoldAll, window, cx);
-            editor.fold_at_level(&FoldAtLevel(2), window, cx);
-            assert_eq!(editor.display_text(cx), "aaa\nbbb\nccc\nddd eee\nfff\n");
         })
         .unwrap();
 }
@@ -34913,84 +34789,6 @@ async fn test_restore_hunk_right_after_joining_it_with_next_line(cx: &mut TestAp
         assert_eq!(cx.buffer_text(), expected_text);
         cx.assert_index_text(Some(head_text));
     }
-}
-
-#[gpui::test]
-fn test_crease_insertion_and_rendering(cx: &mut TestAppContext) {
-    init_test(cx, |_| {});
-
-    let editor = cx.add_window(|window, cx| {
-        let buffer = MultiBuffer::build_simple("aaaaaa\nbbbbbb\ncccccc\nddddddd\n", cx);
-        build_editor(buffer, window, cx)
-    });
-
-    let render_args = Arc::new(Mutex::new(None));
-    let snapshot = editor
-        .update(cx, |editor, window, cx| {
-            let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let range =
-                snapshot.anchor_before(Point::new(1, 0))..snapshot.anchor_after(Point::new(2, 6));
-
-            struct RenderArgs {
-                row: MultiBufferRow,
-                folded: bool,
-                callback: Arc<dyn Fn(bool, &mut Window, &mut App) + Send + Sync>,
-            }
-
-            let crease = Crease::inline(
-                range,
-                FoldPlaceholder::test(),
-                {
-                    let toggle_callback = render_args.clone();
-                    move |row, folded, callback, _window, _cx| {
-                        *toggle_callback.lock() = Some(RenderArgs {
-                            row,
-                            folded,
-                            callback,
-                        });
-                        div()
-                    }
-                },
-                |_row, _folded, _window, _cx| div(),
-            );
-
-            editor.insert_creases(Some(crease), cx);
-            let snapshot = editor.snapshot(window, cx);
-            let _div = snapshot.render_crease_toggle(
-                MultiBufferRow(1),
-                false,
-                window.line_height(),
-                None,
-                cx.entity(),
-                window,
-                cx,
-            );
-            snapshot
-        })
-        .unwrap();
-
-    let render_args = render_args.lock().take().unwrap();
-    assert_eq!(render_args.row, MultiBufferRow(1));
-    assert!(!render_args.folded);
-    assert!(!snapshot.is_line_folded(MultiBufferRow(1)));
-
-    cx.update_window(*editor, |_, window, cx| {
-        (render_args.callback)(true, window, cx)
-    })
-    .unwrap();
-    let snapshot = editor
-        .update(cx, |editor, window, cx| editor.snapshot(window, cx))
-        .unwrap();
-    assert!(snapshot.is_line_folded(MultiBufferRow(1)));
-
-    cx.update_window(*editor, |_, window, cx| {
-        (render_args.callback)(false, window, cx)
-    })
-    .unwrap();
-    let snapshot = editor
-        .update(cx, |editor, window, cx| editor.snapshot(window, cx))
-        .unwrap();
-    assert!(!snapshot.is_line_folded(MultiBufferRow(1)));
 }
 
 #[gpui::test]

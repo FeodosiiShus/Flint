@@ -1,7 +1,7 @@
 use super::*;
 use crate::AnySettingField;
 use crate::components::input_field::confirmed_value as input_confirmed_value;
-use gpui::{AnyElement, TestAppContext, div};
+use gpui::{AnyElement, Entity, TestAppContext, VisualTestContext, div};
 use std::sync::Arc;
 use util::rel_path::RelPath;
 
@@ -322,6 +322,155 @@ fn settings_window_filter_by_json_path_without_index_is_empty(cx: &mut TestAppCo
     settings_window.update(cx, |settings_window, _cx| {
         assert!(settings_window.filter_by_json_path("#vim_mode").is_empty());
     });
+}
+
+fn open_settings_window_for_search(
+    cx: &mut TestAppContext,
+) -> (Entity<SettingsWindow>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        crate::test::register_settings(cx);
+        let app_state = workspace::AppState::test(cx);
+        for name in ["C", "C++", "C#"] {
+            app_state
+                .languages
+                .register_test_language(language::LanguageConfig {
+                    name: language::LanguageName::new(name),
+                    ..Default::default()
+                });
+        }
+        workspace::AppState::set_global(app_state, cx);
+    });
+    let (settings_window, cx) =
+        cx.add_window_view(|window, cx| SettingsWindow::new(None, window, cx));
+    cx.run_until_parked();
+    (settings_window, cx)
+}
+
+fn search_settings_window(
+    settings_window: &Entity<SettingsWindow>,
+    cx: &mut VisualTestContext,
+    query: &str,
+) {
+    settings_window.update_in(cx, |settings_window, window, cx| {
+        settings_window.search_field.update(cx, |field, cx| {
+            field.set_text("", window, cx);
+        });
+        settings_window
+            .search_field
+            .focus_handle(cx)
+            .focus(window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input(query);
+    cx.run_until_parked();
+    let text = settings_window.read_with(cx, |settings_window, cx| settings_window.search_text(cx));
+    assert_eq!(text, query, "the search field should contain the query");
+}
+
+fn visible_setting_titles(
+    settings_window: &Entity<SettingsWindow>,
+    cx: &mut VisualTestContext,
+) -> Vec<&'static str> {
+    settings_window.read_with(cx, |settings_window, _| {
+        settings_window
+            .visible_page_items()
+            .filter_map(|(_, item)| match item {
+                SettingsPageItem::SettingItem(item) => Some(item.title),
+                SettingsPageItem::DynamicItem(item) => Some(item.discriminant.title),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+fn matched_setting_titles(
+    settings_window: &Entity<SettingsWindow>,
+    cx: &mut VisualTestContext,
+) -> Vec<String> {
+    settings_window.read_with(cx, |settings_window, _| {
+        settings_window
+            .pages
+            .iter()
+            .zip(&settings_window.filter_table)
+            .flat_map(|(page, matched_items)| {
+                page.items
+                    .iter()
+                    .zip(matched_items)
+                    .filter_map(|(item, matched)| {
+                        if !*matched {
+                            return None;
+                        }
+                        match item {
+                            SettingsPageItem::SettingItem(item) => Some(item.title.to_string()),
+                            SettingsPageItem::DynamicItem(item) => {
+                                Some(item.discriminant.title.to_string())
+                            }
+                            SettingsPageItem::SubPageLink(item) => Some(item.title.to_string()),
+                            SettingsPageItem::ActionLink(item) => Some(item.title.to_string()),
+                            SettingsPageItem::SectionHeader(_) => None,
+                        }
+                    })
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn settings_window_search_finds_settings_by_their_settings_json_names(cx: &mut TestAppContext) {
+    let (settings_window, cx) = open_settings_window_for_search(cx);
+    for (query, expected_title) in [
+        ("autosave", "Auto Save Mode"),
+        ("format_on_save", "Format On Save"),
+        ("auto save", "Auto Save Mode"),
+    ] {
+        search_settings_window(&settings_window, cx, query);
+        let visible = visible_setting_titles(&settings_window, cx);
+        assert!(
+            visible.contains(&expected_title),
+            "searching for `{query}` should show `{expected_title}`, visible settings: {visible:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn settings_window_search_keeps_hash_json_path_queries(cx: &mut TestAppContext) {
+    let (settings_window, cx) = open_settings_window_for_search(cx);
+    for (query, expected_title) in [
+        ("#autosave", "Auto Save Mode"),
+        ("#languages.$(language).format_on_save", "Format On Save"),
+    ] {
+        search_settings_window(&settings_window, cx, query);
+        let visible = visible_setting_titles(&settings_window, cx);
+        assert!(
+            visible.contains(&expected_title),
+            "searching for `{query}` should show `{expected_title}`, visible settings: {visible:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn settings_window_search_handles_symbols_and_language_placeholder(cx: &mut TestAppContext) {
+    let (settings_window, cx) = open_settings_window_for_search(cx);
+    for (query, title, expected) in [
+        ("C++", "C++", true),
+        ("C++", "C", false),
+        ("C++", "C#", false),
+        ("C++", "Format On Save", false),
+        ("C#", "C#", true),
+        ("C#", "C++", false),
+        ("emacs modeline", "Vim/Emacs Modeline Support", true),
+        ("language", "Format On Save", false),
+        ("language", "Soft Wrap", false),
+    ] {
+        search_settings_window(&settings_window, cx, query);
+        let matched = matched_setting_titles(&settings_window, cx);
+        assert_eq!(
+            matched.iter().any(|matched_title| matched_title == title),
+            expected,
+            "searching for `{query}` should {} `{title}`, matched settings: {matched:?}",
+            if expected { "show" } else { "not show" },
+        );
+    }
 }
 
 #[gpui::test]

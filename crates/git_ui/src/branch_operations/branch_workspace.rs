@@ -5,11 +5,11 @@ use collections::HashSet;
 use db::kvp::KeyValueStore;
 use gpui::{App, AsyncWindowContext, Entity, EntityId};
 use language::DiskState;
-use project::project_settings::ProjectSettings;
+use project::{Project, project_settings::ProjectSettings};
 use serde::{Deserialize, Serialize};
 use settings::Settings as _;
 use util::ResultExt as _;
-use workspace::{Pane, SaveIntent, Workspace};
+use workspace::{ItemHandle, Pane, SaveIntent, Workspace, item::ItemBufferKind};
 
 use super::{BranchContext, BranchNotice};
 
@@ -44,15 +44,20 @@ fn restore_enabled(cx: &App) -> bool {
         .restore_workspace_on_branch_switch
 }
 
+fn single_file_path(item: &dyn ItemHandle, project: &Project, cx: &App) -> Option<PathBuf> {
+    if item.buffer_kind(cx) != ItemBufferKind::Singleton {
+        return None;
+    }
+    let project_path = item.project_path(cx)?;
+    project.absolute_path(&project_path, cx)
+}
+
 pub fn capture(workspace: &Workspace, cx: &App) -> BranchWorkspace {
     let project = workspace.project().read(cx);
     let mut open_paths = Vec::new();
     for pane in workspace.panes() {
         for item in pane.read(cx).items() {
-            let Some(path) = item
-                .project_path(cx)
-                .and_then(|project_path| project.absolute_path(&project_path, cx))
-            else {
+            let Some(path) = single_file_path(item.as_ref(), &project, cx) else {
                 continue;
             };
             if !open_paths.contains(&path) {
@@ -62,8 +67,7 @@ pub fn capture(workspace: &Workspace, cx: &App) -> BranchWorkspace {
     }
     let active_path = workspace
         .active_item(cx)
-        .and_then(|item| item.project_path(cx))
-        .and_then(|project_path| project.absolute_path(&project_path, cx));
+        .and_then(|item| single_file_path(item.as_ref(), &project, cx));
     BranchWorkspace {
         open_paths,
         active_path,
@@ -202,10 +206,7 @@ fn items_to_close(
     let mut items = Vec::new();
     for pane in workspace.panes() {
         for item in pane.read(cx).items() {
-            let Some(path) = item
-                .project_path(cx)
-                .and_then(|project_path| project.absolute_path(&project_path, cx))
-            else {
+            let Some(path) = single_file_path(item.as_ref(), &project, cx) else {
                 continue;
             };
             if !keep.contains(&path) {
@@ -270,9 +271,12 @@ async fn is_removed(
     let loading = workspace.update_in(cx, |workspace, _, cx| {
         let project = workspace.project().clone();
         let project_path = project.read(cx).find_project_path(path, cx)?;
-        let is_open = workspace
-            .items(cx)
-            .any(|item| item.project_path(cx).as_ref() == Some(&project_path));
+        let is_open = {
+            let project_ref = project.read(cx);
+            workspace.items(cx).any(|item| {
+                single_file_path(item.as_ref(), &project_ref, cx).as_deref() == Some(path)
+            })
+        };
         (!is_open).then(|| project.update(cx, |project, cx| project.open_buffer(project_path, cx)))
     });
     let Some(loading) = loading.log_err().flatten() else {
@@ -310,7 +314,136 @@ async fn open(
 
 #[cfg(test)]
 mod tests {
+    use super::super::{checkout, operation_tests::Fixture};
     use super::*;
+    use crate::branch_refs::RefTarget;
+    use crate::project_diff::ProjectDiff;
+    use git::status::StatusCode;
+    use gpui::{TestAppContext, VisualContext as _};
+    use workspace::Item as _;
+    use zed_actions::git::ViewUncommittedChanges;
+
+    fn tab_titles(fixture: &Fixture) -> Vec<String> {
+        fixture.workspace.read_with(&fixture.cx, |workspace, cx| {
+            workspace
+                .items(cx)
+                .map(|item| item.tab_content_text(0, cx).to_string())
+                .collect()
+        })
+    }
+
+    fn current_branch(fixture: &Fixture) -> Option<String> {
+        fixture
+            .context
+            .repository
+            .read_with(&fixture.cx, |repository, _| {
+                repository
+                    .branch
+                    .as_ref()
+                    .map(|branch| branch.name().to_string())
+            })
+    }
+
+    #[gpui::test]
+    async fn switching_branches_restores_uncommitted_changes_as_a_diff_tab(
+        cx: &mut TestAppContext,
+    ) {
+        let mut fixture = Fixture::open(cx, |_, _| {}).await;
+        assert_eq!(current_branch(&fixture).as_deref(), Some("main"));
+        fixture.run(|context, window, cx| {
+            checkout::checkout(context, RefTarget::local("topic"), window, cx)
+        });
+        assert_eq!(current_branch(&fixture).as_deref(), Some("topic"));
+        fixture.run(|context, window, cx| {
+            checkout::checkout(context, RefTarget::local("main"), window, cx)
+        });
+        assert_eq!(current_branch(&fixture).as_deref(), Some("main"));
+        assert!(
+            fixture
+                .notice_texts()
+                .contains(&(None, restored_message("main"))),
+            "{:?}",
+            fixture.notice_texts()
+        );
+
+        fixture
+            .fs
+            .insert_file(Path::new("/project/draft.txt"), b"draft changed\n".to_vec())
+            .await;
+        fixture.cx.run_until_parked();
+        fixture.fs.set_status_for_repo(
+            Path::new("/project/.git"),
+            &[("draft.txt", StatusCode::Modified.worktree())],
+        );
+        fixture.cx.run_until_parked();
+
+        fixture.open_file("a.txt");
+        fixture.workspace.update(&mut fixture.cx, |workspace, cx| {
+            ProjectDiff::register(workspace, cx);
+        });
+        fixture.cx.focus(&fixture.workspace);
+        fixture.cx.dispatch_action(ViewUncommittedChanges);
+
+        let project_diff = fixture
+            .workspace
+            .read_with(&fixture.cx, |workspace, cx| {
+                workspace.items_of_type::<ProjectDiff>(cx).next()
+            })
+            .expect("Uncommitted Changes is open");
+        let excerpts = project_diff.read_with(&fixture.cx, |diff, cx| diff.excerpt_file_paths(cx));
+        assert!(
+            excerpts.iter().any(|path| path.ends_with("draft.txt")),
+            "{excerpts:?}"
+        );
+        fixture.cx.focus(&project_diff);
+        let draft_path = fixture
+            .workspace
+            .read_with(&fixture.cx, |workspace, cx| {
+                workspace
+                    .project()
+                    .read(cx)
+                    .find_project_path(Path::new("/project/draft.txt"), cx)
+            })
+            .expect("draft.txt belongs to the project");
+        project_diff.update_in(&mut fixture.cx, |diff, window, cx| {
+            diff.move_to_project_path(&draft_path, window, cx);
+        });
+        fixture.cx.run_until_parked();
+        let cursor_path =
+            project_diff.read_with(&fixture.cx, |diff, cx| diff.active_project_path(cx));
+        assert_eq!(cursor_path, Some(draft_path.clone()));
+
+        let before = tab_titles(&fixture);
+        assert!(before.contains(&"a.txt".to_string()), "{before:?}");
+        assert!(
+            before.contains(&"Uncommitted Changes".to_string()),
+            "{before:?}"
+        );
+        assert!(!before.contains(&"draft.txt".to_string()), "{before:?}");
+
+        fixture.run(|context, window, cx| {
+            checkout::checkout(context, RefTarget::local("topic"), window, cx)
+        });
+        assert_eq!(current_branch(&fixture).as_deref(), Some("topic"));
+        let away = tab_titles(&fixture);
+        assert!(!away.contains(&"a.txt".to_string()), "{away:?}");
+        fixture.run(|context, window, cx| {
+            checkout::checkout(context, RefTarget::local("main"), window, cx)
+        });
+        assert_eq!(current_branch(&fixture).as_deref(), Some("main"));
+
+        let after = tab_titles(&fixture);
+        let diff_tabs = fixture.workspace.read_with(&fixture.cx, |workspace, cx| {
+            workspace.items_of_type::<ProjectDiff>(cx).count()
+        });
+        assert_eq!(diff_tabs, 1, "{after:?}");
+        assert!(
+            after.contains(&"Uncommitted Changes".to_string()),
+            "{after:?}"
+        );
+        assert!(after.contains(&"a.txt".to_string()), "{after:?}");
+        assert!(!after.contains(&"draft.txt".to_string()), "{after:?}");
+    }
 
     #[test]
     fn the_restored_notice_quotes_the_branch_like_intellij() {

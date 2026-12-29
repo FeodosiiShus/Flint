@@ -375,7 +375,11 @@ impl Render for VideoView {
 
         let text_accent = cx.theme().colors().text_accent;
         let track_color = light_fill(0.18, cx);
-        let thumb_color = gpui::white();
+        let thumb_color = if cx.theme().appearance().is_light() {
+            text_accent
+        } else {
+            gpui::white()
+        };
         let status = self.player.status();
         let frame = self.player.frame();
         // The player reports its state only when it is asked, which happens once per frame.

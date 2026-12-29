@@ -6,6 +6,7 @@
 pub mod components;
 mod field_controls;
 mod page_data;
+mod search_index;
 mod title_inset;
 
 use anyhow::{Context as _, Result};
@@ -60,6 +61,10 @@ use field_controls::{
     render_font_picker, render_icon_theme_picker, render_picker_trigger, render_text_field,
     render_theme_picker,
 };
+use search_index::{
+    SearchDocument, SearchIndex, SearchKeyLUTEntry, query_terms, search_match_positions,
+    searchable_json_path, split_into_words,
+};
 
 const NAVBAR_CONTAINER_TAB_INDEX: isize = 0;
 const NAVBAR_GROUP_TAB_INDEX: isize = 1;
@@ -100,58 +105,6 @@ const SETTINGS_SCOPE_MAX_WIDTH: Pixels = px(200.);
 
 fn page_item_key(item_index: usize, file_slot: usize) -> u64 {
     ((item_index as u64) << 32) | (file_slot as u64)
-}
-
-fn query_highlight_terms(query: &str) -> Vec<String> {
-    query
-        .split_whitespace()
-        .map(|word| word.to_lowercase())
-        .filter(|word| !word.is_empty())
-        .collect()
-}
-
-fn prefix_bytes(word: &str, term: &str) -> Option<usize> {
-    let mut word_chars = word.char_indices();
-    for term_char in term.chars() {
-        let (_, word_char) = word_chars.next()?;
-        if !word_char.to_lowercase().eq(term_char.to_lowercase()) {
-            return None;
-        }
-    }
-    Some(word_chars.next().map_or(word.len(), |(index, _)| index))
-}
-
-fn search_match_positions(text: &str, terms: &[String]) -> Vec<usize> {
-    if terms.is_empty() {
-        return Vec::new();
-    }
-    let mut positions = Vec::new();
-    let mut word_start = None;
-    for (index, character) in text
-        .char_indices()
-        .chain(std::iter::once((text.len(), '\0')))
-    {
-        if character.is_alphanumeric() {
-            if word_start.is_none() {
-                word_start = Some(index);
-            }
-        } else if let Some(start) = word_start.take() {
-            let word = &text[start..index];
-            let matched = terms
-                .iter()
-                .filter_map(|term| prefix_bytes(word, term))
-                .max()
-                .unwrap_or(0);
-            if matched > 0 {
-                positions.extend(
-                    word[..matched]
-                        .char_indices()
-                        .map(|(offset, _)| start + offset),
-                );
-            }
-        }
-    }
-    positions
 }
 
 actions!(
@@ -1064,24 +1017,6 @@ pub struct SettingsWindow {
     search_index: Option<Arc<SearchIndex>>,
     list_state: ListState,
     last_copied_link_path: Option<&'static str>,
-}
-
-struct SearchDocument {
-    id: usize,
-    words: Vec<String>,
-}
-
-struct SearchIndex {
-    documents: Vec<SearchDocument>,
-    fuzzy_match_candidates: Vec<StringMatchCandidate>,
-    key_lut: Vec<SearchKeyLUTEntry>,
-}
-
-struct SearchKeyLUTEntry {
-    page_index: usize,
-    header_index: usize,
-    item_index: usize,
-    json_path: Option<&'static str>,
 }
 
 struct SubPage {
@@ -2215,20 +2150,19 @@ impl SettingsWindow {
             page[item_index] = true;
         }
         self.has_query = true;
-        self.search_highlight_terms = query_highlight_terms(query);
         self.filter_matches_to_file();
-        let query_lower = query.to_lowercase();
-        let query_words: Vec<&str> = query_lower.split_whitespace().collect();
+        let query_words = query_terms(query);
         self.open_best_matching_nav_page(&query_words);
         self.reset_list_state();
         self.scroll_content_to_best_match(&query_words);
+        self.search_highlight_terms = query_words;
     }
 
     #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn update_matches(&mut self, cx: &mut Context<SettingsWindow>) {
         self.search_task.take();
         let query = self.search_text(cx);
-        self.search_highlight_terms = query_highlight_terms(&query);
+        self.search_highlight_terms = query_terms(&query);
         if query.is_empty() || self.search_index.is_none() {
             for page in &mut self.filter_table {
                 page.fill(true);
@@ -2251,35 +2185,32 @@ impl SettingsWindow {
         }
 
         let search_index = self.search_index.as_ref().unwrap().clone();
+        let query_words = query_terms(&query);
+        let fuzzy_query = if is_json_link_query {
+            query.clone()
+        } else {
+            query_words.join(" ")
+        };
 
         self.search_task = Some(cx.spawn(async move |this, cx| {
             let exact_match_task = cx.background_spawn({
                 let search_index = search_index.clone();
-                let query = query.clone();
                 async move {
-                    let query_lower = query.to_lowercase();
-                    let query_words: Vec<&str> = query_lower.split_whitespace().collect();
                     if query_words.is_empty() {
                         return Vec::new();
                     }
                     search_index
                         .documents
                         .iter()
-                        .filter(|doc| {
-                            query_words.iter().all(|query_word| {
-                                doc.words
-                                    .iter()
-                                    .any(|doc_word| doc_word.starts_with(query_word))
-                            })
-                        })
-                        .map(|doc| doc.id)
+                        .filter(|doc| doc.matches(&query_words))
+                        .map(|doc| doc.id())
                         .collect::<Vec<usize>>()
                 }
             });
             let cancel_flag = std::sync::atomic::AtomicBool::new(false);
             let fuzzy_search_task = fuzzy::match_strings(
                 search_index.fuzzy_match_candidates.as_slice(),
-                &query,
+                &fuzzy_query,
                 false,
                 true,
                 search_index.fuzzy_match_candidates.len(),
@@ -2314,17 +2245,6 @@ impl SettingsWindow {
     }
 
     fn build_search_index(&mut self) {
-        fn split_into_words(parts: &[&str]) -> Vec<String> {
-            parts
-                .iter()
-                .flat_map(|s| {
-                    s.split(|c: char| !c.is_alphanumeric())
-                        .filter(|w| !w.is_empty())
-                        .map(|w| w.to_lowercase())
-                })
-                .collect()
-        }
-
         let mut key_lut: Vec<SearchKeyLUTEntry> = vec![];
         let mut documents: Vec<SearchDocument> = Vec::default();
         let mut fuzzy_match_candidates = Vec::default();
@@ -2336,6 +2256,16 @@ impl SettingsWindow {
         ) {
             for word in input.split_ascii_whitespace() {
                 fuzzy_match_candidates.push(StringMatchCandidate::new(key_index, word));
+            }
+        }
+
+        fn push_word_candidates(
+            fuzzy_match_candidates: &mut Vec<StringMatchCandidate>,
+            key_index: usize,
+            input: &str,
+        ) {
+            for word in split_into_words(&[input]) {
+                fuzzy_match_candidates.push(StringMatchCandidate::new(key_index, &word));
             }
         }
 
@@ -2357,35 +2287,42 @@ impl SettingsWindow {
                             .field
                             .json_path()
                             .map(|path| path.trim_end_matches('$'));
-                        documents.push(SearchDocument {
-                            id: key_index,
-                            words: split_into_words(&[
+                        let search_path = json_path.map(searchable_json_path);
+                        documents.push(SearchDocument::new(
+                            key_index,
+                            split_into_words(&[
                                 page.title,
                                 header_str,
                                 item.title,
                                 item.description,
+                                search_path.unwrap_or(""),
                             ]),
-                        });
+                        ));
                         push_candidates(&mut fuzzy_match_candidates, key_index, item.title);
                         push_candidates(&mut fuzzy_match_candidates, key_index, item.description);
+                        if let Some(search_path) = search_path {
+                            push_word_candidates(
+                                &mut fuzzy_match_candidates,
+                                key_index,
+                                search_path,
+                            );
+                        }
                     }
                     SettingsPageItem::SectionHeader(header) => {
-                        documents.push(SearchDocument {
-                            id: key_index,
-                            words: split_into_words(&[header]),
-                        });
+                        documents.push(SearchDocument::new(key_index, split_into_words(&[header])));
                         push_candidates(&mut fuzzy_match_candidates, key_index, header);
                         header_index = item_index;
                         header_str = *header;
                     }
                     SettingsPageItem::SubPageLink(sub_page_link) => {
                         json_path = sub_page_link.json_path;
+                        let search_path = json_path.map(searchable_json_path);
                         let mut parts = vec![page.title, header_str, sub_page_link.title.as_ref()];
                         parts.extend(sub_page_link.search_aliases);
-                        documents.push(SearchDocument {
-                            id: key_index,
-                            words: split_into_words(&parts),
-                        });
+                        if let Some(search_path) = search_path {
+                            parts.push(search_path);
+                        }
+                        documents.push(SearchDocument::new(key_index, split_into_words(&parts)));
                         push_candidates(
                             &mut fuzzy_match_candidates,
                             key_index,
@@ -2394,16 +2331,19 @@ impl SettingsWindow {
                         for alias in sub_page_link.search_aliases {
                             push_candidates(&mut fuzzy_match_candidates, key_index, alias);
                         }
+                        if let Some(search_path) = search_path {
+                            push_word_candidates(
+                                &mut fuzzy_match_candidates,
+                                key_index,
+                                search_path,
+                            );
+                        }
                     }
                     SettingsPageItem::ActionLink(action_link) => {
-                        documents.push(SearchDocument {
-                            id: key_index,
-                            words: split_into_words(&[
-                                page.title,
-                                header_str,
-                                action_link.title.as_ref(),
-                            ]),
-                        });
+                        documents.push(SearchDocument::new(
+                            key_index,
+                            split_into_words(&[page.title, header_str, action_link.title.as_ref()]),
+                        ));
                         push_candidates(
                             &mut fuzzy_match_candidates,
                             key_index,
@@ -2573,7 +2513,7 @@ impl SettingsWindow {
         self.sub_page_stack.clear();
     }
 
-    fn open_best_matching_nav_page(&mut self, query_words: &[&str]) {
+    fn open_best_matching_nav_page(&mut self, query_words: &[String]) {
         let mut entries = self.visible_navbar_entries().peekable();
         let first_entry = entries.peek().map(|(index, _)| (0, *index));
         let best_match = entries
@@ -2586,7 +2526,7 @@ impl SettingsWindow {
                     .filter(|query_word| {
                         title_lower
                             .split_whitespace()
-                            .any(|title_word| title_word.starts_with(*query_word))
+                            .any(|title_word| title_word.starts_with(query_word.as_str()))
                     })
                     .count();
                 (logical_index, index, matching_words)
@@ -2601,7 +2541,7 @@ impl SettingsWindow {
         }
     }
 
-    fn scroll_content_to_best_match(&self, query_words: &[&str]) {
+    fn scroll_content_to_best_match(&self, query_words: &[String]) {
         let position = self
             .visible_page_items()
             .enumerate()
@@ -2611,7 +2551,7 @@ impl SettingsWindow {
                     query_words.iter().all(|query_word| {
                         title_lower
                             .split_whitespace()
-                            .any(|title_word| title_word.starts_with(query_word))
+                            .any(|title_word| title_word.starts_with(query_word.as_str()))
                     })
                 }
                 _ => false,

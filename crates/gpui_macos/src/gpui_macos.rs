@@ -36,6 +36,9 @@ mod open_type;
 mod text_system;
 
 mod platform;
+
+#[cfg(test)]
+mod menu_tests;
 mod window;
 mod window_appearance;
 

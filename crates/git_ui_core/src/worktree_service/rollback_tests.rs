@@ -2,6 +2,7 @@ use super::worktree_service_tests::init_service_test;
 use super::*;
 use fs::Fs;
 use gpui::TestAppContext;
+use project::trusted_worktrees::{PathTrust, TrustedWorktrees};
 use std::process::Command;
 use util::test::TempTree;
 

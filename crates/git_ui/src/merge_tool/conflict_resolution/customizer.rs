@@ -29,8 +29,10 @@ const REBASE_RIGHT_TITLE_WITH_BRANCH_PREFIX: &str = "Already rebased commits and
 const REBASE_RIGHT_TITLE: &str = "Already rebased commits";
 const UNSTASH_LEFT_TITLE: &str = "Local changes";
 const UNSTASH_RIGHT_TITLE: &str = "Changes from stash";
-const RESTORE_LEFT_STASH_TITLE: &str = "Uncommitted changes from the stash";
-const RESTORE_LEFT_SHELF_TITLE: &str = "Uncommitted changes from the shelf";
+const RESTORE_RIGHT_STASH_TITLE: &str = "Uncommitted changes from the stash";
+const RESTORE_RIGHT_SHELF_TITLE: &str = "Uncommitted changes from the shelf";
+const RESTORE_STASH_COLUMN: &str = "stashed local changes";
+const RESTORE_SHELF_COLUMN: &str = "shelved local changes";
 const PREVIEW_MAX_LINES: usize = 3;
 const PREVIEW_CUT_MARKER: &str = "...";
 const FULL_HASH_LENGTHS: [usize; 2] = [40, 64];
@@ -546,21 +548,23 @@ pub(crate) fn build_dialog_texts(
             ),
         ),
         CustomizerKind::SmartRestore(spec) => {
-            let left_title = if spec.stash {
-                RESTORE_LEFT_STASH_TITLE
+            let (right_title, right_column) = if spec.stash {
+                (RESTORE_RIGHT_STASH_TITLE, RESTORE_STASH_COLUMN)
             } else {
-                RESTORE_LEFT_SHELF_TITLE
+                (RESTORE_RIGHT_SHELF_TITLE, RESTORE_SHELF_COLUMN)
             };
-            texts_with(
-                &labels,
-                fixed_pane_titles(
-                    PaneTitleText::plain(left_title),
+            DialogTexts {
+                dialog_title: DIALOG_TITLE.into(),
+                yours_column: labels.yours_column().into(),
+                theirs_column: column_title(true, Some(right_column)).into(),
+                pane_titles: fixed_pane_titles(
                     unadorned_title(
                         RichText::plain(CHANGES_FROM_PREFIX)
                             .with_bold(spec.destination_name.to_string()),
                     ),
+                    PaneTitleText::plain(right_title),
                 ),
-            )
+            }
         }
     }
 }
