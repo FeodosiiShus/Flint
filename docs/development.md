@@ -130,7 +130,7 @@ Pull requests check every file on Ubuntu, also the code that is only compiled on
 
 | Workflow                                                  | When it runs                                                       | What it does                                                                                                            |
 | --------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, unused dependencies, a security audit when the locked versions changed, a compile check of the app, Clippy for Linux and macOS, custom lints, and the tests of the affected crates, all on Ubuntu. For a draft only the formatting, the dependencies and the tests of the crates it edits |
+| [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, for the merge queue, or by hand             | Formatting, unused dependencies, a security audit when the locked versions changed, a compile check of the app, Clippy for Linux and macOS, custom lints, and the tests of the affected crates, all on Ubuntu. For a draft only the formatting, the dependencies and the tests of the crates it edits |
 | [`performance.yml`](../.github/workflows/performance.yml) | On every pull request outside a draft, or by hand                  | Measures the speed, memory and redraws of the app, separately from the checks |
 | [`mutants.yml`](../.github/workflows/mutants.yml)         | After the checks of a pull request that changes Rust code passed   | Reports [which changed lines the tests don't check](#find-weak-tests)                                                   |
 | [`audit.yml`](../.github/workflows/audit.yml)             | Every day on `main`, or by hand                                    | Looks for new security advisories about the dependencies that are already in use |
@@ -149,10 +149,14 @@ The dependency audit in the CI workflows ignores only [RUSTSEC-2026-0724](https:
 - A change to a crate runs its tests and those of the crates built on it. A change that is only in tests runs just that crate.
 - A draft leaves out the crates that are only built on the edited ones, and every check except formatting and dependencies. They run once the pull request is marked as ready, even without a new commit. Turning it back into a draft cancels them.
 - After a failure, the next push repeats what failed and what the push changed.
-- A new version number, or one updated dependency, only affects the crates that use it.
+- One updated dependency only affects the crates that use it. A new version number of the app alone runs nothing.
+- Documentation runs nothing, also inside a crate. A Markdown file that the code includes counts like code, or for the crate's own checks if it is only the crate's documentation.
+- The settings of the audit and of the formatter run only that check.
 - Changes to the checks themselves, to the toolchain or to build profiles run everything. So does starting the workflow by hand.
 
 At most three full runs work at the same time. Others wait for their turn in the order they came, without taking a runner. A new push goes to the end of the queue. Drafts, and pull requests that change nothing the larger checks depend on, don't wait. Closing a pull request, or turning it back into a draft, cancels its run. The number of runs and of parallel test jobs is in one line of `script/ci-plan`, at `FULL_RUN_SLOTS`. The jobs themselves are in [`run-checks.yml`](../.github/workflows/run-checks.yml).
+
+`script/ci-watch merge` merges a pull request at once when its checks still fit `main`. Otherwise it queues it: what waits is merged on the runner, without a branch, checked once and then merged into `main`. Such a run doesn't wait for one of the three places.
 
 ### Why a pull request compiles only what it changes
 
