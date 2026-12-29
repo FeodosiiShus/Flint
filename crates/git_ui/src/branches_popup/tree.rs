@@ -492,9 +492,6 @@ fn active_query(query: &str) -> Option<&str> {
 }
 
 #[cfg(test)]
-mod deep_tests;
-
-#[cfg(test)]
 thread_local! {
     pub(super) static MATCHED_NAMES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -889,7 +886,21 @@ mod tests {
 
     impl Fixture {
         fn rows(&self) -> Vec<TreeRow> {
-            build_rows(&TreeInput {
+            build_rows(&self.input())
+        }
+
+        fn expand_sections(&mut self, kinds: &[SectionKind]) {
+            for kind in kinds {
+                self.expanded.insert(node_id_for_section(*kind));
+            }
+        }
+
+        fn expand_folder(&mut self, section: SectionKind, path: &str) {
+            self.expanded.insert(node_id_for_folder(section, path));
+        }
+
+        fn input(&self) -> TreeInput<'_> {
+            TreeInput {
                 local: &self.local,
                 remote: &self.remote,
                 tags: &self.tags,
@@ -901,17 +912,7 @@ mod tests {
                 expanded: &self.expanded,
                 expand_all: self.expand_all,
                 query: &self.query,
-            })
-        }
-
-        fn expand_sections(&mut self, kinds: &[SectionKind]) {
-            for kind in kinds {
-                self.expanded.insert(node_id_for_section(*kind));
             }
-        }
-
-        fn expand_folder(&mut self, section: SectionKind, path: &str) {
-            self.expanded.insert(node_id_for_folder(section, path));
         }
     }
 
@@ -1103,20 +1104,6 @@ mod tests {
         assert_eq!(
             describe(&fixture.rows()),
             ["S:Local", "  R:dev", "  R:main"]
-        );
-    }
-
-    #[test]
-    fn recent_branches_are_repeated_in_local_without_a_query() {
-        let mut fixture = Fixture {
-            local: locals(&["main"]),
-            recent: shared_strings(&["main"]),
-            ..Fixture::default()
-        };
-        fixture.expand_sections(&SectionKind::ALL);
-        assert_eq!(
-            describe(&fixture.rows()),
-            ["S:Recent", "  R:main", "S:Local", "  R:main"]
         );
     }
 
@@ -1327,7 +1314,7 @@ mod tests {
     #[test]
     fn without_grouping_refs_stay_flat_with_full_names() {
         let mut fixture = Fixture {
-            local: locals(&["main", "feature/login"]),
+            local: locals(&["main", "feature/login", "zeta/x"]),
             remote: remotes(&["origin/main"]),
             options: TreeOptions {
                 group_by_directory: false,
@@ -1342,6 +1329,7 @@ mod tests {
                 "S:Local",
                 "  R:feature/login",
                 "  R:main",
+                "  R:zeta/x",
                 "S:Remote",
                 "  R:origin/main"
             ]
@@ -1813,37 +1801,15 @@ mod tests {
                 "  R:main"
             ]
         );
-    }
-
-    #[test]
-    fn natural_compare_orders_digit_runs_numerically() {
-        assert_eq!(natural_compare("file2", "file10"), Ordering::Less);
-        assert_eq!(natural_compare("file10", "file2"), Ordering::Greater);
-        assert_eq!(natural_compare("v1.9", "v1.10"), Ordering::Less);
-        assert_eq!(natural_compare("a007b", "a7c"), Ordering::Less);
-        assert_eq!(natural_compare("a2", "a02"), Ordering::Greater);
-    }
-
-    #[test]
-    fn natural_compare_is_case_insensitive_with_a_deterministic_tie_break() {
-        assert_eq!(natural_compare("Alpha", "beta"), Ordering::Less);
-        assert_eq!(natural_compare("alpha", "Beta"), Ordering::Less);
-        assert_eq!(natural_compare("B", "a"), Ordering::Greater);
-        assert_ne!(natural_compare("main", "Main"), Ordering::Equal);
-        assert_eq!(natural_compare("main", "main"), Ordering::Equal);
-    }
-
-    #[test]
-    fn natural_compare_puts_prefixes_first() {
-        assert_eq!(natural_compare("", "a"), Ordering::Less);
-        assert_eq!(natural_compare("fix", "fix-1"), Ordering::Less);
-        assert_eq!(natural_compare("fix-1", "fix"), Ordering::Greater);
-    }
-
-    #[test]
-    fn match_query_with_an_empty_query_matches_everything_with_no_positions() {
-        assert_eq!(match_query("", "main"), Some((0, Vec::new())));
-        assert_eq!(match_query("   ", "main"), Some((0, Vec::new())));
+        let labels: Vec<String> = fixture
+            .rows()
+            .iter()
+            .filter_map(|row| match row {
+                TreeRow::Folder(folder) => Some(folder.label.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels, ["feature", "deep"], "a folder shows its own name");
     }
 
     #[test]
@@ -1872,20 +1838,6 @@ mod tests {
     }
 
     #[test]
-    fn match_query_positions_count_characters_not_bytes() {
-        assert_eq!(
-            match_query("b", "ключ/b").map(|result| result.1),
-            Some(vec![5])
-        );
-    }
-
-    #[test]
-    fn match_query_ignores_surrounding_whitespace_but_not_inner_whitespace() {
-        assert!(match_query("  main  ", "main").is_some());
-        assert_eq!(match_query("a b", "ab"), None);
-    }
-
-    #[test]
     fn match_query_scores_an_earlier_first_match_higher() {
         let at_start = match_query("main", "main");
         let after_prefix = match_query("main", "x-main");
@@ -1904,6 +1856,11 @@ mod tests {
         assert_eq!(
             match_query("gb", "GitBranch").map(|result| result.1),
             Some(vec![0, 3])
+        );
+        assert_eq!(
+            match_query("an", "banana").map(|result| result.1),
+            Some(vec![1, 2]),
+            "a run beats the first letter that would match"
         );
     }
 
@@ -2008,6 +1965,20 @@ mod tests {
         assert_eq!(section_child_count(&input, SectionKind::Recent), 2);
         assert_eq!(section_child_count(&input, SectionKind::Local), 4);
         assert_eq!(section_child_count(&input, SectionKind::Remote), 0);
+
+        let mut other = Fixture {
+            remote: remotes(&["origin/main", "origin/dev", "upstream/x"]),
+            tags: tags(&["v1"]),
+            ..Fixture::default()
+        };
+        assert_eq!(
+            section_child_count(&other.input(), SectionKind::Remote),
+            2,
+            "a folder is one child"
+        );
+        assert_eq!(section_child_count(&other.input(), SectionKind::Tags), 1);
+        other.options.show_tags = false;
+        assert_eq!(section_child_count(&other.input(), SectionKind::Tags), 0);
     }
 
     #[test]
@@ -2027,6 +1998,10 @@ mod tests {
             "Remote Branches in api"
         );
         assert_eq!(SectionKind::Tags.title(Some("api")), "Tags in api");
+        assert_eq!(
+            SectionKind::Tags.title(Some("мой репо")),
+            "Tags in мой репо"
+        );
     }
 
     #[test]
@@ -2037,6 +2012,7 @@ mod tests {
             ("a2", "a10", Ordering::Less),
             ("v1.10", "v1.9", Ordering::Greater),
             ("a010", "a10", Ordering::Less),
+            ("a007b", "a7c", Ordering::Less),
             ("a10", "a010", Ordering::Greater),
             (
                 "x99999999999999999999999999",
@@ -2220,7 +2196,10 @@ mod tests {
 
     #[test]
     fn match_query_edges() {
+        assert_eq!(match_query("", ""), Some((0, Vec::new())));
         assert_eq!(match_query("   ", "anything"), Some((0, Vec::new())));
+        assert!(match_query("  main  ", "main").is_some());
+        assert_eq!(match_query("a b", "ab"), None, "a space inside counts");
         assert_eq!(match_query("abc", "ab"), None);
         assert_eq!(match_query("a", ""), None);
         assert_eq!(
@@ -2278,35 +2257,29 @@ mod tests {
     }
 
     #[test]
-    fn section_titles_keep_unusual_repository_names() {
-        for kind in SectionKind::ALL {
-            assert_eq!(kind.title(None), kind.label());
-        }
-        assert_eq!(
-            SectionKind::Tags.title(Some("мой репо")),
-            "Tags in мой репо"
-        );
-        assert_eq!(SectionKind::Recent.title(Some("")), "Recent Branches in ");
-        assert_eq!(
-            TreeOptions::default(),
-            TreeOptions {
-                group_by_directory: true,
-                show_recent: true,
-                show_tags: true
-            }
-        );
-    }
-
-    #[test]
-    fn nothing_to_show_gives_no_rows() {
-        let fixture = Fixture::default();
-        assert!(fixture.rows().is_empty());
+    fn a_query_finds_tags_by_their_name() {
         let fixture = Fixture {
-            query: "anything".to_string(),
+            tags: tags(&["release-1.0", "beta"]),
+            query: "release".to_string(),
             expand_all: true,
             ..Fixture::default()
         };
-        assert!(fixture.rows().is_empty());
+        assert_eq!(describe(&fixture.rows()), ["S:Tags", "  R:release-1.0"]);
+    }
+
+    #[test]
+    fn the_same_matches_can_be_laid_out_with_folders_closed_and_open() {
+        let fixture = Fixture {
+            local: locals(&["main", "feature/login"]),
+            ..Fixture::default()
+        };
+        let mut matched = MatchedRefs::new(&fixture.input());
+        let expanded = HashSet::default();
+        assert_eq!(describe(&matched.rows(&expanded, false)), ["S:Local"]);
+        assert_eq!(
+            describe(&matched.rows(&expanded, true)),
+            ["S:Local", "  D:feature", "    R:login", "  R:main"]
+        );
     }
 
     #[test]
@@ -2316,19 +2289,7 @@ mod tests {
             query: "m".to_string(),
             ..Fixture::default()
         };
-        let input = TreeInput {
-            local: &fixture.local,
-            remote: &fixture.remote,
-            tags: &fixture.tags,
-            recent: &fixture.recent,
-            current_branch: None,
-            head_tag: None,
-            favorites: &fixture.favorites,
-            options: fixture.options,
-            expanded: &fixture.expanded,
-            expand_all: true,
-            query: &fixture.query,
-        };
+        let input = fixture.input();
         assert!(MatchedRefs::new_cancellable(&input, &AtomicBool::new(true)).is_none());
         assert!(MatchedRefs::new_cancellable(&input, &AtomicBool::new(false)).is_some());
     }

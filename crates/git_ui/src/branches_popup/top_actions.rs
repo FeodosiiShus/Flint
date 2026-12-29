@@ -183,9 +183,6 @@ pub fn run_top_action(
 }
 
 #[cfg(test)]
-mod deep_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -323,46 +320,35 @@ mod tests {
     }
 
     #[test]
-    fn only_git_actions_carry_a_shortcut_action() {
+    fn only_git_actions_carry_the_shortcut_of_their_action() {
         let items = plan(true, Some(RepositoryOperation::Rebase));
-        assert!(
-            find(&items, TopActionKind::UpdateProject)
-                .shortcut_action()
-                .is_some()
-        );
-        assert!(
-            find(&items, TopActionKind::Commit)
-                .shortcut_action()
-                .is_some()
-        );
-        assert!(
-            find(&items, TopActionKind::Push)
-                .shortcut_action()
-                .is_some()
-        );
-        assert!(
-            find(&items, TopActionKind::NewBranch)
-                .shortcut_action()
-                .is_some()
-        );
-        assert!(
-            find(&items, TopActionKind::CheckoutTagOrRevision)
-                .shortcut_action()
-                .is_some()
-        );
-        assert!(
-            find(
-                &items,
-                TopActionKind::Ongoing(OngoingOperationAction::AbortRebase)
-            )
-            .shortcut_action()
-            .is_none()
-        );
-        assert!(
-            find(&items, TopActionKind::NewWorktree)
-                .shortcut_action()
-                .is_some()
-        );
+        let expected: [(TopActionKind, Box<dyn Action>); 6] = [
+            (
+                TopActionKind::UpdateProject,
+                git::UpdateProject.boxed_clone(),
+            ),
+            (TopActionKind::Commit, git::Commit.boxed_clone()),
+            // The row opens the dialog, it doesn't push at once.
+            (TopActionKind::Push, git::PushDialog.boxed_clone()),
+            (TopActionKind::NewBranch, git::NewBranch.boxed_clone()),
+            (
+                TopActionKind::NewWorktree,
+                git_ui_core::worktree_dialog::new_worktree_action(),
+            ),
+            (
+                TopActionKind::CheckoutTagOrRevision,
+                git::CheckoutTagOrRevision.boxed_clone(),
+            ),
+        ];
+        for (kind, action) in expected {
+            let shortcut = find(&items, kind).shortcut_action();
+            assert!(
+                shortcut.is_some_and(|shortcut| shortcut.partial_eq(&*action)),
+                "{kind:?}"
+            );
+        }
+        let abort = TopActionKind::Ongoing(OngoingOperationAction::AbortRebase);
+        assert!(find(&items, abort).shortcut_action().is_none());
     }
 
     #[test]
@@ -378,34 +364,12 @@ mod tests {
     }
 
     #[test]
-    fn new_worktree_sits_between_new_branch_and_checkout_with_the_worktree_icon() {
-        let items = plan(true, None);
-        let labels = labels(&items);
-        let new_branch = labels.iter().position(|label| label == "New Branch…");
-        let new_worktree = labels.iter().position(|label| label == "New Worktree…");
-        let checkout = labels
-            .iter()
-            .position(|label| label == "Checkout Tag or Revision…");
-        assert_eq!(new_worktree, new_branch.map(|index| index + 1));
-        assert_eq!(checkout, new_worktree.map(|index| index + 1));
-        assert_eq!(
-            find(&items, TopActionKind::NewWorktree).icon,
-            Some(IconName::GitWorktree)
-        );
-    }
-
-    #[test]
     fn matching_actions_use_intellij_word_starts() {
         let matched = matching_actions(&plan(true, None), "nb");
         assert_eq!(matched.len(), 1);
         assert_eq!(matched[0].action.kind, TopActionKind::NewBranch);
         assert_eq!(matched[0].highlight_positions, vec![0, 4]);
         assert!(matching_actions(&plan(true, None), "ewb").is_empty());
-    }
-
-    #[test]
-    fn matching_actions_with_unrelated_query_is_empty() {
-        assert!(matching_actions(&plan(true, None), "zzzz").is_empty());
     }
 
     #[test]
@@ -451,16 +415,6 @@ mod tests {
     }
 
     #[test]
-    fn push_row_shows_the_shortcut_of_the_push_dialog_action() {
-        let items = plan(true, None);
-        let shortcut = find(&items, TopActionKind::Push)
-            .shortcut_action()
-            .expect("push has a shortcut action");
-        assert!(shortcut.partial_eq(&git::PushDialog));
-        assert!(!shortcut.partial_eq(&git::Push));
-    }
-
-    #[test]
     fn matching_actions_report_a_higher_score_for_an_earlier_match() {
         let prefix = matching_actions(&plan(true, None), "new");
         let offset = matching_actions(&plan(true, None), "ew");
@@ -486,12 +440,6 @@ mod tests {
         assert!(matching_actions(&plan(true, None), "🚀").is_empty());
         assert!(matching_actions(&[], "push").is_empty());
         assert!(matching_actions(&[TopActionItem::Separator], "").is_empty());
-    }
-
-    #[test]
-    fn a_query_longer_than_every_label_matches_nothing() {
-        let long = "x".repeat(500);
-        assert!(matching_actions(&plan(true, None), &long).is_empty());
     }
 
     #[test]

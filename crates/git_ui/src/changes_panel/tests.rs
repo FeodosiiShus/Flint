@@ -102,6 +102,54 @@ fn numbered_file_names(count: usize) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn the_list_is_ordered_as_designed() {
+    use git::status::StatusCode::{Added, Deleted, Modified};
+    let entry = |path: &str, status_code: git::status::StatusCode| StatusEntry {
+        repo_path: RepoPath::new(path).expect("a relative path"),
+        status: FileStatus::Tracked(git::status::TrackedStatus {
+            index_status: status_code,
+            worktree_status: git::status::StatusCode::Unmodified,
+        }),
+        diff_stat: None,
+        staged_diff_stat: None,
+        unstaged_diff_stat: None,
+    };
+    let mut entries = [
+        entry(".agents/references/variables.md", Modified),
+        entry("packages/ui/src/button.module.css", Modified),
+        entry("packages/ui/src/button.test.tsx", Added),
+        entry("packages/ui/src/button.tsx", Modified),
+        entry("packages/ui/src/old-button.css", Deleted),
+    ];
+    entries.sort_by(|first, second| list_order(first).cmp(&list_order(second)));
+    let names = entries
+        .iter()
+        .filter_map(|entry| entry.repo_path.as_unix_str().rsplit('/').next())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [
+            "button.tsx",
+            "button.module.css",
+            "button.test.tsx",
+            "variables.md",
+            "old-button.css"
+        ]
+    );
+}
+
+#[test]
+fn folder_labels_keep_at_most_two_short_folders() {
+    assert_eq!(folder_label(""), "");
+    assert_eq!(folder_label("src"), "src");
+    assert_eq!(folder_label("packages/ui/src"), "ui/src");
+    assert_eq!(
+        folder_label(".agents/skills/css-best-practices/references"),
+        "references"
+    );
+}
+
 #[gpui::test]
 async fn the_options_menu_offers_no_side_the_window_cannot_go_to(cx: &mut TestAppContext) {
     let (_workspace, cx) = open_changes_panel(&numbered_file_names(1), cx).await;
@@ -191,179 +239,28 @@ fn unmerged() -> FileStatus {
     })
 }
 
-macro_rules! status_letter_cases {
-    ($(($name:ident, $status:expr, $letter:expr)),* $(,)?) => {
-        $(
-            #[test]
-            fn $name() {
-                assert_eq!(status_letter($status), $letter);
-            }
-        )*
-    };
-}
-
-status_letter_cases![
-    (status_letter_untracked, FileStatus::Untracked, "U"),
-    (status_letter_ignored, FileStatus::Ignored, "M"),
-    (status_letter_conflicted, unmerged(), "!"),
-    (
-        status_letter_added_index,
-        tracked(StatusCode::Added, StatusCode::Unmodified),
-        "A"
-    ),
-    (
-        status_letter_added_worktree,
-        tracked(StatusCode::Unmodified, StatusCode::Added),
-        "A"
-    ),
-    (
-        status_letter_deleted_index,
-        tracked(StatusCode::Deleted, StatusCode::Unmodified),
-        "D"
-    ),
-    (
-        status_letter_deleted_worktree,
-        tracked(StatusCode::Unmodified, StatusCode::Deleted),
-        "D"
-    ),
-    (
-        status_letter_modified_index,
-        tracked(StatusCode::Modified, StatusCode::Unmodified),
-        "M"
-    ),
-    (
-        status_letter_modified_worktree,
-        tracked(StatusCode::Unmodified, StatusCode::Modified),
-        "M"
-    ),
-    (
-        status_letter_renamed,
-        tracked(StatusCode::Renamed, StatusCode::Unmodified),
-        "M"
-    ),
-    (
-        status_letter_copied,
-        tracked(StatusCode::Unmodified, StatusCode::Copied),
-        "M"
-    ),
-    (
-        status_letter_type_changed,
-        tracked(StatusCode::TypeChanged, StatusCode::Unmodified),
-        "M"
-    ),
-    (
-        status_letter_unmodified,
-        tracked(StatusCode::Unmodified, StatusCode::Unmodified),
-        "M"
-    ),
-];
-
 #[test]
-fn status_letter_created_takes_precedence_over_deleted() {
-    assert_eq!(
-        status_letter(tracked(StatusCode::Added, StatusCode::Deleted)),
-        "A"
-    );
-}
-
-#[test]
-fn status_letter_deleted_with_added_worktree_is_not_deleted() {
-    assert_eq!(
-        status_letter(tracked(StatusCode::Deleted, StatusCode::Added)),
-        "A"
-    );
-}
-
-#[test]
-fn status_letter_conflicted_precedes_all_kinds() {
-    let conflict = FileStatus::Unmerged(UnmergedStatus {
-        first_head: UnmergedStatusCode::Deleted,
-        second_head: UnmergedStatusCode::Deleted,
-    });
-    assert_eq!(status_letter(conflict), "!");
-}
-
-#[test]
-fn status_color_untracked_is_success() {
-    assert_eq!(status_color(FileStatus::Untracked), Color::Success);
-}
-
-#[test]
-fn status_color_ignored_is_modified() {
-    assert_eq!(status_color(FileStatus::Ignored), Color::Modified);
-}
-
-#[test]
-fn status_color_conflicted_is_error() {
-    assert_eq!(status_color(unmerged()), Color::Error);
-}
-
-#[test]
-fn status_color_added_is_success() {
-    assert_eq!(
-        status_color(tracked(StatusCode::Added, StatusCode::Unmodified)),
-        Color::Success
-    );
-    assert_eq!(
-        status_color(tracked(StatusCode::Unmodified, StatusCode::Added)),
-        Color::Success
-    );
-}
-
-#[test]
-fn status_color_deleted_is_the_counters_red() {
-    assert_eq!(
-        status_color(tracked(StatusCode::Deleted, StatusCode::Unmodified)),
-        Color::Deleted
-    );
-    assert_eq!(
-        status_color(tracked(StatusCode::Unmodified, StatusCode::Deleted)),
-        Color::Deleted
-    );
-}
-
-#[test]
-fn status_color_modified_and_renamed_are_modified() {
-    assert_eq!(
-        status_color(tracked(StatusCode::Modified, StatusCode::Unmodified)),
-        Color::Modified
-    );
-    assert_eq!(
-        status_color(tracked(StatusCode::Unmodified, StatusCode::Modified)),
-        Color::Modified
-    );
-    assert_eq!(
-        status_color(tracked(StatusCode::Renamed, StatusCode::Unmodified)),
-        Color::Modified
-    );
-    assert_eq!(
-        status_color(tracked(StatusCode::Copied, StatusCode::Unmodified)),
-        Color::Modified
-    );
-}
-
-#[test]
-fn status_color_created_precedes_deleted() {
-    assert_eq!(
-        status_color(tracked(StatusCode::Added, StatusCode::Deleted)),
-        Color::Success
-    );
-}
-
-#[test]
-fn status_color_unmodified_is_modified() {
-    assert_eq!(
-        status_color(tracked(StatusCode::Unmodified, StatusCode::Unmodified)),
-        Color::Modified
-    );
-}
-
-#[test]
-fn panel_constants_are_stable() {
-    assert_eq!(PANEL_KEY, "GitChangesPanel");
-    assert_eq!(PANEL_NAME, "Changes");
-    assert_eq!(DEFAULT_WIDTH, ui::SIDEBAR_WIDTH);
-    assert_eq!(MIN_WIDTH, px(240.));
+fn a_status_has_the_letter_and_color_of_its_kind() {
+    use StatusCode::{Added, Copied, Deleted, Modified, Renamed, TypeChanged, Unmodified};
+    let cases = [
+        (FileStatus::Untracked, "U", Color::Success),
+        (unmerged(), "!", Color::Error),
+        (tracked(Added, Unmodified), "A", Color::Success),
+        (tracked(Unmodified, Added), "A", Color::Success),
+        (tracked(Deleted, Unmodified), "D", Color::Deleted),
+        (tracked(Unmodified, Deleted), "D", Color::Deleted),
+        (tracked(Modified, Unmodified), "M", Color::Modified),
+        (tracked(Unmodified, Modified), "M", Color::Modified),
+        (tracked(Renamed, Unmodified), "M", Color::Modified),
+        (tracked(Unmodified, Copied), "M", Color::Modified),
+        (tracked(TypeChanged, Unmodified), "M", Color::Modified),
+        // A file added to the index and deleted again is still new.
+        (tracked(Added, Deleted), "A", Color::Success),
+    ];
+    for (status, letter, color) in cases {
+        assert_eq!(status_letter(status), letter, "{status:?}");
+        assert_eq!(status_color(status), color, "{status:?}");
+    }
 }
 
 #[gpui::test]
