@@ -20,7 +20,7 @@ Every change goes this way, on a Mac and in a cloud session. The `ship-change` s
 - A change of `rust-toolchain.toml`, `.cargo/config.toml` or `.github/actions/setup-rust/cargo-config.toml` makes every pull request compile everything until `warm-cache.yml` has finished on `main`. Make it a pull request of its own.
 - A test must not pass only because the code is slow. Where an animation runs on the real clock or a git command of the app is still running, wait for its end instead of a fixed time.
 - GitHub still reports failures of runs that a push cancelled. Before acting on a CI notification, run `script/ci-watch status` and ignore runs that it calls OUT OF DATE.
-- Run cargo and `ci-watch` in the background and end your turn when nothing else is left to do: you are woken when they finish. A Claude Code hook refuses waiting in the foreground with `sleep` or a loop, which hides a failure.
+- Run cargo and `ci-watch` in the background and end your turn when nothing else is left to do: you are woken when they finish. A hook refuses waiting in the foreground with `sleep` or a loop, which hides a failure.
 
 # Tools before scripts
 
