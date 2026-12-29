@@ -2549,47 +2549,6 @@ mod tests {
     }
 
     #[test]
-    fn branch_names_follow_git_check_ref_format() {
-        for valid in [
-            "main",
-            "feature/login",
-            "fix-1.2",
-            "a/b/c",
-            "user@host",
-            "ünïcode",
-        ] {
-            assert!(is_valid_branch_name(valid), "{valid} is valid");
-        }
-        for invalid in [
-            "",
-            "@",
-            "-starts-with-dash",
-            "/leading",
-            "trailing/",
-            "trailing.",
-            "two..dots",
-            "double//slash",
-            "at@{brace",
-            "has space",
-            "tilde~",
-            "caret^",
-            "colon:",
-            "question?",
-            "star*",
-            "bracket[",
-            "back\\slash",
-            "control\u{7}",
-            ".hidden",
-            "feature/.hidden",
-            "topic.lock",
-            "feature/x.lock/y",
-            "HEAD",
-        ] {
-            assert!(!is_valid_branch_name(invalid), "{invalid:?} is invalid");
-        }
-    }
-
-    #[test]
     fn new_branch_problems_name_the_conflict_like_intellij() {
         let refs = sample_refs();
         let problem = |name: &str| new_branch_problem(name, &refs);
@@ -2859,6 +2818,7 @@ mod tests {
         for invalid in [
             "-",
             "--",
+            "HEAD",
             "-x/y",
             "/",
             "//",
