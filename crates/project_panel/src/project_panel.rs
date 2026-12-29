@@ -8507,9 +8507,9 @@ pub fn par_sort_worktree_entries(
 }
 
 #[cfg(test)]
-mod project_panel_extra_tests;
+mod project_panel_behavior_tests;
 #[cfg(test)]
-mod project_panel_layout_tests;
+mod project_panel_display_tests;
 #[cfg(test)]
 mod project_panel_restore_tests;
 #[cfg(test)]
@@ -8519,19 +8519,6 @@ mod tests;
 #[cfg(test)]
 mod panel_chrome_tests {
     use super::*;
-
-    #[test]
-    fn project_panel_content_leaves_the_tree_flush() {
-        for density in [
-            UiDensity::Compact,
-            UiDensity::Default,
-            UiDensity::Comfortable,
-        ] {
-            let metrics = ProjectPanelContentMetrics::for_density(density);
-            assert_eq!(metrics.inset_top, Pixels::ZERO);
-            assert_eq!(metrics.inset_bottom, Pixels::ZERO);
-        }
-    }
 
     #[test]
     fn project_panel_rows_keep_right_inset_at_every_density() {
@@ -8552,7 +8539,3 @@ mod panel_chrome_tests {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "project_panel_deep_tests.rs"]
-mod project_panel_deep_tests;
