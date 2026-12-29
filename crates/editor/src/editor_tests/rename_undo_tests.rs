@@ -13,8 +13,8 @@ use util::rel_path::rel_path;
 use workspace::{CloseActiveItem, MultiWorkspace, Workspace};
 
 use crate::{
-    ConfirmRename, Editor, MoveToEnd, Rename, SelectionEffects, editor_tests::init_test,
-    test::editor_lsp_test_context::EditorLspTestContext,
+    ConfirmRename, Editor, MoveToBeginning, MoveToEnd, Rename, SelectionEffects,
+    editor_tests::init_test, test::editor_lsp_test_context::EditorLspTestContext,
 };
 
 const CART_BEFORE: &str = "fn total() -> u32 { 1 }\n";
@@ -404,9 +404,9 @@ async fn undo_and_redo_in_multibuffer_follow_multibuffer_history_order(cx: &mut 
     let multi_buffer = fixture.cx.new(|cx| {
         let mut multibuffer = MultiBuffer::new(Capability::ReadWrite);
         for (index, buffer) in [
+            extra_buffer.clone(),
             cart_buffer.clone(),
             discount_buffer.clone(),
-            extra_buffer.clone(),
         ]
         .into_iter()
         .enumerate()
@@ -433,7 +433,29 @@ async fn undo_and_redo_in_multibuffer_follow_multibuffer_history_order(cx: &mut 
                 editor
             });
     fixture.cx.focus(&multibuffer_editor);
-    rename_total_to_grand_total_in(&mut fixture, &multibuffer_editor).await;
+    let mut transaction = project::ProjectTransaction::default();
+    for (buffer, start) in [(&cart_buffer, 3), (&discount_buffer, 23)] {
+        let edit = buffer.update(&mut fixture.cx, |buffer, cx| {
+            buffer.finalize_last_transaction();
+            buffer.start_transaction();
+            buffer.edit([(start..start + 5, "grandTotal")], None, cx);
+            let id = buffer.end_transaction(cx).expect("the edit is recorded");
+            buffer
+                .get_transaction(id)
+                .cloned()
+                .expect("the edit is in the history")
+        });
+        transaction.0.insert(buffer.clone(), edit);
+    }
+    multibuffer_editor.update(&mut fixture.cx, |editor, cx| {
+        crate::project_transaction_undo::register(
+            &transaction,
+            &project,
+            Some(editor.buffer()),
+            cx,
+        );
+    });
+    fixture.cx.run_until_parked();
     assert_eq!(
         cart_buffer.read_with(&fixture.cx, |buffer, _| buffer.text()),
         CART_AFTER,
@@ -451,7 +473,7 @@ async fn undo_and_redo_in_multibuffer_follow_multibuffer_history_order(cx: &mut 
     );
     fixture.cx.focus(&multibuffer_editor);
     multibuffer_editor.update_in(&mut fixture.cx, |editor, window, cx| {
-        editor.move_to_end(&MoveToEnd, window, cx);
+        editor.move_to_beginning(&MoveToBeginning, window, cx);
         editor.handle_input("// later edit", window, cx);
     });
     fixture.cx.run_until_parked();
