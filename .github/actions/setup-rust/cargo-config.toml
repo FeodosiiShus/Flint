@@ -1,3 +1,19 @@
+# The Linux jobs of CI compile only what differs from the build of main that they restore.
+
+# Both differ in every run. `pet` rebuilds for a new GITHUB_SHA, and the build scripts of the app
+# and the command line for a new GITHUB_RUN_NUMBER. Releases are built on macOS, without this file.
+[env]
+GITHUB_SHA = { value = "ci", force = true }
+GITHUB_RUN_NUMBER = { value = "0", force = true }
+
+# The build script of yeslogic-fontconfig-sys watches /usr/lib/<triple>, which installing the
+# packages changes on every runner. These are the libraries that pkg-config names on Ubuntu 24.04.
+[target.aarch64-unknown-linux-gnu.fontconfig]
+rustc-link-lib = ["fontconfig", "freetype"]
+
+[target.x86_64-unknown-linux-gnu.fontconfig]
+rustc-link-lib = ["fontconfig", "freetype"]
+
 [profile.dev]
 debug = "line-tables-only"
 split-debuginfo = "off"
