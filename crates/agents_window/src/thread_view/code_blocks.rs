@@ -1,11 +1,11 @@
 //! Diffs, output and code as the conversation, the permission cards and the inspector show them.
 //! What is drawn is prepared once, and of a diff only the lines on screen become elements.
 
-use std::{collections::HashSet, ops::Range, rc::Rc, sync::Arc};
+use std::{cell::OnceCell, collections::HashSet, ops::Range, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, App, ClipboardItem, ElementId, Entity, Hsla, IntoElement, Pixels, RenderOnce,
-    SharedString, Window,
+    ScrollHandle, SharedString, Window,
 };
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 use theme::ActiveTheme as _;
@@ -617,7 +617,7 @@ struct SelectableText {
     text: SharedString,
     color: Hsla,
     markdown: Option<Entity<Markdown>>,
-    scroll: Option<SharedString>,
+    scroll: Option<Rc<OnceCell<ScrollHandle>>>,
 }
 
 impl SelectableText {
@@ -636,7 +636,7 @@ impl SelectableText {
         self
     }
 
-    fn with_scroll(mut self, scroll: Option<SharedString>) -> Self {
+    fn with_scroll(mut self, scroll: Option<Rc<OnceCell<ScrollHandle>>>) -> Self {
         self.scroll = scroll;
         self
     }
@@ -666,8 +666,8 @@ impl RenderOnce for SelectableText {
         style.selection_background_color = cx.theme().colors().element_selection_background;
         style.syntax = cx.theme().syntax().clone();
         let mut element = MarkdownElement::new(markdown, style);
-        if let Some(scroll) = self.scroll {
-            element = element.scroll_handle(output::scroll_handle(scroll.as_ref(), window, cx));
+        if let Some(handle) = self.scroll.as_ref().and_then(|slot| slot.get()) {
+            element = element.scroll_handle(handle.clone());
         }
         div().w_full().min_w_0().child(element).into_any_element()
     }
@@ -677,7 +677,7 @@ fn output_lines(
     id: &SharedString,
     output: &PreparedOutput,
     markdown: Option<Entity<Markdown>>,
-    scroll: Option<SharedString>,
+    scroll: Option<Rc<OnceCell<ScrollHandle>>>,
     cx: &App,
 ) -> Vec<AnyElement> {
     let colors = cx.theme().colors();
@@ -712,16 +712,24 @@ pub(super) fn render_output(
 ) -> AnyElement {
     let id = id.into();
     let scroll_id = id.clone();
-    let scroll_for_text = scroll.then(|| id.clone());
+    let handle_slot = scroll.then(Rc::<OnceCell<ScrollHandle>>::default);
     let full = output.full.clone();
     let version = output.full.len() + output.skipped;
     let content = output_body(cx)
-        .children(output_lines(&id, output, markdown, scroll_for_text, cx))
+        .children(output_lines(&id, output, markdown, handle_slot.clone(), cx))
         .into_any_element();
     copyable(
         id,
-        scrolled_panel(scroll_id, version, running, content, scroll, cx)
-            .debug_selector(|| "thread-output".into()),
+        scrolled_panel(
+            scroll_id,
+            version,
+            running,
+            content,
+            scroll,
+            handle_slot,
+            cx,
+        )
+        .debug_selector(|| "thread-output".into()),
         move |_| full.to_string(),
         cx,
     )
@@ -734,6 +742,7 @@ fn scrolled_panel(
     running: bool,
     content: AnyElement,
     scroll: bool,
+    handle_slot: Option<Rc<OnceCell<ScrollHandle>>>,
     cx: &App,
 ) -> Div {
     let panel = output_panel(cx);
@@ -743,6 +752,7 @@ fn scrolled_panel(
             version,
             running,
             content,
+            handle_slot,
         })
     } else {
         panel.child(content)
@@ -789,7 +799,7 @@ pub(super) fn render_command(
         .into_any_element();
     copyable(
         id,
-        scrolled_panel(scroll_id, version, running, content, scroll, cx)
+        scrolled_panel(scroll_id, version, running, content, scroll, None, cx)
             .debug_selector(|| selector.into()),
         move |_| copied.to_string(),
         cx,

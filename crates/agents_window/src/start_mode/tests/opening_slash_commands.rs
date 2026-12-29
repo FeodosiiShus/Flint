@@ -353,104 +353,124 @@ async fn a_message_queued_behind_an_opening_view_command_is_sent_after_it(cx: &m
     );
 }
 
-#[gpui::test]
-async fn omp_view_commands_from_the_start_page_open_their_views(cx: &mut TestAppContext) {
+async fn check_omp_view_command(
+    command: &str,
+    shown: &'static str,
+    hidden: Option<&'static str>,
+    cx: &mut TestAppContext,
+) {
     let app_state = init(cx);
-    for (command, shown, hidden) in [
-        ("/model", "model-hub", Some("MENU_ITEM-Low")),
-        ("/effort", "MENU_ITEM-Low", Some("model-hub")),
-        ("/agents", "omp-panel-body", Some("omp-provider-0")),
-        ("/extensions", "omp-provider-0", None),
-    ] {
-        let launcher = holding_session_agent();
-        let (view, mut cx) = start_with_opening_message(
-            Harness::Omp,
-            launcher.clone(),
-            command,
-            app_state.clone(),
-            cx,
-        )
-        .await;
-        let thread = view.read_with(&cx, |view, _| {
-            view.active_session()
-                .expect("a session is shown")
-                .thread
-                .clone()
-        });
-        thread.update(&mut cx, |thread, _| thread.omp.cli = None);
-        answer_session_new(&launcher, opening_view_options());
-        cx.run_until_parked();
-        cx.run_until_parked();
+    let launcher = holding_session_agent();
+    let (view, mut cx) =
+        start_with_opening_message(Harness::Omp, launcher.clone(), command, app_state, cx).await;
+    let thread = view.read_with(&cx, |view, _| {
+        view.active_session()
+            .expect("a session is shown")
+            .thread
+            .clone()
+    });
+    thread.update(&mut cx, |thread, _| thread.omp.cli = None);
+    answer_session_new(&launcher, opening_view_options());
+    cx.run_until_parked();
+    cx.run_until_parked();
 
-        assert!(
-            sent_prompts(&launcher).is_empty(),
-            "{command} was sent to the model"
-        );
-        settle_opening_view(&mut cx);
-        assert!(painted(&mut cx, shown), "{command} shows {shown}");
-        if let Some(hidden) = hidden {
-            assert!(!painted(&mut cx, hidden), "{command} shows {hidden}");
-        }
-        view.read_with(&cx, |view, cx| {
-            let thread = view
-                .active_session()
-                .expect("a session is started")
-                .thread
-                .read(cx);
-            assert!(
-                thread.omp.wants_terminal.is_none(),
-                "{command} goes to the terminal"
-            );
-        });
+    assert!(
+        sent_prompts(&launcher).is_empty(),
+        "{command} was sent to the model"
+    );
+    settle_opening_view(&mut cx);
+    assert!(painted(&mut cx, shown), "{command} shows {shown}");
+    if let Some(hidden) = hidden {
+        assert!(!painted(&mut cx, hidden), "{command} shows {hidden}");
     }
+    view.read_with(&cx, |view, cx| {
+        let thread = view
+            .active_session()
+            .expect("a session is started")
+            .thread
+            .read(cx);
+        assert!(
+            thread.omp.wants_terminal.is_none(),
+            "{command} goes to the terminal"
+        );
+    });
 }
 
 #[gpui::test]
-async fn claude_view_commands_from_the_start_page_open_their_menus(cx: &mut TestAppContext) {
-    let app_state = init(cx);
-    for (command, shown, hidden) in [
-        ("/model", "model-choice-opus", "MENU_ITEM-Low"),
-        ("/effort", "MENU_ITEM-Low", "model-choice-opus"),
-    ] {
-        let launcher = opening_view_agent();
-        let (view, mut cx) = start_with_opening_message(
-            Harness::ClaudeCode,
-            launcher.clone(),
-            command,
-            app_state.clone(),
-            cx,
-        )
-        .await;
+async fn omp_model_from_the_start_page_opens_the_model_hub(cx: &mut TestAppContext) {
+    check_omp_view_command("/model", "model-hub", Some("MENU_ITEM-Low"), cx).await;
+}
 
+#[gpui::test]
+async fn omp_effort_from_the_start_page_opens_the_effort_menu(cx: &mut TestAppContext) {
+    check_omp_view_command("/effort", "MENU_ITEM-Low", Some("model-hub"), cx).await;
+}
+
+#[gpui::test]
+async fn omp_agents_from_the_start_page_opens_the_agents_tab(cx: &mut TestAppContext) {
+    check_omp_view_command("/agents", "omp-panel-body", Some("omp-provider-0"), cx).await;
+}
+
+#[gpui::test]
+async fn omp_extensions_from_the_start_page_opens_the_extensions_tab(cx: &mut TestAppContext) {
+    check_omp_view_command("/extensions", "omp-provider-0", None, cx).await;
+}
+
+async fn check_claude_view_command(
+    command: &str,
+    shown: &'static str,
+    hidden: &'static str,
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = opening_view_agent();
+    let (view, mut cx) = start_with_opening_message(
+        Harness::ClaudeCode,
+        launcher.clone(),
+        command,
+        app_state,
+        cx,
+    )
+    .await;
+
+    assert!(
+        sent_prompts(&launcher).is_empty(),
+        "{command} was sent to the model"
+    );
+    settle_opening_view(&mut cx);
+    assert!(painted(&mut cx, shown), "{command} shows {shown}");
+    assert!(!painted(&mut cx, hidden), "{command} shows {hidden}");
+    view.read_with(&cx, |view, cx| {
+        let thread = view
+            .active_session()
+            .expect("a session is started")
+            .thread
+            .read(cx);
         assert!(
-            sent_prompts(&launcher).is_empty(),
-            "{command} was sent to the model"
+            !thread
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, ThreadEntry::Assistant { .. })),
+            "{command} was answered by the model"
         );
-        settle_opening_view(&mut cx);
-        assert!(painted(&mut cx, shown), "{command} shows {shown}");
-        assert!(!painted(&mut cx, hidden), "{command} shows {hidden}");
-        view.read_with(&cx, |view, cx| {
-            let thread = view
-                .active_session()
-                .expect("a session is started")
-                .thread
-                .read(cx);
-            assert!(
-                !thread
-                    .entries
-                    .iter()
-                    .any(|entry| matches!(entry, ThreadEntry::Assistant { .. })),
-                "{command} was answered by the model"
-            );
-        });
-    }
+    });
+}
+
+#[gpui::test]
+async fn claude_model_from_the_start_page_opens_the_model_menu(cx: &mut TestAppContext) {
+    check_claude_view_command("/model", "model-choice-opus", "MENU_ITEM-Low", cx).await;
+}
+
+#[gpui::test]
+async fn claude_effort_from_the_start_page_opens_the_effort_menu(cx: &mut TestAppContext) {
+    check_claude_view_command("/effort", "MENU_ITEM-Low", "model-choice-opus", cx).await;
 }
 
 #[gpui::test]
 async fn claude_clear_from_the_start_page_starts_a_new_conversation(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = opening_view_agent();
-    let (view, mut cx) = start_with_opening_message(
+    let (view, cx) = start_with_opening_message(
         Harness::ClaudeCode,
         launcher.clone(),
         "/clear",

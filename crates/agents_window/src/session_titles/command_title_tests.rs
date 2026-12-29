@@ -109,7 +109,6 @@ fn restart_command_title_window(
     window: TestWindow,
     launcher: Arc<FakeLauncher>,
     commands: Arc<SessionNameCommands>,
-    cx: &mut TestAppContext,
 ) -> TestWindow {
     let TestWindow {
         app_state,
@@ -262,7 +261,7 @@ async fn a_restored_command_first_session_is_named_after_its_first_ordinary_mess
     start_command_first_session(&mut window, "/memory stats");
     let id = window.active().expect("the session started");
     let mut window =
-        restart_command_title_window(window, command_session_agent(), commands.clone(), cx);
+        restart_command_title_window(window, command_session_agent(), commands.clone());
     window.click(&row(id));
     window.cx.run_until_parked();
     window.draw();

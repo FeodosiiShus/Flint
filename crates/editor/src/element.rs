@@ -10520,7 +10520,7 @@ pub fn layout_line(
     LineWithInvisibles::from_chunks(
         chunks,
         style,
-        &[],
+        &style.display_row_text_styles(snapshot, row..row + DisplayRow(1)),
         MAX_LINE_LEN,
         1,
         &snapshot.mode,

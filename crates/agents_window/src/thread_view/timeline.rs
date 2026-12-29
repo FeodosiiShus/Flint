@@ -1308,6 +1308,14 @@ impl Timeline {
         if message.is_long && !message.is_open {
             return;
         }
+        let weak = cx.weak_entity();
+        cx.defer(move |cx| {
+            weak.update(cx, |this, cx| this.shimmer_visible_keywords(index, cx))
+                .ok();
+        });
+    }
+
+    fn shimmer_visible_keywords(&self, index: usize, cx: &mut Context<Self>) {
         if self.list.item_is_above_viewport(index) == Some(true)
             || self.list.item_is_below_viewport(index) == Some(true)
         {

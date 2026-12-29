@@ -60,7 +60,7 @@ fn send_kiro_edit(launcher: &FakeLauncher, path: &str, id: &str) {
             "title": "Edit File",
             "kind": "edit",
             "status": "in_progress",
-            "rawInput": input.clone(),
+            "rawInput": input,
         }),
     );
     launcher.agent().update(

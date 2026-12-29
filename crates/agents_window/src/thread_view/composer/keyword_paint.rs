@@ -24,7 +24,7 @@ struct EditorKeywords {
 thread_local! {
     static EDITOR_KEYWORDS: RefCell<HashMap<EntityId, EditorKeywords>> =
         RefCell::new(HashMap::new());
-    static NEXT_EDITOR_GENERATION: Cell<u64> = Cell::new(0);
+    static NEXT_EDITOR_GENERATION: Cell<u64> = const { Cell::new(0) };
 }
 
 fn next_editor_generation() -> u64 {

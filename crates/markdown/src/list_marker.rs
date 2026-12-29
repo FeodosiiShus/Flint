@@ -42,7 +42,11 @@ pub(crate) fn numbered(
     });
     let mut marker = div().debug_selector(move || format!("markdown-list-marker-{marker_start}"));
     if let Some(width) = width {
-        marker = marker.w(width).flex_none().whitespace_nowrap();
+        marker = marker
+            .w(width)
+            .pr(LIST_MARKER_GAP)
+            .flex_none()
+            .whitespace_nowrap();
     }
     if let Some(color) = style.list_marker_color {
         marker = marker.text_color(color);

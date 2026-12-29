@@ -148,7 +148,7 @@ fn narrow_table_keeps_whole_words_and_scrolls_sideways(cx: &mut TestAppContext) 
 fn short_columns_follow_their_content(cx: &mut TestAppContext) {
     let source = "| File | Description |\n| --- | --- |\n| main.rs | A longer description of what the file does |\n";
     let markdown = answer(cx, source);
-    let view = show_table_answer(markdown, WIDE_ANSWER_WIDTH);
+    let view = show_table_answer(markdown, WIDE_ANSWER_WIDTH, cx);
 
     let first = selector_bounds(view, "markdown_table_header_cell_0");
     let second = selector_bounds(view, "markdown_table_header_cell_1");

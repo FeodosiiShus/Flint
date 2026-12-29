@@ -69,7 +69,6 @@ mod tool_body;
 mod tool_card;
 mod turn;
 
-pub(crate) use composer::paint_keywords;
 #[cfg(test)]
 pub(crate) use format::tool_label;
 pub(crate) use format::{

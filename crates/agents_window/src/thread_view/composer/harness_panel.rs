@@ -147,7 +147,7 @@ impl ComposerArea {
     }
 
     pub(crate) fn panel_keys(&self, panel: impl IntoElement, cx: &Context<Self>) -> AnyElement {
-        div()
+        v_flex()
             .w_full()
             .min_h_0()
             .track_focus(&self.panel.focus)

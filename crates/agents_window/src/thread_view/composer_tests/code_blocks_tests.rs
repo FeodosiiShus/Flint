@@ -15,6 +15,7 @@ use super::*;
 const CODE_MESSAGE_UI_FONT: &str = "Agent Message UI Test";
 const CODE_MESSAGE_CODE_FONT: &str = "Agent Message Code Test";
 const CODE_BLOCK_MESSAGE: &str = "This is my code:\n```ts\nexport function sum(a: number, b: number): number {\n  return a + b;\n}\n```\nAlso `inline code`, a list:\n- one\n- two";
+const CODE_BLOCK_ANSWER: &str = "This is your code:\n```ts\nexport function total(a: number, b: number): number {\n  return a * b;\n}\n```\nAlso `more code`, a list:\n- one\n- two";
 
 #[derive(Clone, Debug)]
 struct CodeMessageRun {
@@ -167,19 +168,29 @@ impl PlatformTextSystem for CodeMessageTextSystem {
     }
 }
 
-fn set_code_message_fonts(cx: &mut TestAppContext) {
+fn set_code_message_fonts(cx: &mut TestAppContext, ui_size: f32) {
     cx.update(|cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |settings| {
                 settings.theme.ui_font_family = Some(FontFamilyName(CODE_MESSAGE_UI_FONT.into()));
-                settings.theme.ui_font_size = Some(15_f32.into());
+                settings.theme.ui_font_size = Some(ui_size.into());
                 settings.theme.buffer_font_family =
                     Some(FontFamilyName(CODE_MESSAGE_CODE_FONT.into()));
-                settings.theme.buffer_font_size = Some(13_f32.into());
+                settings.theme.buffer_font_size = Some((ui_size - 2.).into());
             });
         });
     });
     cx.run_until_parked();
+}
+
+fn reshape_code_message_text(
+    cx: &mut VisualTestContext,
+    shaped: &Mutex<Vec<CodeMessageShapedLine>>,
+) {
+    shaped.lock().clear();
+    set_code_message_fonts(cx, 16.);
+    draw(cx);
+    draw(cx);
 }
 
 fn type_code_message_lines(cx: &mut VisualTestContext, lines: &[&str]) {
@@ -231,7 +242,7 @@ async fn field_code_font_case(
     shaped: Arc<Mutex<Vec<CodeMessageShapedLine>>>,
 ) {
     let app_state = init(cx);
-    set_code_message_fonts(cx);
+    set_code_message_fonts(cx, 15.);
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     cx.simulate_resize(gpui::size(px(1200.), px(900.)));
@@ -253,8 +264,7 @@ async fn field_code_font_case(
         field_text.starts_with("This is my code:\n```ts\nexport function sum"),
         "the message is typed into the field: {field_text:?}"
     );
-    shaped.lock().clear();
-    draw(cx);
+    reshape_code_message_text(cx, &shaped);
     let lines = shaped.lock().clone();
     assert_code_message_fonts(&lines, "export function sum", CODE_MESSAGE_CODE_FONT, 1);
     assert_code_message_fonts(&lines, "return a + b", CODE_MESSAGE_CODE_FONT, 1);
@@ -266,16 +276,15 @@ async fn sent_message_code_formatting_case(
     shaped: Arc<Mutex<Vec<CodeMessageShapedLine>>>,
 ) {
     let app_state = init(cx);
-    set_code_message_fonts(cx);
+    set_code_message_fonts(cx, 15.);
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     cx.simulate_resize(gpui::size(px(1200.), px(1000.)));
     cx.run_until_parked();
-    let entries = vec![user(CODE_BLOCK_MESSAGE), answer(CODE_BLOCK_MESSAGE, cx)];
+    let entries = vec![user(CODE_BLOCK_MESSAGE), answer(CODE_BLOCK_ANSWER, cx)];
     push_entries(&view, cx, entries);
-    shaped.lock().clear();
     draw(cx);
-    draw(cx);
+    reshape_code_message_text(cx, &shaped);
 
     for row in ["timeline-row-content-0", "timeline-row-content-1"] {
         let code_blocks = markdown_bounds_in_code_message_row(cx, "markdown-code-block-", row);
@@ -289,10 +298,18 @@ async fn sent_message_code_formatting_case(
     }
 
     let lines = shaped.lock().clone();
-    assert_code_message_fonts(&lines, "export function sum", CODE_MESSAGE_CODE_FONT, 2);
-    assert_code_message_fonts(&lines, "return a + b", CODE_MESSAGE_CODE_FONT, 2);
-    assert_code_message_fonts(&lines, "inline code", CODE_MESSAGE_CODE_FONT, 2);
-    assert_code_message_fonts(&lines, "This is my code:", CODE_MESSAGE_UI_FONT, 2);
+    for (needle, family) in [
+        ("export function sum", CODE_MESSAGE_CODE_FONT),
+        ("return a + b", CODE_MESSAGE_CODE_FONT),
+        ("inline code", CODE_MESSAGE_CODE_FONT),
+        ("This is my code:", CODE_MESSAGE_UI_FONT),
+        ("export function total", CODE_MESSAGE_CODE_FONT),
+        ("return a * b", CODE_MESSAGE_CODE_FONT),
+        ("more code", CODE_MESSAGE_CODE_FONT),
+        ("This is your code:", CODE_MESSAGE_UI_FONT),
+    ] {
+        assert_code_message_fonts(&lines, needle, family, 1);
+    }
 }
 
 #[test]
@@ -384,7 +401,7 @@ async fn long_code_line_wrap_case(
     shaped: Arc<Mutex<Vec<CodeMessageShapedLine>>>,
 ) {
     let app_state = init(cx);
-    set_code_message_fonts(cx);
+    set_code_message_fonts(cx, 15.);
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     cx.simulate_resize(gpui::size(px(1200.), px(900.)));
@@ -397,9 +414,7 @@ async fn long_code_line_wrap_case(
         field_text.contains(&code_line),
         "the long code line is typed into the field: {field_text:?}"
     );
-    shaped.lock().clear();
-    draw(cx);
-    draw(cx);
+    reshape_code_message_text(cx, &shaped);
     let lines = shaped.lock().clone();
     assert_code_message_fonts(&lines, "abcdefghij", CODE_MESSAGE_CODE_FONT, 2);
 }

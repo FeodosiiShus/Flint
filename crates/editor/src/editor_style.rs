@@ -3,14 +3,14 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::{
-    Context, Font, HighlightStyle, Hsla, Pixels, Refineable as _, TextStyle, TextStyleRefinement,
-    Window,
+    Context, Font, HighlightStyle, Hsla, Pixels, Refineable as _, TextRun, TextStyle,
+    TextStyleRefinement, Window,
 };
 use language::Point;
 use multi_buffer::{MultiBufferRow, MultiBufferSnapshot, ToPoint as _};
 use theme::{PlayerColor, StatusColors, SyntaxTheme};
 
-use crate::{DisplayRow, Editor, EditorSnapshot, MultiBufferOffset};
+use crate::{DisplayRow, Editor, MultiBufferOffset, display_map::DisplaySnapshot};
 
 #[derive(Clone)]
 pub struct EditorStyle {
@@ -60,14 +60,13 @@ impl Default for EditorStyle {
 impl EditorStyle {
     pub(crate) fn display_row_text_styles(
         &self,
-        snapshot: &EditorSnapshot,
+        snapshot: &DisplaySnapshot,
         rows: Range<DisplayRow>,
     ) -> Vec<Option<TextStyleRefinement>> {
         if self.row_text_styles.1.is_empty() {
             return Vec::new();
         }
         snapshot
-            .display_snapshot
             .row_infos(rows.start)
             .take((rows.end.0 - rows.start.0) as usize)
             .map(|info| {
@@ -75,6 +74,25 @@ impl EditorStyle {
                 self.row_text_styles.1.get(row).cloned().flatten()
             })
             .collect()
+    }
+
+    pub(crate) fn row_styles_at(
+        &self,
+        snapshot: &DisplaySnapshot,
+        row: DisplayRow,
+    ) -> Vec<Option<TextStyleRefinement>> {
+        self.display_row_text_styles(snapshot, row..row + DisplayRow(1))
+    }
+
+    pub(crate) fn row_run(
+        &self,
+        style: &TextStyle,
+        len: usize,
+        row_styles: &[Option<TextStyleRefinement>],
+    ) -> TextRun {
+        let mut run = style.to_run(len);
+        run.font = self.row_font(run.font, row_styles, 0);
+        run
     }
 
     pub(crate) fn row_font(

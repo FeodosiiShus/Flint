@@ -1,3 +1,5 @@
+use std::{cell::OnceCell, rc::Rc};
+
 use gpui::{AnyElement, App, Entity, IntoElement, RenderOnce, ScrollHandle, SharedString, Window};
 use ui::{ScrollAxes, Scrollbars, WithScrollbar as _, prelude::*};
 
@@ -21,16 +23,13 @@ fn scroll_state(id: &str, window: &mut Window, cx: &mut App) -> Entity<OutputScr
     )
 }
 
-pub(super) fn scroll_handle(id: &str, window: &mut Window, cx: &mut App) -> ScrollHandle {
-    scroll_state(id, window, cx).read(cx).handle.clone()
-}
-
 #[derive(IntoElement)]
 pub(super) struct OutputScrollArea {
     pub(super) id: SharedString,
     pub(super) version: usize,
     pub(super) running: bool,
     pub(super) content: AnyElement,
+    pub(super) handle_slot: Option<Rc<OnceCell<ScrollHandle>>>,
 }
 
 impl RenderOnce for OutputScrollArea {
@@ -40,6 +39,7 @@ impl RenderOnce for OutputScrollArea {
             version,
             running,
             content,
+            handle_slot,
         } = self;
         let state = scroll_state(id.as_ref(), window, cx);
         state.update(cx, |state, _| {
@@ -52,6 +52,9 @@ impl RenderOnce for OutputScrollArea {
             }
         });
         let handle = state.read(cx).handle.clone();
+        if let Some(slot) = handle_slot {
+            slot.get_or_init(|| handle.clone());
+        }
         let max_height = AgentText::Code.row_height(cx) * OUTPUT_VISIBLE_LINES as f32
             + OUTPUT_PANEL_PADDING_Y * 2.;
         let selector = format!("output-scroll-{id}");
