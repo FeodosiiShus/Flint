@@ -79,9 +79,6 @@ impl RemoteUrl {
 }
 
 #[cfg(test)]
-mod extra_tests;
-
-#[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
 
@@ -160,6 +157,27 @@ mod tests {
                 url.parse::<RemoteUrl>().is_err(),
                 "expected \"{url}\" to not parse as a Git remote URL",
             );
+        }
+    }
+
+    #[test]
+    fn scp_remotes_without_a_user_or_with_colons_in_the_path_are_read() {
+        for (input, host, path) in [
+            ("github.com:owner/repo.git", "github.com", "/owner/repo.git"),
+            ("git@host:foo:bar/baz", "host", "/foo:bar/baz"),
+            (
+                "user+tag@git.example.com:team/repo.git",
+                "git.example.com",
+                "/team/repo.git",
+            ),
+        ] {
+            let parsed = input.parse::<RemoteUrl>().expect("failed to parse URL");
+            assert_eq!(parsed.scheme(), "ssh", "{input}");
+            assert_eq!(parsed.host_str(), Some(host), "{input}");
+            assert_eq!(parsed.path(), path, "{input}");
+        }
+        for input in ["", "owner/repo.git", "@github.com:owner/repo.git"] {
+            assert!(input.parse::<RemoteUrl>().is_err(), "{input:?}");
         }
     }
 }

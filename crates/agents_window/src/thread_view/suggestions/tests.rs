@@ -192,13 +192,9 @@ fn the_selection_wraps_around_the_list() {
 }
 
 #[test]
-fn an_empty_list_has_nothing_to_select() {
+fn stepping_a_short_list_stays_in_it() {
     assert_eq!(stepped_selection(0, 1, 0), 0);
     assert_eq!(stepped_selection(5, -1, 0), 0);
-}
-
-#[test]
-fn a_one_row_list_stays_on_its_row() {
     assert_eq!(stepped_selection(0, 1, 1), 0);
     assert_eq!(stepped_selection(0, -1, 1), 0);
 }
@@ -239,38 +235,55 @@ fn accepted_files_are_mentions() {
 
 #[test]
 fn accepted_models_are_caret_tags() {
-    let model = Suggestion::Model {
-        value: "anthropic/claude".into(),
-        name: "Claude".into(),
-    };
-    assert_eq!(suggestion_text(&model), "^anthropic/claude ");
+    for (value, name, text) in [
+        ("anthropic/claude", "Claude", "^anthropic/claude "),
+        ("p/m", "M", "^p/m "),
+    ] {
+        let model = Suggestion::Model {
+            value: value.into(),
+            name: name.into(),
+        };
+        assert_eq!(suggestion_text(&model), text, "{value:?}");
+    }
 }
 
 #[test]
-fn commands_matching_bare_slash_lists_commands_only() {
-    let commands = [command("alpha"), command("$skill")];
-    assert_eq!(names(commands_matching("/", &commands)), ["alpha"]);
+fn a_bare_sign_lists_its_own_kind() {
+    for case @ (input, expected) in [("/", "alpha"), ("$", "$skill")] {
+        let commands = [command("alpha"), command("$skill")];
+        assert_eq!(
+            names(commands_matching(input, &commands)),
+            [expected],
+            "{case:?}"
+        );
+    }
 }
 
 #[test]
-fn commands_matching_bare_dollar_lists_skills_only() {
-    let commands = [command("alpha"), command("$skill")];
-    assert_eq!(names(commands_matching("$", &commands)), ["$skill"]);
+fn commands_matching_ranks_prefix_before_substring() {
+    for (first, second, query, best, next) in [
+        ("xprefix", "prefix", "/pre", "prefix", "xprefix"),
+        ("b", "a", "/", "b", "a"),
+    ] {
+        let commands = [command(first), command(second)];
+        assert_eq!(
+            names(commands_matching(query, &commands)),
+            [best, next],
+            "{query:?}"
+        );
+    }
 }
 
 #[test]
-fn commands_matching_prefix_before_substring() {
-    let commands = [command("xprefix"), command("prefix")];
-    assert_eq!(
-        names(commands_matching("/pre", &commands)),
-        ["prefix", "xprefix"]
-    );
-}
-
-#[test]
-fn commands_matching_case_insensitive() {
-    let commands = [command("Model")];
-    assert_eq!(names(commands_matching("/MOD", &commands)), ["Model"]);
+fn commands_matching_ignores_case() {
+    for case @ (input, expected) in [("Model", "/MOD"), ("Модель", "/МОД")] {
+        let commands = [command(input)];
+        assert_eq!(
+            names(commands_matching(expected, &commands)),
+            [input],
+            "{case:?}"
+        );
+    }
 }
 
 #[test]
@@ -286,18 +299,6 @@ fn commands_matching_rejects_inner_whitespace() {
     assert!(commands_matching("/mo del", &commands).is_empty());
     assert!(commands_matching("/model\t", &commands).is_empty());
     assert!(commands_matching("/model\n", &commands).is_empty());
-}
-
-#[test]
-fn commands_matching_empty_query_returns_all_ranked() {
-    let commands = [command("b"), command("a")];
-    assert_eq!(names(commands_matching("/", &commands)), ["b", "a"]);
-}
-
-#[test]
-fn commands_matching_unicode_lowercase() {
-    let commands = [command("Модель")];
-    assert_eq!(names(commands_matching("/МОД", &commands)), ["Модель"]);
 }
 
 #[test]
@@ -367,15 +368,11 @@ fn model_tags_skip_choices_without_provider_slash() {
 }
 
 #[test]
-fn model_tags_match_value_without_case() {
+fn model_tags_match_value_and_name_ignoring_case() {
     assert_eq!(
         tag_values(model_tags(Some(&routed_option()), "Q/")),
         ["q/two"]
     );
-}
-
-#[test]
-fn model_tags_match_display_name() {
     assert_eq!(
         tag_values(model_tags(Some(&routed_option()), "one")),
         ["p/one"]
@@ -393,27 +390,14 @@ fn stepped_selection_step_zero_stays() {
 }
 
 #[test]
-fn stepped_selection_negative_wrap_from_start() {
+fn stepped_selection_wraps_backwards() {
     assert_eq!(stepped_selection(0, -1, 5), 4);
-}
-
-#[test]
-fn stepped_selection_large_negative_step() {
     assert_eq!(stepped_selection(1, -6, 5), 0);
 }
 
 #[test]
 fn stepped_selection_count_larger_than_isize() {
     assert_eq!(stepped_selection(3, 1, usize::MAX), 0);
-}
-
-#[test]
-fn suggestion_text_model_has_trailing_space() {
-    let model = Suggestion::Model {
-        value: "p/m".into(),
-        name: "M".into(),
-    };
-    assert_eq!(suggestion_text(&model), "^p/m ");
 }
 
 #[test]

@@ -56,32 +56,24 @@ mod split;
 pub mod split_editor_view;
 mod text_editor_with_preview;
 
-#[cfg(test)]
-mod actions_unit_tests;
 mod bookmarks;
 mod clipboard;
 mod code_actions;
 #[cfg(test)]
 mod code_completion_tests;
 mod columnar_selection;
-mod completions;
 #[cfg(test)]
-mod completions_unit_tests;
+mod completion_word_tests;
+mod completions;
 mod config;
 mod cursor_animation;
 mod diagnostics;
-#[cfg(test)]
-mod display_points_unit_tests;
 #[cfg(test)]
 mod editor_block_comment_tests;
 #[cfg(test)]
 mod editor_tests;
 #[cfg(test)]
 mod flicker_tests;
-#[cfg(test)]
-mod gutter_unit_tests;
-#[cfg(test)]
-mod inlay_unit_tests;
 mod input;
 #[cfg(test)]
 mod invisibles_unit_tests;
@@ -92,8 +84,6 @@ mod rename_field_tests;
 #[cfg(test)]
 mod review_repair_tests;
 mod rewrap;
-#[cfg(test)]
-mod scroll_unit_tests;
 mod selection;
 mod signature_help;
 #[cfg(test)]

@@ -307,7 +307,185 @@ mod tests {
             });
         });
     }
-}
 
-#[cfg(test)]
-mod deep_tests;
+    fn read_snippets(json: &str) -> Vec<Result<Arc<Snippet>>> {
+        let file = serde_json_lenient::from_str(json).expect("the fixture is a snippet file");
+        file_to_snippets(file, Path::new("/project/rust.json")).collect()
+    }
+
+    #[test]
+    fn a_snippet_takes_its_fields_from_the_file() {
+        let cases: [(&str, &str, &[&str], Option<&str>); 4] = [
+            (
+                r#"{"Name": {"prefix": "hello", "body": "Hello ${1:World}", "description": "Greets"}}"#,
+                "Hello ${1:World}",
+                &["hello"],
+                Some("Greets"),
+            ),
+            (
+                r#"{"Name": {"prefix": ["log", "lg"], "body": ["a {", "  $0", "}"], "description": ["First", "Second"]}}"#,
+                "a {\n  $0\n}",
+                &["log", "lg"],
+                Some("First\nSecond"),
+            ),
+            (
+                r#"{"Name": {"body": "\\$schema: ${1:a ${2:b}}"}}"#,
+                "\\$schema: ${1:a ${2:b}}",
+                &["Name"],
+                None,
+            ),
+            (r#"{"Name": {"prefix": [], "body": ""}}"#, "", &[], None),
+        ];
+        for (json, body, prefix, description) in cases {
+            let snippets = read_snippets(json);
+            let [Ok(snippet)] = snippets.as_slice() else {
+                panic!("expected one snippet from {json}, got {snippets:?}");
+            };
+            assert_eq!(snippet.name, "Name", "{json}");
+            assert_eq!(snippet.body, body, "{json}");
+            assert_eq!(snippet.prefix, prefix, "{json}");
+            assert_eq!(snippet.description.as_deref(), description, "{json}");
+        }
+    }
+
+    #[test]
+    fn a_broken_body_is_reported_with_its_snippet_and_file() {
+        let snippets =
+            read_snippets(r#"{"Good": {"body": "ok $1"}, "Broken Snippet": {"body": "${1"}}"#);
+        assert_eq!(snippets.iter().filter(|result| result.is_ok()).count(), 1);
+        let errors: Vec<_> = snippets
+            .into_iter()
+            .filter_map(Result::err)
+            .map(|error| error.to_string())
+            .collect();
+        let [error] = errors.as_slice() else {
+            panic!("expected one error, got {errors:?}");
+        };
+        assert!(
+            error.contains("Invalid snippet 'Broken Snippet' in \"/project/rust.json\""),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn registering_skips_broken_snippets_and_rejects_broken_files() {
+        let registry = SnippetRegistry::new();
+        for contents in ["{ not json", r#"{"NoBody": {"prefix": "n"}}"#] {
+            assert!(
+                registry
+                    .register_snippets(Path::new("rust.json"), contents)
+                    .is_err(),
+                "{contents}"
+            );
+        }
+        registry
+            .register_snippets(
+                Path::new("rust.json"),
+                r#"{"Good": {"body": "ok $1",}, "Bad": {"body": "${1"},}"#,
+            )
+            .expect("trailing commas are allowed");
+        let names: Vec<_> = registry
+            .get_snippets(&Some("rust".into()))
+            .iter()
+            .map(|snippet| snippet.name.clone())
+            .collect();
+        assert_eq!(names, ["Good"]);
+    }
+
+    #[test]
+    fn the_json_schema_of_a_snippet_file_offers_the_snippet_fields() {
+        let schema = VsSnippetsFile::generate_json_schema();
+        assert_eq!(schema["type"], "object");
+        assert!(schema["additionalProperties"].is_object());
+        let schema = schema.to_string();
+        for field in ["prefix", "body", "description"] {
+            assert!(schema.contains(field), "{field}: {schema}");
+        }
+    }
+
+    fn offered(
+        provider: &Entity<SnippetProvider>,
+        language: Option<&str>,
+        cx: &mut TestAppContext,
+    ) -> Vec<String> {
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        provider.read_with(cx, |provider, cx| {
+            provider
+                .snippets_for(language.map(str::to_owned), cx)
+                .iter()
+                .map(|snippet| snippet.name.clone())
+                .collect()
+        })
+    }
+
+    async fn provider_of(
+        files: serde_json::Value,
+        cx: &mut TestAppContext,
+    ) -> (Arc<FakeFs>, Entity<SnippetProvider>) {
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree("/snippets", files).await;
+        let provider = cx.update(|cx| {
+            SnippetProvider::new(
+                fs.clone(),
+                BTreeSet::from_iter([PathBuf::from("/snippets")]),
+                cx,
+            )
+        });
+        (fs, provider)
+    }
+
+    #[gpui::test]
+    async fn a_language_is_offered_its_own_global_and_extension_snippets(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            SnippetRegistry::init_global(cx);
+            SnippetRegistry::global(cx)
+                .register_snippets(Path::new("rust.json"), r#"{"Extension": {"body": "e"}}"#)
+                .expect("the fixture is a snippet file");
+        });
+        let (_fs, provider) = provider_of(
+            serde_json::json!({
+                "rust.json": r#"{"Own": {"body": "r"}}"#,
+                "snippets.json": r#"{"Global": {"body": "g"}}"#,
+                "python.json": r#"{"Python": {"body": "p"}}"#,
+            }),
+            cx,
+        )
+        .await;
+
+        assert_eq!(
+            offered(&provider, Some("rust"), cx),
+            ["Own", "Extension", "Global"]
+        );
+        assert_eq!(offered(&provider, Some("cobol"), cx), ["Global"]);
+        assert_eq!(offered(&provider, None, cx), ["Global"]);
+    }
+
+    #[gpui::test]
+    async fn deleted_snippet_file_is_no_longer_offered(cx: &mut TestAppContext) {
+        let (fs, provider) = provider_of(
+            serde_json::json!({ "rust.json": r#"{"Fn": {"prefix": "fn", "body": "fn $1"}}"# }),
+            cx,
+        )
+        .await;
+        assert_eq!(offered(&provider, Some("rust"), cx), ["Fn"]);
+
+        fs.rename(
+            Path::new("/snippets/rust.json"),
+            Path::new("/snippets/ruby.json"),
+            fs::RenameOptions::default(),
+        )
+        .await
+        .expect("the file exists");
+        assert!(offered(&provider, Some("rust"), cx).is_empty());
+        assert_eq!(offered(&provider, Some("ruby"), cx), ["Fn"]);
+
+        fs.remove_file(
+            Path::new("/snippets/ruby.json"),
+            fs::RemoveOptions::default(),
+        )
+        .await
+        .expect("the file exists");
+        assert!(offered(&provider, Some("ruby"), cx).is_empty());
+    }
+}

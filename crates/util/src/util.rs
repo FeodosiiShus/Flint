@@ -810,7 +810,7 @@ pub fn __fs_embed_get(
 }
 
 #[cfg(test)]
-mod tests_extra;
+mod rules_tests;
 
 #[cfg(feature = "debug-embed")]
 #[doc(hidden)]

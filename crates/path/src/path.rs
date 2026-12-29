@@ -518,7 +518,7 @@ pub fn normalize_path(path: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests_extra;
+mod path_rules_tests;
 
 #[cfg(test)]
 mod tests {

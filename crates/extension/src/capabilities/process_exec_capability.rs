@@ -109,4 +109,15 @@ mod tests {
         // Wrong first arg.
         assert_eq!(capability.allows("docker", &["ps"]), false);
     }
+
+    #[test]
+    fn test_allows_with_wildcard_command() {
+        let capability = ProcessExecCapability {
+            command: "*".to_string(),
+            args: vec!["**".to_string()],
+        };
+
+        assert!(capability.allows("python", &["-c", "print(1)"]));
+        assert!(capability.allows("bash", &[] as &[&str]));
+    }
 }

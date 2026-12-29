@@ -5089,4 +5089,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod extra_tests;
+mod unusual_input_tests;

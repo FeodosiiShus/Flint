@@ -387,7 +387,7 @@ mod tests {
 
     #[test]
     fn extension_ids_must_be_plain_names() {
-        for id in ["html", "my-extension_2", "C"] {
+        for id in ["html", "my-extension_2", "C", "my.extension"] {
             assert!(check_extension_id(id).is_ok(), "{id:?} should be accepted");
         }
         for id in [
@@ -398,6 +398,7 @@ mod tests {
             "a/b",
             "a\\b",
             "../escape",
+            "a\0b",
         ] {
             assert!(check_extension_id(id).is_err(), "{id:?} should be rejected");
         }
@@ -555,6 +556,231 @@ mod tests {
         assert!(opt_in_server.is_opt_in_for(&julia));
         assert!(!opt_in_server.is_opt_in_for(&markdown));
     }
+
+    #[test]
+    fn a_published_manifest_is_read_in_all_its_spellings() {
+        let manifest: ExtensionManifest = toml::from_str(indoc::indoc! {r#"
+            id = "full"
+            name = "Full"
+            version = "1.0.0"
+            schema_version = 1
+            authors = ["Alice"]
+            snippets = ["a.json", "b.json"]
+            themes = ["themes/dark.json"]
+            icon_themes = ["icons/main.json"]
+            a_field_of_a_later_version = true
+
+            [lib]
+            kind = "Rust"
+            version = "1.2.3"
+
+            [grammars.json]
+            repository = "https://example.com/json"
+            commit = "deadbeef"
+
+            [language_servers.old]
+            language = "JSON"
+
+            [language_servers.new]
+            language = "Ignored"
+            languages = ["Rust", "TOML"]
+            language_ids = { Rust = "rust" }
+            code_action_kinds = ["quickfix"]
+            opt_in_languages = ["TOML"]
+
+            [debug_adapters.lldb]
+            [debug_locators.llvm]
+
+            [[capabilities]]
+            kind = "process:exec"
+            command = "git"
+            args = ["*"]
+
+            [[capabilities]]
+            kind = "download_file"
+            host = "example.com"
+            path = ["files", "*"]
+
+            [[capabilities]]
+            kind = "npm:install"
+            package = "react"
+        "#})
+        .expect("manifest should parse");
+
+        assert_eq!(manifest.lib.kind, Some(ExtensionLibraryKind::Rust));
+        assert_eq!(manifest.lib.version, Some(Version::new(1, 2, 3)));
+        assert_eq!(manifest.grammars["json"].rev, "deadbeef");
+        assert_eq!(manifest.capabilities.len(), 3);
+        let server = &manifest.language_servers[&LanguageServerName::new_static("new")];
+        assert_eq!(
+            server.opt_in_languages(),
+            &BTreeSet::from_iter([LanguageName::new("TOML")])
+        );
+        assert_eq!(
+            manifest
+                .snippets
+                .as_ref()
+                .map(|snippets| snippets.paths().cloned().collect::<Vec<_>>()),
+            Some(vec![PathBuf::from("a.json"), PathBuf::from("b.json")])
+        );
+        let mut dependencies: Vec<_> = manifest
+            .remote_load()
+            .expect("a manifest with language servers is loaded remotely")
+            .language_dependencies()
+            .collect();
+        dependencies.sort();
+        assert_eq!(
+            dependencies,
+            ["JSON", "Rust", "TOML"].map(LanguageName::new)
+        );
+        assert_eq!(ExtensionSnippets::from("one.json").paths().count(), 1);
+    }
+
+    #[test]
+    fn what_an_extension_provides_and_whether_it_runs_on_a_remote() {
+        use ExtensionProvides::*;
+
+        let cases = [
+            ("", vec![], false),
+            (r#"themes = ["t.json"]"#, vec![Themes], false),
+            (r#"icon_themes = ["i.json"]"#, vec![IconThemes], false),
+            (r#"languages = ["languages/rust"]"#, vec![Languages], false),
+            (
+                "[grammars.rust]\nrepository = \"r\"\nrev = \"1\"",
+                vec![Grammars],
+                false,
+            ),
+            ("[language_servers.ls]", vec![LanguageServers], true),
+            (r#"snippets = "s.json""#, vec![Snippets], false),
+            ("[debug_adapters.lldb]", vec![DebugAdapters], true),
+            ("[debug_locators.llvm]", vec![], true),
+        ];
+        for (section, provides, remote) in cases {
+            let manifest: ExtensionManifest = toml::from_str(&format!(
+                "id = \"a\"\nname = \"A\"\nversion = \"1.0.0\"\nschema_version = 1\n{section}"
+            ))
+            .expect("manifest should parse");
+            assert_eq!(
+                manifest.provides(),
+                BTreeSet::from_iter(provides),
+                "{section}"
+            );
+            assert_eq!(manifest.allow_remote_load(), remote, "{section}");
+        }
+    }
+
+    #[test]
+    fn exec_is_allowed_by_any_process_capability_and_by_nothing_else() {
+        let exec = |command: &str, argument: &str| {
+            ExtensionCapability::ProcessExec(ProcessExecCapability {
+                command: command.to_string(),
+                args: vec![argument.to_string()],
+            })
+        };
+        let manifest = ExtensionManifest {
+            capabilities: vec![exec("git", "status"), exec("npm", "install")],
+            ..extension_manifest()
+        };
+        assert!(manifest.allow_exec("git", &["status"]).is_ok());
+        assert!(manifest.allow_exec("npm", &["install"]).is_ok());
+        let error = manifest
+            .allow_exec("cargo", &["test"])
+            .expect_err("cargo is not listed");
+        assert!(error.to_string().contains("process:exec"), "{error}");
+
+        let manifest = ExtensionManifest {
+            capabilities: vec![ExtensionCapability::NpmInstallPackage(
+                crate::NpmInstallPackageCapability {
+                    package: "*".to_string(),
+                },
+            )],
+            ..extension_manifest()
+        };
+        assert!(manifest.allow_exec("git", &["status"]).is_err());
+    }
+
+    async fn load(
+        directory: &str,
+        files: serde_json::Value,
+        cx: &mut gpui::TestAppContext,
+    ) -> Result<ExtensionManifest> {
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree(directory, files).await;
+        ExtensionManifest::load(fs, Path::new(directory)).await
+    }
+
+    #[gpui::test]
+    async fn a_legacy_manifest_takes_its_id_from_the_directory(cx: &mut gpui::TestAppContext) {
+        let legacy = r#"{
+            "name": "Legacy",
+            "version": "0.1.0",
+            "themes": {"z": "themes/z.json", "a": "themes/a.json", "b": "themes/a.json"},
+            "languages": {"z": "languages/z", "a": "languages/a", "b": "languages/a"},
+            "grammars": {"rust": "grammars/rust.wasm"}
+        }"#;
+        let manifest = load(
+            "/my-legacy",
+            serde_json::json!({ "extension.json": legacy }),
+            cx,
+        )
+        .await
+        .expect("legacy manifest should load");
+        assert_eq!(manifest.id.as_ref(), "my-legacy");
+        assert!(manifest.schema_version.is_v0());
+        assert_eq!(manifest.schema_version.to_string(), "0");
+        assert_eq!(
+            manifest.themes,
+            ["themes/a.json", "themes/z.json"].map(rel_path_buf)
+        );
+        assert_eq!(
+            manifest.languages,
+            ["languages/a", "languages/z"].map(rel_path_buf)
+        );
+        assert!(manifest.grammars.contains_key("rust"));
+    }
+
+    #[gpui::test]
+    async fn the_toml_manifest_wins_over_the_legacy_one(cx: &mut gpui::TestAppContext) {
+        let files = serde_json::json!({
+            "extension.toml": "id = \"new\"\nname = \"Toml\"\nversion = \"2.0.0\"\nschema_version = 1",
+            "extension.json": r#"{"name": "Json", "version": "1.0.0"}"#,
+        });
+        let manifest = load("/both", files, cx)
+            .await
+            .expect("manifest should load");
+        assert_eq!(manifest.name, "Toml");
+    }
+
+    #[gpui::test]
+    async fn an_unusable_extension_directory_is_reported(cx: &mut gpui::TestAppContext) {
+        let escaping =
+            "id = \"../escape\"\nname = \"Bad\"\nversion = \"1.0.0\"\nschema_version = 1";
+        let cases = [
+            ("/a", serde_json::json!({}), "No extension manifest found"),
+            (
+                "/b",
+                serde_json::json!({ "extension.toml": "id = [not valid" }),
+                "Invalid extension.toml",
+            ),
+            (
+                "/c",
+                serde_json::json!({ "extension.json": r#"{"name": "No version"}"# }),
+                "invalid extension.json",
+            ),
+            (
+                "/d",
+                serde_json::json!({ "extension.toml": escaping }),
+                "invalid extension id",
+            ),
+            ("/", serde_json::json!({}), "invalid extension name"),
+        ];
+        for (directory, files, reason) in cases {
+            let error = load(directory, files, cx)
+                .await
+                .expect_err("loading should fail");
+            assert!(error.to_string().contains(reason), "{directory}: {error}");
+        }
+    }
 }
 
 /// Requirements for the manifest format of the next schema version.
@@ -640,6 +866,3 @@ mod next_schema_version_tests {
         assert!(!entry.is_opt_in_for(&markdown));
     }
 }
-
-#[cfg(test)]
-mod manifest_extra_tests;

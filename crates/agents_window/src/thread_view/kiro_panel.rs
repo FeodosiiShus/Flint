@@ -875,42 +875,14 @@ mod tests {
     }
 
     #[test]
-    fn credits_one_is_singular() {
+    fn credits_are_worded_by_amount_and_unit() {
         assert_eq!(credits(1., "credit", "credits").label(), "1.00 credit");
-    }
-
-    #[test]
-    fn credits_near_one_uses_singular_unit() {
         assert_eq!(credits(1.004, "credit", "credits").label(), "1.00 credit");
-    }
-
-    #[test]
-    fn credits_just_past_one_uses_plural_unit() {
         assert_eq!(credits(1.006, "credit", "credits").label(), "1.01 credits");
-    }
-
-    #[test]
-    fn credits_below_ten_have_two_decimals() {
         assert_eq!(credits(2.344, "credit", "credits").label(), "2.34 credits");
-    }
-
-    #[test]
-    fn credits_at_ten_have_one_decimal() {
         assert_eq!(credits(12.34, "credit", "credits").label(), "12.3 credits");
-    }
-
-    #[test]
-    fn credits_zero_has_two_decimals() {
         assert_eq!(credits(0., "credit", "credits").label(), "0.00 credits");
-    }
-
-    #[test]
-    fn credits_empty_unit_omit_suffix() {
         assert_eq!(credits(2.5, "", "").label(), "2.50");
-    }
-
-    #[test]
-    fn credits_singular_unit_at_large_value_still_singular() {
         assert_eq!(credits(1., "request", "requests").label(), "1.00 request");
     }
 
@@ -993,56 +965,31 @@ mod tests {
 
     #[test]
     fn kiro_parse_command_splits_name_and_arguments() {
-        assert_eq!(kiro::parse_command("/model opus"), Some(("model", "opus")));
-    }
-
-    #[test]
-    fn kiro_parse_command_without_arguments() {
         assert_eq!(kiro::parse_command("/clear"), Some(("clear", "")));
-    }
-
-    #[test]
-    fn kiro_parse_command_trims_outer_whitespace() {
         assert_eq!(
             kiro::parse_command("  /context add src  "),
             Some(("context", "add src"))
         );
-    }
-
-    #[test]
-    fn kiro_parse_command_trims_arguments() {
         assert_eq!(
             kiro::parse_command("/model    opus   "),
             Some(("model", "opus"))
         );
-    }
-
-    #[test]
-    fn kiro_parse_command_rejects_empty_slash() {
-        assert_eq!(kiro::parse_command("/"), None);
-        assert_eq!(kiro::parse_command("   /   "), None);
-    }
-
-    #[test]
-    fn kiro_parse_command_requires_leading_slash() {
-        assert_eq!(kiro::parse_command("model opus"), None);
-        assert_eq!(kiro::parse_command(""), None);
-    }
-
-    #[test]
-    fn kiro_parse_command_keeps_unicode_name() {
         assert_eq!(
             kiro::parse_command("/модель опус"),
             Some(("модель", "опус"))
         );
-    }
-
-    #[test]
-    fn kiro_parse_command_preserves_spaces_between_arguments() {
         assert_eq!(
             kiro::parse_command("/context add a b"),
             Some(("context", "add a b"))
         );
+    }
+
+    #[test]
+    fn kiro_parse_command_needs_a_slash_and_a_name() {
+        assert_eq!(kiro::parse_command("/"), None);
+        assert_eq!(kiro::parse_command("   /   "), None);
+        assert_eq!(kiro::parse_command("model opus"), None);
+        assert_eq!(kiro::parse_command(""), None);
     }
 
     #[test]
@@ -1085,35 +1032,22 @@ mod tests {
     }
 
     #[test]
-    fn kiro_matching_choice_finds_by_value_ignoring_case() {
-        let option = ThreadOption {
-            id: "model".into(),
-            name: "Model".into(),
-            category: crate::thread::OptionCategory::Model,
-            current: "a".into(),
-            choices: vec![choice("claude-opus", "Claude Opus", None)],
-            source: crate::thread::OptionSource::ConfigOption,
-        };
-        assert_eq!(
-            kiro::matching_choice(&option, "CLAUDE-OPUS").map(|choice| choice.value.as_ref()),
-            Some("claude-opus")
-        );
-    }
-
-    #[test]
-    fn kiro_matching_choice_finds_by_name_ignoring_case() {
-        let option = ThreadOption {
-            id: "model".into(),
-            name: "Model".into(),
-            category: crate::thread::OptionCategory::Model,
-            current: "a".into(),
-            choices: vec![choice("x", "Claude Opus", None)],
-            source: crate::thread::OptionSource::ConfigOption,
-        };
-        assert_eq!(
-            kiro::matching_choice(&option, "claude opus").map(|choice| choice.value.as_ref()),
-            Some("x")
-        );
+    fn kiro_matching_choice_ignores_case() {
+        for case @ (input, expected) in [("claude-opus", "CLAUDE-OPUS"), ("x", "claude opus")] {
+            let option = ThreadOption {
+                id: "model".into(),
+                name: "Model".into(),
+                category: crate::thread::OptionCategory::Model,
+                current: "a".into(),
+                choices: vec![choice(input, "Claude Opus", None)],
+                source: crate::thread::OptionSource::ConfigOption,
+            };
+            assert_eq!(
+                kiro::matching_choice(&option, expected).map(|choice| choice.value.as_ref()),
+                Some(input),
+                "{case:?}"
+            );
+        }
     }
 
     #[test]

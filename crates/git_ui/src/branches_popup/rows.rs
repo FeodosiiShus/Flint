@@ -360,9 +360,6 @@ pub fn first_child_index(rows: &[PopupRow], index: usize) -> Option<usize> {
 }
 
 #[cfg(test)]
-mod deep_tests;
-
-#[cfg(test)]
 pub fn summarize(rows: &[PopupRow]) -> Vec<String> {
     rows.iter()
         .map(|row| match row {
@@ -662,9 +659,6 @@ mod tests {
     fn slash_query_behaves_like_an_empty_query() {
         let fixture = Fixture::new();
         assert_eq!(summarize(&fixture.rows("/")), summarize(&fixture.rows("")));
-        assert!(!is_filtering("/"));
-        assert!(!is_filtering("   "));
-        assert!(is_filtering(" a "));
     }
 
     #[test]
@@ -691,8 +685,23 @@ mod tests {
     fn repository_rows_are_filtered_by_name_in_query_mode() {
         let mut fixture = Fixture::new();
         fixture.repositories = repositories(&["alpha", "beta"]);
-        let summary = summarize(&fixture.rows("alp"));
-        assert_eq!(summary, vec!["repo:alpha"]);
+        let rows = fixture.rows("alp");
+        assert_eq!(summarize(&rows), vec!["repo:alpha"]);
+        assert!(matches!(
+            rows.first(),
+            Some(PopupRow::Repository(row))
+                if row.matched && row.highlight_positions == [0, 1, 2] && row.score > 0
+        ));
+
+        fixture.repositories = repositories(&["beta", "alpha"]);
+        let mut matched = summarize(&fixture.rows("a"));
+        matched.retain(|line| line.starts_with("repo:"));
+        assert_eq!(matched, ["repo:beta", "repo:alpha"], "the order stays");
+
+        assert!(
+            Fixture::new().rows("only").is_empty(),
+            "the only repository is not a search result"
+        );
     }
 
     #[test]
@@ -826,14 +835,6 @@ mod tests {
     }
 
     #[test]
-    fn first_selectable_skips_leading_separators_only() {
-        assert_eq!(first_selectable(&[]), None);
-        let rows = vec![PopupRow::Separator];
-        assert_eq!(first_selectable(&rows), None);
-        assert_eq!(first_selectable(&Fixture::new().rows("")), Some(0));
-    }
-
-    #[test]
     fn current_branch_row_is_found_for_preselection() {
         let rows = Fixture::new().rows("");
         let index = position_of_current_branch(&rows).expect("main is current");
@@ -894,54 +895,6 @@ mod tests {
         assert_eq!(first_child_index(&rows, section), Some(current));
         assert_eq!(first_child_index(&rows, folder), Some(leaf));
         assert_eq!(first_child_index(&rows, leaf), None);
-    }
-
-    #[test]
-    fn collapsed_container_has_no_first_child() {
-        let rows = Fixture::new().rows("");
-        let summary = summarize(&rows);
-        let closed = summary
-            .iter()
-            .position(|line| line == "section:Local:closed")
-            .unwrap();
-        assert_eq!(first_child_index(&rows, closed), None);
-    }
-
-    #[test]
-    fn recent_refs_have_the_recent_section_as_parent() {
-        let rows = Fixture::new().rows("");
-        let summary = summarize(&rows);
-        let recent = summary
-            .iter()
-            .position(|line| line == "section:Recent:open")
-            .unwrap();
-        assert_eq!(parent_index(&rows, recent + 1), Some(recent));
-        assert_eq!(parent_index(&rows, recent + 2), Some(recent));
-    }
-
-    #[test]
-    fn actions_and_separators_have_no_tree_parent() {
-        let rows = Fixture::new().rows("");
-        assert_eq!(parent_index(&rows, 0), None);
-        assert_eq!(parent_index(&rows, 3), None);
-        assert_eq!(parent_index(&rows, 999), None);
-    }
-
-    #[test]
-    fn ref_rows_report_incoming_commits_from_the_tree_model() {
-        let rows = Fixture::new().rows("");
-        let main = rows
-            .iter()
-            .find_map(|row| match row {
-                PopupRow::Ref(entry) if &*entry.row.target.name == "main" => {
-                    Some(entry.row.clone())
-                }
-                _ => None,
-            })
-            .expect("main row");
-        assert_eq!(main.incoming, 2);
-        assert_eq!(main.outgoing, 0);
-        assert_eq!(main.tracked.as_deref(), Some("origin/main"));
     }
 
     #[test]
@@ -1165,13 +1118,23 @@ mod tests {
                 None,
             ]
         );
-        assert_eq!(PopupRow::Separator.key(), None);
+        let keys: Vec<Option<RowKey>> = rows.iter().map(PopupRow::key).collect();
         assert_eq!(
-            rows.get(4).and_then(PopupRow::key),
-            Some(RowKey::Folder(
-                SectionKind::Local,
-                SharedString::new_static("feature/ui")
-            ))
+            keys,
+            [
+                None,
+                Some(RowKey::Action(TopActionKind::NewBranch)),
+                Some(RowKey::Repository(RepositoryId(0))),
+                Some(RowKey::Section(SectionKind::Local)),
+                Some(RowKey::Folder(
+                    SectionKind::Local,
+                    SharedString::new_static("feature/ui")
+                )),
+                Some(RowKey::Ref(
+                    SectionKind::Local,
+                    RefTarget::local("feature/ui/x")
+                )),
+            ]
         );
     }
 
@@ -1196,6 +1159,9 @@ mod tests {
         let empty: Vec<PopupRow> = Vec::new();
         assert_eq!(first_selectable(&empty), None);
         assert_eq!(best_match(&empty), None);
+        let separators = vec![PopupRow::Separator, PopupRow::Separator];
+        assert_eq!(first_selectable(&separators), None);
+        assert_eq!(best_match(&separators), None);
         assert_eq!(parent_index(&empty, 0), None);
         assert_eq!(first_child_index(&empty, 0), None);
         assert_eq!(position_of_current_branch(&empty), None);
@@ -1218,13 +1184,6 @@ mod tests {
     }
 
     #[test]
-    fn only_separators_leave_nothing_to_select() {
-        let rows = vec![PopupRow::Separator, PopupRow::Separator];
-        assert_eq!(first_selectable(&rows), None);
-        assert_eq!(best_match(&rows), None);
-    }
-
-    #[test]
     fn an_expanded_container_without_children_below_it_has_no_first_child() {
         let rows = vec![
             section_row(SectionKind::Local, true),
@@ -1233,6 +1192,45 @@ mod tests {
         ];
         assert_eq!(first_child_index(&rows, 0), None);
         assert_eq!(first_child_index(&rows, 1), Some(2));
+    }
+
+    #[test]
+    fn the_kind_of_a_match_counts_before_its_score() {
+        let mut rows = vec![
+            action_row(true, 1),
+            repository_row(true, 2),
+            ref_row(SectionKind::Recent, "a", 1, 3),
+            ref_row(SectionKind::Local, "a", 1, 4),
+            ref_row(SectionKind::Remote, "a", 1, 5),
+            ref_row(SectionKind::Tags, "a", 1, 6),
+        ];
+        rows.reverse();
+        while !rows.is_empty() {
+            assert_eq!(
+                best_match(&rows),
+                Some(rows.len() - 1),
+                "{:?}",
+                summarize(&rows)
+            );
+            rows.pop();
+        }
+    }
+
+    #[test]
+    fn a_local_branch_is_not_mistaken_for_a_tag_or_remote_of_that_name() {
+        let target = |target: RefTarget| match ref_row(SectionKind::Local, "main", 1, 0) {
+            PopupRow::Ref(mut entry) => {
+                entry.row.target = target;
+                PopupRow::Ref(entry)
+            }
+            row => row,
+        };
+        let rows = [
+            target(RefTarget::remote("main")),
+            target(RefTarget::tag("main")),
+            target(RefTarget::local("main")),
+        ];
+        assert_eq!(position_of_local_branch(&rows, "main"), Some(2));
     }
 
     #[test]
@@ -1253,29 +1251,6 @@ mod tests {
             best_match(&with_repository),
             Some(1),
             "a matched repository beats any ref, an unmatched action counts for nothing"
-        );
-    }
-
-    #[test]
-    fn summaries_indent_folders_and_refs_by_depth() {
-        let rows = vec![
-            PopupRow::Separator,
-            action_row(true, 0),
-            repository_row(true, 0),
-            section_row(SectionKind::Tags, false),
-            folder_row(SectionKind::Tags, "release", 1, true),
-            ref_row(SectionKind::Tags, "ветка", 2, 0),
-        ];
-        assert_eq!(
-            summarize(&rows),
-            [
-                "---",
-                "action:New Branch…",
-                "repo:мой репо",
-                "section:Tags:closed",
-                "  folder:release:open",
-                "    ref:ветка"
-            ]
         );
     }
 

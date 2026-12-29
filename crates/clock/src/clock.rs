@@ -293,4 +293,118 @@ impl fmt::Debug for Global {
 }
 
 #[cfg(test)]
-mod tests_extra;
+mod tests {
+    use super::*;
+
+    fn lamport(replica_id: u16, value: Seq) -> Lamport {
+        Lamport {
+            replica_id: ReplicaId::new(replica_id),
+            value,
+        }
+    }
+
+    /// The sequence numbers of the replicas 0, 1, 2 and so on.
+    fn global(values: &[Seq]) -> Global {
+        (0..)
+            .zip(values)
+            .map(|(replica_id, &value)| lamport(replica_id, value))
+            .collect()
+    }
+
+    fn values(global: &Global) -> Vec<Seq> {
+        global.iter().map(|timestamp| timestamp.value).collect()
+    }
+
+    #[test]
+    fn only_the_remote_server_and_collaborators_are_remote() {
+        for (replica_id, remote) in [(0, false), (1, true), (2, false), (7, false), (8, true)] {
+            assert_eq!(
+                ReplicaId::new(replica_id).is_remote(),
+                remote,
+                "{replica_id}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lamport_clock_runs_past_every_timestamp_it_observes() {
+        let mut clock = Lamport::new(ReplicaId::new(4));
+        assert_eq!(clock.tick(), lamport(4, 1));
+        assert_eq!(clock, lamport(4, 2));
+        clock.observe(lamport(5, 10));
+        assert_eq!(clock, lamport(4, 11));
+        clock.observe(lamport(6, 2));
+        assert_eq!(clock, lamport(4, 12));
+    }
+
+    #[test]
+    fn concurrent_timestamps_are_ordered_by_value_and_then_by_replica() {
+        assert!(lamport(10, 1) < lamport(1, 2));
+        assert!(lamport(0, 2) < lamport(1, 2));
+    }
+
+    #[test]
+    fn a_version_keeps_the_highest_value_of_each_replica() {
+        let mut version = Global::new();
+        for timestamp in [lamport(2, 5), lamport(0, 3), lamport(2, 4), lamport(9, 0)] {
+            version.observe(timestamp);
+        }
+        assert_eq!(values(&version), [3, 0, 5]);
+        assert_eq!(version.most_recent(), Some(lamport(2, 5)));
+        assert!(version.observed(lamport(2, 5)));
+        assert!(version.observed(lamport(2, 3)));
+        assert!(!version.observed(lamport(2, 6)));
+        assert!(!version.observed(lamport(1, 1)));
+    }
+
+    #[test]
+    fn join_takes_the_newer_value_and_meet_the_older_one() {
+        type Case = (
+            &'static [Seq],
+            &'static [Seq],
+            &'static [Seq],
+            &'static [Seq],
+        );
+        let cases: [Case; 5] = [
+            (&[5, 8], &[3, 9], &[5, 9], &[3, 8]),
+            (&[4, 9], &[2], &[4, 9], &[2, 9]),
+            (&[1], &[2, 3], &[2, 3], &[1, 3]),
+            (&[], &[4, 6], &[4, 6], &[4, 6]),
+            (&[2], &[], &[2], &[2]),
+        ];
+        for (left, right, joined, met) in cases {
+            let mut version = global(left);
+            version.join(&global(right));
+            assert_eq!(values(&version), joined, "join {left:?} {right:?}");
+            let mut version = global(left);
+            version.meet(&global(right));
+            assert_eq!(values(&version), met, "meet {left:?} {right:?}");
+        }
+    }
+
+    #[test]
+    fn versions_are_compared_replica_by_replica() {
+        // observed_any, observed_all, changed_since
+        type Case = (&'static [Seq], &'static [Seq], bool, bool, bool);
+        let cases: [Case; 7] = [
+            (&[3, 5], &[3, 5], true, true, false),
+            (&[3, 5], &[2, 9], true, false, true),
+            (&[3, 5], &[4, 9], false, false, false),
+            (&[3, 5], &[3], true, true, true),
+            (&[3, 5], &[1, 1, 1], true, false, true),
+            (&[3, 5], &[], false, true, true),
+            (&[], &[1], false, false, false),
+        ];
+        for (left, right, any, all, changed) in cases {
+            let (version, other) = (global(left), global(right));
+            let case = format!("{left:?} {right:?}");
+            assert_eq!(version.observed_any(&other), any, "observed_any {case}");
+            assert_eq!(version.observed_all(&other), all, "observed_all {case}");
+            assert_eq!(
+                version.changed_since(&other),
+                changed,
+                "changed_since {case}"
+            );
+        }
+    }
+}

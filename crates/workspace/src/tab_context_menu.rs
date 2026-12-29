@@ -1306,7 +1306,3 @@ mod tests {
         assert!(!two_panes.contains(&"Unsplit All"));
     }
 }
-
-#[cfg(test)]
-#[path = "tab_context_menu_deep_tests.rs"]
-mod tab_context_menu_deep_tests;

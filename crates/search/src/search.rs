@@ -243,4 +243,78 @@ pub(crate) fn show_no_more_matches(window: &mut Window, cx: &mut App) {
 }
 
 #[cfg(test)]
-mod extra_tests;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_settings_turn_on_their_search_options() {
+        let off = SearchSettings::default();
+        let cases = [
+            (off, SearchOptions::NONE),
+            (
+                SearchSettings {
+                    whole_word: true,
+                    ..off
+                },
+                SearchOptions::WHOLE_WORD,
+            ),
+            (
+                SearchSettings {
+                    case_sensitive: true,
+                    ..off
+                },
+                SearchOptions::CASE_SENSITIVE,
+            ),
+            (
+                SearchSettings {
+                    include_ignored: true,
+                    ..off
+                },
+                SearchOptions::INCLUDE_IGNORED,
+            ),
+            (SearchSettings { regex: true, ..off }, SearchOptions::REGEX),
+        ];
+
+        for (settings, options) in cases {
+            assert_eq!(SearchOptions::from_settings(&settings), options);
+        }
+    }
+
+    #[test]
+    fn a_query_carries_the_options_it_was_built_with() {
+        let flags = [
+            SearchOptions::WHOLE_WORD,
+            SearchOptions::CASE_SENSITIVE,
+            SearchOptions::INCLUDE_IGNORED,
+            SearchOptions::REGEX,
+        ];
+        let all = flags.into_iter().collect::<SearchOptions>();
+
+        for options in flags.into_iter().chain([SearchOptions::NONE, all]) {
+            let query = options
+                .build_query(
+                    "x",
+                    PathMatcher::default(),
+                    PathMatcher::default(),
+                    false,
+                    None,
+                )
+                .expect("the query is valid");
+            assert_eq!(SearchOptions::from_query(&query), options);
+        }
+    }
+
+    #[test]
+    fn each_option_button_toggles_its_own_option() {
+        let cases = [
+            (SearchOption::WholeWord, "search::ToggleWholeWord"),
+            (SearchOption::CaseSensitive, "search::ToggleCaseSensitive"),
+            (SearchOption::IncludeIgnored, "search::ToggleIncludeIgnored"),
+            (SearchOption::Regex, "search::ToggleRegex"),
+        ];
+
+        for (option, action) in cases {
+            assert_eq!(option.to_toggle_action().name(), action, "{option:?}");
+        }
+    }
+}

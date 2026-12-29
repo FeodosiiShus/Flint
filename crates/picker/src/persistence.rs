@@ -162,4 +162,4 @@ impl PickerConfig {
 }
 
 #[cfg(test)]
-mod extra_tests;
+mod tests;

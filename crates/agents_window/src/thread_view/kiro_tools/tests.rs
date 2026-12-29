@@ -55,10 +55,12 @@ fn kiro_fallback_read_file_running() {
 }
 
 #[test]
-fn kiro_fallback_write_file_done() {
-    let mut tool = blank_tool(ToolKind::Edit, ToolCallStatus::Completed);
-    tool.title = "Write file".into();
-    assert_eq!(kiro_fallback_label(&tool).as_ref(), "Wrote file");
+fn kiro_fallback_names_the_file() {
+    for case @ (input, expected) in [("Write file", "Wrote file"), ("Edit file", "Edited file")] {
+        let mut tool = blank_tool(ToolKind::Edit, ToolCallStatus::Completed);
+        tool.title = input.into();
+        assert_eq!(kiro_fallback_label(&tool).as_ref(), expected, "{case:?}");
+    }
 }
 
 #[test]
@@ -66,13 +68,6 @@ fn kiro_fallback_write_file_running() {
     let mut tool = blank_tool(ToolKind::Edit, ToolCallStatus::Pending);
     tool.title = "write file".into();
     assert_eq!(kiro_fallback_label(&tool).as_ref(), "Writing file");
-}
-
-#[test]
-fn kiro_fallback_edit_file_done() {
-    let mut tool = blank_tool(ToolKind::Edit, ToolCallStatus::Completed);
-    tool.title = "Edit file".into();
-    assert_eq!(kiro_fallback_label(&tool).as_ref(), "Edited file");
 }
 
 #[test]
@@ -170,21 +165,18 @@ fn kiro_value_text_reads_nested_text() {
 }
 
 #[test]
-fn kiro_value_text_reads_nested_output_when_text_missing() {
-    let value = json!({"out": {"output": "nested out"}});
-    assert_eq!(
-        kiro_value_text(&value, &["out"]).as_deref(),
-        Some("nested out")
-    );
-}
-
-#[test]
-fn kiro_value_text_stringifies_object_without_text() {
-    let value = json!({"out": {"x": 1}});
-    assert_eq!(
-        kiro_value_text(&value, &["out"]).as_deref(),
-        Some("{\"x\":1}")
-    );
+fn kiro_value_text_reads_outputs_without_text() {
+    for (key, value, expected) in [
+        ("output", json!("nested out"), "nested out"),
+        ("x", json!(1), "{\"x\":1}"),
+    ] {
+        let value = json!({"out": {key: value}});
+        assert_eq!(
+            kiro_value_text(&value, &["out"]).as_deref(),
+            Some(expected),
+            "{key:?}"
+        );
+    }
 }
 
 #[test]
@@ -200,33 +192,19 @@ fn kiro_value_text_missing_is_none() {
 }
 
 #[test]
-fn kiro_number_reads_u64() {
-    let value = json!({"n": 7});
-    assert_eq!(kiro_number(&value, &["n"]), Some(7));
+fn kiro_number_reads_nonnegative_numbers() {
+    for (input, expected) in [(json!(7), 7), (json!(12), 12), (json!(3.6), 4)] {
+        let value = json!({"n": input});
+        assert_eq!(kiro_number(&value, &["n"]), Some(expected), "{expected:?}");
+    }
 }
 
 #[test]
-fn kiro_number_reads_positive_i64() {
-    let value = json!({"n": 12});
-    assert_eq!(kiro_number(&value, &["n"]), Some(12));
-}
-
-#[test]
-fn kiro_number_rejects_negative_integer() {
-    let value = json!({"n": -1});
-    assert_eq!(kiro_number(&value, &["n"]), None);
-}
-
-#[test]
-fn kiro_number_rounds_positive_float() {
-    let value = json!({"n": 3.6});
-    assert_eq!(kiro_number(&value, &["n"]), Some(4));
-}
-
-#[test]
-fn kiro_number_rejects_negative_float() {
-    let value = json!({"n": -0.5});
-    assert_eq!(kiro_number(&value, &["n"]), None);
+fn kiro_number_rejects_negative_numbers() {
+    for case in [json!(-1), json!(-0.5)] {
+        let value = json!({"n": case});
+        assert_eq!(kiro_number(&value, &["n"]), None, "{case:?}");
+    }
 }
 
 #[test]
@@ -242,52 +220,31 @@ fn kiro_number_falls_back_to_later_key() {
 }
 
 #[test]
-fn clean_kiro_command_output_removes_output_headers() {
+fn clean_kiro_command_output_drops_headers_and_blank_edges() {
     assert_eq!(
         clean_kiro_command_output("Output:\nhello\noutput\nworld"),
         "hello\nworld"
     );
+    assert_eq!(clean_kiro_command_output("\n\n  text\n\n\n"), "  text");
+    assert_eq!(clean_kiro_command_output("a\n\nb"), "a\n\nb");
+    assert_eq!(clean_kiro_command_output("one\ntwo"), "one\ntwo");
 }
 
 #[test]
-fn clean_kiro_command_output_removes_exit_code_lines() {
+fn clean_kiro_command_output_drops_exit_code_lines() {
     assert_eq!(clean_kiro_command_output("Exit Code: 0\nresult"), "result");
     assert_eq!(clean_kiro_command_output("result\nExit code: 2"), "result");
-}
-
-#[test]
-fn clean_kiro_command_output_trims_blank_edges() {
-    assert_eq!(clean_kiro_command_output("\n\n  text\n\n\n"), "  text");
-}
-
-#[test]
-fn clean_kiro_command_output_keeps_inner_blank_lines() {
-    assert_eq!(clean_kiro_command_output("a\n\nb"), "a\n\nb");
-}
-
-#[test]
-fn clean_kiro_command_output_empty_stays_empty() {
     assert_eq!(clean_kiro_command_output(""), "");
     assert_eq!(clean_kiro_command_output("\n\n"), "");
 }
 
 #[test]
-fn clean_kiro_command_output_plain_text_unchanged() {
-    assert_eq!(clean_kiro_command_output("one\ntwo"), "one\ntwo");
-}
-
-#[test]
-fn kiro_exit_code_reads_camel_case() {
-    let mut tool = blank_tool(ToolKind::Execute, ToolCallStatus::Failed);
-    tool.raw_output = Some(json!({"exitCode": 3}));
-    assert_eq!(kiro_exit_code(&tool), Some(3));
-}
-
-#[test]
-fn kiro_exit_code_reads_snake_case() {
-    let mut tool = blank_tool(ToolKind::Execute, ToolCallStatus::Failed);
-    tool.raw_output = Some(json!({"exit_code": 2}));
-    assert_eq!(kiro_exit_code(&tool), Some(2));
+fn kiro_exit_code_reads_both_spellings() {
+    for case @ (input, expected) in [("exitCode", 3), ("exit_code", 2)] {
+        let mut tool = blank_tool(ToolKind::Execute, ToolCallStatus::Failed);
+        tool.raw_output = Some(json!({input: expected}));
+        assert_eq!(kiro_exit_code(&tool), Some(expected), "{case:?}");
+    }
 }
 
 #[test]
@@ -311,26 +268,26 @@ fn kiro_exit_code_missing_raw_output_is_none() {
 }
 
 #[test]
-fn extract_kiro_file_content_reads_tagged_body() {
+fn extract_kiro_file_content_reads_the_tagged_body() {
     assert_eq!(
         extract_kiro_file_content("prefix <content>hello\nworld</content> suffix").as_deref(),
         Some("hello\nworld")
     );
-}
-
-#[test]
-fn extract_kiro_file_content_trims_crlf_edges() {
     assert_eq!(
         extract_kiro_file_content("<content>\r\nline\r\n</content>").as_deref(),
         Some("line")
     );
-}
-
-#[test]
-fn extract_kiro_file_content_without_close_takes_rest() {
     assert_eq!(
         extract_kiro_file_content("x<content>rest of text").as_deref(),
         Some("rest of text")
+    );
+    assert_eq!(
+        extract_kiro_file_content("<content></content>").as_deref(),
+        Some("")
+    );
+    assert_eq!(
+        extract_kiro_file_content("<content>строка 1\nстрока 2</content>").as_deref(),
+        Some("строка 1\nстрока 2")
     );
 }
 
@@ -340,26 +297,15 @@ fn extract_kiro_file_content_without_open_is_none() {
 }
 
 #[test]
-fn extract_kiro_file_content_empty_tag_is_empty_string() {
-    assert_eq!(
-        extract_kiro_file_content("<content></content>").as_deref(),
-        Some("")
-    );
-}
-
-#[test]
-fn extract_kiro_file_content_keeps_unicode() {
-    assert_eq!(
-        extract_kiro_file_content("<content>строка 1\nстрока 2</content>").as_deref(),
-        Some("строка 1\nстрока 2")
-    );
-}
-
-#[test]
-fn kiro_read_lines_extracts_content_from_object_message() {
-    let mut tool = blank_tool(ToolKind::Read, ToolCallStatus::Completed);
-    tool.raw_output = Some(json!({"message": "<content>a\nb</content>"}));
-    assert_eq!(kiro_read_lines(&tool), ["a", "b"]);
+fn kiro_read_lines_reads_object_outputs() {
+    for (field, output, first, second) in [
+        ("message", "<content>a\nb</content>", "a", "b"),
+        ("output", "line1\nline2", "line1", "line2"),
+    ] {
+        let mut tool = blank_tool(ToolKind::Read, ToolCallStatus::Completed);
+        tool.raw_output = Some(json!({field: output}));
+        assert_eq!(kiro_read_lines(&tool), [first, second], "{field:?}");
+    }
 }
 
 #[test]
@@ -399,89 +345,58 @@ fn kiro_read_lines_prefers_content_tag_over_plain() {
 }
 
 #[test]
-fn kiro_read_lines_object_output_key() {
-    let mut tool = blank_tool(ToolKind::Read, ToolCallStatus::Completed);
-    tool.raw_output = Some(json!({"output": "line1\nline2"}));
-    assert_eq!(kiro_read_lines(&tool), ["line1", "line2"]);
-}
-
-#[test]
-fn kiro_file_name_reads_plain_path() {
+fn kiro_file_name_reads_paths_and_uris() {
     assert_eq!(kiro_file_name("/a/b/main.rs"), "main.rs");
-}
-
-#[test]
-fn kiro_file_name_strips_file_uri() {
     assert_eq!(kiro_file_name("file:///a/b/lib.rs"), "lib.rs");
-}
-
-#[test]
-fn kiro_file_name_strips_query_and_fragment() {
     assert_eq!(kiro_file_name("/a/b/notes.md?x=1#top"), "notes.md");
-}
-
-#[test]
-fn kiro_file_name_handles_trailing_separator() {
     assert_eq!(kiro_file_name("/a/b/folder/"), "folder");
-}
-
-#[test]
-fn kiro_file_name_handles_windows_separator() {
     assert_eq!(kiro_file_name(r"C:\code\app\main.rs"), "main.rs");
-}
-
-#[test]
-fn kiro_file_name_root_trims_to_empty() {
     assert_eq!(kiro_file_name("/"), "");
-}
-
-#[test]
-fn kiro_file_name_unicode() {
     assert_eq!(kiro_file_name("/док/файл.md"), "файл.md");
-}
-
-#[test]
-fn kiro_file_name_empty_is_empty() {
     assert_eq!(kiro_file_name(""), "");
 }
 
 #[test]
-fn kiro_range_summary_offset_and_limit() {
+fn kiro_range_summary_names_the_range() {
     assert_eq!(
         kiro_range_summary(&json!({"offset": 10, "limit": 5})).as_deref(),
         Some("lines 10-14")
     );
+    assert_eq!(
+        kiro_range_summary(&json!({"offset": 2, "limit": 0})).as_deref(),
+        Some("from line 2")
+    );
+    assert_eq!(
+        kiro_range_summary(&json!({"offset": 0, "limit": 3})).as_deref(),
+        Some("lines 1-3")
+    );
+    assert_eq!(
+        kiro_range_summary(&json!({"offset": 0, "limit": 0})).as_deref(),
+        Some("from line 1")
+    );
+    assert_eq!(
+        kiro_range_summary(&json!({"offset": 4, "limit": 2})).as_deref(),
+        Some("lines 4-5")
+    );
 }
 
 #[test]
-fn kiro_range_summary_offset_only() {
+fn kiro_range_summary_words_offset_and_limit() {
     assert_eq!(
         kiro_range_summary(&json!({"offset": 3})).as_deref(),
         Some("from line 3")
     );
-}
-
-#[test]
-fn kiro_range_summary_limit_one_is_singular() {
     assert_eq!(
         kiro_range_summary(&json!({"limit": 1})).as_deref(),
         Some("1 line")
     );
-}
-
-#[test]
-fn kiro_range_summary_limit_many_is_plural() {
     assert_eq!(
         kiro_range_summary(&json!({"limit": 4})).as_deref(),
         Some("4 lines")
     );
-}
-
-#[test]
-fn kiro_range_summary_zero_limit_with_offset_uses_from_line() {
     assert_eq!(
-        kiro_range_summary(&json!({"offset": 2, "limit": 0})).as_deref(),
-        Some("from line 2")
+        kiro_range_summary(&json!({"offset": 0})).as_deref(),
+        Some("from line 1")
     );
 }
 
@@ -499,17 +414,9 @@ fn kiro_range_summary_saturates_large_offset() {
 }
 
 #[test]
-fn kiro_line_count_summary_zero() {
+fn kiro_line_count_summary_counts_lines() {
     assert_eq!(kiro_line_count_summary(0).as_ref(), "0 lines");
-}
-
-#[test]
-fn kiro_line_count_summary_one() {
     assert_eq!(kiro_line_count_summary(1).as_ref(), "1 line");
-}
-
-#[test]
-fn kiro_line_count_summary_many() {
     assert_eq!(kiro_line_count_summary(25).as_ref(), "25 lines");
 }
 
@@ -814,12 +721,8 @@ fn kiro_tool_has_details_write_with_diff_is_true() {
 }
 
 #[test]
-fn kiro_number_negative_integer_falls_back_to_later_key() {
+fn kiro_number_skips_negative_values() {
     assert_eq!(kiro_number(&json!({"a": -1, "b": 5}), &["a", "b"]), Some(5));
-}
-
-#[test]
-fn kiro_number_negative_float_falls_back_to_later_key() {
     assert_eq!(
         kiro_number(&json!({"a": -1.5, "b": 7}), &["a", "b"]),
         Some(7)
@@ -829,30 +732,6 @@ fn kiro_number_negative_float_falls_back_to_later_key() {
 #[test]
 fn kiro_number_negative_integer_without_fallback_is_none() {
     assert_eq!(kiro_number(&json!({"a": -1}), &["a"]), None);
-}
-
-#[test]
-fn kiro_range_summary_offset_zero_limit_starts_at_line_one() {
-    assert_eq!(
-        kiro_range_summary(&json!({"offset": 0, "limit": 3})).as_deref(),
-        Some("lines 1-3")
-    );
-}
-
-#[test]
-fn kiro_range_summary_offset_zero_without_limit_starts_at_line_one() {
-    assert_eq!(
-        kiro_range_summary(&json!({"offset": 0})).as_deref(),
-        Some("from line 1")
-    );
-}
-
-#[test]
-fn kiro_range_summary_offset_zero_with_zero_limit_starts_at_line_one() {
-    assert_eq!(
-        kiro_range_summary(&json!({"offset": 0, "limit": 0})).as_deref(),
-        Some("from line 1")
-    );
 }
 
 #[test]
@@ -878,14 +757,6 @@ fn kiro_tool_view_offset_zero_summary_matches_numbered_lines() {
     let view = kiro_tool_view(&tool).expect("a read view");
     assert_eq!(view.line_start, 1);
     assert_eq!(view.summary.as_deref(), Some("lines 1-2"));
-}
-
-#[test]
-fn kiro_range_summary_positive_offset_is_unchanged() {
-    assert_eq!(
-        kiro_range_summary(&json!({"offset": 4, "limit": 2})).as_deref(),
-        Some("lines 4-5")
-    );
 }
 
 #[test]

@@ -2998,27 +2998,6 @@ fn rows_is_filtering_accepts_query_text() {
     assert!(rows::is_filtering("//"));
 }
 
-#[test]
-fn worktree_prefill_for_local_branch() {
-    let prefill = ref_menu::worktree_prefill(&crate::branch_refs::RefTarget::local("topic"));
-    assert_eq!(
-        prefill.mode,
-        Some(git_ui_core::worktree_dialog::BranchMode::Existing)
-    );
-    assert_eq!(prefill.git_ref.as_deref(), Some("topic"));
-}
-
-#[test]
-fn worktree_prefill_for_remote_branch() {
-    let prefill =
-        ref_menu::worktree_prefill(&crate::branch_refs::RefTarget::remote("origin/feature/x"));
-    assert_eq!(
-        prefill.mode,
-        Some(git_ui_core::worktree_dialog::BranchMode::Existing)
-    );
-    assert_eq!(prefill.git_ref.as_deref(), Some("origin/feature/x"));
-}
-
 #[gpui::test]
 async fn a_new_worktree_from_a_remote_branch_in_use_locally_starts_from_the_remote(
     cx: &mut TestAppContext,
@@ -3060,16 +3039,6 @@ async fn a_new_worktree_from_a_remote_branch_in_use_locally_starts_from_the_remo
             Some("origin/main")
         );
     });
-}
-
-#[test]
-fn worktree_prefill_for_tag_starts_new_branch() {
-    let prefill = ref_menu::worktree_prefill(&crate::branch_refs::RefTarget::tag("v1.0"));
-    assert_eq!(
-        prefill.mode,
-        Some(git_ui_core::worktree_dialog::BranchMode::New)
-    );
-    assert_eq!(prefill.git_ref.as_deref(), Some("refs/tags/v1.0"));
 }
 
 #[gpui::test]

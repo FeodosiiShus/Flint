@@ -4115,5 +4115,5 @@ Sentence ending file2.rs.
 }
 
 #[cfg(test)]
-#[path = "hover_links_deep_tests.rs"]
-mod hover_links_deep_tests;
+#[path = "hover_links_token_tests.rs"]
+mod hover_links_token_tests;

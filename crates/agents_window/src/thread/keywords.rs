@@ -567,9 +567,11 @@ mod tests {
     }
 
     #[test]
-    fn prose_without_code_or_markup_is_kept_as_is() {
-        let text = "plain ultrathink text";
-        assert_eq!(mask_non_prose(text), text);
+    fn prose_that_only_looks_like_code_is_kept() {
+        for case in ["plain ultrathink text", "    ```\nab"] {
+            let text = case;
+            assert_eq!(mask_non_prose(text), text, "{case:?}");
+        }
     }
 
     #[test]
@@ -610,12 +612,6 @@ mod tests {
             mask_non_prose("```\nnever closed"),
             format!("   \n{}", " ".repeat(12))
         );
-    }
-
-    #[test]
-    fn a_fence_indented_four_spaces_is_not_a_fence() {
-        let text = "    ```\nab";
-        assert_eq!(mask_non_prose(text), text);
     }
 
     #[test]

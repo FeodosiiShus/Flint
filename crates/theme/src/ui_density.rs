@@ -63,3 +63,36 @@ impl From<UiDensity> for String {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn densities_are_named_the_same_in_settings_and_strings() {
+        for density in [
+            UiDensity::Compact,
+            UiDensity::Default,
+            UiDensity::Comfortable,
+        ] {
+            let name = String::from(density);
+            assert_eq!(
+                serde_json::to_value(density).ok(),
+                Some(name.clone().into()),
+                "{name}"
+            );
+            assert_eq!(UiDensity::from(name.clone()), density, "{name}");
+        }
+    }
+
+    #[test]
+    fn unknown_density_names_fall_back_to_the_default() {
+        for name in ["", "spacious", "Compact", " compact"] {
+            assert_eq!(
+                UiDensity::from(name.to_string()),
+                UiDensity::Default,
+                "{name:?}"
+            );
+        }
+    }
+}

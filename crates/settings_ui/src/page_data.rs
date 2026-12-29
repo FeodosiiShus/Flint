@@ -9170,43 +9170,35 @@ mod tests {
 
     #[test]
     fn test_write_vim_helix_mode() {
-        // Enabling vim mode while `vim_mode` and `helix_mode` are not yet set
-        // should only update the `vim_mode` setting.
-        let mut settings = SettingsContent::default();
-        write_vim_mode_inner(&mut settings, Some(true));
-        assert_eq!(settings.vim_mode, Some(true));
-        assert_eq!(settings.helix_mode, None);
-
-        // Enabling helix mode while `vim_mode` and `helix_mode` are not yet set
-        // should only update the `helix_mode` setting.
-        let mut settings = SettingsContent::default();
-        write_helix_mode_inner(&mut settings, Some(true));
-        assert_eq!(settings.helix_mode, Some(true));
-        assert_eq!(settings.vim_mode, None);
-
-        // Disabling helix mode should only touch `helix_mode` setting when
-        // `vim_mode` is not set.
-        write_helix_mode_inner(&mut settings, Some(false));
-        assert_eq!(settings.helix_mode, Some(false));
-        assert_eq!(settings.vim_mode, None);
-
-        // Enabling vim mode should update `vim_mode` but leave `helix_mode`
-        // untouched.
-        write_vim_mode_inner(&mut settings, Some(true));
-        assert_eq!(settings.vim_mode, Some(true));
-        assert_eq!(settings.helix_mode, Some(false));
-
-        // Enabling helix mode should update `helix_mode` and disable
-        // `vim_mode`.
-        write_helix_mode_inner(&mut settings, Some(true));
-        assert_eq!(settings.helix_mode, Some(true));
-        assert_eq!(settings.vim_mode, Some(false));
-
-        // Enabling vim mode should update `vim_mode` and disable
-        // `helix_mode`.
-        write_vim_mode_inner(&mut settings, Some(true));
-        assert_eq!(settings.vim_mode, Some(true));
-        assert_eq!(settings.helix_mode, Some(false));
+        const ON: Option<bool> = Some(true);
+        const OFF: Option<bool> = Some(false);
+        // Turning one mode on turns the other off. Nothing else touches the other.
+        for (vim, helix, write_helix, value, expected) in [
+            (None, None, false, ON, (ON, None)),
+            (None, None, true, ON, (None, ON)),
+            (None, OFF, false, ON, (ON, OFF)),
+            (None, ON, false, ON, (ON, OFF)),
+            (ON, None, true, ON, (OFF, ON)),
+            (None, ON, false, OFF, (OFF, ON)),
+            (ON, None, true, OFF, (ON, OFF)),
+            (ON, ON, false, None, (None, ON)),
+            (ON, ON, true, None, (ON, None)),
+        ] {
+            let mut settings = SettingsContent::default();
+            settings.vim_mode = vim;
+            settings.helix_mode = helix;
+            if write_helix {
+                write_helix_mode_inner(&mut settings, value);
+            } else {
+                write_vim_mode_inner(&mut settings, value);
+            }
+            assert_eq!(
+                (settings.vim_mode, settings.helix_mode),
+                expected,
+                "vim {vim:?}, helix {helix:?}, {} set to {value:?}",
+                if write_helix { "helix" } else { "vim" }
+            );
+        }
     }
 
     #[test]
@@ -9364,5 +9356,5 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "page_data_extra_tests.rs"]
-mod page_data_extra_tests;
+#[path = "page_listing_tests.rs"]
+mod page_listing_tests;

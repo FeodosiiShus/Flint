@@ -1922,4 +1922,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tests_extra;
+mod lookup_tests;

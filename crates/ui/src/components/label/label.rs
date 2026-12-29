@@ -328,10 +328,6 @@ fn parse_backtick_spans(text: &str) -> Option<(SharedString, Vec<Range<usize>>)>
 }
 
 #[cfg(test)]
-#[path = "label_coverage_tests.rs"]
-mod label_coverage_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -379,6 +375,20 @@ mod tests {
         let (text, ranges) = parse_backtick_spans("empty `` span").unwrap();
         assert_eq!(text.as_ref(), "empty  span");
         assert_eq!(ranges, vec![6..6]);
+    }
+
+    #[test]
+    fn test_parse_backtick_spans_ranges_are_byte_offsets_of_the_stripped_text() {
+        for (text, stripped, ranges) in [
+            ("é`ü`", "éü", vec![2..4]),
+            ("🚀`x`", "🚀x", vec![4..5]),
+            ("`a``b`", "ab", vec![0..1, 1..2]),
+            ("`a` `b` `c", "a b c", vec![0..1, 2..3]),
+        ] {
+            let parsed =
+                parse_backtick_spans(text).map(|(stripped, ranges)| (stripped.to_string(), ranges));
+            assert_eq!(parsed, Some((stripped.to_string(), ranges)), "{text:?}");
+        }
     }
 }
 

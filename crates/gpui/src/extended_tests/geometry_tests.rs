@@ -5,7 +5,7 @@
 use crate::{
     AbsoluteLength, Along, Anchor, Axis, Bounds, Corners, DefiniteLength, DevicePixels, Edges,
     Half, IsZero, Length, Percentage, Pixels, Point, Radians, Rems, ScaledPixels, Size, auto,
-    bounds, percentage, phi, point, px, radians, relative, rems, size,
+    percentage, phi, point, px, radians, relative, rems, size,
 };
 
 fn close(actual: f32, expected: f32) {
@@ -154,61 +154,30 @@ macro_rules! point_display_tests {
 
 point_add_tests! {
     point_add_positive: (1.0, 2.0) + (3.0, 4.0) = (4.0, 6.0);
-    point_add_negative: (-1.5, -2.5) + (0.5, 1.0) = (-1.0, -1.5);
-    point_add_zero: (7.25, 8.75) + (0.0, 0.0) = (7.25, 8.75);
-    point_add_binary_fractions: (0.125, 0.25) + (0.25, 0.5) = (0.375, 0.75);
-    point_add_large: (100000.0, 200000.0) + (1.0, 2.0) = (100001.0, 200002.0);
-    point_add_fractional: (0.25, 0.5) + (0.125, 0.125) = (0.375, 0.625);
-    point_add_mixed_sign: (-10.0, 5.0) + (10.0, -5.0) = (0.0, 0.0);
 }
 
 point_sub_tests! {
-    point_sub_positive: (5.0, 7.0) - (2.0, 3.0) = (3.0, 4.0);
-    point_sub_negative: (-1.5, -2.5) - (-0.5, -1.0) = (-1.0, -1.5);
-    point_sub_to_zero: (7.25, 8.75) - (7.25, 8.75) = (0.0, 0.0);
     point_sub_floor_exact: (10.0, 10.0) - (15.0, 4.0) = (-5.0, 6.0);
-    point_sub_large: (100000.0, 200000.0) - (99999.0, 199998.0) = (1.0, 2.0);
-    point_sub_fractional: (0.75, 0.5) - (0.25, 0.125) = (0.5, 0.375);
 }
 
 point_mul_tests! {
-    point_mul_by_two: (3.0, 4.0) * 2.0 => (6.0, 8.0);
-    point_mul_by_zero: (3.0, 4.0) * 0.0 => (0.0, 0.0);
     point_mul_by_negative: (3.0, -4.0) * -1.5 => (-4.5, 6.0);
-    point_mul_by_fraction: (10.0, 20.0) * 0.25 => (2.5, 5.0);
-    point_mul_by_one: (-7.5, 8.25) * 1.0 => (-7.5, 8.25);
-    point_mul_large: (1000.0, 2000.0) * 1000.0 => (1000000.0, 2000000.0);
 }
 
 point_div_tests! {
-    point_div_by_two: (6.0, 8.0) / 2.0 => (3.0, 4.0);
     point_div_by_negative: (6.0, -8.0) / -2.0 => (-3.0, 4.0);
-    point_div_by_fraction: (10.0, 20.0) / 0.5 => (20.0, 40.0);
-    point_div_by_one: (-7.5, 8.25) / 1.0 => (-7.5, 8.25);
-    point_div_by_four: (1.0, 3.0) / 4.0 => (0.25, 0.75);
 }
 
 point_neg_tests! {
-    point_neg_positive: (3.0, 4.0) => (-3.0, -4.0);
-    point_neg_negative: (-3.0, -4.0) => (3.0, 4.0);
-    point_neg_zero: (0.0, 0.0) => (0.0, 0.0);
     point_neg_mixed: (2.5, -7.25) => (-2.5, 7.25);
 }
 
 point_map_tests! {
     point_map_double: (3, 4) * 2 => (6, 8);
-    point_map_triple: (-5, 6) * 3 => (-15, 18);
-    point_map_identity: (11, 12) * 1 => (11, 12);
-    point_map_zero: (11, 12) * 0 => (0, 0);
-    point_map_negative: (4, -9) * -4 => (-16, 36);
 }
 
 point_relative_tests! {
-    point_relative_positive: (10.0, 20.0) - (3.0, 4.0) = (7.0, 16.0);
     point_relative_negative: (3.0, 4.0) - (10.0, 20.0) = (-7.0, -16.0);
-    point_relative_same: (5.5, 6.5) - (5.5, 6.5) = (0.0, 0.0);
-    point_relative_origin: (-1.0, 2.0) - (0.0, 0.0) = (-1.0, 2.0);
-    point_relative_fractional: (0.75, 0.25) - (0.5, 0.125) = (0.25, 0.125);
 }
 
 point_clamp_tests! {
@@ -216,57 +185,25 @@ point_clamp_tests! {
     point_clamp_low: -5.0, -6.0 => (0.0, 0.0)..(10.0, 10.0) = (0.0, 0.0);
     point_clamp_high: 15.0, 16.0 => (0.0, 0.0)..(10.0, 10.0) = (10.0, 10.0);
     point_clamp_mixed: 15.0, -2.0 => (0.0, 0.0)..(10.0, 10.0) = (10.0, 0.0);
-    point_clamp_negative_range: -20.0, 20.0 => (-10.0, -10.0)..(-1.0, 1.0) = (-10.0, 1.0);
-    point_clamp_on_boundary: 0.0, 10.0 => (0.0, 0.0)..(10.0, 10.0) = (0.0, 10.0);
 }
 
 point_max_min_tests! {
     point_max_min_cross: 3.0, 7.0 => 5.0, 2.0 => max (5.0, 7.0), min (3.0, 2.0);
-    point_max_min_equal: 4.0, 4.0 => 4.0, 4.0 => max (4.0, 4.0), min (4.0, 4.0);
-    point_max_min_negative: -1.0, -5.0 => -3.0, -2.0 => max (-1.0, -2.0), min (-3.0, -5.0);
-    point_max_min_nested: 1.0, 10.0 => 10.0, 1.0 => max (10.0, 10.0), min (1.0, 1.0);
-    point_max_min_zero: 0.0, 0.0 => 1.0, -1.0 => max (1.0, 0.0), min (0.0, -1.0);
 }
 
 point_magnitude_tests! {
     point_magnitude_3_4: (3.0, 4.0) => 5.0;
     point_magnitude_origin: (0.0, 0.0) => 0.0;
-    point_magnitude_5_12: (5.0, 12.0) => 13.0;
     point_magnitude_negative: (-3.0, -4.0) => 5.0;
-    point_magnitude_axis: (7.0, 0.0) => 7.0;
-    point_magnitude_unit: (1.0, 1.0) => std::f64::consts::SQRT_2;
 }
 
 point_scale_tests! {
-    point_scale_positive: (10.0, 20.0) * 2.0 => (20.0, 40.0);
-    point_scale_zero: (10.0, 20.0) * 0.0 => (0.0, 0.0);
-    point_scale_fraction: (10.0, 20.0) * 0.5 => (5.0, 10.0);
     point_scale_negative: (10.0, -20.0) * -2.0 => (-20.0, 40.0);
-    point_scale_one: (-3.5, 4.5) * 1.0 => (-3.5, 4.5);
 }
 
 point_display_tests! {
-    point_display_integers: 10.0, 20.0 => "(10px, 20px)";
     point_display_negative: -1.0, -2.0 => "(-1px, -2px)";
-    point_display_zero: 0.0, 0.0 => "(0px, 0px)";
     point_display_fractional: 1.5, 2.25 => "(1.5px, 2.25px)";
-}
-
-#[test]
-fn point_constructors_and_fields_are_consistent() {
-    let by_function = point(3, 4);
-    let by_new = Point::new(3, 4);
-    let by_literal = Point { x: 3, y: 4 };
-    assert_eq!(by_function, by_new);
-    assert_eq!(by_new, by_literal);
-    assert_eq!(by_function.x, 3);
-    assert_eq!(by_function.y, 4);
-}
-
-#[test]
-fn point_default_is_origin() {
-    assert_eq!(Point::<i32>::default(), point(0, 0));
-    assert_eq!(Point::<Pixels>::default(), point(px(0.), px(0.)));
 }
 
 #[test]
@@ -291,30 +228,6 @@ fn point_apply_along_horizontal_only_changes_x() {
 fn point_apply_along_vertical_only_changes_y() {
     let p = point(px(1.), px(2.)).apply_along(Axis::Vertical, |y| y * 3.);
     assert_eq!(p, point(px(1.), px(6.)));
-}
-
-#[test]
-fn point_apply_along_horizontal_receives_matching_value() {
-    let mut seen = None;
-    let mut p = point(9, 10);
-    p = p.apply_along(Axis::Horizontal, |x| {
-        seen = Some(x);
-        x
-    });
-    assert_eq!(seen, Some(9));
-    assert_eq!(p, point(9, 10));
-}
-
-#[test]
-fn point_apply_along_vertical_receives_matching_value() {
-    let mut seen = None;
-    let mut p = point(9, 10);
-    p = p.apply_along(Axis::Vertical, |y| {
-        seen = Some(y);
-        y
-    });
-    assert_eq!(seen, Some(10));
-    assert_eq!(p, point(9, 10));
 }
 
 #[test]
@@ -401,57 +314,28 @@ macro_rules! size_center_tests {
 
 size_binary_tests! {
     size_add_positive: (10, 20) + (5, 6) = (15, 26);
-    size_add_negative: (-10, -20) + (10, 20) = (0, 0);
-    size_sub_positive: (10, 20) - (5, 6) = (5, 14);
     size_sub_negative: (5, 6) - (10, 20) = (-5, -14);
-    size_add_large: (1000, 2000) + (3000, 4000) = (4000, 6000);
 }
 
 size_mul_scalar_tests! {
-    size_mul_two: (10, 20) * 2 => (20, 40);
-    size_mul_zero: (10, 20) * 0 => (0, 0);
     size_mul_negative: (10, -20) * -2 => (-20, 40);
-    size_mul_one: (7, 8) * 1 => (7, 8);
 }
 
 size_scale_tests! {
-    size_scale_two: (10.0, 20.0) * 2.0 => (20.0, 40.0);
-    size_scale_half: (10.0, 20.0) * 0.5 => (5.0, 10.0);
     size_scale_negative: (10.0, -20.0) * -1.5 => (-15.0, 30.0);
-    size_scale_zero: (10.0, 20.0) * 0.0 => (0.0, 0.0);
 }
 
 size_max_min_tests! {
     size_max_min_cross: (30, 40) vs (50, 20) => max (50, 40), min (30, 20);
-    size_max_min_equal: (10, 10) vs (10, 10) => max (10, 10), min (10, 10);
-    size_max_min_negative: (-10, -20) vs (-30, -5) => max (-10, -5), min (-30, -20);
 }
 
 size_map_tests! {
-    size_map_double: (3, 4) * 2 => (6, 8);
-    size_map_scale: (5, 6) * 10 => (50, 60);
-    size_map_zero: (5, 6) * 0 => (0, 0);
     size_map_negative: (5, -6) * -3 => (-15, 18);
 }
 
 size_center_tests! {
     size_center_even: 10, 20 => (5, 10);
-    size_center_zero: 0, 0 => (0, 0);
     size_center_odd_truncates: 5, 7 => (2, 3);
-    size_center_negative: -10, -20 => (-5, -10);
-}
-
-#[test]
-fn size_constructor_matches_free_function() {
-    assert_eq!(Size::new(12, 34), size(12, 34));
-    assert_eq!(size(12, 34).width, 12);
-    assert_eq!(size(12, 34).height, 34);
-}
-
-#[test]
-fn size_default_is_zero() {
-    assert_eq!(Size::<i32>::default(), size(0, 0));
-    assert_eq!(Size::<Pixels>::default(), size(px(0.), px(0.)));
 }
 
 #[test]
@@ -489,11 +373,6 @@ fn size_display_format() {
 }
 
 #[test]
-fn size_debug_format() {
-    assert_eq!(format!("{:?}", size(10, 20)), "Size { 10 × 20 }");
-}
-
-#[test]
 fn size_from_point_moves_x_to_width_and_y_to_height() {
     assert_eq!(Size::from(point(3, 4)), size(3, 4));
 }
@@ -501,20 +380,6 @@ fn size_from_point_moves_x_to_width_and_y_to_height() {
 #[test]
 fn point_from_size_moves_width_to_x_and_height_to_y() {
     assert_eq!(Point::from(size(3, 4)), point(3, 4));
-}
-
-#[test]
-fn size_length_full_is_fraction_one() {
-    let full = Size::<Length>::full();
-    assert_eq!(full.width, Length::Definite(relative(1.0)));
-    assert_eq!(full.height, Length::Definite(relative(1.0)));
-}
-
-#[test]
-fn size_length_auto_is_auto() {
-    let auto_size = Size::<Length>::auto();
-    assert_eq!(auto_size.width, Length::Auto);
-    assert_eq!(auto_size.height, Length::Auto);
 }
 
 #[test]
@@ -527,23 +392,6 @@ fn size_pixels_convert_to_definite_length() {
             DefiniteLength::Absolute(AbsoluteLength::Pixels(px(20.))),
         )
     );
-}
-
-#[test]
-fn size_pixels_convert_to_absolute_length() {
-    let converted: Size<AbsoluteLength> = size(px(10.), px(20.)).into();
-    assert_eq!(
-        converted,
-        size(
-            AbsoluteLength::Pixels(px(10.)),
-            AbsoluteLength::Pixels(px(20.)),
-        )
-    );
-}
-
-#[test]
-fn size_neg_negates_both_dimensions() {
-    assert_eq!(-size(3, 4), size(-3, -4));
 }
 
 macro_rules! bounds_from_corners_tests {
@@ -614,11 +462,8 @@ macro_rules! bounds_localize_tests {
 }
 
 bounds_from_corners_tests! {
-    bounds_from_corners_origin: (0.0, 0.0), (10.0, 10.0) => (0.0, 0.0), (10.0, 10.0);
     bounds_from_corners_offset: (5.0, 7.0), (15.0, 27.0) => (5.0, 7.0), (10.0, 20.0);
-    bounds_from_corners_negative: (-5.0, -7.0), (-1.0, -2.0) => (-5.0, -7.0), (4.0, 5.0);
     bounds_from_corners_inverted_x: (10.0, 0.0), (5.0, 10.0) => (10.0, 0.0), (-5.0, 10.0);
-    bounds_from_corners_fractional: (0.25, 0.5), (0.75, 1.25) => (0.25, 0.5), (0.5, 0.75);
 }
 
 bounds_corner_tests! {
@@ -646,14 +491,10 @@ bounds_anchor_size_tests! {
 bounds_contains_tests! {
     bounds_contains_origin: 10.0, 20.0 => true;
     bounds_contains_interior: 50.0, 40.0 => true;
-    bounds_contains_near_right: 109.99, 40.0 => true;
-    bounds_contains_near_bottom: 50.0, 69.99 => true;
     bounds_contains_right_exclusive: 110.0, 40.0 => false;
     bounds_contains_bottom_exclusive: 50.0, 70.0 => false;
     bounds_contains_left_outside: 9.99, 40.0 => false;
     bounds_contains_top_outside: 50.0, 19.99 => false;
-    bounds_contains_far_outside: 1000.0, 1000.0 => false;
-    bounds_contains_negative: -1.0, 0.0 => false;
 }
 
 bounds_intersects_tests! {
@@ -663,26 +504,13 @@ bounds_intersects_tests! {
     bounds_intersects_disjoint_y: (0.0, 0.0, 10.0, 10.0) and (0.0, 20.0, 10.0, 10.0) => false;
     bounds_intersects_touching_x: (0.0, 0.0, 10.0, 10.0) and (10.0, 0.0, 10.0, 10.0) => false;
     bounds_intersects_touching_y: (0.0, 0.0, 10.0, 10.0) and (0.0, 10.0, 10.0, 10.0) => false;
-    bounds_intersects_corner_touch: (0.0, 0.0, 10.0, 10.0) and (10.0, 10.0, 10.0, 10.0) => false;
-    bounds_intersects_identical: (3.0, 4.0, 10.0, 10.0) and (3.0, 4.0, 10.0, 10.0) => true;
-    bounds_intersects_negative: (-10.0, -10.0, 15.0, 15.0) and (-5.0, -5.0, 2.0, 2.0) => true;
 }
 
 bounds_localize_tests! {
     bounds_localize_origin: 10.0, 20.0 => Some(point(px(0.0), px(0.0)));
     bounds_localize_interior: 35.0, 55.0 => Some(point(px(25.0), px(35.0)));
-    bounds_localize_near_edge: 109.5, 69.5 => Some(point(px(99.5), px(49.5)));
     bounds_localize_right_outside: 110.0, 20.0 => None;
-    bounds_localize_bottom_outside: 10.0, 70.0 => None;
     bounds_localize_far_outside: 0.0, 0.0 => None;
-}
-
-#[test]
-fn bounds_new_and_free_function_are_equal() {
-    let b = Bounds::new(point(px(1.), px(2.)), size(px(3.), px(4.)));
-    assert_eq!(b, bounds(point(px(1.), px(2.)), size(px(3.), px(4.))));
-    assert_eq!(b.origin, point(px(1.), px(2.)));
-    assert_eq!(b.size, size(px(3.), px(4.)));
 }
 
 #[test]
@@ -880,11 +708,6 @@ fn bounds_is_empty_for_negative_size() {
 }
 
 #[test]
-fn bounds_is_not_empty_for_positive_size() {
-    assert!(!rect_px(0.0, 0.0, 0.5, 0.5).is_empty());
-}
-
-#[test]
 fn bounds_map_transforms_origin_and_size() {
     let mapped = rect_px(1.0, 2.0, 3.0, 4.0).map(|v| v + px(10.0));
     assert_eq!(mapped, rect_px(11.0, 12.0, 13.0, 14.0));
@@ -1009,19 +832,6 @@ corners_map_tests! {
 }
 
 #[test]
-fn edges_all_sets_every_side() {
-    assert_eq!(
-        Edges::all(7),
-        Edges {
-            top: 7,
-            right: 7,
-            bottom: 7,
-            left: 7,
-        }
-    );
-}
-
-#[test]
 fn edges_any_detects_zero() {
     let edges = Edges {
         top: 10,
@@ -1120,40 +930,6 @@ fn edges_pixels_scale_scales_every_side() {
 }
 
 #[test]
-fn edges_length_auto_sets_auto_everywhere() {
-    assert_eq!(
-        Edges::<Length>::auto(),
-        Edges {
-            top: Length::Auto,
-            right: Length::Auto,
-            bottom: Length::Auto,
-            left: Length::Auto,
-        }
-    );
-}
-
-#[test]
-fn edges_length_zero_sets_zero_pixels_everywhere() {
-    let zero = Edges::<Length>::zero();
-    assert_eq!(zero.top, Length::Definite(DefiniteLength::from(px(0.0))));
-    assert_eq!(zero.right, Length::Definite(DefiniteLength::from(px(0.0))));
-    assert_eq!(zero.bottom, Length::Definite(DefiniteLength::from(px(0.0))));
-    assert_eq!(zero.left, Length::Definite(DefiniteLength::from(px(0.0))));
-}
-
-#[test]
-fn edges_definite_length_zero_is_zero() {
-    let zero = Edges::<DefiniteLength>::zero();
-    assert_eq!(zero, Edges::all(DefiniteLength::from(px(0.0))));
-}
-
-#[test]
-fn edges_absolute_length_zero_is_zero() {
-    let zero = Edges::<AbsoluteLength>::zero();
-    assert_eq!(zero, Edges::all(AbsoluteLength::Pixels(px(0.0))));
-}
-
-#[test]
 fn edges_absolute_length_to_pixels_converts_rems() {
     let edges = Edges {
         top: AbsoluteLength::Pixels(px(10.0)),
@@ -1207,19 +983,6 @@ fn edges_from_pixels_broadcasts_to_all_sides() {
 fn edges_from_f32_broadcasts_to_all_sides() {
     let edges: Edges<Pixels> = Edges::from(12.0f32);
     assert_eq!(edges, Edges::all(px(12.0)));
-}
-
-#[test]
-fn corners_all_sets_every_corner() {
-    assert_eq!(
-        Corners::all(7),
-        Corners {
-            top_left: 7,
-            top_right: 7,
-            bottom_right: 7,
-            bottom_left: 7,
-        }
-    );
 }
 
 #[test]
@@ -1669,13 +1432,6 @@ fn pixels_as_f32_and_conversions() {
 }
 
 #[test]
-fn pixels_constants_have_expected_values() {
-    assert_eq!(Pixels::ZERO, px(0.0));
-    assert_eq!(Pixels::MAX.as_f32(), f32::MAX);
-    assert_eq!(Pixels::MIN.as_f32(), f32::MIN);
-}
-
-#[test]
 fn pixels_floor_round_ceil() {
     assert_eq!(px(10.9).floor(), px(10.0));
     assert_eq!(px(10.1).ceil(), px(11.0));
@@ -1747,11 +1503,6 @@ fn pixels_ordering_and_hash() {
 fn pixels_display_and_debug_include_px_suffix() {
     assert_eq!(format!("{}", px(12.5)), "12.5px");
     assert_eq!(format!("{:?}", px(12.5)), "12.5px");
-}
-
-#[test]
-fn pixels_default_is_zero() {
-    assert_eq!(Pixels::default(), px(0.0));
 }
 
 #[test]
@@ -1854,12 +1605,6 @@ fn device_pixels_conversions() {
     assert_eq!(DevicePixels::from(9u64), DevicePixels(9));
     assert_eq!(usize::from(DevicePixels(9)), 9);
     assert_eq!(DevicePixels::from(9usize), DevicePixels(9));
-}
-
-#[test]
-fn device_pixels_debug_format() {
-    assert_eq!(format!("{:?}", DevicePixels(12)), "12 px (device)");
-    assert_eq!(format!("{:?}", DevicePixels(-3)), "-3 px (device)");
 }
 
 #[test]

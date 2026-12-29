@@ -358,6 +358,78 @@ mod tests {
         assert_eq!(tabstops(&snippet), &[vec![4..4], vec![7..7]]);
     }
 
+    #[test]
+    fn test_snippet_edge_cases() {
+        let cases: &[(&str, &str, &[&[Range<isize>]])] = &[
+            ("", "", &[&[0..0]]),
+            ("a$0b$1c", "abc", &[&[2..2], &[1..1]]),
+            ("a${1:}b", "ab", &[&[1..1], &[2..2]]),
+            ("a${1:${1:nested}}b", "anestedb", &[&[1..7, 1..7], &[8..8]]),
+            ("a}b", "a}b", &[&[3..3]]),
+            ("a\\", "a\\", &[&[2..2]]),
+            (r"${1:a\}b}", "a}b", &[&[0..3], &[3..3]]),
+            (r"${1:\$HOME}", "$HOME", &[&[0..5], &[5..5]]),
+            ("${1:a:b|c,d}", "a:b|c,d", &[&[0..7], &[7..7]]),
+        ];
+        for (source, text, ranges) in cases {
+            let snippet = Snippet::parse(source).unwrap();
+            assert_eq!(snippet.text, *text, "{source:?}");
+            assert_eq!(tabstops(&snippet), *ranges, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_snippet_choice_edge_cases() {
+        let cases: &[(&str, &[&str])] = &[
+            ("${1|only|}", &["only"]),
+            ("${1|é,ü|}", &["é", "ü"]),
+            (r"${1|a$b,c|}", &["a$b", "c"]),
+            ("${1|one,,three|}", &["one", "", "three"]),
+        ];
+        for (source, choices) in cases {
+            let snippet = Snippet::parse(source).unwrap();
+            assert_eq!(snippet.text, choices[0], "{source:?}");
+            let end = snippet.text.len() as isize;
+            assert_eq!(
+                tabstops(&snippet),
+                &[vec![0..end], vec![end..end]],
+                "{source:?}"
+            );
+            let found = snippet.tabstops[0].choices.clone().unwrap();
+            assert_eq!(found, *choices, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn test_snippet_rejects_malformed_input() {
+        let cases = [
+            ("$", "expected an integer"),
+            ("$ ", "expected an integer"),
+            ("$word", "expected an integer"),
+            ("${}", "expected an integer"),
+            ("${-1}", "expected an integer"),
+            ("${x:value}", "expected an integer"),
+            ("${1:${x}}", "expected an integer"),
+            ("$1${", "expected an integer"),
+            (
+                "$999999999999999999999999999999999999999",
+                "number too large",
+            ),
+            ("${1", "expected a closing brace"),
+            ("${1:", "expected a closing brace"),
+            ("${1:value", "expected a closing brace"),
+            ("${1:${2:x}", "expected a closing brace"),
+            ("${1|a,b|", "expected a closing brace"),
+            ("${1|a,b|tail}", "expected a closing brace"),
+            ("${1|a,b", "closing pipe-character"),
+            ("${1|a,b}", "closing pipe-character"),
+        ];
+        for (source, reason) in cases {
+            let error = format!("{:#}", Snippet::parse(source).unwrap_err());
+            assert!(error.contains(reason), "{source:?}: {error}");
+        }
+    }
+
     fn tabstops(snippet: &Snippet) -> Vec<Vec<Range<isize>>> {
         snippet.tabstops.iter().map(|t| t.ranges.to_vec()).collect()
     }

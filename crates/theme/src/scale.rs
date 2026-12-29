@@ -296,3 +296,69 @@ impl ColorScaleSet {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, hsla};
+
+    use super::*;
+    use crate::default_color_scales;
+
+    fn scale(saturation: f32) -> ColorScale {
+        (1..=12)
+            .map(|index| hsla(index as f32 / 12., saturation, 0.5, 1.))
+            .collect()
+    }
+
+    #[test]
+    fn numbered_steps_are_one_based() {
+        let scale = scale(0.5);
+        let numbered = [
+            scale.step_1(),
+            scale.step_2(),
+            scale.step_3(),
+            scale.step_4(),
+            scale.step_5(),
+            scale.step_6(),
+            scale.step_7(),
+            scale.step_8(),
+            scale.step_9(),
+            scale.step_10(),
+            scale.step_11(),
+            scale.step_12(),
+        ];
+        for (index, (step, color)) in ColorScaleStep::ALL.into_iter().zip(numbered).enumerate() {
+            let expected = hsla((index + 1) as f32 / 12., 0.5, 0.5, 1.);
+            assert_eq!(color, expected, "step {}", index + 1);
+            assert_eq!(scale.step(step), expected, "step {}", index + 1);
+        }
+    }
+
+    #[test]
+    fn every_default_scale_parses() {
+        for set in default_color_scales() {
+            for step in ColorScaleStep::ALL {
+                for scale in [set.light(), set.light_alpha(), set.dark(), set.dark_alpha()] {
+                    scale.step(step);
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_scale_set_follows_the_appearance_of_the_theme(cx: &mut TestAppContext) {
+        let set = ColorScaleSet::new("Set", scale(0.1), scale(0.2), scale(0.3), scale(0.4));
+        cx.update(|cx| {
+            crate::init(crate::LoadThemes::JustBase, cx);
+            let step = ColorScaleStep::TWO;
+            assert_eq!(set.step(cx, step), set.dark().step(step));
+            assert_eq!(set.step_alpha(cx, step), set.dark_alpha().step(step));
+
+            let mut light = (**cx.theme()).clone();
+            light.appearance = Appearance::Light;
+            crate::GlobalTheme::update_theme(cx, std::sync::Arc::new(light));
+            assert_eq!(set.step(cx, step), set.light().step(step));
+            assert_eq!(set.step_alpha(cx, step), set.light_alpha().step(step));
+        });
+    }
+}

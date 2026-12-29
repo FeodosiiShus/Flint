@@ -3609,8 +3609,8 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "hover_popover_deep_tests.rs"]
-mod hover_popover_deep_tests;
+#[path = "hover_popover_fragment_tests.rs"]
+mod hover_popover_fragment_tests;
 
 #[cfg(test)]
 #[path = "hover_popover_scroll_tests.rs"]

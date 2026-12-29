@@ -1307,4 +1307,4 @@ impl PickerDelegate for SearchEverywhereDelegate {
 }
 
 #[cfg(test)]
-mod extra_tests;
+mod command_order_tests;

@@ -61,5 +61,37 @@ impl CornerSolver {
 }
 
 #[cfg(test)]
-#[path = "corner_solver_deep_tests.rs"]
-mod corner_solver_deep_tests;
+mod tests {
+    use super::*;
+
+    use gpui::px;
+
+    #[test]
+    fn inner_corner_radius_subtracts_the_parent_inset_and_never_goes_negative() {
+        for (radius, border, padding, self_border, expected) in [
+            (16., 1., 4., 0., 11.),
+            (16., 1., 4., 2., 13.),
+            (8., 1., 10., 0., 0.),
+            (12., 0., 12., 3., 3.),
+        ] {
+            assert_eq!(
+                inner_corner_radius(px(radius), px(border), px(padding), px(self_border)),
+                px(expected),
+                "{radius} {border} {padding} {self_border}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_nesting_level_loses_the_insets_of_the_levels_above() {
+        let solver = CornerSolver::new(px(24.), px(1.), px(3.))
+            .add_child(px(2.), px(4.))
+            .add_child(px(10.), px(10.))
+            .add_child(px(0.), px(0.));
+        for (level, expected) in [(0, 20.), (1, 14.), (2, 0.), (3, 0.), (4, 0.)] {
+            assert_eq!(solver.corner_radius(level), px(expected), "level {level}");
+        }
+        let exhausted = CornerSolver::new(px(4.), px(2.), px(4.));
+        assert_eq!(exhausted.corner_radius(0), px(0.));
+    }
+}

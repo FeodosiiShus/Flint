@@ -297,5 +297,4 @@ impl ParentElement for PlatformTitleBar {
 }
 
 #[cfg(test)]
-#[path = "platform_title_bar_deep_tests.rs"]
-mod platform_title_bar_deep_tests;
+mod appearance_tests;

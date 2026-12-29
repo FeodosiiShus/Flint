@@ -344,10 +344,14 @@ fn data_details_win_over_data_message() {
 }
 
 #[test]
-fn error_text_is_trimmed() {
+fn error_messages_are_trimmed_and_keep_unicode() {
     assert_error_messages(&[(
         json!({"message": "  spaced  ", "data": {"details": "  why  "}}),
         "spaced: why",
+    )]);
+    assert_error_messages(&[(
+        json!({"message": "Ошибка", "data": {"details": "нет доступа 🔒"}}),
+        "Ошибка: нет доступа 🔒",
     )]);
 }
 
@@ -382,14 +386,6 @@ fn a_missing_or_empty_message_reads_as_an_error_of_the_agent() {
 }
 
 #[test]
-fn error_messages_keep_unicode() {
-    assert_error_messages(&[(
-        json!({"message": "Ошибка", "data": {"details": "нет доступа 🔒"}}),
-        "Ошибка: нет доступа 🔒",
-    )]);
-}
-
-#[test]
 fn a_long_error_message_is_kept_whole() {
     let details = "d".repeat(10_000);
     let message = error_message(&json!({"message": "m", "data": {"details": details}}));
@@ -410,10 +406,14 @@ fn an_agent_that_said_nothing_just_stopped() {
 }
 
 #[test]
-fn the_closed_reason_quotes_one_line() {
+fn the_closed_reason_quotes_a_line_of_stderr() {
     assert_eq!(
         closed_reason(&stderr(&["only"])),
         "The agent stopped:\nonly"
+    );
+    assert_eq!(
+        closed_reason(&stderr(&["паника: 💥"])),
+        "The agent stopped:\nпаника: 💥"
     );
 }
 
@@ -430,14 +430,6 @@ fn blank_stderr_lines_do_not_count_toward_the_three_kept() {
     assert_eq!(
         closed_reason(&stderr(&["one", "", "two", "  ", "three", ""])),
         "The agent stopped:\none\ntwo\nthree"
-    );
-}
-
-#[test]
-fn the_closed_reason_keeps_unicode() {
-    assert_eq!(
-        closed_reason(&stderr(&["паника: 💥"])),
-        "The agent stopped:\nпаника: 💥"
     );
 }
 
@@ -1191,29 +1183,21 @@ fn acp_ext_routing_extension_request_with_zero_id_is_answered_by_window() {
 }
 
 #[test]
-fn acp_ext_routing_extension_notification_without_params_is_null() {
-    let mut routing = Routing::new();
-    routing.handle(json!({"method": "_kiro.dev/metadata"}));
-    let events = routing.events();
-    assert_eq!(events.len(), 1);
-    assert!(matches!(
-        &events[0],
-        AgentEvent::Extension { method, params }
-            if method == "_kiro.dev/metadata" && params.is_null()
-    ));
-}
-
-#[test]
-fn acp_ext_routing_elicitation_complete_without_params_is_extension() {
-    let mut routing = Routing::new();
-    routing.handle(json!({"method": "elicitation/complete"}));
-    let events = routing.events();
-    assert_eq!(events.len(), 1);
-    assert!(matches!(
-        &events[0],
-        AgentEvent::Extension { method, params }
-            if method == "elicitation/complete" && params.is_null()
-    ));
+fn notifications_without_params_are_routed() {
+    for case in ["_kiro.dev/metadata", "elicitation/complete"] {
+        let mut routing = Routing::new();
+        routing.handle(json!({"method": case}));
+        let events = routing.events();
+        assert_eq!(events.len(), 1, "{case:?}");
+        assert!(
+            matches!(
+                &events[0],
+                AgentEvent::Extension { method, params }
+                    if method == case && params.is_null()
+            ),
+            "{case:?}"
+        );
+    }
 }
 
 #[test]

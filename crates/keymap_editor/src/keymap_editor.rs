@@ -3809,7 +3809,7 @@ mod persistence {
 }
 
 #[cfg(test)]
-mod keymap_editor_extra_tests;
+mod binding_match_tests;
 
 #[cfg(test)]
 mod tests {

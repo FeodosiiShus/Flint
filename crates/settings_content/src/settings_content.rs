@@ -966,7 +966,8 @@ impl std::str::FromStr for DelayMs {
 }
 
 #[cfg(test)]
-mod settings_content_enum_deep_tests;
-
+mod merge_tests;
 #[cfg(test)]
-mod settings_content_behavior_deep_tests;
+mod parsing_tests;
+#[cfg(test)]
+mod value_tests;

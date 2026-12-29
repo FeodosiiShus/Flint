@@ -18,3 +18,19 @@ impl SearchInputWidth {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_search_input_fills_narrow_containers_and_stops_at_its_maximum() {
+        for (container, expected) in [(320., 320.), (1200., 1200.), (1500., 1200.)] {
+            assert_eq!(
+                SearchInputWidth::calc_width(px(container)),
+                px(expected),
+                "container {container}"
+            );
+        }
+    }
+}

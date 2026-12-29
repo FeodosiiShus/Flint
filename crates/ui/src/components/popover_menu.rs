@@ -682,4 +682,4 @@ impl<M: ManagedView> IntoElement for PopoverMenu<M> {
 }
 
 #[cfg(test)]
-mod coverage_tests;
+mod tests;

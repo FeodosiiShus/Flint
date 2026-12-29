@@ -462,44 +462,28 @@ fn omp_thinking_levels_are_the_expected_set() {
 }
 
 #[test]
-fn split_thinking_without_level_leaves_model_whole() {
+fn model_without_a_known_level_stays_whole() {
     assert_eq!(
         omp_module::split_thinking("anthropic/claude-sonnet"),
         ("anthropic/claude-sonnet", None)
     );
-}
-
-#[test]
-fn split_thinking_reads_known_level() {
-    assert_eq!(
-        omp_module::split_thinking("anthropic/claude-sonnet:low"),
-        ("anthropic/claude-sonnet", Some("low"))
-    );
-}
-
-#[test]
-fn split_thinking_reads_auto_level() {
-    assert_eq!(
-        omp_module::split_thinking("openai/gpt:auto"),
-        ("openai/gpt", Some("auto"))
-    );
-}
-
-#[test]
-fn split_thinking_ignores_unknown_suffix() {
     assert_eq!(
         omp_module::split_thinking("provider/model:turbo"),
         ("provider/model:turbo", None)
     );
-}
-
-#[test]
-fn split_thinking_is_case_sensitive() {
     assert_eq!(omp_module::split_thinking("p/m:HIGH"), ("p/m:HIGH", None));
 }
 
 #[test]
-fn split_thinking_uses_last_colon() {
+fn model_level_follows_the_last_colon() {
+    assert_eq!(
+        omp_module::split_thinking("anthropic/claude-sonnet:low"),
+        ("anthropic/claude-sonnet", Some("low"))
+    );
+    assert_eq!(
+        omp_module::split_thinking("openai/gpt:auto"),
+        ("openai/gpt", Some("auto"))
+    );
     assert_eq!(
         omp_module::split_thinking("provider:model:high"),
         ("provider:model", Some("high"))
@@ -567,29 +551,22 @@ fn omp_agent_model_uses_first_file_model() {
 }
 
 #[test]
-fn omp_agent_model_resolves_at_role() {
-    let config = OmpConfig {
-        roles: json!({"smol": "p/small"})
-            .as_object()
-            .cloned()
-            .unwrap_or_default(),
-        ..OmpConfig::default()
-    };
-    let agent = task_agent("scout", &["@smol"]);
-    assert_eq!(config.agent_model(&agent).as_deref(), Some("p/small"));
-}
-
-#[test]
-fn omp_agent_model_falls_back_to_default_role() {
-    let config = OmpConfig {
-        roles: json!({"default": "p/default"})
-            .as_object()
-            .cloned()
-            .unwrap_or_default(),
-        ..OmpConfig::default()
-    };
-    let agent = task_agent("scout", &["@smol"]);
-    assert_eq!(config.agent_model(&agent).as_deref(), Some("p/default"));
+fn omp_agent_model_resolves_roles() {
+    for case @ (input, expected) in [("smol", "p/small"), ("default", "p/default")] {
+        let config = OmpConfig {
+            roles: json!({input: expected})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            ..OmpConfig::default()
+        };
+        let agent = task_agent("scout", &["@smol"]);
+        assert_eq!(
+            config.agent_model(&agent).as_deref(),
+            Some(expected),
+            "{case:?}"
+        );
+    }
 }
 
 #[test]
@@ -615,12 +592,8 @@ fn parse_agent_file_reads_front_matter_fields() {
 }
 
 #[test]
-fn parse_agent_file_requires_opening_fence() {
+fn parse_agent_file_requires_fence_and_name() {
     assert!(omp_module::parse_agent_file("name: scout\n", AgentSource::Bundled).is_none());
-}
-
-#[test]
-fn parse_agent_file_requires_name() {
     assert!(
         omp_module::parse_agent_file("---\ndescription: x\n---\n", AgentSource::Bundled).is_none()
     );
@@ -638,33 +611,27 @@ fn parse_agent_file_unquotes_string_fields() {
 }
 
 #[test]
-fn parse_agent_file_reads_dash_model_list() {
-    let agent = omp_module::parse_agent_file(
-        "---\nname: scout\nmodel:\n  - \"@smol\"\n  - provider/model\n---\n",
-        AgentSource::Bundled,
-    )
-    .expect("an agent");
-    let models = agent
-        .models
-        .iter()
-        .map(|model| model.as_ref())
-        .collect::<Vec<_>>();
-    assert_eq!(models, ["@smol", "provider/model"]);
-}
-
-#[test]
-fn parse_agent_file_reads_inline_bracket_model_list() {
-    let agent = omp_module::parse_agent_file(
-        "---\nname: scout\nmodel: [\"p/a\", 'p/b']\n---\n",
-        AgentSource::Bundled,
-    )
-    .expect("an agent");
-    let models = agent
-        .models
-        .iter()
-        .map(|model| model.as_ref())
-        .collect::<Vec<_>>();
-    assert_eq!(models, ["p/a", "p/b"]);
+fn parse_agent_file_reads_model_lists() {
+    for (document, first, second) in [
+        (
+            "---\nname: scout\nmodel:\n  - \"@smol\"\n  - provider/model\n---\n",
+            "@smol",
+            "provider/model",
+        ),
+        (
+            "---\nname: scout\nmodel: [\"p/a\", 'p/b']\n---\n",
+            "p/a",
+            "p/b",
+        ),
+    ] {
+        let agent = omp_module::parse_agent_file(document, AgentSource::Bundled).expect("an agent");
+        let models = agent
+            .models
+            .iter()
+            .map(|model| model.as_ref())
+            .collect::<Vec<_>>();
+        assert_eq!(models, [first, second], "{first:?}");
+    }
 }
 
 #[test]

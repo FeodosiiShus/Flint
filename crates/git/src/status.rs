@@ -619,7 +619,7 @@ pub fn parse_numstat(output: &str) -> GitDiffStat {
 }
 
 #[cfg(test)]
-mod extra_tests;
+mod parsing_tests;
 
 #[cfg(test)]
 mod tests {

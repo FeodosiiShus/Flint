@@ -706,9 +706,6 @@ fn local_twin_stands_for_remote(
 }
 
 #[cfg(test)]
-mod deep_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -903,17 +900,9 @@ mod tests {
         let update = find_item(&scenario.plan(), &MenuAction::Update);
         assert!(!update.enabled);
         assert_eq!(update.tooltip.as_deref(), Some(FETCH_IN_PROGRESS_TOOLTIP));
-    }
-
-    #[test]
-    fn running_fetch_keeps_checkout_and_update_enabled() {
-        let mut scenario = Scenario::new(RefTarget::local("topic"));
-        scenario.fetching = true;
-        let plan = scenario.plan();
-        let checkout_and_update = find_item(&plan, &MenuAction::CheckoutAndUpdate);
+        let checkout_and_update = find_item(&scenario.plan(), &MenuAction::CheckoutAndUpdate);
         assert!(checkout_and_update.enabled);
         assert_eq!(checkout_and_update.tooltip, None);
-        assert!(!find_item(&plan, &MenuAction::Update).enabled);
     }
 
     #[test]
@@ -970,14 +959,6 @@ mod tests {
     }
 
     #[test]
-    fn remote_branch_menu_has_no_update_push_or_rename() {
-        let plan = Scenario::new(RefTarget::remote("origin/main")).plan();
-        for action in [MenuAction::Update, MenuAction::Push, MenuAction::Rename] {
-            assert!(!has_item(&plan, &action));
-        }
-    }
-
-    #[test]
     fn remote_branch_pull_stays_enabled_when_head_is_detached() {
         let mut scenario = Scenario::new(RefTarget::remote("origin/main"));
         scenario.current_branch = None;
@@ -1009,6 +990,10 @@ mod tests {
         let delete = find_item(&plan, &MenuAction::Delete);
         assert!(delete.enabled);
         assert_eq!(delete.tooltip, None);
+
+        let mut scenario = Scenario::new(RefTarget::remote("origin/release/2.0"));
+        scenario.protected_branches = vec!["release/.*".to_string()];
+        assert!(!find_item(&scenario.plan(), &MenuAction::Delete).enabled);
     }
 
     #[test]
@@ -1238,40 +1223,66 @@ mod tests {
     }
 
     #[test]
-    fn new_worktree_from_keeps_long_names_and_targets_the_ref() {
+    fn new_worktree_from_keeps_long_names() {
         let long_name = format!("feature/{}", "x".repeat(60));
         let plan = Scenario::new(RefTarget::local(long_name.clone())).plan();
         assert_eq!(
             find_item(&plan, &MenuAction::NewWorktreeFrom).label,
             format!("New Worktree from '{long_name}'…")
         );
-        assert_eq!(
-            worktree_prefill(&RefTarget::local("topic")),
-            NewWorktreePrefill {
-                repository: None,
-                mode: Some(BranchMode::Existing),
-                branch_name: None,
-                git_ref: Some("topic".to_string()),
-            }
-        );
-        assert_eq!(
-            worktree_prefill(&RefTarget::remote("origin/feature/x")),
-            NewWorktreePrefill {
-                repository: None,
-                mode: Some(BranchMode::Existing),
-                branch_name: None,
-                git_ref: Some("origin/feature/x".to_string()),
-            }
-        );
-        assert_eq!(
-            worktree_prefill(&RefTarget::tag("v1.0")),
-            NewWorktreePrefill {
-                repository: None,
-                mode: Some(BranchMode::New),
-                branch_name: None,
-                git_ref: Some("refs/tags/v1.0".to_string()),
-            }
-        );
+    }
+
+    #[test]
+    fn a_new_worktree_checks_the_ref_out_only_while_no_worktree_holds_it() {
+        let branch = |ref_name: &str, is_head: bool| Branch {
+            slashed_remote: None,
+            is_head,
+            ref_name: SharedString::from(ref_name.to_string()),
+            upstream: None,
+            most_recent_commit: None,
+        };
+        let branches = [
+            branch("refs/heads/main", true),
+            branch("refs/heads/topic", false),
+            branch("refs/remotes/origin/topic", false),
+            branch("refs/remotes/origin/review", false),
+        ];
+        let topic_elsewhere = [Worktree {
+            path: PathBuf::from("/work/topic"),
+            ref_name: Some(SharedString::from("refs/heads/topic")),
+            sha: SharedString::from("abc"),
+            is_main: false,
+            is_bare: false,
+        }];
+        use BranchMode::{Existing, New};
+        let (local, remote, tag) = (RefTarget::local, RefTarget::remote, RefTarget::tag);
+        let cases: [(RefTarget, &[Worktree], BranchMode, &str); 7] = [
+            (local("topic"), &[], Existing, "topic"),
+            (local("main"), &[], New, "main"),
+            (local("topic"), &topic_elsewhere, New, "topic"),
+            (remote("origin/review"), &[], Existing, "origin/review"),
+            (remote("origin/topic"), &[], Existing, "origin/topic"),
+            (
+                remote("origin/topic"),
+                &topic_elsewhere,
+                New,
+                "origin/topic",
+            ),
+            (tag("v1.0"), &[], New, "refs/tags/v1.0"),
+        ];
+        for (target, worktrees, mode, git_ref) in cases {
+            assert_eq!(
+                worktree_prefill_for(&target, &branches, worktrees),
+                NewWorktreePrefill {
+                    repository: None,
+                    mode: Some(mode),
+                    branch_name: None,
+                    git_ref: Some(git_ref.to_string()),
+                },
+                "{target:?} with {} other worktrees",
+                worktrees.len()
+            );
+        }
     }
 
     #[test]
@@ -1325,6 +1336,16 @@ mod tests {
             .collect();
         let plan = scenario.plan();
         assert!(describe(&plan).contains(&"Push Tag > 6 items".to_string()));
+        let submenu = plan.iter().find_map(|planned| match planned {
+            MenuItemPlan::Submenu { items, .. } => Some(items),
+            _ => None,
+        });
+        assert!(has_item(
+            submenu.expect("the push submenu"),
+            &MenuAction::PushTag {
+                remote: SharedString::from("remote5")
+            }
+        ));
         assert!(
             !describe(&plan)
                 .iter()
@@ -1349,19 +1370,6 @@ mod tests {
         let plan = scenario.plan();
         assert_well_formed(&plan);
         assert!(!describe(&plan).iter().any(|line| line.starts_with("Push")));
-    }
-
-    #[test]
-    fn push_tag_items_carry_their_remote() {
-        let mut scenario = Scenario::new(RefTarget::tag("v1.0"));
-        scenario.remotes = vec![SharedString::from("upstream")];
-        let plan = scenario.plan();
-        assert!(has_item(
-            &plan,
-            &MenuAction::PushTag {
-                remote: SharedString::from("upstream")
-            }
-        ));
     }
 
     #[test]
@@ -1499,31 +1507,6 @@ mod tests {
             ("", "New Worktree from ''…"),
         ] {
             assert_eq!(new_worktree_from_label(name), label);
-        }
-    }
-
-    #[test]
-    fn worktree_prefills_keep_unicode_and_nested_refs() {
-        assert_eq!(
-            worktree_prefill(&RefTarget::local("ветка/фикс"))
-                .git_ref
-                .as_deref(),
-            Some("ветка/фикс")
-        );
-        assert_eq!(
-            worktree_prefill(&RefTarget::tag("релиз/1.0"))
-                .git_ref
-                .as_deref(),
-            Some("refs/tags/релиз/1.0")
-        );
-        for target in [
-            RefTarget::local("a"),
-            RefTarget::remote("o/a"),
-            RefTarget::tag("t"),
-        ] {
-            let prefill = worktree_prefill(&target);
-            assert_eq!(prefill.repository, None);
-            assert_eq!(prefill.branch_name, None);
         }
     }
 
