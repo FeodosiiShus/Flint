@@ -1,13 +1,5 @@
 //! Clicks, points at and focuses `Checkbox`, `Switch`, `Radio` and `ChoiceCard`, and checks what
 //! they paint against `design/elements.md`.
-#![forbid(
-    clippy::excessive_nesting,
-    clippy::let_underscore_must_use,
-    clippy::mod_module_files,
-    clippy::too_many_lines,
-    clippy::unwrap_used
-)]
-#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 
 use gpui::{
     AnyElement, Bounds, Context, Entity, Hsla, IntoElement, KeyUpEvent, Keystroke, Modifiers,

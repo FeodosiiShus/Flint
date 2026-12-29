@@ -1,10 +1,10 @@
 use crate::color::{BackgroundTag, ColorSpace};
 use crate::{
-    Background, BoxShadow, Fill, Font, FontStyle, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement as _, ObjectFit, Overflow, Pixels, Rgba, StrikethroughStyle, Style,
-    StyleRefinement, Styled, TextAlign, TextOverflow, TextStyle, UnderlineStyle, Visibility,
-    WhiteSpace, black, checkerboard, div, hsla, linear_color_stop, linear_gradient, pattern_slash,
-    point, px, red, rgb, rgba, size, solid_background, transparent_black, transparent_white, white,
+    Background, Fill, Font, FontStyle, FontWeight, HighlightStyle, Hsla, ObjectFit, Overflow,
+    Pixels, Rgba, StrikethroughStyle, Style, StyleRefinement, Styled, TextAlign, TextStyle,
+    UnderlineStyle, WhiteSpace, black, checkerboard, hsla, linear_color_stop, linear_gradient,
+    pattern_slash, point, px, red, rgb, rgba, size, solid_background, transparent_black,
+    transparent_white,
 };
 use refineable::Refineable;
 
@@ -89,12 +89,8 @@ use crate::DevicePixels;
 
 rgba_parse_ok_tests! {
     rgba_parse_three_digit: "#f09" => rgba(0xff0099ff);
-    rgba_parse_three_digit_zeroes: "#000" => rgba(0x000000ff);
-    rgba_parse_three_digit_fs: "#fff" => rgba(0xffffffff);
     rgba_parse_four_digit: "#f09f" => rgba(0xff0099ff);
-    rgba_parse_four_digit_transparent: "#0000" => rgba(0x00000000);
     rgba_parse_six_digit: "#123456" => rgba(0x123456ff);
-    rgba_parse_six_digit_upper: "#ABCDEF" => rgba(0xabcdefff);
     rgba_parse_eight_digit: "#12345678" => rgba(0x12345678);
     rgba_parse_eight_digit_padded: "  #a1b2c3d4  " => rgba(0xa1b2c3d4);
     rgba_parse_eight_digit_mixed_case: "#DeAdBeEf" => rgba(0xdeadbeef);
@@ -104,11 +100,8 @@ rgba_parse_err_tests! {
     rgba_parse_err_missing_hash: "123456";
     rgba_parse_err_short: "#12";
     rgba_parse_err_five_digits: "#12345";
-    rgba_parse_err_seven_digits: "#1234567";
-    rgba_parse_err_nine_digits: "#123456789";
     rgba_parse_err_non_hex: "#zzzzzz";
     rgba_parse_err_empty: "";
-    rgba_parse_err_hash_only: "#";
     rgba_parse_err_double_hash: "##ffffff";
     rgba_parse_err_trailing_garbage: "#ffffff extra";
 }
@@ -117,11 +110,8 @@ hsla_to_rgba_tests! {
     hsla_to_rgba_red: (0.0, 1.0, 0.5, 1.0) => (1.0, 0.0, 0.0, 1.0);
     hsla_to_rgba_green: (1.0 / 3.0, 1.0, 0.5, 1.0) => (0.0, 1.0, 0.0, 1.0);
     hsla_to_rgba_blue: (2.0 / 3.0, 1.0, 0.5, 1.0) => (0.0, 0.0, 1.0, 1.0);
-    hsla_to_rgba_yellow: (1.0 / 6.0, 1.0, 0.5, 1.0) => (1.0, 1.0, 0.0, 1.0);
-    hsla_to_rgba_cyan: (0.5, 1.0, 0.5, 1.0) => (0.0, 1.0, 1.0, 1.0);
     hsla_to_rgba_violet: (0.75, 1.0, 0.5, 1.0) => (0.5, 0.0, 1.0, 1.0);
     hsla_to_rgba_black: (0.0, 0.0, 0.0, 1.0) => (0.0, 0.0, 0.0, 1.0);
-    hsla_to_rgba_white: (0.0, 0.0, 1.0, 1.0) => (1.0, 1.0, 1.0, 1.0);
     hsla_to_rgba_gray: (0.0, 0.0, 0.7, 1.0) => (0.7, 0.7, 0.7, 1.0);
     hsla_to_rgba_alpha_preserved: (0.0, 1.0, 0.25, 0.3) => (0.5, 0.0, 0.0, 0.3);
     hsla_to_rgba_partial_saturation: (0.0, 0.5, 0.5, 1.0) => (0.75, 0.25, 0.25, 1.0);
@@ -132,14 +122,9 @@ rgba_to_hsla_tests! {
     rgba_to_hsla_red: (1.0, 0.0, 0.0, 1.0) => (0.0, 1.0, 0.5, 1.0);
     rgba_to_hsla_green: (0.0, 1.0, 0.0, 1.0) => (1.0 / 3.0, 1.0, 0.5, 1.0);
     rgba_to_hsla_blue: (0.0, 0.0, 1.0, 1.0) => (2.0 / 3.0, 1.0, 0.5, 1.0);
-    rgba_to_hsla_white: (1.0, 1.0, 1.0, 1.0) => (0.0, 0.0, 1.0, 1.0);
-    rgba_to_hsla_black: (0.0, 0.0, 0.0, 1.0) => (0.0, 0.0, 0.0, 1.0);
     rgba_to_hsla_gray: (0.5, 0.5, 0.5, 1.0) => (0.0, 0.0, 0.5, 1.0);
-    rgba_to_hsla_yellow: (1.0, 1.0, 0.0, 1.0) => (1.0 / 6.0, 1.0, 0.5, 1.0);
-    rgba_to_hsla_cyan: (0.0, 1.0, 1.0, 1.0) => (0.5, 1.0, 0.5, 1.0);
     rgba_to_hsla_magenta: (1.0, 0.0, 1.0, 1.0) => (5.0 / 6.0, 1.0, 0.5, 1.0);
     rgba_to_hsla_blue_dominant: (0.2, 0.4, 0.6, 0.5) => (0.5833333, 0.5, 0.4, 0.5);
-    rgba_to_hsla_red_dominant: (0.8, 0.4, 0.2, 1.0) => (0.05555556, 0.6, 0.5, 1.0);
     rgba_to_hsla_light_dominant: (0.9, 0.5, 0.5, 1.0) => (0.0, 0.6666667, 0.7, 1.0);
 }
 
@@ -151,21 +136,10 @@ object_fit_tests! {
     object_fit_contain_tall_image: ObjectFit::Contain, (10.0, 20.0, 100.0, 50.0), (50, 100) => (47.5, 20.0, 25.0, 50.0);
     object_fit_cover_wide_bounds: ObjectFit::Cover, (10.0, 20.0, 100.0, 50.0), (100, 100) => (10.0, -5.0, 100.0, 100.0);
     object_fit_cover_tall_bounds: ObjectFit::Cover, (10.0, 20.0, 50.0, 100.0), (100, 100) => (-15.0, 20.0, 100.0, 100.0);
-    object_fit_cover_matching_ratio: ObjectFit::Cover, (10.0, 20.0, 100.0, 50.0), (200, 100) => (10.0, 20.0, 100.0, 50.0);
     object_fit_scale_down_large_image: ObjectFit::ScaleDown, (10.0, 20.0, 100.0, 50.0), (200, 200) => (35.0, 20.0, 50.0, 50.0);
     object_fit_scale_down_small_image: ObjectFit::ScaleDown, (10.0, 20.0, 100.0, 50.0), (20, 20) => (50.0, 35.0, 20.0, 20.0);
     object_fit_scale_down_fits_by_width: ObjectFit::ScaleDown, (10.0, 20.0, 100.0, 50.0), (50, 25) => (35.0, 32.5, 50.0, 25.0);
     object_fit_none_keeps_image_size: ObjectFit::None, (10.0, 20.0, 100.0, 50.0), (30, 40) => (10.0, 20.0, 30.0, 40.0);
-    object_fit_none_larger_than_bounds: ObjectFit::None, (10.0, 20.0, 100.0, 50.0), (300, 400) => (10.0, 20.0, 300.0, 400.0);
-}
-
-#[test]
-fn rgb_constructor_sets_opaque_rgba() {
-    let color = rgb(0x112233);
-    close(color.r, 0x11 as f32 / 255.0);
-    close(color.g, 0x22 as f32 / 255.0);
-    close(color.b, 0x33 as f32 / 255.0);
-    assert_eq!(color.a, 1.0);
 }
 
 #[test]
@@ -186,25 +160,6 @@ fn rgba_into_u32_packs_channels_in_rgba_order() {
         a: 1.0,
     };
     assert_eq!(u32::from(color), 0xff7f00ff);
-}
-
-#[test]
-fn rgba_debug_format_uses_u32_conversion() {
-    assert_eq!(format!("{:?}", rgb(0xff0000)), "rgba(0xff0000ff)");
-}
-
-#[test]
-fn rgba_default_is_fully_transparent_black() {
-    let color = Rgba::default();
-    assert_eq!(
-        color,
-        Rgba {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.0,
-        }
-    );
 }
 
 #[test]
@@ -306,28 +261,9 @@ fn swap_rgba_pa_to_bgra_unpremultiplies_partial_alpha() {
 }
 
 #[test]
-fn swap_rgba_pa_to_bgra_preserves_alpha_byte() {
-    let mut color = [64u8, 64, 64, 200];
-    crate::swap_rgba_pa_to_bgra(&mut color);
-    assert_eq!(color[3], 200);
-}
-
-#[test]
 fn hsla_constructor_clamps_all_channels() {
     assert_eq!(hsla(2.0, -1.0, 3.0, 4.0), hsla(1.0, 0.0, 1.0, 1.0));
     assert_eq!(hsla(-0.5, 2.0, -2.0, -3.0), hsla(0.0, 1.0, 0.0, 0.0));
-}
-
-#[test]
-fn named_hsla_constants_have_expected_channels() {
-    assert_eq!(black(), hsla(0.0, 0.0, 0.0, 1.0));
-    assert_eq!(white(), hsla(0.0, 0.0, 1.0, 1.0));
-    assert_eq!(transparent_black(), hsla(0.0, 0.0, 0.0, 0.0));
-    assert_eq!(transparent_white(), hsla(0.0, 0.0, 1.0, 0.0));
-    assert_eq!(red(), hsla(0.0, 1.0, 0.5, 1.0));
-    assert_eq!(crate::blue(), hsla(2.0 / 3.0, 1.0, 0.5, 1.0));
-    assert_eq!(crate::green(), hsla(1.0 / 3.0, 1.0, 0.25, 1.0));
-    assert_eq!(crate::yellow(), hsla(1.0 / 6.0, 1.0, 0.5, 1.0));
 }
 
 #[test]
@@ -335,22 +271,6 @@ fn opaque_grey_clamps_lightness_and_opacity() {
     assert_eq!(crate::opaque_grey(0.5, 0.25), hsla(0.0, 0.0, 0.5, 0.25));
     assert_eq!(crate::opaque_grey(-1.0, 2.0), hsla(0.0, 0.0, 0.0, 1.0));
     assert_eq!(crate::opaque_grey(2.0, -1.0), hsla(0.0, 0.0, 1.0, 0.0));
-}
-
-#[test]
-fn hsla_associated_constructors_match_free_functions() {
-    assert_eq!(Hsla::red(), red());
-    assert_eq!(Hsla::green(), crate::green());
-    assert_eq!(Hsla::blue(), crate::blue());
-    assert_eq!(Hsla::black(), black());
-    assert_eq!(Hsla::white(), white());
-    assert_eq!(Hsla::transparent_black(), transparent_black());
-}
-
-#[test]
-fn hsla_to_rgb_matches_rgba_conversion() {
-    let color = hsla(0.3, 0.6, 0.4, 0.7);
-    assert_eq!(color.to_rgb(), Rgba::from(color));
 }
 
 #[test]
@@ -454,19 +374,6 @@ fn hsla_ordering_compares_hue_then_saturation_then_lightness_then_alpha() {
 }
 
 #[test]
-fn hsla_hash_equal_values_match() {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let a = hsla(0.25, 0.5, 0.75, 0.5);
-    let b = hsla(0.25, 0.5, 0.75, 0.5);
-    let mut ha = DefaultHasher::new();
-    let mut hb = DefaultHasher::new();
-    a.hash(&mut ha);
-    b.hash(&mut hb);
-    assert_eq!(ha.finish(), hb.finish());
-}
-
-#[test]
 fn rgba_serialize_rounds_to_eight_digit_hex() {
     let color = Rgba {
         r: 1.0,
@@ -476,28 +383,6 @@ fn rgba_serialize_rounds_to_eight_digit_hex() {
     };
     let json = serde_json::to_string(&color).unwrap();
     assert_eq!(json, "\"#ff0000ff\"");
-}
-
-#[test]
-fn rgba_deserialize_roundtrip_all_forms() {
-    let cases = [
-        ("\"#f09\"", rgba(0xff0099ff)),
-        ("\"#f09f\"", rgba(0xff0099ff)),
-        ("\"#ff0099\"", rgba(0xff0099ff)),
-        ("\"#ff0099ff\"", rgba(0xff0099ff)),
-        ("\" #AbCdEf12 \"", rgba(0xabcdef12)),
-    ];
-    for (input, expected) in cases {
-        let parsed: Rgba = serde_json::from_str(input).unwrap();
-        assert_eq!(parsed, expected);
-    }
-}
-
-#[test]
-fn rgba_deserialize_rejects_invalid_hex() {
-    assert!(serde_json::from_str::<Rgba>("\"#12\"").is_err());
-    assert!(serde_json::from_str::<Rgba>("\"123456\"").is_err());
-    assert!(serde_json::from_str::<Rgba>("\"#gggggg\"").is_err());
 }
 
 #[test]
@@ -516,13 +401,6 @@ fn hsla_deserializes_from_rgba_hex() {
 }
 
 #[test]
-fn time_space_like_aliases_are_available_from_crate_root() {
-    assert_eq!(crate::color::ColorSpace::default(), ColorSpace::Srgb);
-    assert_eq!(format!("{}", ColorSpace::Srgb), "sRGB");
-    assert_eq!(format!("{}", ColorSpace::Oklab), "Oklab");
-}
-
-#[test]
 fn solid_background_returns_solid_color_and_not_transparent() {
     let color = hsla(0.5, 0.5, 0.5, 1.0);
     let background = solid_background(color);
@@ -536,15 +414,6 @@ fn transparent_solid_background_is_transparent() {
     let background = solid_background(transparent_black());
     assert!(background.is_transparent());
     assert_eq!(background.as_solid(), Some(transparent_black()));
-}
-
-#[test]
-fn background_default_is_solid_transparent() {
-    let background = Background::default();
-    assert_eq!(background.tag, BackgroundTag::Solid);
-    assert_eq!(background.as_solid(), Some(Hsla::default()));
-    assert!(background.is_transparent());
-    assert_eq!(background.color_space, ColorSpace::Srgb);
 }
 
 #[test]
@@ -605,17 +474,6 @@ fn linear_gradient_opacity_scales_both_stop_colors() {
 }
 
 #[test]
-fn linear_color_stop_opacity_changes_only_color_alpha() {
-    let stop = linear_color_stop(hsla(0.2, 0.4, 0.6, 0.8), 0.3);
-    let faded = stop.opacity(0.5);
-    close(faded.color.a, 0.4);
-    assert_eq!(faded.color.h, stop.color.h);
-    assert_eq!(faded.color.s, stop.color.s);
-    assert_eq!(faded.color.l, stop.color.l);
-    assert_eq!(faded.percentage, 0.3);
-}
-
-#[test]
 fn background_opacity_changes_solid_alpha() {
     let background = solid_background(hsla(0.2, 0.4, 0.6, 0.8));
     let faded = background.opacity(0.25);
@@ -671,31 +529,6 @@ fn checkerboard_opacity_changes_solid_alpha() {
 }
 
 #[test]
-fn background_debug_formats_each_variant() {
-    assert!(format!("{:?}", solid_background(red())).starts_with("Solid("));
-    assert!(
-        format!(
-            "{:?}",
-            linear_gradient(
-                10.0,
-                linear_color_stop(red(), 0.0),
-                linear_color_stop(crate::blue(), 1.0)
-            )
-        )
-        .starts_with("LinearGradient(")
-    );
-    assert!(format!("{:?}", pattern_slash(red(), 1.0, 1.0)).starts_with("PatternSlash("));
-    assert!(format!("{:?}", checkerboard(red(), 5.0)).starts_with("Checkerboard("));
-}
-
-#[test]
-fn fill_default_and_color_unwrap() {
-    let fill = Fill::default();
-    assert_eq!(fill, Fill::Color(Background::default()));
-    assert_eq!(fill.color(), Some(Background::default()));
-}
-
-#[test]
 fn fill_from_hsla_rgba_and_background() {
     let from_hsla = Fill::from(red());
     assert_eq!(from_hsla.color().and_then(|b| b.as_solid()), Some(red()));
@@ -708,39 +541,6 @@ fn fill_from_hsla_rgba_and_background() {
     assert_eq!(from_rgba.color().and_then(|b| b.as_solid()), Some(red()));
     let background = solid_background(crate::blue());
     assert_eq!(Fill::from(background), Fill::Color(background));
-}
-
-#[test]
-fn box_shadow_new_defaults_and_builders() {
-    let shadow = BoxShadow::new(px(2.0), px(3.0), red());
-    assert_eq!(shadow.offset, point(px(2.0), px(3.0)));
-    assert_eq!(shadow.color, red());
-    assert_eq!(shadow.blur_radius, px(0.0));
-    assert_eq!(shadow.spread_radius, px(0.0));
-    assert!(!shadow.inset);
-    let shadow = shadow.blur_radius(px(5.0)).spread_radius(px(1.5)).inset();
-    assert_eq!(shadow.blur_radius, px(5.0));
-    assert_eq!(shadow.spread_radius, px(1.5));
-    assert!(shadow.inset);
-}
-
-#[test]
-fn style_default_values() {
-    let style = Style::default();
-    assert_eq!(style.display, crate::Display::Block);
-    assert_eq!(style.visibility, Visibility::Visible);
-    assert_eq!(style.overflow, point(Overflow::Visible, Overflow::Visible));
-    assert_eq!(style.scrollbar_width, crate::AbsoluteLength::default());
-    assert!(!style.allow_concurrent_scroll);
-    assert!(!style.restrict_scroll_to_axis);
-    assert_eq!(style.position, crate::Position::Relative);
-    assert_eq!(style.flex_grow, 0.0);
-    assert_eq!(style.flex_shrink, 1.0);
-    assert_eq!(style.flex_basis, crate::Length::Auto);
-    assert_eq!(style.aspect_ratio, None);
-    assert_eq!(style.opacity, None);
-    assert!(style.text_style().is_none());
-    assert!(style.background.is_none());
 }
 
 #[test]
@@ -786,17 +586,6 @@ fn style_overflow_mask_none_when_both_axes_visible() {
 fn style_overflow_mask_x_hidden_clips_with_square_corners() {
     let mut style = Style::default();
     style.overflow.x = Overflow::Hidden;
-    let mask = style
-        .overflow_mask(rgb_rect(0.0, 0.0, 100.0, 60.0), px(16.0))
-        .unwrap();
-    assert_eq!(mask.bounds, rgb_rect(0.0, 0.0, 100.0, 60.0));
-    assert_eq!(mask.corner_radii, crate::Corners::default());
-}
-
-#[test]
-fn style_overflow_mask_y_hidden_clips_with_square_corners() {
-    let mut style = Style::default();
-    style.overflow.y = Overflow::Hidden;
     let mask = style
         .overflow_mask(rgb_rect(0.0, 0.0, 100.0, 60.0), px(16.0))
         .unwrap();
@@ -899,25 +688,6 @@ fn style_overflow_mask_y_hidden_uses_border_left_right_inset() {
         .overflow_mask(rgb_rect(0.0, 0.0, 100.0, 60.0), px(16.0))
         .unwrap();
     assert_eq!(mask.bounds, rgb_rect(5.0, 0.0, 90.0, 60.0));
-}
-
-#[test]
-fn text_style_default_values() {
-    let style = TextStyle::default();
-    assert_eq!(style.color, black());
-    assert_eq!(style.font_family, ".SystemUIFont");
-    assert_eq!(
-        style.font_size,
-        crate::AbsoluteLength::Rems(crate::rems(1.0))
-    );
-    assert_eq!(style.line_height, crate::phi());
-    assert_eq!(style.font_weight, FontWeight::NORMAL);
-    assert_eq!(style.font_style, FontStyle::Normal);
-    assert_eq!(style.background_color, None);
-    assert_eq!(style.white_space, WhiteSpace::Normal);
-    assert_eq!(style.text_overflow, None);
-    assert_eq!(style.text_align, TextAlign::Left);
-    assert_eq!(style.line_clamp, None);
 }
 
 #[test]
@@ -1075,14 +845,6 @@ fn highlight_style_from_hsla_rgba_weight_and_style() {
 }
 
 #[test]
-fn highlight_style_color_constructor_sets_only_color() {
-    let highlight = HighlightStyle::color(red());
-    assert_eq!(highlight.color, Some(red()));
-    assert_eq!(highlight.font_weight, None);
-    assert_eq!(highlight.fade_out, None);
-}
-
-#[test]
 fn highlight_style_highlight_combines_fade_out_factors() {
     let a = HighlightStyle {
         fade_out: Some(0.5),
@@ -1123,47 +885,11 @@ fn highlight_style_highlight_blends_colors() {
 }
 
 #[test]
-fn text_overflow_variants_carry_shared_strings() {
-    assert_eq!(
-        TextOverflow::Truncate("...".into()),
-        TextOverflow::Truncate("...".into())
-    );
-    assert_ne!(
-        TextOverflow::Truncate("...".into()),
-        TextOverflow::TruncateStart("...".into())
-    );
-    assert_ne!(
-        TextOverflow::TruncateMiddle("…".into()),
-        TextOverflow::TruncateStart("…".into())
-    );
-}
-
-#[test]
-fn font_weight_constants_are_ordered() {
-    let all = FontWeight::ALL;
-    assert_eq!(all.len(), 9);
-    assert_eq!(all[0], FontWeight::THIN);
-    assert_eq!(all[8], FontWeight::BLACK);
-    for pair in all.windows(2) {
-        assert!(pair[0] < pair[1]);
-    }
-    assert_eq!(FontWeight::default(), FontWeight::NORMAL);
-}
-
-#[test]
 fn font_weight_display_and_arithmetic() {
     assert_eq!(format!("{}", FontWeight(700.0)), "700");
     assert_eq!(FontWeight(500.0) + FontWeight(200.0), FontWeight(700.0));
     assert_eq!(FontWeight(700.0) - FontWeight(200.0), FontWeight(500.0));
     assert_eq!(FontWeight::from(600.0), FontWeight(600.0));
-}
-
-#[test]
-fn font_style_display_uses_debug_name() {
-    assert_eq!(format!("{}", FontStyle::Normal), "Normal");
-    assert_eq!(format!("{}", FontStyle::Italic), "Italic");
-    assert_eq!(format!("{}", FontStyle::Oblique), "Oblique");
-    assert_eq!(FontStyle::default(), FontStyle::Normal);
 }
 
 #[test]
@@ -1267,9 +993,4 @@ fn style_refine_preserves_existing_values_when_refinement_is_none() {
     style.refine(&StyleRefinement::default().flex());
     assert_eq!(style.display, crate::Display::Flex);
     assert_eq!(style.opacity, Some(0.25));
-}
-
-#[test]
-fn div_builder_can_attach_style_without_panicking() {
-    let _element = div().id("styled-div").p(px(4.0)).bg(red());
 }

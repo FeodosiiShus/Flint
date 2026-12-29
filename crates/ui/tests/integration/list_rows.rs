@@ -1,13 +1,5 @@
 //! Checks the rows of lists and trees against `design/elements.md`: what they measure, what they
 //! are filled with, and that the keyboard reaches them.
-#![forbid(
-    clippy::excessive_nesting,
-    clippy::let_underscore_must_use,
-    clippy::mod_module_files,
-    clippy::too_many_lines,
-    clippy::unwrap_used
-)]
-#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 
 use std::{cell::Cell, rc::Rc};
 

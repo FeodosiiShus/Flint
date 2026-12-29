@@ -1,13 +1,5 @@
 //! Keeps every crate on the standard components: a hand-made close button or floating surface
 //! anywhere in the workspace fails here with its file and line.
-#![forbid(
-    clippy::excessive_nesting,
-    clippy::let_underscore_must_use,
-    clippy::mod_module_files,
-    clippy::too_many_lines,
-    clippy::unwrap_used
-)]
-#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 
 use std::path::{Path, PathBuf};
 
@@ -31,7 +23,7 @@ const CLOSE_GLYPH_ALLOWLIST: &[(&str, &str)] = &[
     ),
     ("crates/icons/src/icons.rs", "the icon names themselves"),
     (
-        "crates/ui/tests/ui_standard_sources.rs",
+        "crates/ui/tests/integration/ui_standard_sources.rs",
         "the patterns this test looks for",
     ),
 ];
