@@ -586,6 +586,7 @@ mod tests {
             languages = ["Rust", "TOML"]
             language_ids = { Rust = "rust" }
             code_action_kinds = ["quickfix"]
+            opt_in_languages = ["TOML"]
 
             [debug_adapters.lldb]
             [debug_locators.llvm]
@@ -610,6 +611,11 @@ mod tests {
         assert_eq!(manifest.lib.version, Some(Version::new(1, 2, 3)));
         assert_eq!(manifest.grammars["json"].rev, "deadbeef");
         assert_eq!(manifest.capabilities.len(), 3);
+        let server = &manifest.language_servers[&LanguageServerName::new_static("new")];
+        assert_eq!(
+            server.opt_in_languages(),
+            &BTreeSet::from_iter([LanguageName::new("TOML")])
+        );
         assert_eq!(
             manifest
                 .snippets
