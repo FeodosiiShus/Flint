@@ -332,26 +332,40 @@ impl Files {
 }
 
 #[gpui::test]
-async fn documents_of_the_answer_open(cx: &mut TestAppContext) {
-    for case in ["report.pdf", "build.zip", "sound.wav"] {
-        let files = Files::new(cx);
-        let path = files.add(case).await;
-        assert_eq!(files.click(&path, cx).await, [path], "{case:?}");
-    }
+async fn a_pdf_of_the_answer_opens(cx: &mut TestAppContext) {
+    let files = Files::new(cx);
+    let path = files.add("report.pdf").await;
+    assert_eq!(files.click(&path, cx).await, [path]);
 }
 
 #[gpui::test]
-async fn a_misleading_document_name_does_not_open_its_target(cx: &mut TestAppContext) {
-    for case in ["run.command", "page.html"] {
-        let files = Files::new(cx);
-        let path = files.link("report.pdf", case).await;
-        assert_eq!(
-            files.click(&path, cx).await,
-            Vec::<PathBuf>::new(),
-            "{case:?}"
-        );
-        assert_eq!(cx.revealed_paths(), [files.path(case)], "{case:?}");
-    }
+async fn an_archive_of_the_answer_opens(cx: &mut TestAppContext) {
+    let files = Files::new(cx);
+    let path = files.add("build.zip").await;
+    assert_eq!(files.click(&path, cx).await, [path]);
+}
+
+#[gpui::test]
+async fn a_sound_of_the_answer_opens(cx: &mut TestAppContext) {
+    let files = Files::new(cx);
+    let path = files.add("sound.wav").await;
+    assert_eq!(files.click(&path, cx).await, [path]);
+}
+
+#[gpui::test]
+async fn a_document_name_that_leads_to_a_program_does_not_open_it(cx: &mut TestAppContext) {
+    let files = Files::new(cx);
+    let path = files.link("report.pdf", "run.command").await;
+    assert_eq!(files.click(&path, cx).await, Vec::<PathBuf>::new());
+    assert_eq!(cx.revealed_paths(), [files.path("run.command")]);
+}
+
+#[gpui::test]
+async fn a_document_name_that_leads_to_another_type_only_shows_it(cx: &mut TestAppContext) {
+    let files = Files::new(cx);
+    let path = files.link("report.pdf", "page.html").await;
+    assert_eq!(files.click(&path, cx).await, Vec::<PathBuf>::new());
+    assert_eq!(cx.revealed_paths(), [files.path("page.html")]);
 }
 
 #[gpui::test]

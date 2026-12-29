@@ -2842,28 +2842,41 @@ async fn the_window_opens_again_on_the_start_page_the_user_left(cx: &mut TestApp
 }
 
 #[gpui::test]
-async fn the_start_folder_comes_from_the_last_session(cx: &mut TestAppContext) {
-    for case in ["cmd-n", "cmd-w"] {
-        let programs = path_with_codex();
-        let app_state = app(cx).await;
-        let mut window = open(app_state, agent(Harness::Codex, |_, _| false), cx);
-        add_session(&window.view, Harness::Codex, "first", &mut window.cx);
-        window.press(case);
-        window.view.update(&mut window.cx, |this, cx| {
-            this.select_folder(PathBuf::from("/code/deleted"), cx)
-        });
-        let window = restart_from(
-            window,
-            agent(Harness::Codex, |_, _| false),
-            &[],
-            programs.path(),
-        );
-        assert_eq!(
-            chosen_folder(&window),
-            Some(PathBuf::from("/code/app")),
-            "{case:?}"
-        );
-    }
+async fn a_folder_that_is_gone_gives_way_to_the_one_of_the_last_session(cx: &mut TestAppContext) {
+    let programs = path_with_codex();
+    let app_state = app(cx).await;
+    let mut window = open(app_state, agent(Harness::Codex, |_, _| false), cx);
+    add_session(&window.view, Harness::Codex, "first", &mut window.cx);
+    window.press("cmd-n");
+    window.view.update(&mut window.cx, |this, cx| {
+        this.select_folder(PathBuf::from("/code/deleted"), cx)
+    });
+    let window = restart_from(
+        window,
+        agent(Harness::Codex, |_, _| false),
+        &[],
+        programs.path(),
+    );
+    assert_eq!(chosen_folder(&window), Some(PathBuf::from("/code/app")));
+}
+
+#[gpui::test]
+async fn the_folder_of_a_closed_session_is_filled_in(cx: &mut TestAppContext) {
+    let programs = path_with_codex();
+    let app_state = app(cx).await;
+    let mut window = open(app_state, agent(Harness::Codex, |_, _| false), cx);
+    add_session(&window.view, Harness::Codex, "first", &mut window.cx);
+    window.press("cmd-w");
+    window.view.update(&mut window.cx, |this, cx| {
+        this.select_folder(PathBuf::from("/code/deleted"), cx)
+    });
+    let window = restart_from(
+        window,
+        agent(Harness::Codex, |_, _| false),
+        &[],
+        programs.path(),
+    );
+    assert_eq!(chosen_folder(&window), Some(PathBuf::from("/code/app")));
 }
 
 #[gpui::test]
@@ -5047,10 +5060,13 @@ async fn a_session_that_never_opened_gives_its_task_back(
 }
 
 #[gpui::test]
-async fn a_closed_session_that_did_not_start_gives_its_task_back(cx: &mut TestAppContext) {
-    for case in ["the service is down", "Authentication required"] {
-        a_session_that_never_opened_gives_its_task_back(case, cx).await;
-    }
+async fn a_closed_session_that_failed_to_open_gives_its_task_back(cx: &mut TestAppContext) {
+    a_session_that_never_opened_gives_its_task_back("the service is down", cx).await;
+}
+
+#[gpui::test]
+async fn a_closed_session_that_waits_for_a_sign_in_gives_its_task_back(cx: &mut TestAppContext) {
+    a_session_that_never_opened_gives_its_task_back("Authentication required", cx).await;
 }
 
 #[gpui::test]
