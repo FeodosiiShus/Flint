@@ -162,7 +162,10 @@ pub fn initial_keymap_content() -> Cow<'static, str> {
 }
 
 #[cfg(test)]
-mod settings_extra_tests;
-
+mod editorconfig_tests;
 #[cfg(test)]
-mod settings_deep_tests;
+mod keymap_tests;
+#[cfg(test)]
+mod store_tests;
+#[cfg(test)]
+mod vscode_import_tests;

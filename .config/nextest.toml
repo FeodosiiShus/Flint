@@ -135,10 +135,9 @@ package(gpui_apple)
     | test(localized_timestamp_absolute_and_medium)
   ))
 | (package(settings) & kind(lib) & (
-    test(macos_asset_paths::)
-    | test(base_keymap_lookup_textmate)
-    | test(vscode_import_terminal_env_)
-    | test(vscode_import_shell_path_from_platform_exec)
+    test(every_base_keymap_can_be_chosen_by_its_name)
+    | test(the_terminal_environment_drops_variable_substitutions)
+    | test(terminal_behaviors_are_imported)
     | test(settings_store_platform_override_merges)
   ))
 | (package(settings_content) & kind(lib) & (
