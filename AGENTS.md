@@ -14,7 +14,7 @@ Every change goes this way, on a Mac and in a cloud session. The `ship-change` s
 6. Don't call a version published before checking the file that people download: its program contains the commit of the release, and its screenshots show the change. If the file is wrong, tell the user at once and publish a corrected version before any other work.
 
 - A pull request that conflicts with `main` gets no checks: merge `origin/main` into the branch and push.
-- Performance and memory are measured by a workflow of their own, "Performance". It never holds up a merge. If it is red, fix the slowdown first, in the same pull request or in the next one, or tell the user if it is intended.
+- Performance and memory are measured by a workflow of their own, "Performance". Never wait for it, neither before a merge nor after it: once the pull request is merged, the task is done and the next one starts. If you hear that it is red, finish what you are doing and then fix the slowdown, or tell the user if it is intended.
 - CI has to stay fast. A pull request compiles only what differs from the build of `main` that `warm-cache.yml` saves. If a job compiles crates that nothing changed, find out why; don't split it over more machines or raise its time limit.
 - A change of `rust-toolchain.toml`, `.cargo/config.toml` or `.github/actions/setup-rust/cargo-config.toml` makes every pull request compile everything until `warm-cache.yml` has finished on `main`. Make it a pull request of its own.
 - A test must not pass only because the code is slow. Where an animation runs on the real clock or a git command of the app is still running, wait for its end instead of a fixed time.

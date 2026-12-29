@@ -54,7 +54,7 @@ gh pr create
 gh pr merge --auto --merge <number>
 ```
 
-GitHub merges it as soon as the check "Checks result" is green for its latest commit. The branch doesn't have to contain the newest `main`. After a failure, push the fix: auto-merge stays on. `gh pr checks <number> --watch --fail-fast` shows the checks while they run, and `gh run view <run> --log-failed` the reason of a failure.
+GitHub merges it as soon as the check "Checks result" is green for its latest commit. The branch doesn't have to contain the newest `main`. After a failure, push the fix: auto-merge stays on. `gh run watch <run>` shows the checks while they run, and `gh run view <run> --log-failed` the reason of a failure.
 
 This needs two settings of the repository on GitHub: "Allow auto-merge" under General, and a ruleset for `main` that requires the status check "Checks result". Leave "Require branches to be up to date before merging" off, or every merge sends all other pull requests back to the checks. The ruleset shouldn't let anyone bypass it, because auto-merge may not wait for a check that you are allowed to skip.
 
@@ -183,7 +183,7 @@ The `Performance` workflow builds its programs once in the job "Build the progra
 
 The numbers of the base branch usually come from the pull request that was merged last, or else from the run of `measure-main.yml` after the merge. When several pull requests are merged in a row, `main` is measured for the one being measured and then for the newest only. A pull request looks for numbers of its base in the background while it measures the branch. It waits for numbers that are being measured right now, for a limited time. It builds the base branch itself only when there are none. Both versions run the scenarios of the pull request, unless those don't compile on the base branch; then a warning says so.
 
-A measurement that passed in the same pull request for the same inputs is skipped, per job. A changed base repeats the comparison. Starting the workflow by hand measures everything. Merging doesn't wait for the performance workflow. If its result is red, fix that before other work, in the same pull request or in the next one.
+A measurement that passed in the same pull request for the same inputs is skipped, per job. A changed base repeats the comparison. Starting the workflow by hand measures everything. Nothing waits for the performance workflow, neither a merge nor the work after it. Slowdowns that got into `main` are fixed before the next version is published.
 
 Instructions are counted with [Gungraun](https://gungraun.github.io/gungraun/) and Valgrind instead of measuring time, because the speed of the CI machines varies. Work on other threads, waiting and the graphics card are not counted. The numbers of each scenario are in the summary of the job, and every scenario that got slower has its own error. When a change is slower on purpose, say why in the pull request.
 

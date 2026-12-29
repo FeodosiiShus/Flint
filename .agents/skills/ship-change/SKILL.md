@@ -48,12 +48,14 @@ GitHub merges the pull request as soon as "Checks result" is green for its lates
 
 A pull request that adds a tool or a script says in its description what was searched and tried and why this was chosen, see "Tools before scripts" in `AGENTS.md`.
 
-Then start the next task, or end your turn. To be woken by the result, run one of these in the background. A Claude session in the cloud can subscribe to the pull request instead.
+Then start the next task, or end your turn. To be woken by the result, watch the run of the workflow "Checks" in the background, and only that one. `gh pr checks --watch` also waits for "Performance", which takes much longer. A Claude session in the cloud can subscribe to the pull request instead.
 
 ```sh
-gh pr checks <number> --watch --fail-fast   # on a Mac
-gh run watch <run id> --exit-status         # in a cloud session
+gh run list --workflow checks.yml --branch <branch> --limit 1
+gh run watch <run id> --exit-status
 ```
+
+Once the pull request is merged, the task is done. Nothing that still runs for it, such as "Performance" or "Mutants", is a reason to wait or to come back.
 
 When a check fails:
 
@@ -63,7 +65,7 @@ When a check fails:
 - Never delete, ignore or weaken a test to get green, and don't re-run a job in the hope that it passes. If a test is flaky, find out why with the `gpui-test` skill.
 - While a pull request conflicts with `main`, GitHub starts no checks for it, not even after a push. Merge `origin/main` into the branch and push.
 - `warm-cache.yml` builds `main` after every merge. If it fails because two pull requests don't fit together, fix `main` before any other work.
-- The workflow "Performance" doesn't hold up a merge. If it is red, fix the slowdown with the `gpui-bench` skill before other work: in the same pull request, or in the next one if this one is merged. Otherwise the slower numbers of `main` become what the next pull request is compared with. If the slowdown is the price of a feature, write the numbers and the reason into the pull request and tell the user.
+- Never wait for the workflow "Performance", neither before a merge nor after it. If you hear that it is red, finish what you are doing first. Then fix the slowdown with the `gpui-bench` skill, in the same pull request or in a new one if that is merged. If the slowdown is the price of a feature, write the numbers and the reason into the pull request and tell the user.
 - Don't run "Build macOS" for a single pull request. The exception is a change that can only be checked on a Mac: then run only the tests it needs. Cut `build-macos.yml` down to them in a temporary commit on the branch, run the workflow on that branch, and take the commit out again before you turn on auto-merge.
 
 ## 3. Publish
@@ -71,6 +73,8 @@ When a check fails:
 Only when the app changed, and once from `main`, after everything planned for this version is merged. If other sessions still have open pull requests for it, leave the build to whoever coordinates them. In both cases the app is compiled once, the tests run on it, and that same DMG is released.
 
 The last pull request before publishing raises `version` in `crates/zed/Cargo.toml`, runs `cargo update --workspace --offline`, and runs `pipx run loq==0.2.0 tighten`, which lowers the numbers in `loq.toml` for files that got shorter. Each version can be published once.
+
+Before you publish, look once at the red "Performance" runs since the last version: `gh run list --workflow performance.yml --status failure`. Fix a slowdown that is in `main` first, unless it is intended. Don't wait for runs that haven't finished.
 
 On a Mac run `script/publish-mac`. Everywhere else start the workflow "Build macOS" on `main` and watch it in the background. It takes over an hour:
 
