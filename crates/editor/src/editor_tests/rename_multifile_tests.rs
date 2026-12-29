@@ -2,6 +2,7 @@ use crate::{
     ConfirmRename, Editor, Rename, editor_tests::init_test,
     test::editor_lsp_test_context::EditorLspTestContext,
 };
+use futures::StreamExt as _;
 use gpui::TestAppContext;
 
 #[gpui::test]

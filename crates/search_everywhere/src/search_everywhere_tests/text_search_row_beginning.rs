@@ -1,4 +1,4 @@
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use project::Project;
 use serde_json::json;
 use util::path;

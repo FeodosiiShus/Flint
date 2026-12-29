@@ -102,7 +102,6 @@ async fn open_rename_fixture(cx: &mut TestAppContext) -> RenameFixture {
                 cx,
             )
         })
-        .expect("opening cart.rs starts")
         .await
         .expect("cart.rs opens")
         .downcast::<Editor>()
@@ -244,7 +243,6 @@ async fn open_discount(fixture: &mut RenameFixture) -> Entity<Editor> {
         .update_in(&mut fixture.cx, |workspace, window, cx| {
             workspace.open_path(discount_project_path, None, true, window, cx)
         })
-        .expect("opening discount.rs starts")
         .await
         .expect("discount.rs opens")
         .downcast::<Editor>()
