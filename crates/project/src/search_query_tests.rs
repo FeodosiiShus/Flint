@@ -210,6 +210,7 @@ fn a_text_query_matches_by_case_and_whole_words() {
         ("café", "café café", true, true, vec![0..5, 6..11]),
     ] {
         let query = text(pattern, whole_word, case_sensitive, false);
+        assert_eq!(query.is_empty(), pattern.is_empty());
         assert_eq!(
             query.search_str(haystack),
             expected,
@@ -292,6 +293,8 @@ fn include_and_exclude_globs_select_the_searched_files() {
         ),
     ] {
         let query = match_query(include, exclude, false);
+        assert!(!query.match_full_paths());
+        assert!(match_query(include, exclude, true).match_full_paths());
         assert_eq!(
             query.match_path(RelPath::from_unix_str(path).unwrap()),
             expected,
