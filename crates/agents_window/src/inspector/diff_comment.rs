@@ -77,7 +77,39 @@ struct CommentGroup {
     first_line: u32,
     last_line: u32,
     text: String,
-    removed: bool,
+    version: LineVersion,
+}
+
+/// Which text the line numbers of a comment count in.
+enum LineVersion {
+    New,
+    Removed,
+    Old,
+}
+
+impl LineVersion {
+    fn of(
+        buffer: &BufferSnapshot,
+        is_removed: bool,
+        view: &WeakEntity<ChangesView>,
+        cx: &App,
+    ) -> Self {
+        if is_removed {
+            return Self::Removed;
+        }
+        let is_old = view
+            .read_with(cx, |view, cx| view.is_old_version(buffer.remote_id(), cx))
+            .unwrap_or(false);
+        if is_old { Self::Old } else { Self::New }
+    }
+
+    fn mark(&self) -> &'static str {
+        match self {
+            Self::New => "",
+            Self::Removed => " (removed)",
+            Self::Old => " (old version)",
+        }
+    }
 }
 
 fn point_group(
@@ -100,7 +132,7 @@ fn point_group(
         first_line: row + 1,
         last_line: row + 1,
         text: line_text(buffer, row, 0, buffer.line_len(row)),
-        removed,
+        version: LineVersion::of(buffer, removed, view, cx),
     })
 }
 
@@ -127,7 +159,7 @@ fn selected_groups(
                 first_line,
                 last_line,
                 text,
-                removed: deleted_anchor.is_some(),
+                version: LineVersion::of(buffer, deleted_anchor.is_some(), view, cx),
             })
         })
         .collect()
@@ -186,8 +218,8 @@ fn format_groups(groups: Vec<CommentGroup>, directory: &Path) -> Option<String> 
             } else {
                 format!("{}-{}", group.first_line, group.last_line)
             };
-            let removed = if group.removed { " (removed)" } else { "" };
-            format!("{path}:{line_numbers}{removed}\n{}", group.text)
+            let mark = group.version.mark();
+            format!("{path}:{line_numbers}{mark}\n{}", group.text)
         })
         .collect::<Vec<_>>();
     Some(blocks.join("\n"))

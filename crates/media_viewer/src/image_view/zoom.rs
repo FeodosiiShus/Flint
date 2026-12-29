@@ -86,7 +86,7 @@ impl ImageZoom {
         self.pan = origin - centered;
     }
 
-    pub(super) fn zoom_by(
+    fn zoom_by(
         &mut self,
         viewport: Bounds<Pixels>,
         natural: Size<Pixels>,
@@ -119,6 +119,8 @@ impl ImageZoom {
         self.zoom_by(viewport, natural, anchor, 1. / ZOOM_STEP);
     }
 
+    /// The point that stays in place: the pointer, or the middle of the view if the pointer is
+    /// beside the picture, which would push the picture out of the view.
     fn zoom_anchor(
         &self,
         viewport: Bounds<Pixels>,
@@ -147,7 +149,19 @@ impl ImageZoom {
             return;
         }
         let factor = (delta_y.as_f32() / WHEEL_ZOOM_SENSITIVITY).exp();
-        self.zoom_by(viewport, natural, pointer, factor);
+        let anchor = self.zoom_anchor(viewport, natural, pointer);
+        self.zoom_by(viewport, natural, anchor, factor);
+    }
+
+    pub(super) fn zoom_from_pinch(
+        &mut self,
+        viewport: Bounds<Pixels>,
+        natural: Size<Pixels>,
+        pointer: Point<Pixels>,
+        delta: f32,
+    ) {
+        let anchor = self.zoom_anchor(viewport, natural, pointer);
+        self.zoom_by(viewport, natural, anchor, 1. + delta);
     }
 
     pub(super) fn toggle_actual_size(&mut self) {

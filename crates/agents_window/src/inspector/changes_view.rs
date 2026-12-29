@@ -745,6 +745,18 @@ impl ChangesView {
             .map(|entry| entry.path.clone())
     }
 
+    /// Whether the buffer is the text before the changes: the left column of a side-by-side diff.
+    pub(super) fn is_old_version(&self, buffer_id: BufferId, cx: &App) -> bool {
+        self.files.iter().any(|entry| {
+            let diff = match entry.content.as_ref() {
+                Some(EntryContent::Text(text_diff)) => &text_diff.diff,
+                Some(EntryContent::Note(note)) => &note.diff,
+                None => return false,
+            };
+            diff.read(cx).base_text_buffer().read(cx).remote_id() == buffer_id
+        })
+    }
+
     fn status_for_buffer(&self, buffer_id: BufferId, cx: &App) -> Option<FileStatus> {
         self.files
             .iter()

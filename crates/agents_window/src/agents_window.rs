@@ -335,8 +335,8 @@ fn folders_of_window(code_window: AnyWindowHandle, cx: &App) -> Vec<PathBuf> {
 
 fn open_agents_window_for(window: &Window, cx: &mut Context<Workspace>) {
     let code_window = window.window_handle();
-    let folders = folders_of_window(code_window, cx);
-    cx.defer(move |cx| open_agents_window(folders, Some(code_window), cx));
+    // Its projects are read once it is back: the window is taken out while it handles the action.
+    cx.defer(move |cx| open_agents_window(Vec::new(), Some(code_window), cx));
 }
 
 fn active_code_window(cx: &App) -> Option<AnyWindowHandle> {

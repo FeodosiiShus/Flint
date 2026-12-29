@@ -118,10 +118,14 @@ impl NewWorktreeForm {
         .into_any_element()
     }
 
+    fn name_field_shows_problem(&self, cx: &App) -> bool {
+        self.mode == BranchMode::New && self.branch_name_input.read(cx).has_error()
+    }
+
     fn render_branch_hint(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let problem = self
             .shown_branch_problem(cx)
-            .filter(|_| self.loaded_refs().is_some());
+            .filter(|_| self.loaded_refs().is_some() && !self.name_field_shows_problem(cx));
         if let Some(problem) = problem {
             let open_worktree = (self.mode == BranchMode::Existing
                 && !self.filter_hides_every_branch(cx))

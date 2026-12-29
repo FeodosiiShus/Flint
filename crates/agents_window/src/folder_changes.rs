@@ -375,7 +375,6 @@ impl FolderChanges {
             .into_iter()
             .map(|file| (file.diff.path().to_path_buf(), file))
             .collect::<HashMap<_, _>>();
-        let known_count = known.len();
         let mut has_changed = self.branch_commits != scan.commits;
         self.branch_commits = scan.commits;
         let mut waiting = Vec::new();
@@ -396,7 +395,7 @@ impl FolderChanges {
             }
             self.branch_files.push(file);
         }
-        has_changed |= known.len() < known_count;
+        has_changed |= !known.is_empty();
         if has_changed {
             cx.notify();
         }

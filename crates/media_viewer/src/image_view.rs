@@ -295,7 +295,7 @@ impl ImageView {
                     return;
                 };
                 this.zoom
-                    .zoom_by(viewport, natural, event.position, 1. + event.delta);
+                    .zoom_from_pinch(viewport, natural, event.position, event.delta);
                 cx.notify();
             }))
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {

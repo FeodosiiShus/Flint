@@ -133,19 +133,36 @@ fn renamed_relative_path(path: &Path, old_path: &Path, directory: &Path) -> Arc<
     if old_name.is_empty() || new_name.is_empty() {
         return relative;
     }
-    let display = format!("{old_name} → {new_name}");
-    let old_parent = old_relative.parent().unwrap_or(RelPath::empty());
-    let new_parent = relative.parent().unwrap_or(RelPath::empty());
-    let parent = if old_parent == new_parent {
-        new_parent
+    let name = if old_name == new_name {
+        new_name
     } else {
-        old_parent
+        format!("{old_name} → {new_name}")
     };
-    let mut renamed = parent.to_rel_path_buf();
-    if renamed.push_component(&display).is_ok() {
-        Arc::from(renamed.as_rel_path())
+    let old_folder = old_relative.parent().unwrap_or(RelPath::empty());
+    let new_folder = relative.parent().unwrap_or(RelPath::empty());
+    let folder = if old_folder == new_folder {
+        new_folder.as_unix_str().to_owned()
     } else {
-        relative
+        format!("{} → {}", folder_name(old_folder), folder_name(new_folder))
+    };
+    let mut renamed = RelPathBuf::new();
+    for component in folder
+        .split('/')
+        .filter(|component| !component.is_empty())
+        .chain([name.as_str()])
+    {
+        if renamed.push_component(component).is_err() {
+            return relative;
+        }
+    }
+    Arc::from(renamed.as_rel_path())
+}
+
+fn folder_name(folder: &RelPath) -> &str {
+    if folder.is_empty() {
+        "."
+    } else {
+        folder.as_unix_str()
     }
 }
 
