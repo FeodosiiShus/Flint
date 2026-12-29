@@ -49,6 +49,8 @@ pub struct Transcript {
     updated: BTreeSet<usize>,
     removed: Vec<Range<usize>>,
     was_replaced: bool,
+    notices_held: bool,
+    notices_opened: bool,
 }
 
 impl Deref for Transcript {
@@ -342,6 +344,8 @@ impl Transcript {
     pub fn replace(&mut self, entries: Vec<ThreadEntry>) -> Vec<ThreadEntry> {
         let previous = std::mem::replace(&mut self.entries, entries);
         self.index_all();
+        self.notices_held = false;
+        self.notices_opened = false;
         self.user_images.clear();
         self.user_image_numbers.clear();
         self.answer_images.clear();
@@ -351,6 +355,23 @@ impl Transcript {
         self.updated.clear();
         self.removed.clear();
         previous
+    }
+
+    pub fn hold_notices(&mut self) {
+        self.notices_held = true;
+    }
+
+    pub fn open_notices(&mut self) {
+        self.notices_held = false;
+        self.notices_opened = true;
+    }
+
+    pub fn notices_are_held(&self) -> bool {
+        self.notices_held
+    }
+
+    pub fn notices_were_opened(&self) -> bool {
+        self.notices_opened
     }
 
     /// Has the listeners read every entry anew, as if none had been told of.

@@ -19,6 +19,8 @@ use gpui::{
 };
 use parking_lot::Mutex;
 
+mod keyword_animation;
+
 /// A frame can be drawn between any two steps of this length.
 const TIME_STEP: Duration = Duration::from_millis(8);
 const TILE_HEIGHT_PER_FONT: i32 = 1000;

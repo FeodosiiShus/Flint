@@ -14,6 +14,8 @@ use crate::{
     tests::window::{init, open},
 };
 
+mod opening_slash_commands;
+
 fn claude_mode(current: &str) -> Value {
     json!([{
         "id": "mode", "name": "Mode", "category": "mode", "type": "select",

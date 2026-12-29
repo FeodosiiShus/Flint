@@ -132,7 +132,8 @@ pub(crate) fn push_table(
             .min_w_0()
             .grid()
             .when(element.style.table_columns_min_size, |this| {
-                this.w_full().grid_cols_min_content(column_count as u16)
+                this.w_full()
+                    .grid_cols_min_content_auto(column_count as u16)
             })
             .when(!element.style.table_columns_min_size, |this| {
                 this.grid_cols_max_content(column_count as u16)

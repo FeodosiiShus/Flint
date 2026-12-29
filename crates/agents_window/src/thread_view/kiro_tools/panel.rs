@@ -12,9 +12,9 @@ impl ComposerArea {
     pub(crate) fn render_kiro_knowledge(
         &self,
         cx: &Context<Self>,
-    ) -> (AnyElement, Option<AnyElement>) {
+    ) -> (Vec<AnyElement>, Option<AnyElement>) {
         let Some(kiro) = self.thread.read(cx).kiro() else {
-            return (div().into_any_element(), None);
+            return (Vec::new(), None);
         };
         let mut rows: Vec<AnyElement> = Vec::new();
         match &kiro.knowledge {
@@ -67,6 +67,17 @@ impl ComposerArea {
             Some(Ok(entries)) => {
                 for (index, entry) in entries.iter().enumerate() {
                     let name = entry.name.clone();
+                    let action_thread = self.thread.downgrade();
+                    let action_name = name.to_string();
+                    let row_index = rows.len();
+                    let selected = self.panel_action_at(row_index, move |_, _, cx| {
+                        let command = format!("remove {action_name}");
+                        action_thread
+                            .update(cx, |thread, cx| {
+                                thread.run_kiro_knowledge_command(&command, cx)
+                            })
+                            .ok();
+                    });
                     rows.push(
                         h_flex()
                             .w_full()
@@ -75,6 +86,7 @@ impl ComposerArea {
                             .px(px(8.))
                             .gap(px(8.))
                             .rounded(GLASS_RADIUS_SMALL)
+                            .when(selected, |row| self.panel_selected_row(row, cx))
                             .child(Label::new(entry.name.clone()))
                             .children(entry.detail.clone().map(|detail| {
                                 Label::new(detail)
@@ -101,8 +113,15 @@ impl ComposerArea {
                 }
             }
         }
+        let add_selected = self
+            .panel_action(|this, window, cx| this.prefill_composer("/knowledge add ", window, cx));
+        let clear_selected = self.panel_action(|this, _, cx| {
+            this.thread.update(cx, |thread, cx| {
+                thread.run_kiro_knowledge_command("clear", cx)
+            });
+        });
         (
-            v_flex().w_full().children(rows).into_any_element(),
+            rows,
             Some(foot(vec![
                 named(
                     "kiro-knowledge-add",
@@ -114,6 +133,7 @@ impl ComposerArea {
                             this.prefill_composer("/knowledge add ", window, cx)
                         })),
                 )
+                .when(add_selected, |row| self.panel_selected_row(row, cx))
                 .into_any_element(),
                 named(
                     "kiro-knowledge-clear",
@@ -126,6 +146,7 @@ impl ComposerArea {
                             })
                         })),
                 )
+                .when(clear_selected, |row| self.panel_selected_row(row, cx))
                 .into_any_element(),
             ])),
         )
@@ -134,7 +155,7 @@ impl ComposerArea {
     pub(crate) fn render_kiro_rewind(
         &self,
         cx: &Context<Self>,
-    ) -> (AnyElement, Option<AnyElement>) {
+    ) -> (Vec<AnyElement>, Option<AnyElement>) {
         let thread = self.thread.read(cx);
         let mut rows: Vec<AnyElement> = Vec::new();
         let turns: Vec<(usize, SharedString, bool)> = thread
@@ -153,6 +174,12 @@ impl ComposerArea {
             rows.push(muted("No turns to rewind to yet."));
         }
         for (index, preview, can_rewind) in turns {
+            let row_index = rows.len();
+            let selected = can_rewind
+                && self.panel_action_at(row_index, move |this, _, cx| {
+                    this.thread
+                        .update(cx, |thread, cx| thread.rewind_kiro(index, cx));
+                });
             rows.push(
                 h_flex()
                     .w_full()
@@ -161,6 +188,7 @@ impl ComposerArea {
                     .px(px(8.))
                     .gap(px(8.))
                     .rounded(GLASS_RADIUS_SMALL)
+                    .when(selected, |row| self.panel_selected_row(row, cx))
                     .child(
                         div()
                             .flex_1()
@@ -185,6 +213,11 @@ impl ComposerArea {
             );
         }
         let running = thread.status.is_running();
+        let new_selected = !running
+            && self.panel_action(|this, _, cx| {
+                this.thread
+                    .update(cx, |thread, cx| thread.new_conversation(cx));
+            });
         let mut foot_items = vec![
             named(
                 "kiro-new-session",
@@ -198,9 +231,12 @@ impl ComposerArea {
                             .update(cx, |thread, cx| thread.new_conversation(cx))
                     })),
             )
+            .when(new_selected, |row| self.panel_selected_row(row, cx))
             .into_any_element(),
         ];
         if thread.can_resume() {
+            let past_selected = !running
+                && self.panel_action(|this, window, cx| this.history_menu.show(window, cx));
             foot_items.push(
                 named(
                     "kiro-past-sessions",
@@ -212,12 +248,10 @@ impl ComposerArea {
                             cx.listener(|this, _, window, cx| this.history_menu.show(window, cx)),
                         ),
                 )
+                .when(past_selected, |row| self.panel_selected_row(row, cx))
                 .into_any_element(),
             );
         }
-        (
-            v_flex().w_full().children(rows).into_any_element(),
-            Some(foot(foot_items)),
-        )
+        (rows, Some(foot(foot_items)))
     }
 }

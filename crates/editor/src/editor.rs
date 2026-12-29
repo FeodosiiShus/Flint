@@ -11149,7 +11149,6 @@ impl Editor {
 
     fn create_style(&self, cx: &App) -> EditorStyle {
         let settings = ThemeSettings::get_global(cx);
-
         let mut text_style = match self.mode {
             EditorMode::SingleLine | EditorMode::AutoHeight { .. } => TextStyle {
                 color: cx.theme().colors().editor_foreground,
@@ -11194,6 +11193,7 @@ impl Editor {
             unnecessary_code_fade: settings.unnecessary_code_fade,
             show_underlines: self.diagnostics_enabled(),
             placeholder_inset: Pixels::ZERO,
+            row_text_styles: (0, Vec::new()),
         }
     }
 

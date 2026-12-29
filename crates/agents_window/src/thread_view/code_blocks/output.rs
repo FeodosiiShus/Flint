@@ -1,4 +1,6 @@
-use gpui::{AnyElement, App, IntoElement, RenderOnce, ScrollHandle, SharedString, Window};
+use std::{cell::OnceCell, rc::Rc};
+
+use gpui::{AnyElement, App, Entity, IntoElement, RenderOnce, ScrollHandle, SharedString, Window};
 use ui::{ScrollAxes, Scrollbars, WithScrollbar as _, prelude::*};
 
 use super::super::scroll_wheel;
@@ -10,12 +12,24 @@ struct OutputScrollState {
     version: usize,
 }
 
+fn scroll_state(id: &str, window: &mut Window, cx: &mut App) -> Entity<OutputScrollState> {
+    window.use_keyed_state(
+        SharedString::from(format!("output-scroll-state-{id}")),
+        cx,
+        |_, _| OutputScrollState {
+            handle: ScrollHandle::new(),
+            version: 0,
+        },
+    )
+}
+
 #[derive(IntoElement)]
 pub(super) struct OutputScrollArea {
     pub(super) id: SharedString,
     pub(super) version: usize,
     pub(super) running: bool,
     pub(super) content: AnyElement,
+    pub(super) handle_slot: Option<Rc<OnceCell<ScrollHandle>>>,
 }
 
 impl RenderOnce for OutputScrollArea {
@@ -25,15 +39,9 @@ impl RenderOnce for OutputScrollArea {
             version,
             running,
             content,
+            handle_slot,
         } = self;
-        let state = window.use_keyed_state(
-            SharedString::from(format!("output-scroll-state-{id}")),
-            cx,
-            |_, _| OutputScrollState {
-                handle: ScrollHandle::new(),
-                version: 0,
-            },
-        );
+        let state = scroll_state(id.as_ref(), window, cx);
         state.update(cx, |state, _| {
             if state.version != version {
                 let at_end = state.handle.offset().y <= -state.handle.max_offset().y + px(1.);
@@ -44,6 +52,9 @@ impl RenderOnce for OutputScrollArea {
             }
         });
         let handle = state.read(cx).handle.clone();
+        if let Some(slot) = handle_slot {
+            slot.get_or_init(|| handle.clone());
+        }
         let max_height = AgentText::Code.row_height(cx) * OUTPUT_VISIBLE_LINES as f32
             + OUTPUT_PANEL_PADDING_Y * 2.;
         let selector = format!("output-scroll-{id}");

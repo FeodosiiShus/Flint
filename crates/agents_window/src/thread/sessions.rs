@@ -40,7 +40,6 @@ use crate::{
     acp::{self, AcpConnection, RpcError},
     harness::Harness,
     session_titles,
-    thread_view::attachments::without_all_markers,
     usage::CommandRunner,
 };
 
@@ -743,6 +742,7 @@ impl AgentThread {
         self.lost_prompt = None;
         self.sent_model_command = None;
         self.title_asked = false;
+        self.clear_terminal_hint();
         self._title = Task::ready(());
         PreviousSession {
             queue: if keeps_queue {
@@ -1465,7 +1465,11 @@ impl AgentThread {
     }
 
     pub(crate) fn has_agent_title(&self) -> bool {
-        !matches!(self.title_source, TitleSource::FirstMessage)
+        match self.title_source {
+            TitleSource::FirstMessage => false,
+            TitleSource::Agent => !self.title.trim().starts_with('/'),
+            TitleSource::Generated | TitleSource::User => true,
+        }
     }
 
     pub(crate) fn mark_agent_title(&mut self) {
@@ -1492,37 +1496,10 @@ impl AgentThread {
     }
 
     pub(crate) fn title_request_message(&self) -> Option<String> {
-        if !self.session_is_new || self.title_asked {
+        if self.title_asked || self.has_agent_title() {
             return None;
         }
-        if matches!(
-            self.title_source,
-            TitleSource::User | TitleSource::Generated
-        ) {
-            return None;
-        }
-        let mut users = self.entries.iter().filter_map(|entry| match entry {
-            ThreadEntry::User { text } => Some(text.as_ref()),
-            ThreadEntry::Assistant { .. }
-            | ThreadEntry::Thought { .. }
-            | ThreadEntry::Tool(_)
-            | ThreadEntry::Notice { .. }
-            | ThreadEntry::TurnEnd(_)
-            | ThreadEntry::Subagent(_) => None,
-        });
-        let text = users.next()?;
-        if users.next().is_some() {
-            return None;
-        }
-        let message = without_all_markers(text);
-        let trimmed = message.trim();
-        if trimmed.is_empty()
-            || trimmed.starts_with('/')
-            || !trimmed.chars().any(char::is_alphanumeric)
-        {
-            return None;
-        }
-        Some(message)
+        session_titles::first_title_message(&self.entries)
     }
 
     pub(crate) fn generate_title(

@@ -62,14 +62,21 @@ impl StartPrompt {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscriptions = vec![
-            cx.subscribe_in(&editor, window, |this, _, event: &EditorEvent, _, cx| {
-                if matches!(
-                    event,
-                    EditorEvent::BufferEdited | EditorEvent::SelectionsChanged { .. }
-                ) {
-                    this.update_suggestions(cx);
-                }
-            }),
+            cx.subscribe_in(
+                &editor,
+                window,
+                |this, editor, event: &EditorEvent, window, cx| {
+                    if matches!(event, EditorEvent::BufferEdited) {
+                        editor.update(cx, |editor, cx| editor.strip_typed_fence_indent(window, cx));
+                    }
+                    if matches!(
+                        event,
+                        EditorEvent::BufferEdited | EditorEvent::SelectionsChanged { .. }
+                    ) {
+                        this.update_suggestions(cx);
+                    }
+                },
+            ),
             cx.observe(agents_window, Self::follow_choices),
         ];
         Self {

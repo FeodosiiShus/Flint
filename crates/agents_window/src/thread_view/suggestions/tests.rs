@@ -133,12 +133,34 @@ fn skills_and_commands_are_offered_apart() {
 }
 
 #[test]
-fn any_whitespace_closes_the_command_list() {
-    let commands = vec![command("model")];
-    for text in ["/model ", "/mo\tdel", "/model\n", " /model"] {
-        assert!(commands_matching(text, &commands).is_empty(), "{text:?}");
-    }
-    assert!(commands_matching("", &commands).is_empty());
+fn whitespace_starts_the_command_arguments() {
+    let mut model = command("model");
+    model.hint = Some("[on|off|status]".into());
+    let commands = [model];
+    let arguments_of = |text: &str| {
+        super::command_options::command_argument_suggestions(
+            text,
+            text.len(),
+            &commands,
+            Harness::ClaudeCode,
+        )
+    };
+    let (range, query, items) = arguments_of("/model ").expect("the arguments");
+    assert_eq!((range, query.as_str()), (7..7, ""));
+    assert_eq!(
+        items,
+        [
+            Suggestion::CommandOption("on".into()),
+            Suggestion::CommandOption("off".into()),
+            Suggestion::CommandOption("status".into()),
+        ]
+    );
+    let (_, query, items) = arguments_of("/model of").expect("filtered arguments");
+    assert_eq!(query, "of");
+    assert_eq!(items, [Suggestion::CommandOption("off".into())]);
+    let (_, _, items) = arguments_of("/model zz").expect("the hint stays");
+    assert!(matches!(items.first(), Some(Suggestion::CommandHint(_))));
+    assert!(arguments_of("/mo del").is_none());
 }
 
 #[test]

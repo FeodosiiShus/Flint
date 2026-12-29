@@ -42,6 +42,8 @@ fn suggested(view: &Entity<AgentsWindow>, cx: &mut VisualTestContext) -> Vec<Str
             .map(|item| match item {
                 Suggestion::File { path, .. } => path.to_string(),
                 Suggestion::Command(command) => command.invocation(),
+                Suggestion::CommandOption(value) => value.to_string(),
+                Suggestion::CommandHint(command) => command.invocation(),
                 Suggestion::Model { value, .. } => value.to_string(),
             })
             .collect()

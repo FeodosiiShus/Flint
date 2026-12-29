@@ -1,7 +1,9 @@
 use gpui::SharedString;
 use serde::{Deserialize, Serialize};
 
-use super::{AgentThread, ThreadEntry};
+use super::{AgentThread, ThreadEntry, activity::Loading};
+
+pub(crate) const COMPACTING_NOTICE: &str = "Compacting the conversation…";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NoticeKind {
@@ -29,9 +31,65 @@ impl AgentThread {
         });
     }
 
+    pub(crate) fn push_agent_notice(&mut self, text: impl Into<SharedString>, is_error: bool) {
+        let text = text.into();
+        let kind = if is_error {
+            NoticeKind::Error
+        } else {
+            NoticeKind::Info
+        };
+        if kind == NoticeKind::Error {
+            self.entries.push(ThreadEntry::Notice { text, kind });
+            return;
+        }
+        let replaying = self.loading.as_ref().is_some_and(|loading| {
+            matches!(
+                loading,
+                Loading::Restored | Loading::Switch(_) | Loading::Reload(_)
+            )
+        });
+        if replaying {
+            self.entries.hold_notices();
+            return;
+        }
+        if self.turn.is_some() {
+            self.entries.open_notices();
+        } else if self.entries.notices_are_held()
+            || (!self.session_is_new && !self.entries.notices_were_opened())
+        {
+            self.entries.hold_notices();
+            return;
+        }
+        let from = if self.turn.is_some() {
+            self.entries
+                .iter()
+                .rposition(|entry| matches!(entry, ThreadEntry::User { .. }))
+                .map_or(0, |last| last + 1)
+        } else {
+            0
+        };
+        let shown = self
+            .entries
+            .get(from..)
+            .unwrap_or_default()
+            .iter()
+            .any(|entry| match entry {
+                ThreadEntry::Notice { text: shown, .. } => *shown == text,
+                ThreadEntry::User { .. }
+                | ThreadEntry::Assistant { .. }
+                | ThreadEntry::Thought { .. }
+                | ThreadEntry::Tool(_)
+                | ThreadEntry::TurnEnd(_)
+                | ThreadEntry::Subagent(_) => false,
+            });
+        if !shown {
+            self.entries.push(ThreadEntry::Notice { text, kind });
+        }
+    }
+
     pub(crate) fn push_compacting_notice(&mut self) {
         self.entries.push(ThreadEntry::Notice {
-            text: SharedString::new_static("Compacting the conversation…"),
+            text: SharedString::new_static(COMPACTING_NOTICE),
             kind: NoticeKind::Compacting,
         });
     }

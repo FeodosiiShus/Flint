@@ -30,9 +30,14 @@ use super::{
 use crate::{acp::AgentCommand, harness::Harness};
 
 pub(crate) mod catalog;
+mod hint;
+mod report;
 pub(crate) mod session_file;
 mod settled_subagents;
 pub(crate) mod subagent_transcript;
+pub(crate) use report::{CommandReport, command_report};
+#[cfg(test)]
+pub(crate) use report::{REPORT_COMMANDS, is_command_report};
 
 const APPROVAL_MODE_FLAG: &str = "--approval-mode=";
 const ASKING_APPROVAL_MODE: &str = "--approval-mode=write";
@@ -1330,6 +1335,7 @@ pub struct OmpState {
     /// A terminal-only command the user typed, which the view offers to
     /// open the terminal for.
     pub wants_terminal: Option<SharedString>,
+    pub terminal_command: Option<SharedString>,
     pub extensions: Option<Vec<OmpExtension>>,
     pub catalog: Option<Arc<[catalog::CatalogModel]>>,
     pub catalog_error: Option<SharedString>,
@@ -1857,69 +1863,22 @@ pub fn local_commands() -> Vec<super::SlashCommand> {
         .collect()
 }
 
-/// omp's builtin commands whose answer is a plain-text report with lines
-/// and columns of its own, such as `/context`'s bars, rather than Markdown.
-const REPORT_COMMANDS: &[&str] = &[
-    "context",
-    "usage",
-    "session",
-    "jobs",
-    "tools",
-    "model",
-    "models",
-    "switch",
-    "todo",
-    "mcp",
-    "memory",
-    "advisor",
-    "dirs",
-    "modelpreset",
-    "effort",
-    "sampling",
-    "changelog",
-    "stats",
-    "perf",
-    "plugins",
-    "marketplace",
-    "fast",
-    "ultrafast",
-    "slow",
-    "skillful",
-    "extended-context",
-    "computer",
-    "browser",
-    "ssh",
-    "reload",
-    "shake",
-    "fresh",
-    "pin",
-    "unpin",
-    "forget-approvals",
-    "add-dir",
-    "remove-dir",
-    "security",
-    "prewalk",
-    "trace",
-    "export",
-    "share",
-    "dump",
+const COMMAND_HINTS: &[(&str, &str)] = &[
+    (
+        "memory",
+        "[view|stats|diagnose|clear|reset|enqueue|rebuild|queue|sync]",
+    ),
+    (
+        "mcp",
+        "[add|list|remove|test|reauth|unauth|enable|disable|reconnect|reload|resources|prompts|notifications|help]",
+    ),
 ];
 
-/// Whether the assistant entry at `index` is omp's report for a builtin
-/// command typed just before it, which reads as its terminal prints it.
-pub fn is_command_report(entries: &[super::ThreadEntry], index: usize) -> bool {
-    let Some(previous) = index
-        .checked_sub(1)
-        .and_then(|previous| entries.get(previous))
-    else {
-        return false;
-    };
-    let super::ThreadEntry::User { text } = previous else {
-        return false;
-    };
-    text.strip_prefix('/')
-        .and_then(|rest| rest.split_whitespace().next())
-        .is_some_and(|name| REPORT_COMMANDS.contains(&name))
+pub(crate) fn command_hint(name: &str) -> Option<SharedString> {
+    COMMAND_HINTS
+        .iter()
+        .find(|(command, _)| *command == name)
+        .map(|(_, hint)| SharedString::from(*hint))
 }
 
 /// omp names only the arguments of its sign-in in a terminal, not its program.
@@ -2064,6 +2023,7 @@ impl AgentThread {
         if !self.is_omp_local_command(text) {
             return false;
         }
+        self.clear_terminal_hint();
         let Some((typed, arguments)) = parse_command(text) else {
             return false;
         };
@@ -2124,11 +2084,17 @@ impl AgentThread {
         self.push_user_entry(text.to_string());
         self.push_notice(
             format!(
-                "/{name} runs only in omp's own terminal. Choose “Continue in omp's terminal” in the ⋯ menu to go on there, then pick the session back up here."
+                "/{name} runs only in omp's own terminal. Choose “Continue in omp's terminal…” in the + menu under “More omp commands” to go on there, then pick the session back up here."
             ),
             false,
         );
         self.omp.wants_terminal = Some(name.to_string().into());
+        self.omp.terminal_command = Some(text.to_string().into());
+    }
+
+    pub(super) fn clear_terminal_hint(&mut self) {
+        self.omp.wants_terminal = None;
+        self.omp.terminal_command = None;
     }
 
     #[cfg(test)]
@@ -2390,6 +2356,7 @@ impl AgentThread {
                 }
                 match fork {
                     Ok((id, options)) => {
+                        this.clear_terminal_hint();
                         this.session_id = Some(id);
                         this.pending_choices.clear();
                         if let Some(options) = options {
@@ -2435,10 +2402,14 @@ impl AgentThread {
         }
         self.omp.in_terminal = true;
         self.omp.wants_terminal = None;
-        self.push_notice(
-            "Continued in omp's terminal. Pick it back up here to go on in Flint.",
-            false,
-        );
+        let notice = match self.omp.terminal_command.take() {
+            Some(command) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.to_string()));
+                "Continued in omp's terminal. The command is in your clipboard: paste it there and press Enter. Pick it back up here to go on in Flint."
+            }
+            None => "Continued in omp's terminal. Pick it back up here to go on in Flint.",
+        };
+        self.push_notice(notice, false);
         cx.notify();
         Some(command_line)
     }

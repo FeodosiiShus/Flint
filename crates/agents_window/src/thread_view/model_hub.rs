@@ -47,6 +47,7 @@ const PRICE_WIDTH: Pixels = px(88.);
 const PAGE_ROWS: usize = 10;
 const MAX_MATCHES: usize = 1000;
 
+mod chooser;
 mod rows;
 const SAME_AS_MAIN: &str = "Same as the main model";
 /// Without a `:level` each of omp's agents thinks as its own file says.
@@ -1026,8 +1027,7 @@ impl ComposerArea {
             return false;
         }
         if thread.harness != Harness::Omp {
-            self.model_menu.show(window, cx);
-            return true;
+            return self.show_chooser_menu(text, window, cx);
         }
         match thread.omp_chooser(text) {
             Some(OmpChooser::Models) => self.open_model_hub(window, cx),

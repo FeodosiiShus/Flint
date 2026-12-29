@@ -2216,9 +2216,9 @@ impl DisplaySnapshot {
         let mut line = String::new();
         let mut inlay_hint = InlayHintPiece::default();
 
-        let range = display_row..display_row.next_row();
+        let row_styles = editor_style.row_styles_at(self, display_row);
         for chunk in self.highlighted_chunks(
-            range,
+            display_row..display_row.next_row(),
             LanguageAwareStyling {
                 tree_sitter: false,
                 diagnostics: false,
@@ -2252,7 +2252,7 @@ impl DisplaySnapshot {
                     inlay_hint.push(inlay_hint_id, text, run);
                 } else {
                     line.push_str(text);
-                    runs.push(text_style.to_run(text.len()));
+                    runs.push(editor_style.row_run(&text_style, text.len(), &row_styles));
                 }
             }
             if ends_row {
