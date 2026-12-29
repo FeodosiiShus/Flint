@@ -2613,7 +2613,7 @@ fn agent_model_prefers_the_override() {
         ),
         ("smol", "small/m", "scout", "@smol", "file/m", "small/m"),
     ] {
-        let config = config(json!({role: role_model}), json!({agent: agent_model}));
+        let config = config(json!({role: role_model}), json!({agent_name: agent_model}));
         assert_eq!(
             config
                 .agent_model(&agent(agent_name, &[file_model]))
