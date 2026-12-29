@@ -165,9 +165,10 @@ fn a_file_counts_as_staged_by_its_latest_operation() {
 }
 
 fn ids(queue: &GitJobDebugQueue) -> Vec<u64> {
-    queue.to_debug_value()["entries"]
+    let value = queue.to_debug_value();
+    value["entries"]
         .as_array()
-        .unwrap()
+        .expect("the log lists its entries")
         .iter()
         .filter_map(|entry| entry["id"].as_u64())
         .collect()
