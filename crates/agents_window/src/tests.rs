@@ -5694,6 +5694,7 @@ pub(crate) mod window {
 /// Drives the window with the shortcuts of the shipped keymap, so a binding
 /// that another one shadows fails here.
 mod keyboard {
+    mod agents_command;
     mod arrows_in_the_message;
     mod enter_in_a_new_worktree;
     use super::super::*;
@@ -6267,7 +6268,6 @@ mod keyboard {
             "the start page takes the lost keyboard back"
         );
         assert_cmd_i_round_trip(agents, code_window, "the keyboard lost", cx);
-
         install_kiro(agents, cx);
         type_text(agents.into(), "quick fix", cx);
         press(agents.into(), "cmd-enter", cx);
@@ -6793,31 +6793,6 @@ mod keyboard {
         assert_eq!(
             open_file(code_window, cx),
             Some(PathBuf::from("/code/app/CLAUDE.md"))
-        );
-    }
-
-    #[gpui::test]
-    async fn the_agents_command_does_not_open_the_missing_folder_as_a_file(
-        cx: &mut TestAppContext,
-    ) {
-        let Setup { code_window, .. } = setup_with_files(json!({"a.rs": ""}), cx).await;
-        press(code_window, "cmd-i", cx);
-        let agents = agents_window(cx);
-        start_session_in(agents, "/code/app", Harness::ClaudeCode, cx);
-
-        type_text(agents.into(), "/agents ", cx);
-        press(agents.into(), "enter", cx);
-
-        let opened = code_workspace(code_window, cx, |workspace, cx| {
-            workspace
-                .items(cx)
-                .filter_map(|item| item.project_path(cx))
-                .filter_map(|path| workspace.project().read(cx).absolute_path(&path, cx))
-                .collect::<Vec<_>>()
-        });
-        assert!(
-            !opened.contains(&PathBuf::from("/code/app/.claude/agents")),
-            "the missing agents folder opened as an editor tab: {opened:?}"
         );
     }
 
