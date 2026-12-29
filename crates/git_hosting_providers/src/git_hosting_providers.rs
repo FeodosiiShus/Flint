@@ -89,7 +89,7 @@ pub(crate) fn self_hosted_base_url(remote_url: &str) -> Result<Url> {
 }
 
 #[cfg(test)]
-mod extra_tests;
+mod provider_tests;
 
 #[cfg(test)]
 mod tests {

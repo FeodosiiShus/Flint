@@ -251,9 +251,6 @@ fn parse_git_diff_raw_entry<'a>(metadata: &'a str, path: &'a str) -> Result<Comm
 }
 
 #[cfg(test)]
-mod extra_tests;
-
-#[cfg(test)]
 mod tests {
 
     use super::*;
@@ -334,6 +331,74 @@ mod tests {
                 tagged_commit,
                 vec![String::from("v1.0.0"), String::from("v1.1.0")]
             )])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_parse_git_diff_raw_reports_what_is_wrong_and_goes_on() {
+        for (metadata, expected) in [
+            ("100644 100644 1 2 M", "':' prefix"),
+            (":", "old mode"),
+            (":100644 100644", "old object ID"),
+            (":100644 100644 1", "new object ID"),
+            (":100644 100644 1 2", "missing the status"),
+            (
+                ":100644 100644 1 2 R100",
+                "unsupported raw diff status R100",
+            ),
+        ] {
+            let input = format!("{metadata}\0bad\0:100644 100644 1 2 M\0good\0");
+            let mut entries = parse_git_diff_raw(&input);
+            let error = entries
+                .next()
+                .expect("expected a raw diff entry")
+                .expect_err(expected);
+            assert!(error.to_string().contains(expected), "{error}");
+            let next = entries.next().expect("expected a second entry");
+            assert_eq!(
+                next.map(|entry| entry.path).ok(),
+                Some("good"),
+                "{metadata}"
+            );
+        }
+        assert!(
+            parse_git_diff_raw(":100644 100644 1 2 M")
+                .next()
+                .is_some_and(|entry| entry.is_err())
+        );
+    }
+
+    #[test]
+    fn test_parse_git_diff_raw_treats_a_sha256_of_zeroes_as_absent() {
+        let input = format!(
+            ":000000 100644 {} {} A\0file\0",
+            "0".repeat(64),
+            "a".repeat(64)
+        );
+        let entry = parse_git_diff_raw(&input)
+            .next()
+            .expect("expected a raw diff entry");
+        assert!(entry.is_ok_and(|entry| entry.old_object.is_none() && entry.new_object.is_some()));
+    }
+
+    #[test]
+    fn test_parse_tag_names_skips_lines_without_a_commit_or_a_name() -> Result<()> {
+        let commit = Oid::from_str("1111111111111111111111111111111111111111")?;
+        let output = format!(
+            "not-a-sha\0\0bad-object\n\
+             {commit}\0invalid\0bad-peeled\n\
+             {commit}\0\0\n\
+             {commit}\0\n\
+             \n\
+             {commit}\0\0v1.0.0\n"
+        );
+
+        let parsed = parse_tag_names(&output, &[commit]);
+
+        assert_eq!(
+            parsed,
+            HashMap::from_iter([(commit, vec![String::from("v1.0.0")])])
         );
         Ok(())
     }

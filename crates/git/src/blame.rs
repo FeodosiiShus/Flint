@@ -501,15 +501,15 @@ fn unquote_git_path(value: &str) -> String {
 }
 
 #[cfg(test)]
-mod extra_tests;
-
-#[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
-    use crate::blame::GitBlameParser;
+    use crate::{Oid, blame::GitBlameParser, repository::RepoPath};
 
     use super::{BlameEntry, unquote_git_path};
+
+    const SHA_A: &str = "6ad46b5257ba16d12c5ca9f0d4900320959df7f4";
+    const SHA_B: &str = "486c2409237a2c627230589e567024a96751d475";
 
     fn parse_git_blame(output: &str) -> anyhow::Result<Vec<BlameEntry>> {
         let mut parser = GitBlameParser::new();
@@ -652,5 +652,97 @@ filename "\303\274rlich \"file\".txt"
         assert_eq!(unquote_git_path(r#""a\\b\"c\td""#), "a\\b\"c\td");
         assert_eq!(unquote_git_path(r#""\1\12\123""#), "\u{1}\nS");
         assert_eq!(unquote_git_path(r#""\777""#), "?7");
+    }
+
+    #[test]
+    fn test_unquote_git_path_reads_every_escape_and_leaves_unquoted_names() {
+        for (quoted, path) in [
+            (
+                r#""a\ab\bc\fd\ne\rf\vg""#,
+                "a\u{7}b\u{8}c\u{c}d\ne\rf\u{b}g",
+            ),
+            (r#""\18 \400""#, "\u{1}8  0"),
+            (r#""abc\""#, "abc"),
+            (r#""abc"#, r#""abc"#),
+            (r#"a\nb"#, r#"a\nb"#),
+        ] {
+            assert_eq!(unquote_git_path(quoted), path, "{quoted}");
+        }
+    }
+
+    #[test]
+    fn test_parse_git_blame_rejects_broken_lines() {
+        for header in [
+            String::new(),
+            format!("{SHA_A} 1 2"),
+            "not-a-sha 1 1 1".to_string(),
+            format!("{SHA_A} 1 x 1"),
+        ] {
+            assert!(parse_git_blame(&header).is_err(), "{header:?}");
+        }
+        for time in ["author-time soon", "committer-time 12.5"] {
+            assert!(
+                parse_git_blame(&format!("{SHA_A} 1 1 1\n{time}\n")).is_err(),
+                "{time}"
+            );
+        }
+        let entries = parse_git_blame(&format!("{SHA_A} 1 0 2\njunk\nfilename a\n")).unwrap();
+        assert_eq!(entries[0].range, 0..2);
+    }
+
+    #[test]
+    fn test_parse_git_blame_gives_previous_only_to_the_entry_that_names_it() {
+        let entries = parse_git_blame(&format!(
+            "{SHA_A} 1 1 1\nprevious {SHA_B}\nfilename a\n{SHA_A} 2 2 1\nfilename b\n"
+        ))
+        .unwrap();
+        assert_eq!(entries[0].previous.as_deref(), Some(SHA_B));
+        assert_eq!(entries[1].previous, None);
+    }
+
+    #[test]
+    fn test_revision_targets_need_a_committed_other_revision_and_a_path() {
+        let other: Oid = SHA_B.parse().unwrap();
+        let path = RepoPath::new("dir/a file.rs").unwrap();
+        let mut entry = BlameEntry::new_from_blame_line(&format!("{SHA_A} 1 1 1")).unwrap();
+        entry.filename = "dir/a file.rs".to_string();
+        assert_eq!(
+            entry.revision_target(Some(other)),
+            Some((entry.sha, path.clone()))
+        );
+        assert_eq!(entry.revision_target(Some(entry.sha)), None);
+
+        for previous in [None, Some(SHA_B.to_string()), Some("badsha a".to_string())] {
+            entry.previous = previous;
+            assert_eq!(
+                entry.previous_revision_target(),
+                None,
+                "{:?}",
+                entry.previous
+            );
+        }
+        entry.previous = Some(format!("{SHA_B} dir/a file.rs"));
+        assert_eq!(entry.previous_revision_target(), Some((other, path)));
+
+        entry.sha = "0000000".parse().unwrap();
+        assert_eq!(entry.revision_target(None), None);
+    }
+
+    #[test]
+    fn test_author_time_is_shown_in_the_authors_time_zone() {
+        let mut entry = BlameEntry::new_from_blame_line(&format!("{SHA_A} 1 1 1")).unwrap();
+        entry.author_time = Some(1709741400);
+        entry.author_tz = Some("-0530".to_string());
+        let time = entry.author_offset_date_time().unwrap();
+        assert_eq!(time.unix_timestamp(), 1709741400);
+        assert_eq!(time.offset().whole_minutes(), -330);
+
+        entry.author_tz = Some("bogus".to_string());
+        assert!(entry.author_offset_date_time().is_err());
+        entry.author_tz = Some("+0000".to_string());
+        entry.author_time = Some(i64::MAX);
+        assert!(entry.author_offset_date_time().is_err());
+        entry.author_tz = None;
+        assert!(entry.author_offset_date_time().is_ok());
     }
 }

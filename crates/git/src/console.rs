@@ -485,9 +485,6 @@ fn shorten_chunks(chunks: Vec<GitConsoleChunk>) -> Vec<GitConsoleChunk> {
 }
 
 #[cfg(test)]
-mod extra_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
@@ -713,5 +710,80 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["p".repeat(3_000) + ELLIPSIS, "s".repeat(7_000)]
         );
+    }
+
+    #[test]
+    fn test_config_is_logged_only_when_it_writes() {
+        for (arguments, writes) in [
+            (&["config", "set", "user.name", "Alice"][..], true),
+            (&["config", "unset", "user.name"], true),
+            (&["config", "rename-section", "a", "b"], true),
+            (
+                &["config", "--file", "settings", "user.name", "Alice"],
+                true,
+            ),
+            (&["config", "get", "user.name", "pattern"], false),
+            (&["config", "list"], false),
+            (&["config", "-f", "settings", "user.name"], false),
+            (&["config", "--default", "x", "get", "a"], false),
+        ] {
+            assert_eq!(
+                policy(arguments),
+                writes.then_some(GitConsolePolicy { show_stdout: false }),
+                "{arguments:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_arguments_and_output_with_unusual_endings_stay_readable() {
+        assert_eq!(escape_parameter("a b\\"), "\"a b\"\\");
+        assert_eq!(escape_parameter("a\tb"), "\"a\tb\"");
+        for (input, visible) in [
+            (
+                "\u{1b}]8;;https://example.com\u{1b}\\link\u{1b}]8;;\u{1b}\\",
+                "link",
+            ),
+            ("before\u{1b}[31", "before"),
+            ("after\u{1b}", "after"),
+            ("text\u{1b}]0;title", "text"),
+        ] {
+            assert_eq!(strip_ansi_escapes(input), visible, "{input:?}");
+        }
+        let message = "é".repeat(MAX_CONSOLE_OUTPUT_SIZE + 5);
+        assert_eq!(
+            shorten_message(&message).chars().count(),
+            MAX_CONSOLE_OUTPUT_SIZE
+        );
+    }
+
+    #[test]
+    fn test_recorder_writes_the_command_then_stderr_then_the_wanted_stdout() {
+        for (subcommand, expected) in [("commit", &["error", "output"][..]), ("add", &["error"])] {
+            let (sender, receiver) = async_channel::unbounded();
+            let sink = GitConsoleSink::new(sender);
+            let arguments = ["-c", "core.x=1", subcommand].map(String::from);
+            let recorder = sink
+                .command_started(Path::new("/repo"), &arguments, 2)
+                .expect("a writing command is logged");
+            recorder.record_output(b"output\n\n", b"error\n");
+            let lines = std::iter::from_fn(|| receiver.try_recv().ok())
+                .map(|line| line.text())
+                .collect::<Vec<_>>();
+            let (started, output) = lines.split_first().expect("no lines logged");
+            assert!(started.ends_with(&format!("[/repo] git -c core.x=1 {subcommand}")));
+            assert_eq!(output, expected, "{subcommand}");
+        }
+
+        let (sender, receiver) = async_channel::unbounded();
+        let sink = GitConsoleSink::new(sender);
+        for (arguments, index) in [(["status"], 0), (["commit"], 5)] {
+            let arguments = arguments.map(String::from);
+            assert!(
+                sink.command_started(Path::new("/repo"), &arguments, index)
+                    .is_none()
+            );
+        }
+        assert!(receiver.try_recv().is_err());
     }
 }

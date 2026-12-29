@@ -129,9 +129,6 @@ impl GitHostingProvider for SourceHut {
 }
 
 #[cfg(test)]
-mod extra_tests;
-
-#[cfg(test)]
 mod tests {
     use git::repository::repo_path;
     use pretty_assertions::assert_eq;
