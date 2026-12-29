@@ -111,6 +111,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: script/ci-plan load --run "$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
 
+      - name: Take over what already passed for the pull requests of the train
+        if: inputs.pulls
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRAIN_PULLS: ${{ inputs.pulls }}
+        run: python3 -B script/merge_train.py passed "${RUNNER_TEMP}/passed-checks.json" "$TRAIN_PULLS"
+
       - name: Plan the jobs
         id: plan
         env:
@@ -125,7 +132,7 @@ jobs:
           if [ "$EVENT_NAME" = "pull_request" ]; then
             arguments+=(--base HEAD^1 --passed "${RUNNER_TEMP}/passed-checks.json")
           elif [ -n "$TRAIN_BASE" ]; then
-            arguments+=(--base "$TRAIN_BASE")
+            arguments+=(--base "$TRAIN_BASE" --passed "${RUNNER_TEMP}/passed-checks.json")
           fi
           if [ "$IS_DRAFT" = "true" ]; then
             arguments+=(--draft)
