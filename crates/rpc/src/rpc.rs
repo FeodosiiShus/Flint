@@ -13,7 +13,7 @@ pub use proto;
 pub use proto::{Receipt, TypedEnvelope, error::*};
 mod macros;
 #[cfg(test)]
-mod rpc_tests;
+mod wire_tests;
 
 #[cfg(feature = "gpui")]
 mod proto_client;

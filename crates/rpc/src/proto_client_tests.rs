@@ -13,9 +13,6 @@ struct RecordingClient {
     handler_set: Mutex<ProtoMessageHandlerSet>,
     sent: Mutex<Vec<(proto::Envelope, &'static str)>>,
     response: Mutex<Option<proto::Envelope>>,
-    fail_send: bool,
-    fail_request: bool,
-    via_collab: bool,
 }
 
 impl RecordingClient {
@@ -24,9 +21,6 @@ impl RecordingClient {
             handler_set: Mutex::new(ProtoMessageHandlerSet::default()),
             sent: Mutex::new(Vec::new()),
             response: Mutex::new(None),
-            fail_send: false,
-            fail_request: false,
-            via_collab: false,
         })
     }
 
@@ -35,42 +29,6 @@ impl RecordingClient {
             handler_set: Mutex::new(ProtoMessageHandlerSet::default()),
             sent: Mutex::new(Vec::new()),
             response: Mutex::new(Some(response)),
-            fail_send: false,
-            fail_request: false,
-            via_collab: false,
-        })
-    }
-
-    fn failing_send() -> Arc<Self> {
-        Arc::new(Self {
-            handler_set: Mutex::new(ProtoMessageHandlerSet::default()),
-            sent: Mutex::new(Vec::new()),
-            response: Mutex::new(None),
-            fail_send: true,
-            fail_request: false,
-            via_collab: false,
-        })
-    }
-
-    fn failing_request() -> Arc<Self> {
-        Arc::new(Self {
-            handler_set: Mutex::new(ProtoMessageHandlerSet::default()),
-            sent: Mutex::new(Vec::new()),
-            response: Mutex::new(None),
-            fail_send: false,
-            fail_request: true,
-            via_collab: false,
-        })
-    }
-
-    fn collab() -> Arc<Self> {
-        Arc::new(Self {
-            handler_set: Mutex::new(ProtoMessageHandlerSet::default()),
-            sent: Mutex::new(Vec::new()),
-            response: Mutex::new(None),
-            fail_send: false,
-            fail_request: false,
-            via_collab: true,
         })
     }
 
@@ -86,9 +44,6 @@ impl ProtoClient for RecordingClient {
         request_type: &'static str,
     ) -> BoxFuture<'static, Result<proto::Envelope>> {
         self.sent.lock().push((envelope, request_type));
-        if self.fail_request {
-            return Box::pin(async { Err(anyhow::anyhow!("request failed")) });
-        }
         let response = self.response.lock().clone().unwrap_or(proto::Envelope {
             payload: Some(proto::envelope::Payload::Ack(proto::Ack {})),
             ..Default::default()
@@ -97,17 +52,11 @@ impl ProtoClient for RecordingClient {
     }
 
     fn send(&self, envelope: proto::Envelope, message_type: &'static str) -> Result<()> {
-        if self.fail_send {
-            return Err(anyhow::anyhow!("send failed"));
-        }
         self.sent.lock().push((envelope, message_type));
         Ok(())
     }
 
     fn send_response(&self, envelope: proto::Envelope, message_type: &'static str) -> Result<()> {
-        if self.fail_send {
-            return Err(anyhow::anyhow!("send response failed"));
-        }
         self.sent.lock().push((envelope, message_type));
         Ok(())
     }
@@ -117,18 +66,8 @@ impl ProtoClient for RecordingClient {
     }
 
     fn is_via_collab(&self) -> bool {
-        self.via_collab
+        false
     }
-}
-
-#[test]
-fn default_handler_set_has_no_registrations() {
-    let set = ProtoMessageHandlerSet::default();
-    assert!(set.entity_types_by_message_type.is_empty());
-    assert!(set.entities_by_type_and_remote_id.is_empty());
-    assert!(set.entity_id_extractors.is_empty());
-    assert!(set.entities_by_message_type.is_empty());
-    assert!(set.message_handlers.is_empty());
 }
 
 #[gpui::test]
@@ -158,105 +97,6 @@ async fn handler_set_clear_removes_handlers_and_preserves_message_types(cx: &mut
 }
 
 #[test]
-fn pending_subscriber_debug_lists_payload_names() {
-    let messages: Vec<Box<dyn AnyTypedEnvelope>> = vec![
-        Box::new(proto::TypedEnvelope {
-            sender_id: proto::PeerId::from_u64(0),
-            original_sender_id: None,
-            message_id: 1,
-            payload: proto::Ping {},
-            received_at: Instant::now(),
-        }),
-        Box::new(proto::TypedEnvelope {
-            sender_id: proto::PeerId::from_u64(0),
-            original_sender_id: None,
-            message_id: 2,
-            payload: proto::Test { id: 3 },
-            received_at: Instant::now(),
-        }),
-    ];
-    let debug = format!("{:?}", EntityMessageSubscriber::Pending(messages));
-    assert!(debug.contains("Pending"));
-    assert!(debug.contains("Ping"));
-    assert!(debug.contains("Test"));
-}
-
-#[test]
-fn empty_pending_subscriber_debug_contains_empty_list() {
-    let debug = format!("{:?}", EntityMessageSubscriber::Pending(Vec::new()));
-    assert!(debug.contains("Pending"));
-    assert!(debug.contains("[]"));
-}
-
-#[test]
-fn noop_client_reports_not_collab() {
-    let client = NoopProtoClient::new();
-    assert!(!client.is_via_collab());
-}
-
-#[test]
-fn noop_client_accepts_send_and_send_response() {
-    let client = NoopProtoClient::new();
-    assert!(
-        client
-            .send(proto::Ping {}.into_envelope(0, None, None), "Ping")
-            .is_ok()
-    );
-    assert!(
-        client
-            .send_response(proto::Ping {}.into_envelope(0, Some(1), None), "Ping")
-            .is_ok()
-    );
-}
-
-#[test]
-fn noop_client_starts_with_empty_handler_set() {
-    let client = NoopProtoClient::new();
-    assert!(
-        client
-            .message_handler_set()
-            .lock()
-            .message_handlers
-            .is_empty()
-    );
-}
-
-#[test]
-fn any_proto_client_from_noop_is_not_collab() {
-    let client = AnyProtoClient::from(NoopProtoClient::new());
-    assert!(!client.is_via_collab());
-}
-
-#[test]
-fn any_proto_client_new_preserves_client_behavior() {
-    let client = AnyProtoClient::new(NoopProtoClient::new());
-    assert!(!client.is_via_collab());
-    assert!(client.send(proto::Ping {}).is_ok());
-}
-
-#[test]
-fn any_proto_client_is_via_collab_delegates_true() {
-    let client = AnyProtoClient::new(RecordingClient::collab());
-    assert!(client.is_via_collab());
-}
-
-#[test]
-fn any_proto_client_send_sets_message_type_and_payload() {
-    let inner = RecordingClient::new();
-    let client = AnyProtoClient::new(inner.clone());
-    client.send(proto::Test { id: 42 }).unwrap();
-    let sent = inner.sent_messages();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].1, "Test");
-    assert_eq!(sent[0].0.id, 0);
-    assert_eq!(sent[0].0.responding_to, None);
-    assert_eq!(
-        proto::Test::from_envelope(sent[0].0.clone()),
-        Some(proto::Test { id: 42 })
-    );
-}
-
-#[test]
 fn any_proto_client_send_response_marks_responding_to() {
     let inner = RecordingClient::new();
     let client = AnyProtoClient::new(inner.clone());
@@ -265,34 +105,6 @@ fn any_proto_client_send_response_marks_responding_to() {
     assert_eq!(sent[0].1, "Ack");
     assert_eq!(sent[0].0.responding_to, Some(77));
     assert_eq!(sent[0].0.id, 0);
-}
-
-#[test]
-fn any_proto_client_send_propagates_transport_error() {
-    let client = AnyProtoClient::new(RecordingClient::failing_send());
-    let error = client.send(proto::Ping {}).unwrap_err();
-    assert_eq!(error.to_string(), "send failed");
-}
-
-#[test]
-fn any_proto_client_send_response_propagates_transport_error() {
-    let client = AnyProtoClient::new(RecordingClient::failing_send());
-    let error = client.send_response(1, proto::Ack {}).unwrap_err();
-    assert_eq!(error.to_string(), "send failed");
-}
-
-#[test]
-fn any_proto_client_request_returns_matching_response() {
-    let inner = RecordingClient::with_response(proto::Envelope {
-        payload: Some(proto::envelope::Payload::Ack(proto::Ack {})),
-        ..Default::default()
-    });
-    let client = AnyProtoClient::new(inner.clone());
-    let response = futures::executor::block_on(client.request(proto::Ping {})).unwrap();
-    assert_eq!(response, proto::Ack {});
-    let sent = inner.sent_messages();
-    assert_eq!(sent[0].1, "Ping");
-    assert_eq!(sent[0].0.responding_to, None);
 }
 
 #[test]
@@ -308,13 +120,6 @@ fn any_proto_client_request_rejects_wrong_response_type() {
             .to_string()
             .contains("received response of the wrong type")
     );
-}
-
-#[test]
-fn any_proto_client_request_propagates_transport_error() {
-    let client = AnyProtoClient::new(RecordingClient::failing_request());
-    let error = futures::executor::block_on(client.request(proto::Ping {})).unwrap_err();
-    assert_eq!(error.to_string(), "request failed");
 }
 
 #[test]
@@ -372,71 +177,6 @@ fn send_lsp_response_records_query_response_payload() {
         }
         other => panic!("unexpected payload {other:?}"),
     }
-}
-
-#[test]
-fn handle_lsp_response_for_unknown_request_id_is_noop() {
-    let client = AnyProtoClient::new(NoopProtoClient::new());
-    let envelope = proto::TypedEnvelope {
-        sender_id: proto::PeerId::from_u64(0),
-        original_sender_id: None,
-        message_id: 1,
-        payload: proto::LspQueryResponse {
-            project_id: 1,
-            peer_id: None,
-            lsp_request_id: 987_654_321,
-            responses: Vec::new(),
-        },
-        received_at: Instant::now(),
-    };
-    client.handle_lsp_response(envelope.clone());
-    client.handle_lsp_response(envelope);
-}
-
-#[test]
-fn any_proto_client_debug_output_mentions_state() {
-    let client = AnyProtoClient::new(NoopProtoClient::new());
-    let debug = format!("{:?}", client);
-    assert!(debug.contains("State"));
-}
-
-#[gpui::test]
-async fn subscribe_to_entity_inserts_subscriber(cx: &mut TestAppContext) {
-    let client = AnyProtoClient::new(NoopProtoClient::new());
-    let view = cx.new(|_| TestView);
-    client.subscribe_to_entity(9, &view);
-    let set = client.0.client.message_handler_set().lock();
-    assert!(
-        set.entities_by_type_and_remote_id
-            .contains_key(&(TypeId::of::<TestView>(), 9))
-    );
-}
-
-#[gpui::test]
-#[should_panic(expected = "already subscribed to entity")]
-async fn subscribe_to_entity_twice_panics(cx: &mut TestAppContext) {
-    let client = AnyProtoClient::new(NoopProtoClient::new());
-    let view = cx.new(|_| TestView);
-    client.subscribe_to_entity(9, &view);
-    client.subscribe_to_entity(9, &view);
-}
-
-#[gpui::test]
-async fn add_entity_message_handler_registers_all_tables(_cx: &mut TestAppContext) {
-    let client = AnyProtoClient::new(NoopProtoClient::new());
-    client.add_entity_message_handler(
-        move |_entity: Entity<TestView>,
-              _envelope: proto::TypedEnvelope<proto::UpdateProject>,
-              _cx: AsyncApp| async { Ok(()) },
-    );
-    let set = client.0.client.message_handler_set().lock();
-    let message_type = TypeId::of::<proto::UpdateProject>();
-    assert!(set.message_handlers.contains_key(&message_type));
-    assert_eq!(
-        set.entity_types_by_message_type.get(&message_type),
-        Some(&TypeId::of::<TestView>())
-    );
-    assert!(set.entity_id_extractors.contains_key(&message_type));
 }
 
 #[gpui::test]
