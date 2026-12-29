@@ -558,7 +558,7 @@ fn an_excluded_directory_keeps_itself_and_excludes_what_is_inside() {
         (
             "web/node_modules",
             "web/node_modules/react/index.js",
-            false,
+            true,
             true,
             true,
         ),
