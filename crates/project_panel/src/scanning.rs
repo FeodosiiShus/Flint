@@ -1,7 +1,8 @@
 use gpui::{App, Context};
+use settings::Settings as _;
 use util::ResultExt;
 
-use crate::ProjectPanel;
+use crate::{ProjectPanel, project_panel_settings::ProjectPanelSettings};
 
 fn is_first_scan(scan_id: usize, completed_scan_id: usize) -> bool {
     completed_scan_id == 0 && scan_id > 0
@@ -21,21 +22,28 @@ impl ProjectPanel {
     }
 
     pub(super) fn shows_empty_folder(&self, cx: &App) -> bool {
-        if self.scanning {
+        if self.scanning || self.scanning_worktree(cx) {
             return false;
         }
+        let settings = ProjectPanelSettings::get_global(cx);
         let project = self.project.read(cx);
         self.state.visible_entries.iter().all(|visible| {
             project
                 .worktree_for_id(visible.worktree_id, cx)
                 .is_some_and(|worktree| {
                     let worktree = worktree.read(cx);
-                    worktree.root_entry().is_some_and(|root| root.is_dir())
-                        && visible.entries.len() <= 1
-                        && visible
-                            .entries
-                            .first()
-                            .is_none_or(|entry| entry.path.is_empty())
+                    worktree.root_entry().is_some_and(|root| {
+                        root.is_dir()
+                            && visible.entries.len() <= 1
+                            && visible
+                                .entries
+                                .first()
+                                .is_none_or(|entry| entry.path.is_empty())
+                            && worktree.child_entries(&root.path).all(|child| {
+                                (settings.hide_gitignore && child.is_ignored)
+                                    || (settings.hide_hidden && child.is_hidden)
+                            })
+                    })
                 })
         })
     }
@@ -88,6 +96,7 @@ impl ProjectPanel {
 #[cfg(test)]
 mod tests {
     use super::is_first_scan;
+    use crate::NewFile;
     use crate::project_panel_tests::{
         entry_row_bounds, find_project_entry, init_test, open_panel_with_tree,
     };
@@ -162,7 +171,7 @@ mod tests {
             );
         }
         {
-            let (_panel, mut cx) =
+            let (panel, mut cx) =
                 open_panel_with_tree(json!({}), size(px(800.), px(300.)), cx).await;
             let cx = &mut cx;
             assert!(
@@ -170,6 +179,17 @@ mod tests {
                     .iter()
                     .any(|text| text == "This folder is empty"),
                 "a truly empty folder still says it is empty"
+            );
+            panel.update_in(cx, |panel, window, cx| {
+                panel.focus_handle.focus(window, cx);
+            });
+            cx.dispatch_action(NewFile);
+            cx.run_until_parked();
+            assert!(
+                !shown_text(cx)
+                    .iter()
+                    .any(|text| text == "This folder is empty"),
+                "starting a new file in an empty folder hides the empty message while the name field is open"
             );
         }
     }
