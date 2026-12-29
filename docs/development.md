@@ -144,7 +144,7 @@ Pushes to `main` and to branches without a pull request are not checked.
 
 The dependency audit in the CI workflows ignores only [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724), configured in [`.cargo/audit.toml`](../.cargo/audit.toml). It affects `zbus` 5.19.0 and 6.7.0, which the workspace uses only through `gpui_linux`; `gpui_platform` depends on `gpui_linux` only on Linux, so the macOS app doesn't build or ship them. The risk is accepted for Linux CI and test runs only. Remove the ignore once the Linux dependency chains use `zbus` 6.9.0 or newer, the first fixed release. Other advisories remain enforced, and `cargo audit` warns when the ignore is no longer needed.
 
-[`script/ci-plan`](../script/ci-plan) decides what a pull request has to run and splits the tests into at most 9 parallel jobs, or 5 while another full run works or waits. A check is skipped when nothing it depends on differs from `main`, or when it already passed for the same code earlier in the same pull request:
+[`script/ci-plan`](../script/ci-plan) decides what a pull request has to run and splits the tests into at most 9 parallel jobs, or 4 while another full run works or waits. A check is skipped when nothing it depends on differs from `main`, or when it already passed for the same code earlier in the same pull request:
 
 - A change to a crate runs its tests and those of the crates built on it. A change that is only in tests runs just that crate.
 - A draft leaves out the crates that are only built on the edited ones, and every check except formatting and dependencies. They run once the pull request is marked as ready, even without a new commit. Turning it back into a draft cancels them.
@@ -154,9 +154,9 @@ The dependency audit in the CI workflows ignores only [RUSTSEC-2026-0724](https:
 - The settings of the audit and of the formatter run only that check.
 - Changes to the checks themselves, to the toolchain or to build profiles run everything. So does starting the workflow by hand.
 
-At most three full runs work at the same time. Others wait for their turn in the order they came, without taking a runner. A new push goes to the end of the queue. Drafts, and pull requests that change nothing the larger checks depend on, don't wait. Closing a pull request, or turning it back into a draft, cancels its run. The number of runs and of parallel test jobs is in one line of `script/ci-plan`, at `FULL_RUN_SLOTS`. The jobs themselves are in [`run-checks.yml`](../.github/workflows/run-checks.yml).
+At most seven full runs work at the same time, and a train of the merge queue never waits for them. Others wait for their turn in the order they came, without taking a runner. A new push goes to the end of the queue. Drafts, and pull requests that change nothing the larger checks depend on, don't wait. Closing a pull request, or turning it back into a draft, cancels its run. The number of runs and of parallel test jobs is in one line of `script/ci-plan`, at `FULL_RUN_SLOTS`. The jobs themselves are in [`run-checks.yml`](../.github/workflows/run-checks.yml).
 
-`script/ci-watch merge` merges a pull request at once when its checks still fit `main`. Otherwise it queues it: what waits is merged on the runner, without a branch, checked once and then merged into `main`. Such a run doesn't wait for one of the three places.
+`script/ci-watch merge` merges a pull request at once when its checks still fit `main`. Otherwise it queues it: what waits is merged on the runner, without a branch, checked once and then merged into `main`. Such a run doesn't wait for one of the seven places.
 
 ### Why a pull request compiles only what it changes
 
