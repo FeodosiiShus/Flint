@@ -42,6 +42,8 @@ fn a_selection_resolves_to_the_theme_of_its_mode_or_of_the_system() {
         (ThemeAppearanceMode::Dark, "Dark", "Dark"),
         (ThemeAppearanceMode::System, "Light", "Dark"),
     ] {
+        assert_eq!(dynamic_selection(mode).mode(), Some(mode));
+        assert_eq!(dynamic_icon_selection(mode).mode(), Some(mode));
         for (appearance, side) in [
             (Appearance::Light, for_light_system),
             (Appearance::Dark, for_dark_system),
@@ -64,6 +66,8 @@ fn a_selection_resolves_to_the_theme_of_its_mode_or_of_the_system() {
 fn a_static_selection_is_the_same_for_every_appearance() {
     let theme = ThemeSelection::Static(ThemeName(Arc::from("Theme")));
     let icons = IconThemeSelection::Static(IconThemeName(Arc::from("Icons")));
+    assert_eq!(theme.mode(), None);
+    assert_eq!(icons.mode(), None);
     for appearance in [Appearance::Light, Appearance::Dark] {
         assert_eq!(theme.name(appearance).0.as_ref(), "Theme");
         assert_eq!(icons.name(appearance).0.as_ref(), "Icons");
