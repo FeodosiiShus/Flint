@@ -206,3 +206,44 @@ fn the_command_label_shows_what_will_run() {
         assert_eq!(builder.command_label(command), expected, "{program}");
     }
 }
+
+#[test]
+fn a_configured_shell_tells_its_program_arguments_and_kind() {
+    let with_arguments = Shell::WithArguments {
+        program: String::from("pwsh"),
+        args: vec![String::from("-NoProfile")],
+        title_override: None,
+    };
+    for (shell, program, arguments, kind) in [
+        (
+            Shell::Program(String::from("fish")),
+            "fish",
+            &[][..],
+            ShellKind::Fish,
+        ),
+        (with_arguments, "pwsh", &["-NoProfile"][..], ShellKind::Pwsh),
+    ] {
+        assert_eq!(shell.program(), program);
+        let (run, run_arguments) = shell.program_and_args();
+        assert_eq!(run, program);
+        assert_eq!(run_arguments, arguments);
+        assert_eq!(shell.shell_kind(false), kind);
+    }
+    if cfg!(unix) {
+        assert_eq!(crate::shell::get_default_system_shell(), "/bin/sh");
+    }
+}
+
+#[test]
+fn each_shell_has_its_own_words_to_activate_and_to_clear() {
+    for (kind, activate, clear) in [
+        (ShellKind::Posix, "source", "clear"),
+        (ShellKind::Fish, "source", "clear"),
+        (ShellKind::Nushell, "overlay use", "clear"),
+        (ShellKind::Pwsh, ".", "clear"),
+        (ShellKind::Cmd, "", "cls"),
+    ] {
+        assert_eq!(kind.activate_keyword(), activate, "{kind}");
+        assert_eq!(kind.clear_screen_command(), clear, "{kind}");
+    }
+}
