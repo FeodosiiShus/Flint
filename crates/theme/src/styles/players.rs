@@ -152,3 +152,30 @@ impl PlayerColors {
         self.0[(participant_index as usize % len) + 1]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn participants_cycle_through_every_color_but_the_local_one() {
+        let players = PlayerColors::dark();
+        for (participant, expected) in [(0, 1), (1, 2), (6, 7), (7, 1), (15, 2)] {
+            assert_eq!(
+                players.color_for_participant(participant),
+                players.0[expected],
+                "participant {participant}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_read_only_player_is_gray() {
+        let players = PlayerColors::light();
+        let read_only = players.read_only();
+        for color in [read_only.cursor, read_only.background, read_only.selection] {
+            assert_eq!(color.s, 0.0);
+        }
+        assert_eq!(read_only.cursor.l, players.local().cursor.l);
+    }
+}

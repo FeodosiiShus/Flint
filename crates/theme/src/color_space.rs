@@ -74,3 +74,54 @@ fn hsla_to_linear(color: Hsla) -> LinSrgba {
     let rgba = Rgba::from(color);
     Srgba::new(rgba.r, rgba.g, rgba.b, rgba.a).into_linear()
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::{hsla, rgb};
+
+    use super::*;
+
+    #[test]
+    fn colors_survive_a_round_trip_through_oklch() {
+        for hex in [0x000000, 0xffffff, 0xff0000, 0x00ff00, 0x0000ff, 0x336699] {
+            let color = Hsla::from(rgb(hex));
+            let back = Rgba::from(oklch_to_hsla(hsla_to_oklch(color), 0.5));
+            let original = Rgba::from(color);
+            for (actual, expected) in [
+                (back.r, original.r),
+                (back.g, original.g),
+                (back.b, original.b),
+                (back.a, 0.5),
+            ] {
+                assert!((actual - expected).abs() < 0.01, "{hex:#08x}: {back:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn grays_have_no_chroma_and_lightness_follows_brightness() {
+        let mut previous = -1.0;
+        for level in [0.0, 0.2, 0.5, 0.8, 1.0] {
+            let color = hsla(0., 0., level, 1.);
+            let oklab = hsla_to_oklab(color);
+            assert!(oklab.a.abs() < 1e-4 && oklab.b.abs() < 1e-4, "{oklab:?}");
+            assert!(hsla_to_oklch(color).chroma < 1e-4, "{level}");
+            assert!(oklab.l > previous, "{level}: {oklab:?}");
+            previous = oklab.l;
+        }
+        assert!((previous - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn colors_outside_the_srgb_gamut_are_clamped() {
+        for (l, chroma, hue) in [(0.5, 0.5, 30.), (0.9, 0.4, 150.), (0.1, 0.4, 270.)] {
+            let rgba = Rgba::from(oklch_to_hsla(Oklch { l, chroma, hue }, 1.));
+            for channel in [rgba.r, rgba.g, rgba.b] {
+                assert!(
+                    (-0.001..=1.001).contains(&channel),
+                    "{l} {chroma} {hue}: {rgba:?}"
+                );
+            }
+        }
+    }
+}

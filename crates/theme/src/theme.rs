@@ -377,10 +377,109 @@ impl GlobalTheme {
 }
 
 #[cfg(test)]
-mod coverage_tests;
+mod tests {
+    use gpui::{Tiling, WindowAppearance, hsla};
 
-#[cfg(test)]
-mod theme_deep_tests;
+    use super::*;
 
-#[cfg(test)]
-mod theme_registry_deep_tests;
+    #[test]
+    fn only_corners_between_two_untiled_edges_are_rounded() {
+        for (tiled, rounded) in [
+            ("", [true, true, true, true]),
+            ("top", [false, false, true, true]),
+            ("right", [true, false, false, true]),
+            ("bottom", [true, true, false, false]),
+            ("left", [false, true, true, false]),
+            ("top left", [false, false, true, false]),
+            ("top right bottom left", [false, false, false, false]),
+        ] {
+            let radii = client_decoration_corner_radii(Tiling {
+                top: tiled.contains("top"),
+                right: tiled.contains("right"),
+                bottom: tiled.contains("bottom"),
+                left: tiled.contains("left"),
+            });
+            let radius = |rounded: bool| {
+                if rounded {
+                    CLIENT_SIDE_DECORATION_ROUNDING
+                } else {
+                    px(0.)
+                }
+            };
+            let [top_left, top_right, bottom_right, bottom_left] = rounded.map(radius);
+            assert_eq!(
+                radii,
+                Corners {
+                    top_left,
+                    top_right,
+                    bottom_right,
+                    bottom_left
+                },
+                "tiled: {tiled:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn window_appearances_map_to_light_or_dark() {
+        for (window, expected) in [
+            (WindowAppearance::Light, Appearance::Light),
+            (WindowAppearance::VibrantLight, Appearance::Light),
+            (WindowAppearance::Dark, Appearance::Dark),
+            (WindowAppearance::VibrantDark, Appearance::Dark),
+        ] {
+            assert_eq!(Appearance::from(window), expected, "{window:?}");
+        }
+    }
+
+    #[test]
+    fn darken_takes_the_amount_of_the_theme_appearance() {
+        let mut theme = fallback_themes::zed_default_dark();
+        for (appearance, lightness, expected) in [
+            (Appearance::Light, 0.8, 0.7),
+            (Appearance::Dark, 0.8, 0.4),
+            (Appearance::Dark, 0.1, 0.0),
+        ] {
+            theme.appearance = appearance;
+            let darkened = theme.darken(hsla(0.25, 0.6, lightness, 0.5), 0.1, 0.4);
+            assert!(
+                (darkened.l - expected).abs() < 1e-6,
+                "{appearance:?} {lightness}: {darkened:?}"
+            );
+            assert_eq!((darkened.h, darkened.s, darkened.a), (0.25, 0.6, 0.5));
+        }
+    }
+
+    #[test]
+    fn icon_theme_files_are_read_leniently() {
+        let family = deserialize_icon_theme(
+            br#"{"name": "Family", "author": "Author", "themes": [
+                {"name": "Light", "appearance": "light",},
+                {"name": "Dark", "appearance": "dark"},
+            ]}"#,
+        )
+        .expect("trailing commas are allowed");
+
+        let appearances = family.themes.iter().map(|theme| theme.appearance);
+        assert_eq!(
+            appearances.collect::<Vec<_>>(),
+            [AppearanceContent::Light, AppearanceContent::Dark]
+        );
+        assert!(family.themes[0].file_icons.is_empty());
+    }
+
+    #[test]
+    fn broken_icon_theme_files_are_rejected() {
+        for content in [
+            "{not json",
+            r#"{"name": "Family"}"#,
+            r#"{"name": "F", "author": "A", "themes": [{"name": "T"}]}"#,
+            r#"{"name": "F", "author": "A", "themes": [{"name": "T", "appearance": "blue"}]}"#,
+        ] {
+            assert!(
+                deserialize_icon_theme(content.as_bytes()).is_err(),
+                "{content}"
+            );
+        }
+    }
+}
