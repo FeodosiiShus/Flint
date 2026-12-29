@@ -22,7 +22,7 @@ Tests run in GitHub Actions, never on this machine, whether that is a Mac or a c
 
 Tests must run on Ubuntu, because the pull request checks do. If one can only run on macOS, add it to `[profile.macos]` in `.config/nextest.toml`.
 
-If the app changes, raise `version` in `crates/zed/Cargo.toml` in the same pull request and run `cargo update --workspace --offline`. Each version can be published once.
+Don't touch `version` in `crates/zed/Cargo.toml`, see step 4.
 
 ## 2. Push and watch
 
@@ -58,21 +58,25 @@ script/ci-watch status [--ref <branch>]
 ```
 
 - Never delete, ignore or weaken a test to get green, and don't re-run a job in the hope that it passes. If a test is flaky, find out why with the `gpui-test` skill.
-- At most three full runs work at once, the others wait in a queue. A new push goes to its end, so don't push to a pull request that waits unless it has to change.
 - While a pull request conflicts with `main`, GitHub starts no checks for it, not even after a push or when it is marked as ready. Don't wait: merge `origin/main` into the branch and push. `script/ci-watch checks` names the conflict.
 - Don't run "Build macOS" for a single pull request. The exception is a change that can only be checked on a Mac: then run only the tests it needs. Cut `build-macos.yml` down to them in a temporary commit on the branch, run `script/ci-watch build --ref <branch>`, and take the commit out again before merging.
 
 ## 3. Merge
 
-As soon as the full checks are green, merge without asking:
+As soon as the full checks are green, merge without asking, from a checkout of `origin/main` and in the background:
 
 ```sh
+git fetch origin main && git checkout --detach origin/main
 script/ci-watch merge <number>
 ```
 
-It refuses unless the full checks passed for the latest commit, merged with the current `main`. If `main` has moved since, it compares the inputs of every check. When none is different it merges at once, otherwise it names the checks to repeat. Then only the pull request that is merged next takes in `main`: merge `origin/main` into the branch, push, and wait for `script/ci-watch checks`. The others wait for their turn, because every merge before theirs would make them repeat it. If several sessions work at the same time, whoever coordinates them says which one is next. The comparison needs the `script/ci-plan` of `main`, so run the command from a checkout of `origin/main` if it says so.
+It merges at once, or puts the pull request into the merge queue and waits: what waits is checked together and merged. So don't merge `main` into the branch because it moved, and don't wait for a turn. Keep the command running. If it ends early, start it again. A push or turning the pull request back into a draft takes it out.
 
-The checks of a draft never count, even when the commit is the same. Neither does a run that was started by hand, because it tests the branch without merging it into `main`. `.claude/settings.json` allows it without a prompt, but only as a command of its own, so don't chain it with others. Don't merge in another way, and never while a job is red, still running or cancelled.
+- Exit status 0: merged.
+- Exit status 1: not merged, and it says why. Fix that, push, get the full checks green, and run it again. Merge `origin/main` into the branch only for a conflict or when it says so.
+- Exit status 4: merged, but `main` differs from what was tested. Stop merging and tell whoever coordinates, else the user.
+
+The checks of a draft never count, and neither does a run that was started by hand. `.claude/settings.json` allows the command without a prompt, but only on its own, so don't chain it with others. Don't merge in another way.
 
 The workflow "Performance" doesn't hold up a merge. While it is still running, `merge` says so and goes on. Then look at the run it names when it has finished:
 
@@ -80,13 +84,11 @@ The workflow "Performance" doesn't hold up a merge. While it is still running, `
 - Red before the merge: `merge` refuses. Fix the slowdown with the `gpui-bench` skill. If it is the price of a feature, write the numbers and the reason into the pull request and ask the user, who then merges it on GitHub.
 - Red after the merge: fix it in the next pull request, before other work. Otherwise the slower numbers of `main` become what the next pull request is compared with.
 
-Exit status 4 means that the pull request is merged, but `main` had moved in that moment and nothing has tested the combination: stop merging, and tell whoever coordinates.
-
 ## 4. Publish
 
 Only when the app changed, and once from `main`, after everything planned for this version is merged. If other sessions still have open pull requests for it, leave the build to whoever coordinates them. In both cases the app is compiled once, the tests run on it, and that same DMG is released.
 
-Before that, run `pipx run loq==0.2.0 tighten`. It lowers the numbers in `loq.toml` for the files that got shorter, so that they can't grow back. If it changes something, merge that with the last pull request of the version. `loq check` alone doesn't complain about a number that is too high.
+The last pull request before publishing raises `version` in `crates/zed/Cargo.toml`, runs `cargo update --workspace --offline`, and runs `pipx run loq==0.2.0 tighten`, which lowers the numbers in `loq.toml` for files that got shorter. Each version can be published once.
 
 | Where you work  | Command                 |
 | --------------- | ----------------------- |

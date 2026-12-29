@@ -4,23 +4,23 @@ Flint is a macOS-only fork of the Zed editor, written in Rust on the GPUI framew
 
 # Workflow
 
-Every change goes the same way, on a Mac and in a cloud session. The `ship-change` skill has the commands.
+Every change goes this way, on a Mac and in a cloud session. The `ship-change` skill has the commands.
 
 1. Write the tests first, then the code that makes them pass.
 2. Don't run tests on this machine. Compile at most the crate you edit, then push and open the pull request as a draft. A draft gets quick checks: formatting and the tests of the crates it edits.
-3. Wait with `script/ci-watch checks`, which ends at the first failed job. Don't wait for the other jobs: collect the fixes for everything that is known to be wrong, and push them together.
-4. When the draft is green and you plan no more changes, mark it as ready. That starts the full checks, also without a new commit. Wait for them in the same way. If they show that more than a small fix is needed, turn the pull request back into a draft.
-5. Merge with `script/ci-watch merge <number>` as soon as the full checks are green, without asking. If it names checks to repeat because `main` has moved, merge `origin/main` into the branch and push, but only when this pull request is the next one to be merged. Until then wait: every other merge would make you repeat it. Never merge before that. The checks of a draft, or a run started by hand, never allow a merge.
-6. If the app changed, publish it once from `main`, when everything planned is merged, and don't build single pull requests on macOS: `script/publish-mac` on a Mac, `script/ci-watch build` everywhere else.
-7. Don't call a version published before you have checked the file that people download: its program contains the commit of the release, and its screenshots show the change. The `ship-change` skill has the commands. If the file is wrong, tell the user at once and publish a corrected version before any other work.
+3. Wait with `script/ci-watch checks`, which ends at the first failed job. Don't wait for the other jobs: push the fixes for everything known to be wrong together.
+4. When the draft is green and you plan no more changes, mark it as ready. That starts the full checks, also without a new commit. If they need more than a small fix, turn it back into a draft.
+5. As soon as the full checks are green, run `script/ci-watch merge <number>` in the background, from a checkout of `origin/main`, without asking. It merges, or queues and merges together with others, so don't merge `main` into the branch because it moved. A draft's checks or a run started by hand never allow a merge.
+6. If the app changed, publish it once from `main`, when everything planned is merged: `script/publish-mac` on a Mac, `script/ci-watch build` everywhere else. No macOS builds of single pull requests. Only the last pull request before that raises `version` and runs `loq tighten`.
+7. Don't call a version published before checking the file that people download: its program contains the commit of the release, and its screenshots show the change. If the file is wrong, tell the user at once and publish a corrected version before any other work.
 
-- While a pull request conflicts with `main`, GitHub starts no checks for it. Don't wait for them: merge `origin/main` into the branch and push.
-- Performance and memory are measured by a workflow of their own, "Performance". Don't wait for it before merging. If it is already red, `ci-watch merge` refuses: fix the slowdown, or leave the merge to the user if it is intended. If you merged before it finished, look at its result afterwards, and fix a red one in the next pull request before any other work.
+- A pull request that conflicts with `main` gets no checks: merge `origin/main` into the branch and push.
+- Performance and memory are measured by a workflow of their own, "Performance". Don't wait for it before merging. If it is red, `ci-watch merge` refuses: fix the slowdown, or leave the merge to the user if it is intended. If you merged before it finished, check it afterwards and fix a red one first, in the next pull request.
 - CI has to stay fast. A pull request compiles only what differs from the build of `main` that `warm-cache.yml` saves. If a job compiles crates that nothing changed, find out why; don't split it over more machines or raise its time limit.
 - A change of `rust-toolchain.toml`, `.cargo/config.toml` or `.github/actions/setup-rust/cargo-config.toml` makes every pull request compile everything until `warm-cache.yml` has finished on `main`. Make it a pull request of its own.
 - A test must not pass only because the code is slow. Where an animation runs on the real clock or a git command of the app is still running, wait for its end instead of a fixed time.
-- After a push GitHub still reports failures of the run that the push cancelled, most often "Checks result". Before acting on a CI notification, run `script/ci-watch status` and ignore every run that it calls OUT OF DATE.
-- Run cargo and `ci-watch` in the background and end your turn when nothing else is left to do: you are woken when they finish. Waiting in the foreground with `sleep` or a loop hides a failure until the wait ends, so a Claude Code hook refuses it.
+- GitHub still reports failures of runs that a push cancelled. Before acting on a CI notification, run `script/ci-watch status` and ignore runs that it calls OUT OF DATE.
+- Run cargo and `ci-watch` in the background and end your turn when nothing else is left to do: you are woken when they finish. A Claude Code hook refuses waiting in the foreground with `sleep` or a loop, which hides a failure.
 
 # Tools before scripts
 
@@ -51,7 +51,7 @@ If a script checks code or needs tests of its own, you most likely skipped a ste
 loq (`loq.toml`) allows at most 1000 lines in a file (1500 with tests); Clippy and our lints in `tooling/lints` allow 150 lines in a function and 10 levels of nesting. They forbid `unwrap` outside tests, `let _ =` on a result, and `mod.rs`.
 
 - The linters run by themselves on the crates you changed: Clippy when you end your turn, and before a push also the check for long files. When they can't run, a note says so and CI does it.
-- Never add a rule for a file to `loq.toml` or raise a number there. After a file got shorter, run `pipx run loq==0.2.0 tighten`.
+- Never add a rule for a file to `loq.toml` or raise a number there.
 - Never add `#[allow]` or `#[expect]` for these rules, and never raise a limit or the number in a `reason`. Move one topic into a module of its own, or a step of the function into a function named after what it does. Replace `unwrap` with `?` or a handled case, or say with `.expect("why")` why it can't fail.
 - Older code has an `expect` for what it breaks. It also hides the same mistake in code you add there, so put new code into a function or file of its own. When the linter says that an `expect` is unfulfilled or not needed, remove it.
 - A crate without old problems has a `forbid` for these rules at its root. Keep it. In a new crate copy it from another one, and set `lints.workspace = true`.
@@ -73,6 +73,9 @@ A change is done when the full checks are green for the final commit and the pul
 - New or changed action, button, menu item, keybinding, panel or dialog: test it by dispatching the real action or simulating real input, and assert what the user would see. The `gpui-test` skill has the patterns.
 - Visual change: look at the rendered surface, in the app or in a pixel test. On Ubuntu, use the running app with the `ui-check` skill. Compiling is not proof.
 - Never delete, ignore or weaken an assertion to get green. If behavior changes on purpose, update its tests and say so. If a test was red before your change, report it.
+- A test protects a behavior that a user or a caller would notice, and fails when it breaks. None for constants, defaults, derives, getters, serde or std.
+- Several inputs of one function are one table test. Extend the test that covers it before adding one.
+- Tests stand next to what they test: no `*_extra_tests`, `*_deep_tests` or `*_coverage_tests` files.
 - Every new test must be reachable from `checks.yml`. A test behind `target_os = "macos"`, or one that asserts a macOS-only code path, needs a term in `[profile.macos]` in `.config/nextest.toml`; on Ubuntu it is compiled out or passes without testing anything. A test behind a feature that no CI job enables never runs.
 
 # Changes and documentation
