@@ -774,4 +774,88 @@ mod tests {
             "the button never leaves the gutter on the left"
         );
     }
+
+    #[test]
+    fn intellij_gutter_reserves_room_only_for_what_it_shows() {
+        let nothing = GutterContent {
+            gaps: GutterGaps::for_density(UiDensity::Default),
+            leading_area_width: None,
+            line_numbers_width: None,
+            icons: false,
+            icon_area_width: Pixels::ZERO,
+            folds: false,
+            vcs_markers: None,
+        };
+        let cases = [
+            (
+                "only line numbers",
+                GutterContent {
+                    line_numbers_width: Some(px(14.)),
+                    ..nothing
+                },
+                px(20.),
+            ),
+            (
+                "only folds",
+                GutterContent {
+                    folds: true,
+                    ..nothing
+                },
+                px(13.),
+            ),
+            (
+                "only icons",
+                GutterContent {
+                    icons: true,
+                    icon_area_width: ICON_AREA_WIDTH,
+                    ..nothing
+                },
+                px(25.),
+            ),
+            (
+                "only change markers",
+                GutterContent {
+                    vcs_markers: Some(GitGutterWidth::Default),
+                    ..nothing
+                },
+                px(14.),
+            ),
+            (
+                "everything but line numbers",
+                GutterContent {
+                    line_numbers_width: None,
+                    ..full_gutter(UiDensity::Default, 2)
+                },
+                px(39.),
+            ),
+            (
+                "a marker that needs the extra inset",
+                GutterContent {
+                    vcs_markers: Some(GitGutterWidth::Custom(PixelSetting(4.))),
+                    ..full_gutter(UiDensity::Compact, 2)
+                },
+                px(51.),
+            ),
+            (
+                "a marker wider than its area",
+                GutterContent {
+                    vcs_markers: Some(GitGutterWidth::Custom(PixelSetting(50.))),
+                    ..full_gutter(UiDensity::Compact, 2)
+                },
+                px(95.),
+            ),
+            (
+                "a marker of negative width",
+                GutterContent {
+                    vcs_markers: Some(GitGutterWidth::Custom(PixelSetting(-4.))),
+                    ..full_gutter(UiDensity::Compact, 2)
+                },
+                px(45.),
+            ),
+        ];
+
+        for (name, content, width) in cases {
+            assert_eq!(content.layout().width, width, "{name}");
+        }
+    }
 }

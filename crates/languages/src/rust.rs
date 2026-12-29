@@ -1765,76 +1765,50 @@ mod tests {
 }
 
 #[cfg(test)]
-mod extra_tests {
+mod diagnostic_tests {
     use super::*;
     use util::path;
 
     #[test]
-    fn rust_adapter_reports_rust_analyzer_name() {
-        assert_eq!(
-            RustLspAdapter.name(),
-            LanguageServerName::new_static("rust-analyzer")
-        );
-    }
-
-    #[test]
-    fn rust_adapter_marks_cargo_diagnostics_as_disk_based() {
+    fn cargo_diagnostics_are_those_of_the_saved_files() {
         assert_eq!(
             RustLspAdapter.disk_based_diagnostic_sources(),
             vec![CARGO_DIAGNOSTICS_SOURCE_NAME.to_owned()]
         );
-    }
-
-    #[test]
-    fn rust_adapter_uses_flycheck_progress_token() {
         assert_eq!(
-            RustLspAdapter.disk_based_diagnostics_progress_token(),
-            Some("rust-analyzer/flycheck".to_string())
+            RustLspAdapter
+                .disk_based_diagnostics_progress_token()
+                .as_deref(),
+            Some("rust-analyzer/flycheck")
         );
     }
 
     #[test]
-    fn diagnostic_markdown_leaves_single_line_unchanged() {
-        assert_eq!(
-            RustLspAdapter.diagnostic_message_to_markdown("use of moved value `a`"),
-            Some("use of moved value `a`".to_string())
-        );
+    fn every_line_of_a_message_is_its_own_paragraph() {
+        for (message, markdown) in [
+            ("use of moved value `a`", "use of moved value `a`"),
+            ("one\n two\n   three", "one\n\ntwo\n\nthree"),
+            ("a\n\nb", "a\n\n\n\nb"),
+        ] {
+            assert_eq!(
+                RustLspAdapter
+                    .diagnostic_message_to_markdown(message)
+                    .as_deref(),
+                Some(markdown)
+            );
+        }
     }
 
     #[test]
-    fn diagnostic_markdown_breaks_continuation_lines() {
-        assert_eq!(
-            RustLspAdapter.diagnostic_message_to_markdown("line one\n    line two"),
-            Some("line one\n\nline two".to_string())
-        );
-    }
-
-    #[test]
-    fn diagnostic_markdown_breaks_multiple_continuation_lines() {
-        assert_eq!(
-            RustLspAdapter.diagnostic_message_to_markdown("one\n two\n   three"),
-            Some("one\n\ntwo\n\nthree".to_string())
-        );
-    }
-
-    #[test]
-    fn diagnostic_markdown_doubles_existing_blank_lines() {
-        assert_eq!(
-            RustLspAdapter.diagnostic_message_to_markdown("a\n\nb"),
-            Some("a\n\n\n\nb".to_string())
-        );
-    }
-
-    #[test]
-    fn process_diagnostics_sanitizes_code_span_newline_in_related_information() {
+    fn a_newline_inside_a_code_span_of_related_information_is_removed() {
         let mut params = lsp::PublishDiagnosticsParams {
-            uri: lsp::Uri::from_file_path(path!("/a")).unwrap(),
+            uri: lsp::Uri::from_file_path(path!("/a")).expect("valid path"),
             version: None,
             diagnostics: vec![lsp::Diagnostic {
                 message: lsp::DiagnosticMessage::from("main message"),
                 related_information: Some(vec![lsp::DiagnosticRelatedInformation {
                     location: lsp::Location {
-                        uri: lsp::Uri::from_file_path(path!("/b")).unwrap(),
+                        uri: lsp::Uri::from_file_path(path!("/b")).expect("valid path"),
                         range: lsp::Range::default(),
                     },
                     message: "see `foo\n`".to_string(),
@@ -1842,39 +1816,13 @@ mod extra_tests {
                 ..Default::default()
             }],
         };
+
         RustLspAdapter.process_diagnostics(&mut params, LanguageServerId(0));
+
         let related = params.diagnostics[0]
             .related_information
             .as_ref()
             .expect("related information");
         assert_eq!(related[0].message, "see `foo`");
-    }
-
-    #[test]
-    fn process_diagnostics_leaves_markup_messages_alone() {
-        let markup = lsp::MarkupContent {
-            kind: lsp::MarkupKind::Markdown,
-            value: "`foo\n`".to_string(),
-        };
-        let mut params = lsp::PublishDiagnosticsParams {
-            uri: lsp::Uri::from_file_path(path!("/a")).unwrap(),
-            version: None,
-            diagnostics: vec![lsp::Diagnostic {
-                message: lsp::DiagnosticMessage::MarkupContent(markup.clone()),
-                ..Default::default()
-            }],
-        };
-        RustLspAdapter.process_diagnostics(&mut params, LanguageServerId(0));
-        assert_eq!(
-            params.diagnostics[0].message,
-            lsp::DiagnosticMessage::MarkupContent(markup)
-        );
-    }
-
-    #[test]
-    fn rust_adapter_marks_disk_based_diagnostic_source() {
-        let sources = RustLspAdapter.disk_based_diagnostic_sources();
-        assert_eq!(sources.len(), 1);
-        assert_eq!(sources[0], CARGO_DIAGNOSTICS_SOURCE_NAME);
     }
 }

@@ -1091,5 +1091,5 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "diagnostics_deep_tests.rs"]
-mod diagnostics_deep_tests;
+#[path = "diagnostics_tests.rs"]
+mod diagnostics_tests;

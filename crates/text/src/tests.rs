@@ -1174,3 +1174,64 @@ fn test_edit_undo_after_split() {
     assert_eq!(buffer.text(), original);
     buffer.check_invariants();
 }
+
+#[test]
+fn test_line_indent_counts_only_the_leading_tabs_and_spaces() {
+    let cases = [
+        ("   foo", 0, 3, false),
+        (" \t  \t x", 2, 4, false),
+        ("    ", 0, 4, true),
+        ("", 0, 0, true),
+        ("\n", 0, 0, true),
+        ("  \nnext", 0, 2, true),
+        ("foo", 0, 0, false),
+    ];
+
+    for (text, tabs, spaces, blank) in cases {
+        let indent = LineIndent::from(text);
+        assert_eq!(
+            (indent.tabs, indent.spaces, indent.is_line_blank()),
+            (tabs, spaces, blank),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn test_the_first_line_break_decides_the_line_ending() {
+    let long_first_line = format!("{}\r\n", "a".repeat(100_000));
+    let cases = [
+        ("\nabc", LineEnding::Unix),
+        ("\r\nabc", LineEnding::Windows),
+        ("a\r\nb\nc", LineEnding::Windows),
+        ("a\nb\r\nc", LineEnding::Unix),
+        ("a\rb\nc", LineEnding::Unix),
+        ("a\rb", LineEnding::default()),
+        (long_first_line.as_str(), LineEnding::Windows),
+    ];
+
+    for (text, line_ending) in cases {
+        assert_eq!(LineEnding::detect(text), line_ending, "{:?}", text.get(..8));
+    }
+}
+
+#[test]
+fn test_moving_one_end_of_a_selection_past_the_other_reverses_it() {
+    let selection = Selection {
+        id: 0,
+        start: 2usize,
+        end: 5,
+        reversed: false,
+        goal: SelectionGoal::None,
+    };
+
+    let mut moved = selection;
+    moved.set_tail(8, SelectionGoal::None);
+    assert_eq!((moved.start, moved.end, moved.reversed), (5, 8, true));
+
+    let mut moved = selection;
+    moved.set_head_tail(7, 3, SelectionGoal::None);
+    assert_eq!((moved.start, moved.end, moved.reversed), (3, 7, false));
+    moved.set_head_tail(2, 6, SelectionGoal::None);
+    assert_eq!((moved.start, moved.end, moved.reversed), (2, 6, true));
+}

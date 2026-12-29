@@ -80,3 +80,67 @@ impl ScrollAmount {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::px;
+
+    #[test]
+    fn an_amount_scrolls_only_along_its_own_axis() {
+        let cases = [
+            (ScrollAmount::Line(-2.5), -2.5, 0.0),
+            (ScrollAmount::Page(1.0), 10.0, 0.0),
+            (ScrollAmount::Page(-1.0), -10.0, 0.0),
+            (ScrollAmount::Page(2.0), 22.0, 0.0),
+            (ScrollAmount::Page(0.5), 5.0, 0.0),
+            (ScrollAmount::Column(-3.0), 0.0, -3.0),
+            (ScrollAmount::PageWidth(-0.5), 0.0, -10.0),
+            (ScrollAmount::PageWidth(1.0), 0.0, 21.0),
+        ];
+
+        for (amount, lines, columns) in cases {
+            assert_eq!(amount.lines(11.0), lines, "{amount:?} lines");
+            assert_eq!(amount.columns(21.5), columns, "{amount:?} columns");
+        }
+    }
+
+    #[test]
+    fn only_vertical_amounts_move_a_popover() {
+        let cases = [
+            (ScrollAmount::Line(-2.0), px(-40.)),
+            (ScrollAmount::Page(0.5), px(250.)),
+            (ScrollAmount::Column(10.0), px(0.)),
+            (ScrollAmount::PageWidth(10.0), px(0.)),
+        ];
+
+        for (amount, pixels) in cases {
+            assert_eq!(amount.pixels(px(20.), px(500.)), pixels, "{amount:?}");
+        }
+    }
+
+    #[test]
+    fn the_sign_of_an_amount_gives_its_direction() {
+        let cases = [
+            (ScrollAmount::Line(1.0), ScrollDirection::Downwards),
+            (ScrollAmount::Line(-1.0), ScrollDirection::Upwards),
+            (ScrollAmount::Page(1.0), ScrollDirection::Downwards),
+            (ScrollAmount::Page(-1.0), ScrollDirection::Upwards),
+            (ScrollAmount::Column(1.0), ScrollDirection::Rightwards),
+            (ScrollAmount::Column(-1.0), ScrollDirection::Leftwards),
+        ];
+
+        for (amount, direction) in cases {
+            assert_eq!(
+                std::mem::discriminant(&amount.direction()),
+                std::mem::discriminant(&direction),
+                "{amount:?}"
+            );
+            assert_eq!(
+                amount.direction().is_upwards(),
+                matches!(direction, ScrollDirection::Upwards),
+                "{amount:?}"
+            );
+        }
+    }
+}
