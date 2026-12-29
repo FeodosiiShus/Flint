@@ -7,10 +7,16 @@ on:
     types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
   workflow_dispatch:
     inputs:
-      # The main that a train of the merge queue was built on, see script/merge_train.py.
+      # A train of the merge queue, see script/merge_train.py.
       base:
-        description: Commit to compare with, as for a pull request
+        description: Commit of main to compare with, as for a pull request
         type: string
+      pulls:
+        description: Pull requests to merge into the base first, as number@head@tree
+        type: string
+
+# script/ci-watch reads a train from the title of its run.
+run-name: ${{ inputs.pulls && format('Train {0} {1}', inputs.base, inputs.pulls) || '' }}
 
 permissions:
   contents: read
@@ -27,7 +33,7 @@ defaults:
 jobs:
   plan:
     # script/ci-watch reads from this name which merge with main the run has tested.
-    name: ${{ github.event_name == 'pull_request' && format('Plan (merge {0})', github.sha) || inputs.base && format('Plan (train {0})', inputs.base) || 'Plan' }}
+    name: ${{ github.event_name == 'pull_request' && format('Plan (merge {0})', github.sha) || 'Plan' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -48,14 +54,21 @@ jobs:
       shards: ${{ steps.plan.outputs.shards }}
       # Empty when the run takes no place among the full runs.
       # A train of the merge queue never waits for a place.
-      slot: ${{ !inputs.base && steps.plan.outputs.takes-slot == 'true' && steps.load.outputs.slot || '' }}
+      slot: ${{ !inputs.pulls && steps.plan.outputs.takes-slot == 'true' && steps.load.outputs.slot || '' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          # The base of a train is one commit per member further back.
-          fetch-depth: ${{ inputs.base && 100 || 2 }}
+          ref: ${{ inputs.pulls && inputs.base || github.sha }}
+          fetch-depth: 2
           persist-credentials: false
+
+      - name: Merge the pull requests of the train
+        if: inputs.pulls
+        env:
+          TRAIN_BASE: ${{ inputs.base }}
+          TRAIN_PULLS: ${{ inputs.pulls }}
+        run: python3 -B script/merge_train.py "$TRAIN_BASE" "$TRAIN_PULLS"
 
       - name: Test the scripts
         id: script-tests
@@ -129,7 +142,7 @@ jobs:
 
       # The next runs count these to find the place with the shortest queue.
       - name: Say which place this run takes
-        if: ${{ !inputs.base && steps.plan.outputs.takes-slot == 'true' }}
+        if: ${{ !inputs.pulls && steps.plan.outputs.takes-slot == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: full-checks-${{ steps.load.outputs.slot }}

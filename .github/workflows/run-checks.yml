@@ -52,7 +52,15 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.event.inputs.pulls && github.event.inputs.base || github.sha }}
           persist-credentials: false
+
+      - name: Merge the pull requests of the train
+        if: github.event.inputs.pulls
+        env:
+          TRAIN_BASE: ${{ github.event.inputs.base }}
+          TRAIN_PULLS: ${{ github.event.inputs.pulls }}
+        run: python3 -B script/merge_train.py "$TRAIN_BASE" "$TRAIN_PULLS"
 
       - name: Check formatting
         if: inputs.format
@@ -89,7 +97,15 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.event.inputs.pulls && github.event.inputs.base || github.sha }}
           persist-credentials: false
+
+      - name: Merge the pull requests of the train
+        if: github.event.inputs.pulls
+        env:
+          TRAIN_BASE: ${{ github.event.inputs.base }}
+          TRAIN_PULLS: ${{ github.event.inputs.pulls }}
+        run: python3 -B script/merge_train.py "$TRAIN_BASE" "$TRAIN_PULLS"
 
       - name: Set up Rust
         id: setup
@@ -127,7 +143,15 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.event.inputs.pulls && github.event.inputs.base || github.sha }}
           persist-credentials: false
+
+      - name: Merge the pull requests of the train
+        if: github.event.inputs.pulls
+        env:
+          TRAIN_BASE: ${{ github.event.inputs.base }}
+          TRAIN_PULLS: ${{ github.event.inputs.pulls }}
+        run: python3 -B script/merge_train.py "$TRAIN_BASE" "$TRAIN_PULLS"
 
       - name: Set up Rust
         uses: ./.github/actions/setup-rust
@@ -146,7 +170,15 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.event.inputs.pulls && github.event.inputs.base || github.sha }}
           persist-credentials: false
+
+      - name: Merge the pull requests of the train
+        if: github.event.inputs.pulls
+        env:
+          TRAIN_BASE: ${{ github.event.inputs.base }}
+          TRAIN_PULLS: ${{ github.event.inputs.pulls }}
+        run: python3 -B script/merge_train.py "$TRAIN_BASE" "$TRAIN_PULLS"
 
       # Restored before the install, so the install can skip the cached dylint binaries.
       - name: Set up Rust
@@ -193,7 +225,15 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.event.inputs.pulls && github.event.inputs.base || github.sha }}
           persist-credentials: false
+
+      - name: Merge the pull requests of the train
+        if: github.event.inputs.pulls
+        env:
+          TRAIN_BASE: ${{ github.event.inputs.base }}
+          TRAIN_PULLS: ${{ github.event.inputs.pulls }}
+        run: python3 -B script/merge_train.py "$TRAIN_BASE" "$TRAIN_PULLS"
 
       - name: Set up Rust
         id: setup

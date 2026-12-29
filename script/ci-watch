@@ -21,8 +21,6 @@
       waits: everything in the queue is merged on one branch, checked once, and then merged into
       main. Every waiting command drives the queue.
 
-  script/ci-watch train
-      What the workflow train.yml runs: build the branch of the queue.
 
 The last lines name the commit, the run and its attempt, and what to do next.
 Exit status: 0 passed or merged, 1 failed, not merged or taken out of the queue, 3 cancelled or
@@ -72,9 +70,6 @@ PASSED_TEST = re.compile(r"^\s*PASS \[")
 ERROR_LINE = re.compile(r"^\s*error(\[|:)|^\s*FAIL \[|^Diff in |\bFAILED\b|panicked at|^##\[error\]")
 
 
-UPDATE_BRANCH = "Merge origin/main into the branch, push, and wait for script/ci-watch checks"
-# A workflow can't put a change of these on a branch, so it can't be part of a train.
-WORKFLOWS_DIRECTORY = ".github/workflows/"
 
 
 class State(enum.Enum):
@@ -270,6 +265,7 @@ def github_json(*arguments):
 
 class Repository:
     def __init__(self, name):
+        self.name = name
         self.root = f"repos/{name}"
         self.actions = f"repos/{name}/actions"
         self.git = f"repos/{name}/git"
@@ -502,13 +498,6 @@ class Repository:
             say(f"\n{name}: {result}, {describe(run, head)}\n{run['html_url']}")
             say(summarize_jobs(jobs, datetime.now(timezone.utc)))
 
-    def checks_state(self, run, jobs):
-        """For merge_train: a run that succeeded without the full checks didn't pass."""
-        state = checks_state(run, jobs)
-        if state is State.PASSED and not full_checks_passed(run, jobs):
-            return State.FAILED.value
-        return state.value
-
     def pull_obstacle(self, pull, commit):
         """Why the pull request can't be merged at all, or None."""
         run = self.latest_checks(commit)
@@ -611,19 +600,9 @@ class Repository:
             if not obstacle and not merge_train.queued_pulls(self):
                 return self.merge_at_once(number, commit, main)
             reason = obstacle or "others wait in the queue"
-            if self.changes_workflows(number):
-                return self.refused(
-                    number,
-                    f"{reason}. It changes a workflow, so it can't be part of a train. "
-                    f"{UPDATE_BRANCH}",
-                )
             say(f"#{number} joins the merge queue: {reason}")
             self.write("POST", f"issues/{number}/labels", **{"labels[]": merge_train.QUEUE_LABEL})
         return merge_train.wait(self, number, commit)
-
-    def changes_workflows(self, number):
-        files = self.read(f"pulls/{number}/files?per_page=100")
-        return any(file["filename"].startswith(WORKFLOWS_DIRECTORY) for file in files)
 
     def merge_at_once(self, number, commit, main):
         # With "sha" GitHub refuses if the branch has moved since.
@@ -655,16 +634,12 @@ def main():
     status_parser.add_argument("--ref")
     merge_parser = commands.add_parser("merge")
     merge_parser.add_argument("pull_request", type=int)
-    commands.add_parser("train")
     arguments = parser.parse_args()
 
     repository = Repository(os.environ.get("GH_REPO", DEFAULT_REPOSITORY))
     if arguments.command == "status":
         repository.show_status(arguments.ref or git("branch", "--show-current"))
         merge_train.status(repository)
-        return
-    if arguments.command == "train":
-        merge_train.build(repository)
         return
     if arguments.command == "merge":
         sys.exit(repository.merge(arguments.pull_request).value)

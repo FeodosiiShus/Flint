@@ -301,8 +301,6 @@ class MergeTest(unittest.TestCase):
                 return "[]"
             if path.endswith("/pulls?state=open&per_page=100"):
                 return json.dumps(main.get("queue", []))
-            if path.endswith("/files?per_page=100"):
-                return json.dumps([{"filename": name} for name in main.get("files", ["a.rs"])])
             if path.endswith("/merge"):
                 merges.append(arguments)
                 return json.dumps({"sha": "c" * 40})
@@ -407,15 +405,6 @@ class MergeTest(unittest.TestCase):
         self.assertFalse(merged)
         self.assertIn("others wait in the queue", output)
         self.assertEqual(self.waited, [(5, NEW)])
-
-    def test_a_change_of_a_workflow_can_not_be_part_of_a_train(self):
-        green = run("completed", "success", commit=NEW)
-        merged, _, output = self.merge(
-            green, tested=OLD, repeat=["clippy"], files=[".github/workflows/checks.yml"]
-        )
-        self.assertFalse(merged)
-        self.assertEqual(self.waited, [])
-        self.assertIn("Merge origin/main into the branch", output)
 
     def test_merges_when_main_moved_without_changing_an_input(self):
         green = run("completed", "success", commit=NEW)

@@ -1,50 +1,146 @@
-"""The merge queue of script/ci-watch: what waits is merged on one branch and checked once.
+#!/usr/bin/env python3
+"""The merge queue of script/ci-watch: what waits is merged locally and checked once.
 
-The state is on GitHub only, so any waiter can go on where another one stopped:
+  script/merge_train.py BASE PULLS
+      What the jobs of checks.yml run for a train: merge the pull requests into the checked out BASE.
+
+Nothing is written to a branch. The state is on GitHub only, so any waiter can go on where another
+one stopped:
   queue  open pull requests with the label QUEUE_LABEL, ordered by the time of the label
-  train  the branch TRAIN_BRANCH: one commit "merge-train: #<number> <head>" per member on top of
-         the main that it was built on
-  run    the checks of the head of the train, started with that main as their base
-
-Only a workflow can create branches (the proxy of cloud sessions refuses it), so `build` runs in
-train.yml, whose concurrency group lets only one run at a time. Only the waiters can move main.
+  train  a run of checks.yml started by hand on the branch of one of its members, with the inputs
+         "base" and "pulls". Its title is "Train <base> <number>@<head>@<tree> ...", where the tree
+         is the one after merging that member.
+Every job of that run merges the same heads into the same base and fails if a tree differs.
 """
 
-import json
 import math
+import os
 import random
+import subprocess
+import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
-TRAIN_BRANCH = "merge-train"
-# The train is assembled here and then moved at once, so that nobody sees half of one.
-BUILD_BRANCH = "merge-train-build"
-TRAIN_WORKFLOW = "train.yml"
+DIRECTORY = Path(__file__).resolve().parent.parent
 CHECKS_WORKFLOW = "checks.yml"
+# A run uses these files of the branch that it was started on.
+TRAIN_WORKFLOWS = (".github/workflows/checks.yml", ".github/workflows/run-checks.yml")
+WORKFLOWS_DIRECTORY = ".github/workflows"
 QUEUE_LABEL = "merge-queue"
 NOTE = "Merge queue: "
-PREFIX = "merge-train: #"
-# 20 waiters share 5000 requests per hour. A step takes about 7, so the longer the queue, the more
+TITLE = "Train "
+RESULT_JOBS = ("Checks result", "Draft checks result")
+FAILED_CONCLUSIONS = ("failure", "timed_out", "startup_failure")
+TREE_LENGTH = 12
+# 20 waiters share 5000 requests per hour. A step takes about 5, so the longer the queue, the more
 # rarely each one looks: together they stay near one step every 20 seconds.
 MINIMUM_POLL_SECONDS = 60
 SECONDS_PER_MEMBER = 20
 MAXIMUM_FAILURES = 3
-UNFINISHED = ("queued", "in_progress", "pending", "waiting", "requested")
+HISTORY_STEP = 500
+# Every job and every waiter makes the same commits.
+IDENTITY = {
+    f"GIT_{role}_{key}": value
+    for role in ("AUTHOR", "COMMITTER")
+    for key, value in (
+        ("NAME", "merge train"),
+        ("EMAIL", "merge-train@localhost"),
+        ("DATE", "2000-01-01T00:00:00Z"),
+    )
+}
 
 
 @dataclass
 class Member:
     number: int
-    commit: str
-    # The tree of the train after this member.
+    head: str
+    # The first characters of the tree after this member.
     tree: str
 
 
 @dataclass
 class Train:
-    head: str
+    run: dict
     base: str
     members: list
+
+
+def git(*arguments, check=True):
+    completed = subprocess.run(
+        ["git", *arguments],
+        cwd=DIRECTORY,
+        env={**os.environ, **IDENTITY},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if check and completed.returncode != 0:
+        raise RuntimeError(f"git {' '.join(arguments)}: {completed.stderr.strip()}")
+    return completed
+
+
+def has(commit):
+    return git("cat-file", "-e", f"{commit}^{{commit}}", check=False).returncode == 0
+
+
+def fetch(*references):
+    git("fetch", "--quiet", "--no-tags", "origin", *references)
+
+
+def ensure(main, pulls=()):
+    """Have a commit of main and the heads of pull requests, as (number, head), with enough history
+    to merge them."""
+    missing = [f"refs/pull/{number}/head" for number, head in pulls if not has(head)]
+    if not has(main):
+        missing.append(main)
+    if missing:
+        fetch(*missing)
+    for _, head in pulls:
+        for _ in range(MAXIMUM_FAILURES * 2):
+            if git("merge-base", main, head, check=False).returncode == 0:
+                break
+            fetch(f"--deepen={HISTORY_STEP}", main, head)
+
+
+def merge_commit(onto, head):
+    """The commit that merges `head` into `onto` and no files, or None and the conflicting files.
+    Touches no branch and no checkout."""
+    merged = git("merge-tree", "--write-tree", "--name-only", "--no-messages", onto, head, check=False)
+    tree, *files = merged.stdout.split("\n")
+    if merged.returncode == 1:
+        return None, [name for name in files if name]
+    if merged.returncode != 0:
+        raise RuntimeError(f"git merge-tree {onto} {head}: {merged.stderr.strip()}")
+    commit = git("commit-tree", tree, "-p", onto, "-p", head, "-m", "Merge train")
+    return commit.stdout.strip(), []
+
+
+def tree_of(commit):
+    return git("rev-parse", f"{commit}^{{tree}}").stdout.strip()
+
+
+def differs(first, second, *paths):
+    return git("diff", "--quiet", first, second, "--", *paths, check=False).returncode != 0
+
+
+def parse_pulls(text):
+    members = [entry.split("@") for entry in text.split()]
+    return [Member(int(number), head, tree) for number, head, tree in members]
+
+
+def check_out_train(base, text):
+    members = parse_pulls(text)
+    ensure(base, [(member.number, member.head) for member in members])
+    commit = base
+    for member in members:
+        commit, files = merge_commit(commit, member.head)
+        if not commit:
+            raise RuntimeError(f"#{member.number} conflicts: {', '.join(files)}")
+        if not tree_of(commit).startswith(member.tree):
+            raise RuntimeError(f"#{member.number} gives another tree than {member.tree}")
+        print(f"Merged #{member.number} at {member.head[:7]}, tree {member.tree}", flush=True)
+    git("checkout", "--quiet", "--detach", commit)
 
 
 def poll_seconds(queued):
@@ -60,68 +156,55 @@ def queued_pulls(repository):
     return {pull["number"]: pull for pull in pulls if is_queued(pull)}
 
 
-def first_parents(commits, start):
-    by_sha = {commit["sha"]: commit for commit in commits}
-    while commit := by_sha.get(start):
-        yield commit
-        start = commit["parents"][0]["sha"] if commit["parents"] else None
+def train_runs(repository):
+    """The trains, newest first."""
+    path = f"actions/workflows/{CHECKS_WORKFLOW}/runs?event=workflow_dispatch&per_page=30"
+    trains = []
+    for run in repository.read(path)["workflow_runs"]:
+        if run["display_title"].startswith(TITLE):
+            base, pulls = run["display_title"].removeprefix(TITLE).split(" ", 1)
+            trains.append(Train(run, base, parse_pulls(pulls)))
+    return sorted(trains, key=lambda train: train.run["id"], reverse=True)
 
 
-def read_train(repository):
-    if not (head := repository.branch_head(TRAIN_BRANCH)):
-        return None
-    members, base = [], head
-    for commit in first_parents(repository.read(f"commits?sha={head}&per_page=100"), head):
-        message = commit["commit"]["message"]
-        if not message.startswith(PREFIX):
-            break
-        number, member = message.removeprefix(PREFIX).split()[:2]
-        members.insert(0, Member(int(number), member, commit["commit"]["tree"]["sha"]))
-        base = commit["parents"][0]["sha"]
-    return Train(head, base, members) if members else None
+def state_of(train, jobs):
+    """"failed" from the first failed job on, also in a run that was cancelled afterwards."""
+    run = train.run
+    if any(j["conclusion"] in FAILED_CONCLUSIONS and j["name"] not in RESULT_JOBS for j in jobs):
+        return "failed"
+    if run["status"] != "completed":
+        return "waiting"
+    if run["conclusion"] == "cancelled":
+        return "cancelled"
+    passed = any(j["name"] == RESULT_JOBS[0] and j["conclusion"] == "success" for j in jobs)
+    return "passed" if run["conclusion"] == "success" and passed else "failed"
 
 
-def merged_members(repository, train, main):
+def merged_members(train, main):
     """How many members main has on top of the base of the train, or None for anything else."""
     if main == train.base:
         return 0
-    found = []
-    for commit in first_parents(repository.read("commits?sha=main&per_page=100"), main):
-        if commit["sha"] == train.base:
-            break
-        found.insert(0, commit["parents"][-1]["sha"])
-    else:
-        # The base is the first parent of the oldest commit, which may be off the page.
+    ensure(main)
+    listing = git("log", "--first-parent", "--format=%P", f"{train.base}..{main}", check=False)
+    parents = [line.split() for line in reversed(listing.stdout.splitlines())]
+    if listing.returncode != 0 or not parents or parents[0][0] != train.base:
         return None
-    expected = [member.commit for member in train.members[: len(found)]]
-    return len(found) if found == expected else None
+    heads = [commits[-1] for commits in parents]
+    expected = [member.head for member in train.members[: len(heads)]]
+    return len(heads) if heads == expected else None
 
 
-def members_left(repository, train, queued):
+def members_left(train, queued, main):
     """The members that main still lacks, or None when the train can't be merged any more."""
-    if not train:
-        return None
-    merged = merged_members(repository, train, repository.branch_head("main"))
+    merged = merged_members(train, main)
     if merged is None:
         return None
     left = train.members[merged:]
     for member in left:
         pull = queued.get(member.number)
-        if not pull or pull["draft"] or pull["head"]["sha"] != member.commit:
+        if not pull or pull["draft"] or pull["head"]["sha"] != member.head:
             return None
     return left or None
-
-
-def train_run(repository, train):
-    """The checks of a train and their jobs, or None. A run without the base input doesn't count."""
-    query = f"event=workflow_dispatch&head_sha={train.head}"
-    if not (run := repository.latest_run(CHECKS_WORKFLOW, query)):
-        return None, []
-    jobs = repository.jobs(run["id"])
-    planned = any(job["name"].startswith("Plan") for job in jobs)
-    if planned and not any(job["name"] == f"Plan (train {train.base})" for job in jobs):
-        return None, []
-    return run, jobs
 
 
 def take_out(repository, number, reason):
@@ -144,103 +227,125 @@ def labeled_at(repository, number):
     return (max(times, default=""), number)
 
 
-def eligible(repository, queued):
-    for number, pull in list(queued.items()):
-        if reason := repository.pull_obstacle(pull, pull["head"]["sha"]):
-            take_out(repository, number, reason)
-            del queued[number]
-    return queued
+def obstacle(repository, pull, main):
+    """Why a queued pull request can't be part of a train, or None."""
+    head = pull["head"]["sha"]
+    if pull["head"]["repo"]["full_name"].lower() != repository.name.lower():
+        return "it comes from a fork"
+    if reason := repository.pull_obstacle(pull, head):
+        return reason
+    ensure(main, [(pull["number"], head)])
+    start = git("merge-base", main, head).stdout.strip()
+    if differs(start, head, WORKFLOWS_DIRECTORY):
+        return (
+            "it changes a workflow, which a train can't test. Merge origin/main into the branch, "
+            "push, and wait for script/ci-watch checks"
+        )
+    return None
 
 
-def conflicting_files(repository, main, commit):
-    theirs = repository.read(f"compare/{main}...{commit}")["files"]
-    ours = repository.read(f"compare/{commit}...{main}")["files"]
-    shared = {file["filename"] for file in theirs} & {file["filename"] for file in ours}
-    return ", ".join(sorted(shared)) or "unknown"
-
-
-def move_branch(repository, branch, commit):
-    if repository.branch_head(branch):
-        repository.write("PATCH", f"git/refs/heads/{branch}", sha=commit, force=True)
-    else:
-        repository.write("POST", "git/refs", ref=f"refs/heads/{branch}", sha=commit)
-
-
-def assemble(repository, wanted):
-    """Put a train of the wanted pull requests on the current main and start its checks."""
-    main = repository.branch_head("main")
-    move_branch(repository, BUILD_BRANCH, main)
-    head = main
+def assemble(repository, wanted, main):
+    """Merge the wanted pull requests into main locally. Returns those that fit together."""
+    members, commit = [], main
     for pull in wanted:
-        number, commit = pull["number"], pull["head"]["sha"]
-        try:
-            merge = repository.write(
-                "POST",
-                "merges",
-                base=BUILD_BRANCH,
-                head=commit,
-                commit_message=f"{PREFIX}{number} {commit}",
-            )
-        except RuntimeError as error:
-            # After another member it may only conflict with that one, which can still fail.
-            if head != main:
-                print(f"#{number} waits for the next train: {error}", flush=True)
-            elif "409" in str(error):
-                files = conflicting_files(repository, main, commit)
-                reason = f"it conflicts with main. Files changed on both sides: {files}"
-                take_out(repository, number, reason)
-            else:
-                take_out(repository, number, f"it can't be merged into a train: {error}")
-            continue
-        head = merge["sha"] if merge else head
-    if head == main:
+        number, head = pull["number"], pull["head"]["sha"]
+        merged, files = merge_commit(commit, head)
+        if merged:
+            commit = merged
+            members.append((pull, Member(number, head, tree_of(merged)[:TREE_LENGTH])))
+        elif commit == main:
+            reason = f"it conflicts with main. Conflicting files: {', '.join(files)}"
+            take_out(repository, number, reason)
+        else:
+            # It may only conflict with a member before it, which can still fail.
+            print(f"#{number} waits for the next train: {', '.join(files)}", flush=True)
+    return members
+
+
+def start_train(repository, wanted, main):
+    members = assemble(repository, wanted, main)
+    if not members:
         return
-    move_branch(repository, TRAIN_BRANCH, head)
-    start_checks(repository, main)
-
-
-def start_checks(repository, base):
+    for pull, _ in members:
+        if not differs(main, pull["head"]["sha"], *TRAIN_WORKFLOWS):
+            break
+    else:
+        take_out(
+            repository,
+            members[0][0]["number"],
+            "no branch in the queue has the workflows of main. Merge origin/main into the branch, "
+            "push, and wait for script/ci-watch checks",
+        )
+        return
+    pulls = " ".join(f"{m.number}@{m.head}@{m.tree}" for _, m in members)
     repository.write(
         "POST",
         f"actions/workflows/{CHECKS_WORKFLOW}/dispatches",
-        ref=TRAIN_BRANCH,
-        **{"inputs[base]": base},
+        ref=pull["head"]["ref"],
+        **{"inputs[base]": main, "inputs[pulls]": pulls},
     )
+    print(f"Started a train on {main[:7]} with {pulls}", flush=True)
 
 
-def build(repository):
-    """What train.yml runs: keep the train that there is, or build the next one."""
-    queued = eligible(repository, queued_pulls(repository))
-    train = read_train(repository)
+def build(repository, queued, last, state, jobs, main):
+    """Replace the last train, which can't be merged, by the next one."""
+    for number, pull in list(queued.items()):
+        if reason := obstacle(repository, pull, main):
+            take_out(repository, number, reason)
+            del queued[number]
     suspects = []
-    if train:
-        run, jobs = train_run(repository, train)
-        state = repository.checks_state(run, jobs) if run else None
-        if members_left(repository, train, queued):
-            if state in ("waiting", "passed"):
-                return
-            if state is None or state == "cancelled":
-                start_checks(repository, train.base)
-                return
-        if state == "failed":
-            if len(train.members) > 1:
-                suspects = train.members[: math.ceil(len(train.members) / 2)]
-            elif members_left(repository, train, queued):
-                number = train.members[0].number
-                report = repository.failure_report(jobs)
-                take_out(repository, number, f"the checks failed: {run['html_url']}\n{report}")
-                del queued[number]
-            if run["status"] != "completed":
-                repository.write("POST", f"actions/runs/{run['id']}/cancel")
+    if state == "failed":
+        if len(last.members) > 1:
+            suspects = last.members[: math.ceil(len(last.members) / 2)]
+        elif members_left(last, queued, main):
+            number = last.members[0].number
+            report = repository.failure_report(jobs)
+            take_out(repository, number, f"the checks failed: {last.run['html_url']}\n{report}")
+            del queued[number]
     wanted = [
         queued[member.number]
         for member in suspects
-        if member.number in queued and queued[member.number]["head"]["sha"] == member.commit
+        if member.number in queued and queued[member.number]["head"]["sha"] == member.head
     ]
     if not wanted:
         wanted = sorted(queued.values(), key=lambda pull: labeled_at(repository, pull["number"]))
     if wanted:
-        assemble(repository, wanted)
+        start_train(repository, wanted, main)
+
+
+def cancel(repository, trains):
+    for train in trains:
+        try:
+            repository.write("POST", f"actions/runs/{train.run['id']}/cancel")
+        except RuntimeError as error:
+            # It has ended, or someone else was faster.
+            print(error, flush=True)
+
+
+def current_train(repository, queued, main):
+    """The train to wait for or to merge, or None after starting the next one. Returns the train,
+    the members that main lacks and its state."""
+    trains = train_runs(repository)
+    running = [train for train in reversed(trains) if train.run["status"] != "completed"]
+    # Of two that were started at the same moment the earlier one goes on.
+    for train in running:
+        jobs = repository.jobs(train.run["id"])
+        state = state_of(train, jobs)
+        if state in ("waiting", "passed") and (left := members_left(train, queued, main)):
+            cancel(repository, [other for other in running if other is not train])
+            return train, left, state
+    last, state, jobs = None, None, []
+    for train in trains:
+        jobs = repository.jobs(train.run["id"])
+        state = state_of(train, jobs)
+        if state != "cancelled":
+            last = train
+            break
+    if state == "passed" and (left := members_left(last, queued, main)):
+        return last, left, state
+    build(repository, queued, last, state if last else None, jobs, main)
+    cancel(repository, running)
+    return None
 
 
 class Waiter:
@@ -253,7 +358,7 @@ class Waiter:
         self.tree = None
         self.queued = 1
         self.refusals = 0
-        self.failed_builds = set()
+        self.failures = 0
 
     def step(self):
         queued = queued_pulls(self.repository)
@@ -264,25 +369,19 @@ class Waiter:
             reason = "it became a draft" if pull["draft"] else "it got a new commit"
             take_out(self.repository, self.number, reason)
             return self.repository.refused(self.number, reason)
-        train = read_train(self.repository)
-        left = members_left(self.repository, train, queued)
-        if not left:
-            return self.ask_for_a_train()
+        main = self.repository.branch_head("main")
+        if not (current := current_train(self.repository, queued, main)):
+            return None
+        _, left, state = current
         for member in left:
             if member.number == self.number:
                 self.tree = member.tree
-        run, jobs = train_run(self.repository, train)
-        state = self.repository.checks_state(run, jobs) if run else None
-        if state == "waiting":
-            return None
-        if state != "passed":
-            return self.ask_for_a_train()
-        return self.merge(left)
+        return self.merge(left, main) if state == "passed" else None
 
     def left_the_queue(self):
         pull = self.repository.read(f"pulls/{self.number}")
         if pull["merged"]:
-            if self.tree and self.tree != self.tree_of(pull["merge_commit_sha"]):
+            if self.tree and not self.tree_on_github(pull["merge_commit_sha"]).startswith(self.tree):
                 return self.repository.another_main(self.number)
             print(f"Result: merged #{self.number}, commit {self.commit[:7]}, into main", flush=True)
             return self.repository.merged(self.commit)
@@ -294,45 +393,27 @@ class Waiter:
         reason = notes[-1].removeprefix(NOTE) if notes else "someone removed the label, or closed it"
         return self.repository.refused(self.number, reason)
 
-    def tree_of(self, commit):
+    def tree_on_github(self, commit):
         return self.repository.read(f"git/commits/{commit}")["tree"]["sha"]
 
-    def ask_for_a_train(self):
-        latest = self.repository.latest_run(TRAIN_WORKFLOW, "event=workflow_dispatch")
-        if latest and latest["status"] in UNFINISHED:
-            return None
-        if latest and latest["conclusion"] == "failure":
-            self.failed_builds.add(latest["id"])
-            if len(self.failed_builds) >= MAXIMUM_FAILURES:
-                reason = f"{TRAIN_WORKFLOW} keeps failing: {latest.get('html_url')}"
-                take_out(self.repository, self.number, reason)
-                return self.repository.refused(self.number, reason)
-        self.repository.write(
-            "POST", f"actions/workflows/{TRAIN_WORKFLOW}/dispatches", ref="main"
-        )
-        return None
-
-    def merge(self, left):
+    def merge(self, left, main):
         for member in left:
-            if self.repository.performance_is_red(member.commit):
-                return self.ask_for_a_train()
-        main = self.repository.branch_head("main")
+            if self.repository.performance_is_red(member.head):
+                take_out(self.repository, member.number, "its performance check failed")
+                return None
         for member in left:
             if self.repository.branch_head("main") != main:
                 return None
             try:
                 answer = self.repository.write(
-                    "PUT",
-                    f"pulls/{member.number}/merge",
-                    merge_method="merge",
-                    sha=member.commit,
+                    "PUT", f"pulls/{member.number}/merge", merge_method="merge", sha=member.head
                 )
             except RuntimeError as error:
                 return self.refusal(member, error)
             self.refusals = 0
             main = answer["sha"]
             print(f"Merged #{member.number} into main as {main[:7]}", flush=True)
-            if self.tree_of(main) != member.tree:
+            if not self.tree_on_github(main).startswith(member.tree):
                 return self.repository.another_main(member.number)
         return self.left_the_queue() if self.tree else None
 
@@ -345,6 +426,15 @@ class Waiter:
             self.refusals = 0
         return None
 
+    def failed(self, error):
+        """A step that did not work. Gives up when several in a row don't."""
+        print(f"The step failed, trying again: {error}", flush=True)
+        self.failures += 1
+        if self.failures < MAXIMUM_FAILURES * 2:
+            return None
+        take_out(self.repository, self.number, f"the merge queue keeps failing: {error}")
+        return self.repository.refused(self.number, str(error))
+
 
 def wait(repository, number, commit):
     waiter = Waiter(repository, number, commit)
@@ -352,9 +442,9 @@ def wait(repository, number, commit):
     while True:
         try:
             result = waiter.step()
-        except (RuntimeError, ValueError, json.JSONDecodeError) as error:
-            print(f"GitHub did not answer, trying again: {error}", flush=True)
-            result = None
+            waiter.failures = 0
+        except (RuntimeError, ValueError) as error:
+            result = waiter.failed(error)
         if result is not None:
             return result
         if said != waiter.queued:
@@ -366,9 +456,15 @@ def wait(repository, number, commit):
 def status(repository):
     queued = queued_pulls(repository)
     print(f"\nMerge queue: {', '.join(f'#{number}' for number in queued) or 'empty'}", flush=True)
-    if queued and (train := read_train(repository)):
-        run, jobs = train_run(repository, train)
+    if queued and (trains := train_runs(repository)):
+        train = trains[0]
         members = ", ".join(f"#{member.number}" for member in train.members)
-        state = repository.checks_state(run, jobs) if run else "no checks"
-        url = run["html_url"] if run else ""
-        print(f"Train on {train.base[:7]} with {members}: {state} {url}", flush=True)
+        state = state_of(train, repository.jobs(train.run["id"]))
+        print(f"Train on {train.base[:7]} with {members}: {state} {train.run['html_url']}")
+
+
+if __name__ == "__main__":
+    try:
+        check_out_train(*sys.argv[1:])
+    except RuntimeError as error:
+        sys.exit(str(error))
