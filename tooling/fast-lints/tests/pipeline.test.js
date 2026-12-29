@@ -142,7 +142,10 @@ test("linters that are not installed are named once and don't fail", () => {
     repo.write("crates/lib.rs", "fn main() {\n    dbg!(1);\n}\n");
     withOnlyGit((env) => {
       const { status, stdout, stderr } = runCheck(repo.root, undefined, env);
-      const named = stderr.trim().split("\n").map((line) => line.replace(/;.*/, ""));
+      const named = stderr
+        .trim()
+        .split("\n")
+        .map((line) => line.replace(/;.*/, ""));
       expect({ status, stdout, named: named.sort() }).toEqual({
         status: 0,
         stdout: "",
