@@ -1744,7 +1744,9 @@ impl Timeline {
                 } else {
                     body
                 };
-                let images = shown_images.map(|images| sent_images(index, images));
+                let images = shown_images.map(|images| {
+                    sent_images(index, images).max_w(relative(design::BUBBLE_MAX_FRACTION))
+                });
                 let key = self.row_key(index);
                 let toggle = is_long.then(|| {
                     let selector = if is_open {
@@ -1772,7 +1774,7 @@ impl Timeline {
                     let copied = text.clone();
                     div()
                         .relative()
-                        .w_full()
+                        .max_w(relative(design::BUBBLE_MAX_FRACTION))
                         .min_w_0()
                         .child(
                             ui::raised_card(design::BUBBLE_RADIUS, cx)
@@ -1798,17 +1800,11 @@ impl Timeline {
                     .w_full()
                     .min_w_0()
                     .items_end()
+                    .gap(px(8.))
                     .group(group)
                     .when(has_text, |this| this.pb(px(8.)))
-                    .child(
-                        v_flex()
-                            .items_end()
-                            .gap(px(8.))
-                            .w(relative(design::BUBBLE_MAX_FRACTION))
-                            .min_w_0()
-                            .children(images)
-                            .children(bubble),
-                    )
+                    .children(images)
+                    .children(bubble)
                     .into_any_element()
             }
             ThreadEntry::Assistant { text, markdown } => {
