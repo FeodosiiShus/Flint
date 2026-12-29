@@ -63,7 +63,7 @@ use field_controls::{
 };
 use search_index::{
     SearchDocument, SearchIndex, SearchKeyLUTEntry, query_terms, search_match_positions,
-    split_into_words,
+    searchable_json_path, split_into_words,
 };
 
 const NAVBAR_CONTAINER_TAB_INDEX: isize = 0;
@@ -2265,7 +2265,7 @@ impl SettingsWindow {
             input: &str,
         ) {
             for word in split_into_words(&[input]) {
-                fuzzy_match_candidates.push(StringMatchCandidate::new(key_index, word));
+                fuzzy_match_candidates.push(StringMatchCandidate::new(key_index, &word));
             }
         }
 
@@ -2287,6 +2287,7 @@ impl SettingsWindow {
                             .field
                             .json_path()
                             .map(|path| path.trim_end_matches('$'));
+                        let search_path = json_path.map(searchable_json_path);
                         documents.push(SearchDocument::new(
                             key_index,
                             split_into_words(&[
@@ -2294,13 +2295,17 @@ impl SettingsWindow {
                                 header_str,
                                 item.title,
                                 item.description,
-                                json_path.unwrap_or(""),
+                                search_path.unwrap_or(""),
                             ]),
                         ));
                         push_candidates(&mut fuzzy_match_candidates, key_index, item.title);
                         push_candidates(&mut fuzzy_match_candidates, key_index, item.description);
-                        if let Some(json_path) = json_path {
-                            push_word_candidates(&mut fuzzy_match_candidates, key_index, json_path);
+                        if let Some(search_path) = search_path {
+                            push_word_candidates(
+                                &mut fuzzy_match_candidates,
+                                key_index,
+                                search_path,
+                            );
                         }
                     }
                     SettingsPageItem::SectionHeader(header) => {
@@ -2311,10 +2316,11 @@ impl SettingsWindow {
                     }
                     SettingsPageItem::SubPageLink(sub_page_link) => {
                         json_path = sub_page_link.json_path;
+                        let search_path = json_path.map(searchable_json_path);
                         let mut parts = vec![page.title, header_str, sub_page_link.title.as_ref()];
                         parts.extend(sub_page_link.search_aliases);
-                        if let Some(json_path) = json_path {
-                            parts.push(json_path);
+                        if let Some(search_path) = search_path {
+                            parts.push(search_path);
                         }
                         documents.push(SearchDocument::new(key_index, split_into_words(&parts)));
                         push_candidates(
@@ -2325,8 +2331,12 @@ impl SettingsWindow {
                         for alias in sub_page_link.search_aliases {
                             push_candidates(&mut fuzzy_match_candidates, key_index, alias);
                         }
-                        if let Some(json_path) = json_path {
-                            push_word_candidates(&mut fuzzy_match_candidates, key_index, json_path);
+                        if let Some(search_path) = search_path {
+                            push_word_candidates(
+                                &mut fuzzy_match_candidates,
+                                key_index,
+                                search_path,
+                            );
                         }
                     }
                     SettingsPageItem::ActionLink(action_link) => {

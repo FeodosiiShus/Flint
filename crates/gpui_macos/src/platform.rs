@@ -399,6 +399,7 @@ impl MacPlatform {
                                     pane_context.add("Pane");
                                     let mut editor_context = KeyContext::new_with_defaults();
                                     editor_context.add("Editor");
+                                    editor_context.set("mode", "full");
 
                                     pane_context.extend(&editor_context);
                                     workspace_context.extend(&pane_context);

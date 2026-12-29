@@ -95,6 +95,18 @@ async fn a_one_line_thought_does_not_unfold_a_second_copy_of_its_preview(cx: &mu
         vec![
             spoken_thought("**Looking at the config**", 2),
             spoken_thought("**Checking the result**\n\nIt matches the spec.", 2),
+            spoken_thought(
+                "The configuration lists every module, every test target, and the exact formatting rules the scanner reads when it opens the repository, checks each window, and writes a summary for the parent session.",
+                2,
+            ),
+            spoken_thought("2**10", 2),
+            spoken_thought("Run **cargo test** now", 2),
+            spoken_thought("Run `cargo test` now", 2),
+            spoken_thought("## Title", 2),
+            spoken_thought("[the spec](https://example.com/spec)", 2),
+            spoken_thought("![diagram](https://example.com/diagram.png)", 2),
+            spoken_thought("Run `a * b` now", 2),
+            spoken_thought("Run `cargo", 2),
         ],
     );
     draw(cx);
@@ -122,6 +134,35 @@ async fn a_one_line_thought_does_not_unfold_a_second_copy_of_its_preview(cx: &mu
     );
     assert_bounds(cx, "thread-thought-preview-1");
     assert_bounds(cx, "thread-thought-body-1");
+
+    let long_preview_collapsed = assert_bounds(cx, "thread-thought-preview-2").size.height;
+    click_at(cx, "thread-thought-2");
+    draw(cx);
+    let long_preview_unfolded = assert_bounds(cx, "thread-thought-preview-2").size.height;
+    assert!(
+        long_preview_unfolded > long_preview_collapsed,
+        "a long one-line thought wraps its preview instead of truncating: {long_preview_unfolded:?} against {long_preview_collapsed:?}"
+    );
+    assert!(!has_bounds(cx, "thread-thought-body-2"));
+
+    click_at(cx, "thread-thought-3");
+    draw(cx);
+    assert_bounds(cx, "thread-thought-preview-3");
+    assert_bounds(cx, "thread-thought-body-3");
+
+    for index in 4..=6 {
+        click_at(cx, &format!("thread-thought-{index}"));
+        draw(cx);
+        assert!(
+            !has_bounds(cx, &format!("thread-thought-body-{index}")),
+            "thought {index} repeats its preview"
+        );
+    }
+    for index in 7..=10 {
+        click_at(cx, &format!("thread-thought-{index}"));
+        draw(cx);
+        assert_bounds(cx, &format!("thread-thought-body-{index}"));
+    }
 }
 
 #[gpui::test]

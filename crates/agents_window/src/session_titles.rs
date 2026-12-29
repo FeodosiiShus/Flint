@@ -179,6 +179,8 @@ fn strip_title_label(text: &str) -> &str {
     if !opener.is_empty() && !closed_before_colon {
         if let Some(stripped) = rest.strip_prefix(opener) {
             rest = stripped.trim_start();
+        } else if let Some(stripped) = rest.trim_end().strip_suffix(opener) {
+            rest = stripped.trim_end();
         }
     }
     rest
@@ -343,6 +345,14 @@ mod tests {
         assert_eq!(
             clean_title("_Title_: _Fix the build_").as_deref(),
             Some("_Fix the build_")
+        );
+        assert_eq!(
+            clean_title("`Title: Fix the build`").as_deref(),
+            Some("Fix the build")
+        );
+        assert_eq!(
+            clean_title("**Title: Fix the build**").as_deref(),
+            Some("Fix the build")
         );
         assert_eq!(
             clean_title("🚀 Fix the build").as_deref(),

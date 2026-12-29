@@ -719,7 +719,13 @@ fn assert_missing_draft_notice(workspace: &Entity<Workspace>, cx: &mut VisualTes
         window
             .read_accessibility_tree(cx)
             .into_iter()
-            .filter_map(|node| node.label().map(|label| label.to_string()))
+            .flat_map(|node| {
+                [node.label(), node.value()]
+                    .into_iter()
+                    .flatten()
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
             .collect::<Vec<_>>()
     });
     assert!(
