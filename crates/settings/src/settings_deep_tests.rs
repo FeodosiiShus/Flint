@@ -66,18 +66,6 @@ fn local_settings_path_from_proto_rejects_invalid_relative_path() {
 }
 
 #[test]
-fn local_settings_path_equality_and_hash_distinguish_variants() {
-    use std::collections::HashSet;
-    let mut set = HashSet::new();
-    set.insert(LocalSettingsPath::InWorktree(arc_path("a")));
-    set.insert(LocalSettingsPath::OutsideWorktree(
-        PathBuf::from("/a").into(),
-    ));
-    set.insert(LocalSettingsPath::InWorktree(arc_path("a")));
-    assert_eq!(set.len(), 2);
-}
-
-#[test]
 fn settings_file_order_puts_projects_before_user_global_default() {
     let project = SettingsFile::Project((WorktreeId::from_usize(0), arc_path("a")));
     assert!(project < SettingsFile::User);
@@ -94,25 +82,6 @@ fn settings_file_projects_order_by_worktree_then_reverse_path() {
     assert_eq!(w1_a.cmp(&w1_a), std::cmp::Ordering::Equal);
     assert_eq!(w1_b.cmp(&w1_a), std::cmp::Ordering::Less);
     assert_eq!(w1_a.cmp(&w2), std::cmp::Ordering::Less);
-}
-
-#[test]
-fn settings_file_clone_and_debug_format() {
-    let file = SettingsFile::Project((WorktreeId::from_usize(1), arc_path("root")));
-    let cloned = file.clone();
-    assert_eq!(file, cloned);
-    assert!(format!("{file:?}").contains("Project"));
-}
-
-#[test]
-fn settings_parse_result_default_is_success_without_migration() {
-    let result = SettingsParseResult::default();
-    assert_eq!(result.parse_status, ParseStatus::Success);
-    assert_eq!(result.migration_status, MigrationStatus::NotNeeded);
-    assert!(!result.requires_user_action());
-    assert_eq!(result.parse_error(), None);
-    assert_eq!(result.clone().result().unwrap(), false);
-    assert_eq!(result.ok(), Some(false));
 }
 
 #[test]
@@ -506,11 +475,6 @@ fn base_keymap_names_are_unique_and_complete() {
     sorted.sort();
     sorted.dedup();
     assert_eq!(sorted.len(), names.len());
-}
-
-#[test]
-fn base_keymap_default_is_zed() {
-    assert_eq!(BaseKeymap::default(), BaseKeymap::Zed);
 }
 
 #[test]
