@@ -24,7 +24,7 @@ mod diagnostics_fold_tests;
 mod project_diagnostics_panel_tests;
 
 #[cfg(test)]
-mod diagnostics_extra_tests;
+mod context_range_tests;
 
 #[cfg(test)]
 mod diagnostics_narrow_tests;

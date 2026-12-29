@@ -20,10 +20,6 @@ use crate::toolbar_controls::DiagnosticsToolbarEditor;
 
 pub struct DiagnosticRenderer;
 
-#[cfg(test)]
-#[path = "diagnostic_renderer_extra_tests.rs"]
-mod extra_tests;
-
 impl DiagnosticRenderer {
     pub fn diagnostic_blocks_for_group(
         diagnostic_group: Vec<DiagnosticEntryRef<'_, Point>>,
@@ -403,5 +399,158 @@ mod tests {
             markdown,
             "mismatched types\n\nexpected `usize`, found `char` (rust\\-analyzer E0308)"
         );
+    }
+
+    #[test]
+    fn a_message_is_escaped_unless_the_server_sent_markdown() {
+        let markdown = DiagnosticMessage::from_lsp_markup(&lsp::MarkupContent {
+            kind: lsp::MarkupKind::Markdown,
+            value: "  **bold**  ".to_string(),
+        });
+        let plain_text = DiagnosticMessage::from_lsp_markup(&lsp::MarkupContent {
+            kind: lsp::MarkupKind::PlainText,
+            value: "a_b".to_string(),
+        });
+        let cases = [
+            (DiagnosticMessage::plain("first\nsecond"), "first\n\nsecond"),
+            (DiagnosticMessage::plain("a_b*c`d"), "a\\_b\\*c\\`d"),
+            (plain_text, "a\\_b"),
+            (markdown, "  **bold**  "),
+        ];
+
+        for (message, expected) in cases {
+            let diagnostic = Diagnostic {
+                message,
+                ..Diagnostic::default()
+            };
+            assert_eq!(DiagnosticRenderer::markdown(&diagnostic), expected);
+        }
+    }
+
+    #[test]
+    fn source_and_code_follow_the_message_in_parentheses() {
+        let link: lsp::Uri = "file:///doc".parse().expect("valid uri");
+        let cases = [
+            (None, None, None, "message"),
+            (Some("rust"), None, None, "message (rust)"),
+            (
+                None,
+                Some(lsp::NumberOrString::Number(42)),
+                None,
+                "message (42)",
+            ),
+            (
+                Some("rust"),
+                Some(lsp::NumberOrString::String("E_1".into())),
+                None,
+                "message (rust E\\_1)",
+            ),
+            (
+                None,
+                Some(lsp::NumberOrString::String("E1".into())),
+                Some(link.clone()),
+                "message ([E1](file\\:\\/\\/\\/doc))",
+            ),
+            (Some("rust"), None, Some(link), "message (rust)"),
+        ];
+
+        for (source, code, code_description, expected) in cases {
+            let diagnostic = Diagnostic {
+                message: DiagnosticMessage::plain("message"),
+                source: source.map(str::to_string),
+                code,
+                code_description,
+                ..Diagnostic::default()
+            };
+            let mut markdown = DiagnosticRenderer::markdown(&diagnostic);
+            append_source_and_code(&mut markdown, &diagnostic);
+            assert_eq!(markdown, expected);
+        }
+    }
+
+    #[test]
+    fn source_and_code_start_a_new_paragraph_after_server_markdown() {
+        let diagnostic = Diagnostic {
+            message: DiagnosticMessage::from_lsp_markup(&lsp::MarkupContent {
+                kind: lsp::MarkupKind::Markdown,
+                value: "**message**".to_string(),
+            }),
+            source: Some("rust".to_string()),
+            ..Diagnostic::default()
+        };
+
+        let mut markdown = DiagnosticRenderer::markdown(&diagnostic);
+        append_source_and_code(&mut markdown, &diagnostic);
+
+        assert_eq!(markdown, "**message**\n\n(rust)");
+    }
+
+    fn blocks_for(group: &[(u32, Diagnostic)], cx: &mut App) -> Vec<DiagnosticBlock> {
+        let entries = group
+            .iter()
+            .map(|(row, diagnostic)| DiagnosticEntryRef {
+                range: Point::new(*row, 0)..Point::new(*row, 2),
+                diagnostic,
+            })
+            .collect();
+        let buffer_id = BufferId::new(5).expect("buffer id");
+        DiagnosticRenderer::diagnostic_blocks_for_group(entries, buffer_id, None, None, cx)
+    }
+
+    fn grouped(message: &str, severity: DiagnosticSeverity, is_primary: bool) -> Diagnostic {
+        Diagnostic {
+            message: DiagnosticMessage::plain(message),
+            severity,
+            group_id: 2,
+            is_primary,
+            ..Diagnostic::default()
+        }
+    }
+
+    #[gpui::test]
+    fn a_group_links_its_far_entries_to_the_primary_one_and_back(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+
+            let related = grouped("related", DiagnosticSeverity::WARNING, false);
+            assert!(blocks_for(&[(0, related.clone())], cx).is_empty());
+
+            let group = [
+                (5, grouped("before", DiagnosticSeverity::WARNING, false)),
+                (10, grouped("primary", DiagnosticSeverity::ERROR, true)),
+                (14, grouped("near", DiagnosticSeverity::HINT, false)),
+                (15, grouped("after", DiagnosticSeverity::INFORMATION, false)),
+            ];
+            let blocks = blocks_for(&group, cx);
+
+            assert_eq!(
+                blocks
+                    .iter()
+                    .map(|block| (block.copy_message.to_string(), block.severity))
+                    .collect::<Vec<_>>(),
+                group
+                    .iter()
+                    .map(|(_, diagnostic)| (
+                        diagnostic.message.as_str().to_string(),
+                        diagnostic.severity
+                    ))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                blocks[1].initial_range,
+                Point::new(10, 0)..Point::new(10, 2)
+            );
+
+            let primary = blocks[1].markdown.read(cx).source();
+            assert!(primary.contains("- hint: [before](file://#diagnostic-5-2-0)"));
+            assert!(primary.contains("- hint: [after](file://#diagnostic-5-2-3)"));
+            assert!(!primary.contains("[near]"));
+            assert_eq!(
+                blocks[3].markdown.read(cx).source().as_ref(),
+                "after ([back](file://#diagnostic-5-2-1))"
+            );
+        });
     }
 }

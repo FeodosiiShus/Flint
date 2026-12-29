@@ -29,10 +29,6 @@ const PROJECT_DIAGNOSTICS_PANEL_ACTIVATION_PRIORITY: u32 = 3;
 const NO_SELECTED_FILE_TEXT: &str = "Open file in editor to see problems";
 const PROBLEMS_FILTERED_OUT_TEXT: &str = "Problems could be filtered out";
 
-#[cfg(test)]
-#[path = "project_diagnostics_panel_extra_tests.rs"]
-mod extra_tests;
-
 #[derive(Debug, Clone, PartialEq, RegisterSetting)]
 pub struct ProjectDiagnosticsPanelSettings {
     pub button: bool,
@@ -843,5 +839,21 @@ impl Panel for ProjectDiagnosticsPanel {
             .toggled(IncludeWarnings::current(cx)),
         );
         actions
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warnings_are_counted_only_when_they_are_shown() {
+        let summary = DiagnosticSummary {
+            error_count: 4,
+            warning_count: 7,
+        };
+
+        assert_eq!(visible_problem_count(summary, false), 4);
+        assert_eq!(visible_problem_count(summary, true), 11);
     }
 }
