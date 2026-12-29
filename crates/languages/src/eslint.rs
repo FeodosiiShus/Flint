@@ -1526,6 +1526,24 @@ mod server_tests {
     use util::path;
 
     #[test]
+    fn a_config_file_is_a_flat_config_from_the_version_that_reads_it() {
+        for (version, file, expected) in [
+            (None, "eslint.config.js", false),
+            (Some("8.20.0"), "eslint.config.js", false),
+            (Some("8.21.0"), "eslint.config.js", true),
+            (Some("9.0.0"), "eslint.config.mjs", true),
+            (Some("11.3.0"), "eslint.config.ts", true),
+        ] {
+            let version = version.map(|version| Version::parse(version).expect("valid version"));
+            assert_eq!(
+                flat_config_file_names(version.as_ref()).contains(&file),
+                expected,
+                "{version:?} {file}"
+            );
+        }
+    }
+
+    #[test]
     fn the_flat_config_setting_depends_on_the_version_and_the_config() {
         use EslintConfigKind::{Flat, Legacy};
         let cases = [
