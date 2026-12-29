@@ -410,9 +410,8 @@ fn single_quiet_tool_text(entries: &[ThreadEntry], rows: Range<usize>) -> Option
                 }
                 tool = Some(found);
             }
-            ThreadEntry::Notice { .. } => {}
-            ThreadEntry::Thought { .. }
-            | ThreadEntry::User { .. }
+            ThreadEntry::Notice { .. } | ThreadEntry::Thought { .. } => {}
+            ThreadEntry::User { .. }
             | ThreadEntry::Assistant { .. }
             | ThreadEntry::TurnEnd(_)
             | ThreadEntry::Subagent(_) => return None,

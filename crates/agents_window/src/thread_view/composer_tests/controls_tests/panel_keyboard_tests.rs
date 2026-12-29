@@ -587,3 +587,24 @@ async fn more_panel_rows_work_from_the_keyboard(cx: &mut TestAppContext) {
         assert_eq!(kiro_tab(&view, cx), Some(KiroTab::Knowledge));
     }
 }
+
+#[gpui::test]
+async fn each_control_of_an_agent_row_shows_when_it_is_selected(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_launcher, _cli, _view, cx) = open_omp(&app_state, cx);
+    type_and_send(cx, &["/agents"]);
+    cx.run_until_parked();
+    draw(cx);
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    draw(cx);
+    let toggle = assert_bounds(cx, "panel-selected-control");
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    draw(cx);
+    let next = assert_bounds(cx, "panel-selected-control");
+    assert_ne!(
+        toggle, next,
+        "the second stop is marked apart from the switch"
+    );
+}

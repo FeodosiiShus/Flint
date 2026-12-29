@@ -379,6 +379,21 @@ fn sent_message_keywords_shimmer_and_keep_their_own_colours() {
 }
 
 #[test]
+fn keywords_in_sight_of_a_folded_message_shimmer() {
+    run_keyword_animation(0..1, async |cx| {
+        let prompt = format!("ultrathink\n{}", "plain line\n".repeat(20));
+        let mut window = open_keyword_conversation(Harness::Omp, &prompt, cx).await;
+        let selector = "message-text-0";
+        let baseline = capture_keyword_frame(&mut window);
+        let early = [
+            advance_keyword_clock(&mut window, Duration::from_millis(350)),
+            advance_keyword_clock(&mut window, Duration::from_millis(350)),
+        ];
+        assert_keyword_moves(&baseline, &early, selector, "ultrathink");
+    });
+}
+
+#[test]
 fn hidden_sent_keywords_do_not_keep_the_window_drawing() {
     run_keyword_animation(0..1, async |cx| {
         let plain = "plain line\n".repeat(20);

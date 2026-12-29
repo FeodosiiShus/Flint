@@ -146,6 +146,26 @@ impl ComposerArea {
             .shadow(vec![ui::keyboard_focus_ring(colors.border_focused)])
     }
 
+    /// Marks which control of a row Enter would use, where a row has several.
+    pub(crate) fn panel_control(
+        &self,
+        control: impl IntoElement,
+        selected: bool,
+        cx: &App,
+    ) -> AnyElement {
+        if !selected {
+            return control.into_any_element();
+        }
+        let ring = ui::keyboard_focus_ring(cx.theme().colors().border_focused);
+        div()
+            .debug_selector(|| "panel-selected-control".into())
+            .min_w_0()
+            .rounded(GLASS_RADIUS_SMALL)
+            .shadow(vec![ring])
+            .child(control)
+            .into_any_element()
+    }
+
     pub(crate) fn panel_keys(&self, panel: impl IntoElement, cx: &Context<Self>) -> AnyElement {
         v_flex()
             .w_full()

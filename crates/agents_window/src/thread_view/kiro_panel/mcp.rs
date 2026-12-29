@@ -4,7 +4,7 @@ use std::rc::Rc;
 use ui::Indicator;
 
 use super::*;
-use crate::thread::kiro::McpState;
+use crate::thread::kiro::{ExternalUrl, McpState};
 
 impl ComposerArea {
     pub(super) fn render_kiro_mcp(
@@ -75,58 +75,69 @@ impl ComposerArea {
             );
         }
         for (index, request) in kiro.external_urls.iter().enumerate() {
-            let url = request.url.clone();
-            let dismissed = request.url.clone();
-            let active = Rc::new(Cell::new(true));
-            let open_active = active.clone();
-            let dismiss_active = active.clone();
-            let open_click_active = active.clone();
-            let dismiss_click_active = active.clone();
-            let open_thread = self.thread.downgrade();
-            let action_url = url.clone();
-            let row_index = rows.len();
-            let open_selected =
-                self.panel_action_shared_at(row_index, active.clone(), move |_, _, cx| {
-                    open_active.set(false);
-                    cx.open_url(&action_url);
-                    open_thread
-                        .update(cx, |thread, cx| thread.dismiss_kiro_url(&action_url, cx))
-                        .ok();
-                });
-            let dismiss_thread = self.thread.downgrade();
-            let dismiss_url = dismissed.clone();
-            let dismiss_selected =
-                self.panel_action_shared_at(row_index, active, move |_, _, cx| {
-                    dismiss_active.set(false);
-                    dismiss_thread
-                        .update(cx, |thread, cx| thread.dismiss_kiro_url(&dismiss_url, cx))
-                        .ok();
-                });
-            rows.push(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .min_h(px(28.))
-                    .px(px(8.))
-                    .gap(px(8.))
-                    .rounded(GLASS_RADIUS_SMALL)
-                    .when(open_selected || dismiss_selected, |row| {
-                        self.panel_selected_row(row, cx)
-                    })
-                    .child(
-                        Icon::new(IconName::Link)
-                            .size(IconSize::Medium)
-                            .color(Color::Accent),
-                    )
-                    .child(
-                        Label::new(match &request.server {
-                            Some(server) => format!("{server} asks you to sign in"),
-                            None => "Kiro asks you to open a page".to_string(),
-                        })
-                        .size(LabelSize::Small),
-                    )
-                    .child(div().flex_1())
-                    .child(named(
+            rows.push(self.kiro_sign_in_row(index, rows.len(), request, cx));
+        }
+        (rows, None)
+    }
+
+    fn kiro_sign_in_row(
+        &self,
+        index: usize,
+        row_index: usize,
+        request: &ExternalUrl,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let url = request.url.clone();
+        let dismissed = request.url.clone();
+        let active = Rc::new(Cell::new(true));
+        let open_active = active.clone();
+        let dismiss_active = active.clone();
+        let open_click_active = active.clone();
+        let dismiss_click_active = active.clone();
+        let open_thread = self.thread.downgrade();
+        let action_url = url.clone();
+        let open_selected =
+            self.panel_action_shared_at(row_index, active.clone(), move |_, _, cx| {
+                open_active.set(false);
+                cx.open_url(&action_url);
+                open_thread
+                    .update(cx, |thread, cx| thread.dismiss_kiro_url(&action_url, cx))
+                    .ok();
+            });
+        let dismiss_thread = self.thread.downgrade();
+        let dismiss_url = dismissed.clone();
+        let dismiss_selected = self.panel_action_shared_at(row_index, active, move |_, _, cx| {
+            dismiss_active.set(false);
+            dismiss_thread
+                .update(cx, |thread, cx| thread.dismiss_kiro_url(&dismiss_url, cx))
+                .ok();
+        });
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .min_h(px(28.))
+            .px(px(8.))
+            .gap(px(8.))
+            .rounded(GLASS_RADIUS_SMALL)
+            .when(open_selected || dismiss_selected, |row| {
+                self.panel_selected_row(row, cx)
+            })
+            .child(
+                Icon::new(IconName::Link)
+                    .size(IconSize::Medium)
+                    .color(Color::Accent),
+            )
+            .child(
+                Label::new(match &request.server {
+                    Some(server) => format!("{server} asks you to sign in"),
+                    None => "Kiro asks you to open a page".to_string(),
+                })
+                .size(LabelSize::Small),
+            )
+            .child(div().flex_1())
+            .child(
+                self.panel_control(
+                    named(
                         format!("kiro-open-url-{index}"),
                         Button::new(("kiro-open-url", index), "Open")
                             .style(ButtonStyle::Secondary)
@@ -139,8 +150,14 @@ impl ComposerArea {
                                 this.thread
                                     .update(cx, |thread, cx| thread.dismiss_kiro_url(&url, cx));
                             })),
-                    ))
-                    .child(named(
+                    ),
+                    open_selected,
+                    cx,
+                ),
+            )
+            .child(
+                self.panel_control(
+                    named(
                         format!("kiro-dismiss-url-{index}"),
                         Button::new(("kiro-dismiss-url", index), "Dismiss")
                             .style(ButtonStyle::Ghost)
@@ -151,10 +168,11 @@ impl ComposerArea {
                                 this.thread
                                     .update(cx, |thread, cx| thread.dismiss_kiro_url(&url, cx));
                             })),
-                    ))
-                    .into_any_element(),
-            );
-        }
-        (rows, None)
+                    ),
+                    dismiss_selected,
+                    cx,
+                ),
+            )
+            .into_any_element()
     }
 }
