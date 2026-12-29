@@ -281,6 +281,7 @@ pub(crate) struct SearchEverywhereDelegate {
     held_updates: Vec<(Source, ResultsUpdate)>,
     pub(crate) panel_side: bool,
     header_measurement: Rc<Cell<Option<(Pixels, Pixels, Pixels)>>>,
+    text_row_measurement: Rc<rows::TextRowWidths>,
     presentation: Presentation,
     loading: LoadingGate,
     scan_watching: bool,
@@ -329,6 +330,7 @@ impl SearchEverywhereDelegate {
             held_updates: Vec::new(),
             panel_side: false,
             header_measurement: Rc::new(Cell::new(None)),
+            text_row_measurement: Rc::new(rows::TextRowWidths::default()),
             presentation,
             loading: LoadingGate::new(),
             scan_watching: false,
@@ -874,10 +876,8 @@ impl SearchEverywhereDelegate {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
-        let point = Point::new(
-            search_match.line_number.saturating_sub(1),
-            search_match.match_start_byte_column,
-        );
+        let current = search_match.current_position(cx).1;
+        let point = Point::new(current.row, current.column);
         let path = search_match.path.clone();
         let open_task = workspace.update(cx, |workspace, cx| {
             if secondary {
@@ -1236,7 +1236,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
         &self,
         index: usize,
         selected: bool,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         let entry = self.entries.get(index).copied()?;
@@ -1267,7 +1267,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                 ))
                 .into_any_element(),
             Entry::Item(section, item_index) => {
-                self.render_item(section, item_index, selected, cx)?
+                self.render_item(section, item_index, selected, window, cx)?
             }
         };
         let fills = window_fills(cx);

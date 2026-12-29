@@ -399,6 +399,7 @@ impl ConflictsDialog {
         let accept_enabled = self.state.accept_and_finish_enabled();
         let review_visible = self.state.review_button_visible();
         let review_label = self.state.review_button_label();
+        let review_enabled = enabled && review_visible;
 
         let close_button = Button::new("conflicts-close", messages::CLOSE)
             .size(ButtonSize::Medium)
@@ -426,8 +427,8 @@ impl ConflictsDialog {
             } else {
                 ButtonStyle::Secondary
             })
-            .disabled(!enabled)
-            .when(enabled, |button| {
+            .disabled(!review_enabled)
+            .when(review_enabled, |button| {
                 button.on_click(cx.listener(|this, _, window, cx| {
                     this.review_button_pressed(window, cx);
                 }))
@@ -450,13 +451,11 @@ impl ConflictsDialog {
                     .debug_selector(|| "conflicts-accept-and-finish".into())
                     .child(accept_button),
             )
-            .when(review_visible, |this| {
-                this.child(
-                    div()
-                        .debug_selector(|| "conflicts-review-or-resolve".into())
-                        .child(review_button),
-                )
-            })
+            .child(
+                div()
+                    .debug_selector(|| "conflicts-review-or-resolve".into())
+                    .child(review_button),
+            )
             .into_any_element()
     }
 }
@@ -523,7 +522,7 @@ impl Render for ConflictsDialog {
                     .w_full()
                     .flex_none()
                     .pl(title_inset)
-                    .child(ModalHeader::new().headline(title).show_dismiss_button(true)),
+                    .child(ModalHeader::new().headline(title)),
             ))
             .child(
                 v_flex()

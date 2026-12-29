@@ -10,7 +10,7 @@ use gpui::{
     App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     Modifiers, Subscription, Task, TaskExt as _, WeakEntity, actions,
 };
-use language::Buffer;
+use language::{Buffer, BufferSnapshot};
 use picker::Picker;
 
 use project::ProjectPath;
@@ -539,6 +539,26 @@ pub struct SearchMatch {
     pub range: Range<usize>,
     pub match_start_byte_column: u32,
     pub line_number: u32,
+}
+
+impl SearchMatch {
+    pub fn resolved_position(&self, snapshot: &BufferSnapshot) -> (Range<usize>, text::Point) {
+        let start_offset: usize = snapshot.summary_for_anchor(&self.anchor_range.start);
+        let end_offset: usize = snapshot.summary_for_anchor(&self.anchor_range.end);
+        (
+            start_offset..end_offset,
+            snapshot.offset_to_point(start_offset),
+        )
+    }
+
+    pub fn current_position(&self, cx: &App) -> (Range<usize>, text::Point) {
+        let snapshot = self.buffer.read(cx).snapshot();
+        self.resolved_position(&snapshot)
+    }
+
+    pub fn current_line_number(&self, cx: &App) -> u32 {
+        self.current_position(cx).1.row + 1
+    }
 }
 
 #[cfg(test)]

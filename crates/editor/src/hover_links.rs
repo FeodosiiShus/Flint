@@ -492,9 +492,7 @@ impl Editor {
                     if EditorSettings::get_global(cx).go_to_definition_fallback
                         == GoToDefinitionFallback::FindAllReferences
                     {
-                        let show_usages = ShowUsages {
-                            at_mouse_position: true,
-                        };
+                        let show_usages = ShowUsages::for_mouse_click();
                         if window.is_action_available_in(&show_usages, &focus_handle) {
                             focus_handle.dispatch_action(&show_usages, window, cx);
                         } else {

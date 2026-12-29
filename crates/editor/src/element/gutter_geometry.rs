@@ -1,5 +1,6 @@
-use gpui::{Bounds, Corners, Pixels, Point, point, px, size};
-use settings::GitGutterWidth;
+use crate::DisplayRow;
+use gpui::{App, Bounds, Corners, Pixels, Point, point, px, size};
+use settings::{GitGutterWidth, Settings};
 use theme::UiDensity;
 
 const VCS_MARKER_DEFAULT_WIDTH: Pixels = px(3.);
@@ -338,8 +339,36 @@ pub(super) fn line_number_button_x(line_numbers_end: Pixels, button_width: Pixel
     (line_numbers_end - button_width).max(Pixels::ZERO)
 }
 
+impl super::Gutter<'_> {
+    pub(super) fn shows_line_numbers(&self, cx: &App) -> bool {
+        self.snapshot
+            .show_line_numbers
+            .unwrap_or_else(|| crate::EditorSettings::get_global(cx).gutter.line_numbers)
+    }
+
+    pub(super) fn hides_line_number(&self, display_row: DisplayRow, expand_buttons: bool) -> bool {
+        let index = display_row.0.saturating_sub(self.range.start.0) as usize;
+        let Some(row_info) = self.row_infos.get(index) else {
+            return false;
+        };
+        expand_buttons
+            && row_info.expand_info.is_some_and(|expand_info| {
+                super::remaining_expand_direction(
+                    expand_info.direction,
+                    display_row,
+                    &self.snapshot.display_snapshot,
+                )
+                .is_some()
+            })
+    }
+}
+
 #[cfg(test)]
-pub(crate) fn painted_line_number_bounds(
+pub(crate) type PaintedLineNumbers =
+    std::collections::HashMap<multi_buffer::MultiBufferRow, Vec<Bounds<Pixels>>>;
+
+#[cfg(test)]
+fn line_number_bounds_for_row(
     layout: &super::EditorLayout,
     row: multi_buffer::MultiBufferRow,
     right_padding: Pixels,
@@ -370,6 +399,31 @@ pub(crate) fn painted_line_number_bounds(
             Bounds::new(point(x, y), size(segment.shaped_line.width, line_height))
         })
         .collect()
+}
+
+#[cfg(test)]
+pub(crate) fn painted_line_numbers(
+    layout: &super::EditorLayout,
+    right_padding: Pixels,
+) -> PaintedLineNumbers {
+    layout
+        .line_numbers
+        .keys()
+        .map(|row| {
+            (
+                *row,
+                line_number_bounds_for_row(layout, *row, right_padding),
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+pub(crate) fn painted_line_number_bounds(
+    line_numbers: &PaintedLineNumbers,
+    row: multi_buffer::MultiBufferRow,
+) -> Vec<Bounds<Pixels>> {
+    line_numbers.get(&row).cloned().unwrap_or_default()
 }
 
 #[cfg(test)]

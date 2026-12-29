@@ -27,6 +27,8 @@ use crate::{
     scroll::ScrollPixelOffset,
 };
 
+mod gutter_hover;
+
 impl EditorElement {
     pub(crate) fn mouse_moved(
         editor: &mut Editor,
@@ -109,21 +111,14 @@ impl EditorElement {
         }
 
         let gutter_hover_button = if gutter_hovered && split_side != Some(SplitSide::Left) {
-            let buffer_anchor = position_map
-                .snapshot
-                .display_point_to_anchor(valid_point, Bias::Left);
-
             // Breakpoints and bookmarks are keyed by absolute file path, so the
             // gutter button would be a no-op for buffers without a worktree file
             // (e.g. untitled buffers). Hide it there.
-            if position_map
-                .snapshot
-                .buffer_snapshot()
-                .anchor_to_buffer_anchor(buffer_anchor)
-                .is_some_and(|(_, buffer_snapshot)| {
-                    project::File::from_dyn(buffer_snapshot.file()).is_some()
-                })
-            {
+            if gutter_hover::is_gutter_hover_target(
+                position_map,
+                valid_point,
+                point_for_position.exact_unclipped.row(),
+            ) {
                 let is_visible = editor
                     .gutter_hover_button
                     .0

@@ -100,7 +100,7 @@ pub(crate) fn gutter_layout(
         icons_area
     };
     let numbers_width = if show_line_numbers {
-        line_number_text_width.max(MIN_LINE_NUMBER_WIDTH)
+        (line_number_text_width + OUTLINE_STRIP_WIDTH).max(MIN_LINE_NUMBER_WIDTH)
     } else {
         0.0
     };
@@ -138,9 +138,9 @@ pub(crate) fn fold_chevron_top(line_top: f32, line_height: f32) -> f32 {
 
 pub(crate) fn line_number_left(layout: &GutterLayout, mirrored: bool, text_width: f32) -> f32 {
     if mirrored {
-        layout.width - layout.line_numbers.start - text_width
+        layout.width - layout.separator
     } else {
-        layout.line_numbers.end - text_width
+        layout.separator - text_width
     }
 }
 
@@ -354,8 +354,8 @@ mod tests {
     #[test]
     fn merge_tool_gutter_layout_grows_with_wide_line_numbers() {
         let layout = gutter_layout(40.0, icons_area_width(2), true, false, false);
-        assert_eq!(layout.line_numbers, 44.0..84.0);
-        assert_eq!(layout.width, 84.0);
+        assert_eq!(layout.line_numbers, 44.0..87.0);
+        assert_eq!(layout.width, 87.0);
     }
 
     #[test]
@@ -383,9 +383,9 @@ mod tests {
     #[test]
     fn merge_tool_line_numbers_align_per_mirroring() {
         let right = gutter_layout(14.0, 44.0, true, false, false);
-        assert_eq!(line_number_left(&right, false, 6.0), 70.0);
+        assert_eq!(line_number_left(&right, false, 6.0), 67.0);
         let left = gutter_layout(14.0, 44.0, true, true, false);
-        assert_eq!(line_number_left(&left, true, 6.0), 26.0);
+        assert_eq!(line_number_left(&left, true, 6.0), 3.0);
     }
 
     #[test]

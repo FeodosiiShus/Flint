@@ -1829,13 +1829,10 @@ async fn a_push_notice_auto_dismisses_after_five_seconds(cx: &mut TestAppContext
                 .is_some_and(|title| title.starts_with("Pushed "))
         })
         .unwrap_or_else(|| panic!("no push notice: {:?}", fixture.notice_texts()));
-    assert_eq!(
-        notice
-            .actions
-            .iter()
-            .map(|action| action.label.to_string())
-            .collect::<Vec<_>>(),
-        vec!["Create Pull Request".to_string()]
+    assert!(
+        notice.actions.is_empty(),
+        "an unknown remote offered {} actions",
+        notice.actions.len()
     );
     let title = notice.title.unwrap_or_default().to_string();
 

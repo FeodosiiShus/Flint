@@ -11,6 +11,7 @@ pub mod manage;
 pub mod new_branch_dialog;
 pub mod ongoing;
 pub mod push_dialog;
+pub mod push_report;
 pub mod push_result;
 pub mod ref_diff;
 pub mod ref_suggestions;
@@ -288,13 +289,30 @@ impl BranchContext {
             .into_iter()
             .map(|action| self.acting_on_repository(action))
             .collect();
+        let notification_id = if notice.tracks_conflicts {
+            conflict_notification_id(&self.repository, cx)
+        } else {
+            next_notification_id()
+        };
         let workspace = self.workspace.clone();
         cx.defer(move |cx| {
             workspace
                 .update(cx, |workspace, cx| {
-                    workspace.show_notification(next_notification_id(), cx, |cx| {
+                    workspace.show_notification(notification_id, cx, |cx| {
                         cx.new(|cx| BranchNotification::new(notice, cx))
                     });
+                })
+                .log_err();
+        });
+    }
+
+    pub(crate) fn dismiss_conflict_notification(&self, cx: &mut App) {
+        let notification_id = conflict_notification_id(&self.repository, cx);
+        let workspace = self.workspace.clone();
+        cx.defer(move |cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    workspace.dismiss_notification(&notification_id, cx);
                 })
                 .log_err();
         });
@@ -331,7 +349,15 @@ impl BranchContext {
             window: window.window_handle(),
             repository: self.repository.clone(),
         };
-        resolve_conflicts(context, params, behavior, mode, cx)
+        let branch_context = self.clone();
+        let resolution = resolve_conflicts(context, params, behavior, mode, cx);
+        cx.spawn(async move |cx| {
+            let outcome = resolution.await;
+            if outcome.proceed {
+                cx.update(|app| branch_context.dismiss_conflict_notification(app));
+            }
+            outcome
+        })
     }
 
     pub fn open_modal<V: ModalView>(
@@ -367,6 +393,11 @@ fn next_notification_id() -> NotificationId {
     NotificationId::composite::<BranchNotification>(
         NEXT_NOTIFICATION_INDEX.fetch_add(1, Ordering::Relaxed),
     )
+}
+
+fn conflict_notification_id(repository: &Entity<Repository>, cx: &App) -> NotificationId {
+    let path = repository.read(cx).work_directory_abs_path.clone();
+    NotificationId::composite::<BranchNotification>(format!("conflicts:{}", path.display()))
 }
 
 /// A status-bar progress entry that lives as long as the operation holds it,
@@ -448,6 +479,7 @@ pub struct BranchNotice {
     pub severity: NoticeSeverity,
     pub actions: Vec<NoticeAction>,
     pub stays_until_closed: bool,
+    pub(crate) tracks_conflicts: bool,
 }
 
 impl BranchNotice {
@@ -504,6 +536,11 @@ impl BranchNotice {
         self
     }
 
+    pub(crate) fn tracking_conflicts(mut self) -> Self {
+        self.tracks_conflicts = true;
+        self
+    }
+
     fn with_severity(message: impl Into<SharedString>, severity: NoticeSeverity) -> Self {
         Self {
             title: None,
@@ -511,6 +548,7 @@ impl BranchNotice {
             severity,
             actions: Vec::new(),
             stays_until_closed: false,
+            tracks_conflicts: false,
         }
     }
 }

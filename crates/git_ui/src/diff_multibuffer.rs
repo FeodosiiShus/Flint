@@ -4,6 +4,7 @@
 )]
 mod empty_state;
 pub(crate) mod hunk_controls;
+mod scroll_reset;
 use crate::{
     commit_modal::ForceMode, conflict_view, git_panel::GitPanel,
     git_panel_settings::GitPanelSettings,
@@ -551,18 +552,7 @@ impl DiffMultibuffer {
 
         self.editor.update(cx, |editor, cx| {
             editor.rhs_editor().update(cx, |editor, cx| {
-                if was_empty {
-                    editor.change_selections(
-                        SelectionEffects::no_scroll(),
-                        window,
-                        cx,
-                        |selections| {
-                            selections.select_ranges([
-                                multi_buffer::Anchor::Min..multi_buffer::Anchor::Min
-                            ])
-                        },
-                    );
-                }
+                scroll_reset::reset_selection_if_stale(editor, was_empty, window, cx);
                 if is_excerpt_newly_added
                     && (file_status.is_deleted()
                         || (file_status.is_untracked()

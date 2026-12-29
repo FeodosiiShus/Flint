@@ -35,10 +35,10 @@ use collections::{HashMap, HashSet};
 use editor::{Editor, MultiBufferSnapshot, PathKey, multibuffer_context_lines};
 use futures::StreamExt;
 use gpui::{
-    AnyElement, App, AppContext, AsyncApp, DismissEvent, EntityId, HighlightStyle, StyledText,
-    Task, TextStyle, prelude::*,
+    AnyElement, App, AppContext, AsyncApp, DismissEvent, EntityId, HighlightStyle, Pixels,
+    StyledText, Task, TextStyle, prelude::*,
 };
-use gpui::{Entity, FocusHandle, WeakEntity};
+use gpui::{Entity, FocusHandle, WeakEntity, Window};
 use language::{Buffer, Language, LanguageAwareStyling};
 use picker::{Picker, PickerDelegate};
 use project::{Project, ProjectPath, Search};
@@ -376,8 +376,7 @@ impl Delegate {
         cx: &mut Context<Picker<Self>>,
     ) {
         let path = search_match.path.clone();
-        let row = search_match.line_number.saturating_sub(1);
-        let column = search_match.match_start_byte_column;
+        let search_point = search_match.current_position(cx).1;
         let Some(workspace) = self.project_search_view.read(cx).workspace.upgrade() else {
             return;
         };
@@ -390,11 +389,7 @@ impl Delegate {
                 active_editor
                     .downgrade()
                     .update_in(cx, |editor, window, cx| {
-                        editor.go_to_singleton_buffer_point(
-                            text::Point::new(row, column),
-                            window,
-                            cx,
-                        );
+                        editor.go_to_singleton_buffer_point(search_point, window, cx);
                     })
                     .log_err();
             }
@@ -439,26 +434,20 @@ impl Delegate {
             return;
         };
         let path = selected_match.path.clone();
-        let line_number = selected_match.line_number;
-        let column = selected_match.match_start_byte_column;
+        let search_point = selected_match.current_position(cx).1;
         let Some(workspace) = self.project_search_view.read(cx).workspace.upgrade() else {
             return;
         };
         let open_task = workspace.update(cx, |workspace, cx| {
             workspace.split_path_preview(path, false, Some(direction), window, cx)
         });
-        let row = line_number.saturating_sub(1);
         cx.spawn_in(window, async move |_, cx| {
             let item = open_task.await.log_err()?;
             if let Some(active_editor) = item.downcast::<editor::Editor>() {
                 active_editor
                     .downgrade()
                     .update_in(cx, |editor, window, cx| {
-                        editor.go_to_singleton_buffer_point(
-                            text::Point::new(row, column),
-                            window,
-                            cx,
-                        );
+                        editor.go_to_singleton_buffer_point(search_point, window, cx);
                     })
                     .log_err();
             }
@@ -947,6 +936,7 @@ impl PickerDelegate for Delegate {
 
 #[cfg(test)]
 mod fold_tests;
+mod line_cut;
 mod rows;
 
 enum ImportedMatches {
@@ -1060,32 +1050,26 @@ fn matched_line_window(
 /// Renders the matched source line with syntax highlighting, overlaying the
 /// search match with a highlighted background and bold weight.
 pub fn render_matched_line(search_match: &SearchMatch, cx: &App) -> StyledText {
-    matched_line(search_match, false, cx)
+    matched_line(search_match, false, Pixels::ZERO, None, cx)
 }
 
 /// For a line that is cut at its end: starts shortly before the match, so that it stays visible.
-pub fn render_matched_line_from_match(search_match: &SearchMatch, cx: &App) -> StyledText {
-    matched_line(search_match, true, cx)
+pub fn render_matched_line_from_match(
+    search_match: &SearchMatch,
+    available_width: Pixels,
+    window: &Window,
+    cx: &App,
+) -> StyledText {
+    matched_line(search_match, true, available_width, Some(window), cx)
 }
 
-/// How many bytes to drop from the start of a line whose match begins at `match_start`.
-fn cut_before_match(line: &str, match_start: usize) -> usize {
-    const FAR: usize = 24;
-    const KEPT: usize = 12;
-    let Some(before) = line.get(..match_start) else {
-        return 0;
-    };
-    if before.chars().count() <= FAR {
-        return 0;
-    }
-    before
-        .char_indices()
-        .rev()
-        .nth(KEPT - 1)
-        .map_or(0, |(index, _)| index)
-}
-
-fn matched_line(search_match: &SearchMatch, from_match: bool, cx: &App) -> StyledText {
+fn matched_line(
+    search_match: &SearchMatch,
+    from_match: bool,
+    available_width: Pixels,
+    host: Option<&Window>,
+    cx: &App,
+) -> StyledText {
     let settings = ThemeSettings::get_global(cx);
     let text_style = TextStyle {
         color: cx.theme().colors().text,
@@ -1107,15 +1091,11 @@ fn matched_line(search_match: &SearchMatch, from_match: bool, cx: &App) -> Style
 
     // Render a bounded window around the match, not the whole line,
     // so a minified single-line file stays cheap.
-    let line_start_abs = search_match
-        .range
+    let (match_range, match_point) = search_match.resolved_position(&snapshot);
+    let line_start_abs = match_range
         .start
-        .saturating_sub(search_match.match_start_byte_column as usize);
-    let window = matched_line_window(
-        &snapshot,
-        &search_match.range,
-        search_match.match_start_byte_column,
-    );
+        .saturating_sub(match_point.column as usize);
+    let window = matched_line_window(&snapshot, &match_range, match_point.column);
     let window_text: String = snapshot.text_for_range(window.clone()).collect();
 
     // Trim leading indentation only when the window starts at the line start;
@@ -1153,14 +1133,8 @@ fn matched_line(search_match: &SearchMatch, from_match: bool, cx: &App) -> Style
 
     // The search match range, clamped to the visible area and made relative to
     // the start of the rendered text.
-    let match_start = search_match
-        .range
-        .start
-        .clamp(visible_start_abs, visible_end_abs);
-    let match_end = search_match
-        .range
-        .end
-        .clamp(visible_start_abs, visible_end_abs);
+    let match_start = match_range.start.clamp(visible_start_abs, visible_end_abs);
+    let match_end = match_range.end.clamp(visible_start_abs, visible_end_abs);
     let match_highlight = (
         match_start - visible_start_abs..match_end - visible_start_abs,
         search_match_style,
@@ -1168,10 +1142,17 @@ fn matched_line(search_match: &SearchMatch, from_match: bool, cx: &App) -> Style
 
     let highlights = gpui::combine_highlights(syntax_highlights, [match_highlight]);
 
-    let cut = if from_match {
-        cut_before_match(line_text, match_start - visible_start_abs)
-    } else {
-        0
+    let cut = match (from_match, host) {
+        (true, Some(host)) => line_cut::cut_before_match(
+            line_text,
+            match_start - visible_start_abs,
+            match_end - visible_start_abs,
+            available_width,
+            &text_style,
+            settings.buffer_font_size(cx),
+            host.text_system(),
+        ),
+        _ => 0,
     };
     if cut == 0 {
         return StyledText::new(line_text.to_string())
@@ -1186,20 +1167,6 @@ fn matched_line(search_match: &SearchMatch, from_match: bool, cx: &App) -> Style
     });
     let text = format!("{ellipsis}{}", line_text.get(cut..).unwrap_or(line_text));
     StyledText::new(text).with_default_highlights(&text_style, highlights)
-}
-
-#[cfg(test)]
-mod matched_line_tests {
-    use super::cut_before_match;
-
-    #[test]
-    fn a_far_match_moves_close_to_the_start() {
-        assert_eq!(cut_before_match("let day = 1;", 4), 0);
-        let line = "прогноз погоды на следующие дни: day";
-        let start = line.find("day").expect("the word is there");
-        let cut = cut_before_match(line, start);
-        assert_eq!(line[cut..start].chars().count(), 12);
-    }
 }
 
 impl Delegate {

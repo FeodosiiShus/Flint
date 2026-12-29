@@ -10,6 +10,7 @@
 )]
 mod collect;
 mod find_usages_dialog;
+mod goto_definition_fallback;
 mod hint;
 mod model;
 mod popup;
@@ -166,7 +167,9 @@ fn register(editor: &mut Editor, _window: Option<&mut Window>, cx: &mut Context<
                         if phase == DispatchPhase::Bubble
                             && let Some(action) = action.downcast_ref::<ShowUsages>()
                         {
-                            show_usages_at_caret(&handle, action.at_mouse_position, window, cx);
+                            goto_definition_fallback::show_usages_at_caret(
+                                &handle, action, window, cx,
+                            );
                         }
                     }
                 });
@@ -191,28 +194,6 @@ fn register(editor: &mut Editor, _window: Option<&mut Window>, cx: &mut Context<
             }
         })
         .detach();
-}
-
-fn show_usages_at_caret(
-    editor: &WeakEntity<Editor>,
-    at_mouse_position: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let Some(editor) = editor.upgrade() else {
-        return;
-    };
-    let Some(workspace) = editor.read(cx).workspace() else {
-        cx.propagate();
-        return;
-    };
-    if continue_in_maximal_scope(&workspace, window, cx) {
-        return;
-    }
-    match caret_session(&editor, &workspace, at_mouse_position, window, cx) {
-        Some(session) => run(session, window, cx),
-        None => cx.propagate(),
-    }
 }
 
 fn show_find_usages_options(editor: &WeakEntity<Editor>, window: &mut Window, cx: &mut App) {

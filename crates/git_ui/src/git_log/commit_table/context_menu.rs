@@ -535,7 +535,8 @@ fn add_entry(
         }
         MenuEntry::NewTag => handler_entry(menu, NEW_TAG_TEXT, state, data, |data, window, cx| {
             if let Some(commit) = data.commits.first() {
-                new_tag_dialog::open(data.context.clone(), commit.sha, window, cx);
+                let subject = commit.data.as_ref().map(|data| data.subject.clone());
+                new_tag_dialog::open(data.context.clone(), commit.sha, subject, window, cx);
             }
         }),
         MenuEntry::GoToChildCommit => {

@@ -882,7 +882,6 @@ mod tests {
     use std::path::Path;
     use unindent::Unindent as _;
     use util::{path, rel_path::rel_path};
-
     use workspace::MultiWorkspace;
 
     use super::*;
