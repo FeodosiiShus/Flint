@@ -1,0 +1,175 @@
+use super::*;
+
+use crate::{
+    tests::window::{echo_agent, painted, sent_prompts},
+    thread::{NoticeKind, ThreadEntry},
+};
+
+async fn start_with_opening_message(
+    harness: Harness,
+    launcher: Arc<FakeLauncher>,
+    message: &str,
+    app_state: Arc<workspace::AppState>,
+    cx: &mut TestAppContext,
+) -> (Entity<AgentsWindow>, VisualTestContext) {
+    let (view, mut cx) = open_start_page(harness, launcher, &[], app_state, cx).await;
+    click("start-session-card", &mut cx);
+    cx.simulate_input(message);
+    click("start-agent-session", &mut cx);
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn info_notice_containing(
+    view: &Entity<AgentsWindow>,
+    cx: &mut VisualTestContext,
+    expected: &str,
+) -> (usize, String) {
+    view.read_with(cx, |view, cx| {
+        let session = view.active_session().expect("a session is started");
+        let thread = session.thread.read(cx);
+        thread
+            .entries
+            .iter()
+            .enumerate()
+            .find_map(|(index, entry)| match entry {
+                ThreadEntry::Notice {
+                    text,
+                    kind: NoticeKind::Info,
+                } if text.contains(expected) => Some((index, text.to_string())),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the notice with {expected:?} is in the timeline"))
+    })
+}
+
+#[gpui::test]
+async fn kiro_session_id_as_the_first_message_returns_the_session_id(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = echo_agent();
+    let (view, mut cx) = start_with_opening_message(
+        Harness::KiroCli,
+        launcher.clone(),
+        "/session-id",
+        app_state,
+        cx,
+    )
+    .await;
+
+    let prompts = sent_prompts(&launcher);
+    assert!(
+        prompts.is_empty(),
+        "/session-id was sent to the model: {prompts:?}"
+    );
+    let (notice_index, notice) = info_notice_containing(&view, &mut cx, "Session id: session-1");
+    assert_eq!(notice, "Session id: session-1");
+    assert!(
+        painted(&mut cx, &format!("notice-text-{notice_index}")),
+        "the notice is drawn"
+    );
+    view.read_with(&cx, |view, cx| {
+        let session = view.active_session().expect("a session is started");
+        let thread = session.thread.read(cx);
+        assert!(
+            !thread
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, ThreadEntry::Assistant { .. })),
+            "the model did not answer the command"
+        );
+    });
+}
+
+#[gpui::test]
+async fn kiro_help_as_the_first_message_lists_the_commands(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = echo_agent();
+    let (view, mut cx) =
+        start_with_opening_message(Harness::KiroCli, launcher.clone(), "/help", app_state, cx)
+            .await;
+
+    let prompts = sent_prompts(&launcher);
+    assert!(
+        prompts.is_empty(),
+        "/help was sent to the model: {prompts:?}"
+    );
+    let (notice_index, notice) = info_notice_containing(&view, &mut cx, "/help");
+    assert!(
+        notice.lines().any(|line| line.contains("/session-id")),
+        "the command list names /session-id: {notice}"
+    );
+    assert!(
+        notice
+            .lines()
+            .any(|line| line.contains("Show available commands")),
+        "the command list describes /help: {notice}"
+    );
+    assert!(
+        notice.lines().count() > 10,
+        "the command list has the commands: {notice}"
+    );
+    assert!(
+        painted(&mut cx, &format!("notice-text-{notice_index}")),
+        "the command list is drawn"
+    );
+    view.read_with(&cx, |view, cx| {
+        let session = view.active_session().expect("a session is started");
+        let thread = session.thread.read(cx);
+        assert!(
+            !thread
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, ThreadEntry::Assistant { .. })),
+            "the model did not introduce itself"
+        );
+    });
+}
+
+#[gpui::test]
+async fn omp_goal_as_the_first_message_offers_the_terminal(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = echo_agent();
+    let message = "/goal All tests in tests/cart pass and the README describes the discount rules";
+    let (view, mut cx) =
+        start_with_opening_message(Harness::Omp, launcher.clone(), message, app_state, cx).await;
+
+    let prompts = sent_prompts(&launcher);
+    assert!(
+        prompts.is_empty(),
+        "/goal was sent to the model: {prompts:?}"
+    );
+    let (notice_index, notice) =
+        info_notice_containing(&view, &mut cx, "/goal runs only in omp's own terminal");
+    assert!(
+        painted(&mut cx, &format!("notice-text-{notice_index}")),
+        "the notice is drawn"
+    );
+    assert!(
+        painted(&mut cx, "omp-open-terminal"),
+        "the button to open omp's terminal is drawn"
+    );
+    view.read_with(&cx, |view, cx| {
+        let session = view.active_session().expect("a session is started");
+        let thread = session.thread.read(cx);
+        assert_eq!(thread.omp.wants_terminal.as_deref(), Some("goal"));
+        assert_eq!(
+            thread
+                .entries
+                .iter()
+                .filter(|entry| matches!(
+                    entry,
+                    ThreadEntry::User { text } if text.as_ref() == message
+                ))
+                .count(),
+            1,
+            "the command is shown once"
+        );
+        assert!(
+            !thread
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, ThreadEntry::Assistant { .. })),
+            "the model did not answer the command"
+        );
+    });
+}

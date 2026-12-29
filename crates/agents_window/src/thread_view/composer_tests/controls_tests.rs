@@ -5,6 +5,10 @@
 )]
 
 mod narrow_options;
+mod omp_approval_command_once;
+mod omp_terminal_command;
+mod omp_terminal_hint;
+mod panel_keyboard_tests;
 mod question_answers;
 mod review_focus;
 mod search_sources;

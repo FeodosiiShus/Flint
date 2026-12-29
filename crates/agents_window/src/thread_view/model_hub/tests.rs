@@ -21,6 +21,8 @@ use crate::{
     usage::{UsageEnvironment, UsageMonitor, UsageSources, tests::FakeCommands},
 };
 
+mod claude_chooser_commands;
+
 const OPUS: &str = "anthropic/claude-opus-5";
 const SONNET: &str = "anthropic/claude-sonnet-5";
 const CODEX: &str = "openai-codex/gpt-5.6";

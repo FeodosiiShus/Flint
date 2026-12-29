@@ -177,3 +177,4 @@ async fn an_answered_codex_question_stays_in_the_transcript(cx: &mut TestAppCont
 
     assert_eq!(reopen(Harness::Codex, &thread, &["ask me"], cx), expected);
 }
+mod remote_control_notice_tests;

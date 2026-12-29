@@ -634,3 +634,8 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod command_title_tests;
+#[cfg(test)]
+mod model_markup_tests;

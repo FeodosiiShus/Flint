@@ -2,6 +2,7 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 3472 lines")
 )]
+mod answer_links_tests;
 mod narrow;
 use super::{
     format::{format_rate, subagent_stats},
@@ -33,10 +34,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod code_blocks_tests;
 mod controls_tests;
 mod deep_ui;
 mod file_card_tests;
+mod hook_steps_tests;
+mod kiro_hook_command_runs_tests;
+mod kiro_steps_tests;
 mod link_menu_tests;
+mod omp_task_approval_tests;
+mod rejected_omp_command;
+mod single_step_names_tests;
 mod steps_tests;
 mod strip_tests;
 mod subagent_tests;

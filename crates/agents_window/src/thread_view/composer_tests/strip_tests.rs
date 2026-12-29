@@ -1,3 +1,4 @@
+mod command_options_tests;
 mod goal_tests;
 
 use gpui::Modifiers;

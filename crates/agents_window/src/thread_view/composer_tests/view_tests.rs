@@ -9,6 +9,8 @@ use gpui::{Modifiers, MouseButton};
 use workspace::MultiWorkspace;
 
 mod helpers;
+mod omp_command_report_find;
+mod omp_command_reports;
 
 use super::super::pulse::PULSE_STEP;
 use super::*;
