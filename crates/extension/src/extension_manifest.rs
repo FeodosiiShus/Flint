@@ -720,7 +720,8 @@ mod tests {
         .await
         .expect("legacy manifest should load");
         assert_eq!(manifest.id.as_ref(), "my-legacy");
-        assert_eq!(manifest.schema_version, SchemaVersion::ZERO);
+        assert!(manifest.schema_version.is_v0());
+        assert_eq!(manifest.schema_version.to_string(), "0");
         assert_eq!(
             manifest.themes,
             ["themes/a.json", "themes/z.json"].map(rel_path_buf)

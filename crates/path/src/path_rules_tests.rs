@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    PathStyle,
+    PathExt as _, PathStyle,
     abs_path::{AbsPath, AbsPathBuf, abs_path},
     normalize_path,
     rel_path::{RelPath, RelPathBuf, rel_path, rel_path_buf},
@@ -178,6 +178,10 @@ fn a_relative_path_is_taken_apart_and_put_together() {
     assert_eq!(rel_path("a").join(RelPath::empty()).as_unix_str(), "a");
     assert_eq!(RelPath::empty().join(rel_path("b")).as_unix_str(), "b");
     assert_eq!(rel_path("a/b").display(WINDOWS), r"a\b");
+
+    assert_eq!(format!("{:?}", rel_path("a/b")), "\"a/b\"");
+    let converted = Path::new("a/b").to_rel_path_buf();
+    assert_eq!(converted.ok(), Some(rel_path_buf("a/b")));
 
     let mut path = rel_path_buf("a");
     path.push(rel_path("b/c"));
