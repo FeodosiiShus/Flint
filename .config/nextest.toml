@@ -106,7 +106,6 @@ package(gpui_apple)
   ))
 | (package(fs) & kind(lib) & (
     test(watch_key_folds_unicode_normalization_on_macos)
-    | test(extra_os_watcher_native_recursive_matches_platform)
     | test(pending_path_is_registered_once_created)
   ))
 | (package(fs) & binary(integration) & (
