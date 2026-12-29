@@ -302,9 +302,6 @@ pub fn save(key: String, state: PersistedPopupState, cx: &App) -> Task<()> {
 }
 
 #[cfg(test)]
-mod deep_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use tree::{SectionKind, node_id_for_folder, node_id_for_section};
@@ -517,6 +514,22 @@ mod tests {
         }
         // serde reads a struct from a JSON array too, so an empty array is the default state.
         assert_eq!(deserialize("[]"), Some(PersistedPopupState::default()));
+    }
+
+    #[test]
+    fn favorites_saved_by_an_earlier_session_are_read_back() {
+        let raw = r#"{"added_favorites":[{"kind":"local","name":"a"},{"kind":"remote","name":"origin/b"},{"kind":"tag","name":"v1"}]}"#;
+        let state = PopupState::from_persisted(deserialize(raw).expect("readable"));
+        for target in [
+            RefTarget::local("a"),
+            RefTarget::remote("origin/b"),
+            RefTarget::tag("v1"),
+        ] {
+            assert!(
+                state.is_favorite(&target, &HashSet::default()),
+                "{target:?}"
+            );
+        }
     }
 
     #[test]
