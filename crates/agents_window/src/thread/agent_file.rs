@@ -282,7 +282,7 @@ fn extension_of_mime(mime: &str) -> &str {
     }
 }
 
-use super::{AgentImage, AgentThread, ThreadEntry, ToolEntry};
+use super::{AgentImage, AgentThread, ThreadEntry, ToolEntry, ToolOutput};
 
 impl ToolEntry {
     /// The files named in the tool's arguments or raw result.
@@ -296,6 +296,19 @@ impl ToolEntry {
 
     pub fn has_files(&self) -> bool {
         !self.files.is_empty() || !self.reading(Self::sent_files).is_empty()
+    }
+
+    pub fn plan_text(&self) -> Option<SharedString> {
+        // The output of a refused plan is what the agent tells its model about the refusal.
+        let proposed = self
+            .raw_input
+            .as_ref()
+            .and_then(|input| input.get("plan"))
+            .and_then(|plan| plan.as_str())
+            .map(|plan| SharedString::from(plan.to_string()));
+        proposed
+            .or_else(|| self.output.as_ref().and_then(ToolOutput::as_ref).cloned())
+            .filter(|plan| !plan.trim().is_empty())
     }
 }
 

@@ -544,7 +544,8 @@ fn plan_tool(source: &str) -> ToolEntry {
     tool.title = "Approve Plan".into();
     tool.kind = ToolKind::SwitchMode;
     tool.status = ToolCallStatus::Completed;
-    tool.output = Some(source.into());
+    tool.raw_input = Some(json!({"plan": source}));
+    tool.output = Some("Refused.".into());
     tool
 }
 
@@ -596,6 +597,24 @@ fn click_position(cx: &mut VisualTestContext, position: gpui::Point<Pixels>) {
     cx.run_until_parked();
     cx.simulate_click(position, Modifiers::none());
     cx.run_until_parked();
+}
+
+fn right_click_at(cx: &mut VisualTestContext, position: gpui::Point<Pixels>) {
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: MouseButton::Right,
+        position,
+        modifiers: Modifiers::none(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        button: MouseButton::Right,
+        position,
+        modifiers: Modifiers::none(),
+        click_count: 1,
+    });
+    cx.run_until_parked();
+    draw(cx);
 }
 
 fn clipboard_text(cx: &mut VisualTestContext) -> Option<String> {
@@ -740,6 +759,17 @@ async fn code_blocks_at_the_start_of_a_plan_message_and_report_copy_only_code(
         clipboard_text(cx).as_deref(),
         Some(plan_code),
         "the plan's first code block copies only its code, not the whole plan"
+    );
+
+    let row = cx
+        .debug_bounds("timeline-row-content-0")
+        .expect("the plan row");
+    right_click_at(cx, row.center());
+    click_at(cx, "MENU_ITEM-Copy Output");
+    assert_eq!(
+        clipboard_text(cx).as_deref(),
+        Some(plan_source.as_str()),
+        "Copy Output still copies the whole plan"
     );
 
     let agent = launcher.agent();

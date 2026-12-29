@@ -54,7 +54,7 @@ use crate::{
     text_style::{AgentText, StyledAgentText as _, markdown_style},
     thread::{
         AgentFile, AgentThread, NoticeKind, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus,
-        ToolEntry, ToolOutput,
+        ToolEntry,
         keywords::{self, KeywordLetter},
     },
 };
@@ -862,17 +862,7 @@ impl Timeline {
         if tool.kind != ToolKind::SwitchMode {
             return;
         }
-        // The output of a refused plan is what the agent tells its model about the refusal.
-        let proposed = tool
-            .raw_input
-            .as_ref()
-            .and_then(|input| input.get("plan"))
-            .and_then(|plan| plan.as_str())
-            .map(|plan| SharedString::from(plan.to_string()));
-        let Some(plan) = proposed
-            .or_else(|| tool.output.as_ref().and_then(ToolOutput::as_ref).cloned())
-            .filter(|plan| !plan.trim().is_empty())
-        else {
+        let Some(plan) = tool.plan_text() else {
             return;
         };
         let key = (EntryKey::Tool(tool.id.clone()), CardPart::Plan);
@@ -981,6 +971,8 @@ impl Timeline {
             CardPart::Task => (&self.task_style, false),
             CardPart::Thought(_) => (&self.thought_style, false),
         };
+        let is_copyable =
+            is_copyable && !attached::starts_with_code_block(markdown.read(cx).source());
         let text = div()
             .w_full()
             .min_w_0()

@@ -120,7 +120,7 @@ impl Timeline {
     }
 }
 
-fn starts_with_code_block(source: &str) -> bool {
+pub(super) fn starts_with_code_block(source: &str) -> bool {
     'lines: for raw_line in source.split('\n') {
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
         let mut rest = line;
