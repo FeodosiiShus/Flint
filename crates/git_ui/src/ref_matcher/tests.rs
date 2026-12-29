@@ -176,6 +176,9 @@ fn the_popup_matcher_marks_the_matched_characters() {
         ("login", "FEATURE/LOGIN", Some(&[8..13])),
         ("ea", "feature", Some(&[1..3])),
         ("v1.2", "v1.2.3", Some(&[0..4])),
+        // A capital in the query is looked for at the start of a word.
+        ("aB", "abaB", Some(&[0..1, 3..4])),
+        ("fooB", "foobarBaz", Some(&[0..3, 6..7])),
         // A space or a star is a wildcard here, not a separator of words.
         (" fea log ", "feature/login", Some(&[0..3, 8..11])),
         ("fea*log", "feature/login", Some(&[0..3, 8..11])),
@@ -317,4 +320,126 @@ fn these_characters_separate_words() {
         assert!(is_word_separator(separator), "{separator:?}");
     }
     assert!(!is_word_separator('/'));
+}
+
+#[test]
+fn a_character_is_found_from_the_offset_on() {
+    let text: Vec<char> = "banana".chars().collect();
+    for (character, from, expected) in [('a', 0, Some(1)), ('a', 2, Some(3)), ('z', 0, None)] {
+        assert_eq!(
+            index_of(&text, character, from),
+            expected,
+            "{character:?} from {from}"
+        );
+    }
+}
+
+#[test]
+fn a_character_is_looked_for_only_inside_the_range() {
+    let text: Vec<char> = "a.b".chars().collect();
+    let cases = [
+        ('.', 0, 3, true),
+        ('a', -4, 2, true),
+        ('.', 0, 1, false),
+        ('.', 1, 1, false),
+    ];
+    for (character, start, end, expected) in cases {
+        assert_eq!(
+            contains_char_in_range(&text, character, start, end),
+            expected,
+            "{character:?} in {start}..{end}"
+        );
+    }
+}
+
+#[test]
+fn a_range_joins_the_one_that_starts_where_it_ends() {
+    let cases: [(&[Range<usize>], usize, &[Range<usize>]); 3] = [
+        (&[4..6], 2, &[2..6]),
+        (&[4..6], 0, &[4..6, 0..2]),
+        (&[], 3, &[3..5]),
+    ];
+    for (ranges, from, expected) in cases {
+        assert_eq!(
+            append_range(ranges.to_vec(), from, 2),
+            expected,
+            "{ranges:?} from {from}"
+        );
+    }
+}
+
+#[test]
+fn positions_outside_the_name_hold_no_character() {
+    let text = ['a', 'b'];
+    for (index, expected) in [(-1, None), (1, Some('b')), (2, None)] {
+        assert_eq!(char_at(&text, index), expected, "at {index}");
+    }
+    assert!(!is_word_start_at(&text, -1));
+    assert!(is_word_start_at(&text, 0));
+}
+
+#[test]
+fn an_earlier_first_fragment_raises_the_degree() {
+    let fragments = 3..5;
+    assert_eq!(
+        prefer_early_matches(10, std::slice::from_ref(&fragments)),
+        10 + MATCH_OFFSET - 3
+    );
+    assert_eq!(prefer_early_matches(42, &[]), 42);
+}
+
+#[test]
+fn only_a_space_and_a_star_are_wildcards() {
+    for (character, expected) in [(' ', true), ('*', true), ('?', false)] {
+        assert_eq!(is_wildcard(character), expected, "{character:?}");
+    }
+}
+
+#[test]
+fn a_pattern_is_read_into_the_facts_the_matching_uses() {
+    for (pattern, mixed_case) in [("aB", true), ("ab", false), ("AB", false)] {
+        assert_eq!(
+            MinusculeMatcher::new(pattern).mixed_case,
+            mixed_case,
+            "{pattern:?}"
+        );
+    }
+    assert!(MinusculeMatcher::new("a.b").has_dots);
+    assert!(!MinusculeMatcher::new("ab").has_dots);
+    assert_eq!(MinusculeMatcher::new("ab* ").pattern, ['a', 'b']);
+    assert_eq!(MinusculeMatcher::new("ab ").pattern, ['a', 'b', ' ']);
+    assert!(MinusculeMatcher::new("ab ").is_trailing_space_pattern());
+    assert!(!MinusculeMatcher::new("ab").is_trailing_space_pattern());
+    assert_eq!(
+        MinusculeMatcher::new("* a * B").meaningful_characters,
+        ['a', 'A', 'b', 'B']
+    );
+
+    let matcher = MinusculeMatcher::new("A1b");
+    for (index, expected) in [(0, true), (1, true), (2, false), (3, false)] {
+        assert_eq!(
+            matcher.is_upper_case_or_digit(index),
+            expected,
+            "at {index}"
+        );
+    }
+    for (character, expected) in [('a', true), ('A', true), ('b', false)] {
+        assert_eq!(matcher.char_equals(0, character), expected, "{character:?}");
+    }
+}
+
+#[test]
+fn the_degree_of_given_fragments_counts_where_and_how_they_match() {
+    let matcher = MinusculeMatcher::new("*main");
+    let name: Vec<char> = "main".chars().collect();
+    assert_eq!(matcher.matching_degree(&name, false, None), i32::MIN);
+    assert_eq!(matcher.matching_degree(&name, false, Some(&[])), 0);
+    let fragments = 0..4;
+    let whole = Some(std::slice::from_ref(&fragments));
+    assert!(
+        matcher.matching_degree(&name, true, whole) > matcher.matching_degree(&name, false, whole)
+    );
+    assert_eq!(matcher.meaningful_chars_match_at(&name, 0), 4);
+    let other: Vec<char> = "maxn".chars().collect();
+    assert_eq!(matcher.meaningful_chars_match_at(&other, 0), 0);
 }

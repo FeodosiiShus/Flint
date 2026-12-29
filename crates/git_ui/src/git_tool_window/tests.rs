@@ -425,6 +425,9 @@ fn a_narrow_tab_strip_hides_and_squeezes_tabs() {
             "{case}"
         );
     }
+    let widths = [px(100.), px(50.), px(60.)];
+    let layout = layout_tab_strip(&widths, Some(0), Some(px(130.)), px(10.));
+    assert_eq!(layout.hidden_indices(), [1, 2]);
     let widths = [px(100.); 4];
     let layout = layout_tab_strip(&widths, Some(2), Some(px(250.)), px(10.));
     assert!(layout.has_dropped_tabs);
