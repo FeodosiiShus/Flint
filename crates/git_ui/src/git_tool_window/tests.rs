@@ -12,7 +12,7 @@ use settings::SettingsStore;
 use util::path;
 use workspace::MultiWorkspace;
 
-use super::console::{console_document, kept_lines_start};
+use super::console::{console_color, console_document, kept_lines_start, line_length};
 use super::content_tabs::{
     CONSOLE_TAB_ORDER_WEIGHT, ContentTabKey, ContentTabs, TabSlot, layout_tab_strip,
     order_weight_for_tab_name,
@@ -121,6 +121,85 @@ fn console_tab_is_placed_by_weight_like_changes_view_content_manager() {
     );
 }
 
+fn tabs_of(ids: &[&str]) -> ContentTabs {
+    let mut tabs = ContentTabs::default();
+    for id in ids {
+        tabs.append(log_key(id), 50);
+    }
+    tabs
+}
+
+#[test]
+fn a_tab_is_added_once_and_stays_where_it_was_appended() {
+    let mut tabs = ContentTabs::default();
+    tabs.append(log_key("heavy"), 100);
+    tabs.append(log_key("light"), 1);
+    tabs.append(log_key("heavy"), 1);
+    tabs.insert_by_weight(log_key("light"), 100);
+    assert_eq!(
+        tabs.keys().cloned().collect::<Vec<_>>(),
+        vec![log_key("heavy"), log_key("light")]
+    );
+}
+
+#[test]
+fn selecting_keeps_a_history_with_the_latest_tab_first() {
+    let mut tabs = tabs_of(&["a", "b"]);
+    assert!(!tabs.select(&log_key("missing")));
+    assert_eq!(tabs.selected(), None);
+    assert!(tabs.select(&log_key("a")));
+    assert!(tabs.select(&log_key("b")));
+    assert!(tabs.select(&log_key("a")));
+    assert!(!tabs.select(&log_key("a")), "nothing changes");
+    assert_eq!(
+        tabs.selection_history().to_vec(),
+        vec![log_key("a"), log_key("b")]
+    );
+}
+
+#[test]
+fn removing_a_tab_without_older_selections_selects_its_neighbour() {
+    let cases: &[(&[&str], Option<&str>, &str, Option<&str>)] = &[
+        (&["a", "b", "c"], Some("b"), "b", Some("a")),
+        (&["a", "b"], Some("a"), "a", Some("b")),
+        (&["a"], Some("a"), "a", None),
+        (&["a"], None, "a", None),
+        (&["a", "b", "c"], Some("c"), "a", Some("c")),
+        (&["a", "b", "c"], Some("b"), "c", Some("b")),
+    ];
+    for (ids, selected, removed, expected) in cases {
+        let mut tabs = tabs_of(ids);
+        if let Some(selected) = selected {
+            tabs.select(&log_key(selected));
+        }
+        let case = format!("{ids:?}, selected {selected:?}, removed {removed:?}");
+        assert!(tabs.remove(&log_key(removed)), "{case}");
+        assert_eq!(tabs.selected(), expected.map(log_key).as_ref(), "{case}");
+    }
+}
+
+#[test]
+fn next_and_previous_tab_follow_the_strip_order() {
+    let cases = [
+        (None, "a", "c"),
+        (Some("a"), "b", "c"),
+        (Some("b"), "c", "a"),
+        (Some("c"), "a", "b"),
+    ];
+    for (selected, next, previous) in cases {
+        let mut tabs = tabs_of(&["a", "b", "c"]);
+        if let Some(selected) = selected {
+            tabs.select(&log_key(selected));
+        }
+        assert_eq!(tabs.next_key(), Some(log_key(next)), "from {selected:?}");
+        assert_eq!(
+            tabs.previous_key(),
+            Some(log_key(previous)),
+            "from {selected:?}"
+        );
+    }
+}
+
 #[test]
 fn removing_the_selected_tab_selects_the_most_recently_selected_one() {
     let mut tabs = ContentTabs::default();
@@ -178,6 +257,17 @@ fn tab_menu_lists_the_intellij_content_actions_and_shows_their_shortcuts() {
         ]
     );
     assert_eq!(TabMenuCommand::ShowListOfTabs.label(), "Show List of Tabs");
+
+    for (can_close_all, can_close_others) in [(true, false), (false, true)] {
+        let items = tab_menu_items(&TabMenuState {
+            closeable: false,
+            can_close_all,
+            can_close_others,
+            can_navigate: false,
+        });
+        assert!(items.contains(&command(TabMenuCommand::CloseAllTabs, can_close_all)));
+        assert!(items.contains(&command(TabMenuCommand::CloseOtherTabs, can_close_others)));
+    }
 
     let single_tab = TabMenuState {
         closeable: false,
@@ -311,6 +401,33 @@ fn tab_strip_drops_non_selected_tabs_from_the_edges_and_squeezes_the_last_one() 
 }
 
 #[test]
+fn a_narrow_tab_strip_hides_and_squeezes_tabs() {
+    use TabSlot::{Full, Hidden, Squeezed};
+    let cases: &[(&[f32], usize, f32, f32, &[TabSlot])] = &[
+        (&[], 0, 100., 20., &[]),
+        (&[100., 100.], 0, 221., 20., &[Full, Full]),
+        // A tab that fits exactly counts as not fitting.
+        (&[100.], 0, 100., 0., &[Squeezed(px(100.))]),
+        (&[100.], 0, 80., 10., &[Squeezed(px(70.))]),
+        (&[200.], 0, 30., 50., &[Squeezed(px(0.))]),
+        (&[100., 50.], 0, 150., 0., &[Full, Squeezed(px(50.))]),
+        (&[100., 50., 60.], 0, 130., 10., &[Full, Hidden, Hidden]),
+        (&[50., 50., 50.], 1, 105., 0., &[Hidden, Full, Full]),
+    ];
+    for (widths, selected, available, toolbar, expected) in cases {
+        let widths: Vec<_> = widths.iter().map(|width| px(*width)).collect();
+        let layout = layout_tab_strip(&widths, Some(*selected), Some(px(*available)), px(*toolbar));
+        let case = format!("{widths:?}, selected {selected}, width {available}");
+        assert_eq!(layout.slots, *expected, "{case}");
+        assert_eq!(layout.has_dropped_tabs, expected.contains(&Hidden), "{case}");
+    }
+    let widths = [px(100.); 4];
+    let layout = layout_tab_strip(&widths, Some(2), Some(px(250.)), px(10.));
+    assert!(layout.has_dropped_tabs);
+    assert!(!layout.hidden_indices().contains(&2), "the selected tab stays");
+}
+
+#[test]
 fn tab_metrics_follow_content_label() {
     assert_eq!(tab_width(px(40.), false), px(60.));
     assert_eq!(tab_width(px(40.), true), px(78.));
@@ -342,11 +459,42 @@ fn restore_keeps_filtered_tabs_and_only_one_filterless_tab() {
 }
 
 #[test]
+fn restore_reopens_tabs_in_their_saved_order() {
+    let cases: &[(&[(&str, bool)], &[&str], &[&str])] = &[
+        (&[], &[], &[]),
+        (&[("a", false), ("b", false), ("c", false)], &["a"], &["b", "c"]),
+        (&[("a", true), ("b", true)], &["a", "b"], &[]),
+        (
+            &[("z", true), ("a", false), ("m", true), ("b", false)],
+            &["z", "a", "m"],
+            &["b"],
+        ),
+    ];
+    for (saved, reopened, dropped) in cases {
+        let saved: Vec<_> = saved
+            .iter()
+            .map(|(id, has_filters)| PersistedLogTab {
+                id: id.to_string(),
+                has_filters: *has_filters,
+            })
+            .collect();
+        let plan = restore_plan(&saved);
+        assert_eq!(plan.reopened, *reopened, "{saved:?}");
+        assert_eq!(plan.dropped, *dropped, "{saved:?}");
+    }
+}
+
+#[test]
 fn new_tab_ids_are_random_version_four_uuids() {
     let id = uuid_from_random(u128::MAX);
     assert_eq!(id.len(), 36);
     assert_eq!(id, "ffffffff-ffff-4fff-bfff-ffffffffffff");
     assert_eq!(uuid_from_random(0), "00000000-0000-4000-8000-000000000000");
+    assert_eq!(
+        uuid_from_random(0x0123_4567_89ab_cdef_0011_2233_4455_6677),
+        "01234567-89ab-4def-8011-223344556677",
+        "only the version and variant bits are replaced"
+    );
     let generated = persistence::new_log_tab_id(|candidate| candidate == MAIN_LOG_TAB_ID);
     assert_eq!(generated.chars().nth(14), Some('4'));
 }
@@ -371,6 +519,95 @@ fn console_document_prints_chunks_and_a_newline_in_the_last_chunk_type() {
 }
 
 #[test]
+fn console_document_colors_each_run_of_one_type_as_one_range() {
+    use GitConsoleContentType::{ErrorOutput, NormalOutput, SystemOutput};
+    let line = |chunks: &[(&str, GitConsoleContentType)]| GitConsoleLine {
+        chunks: chunks
+            .iter()
+            .map(|(text, content_type)| GitConsoleChunk {
+                text: SharedString::from(text.to_string()),
+                content_type: *content_type,
+            })
+            .collect(),
+    };
+    let cases = [
+        (vec![], "", [vec![], vec![], vec![], vec![]]),
+        (
+            vec![line(&[("a", NormalOutput)]), line(&[("b", NormalOutput)])],
+            "a\nb\n",
+            [vec![0..4], vec![], vec![], vec![]],
+        ),
+        (
+            vec![
+                line(&[("a", NormalOutput)]),
+                line(&[("b", ErrorOutput)]),
+                line(&[("c", NormalOutput)]),
+            ],
+            "a\nb\nc\n",
+            [vec![0..2, 4..6], vec![2..4], vec![], vec![]],
+        ),
+        (
+            vec![line(&[("warn", SystemOutput)])],
+            "warn\n",
+            [vec![], vec![], vec![0..5], vec![]],
+        ),
+        // An empty chunk prints nothing, but the last one still types the newline.
+        (
+            vec![line(&[
+                ("", ErrorOutput),
+                ("a", NormalOutput),
+                ("", SystemOutput),
+            ])],
+            "a\n",
+            [vec![0..1], vec![], vec![1..2], vec![]],
+        ),
+        // Ranges are byte offsets.
+        (
+            vec![line(&[("é", NormalOutput)])],
+            "é\n",
+            [vec![0..3], vec![], vec![], vec![]],
+        ),
+    ];
+    for (lines, text, ranges) in cases {
+        let document = console_document(&lines);
+        assert_eq!(document.text, text);
+        assert_eq!(document.ranges, ranges, "{text:?}");
+    }
+}
+
+#[test]
+fn a_console_line_takes_its_text_and_a_newline() {
+    let line = GitConsoleLine::new(vec![
+        GitConsoleChunk {
+            text: "ab".into(),
+            content_type: GitConsoleContentType::NormalOutput,
+        },
+        GitConsoleChunk {
+            text: "cde".into(),
+            content_type: GitConsoleContentType::ErrorOutput,
+        },
+    ])
+    .expect("non-blank line");
+    assert_eq!(line_length(&line), 6);
+}
+
+#[gpui::test]
+fn console_colors_follow_theme_tokens(cx: &mut TestAppContext) {
+    use GitConsoleContentType::{CommandOutput, ErrorOutput, NormalOutput, SystemOutput};
+    use ui::ActiveTheme as _;
+    init_test(cx);
+    cx.update(|cx| {
+        assert_eq!(console_color(ErrorOutput, cx), cx.theme().status().error);
+        assert_eq!(
+            console_color(NormalOutput, cx),
+            cx.theme().colors().editor_foreground
+        );
+        assert_eq!(console_color(SystemOutput, cx), cx.theme().status().ignored);
+        assert_eq!(console_color(CommandOutput, cx), ui::link_color(cx));
+    });
+}
+
+#[test]
 fn console_keeps_the_overlap_when_the_oldest_lines_are_dropped() {
     let first = console_line("first", GitConsoleContentType::SystemOutput);
     let second = console_line("second", GitConsoleContentType::SystemOutput);
@@ -379,6 +616,21 @@ fn console_keeps_the_overlap_when_the_oldest_lines_are_dropped() {
     assert_eq!(kept_lines_start(&shown, &[first, second.clone()]), 0);
     assert_eq!(kept_lines_start(&shown, &[second, third.clone()]), 1);
     assert_eq!(kept_lines_start(&shown, &[third]), 2);
+
+    assert_eq!(kept_lines_start(&[], &shown), 0);
+    assert_eq!(kept_lines_start(&shown, &[]), 2);
+    let repeated = console_line("first", GitConsoleContentType::ErrorOutput);
+    assert_eq!(
+        kept_lines_start(&shown, std::slice::from_ref(&repeated)),
+        2,
+        "a line with another content type is another line"
+    );
+    let second_only = [console_line("second", GitConsoleContentType::SystemOutput)];
+    assert_eq!(
+        kept_lines_start(&second_only, &shown),
+        1,
+        "lines shown before the current ones are not kept"
+    );
 }
 
 #[gpui::test]

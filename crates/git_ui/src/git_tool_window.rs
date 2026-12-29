@@ -1,7 +1,5 @@
 mod console;
 mod content_tabs;
-#[cfg(test)]
-mod deep_tests;
 mod header;
 mod persistence;
 #[cfg(test)]
