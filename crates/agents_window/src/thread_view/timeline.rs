@@ -1303,7 +1303,7 @@ impl Timeline {
             return;
         };
         let rows = (message.is_long && !message.is_open).then_some(FOLDED_MESSAGE_ROWS as usize);
-        if !keywords::has_keyword_in_view(harness, shown.as_ref(), rows) {
+        if !keyword_paint::has_keyword_in_view(harness, shown.as_ref(), rows) {
             return;
         }
         let weak = cx.weak_entity();

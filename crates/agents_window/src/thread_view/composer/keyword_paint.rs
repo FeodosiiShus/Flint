@@ -134,6 +134,18 @@ fn keywords_move(app: &mut App, id: EntityId) -> bool {
             .unwrap_or(false)
 }
 
+/// Whether a message shows a keyword, when folded to its first `rows`. A row
+/// of the conversation holds at least 40 bytes, so later ones may be cut off.
+pub(crate) fn has_keyword_in_view(harness: Harness, text: &str, rows: Option<usize>) -> bool {
+    let end = rows.map_or(text.len(), |rows| {
+        let lines = text.split_inclusive('\n').take(rows);
+        lines.map(str::len).sum::<usize>().min(rows * 40)
+    });
+    keywords::keyword_letters(harness, text)
+        .iter()
+        .any(|letter| letter.range.start < end)
+}
+
 pub(crate) fn animated_keyword_letters(
     harness: Harness,
     letters: Vec<keywords::KeywordLetter>,
