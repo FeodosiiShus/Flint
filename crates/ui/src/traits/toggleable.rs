@@ -67,3 +67,36 @@ impl From<Option<bool>> for ToggleState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_click_checks_what_is_not_fully_checked() {
+        for (state, expected) in [
+            (ToggleState::Unselected, ToggleState::Selected),
+            (ToggleState::Indeterminate, ToggleState::Selected),
+            (ToggleState::Selected, ToggleState::Unselected),
+        ] {
+            assert_eq!(state.inverse(), expected, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_group_that_is_partly_checked_is_indeterminate() {
+        for (any, all, expected) in [
+            (true, true, ToggleState::Selected),
+            (false, false, ToggleState::Unselected),
+            (true, false, ToggleState::Indeterminate),
+            (false, true, ToggleState::Indeterminate),
+        ] {
+            assert_eq!(
+                ToggleState::from_any_and_all(any, all),
+                expected,
+                "any: {any}, all: {all}"
+            );
+        }
+        assert_eq!(ToggleState::from(None), ToggleState::Indeterminate);
+    }
+}

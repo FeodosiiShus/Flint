@@ -276,7 +276,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "chrome_size_deep_tests.rs"]
-mod chrome_size_deep_tests;

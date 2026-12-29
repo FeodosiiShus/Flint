@@ -649,8 +649,8 @@ fn scale_icon(icon: Option<Icon>, region: crate::ChromeRegion, cx: &App) -> Opti
 }
 
 #[cfg(test)]
-#[path = "button_coverage_tests.rs"]
-mod button_coverage_tests;
+#[path = "button_tests.rs"]
+mod button_tests;
 
 impl Component for Button {
     fn scope() -> ComponentScope {

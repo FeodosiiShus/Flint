@@ -70,3 +70,23 @@ pub fn capitalize(str: &str) -> String {
         Some(first_char) => first_char.to_uppercase().collect::<String>() + chars.as_str(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capitalize_uppercases_only_the_first_character() {
+        for (text, expected) in [
+            ("", ""),
+            ("hello", "Hello"),
+            ("WORLD", "WORLD"),
+            (" hello", " hello"),
+            ("1st", "1st"),
+            ("élan", "Élan"),
+            ("ßeta", "SSeta"),
+        ] {
+            assert_eq!(capitalize(text), expected, "{text:?}");
+        }
+    }
+}

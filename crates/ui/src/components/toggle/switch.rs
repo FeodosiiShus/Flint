@@ -398,9 +398,6 @@ impl Component for Switch {
 }
 
 #[cfg(test)]
-mod coverage_tests;
-
-#[cfg(test)]
 mod motion_tests {
     use super::*;
     use crate::enable_surface_motion;
