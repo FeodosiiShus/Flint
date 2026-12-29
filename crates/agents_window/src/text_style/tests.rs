@@ -8,6 +8,9 @@ use markdown::{Markdown, MarkdownElement};
 use settings::SettingsStore;
 use std::path::{Path, PathBuf};
 
+mod numbered_list_markers;
+mod wide_tables;
+
 struct EmptyWindow;
 
 impl Render for EmptyWindow {

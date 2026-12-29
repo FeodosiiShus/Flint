@@ -197,6 +197,7 @@ impl Render for OutputHarness {
             version: self.version,
             running: self.running,
             content,
+            handle_slot: None,
         })
     }
 }
@@ -314,6 +315,7 @@ impl Render for OuterWheelHarness {
                             version: 1,
                             running: false,
                             content,
+                            handle_slot: None,
                         })
                         .child(
                             div()

@@ -547,6 +547,7 @@ impl ComposerArea {
         Some(
             h_flex()
                 .debug_selector(move || selector.into())
+                .min_w_0()
                 .items_center()
                 .gap(px(8.))
                 .when(shows_spinner, |this| {
@@ -559,7 +560,12 @@ impl ComposerArea {
                             .child(self.pulses.spinner(IconSize::Small, Color::Muted, cx)),
                     )
                 })
-                .child(Label::new(text).size(LabelSize::Small).color(color))
+                .child(
+                    Label::new(text)
+                        .size(LabelSize::Small)
+                        .color(color)
+                        .truncate(),
+                )
                 .into_any_element(),
         )
     }
@@ -601,6 +607,7 @@ impl ComposerArea {
             div()
                 .debug_selector(|| "thread-edits".into())
                 .min_w_0()
+                .flex_none()
                 .child(header)
                 .into_any_element(),
         )

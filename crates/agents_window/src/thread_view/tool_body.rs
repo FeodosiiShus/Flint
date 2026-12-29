@@ -98,7 +98,22 @@ pub(super) enum ToolSection {
     Todo(Vec<TodoPhase>),
     Answers(Vec<Answer>),
     Sources(Vec<Source>),
+    Subagents(Rc<Vec<omp_tools::PlannedSubagent>>),
     Pictures(Vec<AgentImage>),
+}
+
+impl ToolSection {
+    pub(super) fn shows_call(&self) -> bool {
+        match self {
+            Self::Command { .. } | Self::Diff { .. } | Self::Subagents(_) => true,
+            Self::Output(_)
+            | Self::Lines { .. }
+            | Self::Todo(_)
+            | Self::Answers(_)
+            | Self::Sources(_)
+            | Self::Pictures(_) => false,
+        }
+    }
 }
 
 fn summarize(look: ToolLook, tool: &ToolEntry) -> ToolSummary {
@@ -253,9 +268,11 @@ fn repeats_command(tool: &ToolEntry, output: &str) -> bool {
         .as_ref()
         .and_then(|input| input.get("command"))
         .and_then(serde_json::Value::as_str);
-    command.is_some_and(|command| {
-        output.trim().strip_prefix("$ ").map(str::trim) == Some(command.trim())
-    })
+    command.is_some_and(|command| echoes_command(command, output))
+}
+
+fn echoes_command(command: &str, output: &str) -> bool {
+    output.trim().strip_prefix("$ ").map(str::trim) == Some(command.trim())
 }
 
 pub(super) fn tool_sections(look: ToolLook, tool: &ToolEntry) -> Vec<ToolSection> {
@@ -273,6 +290,10 @@ pub(super) fn tool_sections(look: ToolLook, tool: &ToolEntry) -> Vec<ToolSection
         None => diff_sections(tool).chain(output_section(tool)).collect(),
     });
     let mut sections = without_redundant_edit_output(sections, tool);
+    let planned = (look == ToolLook::Omp).then(|| tool.reading(omp_tools::planned_subagents));
+    if let Some(planned) = planned.filter(|planned| !planned.is_empty()) {
+        sections.push(ToolSection::Subagents(planned));
+    }
     if !tool.images.is_empty() {
         sections.push(ToolSection::Pictures(tool.images.clone()));
     }
@@ -454,11 +475,14 @@ fn kiro_sections(view: KiroToolView, tool: &ToolEntry) -> Vec<ToolSection> {
 fn omp_section(body: OmpToolBody) -> Option<ToolSection> {
     Some(match body {
         OmpToolBody::Default => return None,
-        OmpToolBody::Command { command, output } => ToolSection::Command {
-            selector: "omp-command",
-            command,
-            output: output.map(|output| PreparedOutput::new(output, MAX_OMP_LINES)),
-        },
+        OmpToolBody::Command { command, output } => {
+            let output = output.filter(|output| !echoes_command(command.as_str(), output.as_str()));
+            ToolSection::Command {
+                selector: "omp-command",
+                command,
+                output: output.map(|output| PreparedOutput::new(output, MAX_OMP_LINES)),
+            }
+        }
         OmpToolBody::Lines(lines) => ToolSection::Lines {
             selector: "omp-lines",
             lines: PreparedLines::new(
@@ -589,7 +613,7 @@ pub(super) fn render_sections(
                     .child(render_diff_card(id, diff, window, cx))
                     .into_any_element(),
                 ToolSection::Output(output) => {
-                    render_output(id, output, running, scroll_outputs, cx)
+                    render_output(id, output, None, running, scroll_outputs, cx)
                 }
                 ToolSection::Command {
                     selector,
@@ -610,6 +634,9 @@ pub(super) fn render_sections(
                 ToolSection::Answers(answers) => omp_tools::render_answers(answers),
                 ToolSection::Sources(sources) => {
                     omp_tools::render_sources(&id, sources, directory, timeline)
+                }
+                ToolSection::Subagents(subagents) => {
+                    omp_tools::render_planned_subagents(&id, subagents, cx)
                 }
                 ToolSection::Pictures(images) => render_pictures(&id, images),
             }

@@ -58,7 +58,8 @@ pub(super) fn tool_text(tool: &ToolEntry, look: ToolLook) -> Option<String> {
             ToolSection::Todo(_)
             | ToolSection::Answers(_)
             | ToolSection::Sources(_)
-            | ToolSection::Pictures(_) => {}
+            | ToolSection::Pictures(_)
+            | ToolSection::Subagents(_) => {}
         }
     }
     let has_raw_output = sections.iter().any(|section| {

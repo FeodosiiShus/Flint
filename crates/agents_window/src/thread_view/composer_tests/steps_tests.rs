@@ -107,6 +107,8 @@ async fn a_one_line_thought_does_not_unfold_a_second_copy_of_its_preview(cx: &mu
             spoken_thought("![diagram](https://example.com/diagram.png)", 2),
             spoken_thought("Run `a * b` now", 2),
             spoken_thought("Run `cargo", 2),
+            spoken_thought("x**(n+1) and y**(m)", 2),
+            spoken_thought("**(n+1)**", 2),
         ],
     );
     draw(cx);
@@ -158,6 +160,12 @@ async fn a_one_line_thought_does_not_unfold_a_second_copy_of_its_preview(cx: &mu
             "thought {index} repeats its preview"
         );
     }
+    click_at(cx, "thread-thought-11");
+    draw(cx);
+    assert_bounds(cx, "thread-thought-body-11");
+    click_at(cx, "thread-thought-12");
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-thought-body-12"));
     for index in 7..=10 {
         click_at(cx, &format!("thread-thought-{index}"));
         draw(cx);

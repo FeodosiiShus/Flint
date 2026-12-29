@@ -36,7 +36,7 @@ impl ComposerArea {
                 .child(self.pulses.spinner(IconSize::Small, Color::Muted, cx))
         });
         h_flex()
-            .flex_none()
+            .min_w_0()
             .gap(px(8.))
             .children(mark)
             .child(

@@ -179,6 +179,10 @@ pub(super) fn same_text(left: &str, right: &str) -> bool {
     compared_lines(left).eq(compared_lines(right))
 }
 
+fn is_punctuation(character: char) -> bool {
+    !character.is_alphanumeric() && !character.is_whitespace()
+}
+
 pub(super) fn thought_body_repeats_preview(text: &str, preview: &str) -> bool {
     let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
     let Some(line) = lines.next() else {
@@ -205,21 +209,45 @@ pub(super) fn thought_body_repeats_preview(text: &str, preview: &str) -> bool {
     loop {
         match visible.next() {
             None => return !bold && !code && expected.next().is_none(),
-            Some('`') => code = !code,
+            Some('`') => {
+                code = !code;
+                previous = Some('`');
+            }
             Some('*') if code => return false,
             Some('*') if visible.peek() == Some(&'*') => {
                 visible.next();
+                let next = visible.peek().copied();
                 if bold {
-                    if previous.is_none_or(char::is_whitespace) {
+                    let Some(before) = previous else {
+                        return false;
+                    };
+                    if before.is_whitespace() {
+                        return false;
+                    }
+                    if is_punctuation(before)
+                        && next
+                            .is_some_and(|after| !after.is_whitespace() && !is_punctuation(after))
+                    {
                         return false;
                     }
                     bold = false;
                 } else {
-                    if visible.peek().is_none_or(|next| next.is_whitespace()) {
+                    let Some(after) = next else {
+                        return false;
+                    };
+                    if after.is_whitespace() {
+                        return false;
+                    }
+                    if is_punctuation(after)
+                        && previous.is_some_and(|before| {
+                            !before.is_whitespace() && !is_punctuation(before)
+                        })
+                    {
                         return false;
                     }
                     bold = true;
                 }
+                previous = Some('*');
             }
             Some('*') => return false,
             Some(character) => {

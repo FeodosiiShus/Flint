@@ -43,6 +43,10 @@ impl Editor {
         self.text_style_refinement = Some(style);
     }
 
+    pub fn cached_row_text_styles(&self) -> Option<&(usize, Vec<Option<TextStyleRefinement>>)> {
+        self.style.as_ref().map(|style| &style.row_text_styles)
+    }
+
     /// called by the Element so we know what style we were most recently rendered with.
     pub fn set_style(&mut self, style: EditorStyle, window: &mut Window, cx: &mut Context<Self>) {
         let font = style.text.font();

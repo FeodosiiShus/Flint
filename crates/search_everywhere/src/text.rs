@@ -32,7 +32,7 @@ pub(crate) fn location(project: &Project, search_match: &SearchMatch, cx: &App) 
     format!(
         "{}:{}",
         full_path.display(project.path_style(cx)),
-        search_match.line_number
+        search_match.current_line_number(cx)
     )
 }
 

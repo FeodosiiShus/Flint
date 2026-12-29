@@ -91,7 +91,6 @@ use settings::{
 use smallvec::{SmallVec, smallvec};
 use std::{
     any::TypeId,
-    borrow::Cow,
     cell::Cell,
     cmp::{self, Ordering},
     fmt::{self, Write},
@@ -2601,15 +2600,12 @@ impl EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Arc<HashMap<MultiBufferRow, LineNumberLayout>> {
-        let include_line_numbers = gutter
-            .snapshot
-            .show_line_numbers
-            .unwrap_or_else(|| EditorSettings::get_global(cx).gutter.line_numbers);
-        if !include_line_numbers {
+        if !gutter.shows_line_numbers(cx) {
             return Arc::default();
         }
 
         let relative = self.editor.read(cx).relative_line_numbers(cx);
+        let expand_buttons = !self.editor.read(cx).disable_expand_excerpt_buttons;
 
         let relative_line_numbers_enabled = relative.enabled();
         let relative_rows = if relative_line_numbers_enabled
@@ -2638,11 +2634,12 @@ impl EditorElement {
                     row_info.buffer_row? + 1
                 };
                 let relative_number = relative_rows.get(&display_row);
-                if !(relative_line_numbers_enabled && relative_number.is_some())
+                if (!(relative_line_numbers_enabled && relative_number.is_some())
                     && !gutter.snapshot.number_deleted_lines
                     && row_info
                         .diff_status
-                        .is_some_and(|status| status.is_deleted())
+                        .is_some_and(|status| status.is_deleted()))
+                    || gutter.hides_line_number(display_row, expand_buttons)
                 {
                     return None;
                 }
@@ -2994,6 +2991,7 @@ impl EditorElement {
             LineWithInvisibles::from_chunks(
                 chunks,
                 style,
+                &style.display_row_text_styles(snapshot, rows.clone()),
                 MAX_LINE_LEN,
                 rows.len(),
                 &snapshot.mode,
@@ -6904,6 +6902,7 @@ impl LineWithInvisibles {
     fn from_chunks<'a>(
         chunks: impl Iterator<Item = HighlightedChunk<'a>>,
         editor_style: &EditorStyle,
+        row_styles: &[Option<TextStyleRefinement>],
         max_line_len: usize,
         max_line_count: usize,
         editor_mode: &EditorMode,
@@ -7038,11 +7037,8 @@ impl LineWithInvisibles {
                         });
                     }
                     ChunkReplacement::Str(x) => {
-                        let text_style = if let Some(style) = highlighted_chunk.style {
-                            Cow::Owned(text_style.clone().highlight(style))
-                        } else {
-                            Cow::Borrowed(text_style)
-                        };
+                        let text_style =
+                            editor_style.chunk_style(text_style, highlighted_chunk.style);
 
                         let run = TextRun {
                             len: x.len(),
@@ -7121,11 +7117,8 @@ impl LineWithInvisibles {
                     }
 
                     if !line_chunk.is_empty() && !line_exceeded_max_len {
-                        let text_style = if let Some(style) = highlighted_chunk.style {
-                            Cow::Owned(text_style.clone().highlight(style))
-                        } else {
-                            Cow::Borrowed(text_style)
-                        };
+                        let text_style =
+                            editor_style.chunk_style(text_style, highlighted_chunk.style);
 
                         let current_line_len = len + line.len() + pending_inlay_hint.piece.len();
                         if current_line_len + line_chunk.len() > max_line_len {
@@ -7159,7 +7152,7 @@ impl LineWithInvisibles {
                         } else {
                             styles.push(TextRun {
                                 len: line_chunk.len(),
-                                font: text_style.font(),
+                                font: editor_style.row_font(text_style.font(), row_styles, row),
                                 color: text_style.color,
                                 background_color: text_style.background_color,
                                 underline: text_style.underline,
@@ -10527,6 +10520,7 @@ pub fn layout_line(
     LineWithInvisibles::from_chunks(
         chunks,
         style,
+        &style.display_row_text_styles(snapshot, row..row + DisplayRow(1)),
         MAX_LINE_LEN,
         1,
         &snapshot.mode,
@@ -12823,6 +12817,7 @@ mod tests {
                 let layouts = LineWithInvisibles::from_chunks(
                     chunks,
                     &style,
+                    &[],
                     max_line_len,
                     1,
                     &editor_mode,

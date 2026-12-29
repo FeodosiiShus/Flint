@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use gpui::SharedString;
-use language::{BufferSnapshot, Node};
+use language::{BufferSnapshot, CharKind, Node};
 
 const NAME_FIELDS: [&str; 3] = ["name", "pattern", "property"];
 const CONSTRUCTOR_NAME: &str = "constructor";
@@ -181,6 +181,20 @@ pub(crate) fn describe_symbol_at(
         Some(path) if declared_here => describe_declaration(snapshot, word_range, path),
         _ => SymbolDescription::named(name),
     }
+}
+
+pub(crate) fn has_symbol_at(snapshot: &BufferSnapshot, offset: usize) -> bool {
+    let (word_range, kind) = snapshot.surrounding_word(offset, None);
+    if word_range.is_empty() || kind != Some(CharKind::Word) {
+        return false;
+    }
+    let Some(layer) = snapshot.smallest_syntax_layer_containing(word_range.clone()) else {
+        return true;
+    };
+    layer
+        .node()
+        .descendant_for_byte_range(word_range.start, word_range.end)
+        .is_some_and(|node| node.is_named())
 }
 
 fn single_line_name_range(snapshot: &BufferSnapshot, name_range: Range<usize>) -> Range<usize> {

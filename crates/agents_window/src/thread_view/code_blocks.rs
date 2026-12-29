@@ -1,11 +1,11 @@
 //! Diffs, output and code as the conversation, the permission cards and the inspector show them.
 //! What is drawn is prepared once, and of a diff only the lines on screen become elements.
 
-use std::{collections::HashSet, ops::Range, rc::Rc, sync::Arc};
+use std::{cell::OnceCell, collections::HashSet, ops::Range, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyElement, App, ClipboardItem, ElementId, Hsla, IntoElement, Pixels, RenderOnce, SharedString,
-    Window,
+    AnyElement, App, ClipboardItem, ElementId, Entity, Hsla, IntoElement, Pixels, RenderOnce,
+    ScrollHandle, SharedString, Window,
 };
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 use theme::ActiveTheme as _;
@@ -498,7 +498,7 @@ fn hunk_starts(header: &str) -> Option<(usize, usize)> {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct PreparedOutput {
     pub(super) full: SharedString,
-    shown: SharedString,
+    pub(super) shown: SharedString,
     skipped: usize,
 }
 
@@ -616,6 +616,8 @@ struct SelectableText {
     id: SharedString,
     text: SharedString,
     color: Hsla,
+    markdown: Option<Entity<Markdown>>,
+    scroll: Option<Rc<OnceCell<ScrollHandle>>>,
 }
 
 impl SelectableText {
@@ -624,15 +626,30 @@ impl SelectableText {
             id: id.into(),
             text: text.into(),
             color,
+            markdown: None,
+            scroll: None,
         }
+    }
+
+    fn with_markdown(mut self, markdown: Option<Entity<Markdown>>) -> Self {
+        self.markdown = markdown;
+        self
+    }
+
+    fn with_scroll(mut self, scroll: Option<Rc<OnceCell<ScrollHandle>>>) -> Self {
+        self.scroll = scroll;
+        self
     }
 }
 
 impl RenderOnce for SelectableText {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let markdown = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
-            Markdown::new_text(self.text.clone(), cx)
-        });
+        let markdown = match self.markdown {
+            Some(markdown) => markdown,
+            None => window.use_keyed_state(self.id.clone(), cx, |_, cx| {
+                Markdown::new_text(self.text.clone(), cx)
+            }),
+        };
         if markdown.read(cx).source() != &self.text {
             markdown.update(cx, |markdown, cx| markdown.replace(self.text.clone(), cx));
         }
@@ -648,15 +665,21 @@ impl RenderOnce for SelectableText {
         style.paragraph_line_height = AgentText::Code.line_height(cx);
         style.selection_background_color = cx.theme().colors().element_selection_background;
         style.syntax = cx.theme().syntax().clone();
-        div()
-            .w_full()
-            .min_w_0()
-            .child(MarkdownElement::new(markdown, style))
-            .into_any_element()
+        let mut element = MarkdownElement::new(markdown, style);
+        if let Some(handle) = self.scroll.as_ref().and_then(|slot| slot.get()) {
+            element = element.scroll_handle(handle.clone());
+        }
+        div().w_full().min_w_0().child(element).into_any_element()
     }
 }
 
-fn output_lines(id: &SharedString, output: &PreparedOutput, cx: &App) -> Vec<AnyElement> {
+fn output_lines(
+    id: &SharedString,
+    output: &PreparedOutput,
+    markdown: Option<Entity<Markdown>>,
+    scroll: Option<Rc<OnceCell<ScrollHandle>>>,
+    cx: &App,
+) -> Vec<AnyElement> {
     let colors = cx.theme().colors();
     let skipped = (output.skipped > 0)
         .then(|| hidden_note(format!("… {} earlier lines", output.skipped), cx).into_any_element());
@@ -666,11 +689,15 @@ fn output_lines(id: &SharedString, output: &PreparedOutput, cx: &App) -> Vec<Any
         .min_w_0()
         .whitespace_normal()
         .text_color(colors.text_muted)
-        .child(SelectableText::new(
-            format!("{id}-output"),
-            output.shown.clone(),
-            colors.text_muted,
-        ))
+        .child(
+            SelectableText::new(
+                format!("{id}-output"),
+                output.shown.clone(),
+                colors.text_muted,
+            )
+            .with_markdown(markdown)
+            .with_scroll(scroll),
+        )
         .into_any_element();
     skipped.into_iter().chain([shown]).collect()
 }
@@ -678,21 +705,31 @@ fn output_lines(id: &SharedString, output: &PreparedOutput, cx: &App) -> Vec<Any
 pub(super) fn render_output(
     id: impl Into<SharedString>,
     output: &PreparedOutput,
+    markdown: Option<Entity<Markdown>>,
     running: bool,
     scroll: bool,
     cx: &App,
 ) -> AnyElement {
     let id = id.into();
     let scroll_id = id.clone();
+    let handle_slot = scroll.then(Rc::<OnceCell<ScrollHandle>>::default);
     let full = output.full.clone();
     let version = output.full.len() + output.skipped;
     let content = output_body(cx)
-        .children(output_lines(&id, output, cx))
+        .children(output_lines(&id, output, markdown, handle_slot.clone(), cx))
         .into_any_element();
     copyable(
         id,
-        scrolled_panel(scroll_id, version, running, content, scroll, cx)
-            .debug_selector(|| "thread-output".into()),
+        scrolled_panel(
+            scroll_id,
+            version,
+            running,
+            content,
+            scroll,
+            handle_slot,
+            cx,
+        )
+        .debug_selector(|| "thread-output".into()),
         move |_| full.to_string(),
         cx,
     )
@@ -705,6 +742,7 @@ fn scrolled_panel(
     running: bool,
     content: AnyElement,
     scroll: bool,
+    handle_slot: Option<Rc<OnceCell<ScrollHandle>>>,
     cx: &App,
 ) -> Div {
     let panel = output_panel(cx);
@@ -714,6 +752,7 @@ fn scrolled_panel(
             version,
             running,
             content,
+            handle_slot,
         })
     } else {
         panel.child(content)
@@ -754,13 +793,13 @@ pub(super) fn render_command(
         })
         .children(
             output
-                .map(|output| output_lines(&id, output, cx))
+                .map(|output| output_lines(&id, output, None, None, cx))
                 .unwrap_or_default(),
         )
         .into_any_element();
     copyable(
         id,
-        scrolled_panel(scroll_id, version, running, content, scroll, cx)
+        scrolled_panel(scroll_id, version, running, content, scroll, None, cx)
             .debug_selector(|| selector.into()),
         move |_| copied.to_string(),
         cx,

@@ -193,4 +193,6 @@ impl Render for UsagesHint {
 }
 
 #[cfg(test)]
+mod goto_definition_fallback_tests;
+#[cfg(test)]
 mod test_support;

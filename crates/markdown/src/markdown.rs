@@ -15,6 +15,7 @@ mod heading;
 pub mod html;
 mod image_fallback;
 pub mod link_opener;
+mod list_marker;
 pub mod parser;
 mod path_range;
 mod reading;
@@ -323,7 +324,10 @@ impl Markdown {
             source,
             language_registry,
             fallback_code_block_language,
-            MarkdownOptions::default(),
+            MarkdownOptions {
+                parse_heading_slugs: true,
+                ..Default::default()
+            },
             cx,
         )
     }
@@ -2501,7 +2505,7 @@ impl Element for MarkdownElement {
                                     self.style.paragraph_spacing,
                                 )
                             });
-                            builder.push_list(*bullet_index);
+                            builder.push_list(*bullet_index, &parsed_markdown.events[index..]);
                             let list = div().when(is_top_level && reading.is_none(), |this| {
                                 this.mb(self.style.list_spacing)
                             });
@@ -2565,32 +2569,15 @@ impl Element for MarkdownElement {
                                     checkbox
                                 }
                             } else if let Some(bullet_index) = builder.next_bullet_index() {
-                                if let Some(reading) = reading {
-                                    let width = if bullet_index >= 100 {
-                                        reading.list_wide_marker_width
-                                    } else {
-                                        reading.list_marker_width
-                                    };
-                                    div()
-                                        .w(width)
-                                        .flex_none()
-                                        .text_color(marker_color)
-                                        .child(format!("{}.", bullet_index))
-                                        .into_any_element()
-                                } else {
-                                    let mut marker = div().debug_selector(move || {
-                                        format!("markdown-list-marker-{marker_start}")
-                                    });
-                                    if let Some(width) = marker_width {
-                                        marker = marker.w(width).flex_none();
-                                    }
-                                    if let Some(color) = marker_style_color {
-                                        marker = marker.text_color(color);
-                                    }
-                                    marker
-                                        .child(format!("{}.", bullet_index))
-                                        .into_any_element()
-                                }
+                                list_marker::numbered(
+                                    bullet_index,
+                                    builder.list_last_bullet_number(),
+                                    marker_start,
+                                    reading.map(|reading| (reading, marker_color)),
+                                    &self.style,
+                                    &builder.text_style(),
+                                    window,
+                                )
                             } else {
                                 let is_nested = builder.list_stack.len() >= 2;
                                 let mark = if reading.is_none()
@@ -3336,6 +3323,7 @@ struct CodePadding {
 
 struct ListStackEntry {
     bullet_index: Option<u64>,
+    last_bullet_number: Option<u64>,
     item_count: usize,
     item_block_count: usize,
 }
@@ -3526,9 +3514,12 @@ impl MarkdownElementBuilder {
         self.append_child(div);
     }
 
-    fn push_list(&mut self, bullet_index: Option<u64>) {
+    fn push_list(&mut self, bullet_index: Option<u64>, events: &[(Range<usize>, MarkdownEvent)]) {
+        let last_bullet_number =
+            bullet_index.map(|start| list_marker::last_bullet_number(start, events));
         self.list_stack.push(ListStackEntry {
             bullet_index,
+            last_bullet_number,
             item_count: 0,
             item_block_count: 0,
         });
@@ -3550,6 +3541,12 @@ impl MarkdownElementBuilder {
             *item_index += 1;
             Some(*item_index - 1)
         })
+    }
+
+    fn list_last_bullet_number(&self) -> Option<u64> {
+        self.list_stack
+            .last()
+            .and_then(|entry| entry.last_bullet_number)
     }
 
     fn pop_list(&mut self) {

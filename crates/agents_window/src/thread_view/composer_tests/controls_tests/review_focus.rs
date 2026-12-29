@@ -116,3 +116,24 @@ async fn closing_a_file_keeps_the_keyboard_in_the_review_panel(cx: &mut TestAppC
         "the filter still has the keyboard"
     );
 }
+
+#[gpui::test]
+async fn hiding_the_review_panel_leaves_the_focus_outside_of_it_alone(cx: &mut TestAppContext) {
+    let (view, cx) = open_review(1600., cx).await;
+    focus_transcript(cx);
+    let transcript_is_focused = |cx: &mut VisualTestContext| {
+        view.update_in(cx, |view, window, _| {
+            view.transcript_focus.is_focused(window)
+        })
+    };
+    assert!(transcript_is_focused(cx));
+    cx.simulate_keystrokes("cmd-shift-r");
+    settle_motion(cx);
+    assert!(transcript_is_focused(cx));
+    cx.simulate_input("typed");
+    assert_eq!(
+        composer_text(&view, cx),
+        "typed",
+        "what is typed in the transcript goes to the message"
+    );
+}

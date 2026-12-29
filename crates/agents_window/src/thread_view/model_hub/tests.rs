@@ -21,6 +21,8 @@ use crate::{
     usage::{UsageEnvironment, UsageMonitor, UsageSources, tests::FakeCommands},
 };
 
+mod claude_chooser_commands;
+
 const OPUS: &str = "anthropic/claude-opus-5";
 const SONNET: &str = "anthropic/claude-sonnet-5";
 const CODEX: &str = "openai-codex/gpt-5.6";
@@ -896,9 +898,13 @@ async fn other_choosers_open_from_their_commands(cx: &mut TestAppContext) {
 
     run_command("/agents", cx);
     assert_eq!(tab(&view, cx), Some(OmpTab::Agents));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
     run_command("/extensions", cx);
     assert_eq!(tab(&view, cx), Some(OmpTab::Extensions));
     assert!(prompt_texts(&launcher).is_empty());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
 
     run_command("/effort", cx);
     draw_next_frames(cx);
@@ -929,14 +935,14 @@ async fn the_model_command_of_another_agent_opens_its_model_menu(cx: &mut TestAp
 }
 
 #[gpui::test]
-async fn an_agents_own_model_command_is_sent_to_it(cx: &mut TestAppContext) {
+async fn an_agents_own_model_command_with_a_value_is_sent_to_it(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(&["model"]);
     let cli = HubCli::new(None);
     let (_view, cx) = open(Harness::ClaudeCode, &launcher, &cli, &app_state, cx);
-    run_command("/model", cx);
+    run_command("/model opus", cx);
 
-    assert_eq!(prompt_texts(&launcher), ["/model"]);
+    assert_eq!(prompt_texts(&launcher), ["/model opus"]);
 }
 
 #[test]

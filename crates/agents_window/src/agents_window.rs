@@ -103,7 +103,7 @@ use thread_view::attachments::{
     Attachment, Incoming, PastedImage, append_written, attach, hide_image_markers,
     images_still_marked, insert_written, written_attachments,
 };
-use thread_view::composer::ComposerDraft;
+use thread_view::composer::{ComposerDraft, keyword_paint};
 use thread_view::model_picker::{ModelPickerDelegate, ModelsProblem, OnPick, model_button_label};
 use usage::{CommandRunner, SystemCommandRunner, UsageEnvironment, UsageMonitor, UsageSources};
 use worktree::{CheckoutChoice, FolderWorktreeFormBackend};
@@ -1888,13 +1888,7 @@ impl AgentsWindow {
 
     /// Paints the words the selected harness acts on in the task box, as its session will.
     fn paint_prompt_keywords(&mut self, cx: &mut Context<Self>) {
-        let previous_stops = std::mem::take(&mut self.prompt_keyword_stops);
-        self.prompt_keyword_stops = thread_view::paint_keywords(
-            &self.prompt_editor,
-            self.selected_harness,
-            previous_stops,
-            cx,
-        );
+        keyword_paint::paint_prompt_keywords(self, cx);
     }
 
     fn agent_command(&self, harness: Harness) -> Option<&AgentCommand> {
@@ -6170,6 +6164,7 @@ impl AgentsWindow {
             let page = v_flex().size_full().into_any_element();
             return ui::outlined_island(page, cx).into_any_element();
         }
+        keyword_paint::editor_rendered(&self.prompt_editor, self.selected_harness, cx);
         let start_page = self.render_composer(window, cx).into_any_element();
         ui::outlined_island(start_page, cx).into_any_element()
     }

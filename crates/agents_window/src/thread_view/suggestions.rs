@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use command_options::{command_argument_suggestions, command_suggestion};
 use editor::{Editor, MultiBufferOffset};
 use gpui::{
     AnyElement, AnyWindowHandle, App, Context, Entity, Focusable as _, Pixels, ScrollStrategy,
@@ -29,6 +30,8 @@ use crate::{
         mentions::{self, FileIndex},
     },
 };
+
+mod command_options;
 
 /// Typing faster than this searches once, for the last query.
 pub(crate) const MENTION_SEARCH_DELAY: Duration = Duration::from_millis(40);
@@ -61,6 +64,8 @@ pub(crate) enum SuggestionKind {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Suggestion {
     Command(SlashCommand),
+    CommandOption(SharedString),
+    CommandHint(SlashCommand),
     File {
         path: SharedString,
         positions: Vec<usize>,
@@ -300,7 +305,10 @@ pub(crate) trait Completes: Sized + 'static {
                     SuggestionKind::Commands,
                     0..text.len(),
                     text.clone(),
-                    commands.into_iter().map(Suggestion::Command).collect(),
+                    commands
+                        .into_iter()
+                        .map(|command| command_suggestion(harness, command))
+                        .collect(),
                 )
             })
         } else if let Some((range, typed)) = command_before_text(&text, cursor, &commands) {
@@ -310,7 +318,10 @@ pub(crate) trait Completes: Sized + 'static {
                     SuggestionKind::Commands,
                     range,
                     typed.to_string(),
-                    commands.into_iter().map(Suggestion::Command).collect(),
+                    commands
+                        .into_iter()
+                        .map(|command| command_suggestion(harness, command))
+                        .collect(),
                 )
             })
         } else if let Some((range, query)) = mentions::query_at(&text, cursor, '@') {
@@ -364,6 +375,10 @@ pub(crate) trait Completes: Sized + 'static {
         {
             let models = model_tags(self.completion_models(cx), &query);
             (!models.is_empty()).then(|| found(SuggestionKind::Models, range, query, models))
+        } else if let Some((range, query, items)) =
+            command_argument_suggestions(&text, cursor, &commands, harness)
+        {
+            Some(found(SuggestionKind::Commands, range, query, items))
         } else {
             None
         };
@@ -558,6 +573,9 @@ pub(crate) trait Completes: Sized + 'static {
         let Some(suggestions) = completion.suggestions.as_mut() else {
             return false;
         };
+        if matches!(suggestions.items.as_slice(), [Suggestion::CommandHint(_)]) {
+            return false;
+        }
         suggestions.selected =
             stepped_selection(suggestions.selected, step, suggestions.items.len());
         suggestions.moved = true;
@@ -581,6 +599,13 @@ pub(crate) trait Completes: Sized + 'static {
                             .to_lowercase()
                             .starts_with(&suggestions.query.to_lowercase()))
             }
+            Some(Suggestion::CommandOption(value)) => {
+                let option = value.to_lowercase();
+                let typed =
+                    !suggestions.query.is_empty() && option.contains(suggestions.query.as_str());
+                option != suggestions.query && (suggestions.moved || typed)
+            }
+            Some(Suggestion::CommandHint(_)) => false,
             Some(Suggestion::File { .. } | Suggestion::Model { .. }) => true,
             None => false,
         }
@@ -611,6 +636,14 @@ pub(crate) trait Completes: Sized + 'static {
     }
 
     fn choose_suggestion(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Suggestion::CommandHint(_)) = self
+            .completion()
+            .suggestions
+            .as_ref()
+            .and_then(|suggestions| suggestions.items.get(index))
+        {
+            return;
+        }
         self.accept_suggestion(index, window, cx);
         self.after_choosing(window, cx);
     }
@@ -623,6 +656,11 @@ pub(crate) trait Completes: Sized + 'static {
             self.completion_mut().suggestions = Some(suggestions);
             return;
         };
+        if matches!(item, Suggestion::CommandHint(_)) {
+            self.completion_mut().suggestions = Some(suggestions);
+            return;
+        }
+        let accepted_command = matches!(item, Suggestion::Command(_));
         let replacement = suggestion_text(item);
         let range = suggestions.range;
         let cursor = MultiBufferOffset(range.start + replacement.len());
@@ -642,6 +680,9 @@ pub(crate) trait Completes: Sized + 'static {
         });
         // The edit opened no new list, and the one just used stays closed.
         self.completion_mut().suggestions = None;
+        if accepted_command {
+            self.update_suggestions(cx);
+        }
         window.focus(&self.completion_editor().focus_handle(cx), cx);
         cx.notify();
     }
@@ -829,11 +870,17 @@ fn render_suggestion<T: Completes>(
         Option<SharedString>,
         Option<SharedString>,
     ) = match item {
-        Suggestion::Command(command) => (
+        Suggestion::Command(command) | Suggestion::CommandHint(command) => (
             IconName::Terminal,
             Label::new(command.invocation()).into_any_element(),
             Some(command.description.clone()).filter(|description| !description.is_empty()),
             command.hint.clone(),
+        ),
+        Suggestion::CommandOption(value) => (
+            IconName::Terminal,
+            Label::new(value.clone()).into_any_element(),
+            None,
+            None,
         ),
         Suggestion::File { path, positions } => {
             let label = HighlightedLabel::new(path.clone(), positions.clone()).truncate_middle();
@@ -912,6 +959,8 @@ pub(crate) fn stepped_selection(selected: usize, step: isize, count: usize) -> u
 pub(crate) fn suggestion_text(item: &Suggestion) -> String {
     match item {
         Suggestion::Command(command) => format!("{} ", command.invocation()),
+        Suggestion::CommandOption(value) => format!("{value} "),
+        Suggestion::CommandHint(command) => command.invocation(),
         Suggestion::File { path, .. } => mentions::mention_text(path),
         Suggestion::Model { value, .. } => format!("^{value} "),
     }

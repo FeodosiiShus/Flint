@@ -1,5 +1,7 @@
 //! The page that starts a session: the agent, the task, the folder and where it works.
 
+mod prompt_field;
+
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
@@ -646,6 +648,7 @@ impl AgentsWindow {
                     cx.stop_propagation();
                 }
             }))
+            .capture_action(cx.listener(Self::newline_in_prompt))
             .children(
                 attached_images_strip(&self.prompt_images, &self.prompt_editor, cx)
                     .map(|strip| strip.px(px(12.)).pt(px(12.))),

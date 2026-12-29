@@ -12,30 +12,80 @@ use ui_input::{ErasedEditorEvent, InputField};
 use workspace::ModalView;
 
 use crate::branch_operations::{BranchContext, error_notice};
+use crate::merge_tool::conflict_resolution::labels::short_hash;
 
 const TAG_NAME_LABEL: &str = "Enter the name of new tag";
 const OK_LABEL: &str = "OK";
 const CANCEL_LABEL: &str = "Cancel";
+const TITLE_PREFIX: &str = "Create New Tag On";
+const INVALID_TAG_CHARACTERS: &str = "~^:?*[\\";
 
-fn dialog_title(reference: &str) -> String {
-    format!("Create New Tag On {reference}")
+fn dialog_title(reference: &str, subject: Option<&str>) -> String {
+    let short_reference = short_hash(reference);
+    match subject.map(str::trim).filter(|subject| !subject.is_empty()) {
+        Some(subject) => format!("{TITLE_PREFIX} {short_reference} {subject}"),
+        None => format!("{TITLE_PREFIX} {short_reference}"),
+    }
 }
 
-fn is_valid_tag_name(name: &str) -> bool {
-    !name.is_empty() && !name.chars().any(char::is_whitespace)
+fn tag_name_problem(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return Some("Enter a name for the new tag".to_string());
+    }
+    if name.starts_with('-') {
+        return Some("A tag name cannot start with '-'".to_string());
+    }
+    if name == "HEAD" {
+        return Some("HEAD is a reserved tag name".to_string());
+    }
+    if name.chars().any(char::is_whitespace) {
+        return Some("A tag name cannot contain whitespace".to_string());
+    }
+    if let Some(character) = name.chars().find(|character| {
+        character.is_ascii_control() || INVALID_TAG_CHARACTERS.contains(*character)
+    }) {
+        return Some(format!("A tag name cannot contain '{character}'"));
+    }
+    if name.contains("..") {
+        return Some("A tag name cannot contain '..'".to_string());
+    }
+    if name.contains("@{") {
+        return Some("A tag name cannot contain '@{'".to_string());
+    }
+    if name.starts_with('/') || name.ends_with('/') || name.contains("//") {
+        return Some("A tag name cannot start or end with '/' or contain '//'".to_string());
+    }
+    if name.ends_with('.') {
+        return Some("A tag name cannot end with '.'".to_string());
+    }
+    if name
+        .split('/')
+        .any(|component| component.starts_with('.') || component.ends_with(".lock"))
+    {
+        return Some(
+            "A tag name cannot have a part starting with '.' or ending with '.lock'".to_string(),
+        );
+    }
+    None
 }
 
-pub(super) fn open(context: BranchContext, commit: Oid, window: &mut Window, cx: &mut App) {
+pub(super) fn open(
+    context: BranchContext,
+    commit: Oid,
+    subject: Option<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let dialog_context = context.clone();
     context.open_modal(window, cx, move |window, cx| {
-        NewTagDialog::new(dialog_context, commit, window, cx)
+        NewTagDialog::new(dialog_context, commit, subject, window, cx)
     });
 }
 
-struct NewTagDialog {
+pub(crate) struct NewTagDialog {
     context: BranchContext,
     reference: String,
-    title: SharedString,
+    pub(crate) title: SharedString,
     input: Entity<InputField>,
     _editor_subscription: Subscription,
 }
@@ -44,17 +94,24 @@ impl NewTagDialog {
     fn new(
         context: BranchContext,
         commit: Oid,
+        subject: Option<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let reference = commit.to_string();
+        let title: SharedString = dialog_title(&reference, subject.as_deref()).into();
         let input = cx.new(|cx| InputField::new(window, cx, "").label(TAG_NAME_LABEL));
         let dialog = cx.entity().downgrade();
         let editor = input.read(cx).editor().clone();
         let editor_subscription = editor.subscribe(
             Box::new(move |event, _window, cx| {
                 if event == ErasedEditorEvent::BufferEdited {
-                    dialog.update(cx, |_, cx| cx.notify()).ok();
+                    dialog
+                        .update(cx, |this, cx| {
+                            this.refresh_error(cx);
+                            cx.notify();
+                        })
+                        .ok();
                 }
             }),
             window,
@@ -62,11 +119,22 @@ impl NewTagDialog {
         );
         Self {
             context,
-            title: dialog_title(&reference).into(),
+            title,
             reference,
             input,
             _editor_subscription: editor_subscription,
         }
+    }
+
+    fn refresh_error(&mut self, cx: &mut Context<Self>) {
+        let name = self.tag_name(cx);
+        let error = if name.is_empty() {
+            None
+        } else {
+            tag_name_problem(&name)
+        };
+        self.input
+            .update(cx, |input, cx| input.set_error(error, cx));
     }
 
     fn tag_name(&self, cx: &App) -> String {
@@ -83,7 +151,7 @@ impl NewTagDialog {
 
     fn submit(&mut self, cx: &mut Context<Self>) {
         let name = self.tag_name(cx);
-        if !is_valid_tag_name(&name) {
+        if tag_name_problem(&name).is_some() {
             return;
         }
         cx.emit(DismissEvent);
@@ -120,7 +188,7 @@ impl Focusable for NewTagDialog {
 
 impl Render for NewTagDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let can_confirm = is_valid_tag_name(&self.tag_name(cx));
+        let can_confirm = tag_name_problem(&self.tag_name(cx)).is_none();
         v_flex()
             .key_context("NewTagDialog")
             .on_action(cx.listener(Self::cancel))
@@ -174,18 +242,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tag_names_must_be_non_empty_and_free_of_whitespace() {
-        assert!(is_valid_tag_name("v1.0.0"));
-        assert!(!is_valid_tag_name(""));
-        assert!(!is_valid_tag_name("release 1"));
-        assert!(!is_valid_tag_name("v1\t"));
+    fn tag_names_follow_git_ref_name_rules() {
+        assert_eq!(tag_name_problem("v1.0.0"), None);
+        assert_eq!(tag_name_problem("refs/tags/x"), None);
+        assert_eq!(tag_name_problem("head"), None);
+        assert_eq!(
+            tag_name_problem("-v1").as_deref(),
+            Some("A tag name cannot start with '-'")
+        );
+        assert_eq!(
+            tag_name_problem("HEAD").as_deref(),
+            Some("HEAD is a reserved tag name")
+        );
+        assert!(tag_name_problem("").is_some());
+        assert!(tag_name_problem("release 1").is_some());
+        assert!(tag_name_problem("v1\t").is_some());
+        assert!(tag_name_problem("a..b").is_some());
+        assert!(tag_name_problem("a/.b").is_some());
+        assert!(tag_name_problem("a.lock/b").is_some());
+        assert!(tag_name_problem("a.").is_some());
+        assert!(tag_name_problem("a~b").is_some());
+        assert!(tag_name_problem("a@{b").is_some());
     }
 
     #[test]
-    fn dialog_title_names_the_full_reference() {
+    fn dialog_title_uses_the_short_hash_and_optional_subject() {
+        let reference = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(dialog_title(reference, None), "Create New Tag On 01234567");
         assert_eq!(
-            dialog_title("0123456789abcdef0123456789abcdef01234567"),
-            "Create New Tag On 0123456789abcdef0123456789abcdef01234567"
+            dialog_title(reference, Some("Add feature")),
+            "Create New Tag On 01234567 Add feature"
+        );
+        assert_eq!(
+            dialog_title(reference, Some("   ")),
+            "Create New Tag On 01234567"
         );
     }
 }

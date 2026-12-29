@@ -100,6 +100,7 @@ Flint looks for Ghostty when it starts. The built-in terminal is still there: `t
 
 To replace text, or to search with a regular expression or file filters, use `pane: deploy search` from the command palette.
 
+- A text result starts at the beginning of its line when the row has room, and shortens the start only to keep the match visible in a narrow row.
 - A folder name in the exclude filter, such as `generated`, leaves out every folder with that name, however deep it is.
 - With a regular expression, `$1` or `${name}` in the replacement stands for a group of the pattern: `$1rem` turns `10px` into `10rem` for the pattern `(\d+)px`. A reference to a group that the pattern doesn't have stays as you typed it. `$$` is always a dollar sign.
 - Replacing skips matches whose text changed after the search, for example because an agent edited the file, and tells you how many it skipped. Search again to include the new text.

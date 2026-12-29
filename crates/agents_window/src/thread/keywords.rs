@@ -22,14 +22,14 @@ pub struct KeywordLetter {
     pub stop: usize,
 }
 
-struct OmpKeyword {
-    word: &'static str,
-    hue: (f32, f32),
-    lightness: (f32, f32),
+pub(crate) struct OmpKeyword {
+    pub(crate) word: &'static str,
+    pub(crate) hue: (f32, f32),
+    pub(crate) lightness: (f32, f32),
 }
 
 /// omp's `MAGIC_KEYWORDS`: each glows with an HSL sweep of its own.
-const OMP_KEYWORDS: [OmpKeyword; 5] = [
+pub(crate) const OMP_KEYWORDS: [OmpKeyword; 5] = [
     OmpKeyword {
         word: "ultrathink",
         hue: (0., 330.),
@@ -56,12 +56,12 @@ const OMP_KEYWORDS: [OmpKeyword; 5] = [
         lightness: (62., 62.),
     },
 ];
-const OMP_STOPS: usize = 14;
-const OMP_SATURATION: f32 = 0.9;
+pub(crate) const OMP_STOPS: usize = 14;
+pub(crate) const OMP_SATURATION: f32 = 0.9;
 
 const CLAUDE_KEYWORDS: [&str; 2] = ["ultrathink", "ultracode"];
 /// Claude Code's rainbow, red to violet.
-const CLAUDE_RAINBOW: [u32; 7] = [
+pub(crate) const CLAUDE_RAINBOW: [u32; 7] = [
     0xeb5f57, 0xf58b57, 0xfac35f, 0x91c882, 0x82aadc, 0x9b82c8, 0xc882b4,
 ];
 

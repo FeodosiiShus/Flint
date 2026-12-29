@@ -1,6 +1,7 @@
 mod actions;
 pub(crate) mod autoscroll;
 pub(crate) mod scroll_amount;
+pub(crate) mod split_state;
 
 use crate::editor_settings::ScrollBeyondLastLine;
 use crate::{

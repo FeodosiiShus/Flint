@@ -15,6 +15,8 @@ use multi_buffer::{MultiBuffer, PathKey};
 use std::{cell::Cell, rc::Rc, time::Duration};
 use util::test::marked_text_ranges;
 
+mod expand_excerpt_line_numbers;
+
 async fn two_excerpt_editor(cx: &mut TestAppContext) -> EditorTestContext {
     init_test(cx, |_| {});
     update_test_editor_settings(cx, &|settings| {

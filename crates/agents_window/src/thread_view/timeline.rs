@@ -34,7 +34,8 @@ use super::{
     TextMetrics,
     attachments::{sent_images, shown_text},
     child_session_view::{OpenedSubagent, SubagentClocks},
-    code_blocks::{MAX_SHOWN_LINES, PreparedOutput, copy_button, copyable, render_output},
+    code_blocks::{copy_button, copyable},
+    composer::keyword_paint::{self, KeywordShimmer},
     file_cards,
     format::format_duration,
     links::{self, LinkMenu, NamedFiles},
@@ -61,6 +62,7 @@ use crate::{
 mod attached;
 mod chevron;
 mod notices;
+mod report;
 mod reveal;
 mod sizes;
 mod status_icon;
@@ -165,6 +167,7 @@ pub(crate) struct Timeline {
     runs: Vec<steps::Run>,
     waited_tools: HashSet<SharedString>,
     pub(super) messages: Vec<Option<UserMessageText>>,
+    report_texts: Vec<Option<Entity<Markdown>>>,
     /// The files of each answer.
     text_files: RefCell<HashMap<EntityId, file_cards::AnswerFiles>>,
     /// The file card under the right click that is being handled, and whether its file is gone.
@@ -185,6 +188,7 @@ pub(crate) struct Timeline {
     pub(super) permission_prompts: Entity<PermissionPrompts>,
     pub(super) tools: ToolCache,
     pub(super) pulses: Pulses,
+    keyword_shimmer: KeywordShimmer,
     pub(super) opened: Option<OpenedSubagent>,
     pub(super) link_menu: Option<LinkMenu>,
     this: WeakEntity<Self>,
@@ -281,6 +285,7 @@ impl Timeline {
             runs: Vec::new(),
             waited_tools: existing_waited_tools,
             messages: Vec::new(),
+            report_texts: Vec::new(),
             text_files: RefCell::default(),
             pressed_file: None,
             stored_tail,
@@ -293,6 +298,7 @@ impl Timeline {
             permission_prompts,
             tools: ToolCache::default(),
             pulses,
+            keyword_shimmer: KeywordShimmer::default(),
             opened: None,
             link_menu: None,
             this: cx.weak_entity(),
@@ -361,8 +367,10 @@ impl Timeline {
         }
         let first = run.rows.clone().find(|row| {
             self.keys.get(*row).is_some_and(|key| {
-                key.as_ref()
-                    .is_some_and(|key| !matches!(key, EntryKey::Notice { .. }))
+                key.as_ref().is_some_and(|key| match key {
+                    EntryKey::Notice { text, .. } => steps::kiro_hooks::is_hook_notice(text),
+                    _ => true,
+                })
             })
         })?;
         self.keys
@@ -487,6 +495,7 @@ impl Timeline {
                 self.list.splice(rows.clone(), 0);
                 self.keys.drain(rows.clone());
                 self.messages.drain(rows.clone());
+                self.report_texts.drain(rows.clone());
                 self.parsed_texts
                     .retain(|_, parsed| !rows.contains(&parsed.row));
                 for parsed in self.parsed_texts.values_mut() {
@@ -613,6 +622,7 @@ impl Timeline {
     fn reset_rows(&mut self, cx: &mut Context<Self>) {
         self.keys.clear();
         self.messages.clear();
+        self.report_texts.clear();
         self.thoughts_started.clear();
         self.messages_sent.clear();
         self.notices_sent.clear();
@@ -640,10 +650,10 @@ impl Timeline {
                     ordinal,
                 })
             }
-            Some(ThreadEntry::Notice {
-                text,
-                kind: NoticeKind::Info,
-            }) if text.starts_with("Background job ") => {
+            Some(ThreadEntry::Notice { text, kind })
+                if steps::kiro_hooks::is_hook_notice(text)
+                    || (*kind == NoticeKind::Info && text.starts_with("Background job ")) =>
+            {
                 let count = self.notices_sent.entry(text.clone()).or_default();
                 let ordinal = *count;
                 *count += 1;
@@ -672,6 +682,7 @@ impl Timeline {
         };
         self.keys.push(key);
         self.messages.push(None);
+        self.report_texts.push(None);
     }
 
     fn forget_missing_entries(&mut self) {
@@ -704,7 +715,25 @@ impl Timeline {
         {
             self.rows_synced += 1;
         }
+        let is_plain_report = report::is_plain_report(
+            self.thread.read(cx).shown_entries(),
+            self.thread.read(cx).harness,
+            row,
+        );
+        if !is_plain_report
+            && self
+                .report_texts
+                .get(row)
+                .and_then(Option::as_ref)
+                .is_some()
+        {
+            self.report_texts[row] = None;
+        }
         let markdown = match self.thread.read(cx).shown_entries().get(row) {
+            Some(ThreadEntry::Assistant { text, .. }) if is_plain_report => {
+                let shown = report::shown_report(text);
+                report::sync_report_markdown(&mut self.report_texts, row, shown, cx)
+            }
             Some(ThreadEntry::Assistant { markdown, .. }) => markdown.clone(),
             Some(ThreadEntry::Thought {
                 text,
@@ -738,7 +767,8 @@ impl Timeline {
                     .and_then(Option::as_ref)
                     .is_none_or(|message| message.markdown.read(cx).source() != shown.as_ref())
                 {
-                    let markdown = cx.new(|cx| Markdown::new_text(shown.clone(), cx));
+                    let markdown =
+                        AgentThread::reply_markdown(shown.clone(), Some(&self.thread), cx);
                     if self.messages.len() <= row {
                         self.messages.resize_with(row + 1, || None);
                     }
@@ -761,6 +791,10 @@ impl Timeline {
                     .map(|message| message.markdown.clone());
                 if let Some(markdown) = markdown {
                     self.watch_parsed(row, &markdown, cx);
+                }
+                let harness = self.thread.read(cx).harness;
+                if !keywords::keyword_letters(harness, shown.as_ref()).is_empty() {
+                    self.keyword_shimmer.request();
                 }
                 return;
             }
@@ -861,7 +895,18 @@ impl Timeline {
 
     /// The Markdown in a row that is still being parsed.
     fn unparsed_texts_of(&self, row: usize, cx: &App) -> Vec<Entity<Markdown>> {
+        let is_plain_report = {
+            let thread = self.thread.read(cx);
+            report::is_plain_report(thread.shown_entries(), thread.harness, row)
+        };
         let mut texts = match self.thread.read(cx).shown_entries().get(row) {
+            Some(ThreadEntry::Assistant { .. }) if is_plain_report => self
+                .report_texts
+                .get(row)
+                .and_then(Option::as_ref)
+                .cloned()
+                .into_iter()
+                .collect(),
             Some(ThreadEntry::Assistant { markdown, .. }) => vec![markdown.clone()],
             Some(ThreadEntry::Thought { .. }) => self
                 .row_key(row)
@@ -900,9 +945,19 @@ impl Timeline {
         let directory = self.thread.read(cx).working_directory().to_path_buf();
         let named_files = self.named_files.clone();
         let named_from = directory.clone();
+        let clicked_markdown = markdown.clone();
         MarkdownElement::new(markdown.clone(), style.clone())
             .on_url_click(move |url, window, cx| {
-                links::follow(&url, &directory, &timeline, window, cx)
+                if let Some(slug) = links::heading_slug(&url) {
+                    let markdown = clicked_markdown.clone();
+                    window.defer(cx, move |_, cx| {
+                        markdown.update(cx, |markdown, cx| {
+                            markdown.scroll_to_heading_when_parsed(slug, cx);
+                        });
+                    });
+                } else {
+                    links::follow(&url, &directory, &timeline, window, cx)
+                }
             })
             .on_code_span_link(move |code, cx| {
                 NamedFiles::link(&named_files, code, &named_from, cx)
@@ -1024,10 +1079,8 @@ impl Timeline {
                     .and_then(Option::as_ref)
                     .map(|message| message.markdown.clone()),
                 ThreadEntry::Assistant { markdown, .. } => {
-                    if thread.harness == Harness::Omp
-                        && crate::thread::omp::is_command_report(entries, row)
-                    {
-                        None
+                    if report::is_plain_report(entries, thread.harness, row) {
+                        self.report_texts.get(row).and_then(Option::as_ref).cloned()
                     } else {
                         Some(markdown.clone())
                     }
@@ -1237,6 +1290,42 @@ impl Timeline {
             .is_some_and(|key| self.is_expanded(&key, false))
     }
 
+    fn show_keyword_animation(&self, index: usize, cx: &mut Context<Self>) {
+        let (harness, shown) = {
+            let thread = self.thread.read(cx);
+            let Some(ThreadEntry::User { text }) = thread.shown_entries().get(index) else {
+                return;
+            };
+            let image_count = thread.shown_images(index).map_or(0, |images| images.len());
+            (thread.harness, shown_text(text.as_ref(), image_count))
+        };
+        if keywords::keyword_letters(harness, shown.as_ref()).is_empty() {
+            return;
+        }
+        let Some(message) = self.messages.get(index).and_then(Option::as_ref) else {
+            return;
+        };
+        if message.is_long && !message.is_open {
+            return;
+        }
+        let weak = cx.weak_entity();
+        cx.defer(move |cx| {
+            weak.update(cx, |this, cx| this.shimmer_visible_keywords(index, cx))
+                .ok();
+        });
+    }
+
+    fn shimmer_visible_keywords(&self, index: usize, cx: &mut Context<Self>) {
+        if self.list.item_is_above_viewport(index) == Some(true)
+            || self.list.item_is_below_viewport(index) == Some(true)
+        {
+            return;
+        }
+        let id = cx.entity_id();
+        let weak = cx.weak_entity();
+        self.keyword_shimmer.show(id, weak, cx);
+    }
+
     fn render_timeline_row(
         &self,
         index: usize,
@@ -1249,6 +1338,7 @@ impl Timeline {
         {
             return div().into_any_element();
         }
+        self.show_keyword_animation(index, cx);
         for markdown in self.unparsed_texts_of(index, cx) {
             markdown.update(cx, |markdown, cx| markdown.parse_before_first_draw(cx));
         }
@@ -1564,6 +1654,19 @@ impl Timeline {
             .into_any_element()
     }
 
+    fn keyword_highlights(
+        &self,
+        harness: Harness,
+        letters: Vec<KeywordLetter>,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        keyword_paint::animated_keyword_highlights(harness, letters, self.keyword_shimmer.phase())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn keyword_shimmer_running(&self) -> bool {
+        self.keyword_shimmer.is_running()
+    }
+
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_entry(
         &self,
@@ -1623,7 +1726,7 @@ impl Timeline {
                             .min_w_0()
                             .child(
                                 self.agent_markdown(&message.markdown, &self.markdown_style, cx)
-                                    .text_highlights(keyword_highlights(letters)),
+                                    .text_highlights(self.keyword_highlights(harness, letters)),
                             )
                             .into_any_element()
                     }
@@ -1634,7 +1737,8 @@ impl Timeline {
                             .w_full()
                             .min_w_0()
                             .child(
-                                StyledText::new(shown).with_highlights(keyword_highlights(letters)),
+                                StyledText::new(shown)
+                                    .with_highlights(self.keyword_highlights(harness, letters)),
                             )
                             .into_any_element()
                     }
@@ -1717,26 +1821,8 @@ impl Timeline {
                     )
                     .into_any_element()
             }
-            ThreadEntry::Assistant { text, .. }
-                if self.thread.read(cx).harness == Harness::Omp
-                    && crate::thread::omp::is_command_report(
-                        self.thread.read(cx).shown_entries(),
-                        index,
-                    ) =>
-            {
-                div()
-                    .w_full()
-                    .child(render_output(
-                        format!("report-{index}"),
-                        &PreparedOutput::new(text.clone().into(), MAX_SHOWN_LINES),
-                        false,
-                        true,
-                        cx,
-                    ))
-                    .into_any_element()
-            }
             ThreadEntry::Assistant { text, markdown } => {
-                self.render_answer(index, text, markdown, cx)
+                self.render_assistant(index, text, markdown, cx)
             }
             ThreadEntry::Thought { text, .. } => self.render_thought_single(index, text, cx),
             ThreadEntry::Tool(tool) => self.render_tool_and_files(index, tool, window, cx),
@@ -1839,6 +1925,7 @@ impl Render for Timeline {
         {
             self.renders += 1;
         }
+        self.keyword_shimmer.frame_begun();
         self.pulses.clear();
         self.permission_prompts.read(cx).forget_places();
         let text_metrics = TextMetrics::current(window, cx);
@@ -2149,6 +2236,7 @@ fn task_style(window: &Window, cx: &App) -> MarkdownStyle {
     style
 }
 
+#[cfg(test)]
 fn keyword_highlights(letters: Vec<KeywordLetter>) -> Vec<(Range<usize>, HighlightStyle)> {
     letters
         .into_iter()

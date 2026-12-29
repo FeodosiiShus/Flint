@@ -501,25 +501,31 @@ pub(super) fn unresolved_conflicts_notice(
                 "{UNRESOLVED_REMAIN_BODY}{}",
                 params.error_notification_additional_description
             ));
-            Some(with_resolve_action(
-                titled(
-                    BranchNotice::warning(message),
-                    &params.error_notification_title,
-                ),
-                &[],
-                SharedString::new_static(RESOLVE_LABEL),
-                resolve,
-            ))
+            Some(
+                with_resolve_action(
+                    titled(
+                        BranchNotice::warning(message),
+                        &params.error_notification_title,
+                    ),
+                    &[],
+                    SharedString::new_static(RESOLVE_LABEL),
+                    resolve,
+                )
+                .tracking_conflicts(),
+            )
         }
-        UnresolvedNotice::Custom(custom) => Some(with_resolve_action(
-            titled(
-                BranchNotice::warning(plain_notification_text(&custom.message)),
-                &custom.title,
-            ),
-            &custom.leading_actions,
-            custom.resolve_label.clone(),
-            resolve,
-        )),
+        UnresolvedNotice::Custom(custom) => Some(
+            with_resolve_action(
+                titled(
+                    BranchNotice::warning(plain_notification_text(&custom.message)),
+                    &custom.title,
+                ),
+                &custom.leading_actions,
+                custom.resolve_label.clone(),
+                resolve,
+            )
+            .tracking_conflicts(),
+        ),
     }
 }
 
@@ -538,6 +544,7 @@ pub(super) fn unresolved_after_notification_notice(
         SharedString::new_static(RESOLVE_LABEL),
         resolve,
     )
+    .tracking_conflicts()
 }
 
 pub(super) fn exception_notice(params: &ConflictParams, error_message: &str) -> BranchNotice {

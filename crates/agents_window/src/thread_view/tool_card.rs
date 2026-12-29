@@ -15,7 +15,7 @@ use super::{
     },
     scroll_wheel,
     timeline::{CardPart, EntryKey, Timeline, tool_detail},
-    tool_body::{PreparedTool, ToolLook, ToolSummary, render_sections, tool_running},
+    tool_body::{PreparedTool, ToolLook, ToolSection, ToolSummary, render_sections, tool_running},
 };
 use crate::{
     design,
@@ -25,6 +25,12 @@ use crate::{
 
 const PLAN_MAX_HEIGHT: Pixels = px(360.);
 const BODY_MAX_HEIGHT: Pixels = px(240.);
+
+fn shows_planned_subagents(sections: &[ToolSection]) -> bool {
+    sections
+        .iter()
+        .any(|section| matches!(section, ToolSection::Subagents(_)))
+}
 
 #[derive(IntoElement)]
 struct VerticalScroll {
@@ -142,7 +148,8 @@ impl Timeline {
             .as_ref()
             .filter(|sections| !sections.is_empty() && prepared.subagents.is_empty());
         // A question says above the box what is in it, unless the box holds just the command.
-        let is_shown_by_box = summary.command;
+        let is_shown_by_box =
+            summary.command || sections.is_some_and(|sections| shows_planned_subagents(sections));
         let body = sections.map(|sections| {
             let content = v_flex()
                 .debug_selector(move || format!("thread-tool-body-{index}"))

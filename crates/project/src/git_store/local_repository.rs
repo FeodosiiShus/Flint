@@ -2,13 +2,17 @@ use std::{path::Path, sync::Arc};
 
 use async_lock::Semaphore;
 use fs::Fs;
-use futures::{FutureExt as _, channel::mpsc, future::Shared};
+use futures::{
+    FutureExt as _,
+    channel::{mpsc, oneshot},
+    future::Shared,
+};
 use git::{
     DOT_GIT,
     console::GitConsoleSink,
     repository::{GitRepository, RepoPath},
 };
-use gpui::{Context, Task, WeakEntity};
+use gpui::{Context, SharedString, Task, WeakEntity};
 use util::{paths::PathStyle, rel_path::RelPath};
 
 use super::{
@@ -29,6 +33,20 @@ pub(super) struct RepositoryLocation {
 }
 
 impl Repository {
+    pub fn default_branch_for_remote(
+        &mut self,
+        remote: String,
+    ) -> oneshot::Receiver<anyhow::Result<Option<SharedString>>> {
+        self.send_job("default_branch", None, move |state, _| async move {
+            match state {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.default_branch_for_remote(&remote).await
+                }
+                RepositoryState::Remote(_) => Ok(None),
+            }
+        })
+    }
+
     pub fn for_folder(
         backend: Arc<dyn GitRepository>,
         work_directory_abs_path: Arc<Path>,

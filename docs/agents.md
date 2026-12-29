@@ -44,7 +44,7 @@ Kiro CLI loads its models from its service, so its list can take some seconds, a
 
 The sidebar lists your sessions, grouped by repository. They are still there after a restart: click one and the end of its conversation shows at once, while its agent loads the rest. A message you send meanwhile goes out when the agent is ready.
 
-A few seconds after the first message, the session gets a short English name that says what it is about. For omp, Claude Code and Codex, Flint asks for it with one small request to a fast model of the same agent, which counts towards your limits. Kiro CLI names its sessions itself. Double-click a session or press `F2` to give it a name of your own, which stays.
+A few seconds after the first message that is not a command, the session gets a short English name that says what it is about. A command, such as `/memory stats`, does not name the session. For omp, Claude Code and Codex, Flint asks for it with one small request to a fast model of the same agent, which counts towards your limits. Kiro CLI names its sessions itself. Double-click a session or press `F2` to give it a name of your own, which stays.
 
 At the right of a session you see how long ago you used it, or a mark: its agent works, waits for your answer or failed. A check mark means that it finished while you were elsewhere. A folded repository shows the mark that needs you most. Point at a session to see its changed lines, worktree and branch. The changed lines add up every file in the Changes tab's chosen range, the same as in the editor's Changes panel: on Uncommitted, the uncommitted files of the folder's Git repository, also ones that you or another session changed, and those of the folder the agent works in, its subagents' worktrees and repositories inside these; on Branch, everything those worktrees changed since their branch left its base, committed or not.
 
@@ -94,7 +94,7 @@ The drop-down shows the mode that is really on. In Kiro CLI, the mode beside YOL
 
 To change the mode, use the drop-down, or `⇧Tab`. A mode of another kind that the agent's own settings turn on, such as `plan` in Claude Code or a permission profile in Codex, is left alone. A session you open again keeps its mode.
 
-When an agent asks, its question appears as a card in the conversation, and the session gets a warning sign in the sidebar until you answer. These modes only allow tools: questions the agent has for you, such as which plan to follow, still wait for your answer. In omp, the agents that a task starts don't ask on their own: allowing the task allows what they do.
+When an agent asks, its question appears as a card in the conversation, and the session gets a warning sign in the sidebar until you answer. These modes only allow tools: questions the agent has for you, such as which plan to follow, still wait for your answer. In omp, the agents that a task starts don't ask on their own: allowing the task allows what they do. The card for an omp task says how many subagents it starts and shows each subagent's name and task.
 
 ## Notifications
 
@@ -114,12 +114,14 @@ When Claude Code or Codex stops because a limit is used up, the conversation say
 
 ## Write messages
 
-- `/` lists the agent's commands and `@` adds a file or a folder. The agent gets a folder as a link, not its contents. Codex also has `$` for skills, omp has `^` for models. `/` also works in front of text you have already typed.
+- `/` lists the agent's commands and `@` adds a file or a folder. The agent gets a folder as a link, not its contents. Codex also has `$` for skills, omp has `^` for models. `/` also works in front of text you have already typed. After you choose a command, its hint stays visible while you type its arguments; when the command takes a fixed list of options, the list offers them filtered by what you type, and Enter or Tab inserts one.
 - `↑` in the first line of the message field brings back your earlier prompts, without their pictures. `↓` in the last line goes the other way, and ends at the text you haven't sent. You can change a prompt you brought back: `↓` still returns to that text. When you send the prompt, the text comes back to the message field.
+- The message field and your sent messages show fenced code blocks, inline code and lists as the agent's answers do. A new line after a closing fence starts at the left edge.
 - The send button says Queue only when the message waits for the turn to end; commands Flint runs itself go out at once. A chosen `/` command replaces the whole first word.
 - The plus button has a menu to attach files of any kind and to go on with a past conversation. For omp it also opens Models, Task agents and Session tree. The rest of omp's commands are under More omp commands, and Kiro's, such as its context, under More Kiro commands. You can also paste files, copied in Finder, or drop them on the message field or the conversation. PNG, JPEG, GIF and WebP pictures go along as images and show above the text, where you can remove them. Any other file is mentioned with its path, and the agent reads it from there.
+- A command that runs only in omp's terminal shows a line above the message field with a button to open it there; the line goes away with your next message or when you switch sessions.
 - Paste a screenshot or a copied picture to attach it. If the agent takes no pictures, the picture stays in the message field with a note, and the message is not sent until you remove it.
-- A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits above the message field until the turn ends. An image always goes with the message you attached it to. You can edit, move or remove a waiting message there, and right-click it to send it at once. Click the conversation and press `Tab` to reach the buttons that move it. While you edit a message, you can paste more pictures into it or remove those it has. An agent's command, such as `/compact`, always waits for the end of the turn, and so does a message with a keyword such as `ultrathink` or `orchestrate`, because the agent acts on keywords only at the start of a turn. If you stop the agent, waiting messages stay there until you send them with the button in their row, also when the agent is started again. A message you type after that goes out before them.
+- A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits above the message field until the turn ends. An image always goes with the message you attached it to. You can edit, move or remove a waiting message there, and right-click it to send it at once. Click the conversation and press `Tab` to reach the buttons that move it. While you edit a message, you can paste more pictures into it or remove those it has. An agent's command, such as `/compact`, always waits for the end of the turn, and so does a message with a keyword such as `ultrathink` or `orchestrate`, because the agent acts on keywords only at the start of a turn. Flint colours these words with slowly moving colours in the message field, on the start page and in sent messages; they stand still while the window is not active or Reduce Motion is on, and sent messages stop shimmering after a moment. If you stop the agent, waiting messages stay there until you send them with the button in their row, also when the agent is started again. A message you type after that goes out before them.
 - If an agent no longer has the session, for example because Claude Code's process ended, Flint loads it again and sends your message once more. If that fails, the session says why and offers Retry.
 - A message you send while the agent waits for an approval refuses that request and tells it what you wrote instead; while it waits for a question that takes a typed answer, your message is the answer. In a question with several fields, Enter goes to the next unanswered one, a single choice takes either an option or your own answer, and the Submit button says how many questions are still unanswered. A typed answer takes files and pictures: use the button beside it, paste, or drop them on the card. A file shows as a chip you can remove, a picture as a thumbnail, and the agent gets their absolute paths, one a line, below what you typed. Pasted pictures are saved in `agent-answer-pictures` in Flint's data folder (`~/Library/Application Support/Flint` on a Mac) when you send the answer, and deleted with the session. Dismissing or stopping a question saves nothing. Numbers, yes-or-no and fixed choices take no files.
 - A command that a panel puts in the message field puts your draft back when you send it or clear the field.
@@ -140,6 +142,8 @@ A goal is a condition the agent keeps working towards across turns. The agent it
 
 Like every command of an agent, `/goal clear` waits for the running turn to end. To stop an agent that works on a goal at once, stop it first. If Codex doesn't offer `/goal`, turn it on with `codex features enable goals`.
 
+When you continue an omp session in its terminal, Flint copies the command you typed to the clipboard: paste it there and press Enter.
+
 ## Choose a model with `/model`
 
 In an omp session, `/model` or `/models`, or Models… in the menu of the plus button, opens a card above the message field. It has two tabs:
@@ -153,7 +157,7 @@ omp 19.8.5 and later don't let subagents think harder than the thread that start
 
 Type to search, move with the arrows, and press `Enter` to take the model or `Esc` to close. `←` and `→` change the provider while the search field is empty, and `Tab` switches between the two tabs.
 
-With a model name, such as `/model opus`, the command goes to omp. In sessions of the other agents, `/model` opens the model menu under the message field, unless the agent has a command of that name.
+With a model name, such as `/model opus`, the command goes to omp. In sessions of the other agents, `/model` and `/effort` without a value open the model and effort menus under the message field, even when the agent has commands of those names; with a value they go to the agent.
 
 In omp, these commands without anything after them open what Flint has for them:
 
@@ -163,6 +167,8 @@ In omp, these commands without anything after them open what Flint has for them:
 | `/extensions` | Extensions      |
 | `/tree`       | Session tree    |
 | `/effort`     | The effort menu |
+
+An open panel of omp or Kiro takes the keyboard: `←` and `→` move between its tabs, `↑` and `↓` move through its entries, `Enter` uses the selected entry, and `Esc` closes the panel and returns the keyboard to the message field. Kiro opens its panels with `/context`, `/mcp`, `/tools`, `/hooks`, `/prompts`, `/knowledge` and `/rewind`.
 
 ## Follow the work
 
@@ -174,7 +180,7 @@ Above the message field you see what the session is busy with: how long the agen
 
 Outside a Git repository there is no list of changed files; the steps in the conversation still show each edit. A file that an agent changes in a folder Flint does not follow is not listed.
 
-In the conversation, the commands, reads, searches and thoughts between two answers are one line, such as "Read 1 file, ran 2 commands". Click it to see each step, and a step to see the whole command and its output. While the agent works, the line names the step that runs now. Changed files have a line of their own, a step that failed is counted in red, and a question is always in sight. A command that Flint can't put into words is shown as it is. A step that you stopped or didn't allow says Stopped or Denied. Pictures that a step returned, such as screenshots, are there too. A click on the name of the file opens it at the line that the agent worked on. The line under the message field names the folder and the branch that is checked out there now.
+In the conversation, the commands, reads, searches and thoughts between two answers are one line, such as "Read 1 file, ran 2 commands". A step that stands alone names what it did: a command as "Ran `git status`", a search by its words, a page by its address and another tool by its name. Click it to see each step, and a step to see the whole command and its output. While the agent works, the line names the step that runs now. Changed files have a line of their own, a step that failed is counted in red, and a question is always in sight. A command that Flint can't put into words is shown as it is. A step that you stopped or didn't allow says Stopped or Denied. Pictures that a step returned, such as screenshots, are there too. A click on the name of the file opens it at the line that the agent worked on. The line under the message field names the folder and the branch that is checked out there now. Kiro CLI hooks stay inside the step line they run with; only a hook that failed or blocked a step is named on the line without opening it. Hooks that run on their own are a line such as "Ran 2 hooks"; click it to see each hook and its status.
 
 When the agent goes to work in another worktree or folder, that line, the tooltip of the title and the tooltip in the sidebar name that one and its branch, until the agent comes back. Point at the folder under the message field to see its full path. The session stays in its project in the sidebar. The file tree, the files opened from it, the Changes panel and the files `@` offers follow the session to that folder, and Changes names files relative to it. Flint goes by what the agent reports and by the files it changes, so how soon it shows depends on the agent:
 
@@ -193,7 +199,7 @@ When the connection drops or the model's servers are overloaded, Claude Code, Co
 
 Work that goes on in the background is shown in its step and above the message field, with a Stop button where the agent lets Flint stop it; a message you send meanwhile gets a new answer at once, and in omp the conversation says when that answer waits for the background work. Pictures you sent stay with their messages when you open the conversation again.
 
-A path in an answer, such as `src/main.rs:12`, is a link if the file exists: click it to open the file at that line in the editor, which opens the session's folder as a project.
+A path in an answer, such as `src/main.rs:12` or `package.json`, is a link if the file exists: click it to open the file at that line in the editor, which opens the session's folder as a project. A link to a heading in the same answer, such as `[Tables](#tables)`, scrolls the conversation to that heading.
 
 A click on a web or mail link from the agent asks what to do: **Open in Browser**, which `Enter` picks, or **Copy Link**. `Esc` or a click elsewhere closes the menu. A right click on the link offers both too.
 

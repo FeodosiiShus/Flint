@@ -180,7 +180,7 @@ impl MarkdownElement {
         } else {
             div().pl(self.style.list_indent)
         };
-        builder.push_list(None);
+        builder.push_list(None, &[]);
         builder.push_div(list_div, &list.source_range, markdown_end);
 
         for list_item in &list.items {
