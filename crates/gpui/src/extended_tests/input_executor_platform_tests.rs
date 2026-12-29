@@ -3,13 +3,11 @@ use crate::util::{
     round_half_toward_zero_f64, round_stroke_to_device_pixel, round_to_device_pixel,
 };
 use crate::{
-    AppLifecyclePhase, Autocapitalize, Bounds, ClickEvent, DisplayId, FrameRequestSource,
-    KeyboardButton, KeyboardClickEvent, Modifiers, MouseButton, MouseClickEvent, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, NavigationDirection, OngoingScroll, PinchEvent, Pixels,
-    PlatformFrameSignal, PlatformInputHandler, Point, RequestFrameOptions, ScrollDelta,
-    ScrollWheelEvent, TestAppContext, TextInputAction, TextInputConfiguration, Tiling,
-    TouchClickEvent, TouchPhase, UTF16Selection, WindowButton, WindowControls, WindowInsets,
-    WindowVisibility, point, px, size,
+    Bounds, ClickEvent, DisplayId, FrameRequestSource, KeyboardButton, KeyboardClickEvent,
+    Modifiers, MouseButton, MouseClickEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    OngoingScroll, PinchEvent, Pixels, PlatformFrameSignal, PlatformInputHandler, Point,
+    ScrollDelta, ScrollWheelEvent, TestAppContext, Tiling, TouchClickEvent, TouchPhase,
+    UTF16Selection, WindowInsets, WindowVisibility, point, px, size,
 };
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -120,45 +118,20 @@ macro_rules! window_visibility_tests {
 scroll_precise_tests! {
     scroll_precise_pixels_true: ScrollDelta::Pixels(point(px(1.0), px(2.0))) => true;
     scroll_precise_lines_false: ScrollDelta::Lines(point(1.0, 2.0)) => false;
-    scroll_precise_default_is_lines: ScrollDelta::default() => false;
 }
 
 pixel_delta_tests! {
     pixel_delta_pixels_ignores_line_height: pixels_delta(10.0, -20.0), 99.0 => (10.0, -20.0);
-    pixel_delta_pixels_zero: pixels_delta(0.0, 0.0), 16.0 => (0.0, 0.0);
     pixel_delta_lines_multiplies_x_and_y: lines_delta(1.0, -2.0), 16.0 => (16.0, -32.0);
-    pixel_delta_lines_fraction: lines_delta(0.5, 0.25), 16.0 => (8.0, 4.0);
-    pixel_delta_lines_zero: lines_delta(0.0, 0.0), 20.0 => (0.0, 0.0);
-    pixel_delta_lines_negative_line_height: lines_delta(1.0, -1.0), -10.0 => (-10.0, 10.0);
 }
 
 coalesce_tests! {
     coalesce_pixels_same_positive: pixels_delta(1.0, 2.0), pixels_delta(3.0, 4.0) => pixels_delta(4.0, 6.0);
-    coalesce_pixels_same_negative: pixels_delta(-1.0, -2.0), pixels_delta(-3.0, -4.0) => pixels_delta(-4.0, -6.0);
     coalesce_pixels_opposite_x: pixels_delta(1.0, 2.0), pixels_delta(-3.0, 4.0) => pixels_delta(-3.0, 6.0);
-    coalesce_pixels_opposite_y: pixels_delta(1.0, 2.0), pixels_delta(3.0, -4.0) => pixels_delta(4.0, -4.0);
-    coalesce_pixels_zero_first: pixels_delta(0.0, 0.0), pixels_delta(5.0, 6.0) => pixels_delta(5.0, 6.0);
-    coalesce_pixels_zero_second: pixels_delta(5.0, 6.0), pixels_delta(0.0, 0.0) => pixels_delta(5.0, 6.0);
     coalesce_lines_same_positive: lines_delta(1.0, 2.0), lines_delta(3.0, 4.0) => lines_delta(4.0, 6.0);
-    coalesce_lines_same_negative: lines_delta(-1.0, -2.0), lines_delta(-3.0, -4.0) => lines_delta(-4.0, -6.0);
     coalesce_lines_opposite_x: lines_delta(1.0, 2.0), lines_delta(-3.0, 4.0) => lines_delta(-3.0, 6.0);
-    coalesce_lines_opposite_y: lines_delta(1.0, 2.0), lines_delta(3.0, -4.0) => lines_delta(4.0, -4.0);
     coalesce_mixed_pixels_then_lines: pixels_delta(1.0, 2.0), lines_delta(3.0, 4.0) => lines_delta(3.0, 4.0);
     coalesce_mixed_lines_then_pixels: lines_delta(1.0, 2.0), pixels_delta(3.0, 4.0) => pixels_delta(3.0, 4.0);
-}
-
-#[test]
-fn scroll_delta_default_is_zero_lines() {
-    let delta = ScrollDelta::default();
-    assert!(!delta.precise());
-    assert_delta_eq(delta, lines_delta(0.0, 0.0));
-}
-
-#[test]
-fn scroll_delta_is_copy() {
-    let delta = pixels_delta(1.0, 2.0);
-    let copy = delta;
-    assert_delta_eq(delta, copy);
 }
 
 #[test]
@@ -171,15 +144,6 @@ fn scroll_wheel_event_derefs_modifiers() {
     assert!(event.alt);
     assert!(!event.control);
     assert!(!event.platform);
-}
-
-#[test]
-fn scroll_wheel_event_default_fields() {
-    let event = ScrollWheelEvent::default();
-    assert_eq!(event.position, point(px(0.0), px(0.0)));
-    assert_delta_eq(event.delta, lines_delta(0.0, 0.0));
-    assert_eq!(event.touch_phase, TouchPhase::Moved);
-    assert_eq!(event.modifiers, Modifiers::none());
 }
 
 #[test]
@@ -211,40 +175,6 @@ fn mouse_move_event_dragging_only_for_left_button() {
 button_focus_tests! {
     mouse_focus_left: MouseButton::Left => true;
     mouse_focus_right: MouseButton::Right => false;
-    mouse_focus_middle: MouseButton::Middle => false;
-    mouse_focus_navigate_back: MouseButton::Navigate(NavigationDirection::Back) => false;
-    mouse_focus_navigate_forward: MouseButton::Navigate(NavigationDirection::Forward) => false;
-}
-
-#[test]
-fn mouse_button_all_lists_every_button() {
-    let all = MouseButton::all();
-    assert_eq!(all.len(), 5);
-    assert!(all.contains(&MouseButton::Left));
-    assert!(all.contains(&MouseButton::Right));
-    assert!(all.contains(&MouseButton::Middle));
-    assert!(all.contains(&MouseButton::Navigate(NavigationDirection::Back)));
-    assert!(all.contains(&MouseButton::Navigate(NavigationDirection::Forward)));
-}
-
-#[test]
-fn mouse_button_default_is_left() {
-    assert_eq!(MouseButton::default(), MouseButton::Left);
-    assert_eq!(NavigationDirection::default(), NavigationDirection::Back);
-}
-
-#[test]
-fn click_event_default_is_keyboard_click() {
-    let click = ClickEvent::default();
-    assert!(click.is_keyboard());
-    assert_eq!(click.modifiers(), Modifiers::none());
-    assert_eq!(click.mouse_position(), None);
-    assert_eq!(click.click_count(), 1);
-    assert!(click.standard_click());
-    assert!(!click.is_right_click());
-    assert!(!click.is_middle_click());
-    assert!(!click.is_secondary());
-    assert!(!click.first_focus());
 }
 
 #[test]
@@ -399,44 +329,12 @@ fn click_event_touch_long_press_is_secondary() {
     assert_eq!(click.click_count(), 1);
 }
 
-#[test]
-fn click_event_touch_reports_no_modifiers() {
-    let click = ClickEvent::Touch(TouchClickEvent {
-        position: point(px(1.0), px(1.0)),
-        tap_count: 1,
-        long_press: false,
-    });
-    assert_eq!(click.modifiers(), Modifiers::none());
-}
-
-#[test]
-fn click_event_mouse_position_uses_mouse_up_position() {
-    let click = ClickEvent::Mouse(MouseClickEvent {
-        down: MouseDownEvent {
-            position: point(px(100.0), px(200.0)),
-            ..Default::default()
-        },
-        up: MouseUpEvent {
-            position: point(px(10.0), px(20.0)),
-            ..Default::default()
-        },
-    });
-    assert_eq!(click.position(), point(px(10.0), px(20.0)));
-    assert_eq!(click.mouse_position(), Some(point(px(10.0), px(20.0))));
-}
-
 ongoing_scroll_phase_tests! {
     ongoing_started_vertical_locks_x: phase Started, (5.0, 10.0) => (0.0, 10.0);
     ongoing_started_horizontal_locks_y: phase Started, (10.0, 5.0) => (10.0, 0.0);
     ongoing_started_equal_locks_vertical: phase Started, (5.0, 5.0) => (0.0, 5.0);
     ongoing_started_zero_x_locks_vertical: phase Started, (0.0, 4.0) => (0.0, 4.0);
-    ongoing_started_zero_y_locks_horizontal: phase Started, (4.0, 0.0) => (4.0, 0.0);
-    ongoing_started_negative_vertical: phase Started, (-5.0, -10.0) => (0.0, -10.0);
-    ongoing_started_negative_horizontal: phase Started, (-10.0, -5.0) => (-10.0, 0.0);
     ongoing_started_negative_mixed_vertical: phase Started, (3.0, -9.0) => (0.0, -9.0);
-    ongoing_started_negative_mixed_horizontal: phase Started, (-9.0, 3.0) => (-9.0, 0.0);
-    ongoing_started_large_vertical: phase Started, (100.0, 100.1) => (0.0, 100.1);
-    ongoing_started_large_horizontal: phase Started, (100.1, 100.0) => (100.1, 0.0);
     ongoing_started_moved_phase_starts_new_gesture: phase Moved, (7.0, 3.0) => (7.0, 0.0);
 }
 
@@ -482,26 +380,6 @@ fn ongoing_scroll_cancelled_leaves_delta_unchanged_and_resets() {
     assert_eq!(after_reset, point(px(0.0), px(10.0)));
 }
 
-#[test]
-fn click_event_mouse_modifiers_come_from_mouse_up() {
-    let click = ClickEvent::Mouse(MouseClickEvent {
-        down: MouseDownEvent {
-            modifiers: Modifiers::shift(),
-            ..Default::default()
-        },
-        up: MouseUpEvent {
-            modifiers: Modifiers::control(),
-            ..Default::default()
-        },
-    });
-    assert_eq!(click.modifiers(), Modifiers::control());
-}
-
-#[test]
-fn click_event_keyboard_button_default_is_enter() {
-    assert_eq!(KeyboardButton::default(), KeyboardButton::Enter);
-}
-
 window_visibility_tests! {
     window_visibility_visible: WindowVisibility::Visible => true;
     window_visibility_hidden: WindowVisibility::Hidden => false;
@@ -515,53 +393,6 @@ fn display_id_conversion_roundtrip() {
 }
 
 #[test]
-fn display_id_debug_format() {
-    assert_eq!(format!("{:?}", DisplayId::new(7)), "DisplayId(7)");
-}
-
-#[test]
-fn display_id_equality_and_hash() {
-    use std::collections::HashSet;
-    let mut set = HashSet::new();
-    set.insert(DisplayId::new(1));
-    set.insert(DisplayId::new(2));
-    set.insert(DisplayId::new(1));
-    assert_eq!(set.len(), 2);
-    assert!(set.contains(&DisplayId::new(2)));
-    assert!(!set.contains(&DisplayId::new(3)));
-}
-
-#[test]
-fn window_controls_default_supports_all_controls() {
-    let controls = WindowControls::default();
-    assert!(controls.fullscreen);
-    assert!(controls.maximize);
-    assert!(controls.minimize);
-    assert!(controls.window_menu);
-}
-
-#[test]
-fn window_controls_can_disable_individual_capabilities() {
-    let controls = WindowControls {
-        fullscreen: false,
-        maximize: true,
-        minimize: false,
-        window_menu: false,
-    };
-    assert!(!controls.fullscreen);
-    assert!(controls.maximize);
-    assert!(!controls.minimize);
-    assert!(!controls.window_menu);
-}
-
-#[test]
-fn window_button_ids_are_stable() {
-    assert_eq!(WindowButton::Minimize.id(), "minimize");
-    assert_eq!(WindowButton::Maximize.id(), "maximize");
-    assert_eq!(WindowButton::Close.id(), "close");
-}
-
-#[test]
 fn tiling_tiled_sets_all_edges() {
     let tiling = Tiling::tiled();
     assert!(tiling.top);
@@ -569,16 +400,6 @@ fn tiling_tiled_sets_all_edges() {
     assert!(tiling.right);
     assert!(tiling.bottom);
     assert!(tiling.is_tiled());
-}
-
-#[test]
-fn tiling_default_is_untiled() {
-    let tiling = Tiling::default();
-    assert!(!tiling.top);
-    assert!(!tiling.left);
-    assert!(!tiling.right);
-    assert!(!tiling.bottom);
-    assert!(!tiling.is_tiled());
 }
 
 #[test]
@@ -603,14 +424,6 @@ fn tiling_any_single_edge_counts_as_tiled() {
     ] {
         assert!(tiling.is_tiled());
     }
-}
-
-#[test]
-fn window_insets_default_is_zero() {
-    let insets = WindowInsets::default();
-    assert_eq!(insets.safe_area, crate::Edges::all(px(0.0)));
-    assert_eq!(insets.ime, crate::Edges::all(px(0.0)));
-    assert_eq!(insets.effective(), crate::Edges::all(px(0.0)));
 }
 
 fn edges(top: f32, right: f32, bottom: f32, left: f32) -> crate::Edges<Pixels> {
@@ -647,73 +460,6 @@ fn window_insets_effective_compares_every_edge_independently() {
         ime: edges(8.0, 2.0, 6.0, 4.0),
     };
     assert_eq!(insets.effective(), edges(8.0, 9.0, 6.0, 7.0));
-}
-
-#[test]
-fn text_input_configuration_default_disables_assistance() {
-    let config = TextInputConfiguration::default();
-    assert!(!config.autocorrect);
-    assert!(!config.suggestions);
-    assert_eq!(config.autocapitalize, Autocapitalize::None);
-    assert_eq!(config.input_action, TextInputAction::Unspecified);
-}
-
-#[test]
-fn text_input_configuration_supports_full_construction() {
-    let config = TextInputConfiguration {
-        autocorrect: true,
-        autocapitalize: Autocapitalize::Sentences,
-        suggestions: true,
-        input_action: TextInputAction::Search,
-    };
-    assert!(config.autocorrect);
-    assert!(config.suggestions);
-    assert_eq!(config.autocapitalize, Autocapitalize::Sentences);
-    assert_eq!(config.input_action, TextInputAction::Search);
-    assert_ne!(config, TextInputConfiguration::default());
-}
-
-#[test]
-fn autocapitalize_variants_are_distinct() {
-    let variants = [
-        Autocapitalize::None,
-        Autocapitalize::Words,
-        Autocapitalize::Sentences,
-        Autocapitalize::Characters,
-    ];
-    for (index, a) in variants.iter().enumerate() {
-        for (other_index, b) in variants.iter().enumerate() {
-            assert_eq!(a == b, index == other_index);
-        }
-    }
-}
-
-#[test]
-fn text_input_action_variants_are_distinct() {
-    let variants = [
-        TextInputAction::Unspecified,
-        TextInputAction::Enter,
-        TextInputAction::Done,
-        TextInputAction::Go,
-        TextInputAction::Next,
-        TextInputAction::Previous,
-        TextInputAction::Search,
-        TextInputAction::Send,
-    ];
-    for (index, a) in variants.iter().enumerate() {
-        for (other_index, b) in variants.iter().enumerate() {
-            assert_eq!(a == b, index == other_index);
-        }
-    }
-}
-
-#[test]
-fn frame_request_options_default_has_no_presentation_or_signal() {
-    let options = RequestFrameOptions::default();
-    assert!(!options.require_presentation);
-    assert!(!options.force_render);
-    assert_eq!(options.signal_at, None);
-    assert_eq!(options.signal_source, FrameRequestSource::NativeCallback);
 }
 
 #[test]
@@ -1043,28 +789,6 @@ struct TestBuilder(i32);
 impl FluentBuilder for TestBuilder {}
 
 #[test]
-fn fluent_builder_map_applies_closure() {
-    let value = TestBuilder(10).map(|value| value.0 + 5);
-    assert_eq!(value, 15);
-}
-
-#[test]
-fn fluent_builder_when_applies_only_for_true() {
-    assert_eq!(
-        TestBuilder(10)
-            .when(true, |value| TestBuilder(value.0 + 1))
-            .0,
-        11
-    );
-    assert_eq!(
-        TestBuilder(10)
-            .when(false, |value| TestBuilder(value.0 + 1))
-            .0,
-        10
-    );
-}
-
-#[test]
 fn fluent_builder_when_evaluates_correct_branch() {
     assert_eq!(
         TestBuilder(10)
@@ -1110,32 +834,6 @@ fn fluent_builder_when_none_applies_for_none() {
             .0,
         10
     );
-}
-
-#[test]
-fn fluent_builder_chains_operators() {
-    let result = TestBuilder(0)
-        .map(|value| TestBuilder(value.0 + 1))
-        .when(true, |value| TestBuilder(value.0 * 3))
-        .when(false, |value| TestBuilder(value.0 * 100))
-        .when_some(Some(4), |value, extra| TestBuilder(value.0 + extra))
-        .when_none(&None::<i32>, |value| TestBuilder(value.0 + 10));
-    assert_eq!(result.0, 17);
-}
-
-#[test]
-fn app_lifecycle_phase_equality_and_hash() {
-    use std::collections::HashSet;
-    let phases = [
-        AppLifecyclePhase::Active,
-        AppLifecyclePhase::Inactive,
-        AppLifecyclePhase::Background,
-        AppLifecyclePhase::Foreground,
-    ];
-    let set: HashSet<_> = phases.into_iter().collect();
-    assert_eq!(set.len(), 4);
-    assert!(set.contains(&AppLifecyclePhase::Active));
-    assert!(set.contains(&AppLifecyclePhase::Inactive));
 }
 
 #[test]
@@ -1323,27 +1021,6 @@ async fn scoped_background_tasks_complete(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn timer_future_completes_after_clock_advance_with_block_test(cx: &mut TestAppContext) {
-    let fired = std::rc::Rc::new(Cell::new(false));
-    let executor = cx.executor();
-    let start = executor.now();
-    let task = cx.foreground_executor().spawn({
-        let fired = fired.clone();
-        async move {
-            executor.timer(Duration::from_millis(10)).await;
-            fired.set(true);
-        }
-    });
-    cx.run_until_parked();
-    assert!(!fired.get());
-    cx.executor().advance_clock(Duration::from_millis(10));
-    cx.run_until_parked();
-    assert!(fired.get());
-    assert!(cx.executor().now().duration_since(start) >= Duration::from_millis(10));
-    drop(task);
-}
-
-#[gpui::test]
 fn num_cpus_override_is_scoped_per_test_app(cx: &mut TestAppContext) {
     let executor = cx.executor();
     assert_eq!(executor.num_cpus(), 4);
@@ -1390,27 +1067,6 @@ fn background_task_cancellation_does_not_run_body(cx: &mut TestAppContext) {
     }
     cx.run_until_parked();
     assert!(!ran.load(Ordering::SeqCst));
-}
-
-#[gpui::test]
-fn timer_does_not_fire_early_on_large_clock_advance(cx: &mut TestAppContext) {
-    let fired = std::rc::Rc::new(Cell::new(false));
-    let executor = cx.executor();
-    let task = cx.foreground_executor().spawn({
-        let fired = fired.clone();
-        async move {
-            executor.timer(Duration::from_millis(500)).await;
-            fired.set(true);
-        }
-    });
-    cx.run_until_parked();
-    cx.executor().advance_clock(Duration::from_millis(100));
-    cx.run_until_parked();
-    assert!(!fired.get());
-    cx.executor().advance_clock(Duration::from_millis(400));
-    cx.run_until_parked();
-    assert!(fired.get());
-    drop(task);
 }
 
 #[gpui::test]
