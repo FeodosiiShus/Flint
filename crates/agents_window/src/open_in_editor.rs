@@ -113,8 +113,13 @@ pub(crate) fn show_file_in_editor(
 }
 
 /// Like [`show_in_editor`], for a folder that may be gone.
-pub(crate) fn show_folder_in_editor(path: PathBuf, window: &Window, cx: &mut App) {
-    show_existing_in_editor(path, None, None, FOLDER_IS_MISSING, window, cx);
+pub(crate) fn show_folder_in_editor(
+    path: PathBuf,
+    project: Option<PathBuf>,
+    window: &Window,
+    cx: &mut App,
+) {
+    show_existing_in_editor(path, project, None, FOLDER_IS_MISSING, window, cx);
 }
 
 pub(crate) fn show_file_in_thread(
