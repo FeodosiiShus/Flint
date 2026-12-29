@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use gpui::{DevicePixels, SvgRenderer, size};
 
-use super::picture_thumbnail;
+use super::preview::picture_thumbnail;
 
 const LARGE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000"><rect width="1000" height="1000" fill="#ff8800"/></svg>"##;
 

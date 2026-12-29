@@ -42,10 +42,10 @@ impl OptionTriggers {
                 OptionCategory::Model => model_count += 1,
                 OptionCategory::Thinking => {
                     effort_count += 1;
-                    entries.push((*option, trigger_width(*option, window, cx)));
+                    entries.push((*option, trigger_width(option, window, cx)));
                 }
                 OptionCategory::Mode | OptionCategory::Other => {
-                    entries.push((*option, trigger_width(*option, window, cx)));
+                    entries.push((*option, trigger_width(option, window, cx)));
                 }
             }
         }
@@ -201,7 +201,7 @@ pub(crate) fn option_menu_trigger(option: &ThreadOption, compact: bool, color: C
     }
 }
 
-pub(crate) fn stored_model_trigger(thread: &AgentThread, cx: &App) -> Option<AnyElement> {
+pub(crate) fn stored_model_trigger(thread: &AgentThread) -> Option<AnyElement> {
     let model = thread.stored_model()?;
     let full = model_button_label(&model.choices, &model.current).text();
     let shown = super::without_claude_prefix(full.clone());

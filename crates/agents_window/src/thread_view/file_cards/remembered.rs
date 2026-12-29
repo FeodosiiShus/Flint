@@ -8,7 +8,7 @@ use std::{
 
 use gpui::{App, Global, RenderImage, Size};
 
-use super::Preview;
+use super::preview::Preview;
 use crate::thread::FileSource;
 
 /// Frames kept for cards that are not drawn; the oldest goes first.

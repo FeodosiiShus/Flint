@@ -49,8 +49,7 @@ impl ThreadView {
                     inspector.update(cx, |inspector, cx| {
                         inspector.sync_working_folder(window, cx);
                     });
-                })
-                .is_some();
+                });
             })
             .ok();
         });

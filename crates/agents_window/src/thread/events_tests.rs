@@ -15,7 +15,7 @@ use super::{
     *,
 };
 use crate::acp::tests::{FakeAgentHandle, FakeLauncher, method};
-use gpui::{ImageFormat, TestAppContext};
+use gpui::{Image, ImageFormat, TestAppContext};
 use parking_lot::Mutex;
 use serde_json::json;
 

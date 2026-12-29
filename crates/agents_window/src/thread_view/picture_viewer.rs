@@ -85,9 +85,12 @@ pub(crate) struct PictureViewer {
     pictures: Arc<[ViewedPicture]>,
     index: usize,
     view: Option<Entity<ImageView>>,
+    /// Whether the shown file is on the disk, so that another app can open it.
+    file_exists: bool,
     focus_handle: FocusHandle,
     previous_focus: Option<FocusHandle>,
     _loading: Task<()>,
+    _checking_file: Task<()>,
     _view_subscription: Option<Subscription>,
 }
 
@@ -108,9 +111,11 @@ impl PictureViewer {
             pictures: action.pictures.clone(),
             index: 0,
             view: None,
+            file_exists: false,
             focus_handle,
             previous_focus,
             _loading: Task::ready(()),
+            _checking_file: Task::ready(()),
             _view_subscription: None,
         };
         this.show(action.index, cx);
@@ -125,13 +130,16 @@ impl PictureViewer {
         self.view = None;
         self._view_subscription = None;
         self._loading = Task::ready(());
+        self.file_exists = false;
+        self._checking_file = Task::ready(());
         match picture {
             ViewedPicture::File(path) => {
                 let path = path.clone();
                 // gpui would go on showing what it read before the file was written again.
                 gpui::ImageSource::from(path.clone()).remove_asset(cx);
-                let view = cx.new(|cx| ImageView::for_file(path, cx).bare());
+                let view = cx.new(|cx| ImageView::for_file(path.clone(), cx).bare());
                 self.set_view(view, cx);
+                self.check_file(path, cx);
             }
             ViewedPicture::Data { image, .. } => {
                 let image = image.clone();
@@ -155,6 +163,18 @@ impl PictureViewer {
             }
         }
         cx.notify();
+    }
+
+    fn check_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let exists = cx.background_spawn(async move { path.exists() });
+        self._checking_file = cx.spawn(async move |this, cx| {
+            let exists = exists.await;
+            this.update(cx, |this, cx| {
+                this.file_exists = exists;
+                cx.notify();
+            })
+            .ok();
+        });
     }
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
@@ -220,7 +240,7 @@ impl PictureViewer {
 
     fn open_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let can_open = match self.pictures.get(self.index) {
-            Some(ViewedPicture::File(path)) => path.exists(),
+            Some(ViewedPicture::File(_)) => self.file_exists,
             Some(ViewedPicture::Agent(_)) => true,
             Some(ViewedPicture::Data { .. }) | None => false,
         };

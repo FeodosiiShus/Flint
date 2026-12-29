@@ -8,9 +8,9 @@ use crate::{
     thread_view::{MENTION_SEARCH_DELAY, Suggestion},
 };
 use gpui::{
-    Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, Hsla, LineLayout, Modifiers,
-    MouseButton, NoopTextSystem, Pixels, PlatformTextSystem, RenderGlyphParams, Size,
-    TestDispatcher, TextRenderingMode, point, px, size,
+    AppContext as _, Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, Hsla,
+    LineLayout, Modifiers, MouseButton, NoopTextSystem, Pixels, PlatformTextSystem,
+    RenderGlyphParams, Size, TestDispatcher, TextRenderingMode, point, px, size,
 };
 use parking_lot::Mutex;
 use serde_json::json;

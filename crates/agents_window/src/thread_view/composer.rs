@@ -992,7 +992,7 @@ impl ComposerArea {
 
     fn render_control_options(&self, window: &Window, cx: &App) -> Controls {
         let thread = self.thread.read(cx);
-        if let Some(stored) = option_triggers::stored_model_trigger(thread, cx) {
+        if let Some(stored) = option_triggers::stored_model_trigger(thread) {
             return (Vec::new(), vec![stored]);
         }
         let is_kiro = thread.harness == Harness::KiroCli;
