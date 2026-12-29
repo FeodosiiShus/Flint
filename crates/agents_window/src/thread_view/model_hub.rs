@@ -1,5 +1,7 @@
 use std::{
+    cell::Cell,
     ops::Range,
+    rc::Rc,
     sync::{Arc, atomic::AtomicBool},
 };
 
@@ -42,12 +44,17 @@ use crate::{
 const MAX_HEIGHT_FRACTION: f32 = 0.6;
 const HUB_HEIGHT: Pixels = px(420.);
 const PROVIDERS_WIDTH: Pixels = px(180.);
+const PROVIDERS_MIN_WIDTH: Pixels = px(64.);
+const MODELS_MIN_WIDTH: Pixels = px(346.);
+const MODELS_MIN_WIDTH_NO_CONTEXT: Pixels = px(274.);
+const CONTEXT_MIN_CARD_WIDTH: Pixels = px(460.);
 const CONTEXT_WIDTH: Pixels = px(64.);
 const PRICE_WIDTH: Pixels = px(88.);
 const PAGE_ROWS: usize = 10;
 const MAX_MATCHES: usize = 1000;
 
 mod chooser;
+mod problem;
 mod rows;
 const SAME_AS_MAIN: &str = "Same as the main model";
 /// Without a `:level` each of omp's agents thinks as its own file says.
@@ -121,6 +128,7 @@ impl HubTab {
 pub(super) struct ModelHub {
     thread: Entity<AgentThread>,
     pulses: Pulses,
+    composer_width: Rc<Cell<Pixels>>,
     search: Entity<InputField>,
     tab: HubTab,
     provider: Option<&'static str>,
@@ -163,6 +171,7 @@ impl ModelHub {
     fn new(
         thread: Entity<AgentThread>,
         pulses: Pulses,
+        composer_width: Rc<Cell<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -188,6 +197,7 @@ impl ModelHub {
         let mut this = Self {
             thread,
             pulses,
+            composer_width,
             search,
             tab: HubTab::Main,
             provider: None,
@@ -705,57 +715,6 @@ impl ModelHub {
             .children(tabs)
     }
 
-    fn render_problem(&self, cx: &App) -> Option<AnyElement> {
-        let omp = &self.thread.read(cx).omp;
-        let (text, is_error) = match omp.catalog_error.clone().or_else(|| omp.error.clone()) {
-            Some(error) => (error, true),
-            None if omp.loading && omp.config.is_none() => {
-                (SharedString::new_static("Reading omp's settings…"), false)
-            }
-            None => return None,
-        };
-        Some(
-            h_flex()
-                .flex_none()
-                .w_full()
-                .min_w_0()
-                .h(px(36.))
-                .px(px(14.))
-                .gap(px(8.))
-                .border_b_1()
-                .border_color(ui::separator_color(cx))
-                .debug_selector(|| "model-hub-error".into())
-                .when(is_error, |row| {
-                    row.child(
-                        Icon::new(IconName::XCircle)
-                            .size(IconSize::Medium)
-                            .color(Color::Custom(ui::danger_color(cx))),
-                    )
-                })
-                .when(!is_error, |row| {
-                    row.child(
-                        h_flex()
-                            .w(px(16.))
-                            .h(px(16.))
-                            .flex_none()
-                            .justify_center()
-                            .child(self.pulses.spinner(IconSize::Small, Color::Muted, cx)),
-                    )
-                })
-                .child(
-                    Label::new(text)
-                        .size(LabelSize::Small)
-                        .color(if is_error {
-                            Color::Custom(ui::danger_color(cx))
-                        } else {
-                            Color::Muted
-                        })
-                        .truncate(),
-                )
-                .into_any_element(),
-        )
-    }
-
     fn render_agents_apart(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.tab != HubTab::Subagents {
             return None;
@@ -851,6 +810,7 @@ impl ModelHub {
 impl Render for ModelHub {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let height = (window.viewport_size().height * MAX_HEIGHT_FRACTION).min(HUB_HEIGHT);
+        let show_context = context_shown(self.composer_width.get());
         let border = ui::separator_color(cx);
         let providers = uniform_list(
             "model-hub-providers",
@@ -866,9 +826,9 @@ impl Render for ModelHub {
         let models = uniform_list(
             "model-hub-models",
             self.row_count(),
-            cx.processor(|this, range: Range<usize>, _, cx| {
+            cx.processor(move |this, range: Range<usize>, _, cx| {
                 range
-                    .map(|row| this.render_model(row, cx))
+                    .map(|row| this.render_model(row, show_context, cx))
                     .collect::<Vec<_>>()
             }),
         )
@@ -937,7 +897,8 @@ impl Render for ModelHub {
                     .items_stretch()
                     .child(
                         v_flex()
-                            .flex_none()
+                            .flex_shrink_1()
+                            .min_w(PROVIDERS_MIN_WIDTH)
                             .w(PROVIDERS_WIDTH)
                             .h_full()
                             .pl(px(5.))
@@ -951,7 +912,11 @@ impl Render for ModelHub {
                     .child(
                         v_flex()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(if show_context {
+                                MODELS_MIN_WIDTH
+                            } else {
+                                MODELS_MIN_WIDTH_NO_CONTEXT
+                            })
                             .min_h_0()
                             .pl(px(5.))
                             .pr(px(5.))
@@ -966,7 +931,7 @@ impl Render for ModelHub {
                                     .min_h_0()
                                     .overflow_hidden()
                                     .when(!self.has_query && !self.choices.is_empty(), |this| {
-                                        this.child(rows::column_headings())
+                                        this.child(rows::column_headings(show_context))
                                     })
                                     .children(empty)
                                     .child(div().flex_1().min_h_0().child(models)),
@@ -988,6 +953,13 @@ impl Render for ModelHub {
                     ),
             )
     }
+}
+
+fn context_shown(composer_width: Pixels) -> bool {
+    (composer_width - crate::design::COLUMN_MARGIN * 2.)
+        .max(px(0.))
+        .min(crate::design::COLUMN_WIDTH)
+        >= CONTEXT_MIN_CARD_WIDTH
 }
 
 /// A role's value in omp's settings. A level without a model of its own goes
@@ -1042,7 +1014,7 @@ impl ComposerArea {
     pub(super) fn open_model_hub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let thread = self.thread.clone();
         let pulses = self.pulses.clone();
-        let hub = cx.new(|cx| ModelHub::new(thread, pulses, window, cx));
+        let hub = cx.new(|cx| ModelHub::new(thread, pulses, self.width.clone(), window, cx));
         let subscription = cx.subscribe_in(&hub, window, |this, _, event, window, cx| {
             this.close_model_hub(*event, window, cx)
         });

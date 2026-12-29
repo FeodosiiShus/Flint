@@ -30,7 +30,12 @@ impl ModelHub {
             .into_any_element()
     }
 
-    pub(super) fn render_model(&self, row: usize, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_model(
+        &self,
+        row: usize,
+        show_context: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let assigned = self.assigned_model(self.tab, cx);
         let element = ListItem::new(("model-hub-model", row))
             .horizontal_padding(px(8.), px(8.))
@@ -73,8 +78,9 @@ impl ModelHub {
             Some(_) | None => value.clone(),
         };
         let model = self.catalog.as_ref().and_then(|catalog| catalog.get(index));
-        let context = model
-            .and_then(|model| model.context_window)
+        let context = show_context
+            .then(|| model.and_then(|model| model.context_window))
+            .flatten()
             .map(format_tokens);
         let price = model.and_then(|model| {
             Some(format!(
@@ -95,7 +101,7 @@ impl ModelHub {
                         .min_w_0()
                         .gap(px(8.))
                         .child(check_slot(is_current, format!("model-hub-current-{value}")))
-                        .child(HighlightedLabel::new(choice.name.clone(), positions))
+                        .child(HighlightedLabel::new(choice.name.clone(), positions).truncate())
                         .child(
                             div().flex_1().min_w_0().child(
                                 Label::new(id)
@@ -104,7 +110,9 @@ impl ModelHub {
                                     .truncate(),
                             ),
                         )
-                        .child(fact_column(CONTEXT_WIDTH, context))
+                        .when(show_context, |this| {
+                            this.child(fact_column(CONTEXT_WIDTH, context))
+                        })
                         .child(fact_column(PRICE_WIDTH, price)),
                 ),
             )
@@ -112,7 +120,7 @@ impl ModelHub {
     }
 }
 
-pub(super) fn column_headings() -> Div {
+pub(super) fn column_headings(show_context: bool) -> Div {
     h_flex()
         .w_full()
         .flex_none()
@@ -123,16 +131,19 @@ pub(super) fn column_headings() -> Div {
         .child(
             Label::new("Model")
                 .size(LabelSize::Small)
-                .color(Color::Placeholder),
+                .color(Color::Placeholder)
+                .truncate(),
         )
         .child(div().flex_1())
-        .child(
-            h_flex().w(CONTEXT_WIDTH).flex_none().justify_end().child(
-                Label::new("Context")
-                    .size(LabelSize::Small)
-                    .color(Color::Placeholder),
-            ),
-        )
+        .when(show_context, |this| {
+            this.child(
+                h_flex().w(CONTEXT_WIDTH).flex_none().justify_end().child(
+                    Label::new("Context")
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder),
+                ),
+            )
+        })
         .child(
             h_flex().w(PRICE_WIDTH).flex_none().justify_end().child(
                 Label::new("In / out")

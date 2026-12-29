@@ -226,13 +226,14 @@ impl OmpCli for HubCli {
     }
 }
 
-struct ChatWindow(Entity<ThreadView>);
+struct ChatWindow(Entity<ThreadView>, Option<Pixels>);
 
 impl Render for ChatWindow {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .key_context("AgentsWindow")
             .size_full()
+            .when_some(self.1, |this, width| this.w(width))
             .child(self.0.clone())
     }
 }
@@ -243,6 +244,17 @@ fn open<'a>(
     cli: &Arc<HubCli>,
     app_state: &Arc<AppState>,
     cx: &'a mut TestAppContext,
+) -> (Entity<ThreadView>, &'a mut VisualTestContext) {
+    open_sized(harness, launcher, cli, app_state, cx, None)
+}
+
+fn open_sized<'a>(
+    harness: Harness,
+    launcher: &Arc<FakeLauncher>,
+    cli: &Arc<HubCli>,
+    app_state: &Arc<AppState>,
+    cx: &'a mut TestAppContext,
+    width: Option<Pixels>,
 ) -> (Entity<ThreadView>, &'a mut VisualTestContext) {
     let launcher = launcher.clone();
     let app_state = app_state.clone();
@@ -285,7 +297,10 @@ fn open<'a>(
                 cx,
             )
         });
-        ChatWindow(cx.new(|cx| ThreadView::new(thread, None, false, usage, window, cx)))
+        ChatWindow(
+            cx.new(|cx| ThreadView::new(thread, None, false, usage, window, cx)),
+            width,
+        )
     });
     let view = chat.read_with(cx, |chat, _| chat.0.clone());
     view.update_in(cx, |view, window, cx| {
@@ -886,11 +901,8 @@ async fn a_long_problem_stays_in_the_hub_at_every_width(cx: &mut TestAppContext)
     }
 }
 
-#[gpui::test]
-async fn the_in_out_prices_stay_in_the_hub_at_a_narrow_width(cx: &mut TestAppContext) {
-    let app_state = init(cx);
-    let launcher = omp_agent();
-    let listing = json!({"models": [{
+fn mini_max_listing() -> Value {
+    json!({"models": [{
         "selector": "opencode-go/minimax-m3.1-flash",
         "name": "MiniMax M3.1 Flash",
         "kind": "chat",
@@ -900,52 +912,87 @@ async fn the_in_out_prices_stay_in_the_hub_at_a_narrow_width(cx: &mut TestAppCon
         "input": ["text"],
         "cost": {"input": 0.15, "output": 0.3},
         "thinking": ["low"],
-    }]});
-    let cli = HubCli::new(Some(listing));
+    }]})
+}
+
+fn assert_price_and_name(cx: &mut VisualTestContext, at: &str) {
+    let hub = cx.debug_bounds("model-hub").expect("the card is drawn");
+    let row = cx
+        .debug_bounds("model-hub-model-opencode-go/minimax-m3.1-flash")
+        .expect("the model row is drawn");
+    let (price, name_width) = cx.update(|window, cx| {
+        let scale = f64::from(window.scale_factor());
+        let mut price = None;
+        let mut name_width = None;
+        for node in window.read_accessibility_tree(cx) {
+            let Some(text) = node.value() else {
+                continue;
+            };
+            let Some(bounds) = node.bounds() else {
+                continue;
+            };
+            if text == "MiniMax M3.1 Flash" {
+                name_width = Some(px(((bounds.x1 - bounds.x0) / scale) as f32));
+            }
+            if text.starts_with('$') && text.contains(" / $") {
+                price = Some((
+                    px((bounds.x0 / scale) as f32),
+                    px((bounds.x1 / scale) as f32),
+                ));
+            }
+        }
+        (price, name_width)
+    });
+    let (price_left, price_right) = price.expect("the model row shows its price");
+    let name_width = name_width.expect("the model row shows its name");
+    let content_right = row.right() - px(8.);
+    assert!(
+        price_left >= row.left() + px(8.) && price_right <= content_right,
+        "the price is cut off {at}: {price_left:?}..{price_right:?} in {row:?}"
+    );
+    assert!(
+        price_right <= hub.right() - px(14.),
+        "the price leaves the card {at}: {price_left:?}..{price_right:?} in {hub:?}"
+    );
+    assert!(
+        name_width >= px(96.),
+        "the name is not recognisable {at}: {name_width:?}"
+    );
+}
+
+#[gpui::test]
+async fn the_in_out_prices_stay_in_the_hub_at_a_narrow_width(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(mini_max_listing()));
     let (_view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
     run_command("/model", cx);
     for width in [360., 440., 517.] {
         cx.simulate_resize(gpui::size(px(width), px(800.)));
         draw_next_frames(cx);
-
-        let row = cx
-            .debug_bounds("model-hub-model-opencode-go/minimax-m3.1-flash")
-            .expect("the model row is drawn");
-        let (price, name_width) = cx.update(|window, cx| {
-            let scale = f64::from(window.scale_factor());
-            let mut price = None;
-            let mut name_width = None;
-            for node in window.read_accessibility_tree(cx) {
-                let Some(text) = node.value() else {
-                    continue;
-                };
-                let Some(bounds) = node.bounds() else {
-                    continue;
-                };
-                if text == "MiniMax M3.1 Flash" {
-                    name_width = Some(px(((bounds.x1 - bounds.x0) / scale) as f32));
-                }
-                if text.starts_with('$') && text.contains(" / $") {
-                    price = Some((
-                        px((bounds.x0 / scale) as f32),
-                        px((bounds.x1 / scale) as f32),
-                    ));
-                }
-            }
-            (price, name_width)
-        });
-        let (price_left, price_right) = price.expect("the model row shows its price");
-        let name_width = name_width.expect("the model row shows its name");
-        let content_right = row.right() - px(8.);
-        assert!(
-            price_left >= row.left() + px(8.) && price_right <= content_right,
-            "the price is cut off at {width}: {price_left:?}..{price_right:?} in {row:?}"
-        );
-        assert!(
-            name_width >= px(96.),
-            "the name is not recognisable at {width}: {name_width:?}"
-        );
+        assert_price_and_name(cx, &format!("at {width}"));
     }
+}
+
+#[gpui::test]
+async fn the_in_out_prices_stay_whole_in_a_narrow_conversation_in_a_wide_window(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(mini_max_listing()));
+    let (_view, cx) = open_sized(
+        Harness::Omp,
+        &launcher,
+        &cli,
+        &app_state,
+        cx,
+        Some(px(360.)),
+    );
+    run_command("/model", cx);
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    draw_next_frames(cx);
+    assert_price_and_name(cx, "in a 1200 px window with a 360 px conversation");
 }
 
 #[gpui::test]
