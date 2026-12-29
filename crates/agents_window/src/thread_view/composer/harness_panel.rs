@@ -4,6 +4,7 @@ use std::rc::Rc;
 use gpui::{AnyElement, App, Context, FocusHandle, Styled, Window};
 use menu::{Cancel, Confirm, SelectChild, SelectNext, SelectParent, SelectPrevious};
 use theme::ActiveTheme as _;
+use ui::GLASS_RADIUS_SMALL;
 
 use super::super::suggestions::stepped_selection;
 use super::*;
