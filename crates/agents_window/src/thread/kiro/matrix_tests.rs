@@ -233,22 +233,6 @@ fn tab_label_rewind() {
 }
 
 #[test]
-fn tab_all_lists_every_label_in_order() {
-    assert_eq!(
-        KiroTab::ALL.map(KiroTab::label),
-        [
-            "Context",
-            "MCP",
-            "Tools",
-            "Hooks",
-            "Steering",
-            "Knowledge",
-            "Rewind"
-        ]
-    );
-}
-
-#[test]
 fn consent_scope_key_session() {
     assert_eq!(ConsentScope::Session.key(), "session");
 }
@@ -276,11 +260,6 @@ fn consent_scope_label_workspace() {
 #[test]
 fn consent_scope_label_user() {
     assert_eq!(ConsentScope::User.label(), "for your user");
-}
-
-#[test]
-fn consent_meta_without_meta_is_none() {
-    assert!(Consent::from_request_meta(None).is_none());
 }
 
 #[test]
@@ -352,23 +331,16 @@ fn consent_meta_ignores_blank_strings() {
 }
 
 #[test]
-fn consent_meta_persistable_defaults_to_true() {
-    let meta = json!({"kiro": {"consent": {"capability": "shell"}}});
-    assert!(
-        Consent::from_request_meta(meta.as_object())
-            .unwrap()
-            .persistable
-    );
-}
-
-#[test]
-fn consent_meta_non_bool_persistable_keeps_default() {
-    let meta = json!({"kiro": {"consent": {"persistableConsent": "false"}}});
-    assert!(
-        Consent::from_request_meta(meta.as_object())
-            .unwrap()
-            .persistable
-    );
+fn consent_meta_is_persistable_unless_told_otherwise() {
+    for case @ (input, expected) in [("capability", "shell"), ("persistableConsent", "false")] {
+        let meta = json!({"kiro": {"consent": {input: expected}}});
+        assert!(
+            Consent::from_request_meta(meta.as_object())
+                .unwrap()
+                .persistable,
+            "{case:?}"
+        );
+    }
 }
 
 #[test]
@@ -521,63 +493,23 @@ fn consent_response_only_has_kiro_key() {
 }
 
 #[test]
-fn credits_label_whole_number_below_ten() {
+fn credits_label_formats_amount_and_unit() {
     assert_eq!(credits(5.0, "credit", "credits").label(), "5.00 credits");
-}
-
-#[test]
-fn credits_label_ten_uses_one_decimal() {
     assert_eq!(credits(10.0, "credit", "credits").label(), "10.0 credits");
-}
-
-#[test]
-fn credits_label_hundred_uses_one_decimal() {
     assert_eq!(credits(100.0, "credit", "credits").label(), "100.0 credits");
-}
-
-#[test]
-fn credits_label_singular_custom_unit() {
     assert_eq!(credits(1.0, "point", "points").label(), "1.00 point");
-}
-
-#[test]
-fn credits_label_plural_custom_unit() {
     assert_eq!(credits(2.0, "point", "points").label(), "2.00 points");
-}
-
-#[test]
-fn credits_label_empty_unit_shows_number_only() {
     assert_eq!(credits(3.5, "", "").label(), "3.50");
-}
-
-#[test]
-fn credits_label_empty_unit_at_one_omits_unit() {
     assert_eq!(credits(1.0, "", "").label(), "1.00");
-}
-
-#[test]
-fn credits_label_unicode_plural_unit() {
     assert_eq!(credits(12.34, "€", "€").label(), "12.3 €");
+    assert_eq!(credits(0.5, "credit", "credits").label(), "0.50 credits");
+    assert_eq!(credits(0.996, "credit", "credits").label(), "1.00 credit");
+    assert_eq!(credits(10.5, "credit", "credits").label(), "10.5 credits");
 }
 
 #[test]
 fn credits_label_negative_value_uses_plural() {
     assert_eq!(credits(-1.0, "credit", "credits").label(), "-1.00 credits");
-}
-
-#[test]
-fn credits_label_fraction_below_one_uses_plural() {
-    assert_eq!(credits(0.5, "credit", "credits").label(), "0.50 credits");
-}
-
-#[test]
-fn credits_label_halfway_value_uses_singular() {
-    assert_eq!(credits(0.996, "credit", "credits").label(), "1.00 credit");
-}
-
-#[test]
-fn credits_label_large_fraction_uses_one_decimal() {
-    assert_eq!(credits(10.5, "credit", "credits").label(), "10.5 credits");
 }
 
 macro_rules! mcp_status_cases {
@@ -1018,33 +950,25 @@ fn powers_empty_shapes() {
 }
 
 #[test]
-fn powers_prefer_name_over_id() {
-    let powers = parse_powers(&json!({"powers": [{"name": "figma", "id": "p_1"}]}));
-    assert_eq!(powers, ["figma"]);
+fn powers_prefer_a_name_to_the_id() {
+    for (name, id, shown) in [("figma", "p_1", "figma"), ("   ", "stripe", "stripe")] {
+        let powers = parse_powers(&json!({"powers": [{"name": name, "id": id}]}));
+        assert_eq!(powers, [shown], "{name:?}");
+    }
 }
 
 #[test]
-fn powers_fall_back_to_id() {
-    let powers = parse_powers(&json!({"powers": [{"id": "stripe"}]}));
-    assert_eq!(powers, ["stripe"]);
-}
-
-#[test]
-fn powers_blank_name_falls_back_to_id() {
-    let powers = parse_powers(&json!({"powers": [{"name": "   ", "id": "stripe"}]}));
-    assert_eq!(powers, ["stripe"]);
+fn powers_fall_back_to_id_and_trim_names() {
+    for (field, value, shown) in [("id", "stripe", "stripe"), ("name", "  figma  ", "figma")] {
+        let powers = parse_powers(&json!({"powers": [{field: value}]}));
+        assert_eq!(powers, [shown], "{value:?}");
+    }
 }
 
 #[test]
 fn powers_skip_entries_without_name_or_id() {
     let powers = parse_powers(&json!({"powers": [{}, {"name": ""}, {"id": 3}, "loose"]}));
     assert!(powers.is_empty());
-}
-
-#[test]
-fn powers_trim_names() {
-    let powers = parse_powers(&json!({"powers": [{"name": "  figma  "}]}));
-    assert_eq!(powers, ["figma"]);
 }
 
 macro_rules! turn_usage_cases {
@@ -1233,14 +1157,22 @@ fn choices_report_marks_current_and_lists_descriptions() {
 }
 
 #[test]
-fn choices_report_no_current_matches_all_open() {
-    let models = option(
-        "model",
-        OptionCategory::Model,
-        "missing",
-        vec![choice("a", "A", None), choice("b", "B", None)],
-    );
-    assert_eq!(choices_report(&models), "model:\n○ A\n○ B");
+fn choices_report_marks_exactly_the_current_values() {
+    for case @ (current, first_name, second, second_name, report) in [
+        ("missing", "A", "b", "B", "model:\n○ A\n○ B"),
+        ("a", "A1", "a", "A2", "model:\n● A1\n● A2"),
+    ] {
+        let models = option(
+            "model",
+            OptionCategory::Model,
+            current,
+            vec![
+                choice("a", first_name, None),
+                choice(second, second_name, None),
+            ],
+        );
+        assert_eq!(choices_report(&models), report, "{case:?}");
+    }
 }
 
 #[test]
@@ -1258,17 +1190,6 @@ fn choices_report_unicode_names_and_descriptions() {
         vec![choice("高", "高い", Some("多くの考慮"))],
     );
     assert_eq!(choices_report(&models), "effort:\n● 高い — 多くの考慮");
-}
-
-#[test]
-fn choices_report_marks_every_duplicate_current_value() {
-    let models = option(
-        "model",
-        OptionCategory::Model,
-        "a",
-        vec![choice("a", "A1", None), choice("a", "A2", None)],
-    );
-    assert_eq!(choices_report(&models), "model:\n● A1\n● A2");
 }
 
 #[test]
@@ -1436,69 +1357,42 @@ fn agent_settings_non_object_input_uses_defaults() {
 }
 
 #[test]
-fn agent_settings_knowledge_include_patterns() {
-    let settings = agent_settings(Some(&json!({
-        "chat.enableKnowledge": true,
-        "knowledge.defaultIncludePatterns": ["src/**"],
-    })));
-    assert_eq!(settings["knowledge"]["includePatterns"], json!(["src/**"]));
+fn agent_settings_read_knowledge_patterns() {
+    for case @ (setting, pattern, key) in [
+        (
+            "knowledge.defaultIncludePatterns",
+            "src/**",
+            "includePatterns",
+        ),
+        (
+            "knowledge.defaultExcludePatterns",
+            "node_modules/**",
+            "excludePatterns",
+        ),
+    ] {
+        let settings = agent_settings(Some(&json!({
+            "chat.enableKnowledge": true,
+            setting: [pattern],
+        })));
+        assert_eq!(settings["knowledge"][key], json!([pattern]), "{case:?}");
+    }
 }
 
 #[test]
-fn agent_settings_knowledge_exclude_patterns() {
-    let settings = agent_settings(Some(&json!({
-        "chat.enableKnowledge": true,
-        "knowledge.defaultExcludePatterns": ["node_modules/**"],
-    })));
-    assert_eq!(
-        settings["knowledge"]["excludePatterns"],
-        json!(["node_modules/**"])
-    );
-}
-
-#[test]
-fn agent_settings_knowledge_max_files() {
-    let settings = agent_settings(Some(&json!({
-        "chat.enableKnowledge": true,
-        "knowledge.maxFiles": 500,
-    })));
-    assert_eq!(settings["knowledge"]["maxFiles"], json!(500));
-}
-
-#[test]
-fn agent_settings_knowledge_chunk_size() {
-    let settings = agent_settings(Some(&json!({
-        "chat.enableKnowledge": true,
-        "knowledge.chunkSize": 1024,
-    })));
-    assert_eq!(settings["knowledge"]["chunkSize"], json!(1024));
-}
-
-#[test]
-fn agent_settings_knowledge_chunk_overlap() {
-    let settings = agent_settings(Some(&json!({
-        "chat.enableKnowledge": true,
-        "knowledge.chunkOverlap": 128,
-    })));
-    assert_eq!(settings["knowledge"]["chunkOverlap"], json!(128));
-}
-
-#[test]
-fn agent_settings_knowledge_index_type() {
-    let settings = agent_settings(Some(&json!({
-        "chat.enableKnowledge": true,
-        "knowledge.indexType": "Best",
-    })));
-    assert_eq!(settings["knowledge"]["indexType"], json!("Best"));
-}
-
-#[test]
-fn agent_settings_knowledge_copies_non_number_values_verbatim() {
-    let settings = agent_settings(Some(&json!({
-        "chat.enableKnowledge": true,
-        "knowledge.maxFiles": "unbounded",
-    })));
-    assert_eq!(settings["knowledge"]["maxFiles"], json!("unbounded"));
+fn agent_settings_copy_knowledge_values() {
+    for (setting, value, key) in [
+        ("knowledge.maxFiles", json!(500), "maxFiles"),
+        ("knowledge.chunkSize", json!(1024), "chunkSize"),
+        ("knowledge.chunkOverlap", json!(128), "chunkOverlap"),
+        ("knowledge.indexType", json!("Best"), "indexType"),
+        ("knowledge.maxFiles", json!("unbounded"), "maxFiles"),
+    ] {
+        let settings = agent_settings(Some(&json!({
+            "chat.enableKnowledge": true,
+            setting: value,
+        })));
+        assert_eq!(settings["knowledge"][key], json!(value), "{setting:?}");
+    }
 }
 
 #[test]
@@ -1511,23 +1405,60 @@ fn agent_settings_knowledge_nested_settings_need_enable_flag() {
 }
 
 #[test]
-fn agent_settings_knowledge_disabled_preserves_nested_settings() {
-    let settings = agent_settings(Some(&json!({
-        "chat.enableKnowledge": false,
-        "knowledge.maxFiles": 500,
-    })));
-    assert_eq!(
-        settings["knowledge"],
-        json!({"enabled": false, "maxFiles": 500})
-    );
+fn agent_settings_read_nested_knowledge_and_tool_search_values() {
+    for (switch, enabled, setting, value, group, key) in [
+        (
+            "chat.enableKnowledge",
+            false,
+            "knowledge.maxFiles",
+            json!(500),
+            "knowledge",
+            "maxFiles",
+        ),
+        (
+            "toolSearch.enabled",
+            true,
+            "toolSearch.minTokens",
+            json!(2000),
+            "toolSearch",
+            "minTokens",
+        ),
+        (
+            "toolSearch.enabled",
+            true,
+            "toolSearch.minPct",
+            json!(12.5),
+            "toolSearch",
+            "minPct",
+        ),
+    ] {
+        let settings = agent_settings(Some(&json!({
+            switch: enabled,
+            setting: value,
+        })));
+        assert_eq!(
+            settings[group],
+            json!({"enabled": enabled, key: value}),
+            "{switch:?}"
+        );
+    }
 }
 
 #[test]
-fn agent_settings_tool_search_needs_enabled_switch() {
-    let settings = agent_settings(Some(&json!({
-        "toolSearch.minTokens": 2000,
-    })));
-    assert!(!settings.contains_key("toolSearch"));
+fn agent_settings_ignore_values_of_the_wrong_shape() {
+    for (setting, value, group) in [
+        ("toolSearch.minTokens", json!(2000), "toolSearch"),
+        (
+            "compaction.autoCompactionThreshold",
+            json!("high"),
+            "compaction",
+        ),
+    ] {
+        let settings = agent_settings(Some(&json!({
+            setting: value,
+        })));
+        assert!(!settings.contains_key(group), "{setting:?}");
+    }
 }
 
 #[test]
@@ -1548,30 +1479,6 @@ fn agent_settings_tool_search_disabled_keeps_switch() {
 }
 
 #[test]
-fn agent_settings_tool_search_reads_min_tokens() {
-    let settings = agent_settings(Some(&json!({
-        "toolSearch.enabled": true,
-        "toolSearch.minTokens": 2000,
-    })));
-    assert_eq!(
-        settings["toolSearch"],
-        json!({"enabled": true, "minTokens": 2000})
-    );
-}
-
-#[test]
-fn agent_settings_tool_search_reads_min_pct() {
-    let settings = agent_settings(Some(&json!({
-        "toolSearch.enabled": true,
-        "toolSearch.minPct": 12.5,
-    })));
-    assert_eq!(
-        settings["toolSearch"],
-        json!({"enabled": true, "minPct": 12.5})
-    );
-}
-
-#[test]
 fn agent_settings_tool_search_ignores_non_number_limits() {
     let settings = agent_settings(Some(&json!({
         "toolSearch.enabled": true,
@@ -1582,44 +1489,29 @@ fn agent_settings_tool_search_ignores_non_number_limits() {
 }
 
 #[test]
-fn agent_settings_compaction_reads_exclude_percent() {
-    let settings = agent_settings(Some(&json!({
-        "compaction.excludeContextWindowPercent": 5,
-    })));
-    assert_eq!(
-        settings["compaction"],
-        json!({"excludePercent": 5, "enabled": true})
-    );
-}
-
-#[test]
-fn agent_settings_compaction_reads_exclude_messages() {
-    let settings = agent_settings(Some(&json!({
-        "compaction.excludeMessages": 4,
-    })));
-    assert_eq!(
-        settings["compaction"],
-        json!({"excludeMessages": 4, "enabled": true})
-    );
-}
-
-#[test]
-fn agent_settings_compaction_reads_numeric_threshold() {
-    let settings = agent_settings(Some(&json!({
-        "compaction.autoCompactionThreshold": 0.8,
-    })));
-    assert_eq!(
-        settings["compaction"],
-        json!({"autoCompactionThreshold": 0.8, "enabled": true})
-    );
-}
-
-#[test]
-fn agent_settings_compaction_ignores_string_threshold() {
-    let settings = agent_settings(Some(&json!({
-        "compaction.autoCompactionThreshold": "high",
-    })));
-    assert!(!settings.contains_key("compaction"));
+fn agent_settings_read_compaction_values() {
+    for (setting, value, key) in [
+        (
+            "compaction.excludeContextWindowPercent",
+            json!(5),
+            "excludePercent",
+        ),
+        ("compaction.excludeMessages", json!(4), "excludeMessages"),
+        (
+            "compaction.autoCompactionThreshold",
+            json!(0.8),
+            "autoCompactionThreshold",
+        ),
+    ] {
+        let settings = agent_settings(Some(&json!({
+            setting: value,
+        })));
+        assert_eq!(
+            settings["compaction"],
+            json!({key: value, "enabled": true}),
+            "{setting:?}"
+        );
+    }
 }
 
 #[test]
@@ -1654,12 +1546,6 @@ fn client_meta_flags_are_true() {
     assert_eq!(kiro["knowledge"], json!(true));
     assert_eq!(kiro["configurationState"], json!(true));
     assert_eq!(kiro["sharedModelPicker"], json!(true));
-}
-
-#[test]
-fn client_meta_hooks_capability() {
-    let meta = client_meta(None);
-    assert_eq!(meta["kiro"]["hooks"], json!({"enabled": true, "v2": true}));
 }
 
 #[test]
@@ -1986,39 +1872,26 @@ fn group_agents_overwrites_existing_groups() {
 }
 
 #[test]
-fn decorate_options_effort_level_becomes_thinking() {
-    let raw: Vec<schema::SessionConfigOption> = serde_json::from_value(json!([
-        {"type": "select", "id": "effortLevel", "name": "Effort", "currentValue": "high", "options": [
-            {"value": "high", "name": "High"},
-        ]},
-    ]))
-    .unwrap();
-    let mut options = vec![option(
-        "effortLevel",
-        OptionCategory::Other,
-        "high",
-        vec![choice("high", "High", None)],
-    )];
-    decorate_options(&mut options, &raw);
-    assert_eq!(options[0].category, OptionCategory::Thinking);
-}
-
-#[test]
-fn decorate_options_thinking_id_becomes_thinking() {
-    let raw: Vec<schema::SessionConfigOption> = serde_json::from_value(json!([
-        {"type": "select", "id": "thinking", "name": "Thinking", "currentValue": "on", "options": [
-            {"value": "on", "name": "On"},
-        ]},
-    ]))
-    .unwrap();
-    let mut options = vec![option(
-        "thinking",
-        OptionCategory::Other,
-        "on",
-        vec![choice("on", "On", None)],
-    )];
-    decorate_options(&mut options, &raw);
-    assert_eq!(options[0].category, OptionCategory::Thinking);
+fn effort_options_become_thinking() {
+    for case @ (id, name, value, label) in [
+        ("effortLevel", "Effort", "high", "High"),
+        ("thinking", "Thinking", "on", "On"),
+    ] {
+        let raw: Vec<schema::SessionConfigOption> = serde_json::from_value(json!([
+            {"type": "select", "id": id, "name": name, "currentValue": value, "options": [
+                {"value": value, "name": label},
+            ]},
+        ]))
+        .unwrap();
+        let mut options = vec![option(
+            id,
+            OptionCategory::Other,
+            value,
+            vec![choice(value, label, None)],
+        )];
+        decorate_options(&mut options, &raw);
+        assert_eq!(options[0].category, OptionCategory::Thinking, "{case:?}");
+    }
 }
 
 #[test]
@@ -2072,24 +1945,30 @@ fn decorate_options_model_rate_with_default_unit() {
 }
 
 #[test]
-fn decorate_options_model_rate_with_custom_unit() {
-    let raw: Vec<schema::SessionConfigOption> = serde_json::from_value(json!([
-        {"type": "select", "id": "model", "name": "Model", "category": "model", "currentValue": "opus", "options": [
-            {"value": "opus", "name": "Opus", "_meta": {"kiro": {"rateMultiplier": 1.5, "rateUnit": "tokens"}}},
+fn model_choices_show_their_rate() {
+    for (value, name, rate, unit, description) in [
+        ("opus", "Opus", json!(1.5), "tokens", "1.5× tokens"),
+        ("a", "A", json!(3), "  ", "3× credits"),
+    ] {
+        let raw: Vec<schema::SessionConfigOption> = serde_json::from_value(json!([
+        {"type": "select", "id": "model", "name": "Model", "category": "model", "currentValue": value, "options": [
+            {"value": value, "name": name, "_meta": {"kiro": {"rateMultiplier": rate, "rateUnit": unit}}},
         ]},
     ]))
     .unwrap();
-    let mut options = vec![option(
-        "model",
-        OptionCategory::Model,
-        "opus",
-        vec![choice("opus", "Opus", None)],
-    )];
-    decorate_options(&mut options, &raw);
-    assert_eq!(
-        options[0].choices[0].description.as_deref(),
-        Some("1.5× tokens")
-    );
+        let mut options = vec![option(
+            "model",
+            OptionCategory::Model,
+            value,
+            vec![choice(value, name, None)],
+        )];
+        decorate_options(&mut options, &raw);
+        assert_eq!(
+            options[0].choices[0].description.as_deref(),
+            Some(description),
+            "{value:?}"
+        );
+    }
 }
 
 #[test]
@@ -2154,27 +2033,6 @@ fn decorate_options_model_non_number_rate_is_ignored() {
     )];
     decorate_options(&mut options, &raw);
     assert_eq!(options[0].choices[0].description, None);
-}
-
-#[test]
-fn decorate_options_model_blank_rate_unit_defaults_to_credits() {
-    let raw: Vec<schema::SessionConfigOption> = serde_json::from_value(json!([
-        {"type": "select", "id": "model", "name": "Model", "category": "model", "currentValue": "a", "options": [
-            {"value": "a", "name": "A", "_meta": {"kiro": {"rateMultiplier": 3, "rateUnit": "  "}}},
-        ]},
-    ]))
-    .unwrap();
-    let mut options = vec![option(
-        "model",
-        OptionCategory::Model,
-        "a",
-        vec![choice("a", "A", None)],
-    )];
-    decorate_options(&mut options, &raw);
-    assert_eq!(
-        options[0].choices[0].description.as_deref(),
-        Some("3× credits")
-    );
 }
 
 #[test]
@@ -2323,17 +2181,23 @@ fn subtask_spawn_uses_title_when_name_missing() {
 }
 
 #[test]
-fn subtask_spawn_uses_title_when_input_name_blank() {
-    let call = tool_call(json!({
-        "toolCallId": "t1",
-        "title": "Sub-agent: fallback",
-        "rawInput": {"name": "   "},
-        "_meta": {"kiro": {"kind": "agent-subtask", "agentSubtaskId": "sub-1"}},
-    }));
-    assert_eq!(
-        subtask_spawn(&call).unwrap().name.as_deref(),
-        Some("fallback")
-    );
+fn subtask_spawn_prefers_input_name_to_title() {
+    for case @ (title, input_name, shown) in [
+        ("Sub-agent: fallback", "   ", "fallback"),
+        ("Sub-agent: title name", "input name", "input name"),
+    ] {
+        let call = tool_call(json!({
+            "toolCallId": "t1",
+            "title": title,
+            "rawInput": {"name": input_name},
+            "_meta": {"kiro": {"kind": "agent-subtask", "agentSubtaskId": "sub-1"}},
+        }));
+        assert_eq!(
+            subtask_spawn(&call).unwrap().name.as_deref(),
+            Some(shown),
+            "{case:?}"
+        );
+    }
 }
 
 #[test]
@@ -2380,20 +2244,6 @@ fn subtask_spawn_requires_kind_and_id() {
         "title": "Sub-agent: x",
     }));
     assert_eq!(subtask_spawn(&no_meta), None);
-}
-
-#[test]
-fn subtask_spawn_raw_input_name_wins_over_title() {
-    let call = tool_call(json!({
-        "toolCallId": "t1",
-        "title": "Sub-agent: title name",
-        "rawInput": {"name": "input name"},
-        "_meta": {"kiro": {"kind": "agent-subtask", "agentSubtaskId": "sub-1"}},
-    }));
-    assert_eq!(
-        subtask_spawn(&call).unwrap().name.as_deref(),
-        Some("input name")
-    );
 }
 
 macro_rules! subtask_answer_cases {
@@ -2553,7 +2403,7 @@ fn summed_adds_same_unit() {
 }
 
 #[test]
-fn summed_keeps_different_units_separate() {
+fn summed_credits_keep_units_apart() {
     assert_eq!(
         summed(vec![
             credits(1.0, "credit", "credits"),
@@ -2562,6 +2412,16 @@ fn summed_keeps_different_units_separate() {
         vec![
             credits(1.0, "credit", "credits"),
             credits(2.0, "token", "tokens")
+        ]
+    );
+    assert_eq!(
+        summed(vec![
+            credits(1.0, "Credit", "Credits"),
+            credits(2.0, "credit", "credits")
+        ]),
+        vec![
+            credits(1.0, "Credit", "Credits"),
+            credits(2.0, "credit", "credits")
         ]
     );
 }
@@ -2589,20 +2449,6 @@ fn summed_groups_later_duplicate_unit() {
         vec![
             credits(4.0, "credit", "credits"),
             credits(2.0, "token", "tokens")
-        ]
-    );
-}
-
-#[test]
-fn summed_units_are_case_sensitive() {
-    assert_eq!(
-        summed(vec![
-            credits(1.0, "Credit", "Credits"),
-            credits(2.0, "credit", "credits")
-        ]),
-        vec![
-            credits(1.0, "Credit", "Credits"),
-            credits(2.0, "credit", "credits")
         ]
     );
 }
@@ -2663,25 +2509,16 @@ fn parse_hooks_full_hook() {
 }
 
 #[test]
-fn parse_hooks_meta_trigger_wins() {
-    let hooks = parse_hooks(&json!({"hooks": [{
-        "name": "lint",
-        "trigger": "top",
-        "action": {"command": "x"},
-        "_meta": {"trigger": "meta"},
-    }]}));
-    assert_eq!(hooks[0].trigger.as_deref(), Some("meta"));
-}
-
-#[test]
-fn parse_hooks_blank_meta_trigger_falls_back() {
-    let hooks = parse_hooks(&json!({"hooks": [{
-        "name": "lint",
-        "trigger": "top",
-        "action": {"command": "x"},
-        "_meta": {"trigger": "  "},
-    }]}));
-    assert_eq!(hooks[0].trigger.as_deref(), Some("top"));
+fn parse_hooks_prefers_the_meta_trigger() {
+    for case @ (input, expected) in [("meta", "meta"), ("  ", "top")] {
+        let hooks = parse_hooks(&json!({"hooks": [{
+            "name": "lint",
+            "trigger": "top",
+            "action": {"command": "x"},
+            "_meta": {"trigger": input},
+        }]}));
+        assert_eq!(hooks[0].trigger.as_deref(), Some(expected), "{case:?}");
+    }
 }
 
 #[test]
@@ -2694,21 +2531,14 @@ fn parse_hooks_prompt_action_fallback() {
 }
 
 #[test]
-fn parse_hooks_command_preferred_over_prompt() {
-    let hooks = parse_hooks(&json!({"hooks": [{
-        "name": "both",
-        "action": {"command": "run", "prompt": "ask"},
-    }]}));
-    assert_eq!(hooks[0].action.as_ref(), "run");
-}
-
-#[test]
-fn parse_hooks_blank_command_falls_back_to_prompt() {
-    let hooks = parse_hooks(&json!({"hooks": [{
-        "name": "both",
-        "action": {"command": "  ", "prompt": "ask"},
-    }]}));
-    assert_eq!(hooks[0].action.as_ref(), "ask");
+fn parse_hooks_prefers_the_command_to_the_prompt() {
+    for case @ (input, expected) in [("run", "run"), ("  ", "ask")] {
+        let hooks = parse_hooks(&json!({"hooks": [{
+            "name": "both",
+            "action": {"command": input, "prompt": "ask"},
+        }]}));
+        assert_eq!(hooks[0].action.as_ref(), expected, "{case:?}");
+    }
 }
 
 #[test]
@@ -2854,11 +2684,16 @@ fn parse_knowledge_detail_with_item_count() {
 }
 
 #[test]
-fn parse_knowledge_file_count_fallback() {
-    let entries = parse_knowledge(&json!({"entries": [
-        {"name": "src", "fileCount": 4},
-    ]}));
-    assert_eq!(entries[0].detail.as_deref(), Some("4 files"));
+fn parse_knowledge_reads_fallback_fields() {
+    for (field, value, detail) in [
+        ("fileCount", json!(4), "4 files"),
+        ("indexType", json!("Best"), "Best"),
+    ] {
+        let entries = parse_knowledge(&json!({"entries": [
+            {"name": "src", field: value},
+        ]}));
+        assert_eq!(entries[0].detail.as_deref(), Some(detail), "{field:?}");
+    }
 }
 
 #[test]
@@ -2885,14 +2720,6 @@ fn parse_knowledge_omits_detail_when_path_matches_name() {
     }]}));
     assert_eq!(entries[0].name.as_ref(), "src");
     assert_eq!(entries[0].detail.as_deref(), Some("Fast"));
-}
-
-#[test]
-fn parse_knowledge_index_type_only() {
-    let entries = parse_knowledge(&json!({"entries": [
-        {"name": "src", "indexType": "Best"},
-    ]}));
-    assert_eq!(entries[0].detail.as_deref(), Some("Best"));
 }
 
 #[test]
@@ -2942,15 +2769,11 @@ fn code_report_initialized_true() {
 }
 
 #[test]
-fn code_report_initialized_false() {
+fn code_report_takes_only_true_as_initialized() {
     assert_eq!(
         code_intelligence_report(&json!({"status": {"initialized": false}})),
         "Code intelligence is not initialized. Run /code init."
     );
-}
-
-#[test]
-fn code_report_initialized_non_bool_counts_as_false() {
     assert_eq!(
         code_intelligence_report(&json!({"status": {"initialized": "yes"}})),
         "Code intelligence is not initialized. Run /code init."
@@ -3446,15 +3269,11 @@ fn enabled_in_reads_checkpoint_setting() {
 }
 
 #[test]
-fn enabled_in_checkpoint_false_is_false() {
-    let meta = client_meta(Some(&json!({"chat.enableCheckpoint": false})));
-    assert!(!checkpoints::enabled_in(&meta));
-}
-
-#[test]
-fn enabled_in_non_bool_setting_is_false() {
-    let meta = client_meta(Some(&json!({"chat.enableCheckpoint": "true"})));
-    assert!(!checkpoints::enabled_in(&meta));
+fn only_a_true_setting_enables_checkpoints() {
+    for case in [json!(false), json!("true")] {
+        let meta = client_meta(Some(&json!({"chat.enableCheckpoint": case})));
+        assert!(!checkpoints::enabled_in(&meta), "{case:?}");
+    }
 }
 
 #[test]
@@ -3589,12 +3408,17 @@ parse_paths_cases! {
 }
 
 #[test]
-fn change_line_with_counts() {
-    let change = FileChange {
-        path: "src/a.rs".into(),
-        lines: Some((3, 1)),
-    };
-    assert_eq!(checkpoints::change_line(&change), "src/a.rs (+3 −1)");
+fn change_line_shows_counts() {
+    for case @ (path, added, removed, line) in [
+        ("src/a.rs", 3, 1, "src/a.rs (+3 −1)"),
+        ("a", 0, 0, "a (+0 −0)"),
+    ] {
+        let change = FileChange {
+            path: path.into(),
+            lines: Some((added, removed)),
+        };
+        assert_eq!(checkpoints::change_line(&change), line, "{case:?}");
+    }
 }
 
 #[test]
@@ -3604,15 +3428,6 @@ fn change_line_binary() {
         lines: None,
     };
     assert_eq!(checkpoints::change_line(&change), "img.png (binary)");
-}
-
-#[test]
-fn change_line_zero_counts() {
-    let change = FileChange {
-        path: "a".into(),
-        lines: Some((0, 0)),
-    };
-    assert_eq!(checkpoints::change_line(&change), "a (+0 −0)");
 }
 
 macro_rules! change_summary_cases {
@@ -3673,17 +3488,15 @@ fn list_report_quotes_and_cuts_prompts() {
 }
 
 #[test]
-fn list_report_older_checkpoints_plural() {
-    let turns = vec![(3, "three".into(), Vec::new())];
-    let report = checkpoints::list_report(&turns, 5);
-    assert!(report.ends_with("\n… 4 checkpoints older"));
-}
-
-#[test]
-fn list_report_older_checkpoint_singular() {
-    let turns = vec![(2, "two".into(), Vec::new())];
-    let report = checkpoints::list_report(&turns, 2);
-    assert!(report.ends_with("\n… 1 checkpoint older"));
+fn list_report_counts_older_checkpoints() {
+    for case @ (count, label, total, footer) in [
+        (3, "three", 5, "\n… 4 checkpoints older"),
+        (2, "two", 2, "\n… 1 checkpoint older"),
+    ] {
+        let turns = vec![(count, label.into(), Vec::new())];
+        let report = checkpoints::list_report(&turns, total);
+        assert!(report.ends_with(footer), "{case:?}");
+    }
 }
 
 #[test]
@@ -3794,94 +3607,58 @@ fn diff_report_changes_to_tool_tag() {
 }
 
 #[test]
-fn restore_notice_plain_plural() {
-    let restored = Restored {
-        put_back: 2,
-        removed: 0,
-        kept: 0,
-    };
-    assert_eq!(
-        checkpoints::restore_notice(Tag::turn(1), &restored),
-        "Restored checkpoint [1]: 2 files put back"
-    );
-}
-
-#[test]
-fn restore_notice_singular_file() {
-    let restored = Restored {
-        put_back: 1,
-        removed: 0,
-        kept: 0,
-    };
-    assert_eq!(
-        checkpoints::restore_notice(Tag::turn(1), &restored),
-        "Restored checkpoint [1]: 1 file put back"
-    );
-}
-
-#[test]
-fn restore_notice_zero_files() {
-    let restored = Restored {
-        put_back: 0,
-        removed: 0,
-        kept: 0,
-    };
-    assert_eq!(
-        checkpoints::restore_notice(Tag::turn(0), &restored),
-        "Restored checkpoint [0]: 0 files put back"
-    );
-}
-
-#[test]
-fn restore_notice_removed_singular() {
-    let restored = Restored {
-        put_back: 1,
-        removed: 1,
-        kept: 0,
-    };
-    assert_eq!(
-        checkpoints::restore_notice(Tag::turn(1), &restored),
-        "Restored checkpoint [1]: 1 file put back; removed 1 file created since"
-    );
-}
-
-#[test]
-fn restore_notice_removed_plural() {
-    let restored = Restored {
-        put_back: 1,
-        removed: 2,
-        kept: 0,
-    };
-    assert_eq!(
-        checkpoints::restore_notice(Tag::turn(1), &restored),
-        "Restored checkpoint [1]: 1 file put back; removed 2 files created since"
-    );
-}
-
-#[test]
-fn restore_notice_kept_singular() {
-    let restored = Restored {
-        put_back: 0,
-        removed: 0,
-        kept: 1,
-    };
-    assert_eq!(
-        checkpoints::restore_notice(Tag::turn(1), &restored),
-        "Restored checkpoint [1]: 0 files put back; kept 1 file created since (restore with --hard to remove them)"
-    );
-}
-
-#[test]
-fn restore_notice_kept_plural() {
-    let restored = Restored {
-        put_back: 0,
-        removed: 0,
-        kept: 3,
-    };
-    assert_eq!(
-        checkpoints::restore_notice(Tag::turn(1), &restored),
-        "Restored checkpoint [1]: 0 files put back; kept 3 files created since (restore with --hard to remove them)"
-    );
+fn restore_notice_counts_files() {
+    for case @ (restored, removed, kept, turn, notice) in [
+        (2, 0, 0, 1, "Restored checkpoint [1]: 2 files put back"),
+        (1, 0, 0, 1, "Restored checkpoint [1]: 1 file put back"),
+        (0, 0, 0, 0, "Restored checkpoint [0]: 0 files put back"),
+        (
+            1,
+            1,
+            0,
+            1,
+            "Restored checkpoint [1]: 1 file put back; removed 1 file created since",
+        ),
+        (
+            1,
+            2,
+            0,
+            1,
+            "Restored checkpoint [1]: 1 file put back; removed 2 files created since",
+        ),
+        (
+            0,
+            0,
+            1,
+            1,
+            "Restored checkpoint [1]: 0 files put back; kept 1 file created since (restore with --hard to remove them)",
+        ),
+        (
+            0,
+            0,
+            3,
+            1,
+            "Restored checkpoint [1]: 0 files put back; kept 3 files created since (restore with --hard to remove them)",
+        ),
+        (
+            0,
+            1,
+            1,
+            1,
+            "Restored checkpoint [1]: 0 files put back; removed 1 file created since; kept 1 file created since (restore with --hard to remove them)",
+        ),
+    ] {
+        let restored = Restored {
+            put_back: restored,
+            removed: removed,
+            kept: kept,
+        };
+        assert_eq!(
+            checkpoints::restore_notice(Tag::turn(turn), &restored),
+            notice,
+            "{case:?}"
+        );
+    }
 }
 
 #[test]
@@ -3900,19 +3677,6 @@ fn restore_notice_tool_tag() {
             &restored
         ),
         "Restored checkpoint [2.1]: 1 file put back"
-    );
-}
-
-#[test]
-fn restore_notice_removed_before_kept() {
-    let restored = Restored {
-        put_back: 0,
-        removed: 1,
-        kept: 1,
-    };
-    assert_eq!(
-        checkpoints::restore_notice(Tag::turn(1), &restored),
-        "Restored checkpoint [1]: 0 files put back; removed 1 file created since; kept 1 file created since (restore with --hard to remove them)"
     );
 }
 
@@ -3943,38 +3707,19 @@ fn repository_arguments_start_with_work_tree_and_git_dir() {
 }
 
 #[test]
-fn repository_arguments_disable_autocrlf() {
-    let repository = Repository::new(PathBuf::from("/tmp/git"), PathBuf::from("/code/app"));
-    let arguments = repository.arguments(&[]);
-    assert!(lines_contain(&arguments, "-c", "core.autocrlf=false"));
-}
-
-#[test]
-fn repository_arguments_disable_safecrlf() {
-    let repository = Repository::new(PathBuf::from("/tmp/git"), PathBuf::from("/code/app"));
-    let arguments = repository.arguments(&[]);
-    assert!(lines_contain(&arguments, "-c", "core.safecrlf=false"));
-}
-
-#[test]
-fn repository_arguments_disable_fsmonitor() {
-    let repository = Repository::new(PathBuf::from("/tmp/git"), PathBuf::from("/code/app"));
-    let arguments = repository.arguments(&[]);
-    assert!(lines_contain(&arguments, "-c", "core.fsmonitor=false"));
-}
-
-#[test]
-fn repository_arguments_disable_gpg_signing() {
-    let repository = Repository::new(PathBuf::from("/tmp/git"), PathBuf::from("/code/app"));
-    let arguments = repository.arguments(&[]);
-    assert!(lines_contain(&arguments, "-c", "commit.gpgsign=false"));
-}
-
-#[test]
-fn repository_arguments_disable_auto_gc() {
-    let repository = Repository::new(PathBuf::from("/tmp/git"), PathBuf::from("/code/app"));
-    let arguments = repository.arguments(&[]);
-    assert!(lines_contain(&arguments, "-c", "gc.auto=0"));
+fn repository_arguments_isolate_the_shadow_repository() {
+    for case in [
+        "core.autocrlf=false",
+        "core.safecrlf=false",
+        "core.fsmonitor=false",
+        "commit.gpgsign=false",
+        "gc.auto=0",
+        "core.hooksPath=/tmp/git/no-hooks",
+    ] {
+        let repository = Repository::new(PathBuf::from("/tmp/git"), PathBuf::from("/code/app"));
+        let arguments = repository.arguments(&[]);
+        assert!(lines_contain(&arguments, "-c", case), "{case:?}");
+    }
 }
 
 #[test]
@@ -3986,17 +3731,6 @@ fn repository_arguments_set_flint_identity() {
         &arguments,
         "-c",
         "user.email=flint@localhost"
-    ));
-}
-
-#[test]
-fn repository_arguments_point_hooks_to_git_dir() {
-    let repository = Repository::new(PathBuf::from("/tmp/git"), PathBuf::from("/code/app"));
-    let arguments = repository.arguments(&[]);
-    assert!(lines_contain(
-        &arguments,
-        "-c",
-        "core.hooksPath=/tmp/git/no-hooks"
     ));
 }
 
@@ -4123,12 +3857,8 @@ fn checkpoints_exists_running_turn() {
 }
 
 #[test]
-fn checkpoints_previous_turn() {
+fn previous_turn_saturates_at_zero() {
     assert_eq!(Checkpoints::previous(Tag::turn(3)), Tag::turn(2));
-}
-
-#[test]
-fn checkpoints_previous_turn_zero_saturates() {
     assert_eq!(Checkpoints::previous(Tag::turn(0)), Tag::turn(0));
 }
 
@@ -4147,7 +3877,7 @@ fn checkpoints_previous_tool() {
 }
 
 #[test]
-fn checkpoints_previous_first_tool() {
+fn previous_first_tool_saturates_at_zero() {
     assert_eq!(
         Checkpoints::previous(Tag {
             turn: 2,
@@ -4155,10 +3885,6 @@ fn checkpoints_previous_first_tool() {
         }),
         Tag::turn(1)
     );
-}
-
-#[test]
-fn checkpoints_previous_first_tool_of_zero_turn() {
     assert_eq!(
         Checkpoints::previous(Tag {
             turn: 0,

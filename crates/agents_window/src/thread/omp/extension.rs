@@ -511,11 +511,35 @@ mod tests {
     }
 
     #[test]
-    fn tree_answer_requires_entries() {
+    fn tree_answer_requires_every_field() {
         assert!(parse_answer::<SessionTree>(r#"{}"#).is_err());
         assert!(parse_answer::<SessionTree>(r#"{"leafId": "x"}"#).is_err());
         assert!(parse_answer::<SessionTree>(r#"{"entries": null}"#).is_err());
         assert!(parse_answer::<SessionTree>(r#"{"entries": {}}"#).is_err());
+        assert!(
+            parse_answer::<SessionTree>(
+                r#"{"entries": [{"id": "e", "kind": "user", "text": "x", "onPath": true}]}"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_answer::<SessionTree>(
+                r#"{"entries": [{"depth": 0, "kind": "user", "text": "x", "onPath": true}]}"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_answer::<SessionTree>(
+                r#"{"entries": [{"id": "e", "depth": 0, "kind": "user", "onPath": true}]}"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_answer::<SessionTree>(
+                r#"{"entries": [{"id": "e", "depth": 0, "kind": "user", "text": "x"}]}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -554,34 +578,6 @@ mod tests {
         .unwrap();
         assert_eq!(tree.entries[0].label, None);
         assert!(tree.entries[0].on_path);
-    }
-
-    #[test]
-    fn tree_entry_requires_depth_id_text_and_on_path() {
-        assert!(
-            parse_answer::<SessionTree>(
-                r#"{"entries": [{"id": "e", "kind": "user", "text": "x", "onPath": true}]}"#
-            )
-            .is_err()
-        );
-        assert!(
-            parse_answer::<SessionTree>(
-                r#"{"entries": [{"depth": 0, "kind": "user", "text": "x", "onPath": true}]}"#
-            )
-            .is_err()
-        );
-        assert!(
-            parse_answer::<SessionTree>(
-                r#"{"entries": [{"id": "e", "depth": 0, "kind": "user", "onPath": true}]}"#
-            )
-            .is_err()
-        );
-        assert!(
-            parse_answer::<SessionTree>(
-                r#"{"entries": [{"id": "e", "depth": 0, "kind": "user", "text": "x"}]}"#
-            )
-            .is_err()
-        );
     }
 
     #[test]

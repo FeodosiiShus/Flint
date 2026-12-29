@@ -100,23 +100,42 @@ async fn read_pids(cx: &TestAppContext, path: &Path) -> Vec<u32> {
 }
 
 #[gpui::test]
-async fn line_ends_with_carriage_returns_and_log_lines_do_not_hide_the_answer(
-    cx: &mut TestAppContext,
-) {
-    let (connection, _events) = connect_to_script(
-        r#"
+async fn noise_around_the_answer_does_not_hide_it(cx: &mut TestAppContext) {
+    for case @ (input, expected) in [
+        (
+            r#"
 read -r request
 printf 'starting the agent\r\n'
 printf '\r\n'
 printf '{"jsonrpc":"2.0","id":0,"result":"crlf"}\r\n'
 read -r request
 "#,
-        cx,
-    );
-    let response: Value = within_five_seconds(cx, connection.request("ping", json!({})))
-        .await
-        .unwrap();
-    assert_eq!(response, json!("crlf"));
+            "crlf",
+        ),
+        (
+            r#"
+read -r request
+printf '\377 broken\n' >&2
+yes 'the agent logs a lot to stderr while it works' | head -n 8000 >&2
+printf '{"jsonrpc":"2.0","id":0,"result":"done"}\n'
+read -r request
+"#,
+            "done",
+        ),
+        (
+            r#"
+read -r request
+printf '{"jsonrpc":"2.0","id":0,"result":"no line end"}'
+"#,
+            "no line end",
+        ),
+    ] {
+        let (connection, _events) = connect_to_script(input, cx);
+        let response: Value = within_five_seconds(cx, connection.request("ping", json!({})))
+            .await
+            .unwrap();
+        assert_eq!(response, json!(expected), "{case:?}");
+    }
 }
 
 #[gpui::test]
@@ -140,26 +159,6 @@ read -r request
         .await
         .unwrap();
     assert_eq!(second, json!("still here"));
-}
-
-#[gpui::test]
-async fn an_agent_that_floods_stderr_with_bytes_that_are_not_utf8_still_answers(
-    cx: &mut TestAppContext,
-) {
-    let (connection, _events) = connect_to_script(
-        r#"
-read -r request
-printf '\377 broken\n' >&2
-yes 'the agent logs a lot to stderr while it works' | head -n 8000 >&2
-printf '{"jsonrpc":"2.0","id":0,"result":"done"}\n'
-read -r request
-"#,
-        cx,
-    );
-    let response: Value = within_five_seconds(cx, connection.request("ping", json!({})))
-        .await
-        .unwrap();
-    assert_eq!(response, json!("done"));
 }
 
 #[gpui::test]
@@ -214,21 +213,6 @@ async fn only_the_last_forty_stderr_lines_are_kept(cx: &mut TestAppContext) {
     let kept = stderr.lock().clone();
     assert_eq!(kept.len(), STDERR_LINES_KEPT);
     assert_eq!(kept.first().map(String::as_str), Some("line 61"));
-}
-
-#[gpui::test]
-async fn a_last_line_without_a_line_end_is_read(cx: &mut TestAppContext) {
-    let (connection, _events) = connect_to_script(
-        r#"
-read -r request
-printf '{"jsonrpc":"2.0","id":0,"result":"no line end"}'
-"#,
-        cx,
-    );
-    let response: Value = within_five_seconds(cx, connection.request("ping", json!({})))
-        .await
-        .unwrap();
-    assert_eq!(response, json!("no line end"));
 }
 
 #[gpui::test]

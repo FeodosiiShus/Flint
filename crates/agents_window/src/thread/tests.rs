@@ -2975,18 +2975,12 @@ fn diff_lines_drop_their_line_endings() {
 }
 
 #[test]
-fn a_last_line_without_a_newline_is_kept() {
-    let lines = file_diff(Some("a"), "a\nb").lines();
-    assert!(lines.contains(&DiffLine::Added("b".into())), "{lines:?}");
-}
-
-#[test]
-fn diffs_keep_unicode() {
-    let lines = file_diff(Some("привет\n"), "привет 🌍\n").lines();
-    assert!(
-        lines.contains(&DiffLine::Added("привет 🌍".into())),
-        "{lines:?}"
-    );
+fn diffs_keep_unicode_and_a_last_line_without_newline() {
+    for (old, new, added) in [("a", "a\nb", "b"), ("привет\n", "привет 🌍\n", "привет 🌍")]
+    {
+        let lines = file_diff(Some(old), new).lines();
+        assert!(lines.contains(&DiffLine::Added(added.into())), "{lines:?}");
+    }
 }
 
 #[test]
@@ -3150,15 +3144,23 @@ fn an_unknown_current_value_is_shown_as_is() {
 
 #[test]
 fn commands_are_typed_with_a_slash_and_skills_with_a_dollar() {
-    let command = |name: &str| SlashCommand {
-        name: name.to_string().into(),
-        description: "".into(),
-        hint: None,
-    };
-    assert_eq!(command("compact").invocation(), "/compact");
-    assert_eq!(command("$review").invocation(), "$review");
-    assert_eq!(command("").invocation(), "/");
-    assert_eq!(command("ревью").invocation(), "/ревью");
+    for (name, invocation) in [
+        ("compact", "/compact"),
+        ("/x", "//x"),
+        ("$review", "$review"),
+        ("$", "$"),
+        ("", "/"),
+        ("/", "//"),
+        ("ревью", "/ревью"),
+        ("a b", "/a b"),
+    ] {
+        let command = SlashCommand {
+            name: name.into(),
+            description: "".into(),
+            hint: None,
+        };
+        assert_eq!(command.invocation(), invocation, "{name:?}");
+    }
 }
 
 #[test]
@@ -4222,30 +4224,20 @@ fn thread_ext_preferred_mode_leaves_safe_current_alone() {
 }
 
 #[test]
-fn thread_ext_preferred_mode_compares_current_case_insensitively() {
-    let option = thread_ext_mode_option("ASK", &[("ask", "Ask"), ("auto", "Auto")]);
-    assert_eq!(
-        preferred_mode_choice(&option, &["auto"], &["ask"]).as_deref(),
-        Some("auto")
-    );
-}
-
-#[test]
-fn thread_ext_preferred_mode_checks_restrictive_choice_name() {
-    let option = thread_ext_mode_option("Think", &[("plan", "Think"), ("auto", "Auto")]);
-    assert_eq!(
-        preferred_mode_choice(&option, &["auto"], &["plan"]).as_deref(),
-        Some("auto")
-    );
-}
-
-#[test]
-fn thread_ext_preferred_mode_matches_candidate_name() {
-    let option = thread_ext_mode_option("ask", &[("ask", "Ask"), ("auto", "Auto")]);
-    assert_eq!(
-        preferred_mode_choice(&option, &["AUTO"], &["ask"]).as_deref(),
-        Some("auto")
-    );
+fn preferred_mode_matches_names_and_values() {
+    for (current, other, other_name, value, name, candidate) in [
+        ("ASK", "ask", "Ask", "auto", "Auto", "auto"),
+        ("Think", "plan", "Think", "auto", "Auto", "auto"),
+        ("ask", "ask", "Ask", "auto", "Auto", "AUTO"),
+        ("ask", "ask", "Ask", "plan", "Think", "THINK"),
+    ] {
+        let option = thread_ext_mode_option(current, &[(other, other_name), (value, name)]);
+        assert_eq!(
+            preferred_mode_choice(&option, &[candidate], &[other]).as_deref(),
+            Some(value),
+            "{candidate:?} with {current:?} current"
+        );
+    }
 }
 
 #[test]
@@ -4310,28 +4302,6 @@ thread_ext_fs_path!(
     "file://host/code/a.rs",
     "file://host/code/a.rs"
 );
-
-#[test]
-fn thread_ext_preferred_mode_returns_value_not_name_of_candidate() {
-    let option = thread_ext_mode_option("ask", &[("ask", "Ask"), ("plan", "Think")]);
-    assert_eq!(
-        preferred_mode_choice(&option, &["THINK"], &["ask"]).as_deref(),
-        Some("plan")
-    );
-}
-
-#[test]
-fn thread_ext_slash_command_invocations_preserve_odd_names() {
-    let command = |name: &str| SlashCommand {
-        name: name.to_string().into(),
-        description: "".into(),
-        hint: None,
-    };
-    assert_eq!(command("/x").invocation(), "//x");
-    assert_eq!(command("$").invocation(), "$");
-    assert_eq!(command("/").invocation(), "//");
-    assert_eq!(command("a b").invocation(), "/a b");
-}
 
 #[test]
 fn thread_ext_option_current_name_uses_first_matching_choice() {

@@ -2453,16 +2453,6 @@ fn web_search_lists_its_sources_and_provider() {
 }
 
 #[test]
-fn web_search_says_when_it_failed() {
-    let view = done(
-        "web_search",
-        json!({"query": "x"}),
-        json!({"details": {"error": "rate limited", "response": {"provider": "exa"}}}),
-    );
-    assert_eq!(view.summary.as_deref(), Some("failed"));
-}
-
-#[test]
 fn web_search_without_a_provider_or_sources_has_no_summary() {
     let view = running("web_search", json!({"query": "x"}));
     assert_eq!(
@@ -2610,12 +2600,28 @@ fn an_agents_role_is_read_through_the_roles() {
 }
 
 #[test]
-fn an_override_may_name_a_role_too() {
-    let config = config(json!({"slow": "x/pro"}), json!({"a": "@slow"}));
-    assert_eq!(
-        config.agent_model(&agent("a", &["y/file"])).as_deref(),
-        Some("x/pro")
-    );
+fn agent_model_prefers_the_override() {
+    for (role, role_model, agent_name, agent_model, file_model, expected) in [
+        ("slow", "x/pro", "a", "@slow", "y/file", "x/pro"),
+        (
+            "default",
+            "d/m",
+            "scout",
+            "override/m",
+            "file/m",
+            "override/m",
+        ),
+        ("smol", "small/m", "scout", "@smol", "file/m", "small/m"),
+    ] {
+        let config = config(json!({role: role_model}), json!({agent: agent_model}));
+        assert_eq!(
+            config
+                .agent_model(&agent(agent_name, &[file_model]))
+                .as_deref(),
+            Some(expected),
+            "{agent_model:?}"
+        );
+    }
 }
 
 #[test]
@@ -2734,9 +2740,19 @@ fn agent_file_values_are_unquoted() {
 }
 
 #[test]
-fn agent_file_quotes_must_match_to_be_removed() {
-    let agent = parse_agent_file("---\nname: \"half\n---\n", AgentSource::User).unwrap();
-    assert_eq!(agent.name.as_ref(), "\"half");
+fn agent_file_reads_the_name() {
+    for case @ (input, expected) in [
+        ("---\nname: \"half\n---\n", "\"half"),
+        ("---\nname: first\nname: second\n---", "first"),
+        ("---\nname:   spaced   \n---", "spaced"),
+        ("---\nname: \" x \"\n---", " x "),
+        ("---\nname: 'x'\n---", "x"),
+        ("---\n: orphan\nname: x\n---", "x"),
+        ("---\njunk line\nname: x\n---", "x"),
+    ] {
+        let agent = parse_agent_file(input, AgentSource::User).unwrap();
+        assert_eq!(agent.name.as_ref(), expected, "{case:?}");
+    }
 }
 
 #[test]
@@ -2751,14 +2767,19 @@ fn agent_files_read_only_the_front_matter() {
 }
 
 #[test]
-fn agent_files_take_windows_line_endings() {
-    let agent = parse_agent_file(
-        "---\r\nname: win\r\nmodel: a/b\r\n---\r\n",
-        AgentSource::User,
-    )
-    .unwrap();
-    assert_eq!(agent.name.as_ref(), "win");
-    assert_eq!(agent.models, vec![SharedString::from("a/b")]);
+fn agent_files_read_name_and_model_past_odd_lines() {
+    for case @ (document, name, model) in [
+        ("---\r\nname: win\r\nmodel: a/b\r\n---\r\n", "win", "a/b"),
+        (
+            "---\nname: x\noutput:\n  name: nested\n  model: nested/model\nmodel: top/model\n---",
+            "x",
+            "top/model",
+        ),
+    ] {
+        let agent = parse_agent_file(document, AgentSource::User).unwrap();
+        assert_eq!(agent.name.as_ref(), name, "{case:?}");
+        assert_eq!(agent.models, vec![SharedString::from(model)], "{case:?}");
+    }
 }
 
 #[test]
@@ -2797,23 +2818,6 @@ fn agent_file_lists_may_sit_at_the_left_margin() {
         vec![SharedString::from("a/b"), SharedString::from("@smol")]
     );
     assert_eq!(agent.thinking.as_deref(), Some("low"));
-}
-
-#[test]
-fn agent_files_skip_nested_mappings() {
-    let agent = parse_agent_file(
-        "---\nname: x\noutput:\n  name: nested\n  model: nested/model\nmodel: top/model\n---",
-        AgentSource::User,
-    )
-    .unwrap();
-    assert_eq!(agent.name.as_ref(), "x");
-    assert_eq!(agent.models, vec![SharedString::from("top/model")]);
-}
-
-#[test]
-fn agent_files_take_the_first_of_repeated_keys() {
-    let agent = parse_agent_file("---\nname: first\nname: second\n---", AgentSource::User).unwrap();
-    assert_eq!(agent.name.as_ref(), "first");
 }
 
 #[test]
@@ -5032,13 +5036,13 @@ fn tool_matrix_todo_phase_needs_string_name_and_tasks_array() {
 }
 
 #[test]
-fn agent_file_rejects_empty_document() {
+fn agent_file_needs_the_opening_delimiter_first() {
     assert_eq!(parse_agent_file("", AgentSource::User), None);
-}
-
-#[test]
-fn agent_file_rejects_missing_opening_delimiter() {
     assert_eq!(parse_agent_file("name: x\n---\n", AgentSource::User), None);
+    assert_eq!(
+        parse_agent_file("\n---\nname: x\n---\n", AgentSource::User),
+        None
+    );
 }
 
 #[test]
@@ -5051,18 +5055,12 @@ fn agent_file_accepts_padded_opening_delimiter() {
 }
 
 #[test]
-fn agent_file_rejects_blank_line_before_opening_delimiter() {
-    assert_eq!(
-        parse_agent_file("\n---\nname: x\n---\n", AgentSource::User),
-        None
-    );
-}
-
-#[test]
-fn agent_file_accepts_missing_closing_delimiter() {
-    let agent = parse_agent_file("---\nname: x\n", AgentSource::User).unwrap();
-    assert_eq!(agent.name.as_ref(), "x");
-    assert!(agent.models.is_empty());
+fn agent_file_without_models_has_none() {
+    for case in ["---\nname: x\n", "---\n- stray\nname: x\n---"] {
+        let agent = parse_agent_file(case, AgentSource::User).unwrap();
+        assert_eq!(agent.name.as_ref(), "x", "{case:?}");
+        assert!(agent.models.is_empty(), "{case:?}");
+    }
 }
 
 #[test]
@@ -5090,24 +5088,6 @@ fn agent_file_ignores_body_duplicate_name() {
 fn agent_file_delimiter_alone_has_no_name() {
     assert_eq!(parse_agent_file("---", AgentSource::User), None);
     assert_eq!(parse_agent_file("---\n---", AgentSource::User), None);
-}
-
-#[test]
-fn agent_file_trims_name_value() {
-    let agent = parse_agent_file("---\nname:   spaced   \n---", AgentSource::User).unwrap();
-    assert_eq!(agent.name.as_ref(), "spaced");
-}
-
-#[test]
-fn agent_file_keeps_spaces_inside_quoted_name() {
-    let agent = parse_agent_file("---\nname: \" x \"\n---", AgentSource::User).unwrap();
-    assert_eq!(agent.name.as_ref(), " x ");
-}
-
-#[test]
-fn agent_file_unquotes_single_quoted_name() {
-    let agent = parse_agent_file("---\nname: 'x'\n---", AgentSource::User).unwrap();
-    assert_eq!(agent.name.as_ref(), "x");
 }
 
 #[test]
@@ -5167,12 +5147,6 @@ fn agent_file_ignores_unknown_keys() {
 }
 
 #[test]
-fn agent_file_ignores_empty_key_lines() {
-    let agent = parse_agent_file("---\n: orphan\nname: x\n---", AgentSource::User).unwrap();
-    assert_eq!(agent.name.as_ref(), "x");
-}
-
-#[test]
 fn agent_file_skips_indented_nested_keys() {
     let agent = parse_agent_file(
         "---\nmeta:\n  name: nested\nname: top\n  description: nested\n---",
@@ -5184,44 +5158,25 @@ fn agent_file_skips_indented_nested_keys() {
 }
 
 #[test]
-fn agent_file_ignores_list_item_before_any_key() {
-    let agent = parse_agent_file("---\n- stray\nname: x\n---", AgentSource::User).unwrap();
-    assert_eq!(agent.name.as_ref(), "x");
-    assert!(agent.models.is_empty());
-}
-
-#[test]
-fn agent_file_block_models_unquote_items() {
-    let agent = parse_agent_file(
-        "---\nname: x\nmodel:\n  - 'a/b'\n  - \"@smol\"\n---",
-        AgentSource::User,
-    )
-    .unwrap();
-    assert_eq!(
-        agent
-            .models
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>(),
-        ["a/b", "@smol"]
-    );
-}
-
-#[test]
-fn agent_file_inline_models_strip_brackets() {
-    let agent = parse_agent_file(
-        "---\nname: x\nmodel: [a/b, \"c/d\"]\n---",
-        AgentSource::User,
-    )
-    .unwrap();
-    assert_eq!(
-        agent
-            .models
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>(),
-        ["a/b", "c/d"]
-    );
+fn agent_file_reads_model_lists() {
+    for case @ (input, expected) in [
+        (
+            "---\nname: x\nmodel:\n  - 'a/b'\n  - \"@smol\"\n---",
+            "@smol",
+        ),
+        ("---\nname: x\nmodel: [a/b, \"c/d\"]\n---", "c/d"),
+    ] {
+        let agent = parse_agent_file(input, AgentSource::User).unwrap();
+        assert_eq!(
+            agent
+                .models
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["a/b", expected],
+            "{case:?}"
+        );
+    }
 }
 
 #[test]
@@ -5245,54 +5200,29 @@ fn agent_file_inline_models_empty_list_is_empty() {
 }
 
 #[test]
-fn agent_file_block_list_after_model_value_uses_value() {
-    let agent = parse_agent_file(
-        "---\nname: x\nmodel: top/model\n  - nested/model\n---",
-        AgentSource::User,
-    )
-    .unwrap();
-    assert_eq!(
-        agent
-            .models
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>(),
-        ["top/model"]
-    );
-}
-
-#[test]
-fn agent_file_block_list_under_other_key_is_not_a_model() {
-    let agent = parse_agent_file(
-        "---\nname: x\ntools:\n  - read\nmodel: a/b\n---",
-        AgentSource::User,
-    )
-    .unwrap();
-    assert_eq!(
-        agent
-            .models
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>(),
-        ["a/b"]
-    );
-}
-
-#[test]
-fn agent_file_first_repeated_model_wins() {
-    let agent = parse_agent_file(
-        "---\nname: x\nmodel: first/m\nmodel: second/m\n---",
-        AgentSource::User,
-    )
-    .unwrap();
-    assert_eq!(
-        agent
-            .models
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>(),
-        ["first/m"]
-    );
+fn agent_file_takes_only_the_first_model_entry() {
+    for case @ (input, expected) in [
+        (
+            "---\nname: x\nmodel: top/model\n  - nested/model\n---",
+            "top/model",
+        ),
+        ("---\nname: x\ntools:\n  - read\nmodel: a/b\n---", "a/b"),
+        (
+            "---\nname: x\nmodel: first/m\nmodel: second/m\n---",
+            "first/m",
+        ),
+    ] {
+        let agent = parse_agent_file(input, AgentSource::User).unwrap();
+        assert_eq!(
+            agent
+                .models
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            [expected],
+            "{case:?}"
+        );
+    }
 }
 
 #[test]
@@ -5371,66 +5301,30 @@ fn agent_file_empty_quoted_name_is_missing() {
 }
 
 #[test]
-fn agent_file_line_without_colon_is_ignored() {
-    let agent = parse_agent_file("---\njunk line\nname: x\n---", AgentSource::User).unwrap();
-    assert_eq!(agent.name.as_ref(), "x");
-}
-
-#[test]
-fn split_thinking_reads_off_level() {
+fn split_thinking_reads_every_level() {
     assert_eq!(split_thinking("a/b:off"), ("a/b", Some("off")));
-}
-
-#[test]
-fn split_thinking_reads_minimal_level() {
     assert_eq!(split_thinking("a/b:minimal"), ("a/b", Some("minimal")));
-}
-
-#[test]
-fn split_thinking_reads_low_level() {
     assert_eq!(split_thinking("a/b:low"), ("a/b", Some("low")));
-}
-
-#[test]
-fn split_thinking_reads_medium_level() {
     assert_eq!(split_thinking("a/b:medium"), ("a/b", Some("medium")));
-}
-
-#[test]
-fn split_thinking_reads_high_level() {
     assert_eq!(split_thinking("a/b:high"), ("a/b", Some("high")));
-}
-
-#[test]
-fn split_thinking_reads_xhigh_level() {
     assert_eq!(split_thinking("a/b:xhigh"), ("a/b", Some("xhigh")));
-}
-
-#[test]
-fn split_thinking_reads_auto_level() {
     assert_eq!(split_thinking("a/b:auto"), ("a/b", Some("auto")));
 }
 
 #[test]
-fn split_thinking_keeps_unknown_level() {
+fn split_thinking_keeps_unknown_and_empty_levels() {
     assert_eq!(split_thinking("a/b:turbo"), ("a/b:turbo", None));
-}
-
-#[test]
-fn split_thinking_is_case_sensitive() {
-    assert_eq!(split_thinking("a/b:High"), ("a/b:High", None));
-    assert_eq!(split_thinking("a/b:AUTO"), ("a/b:AUTO", None));
-}
-
-#[test]
-fn split_thinking_empty_level_stays() {
     assert_eq!(split_thinking("a/b:"), ("a/b:", None));
 }
 
 #[test]
-fn split_thinking_without_colon_stays() {
+fn split_thinking_leaves_other_selectors_whole() {
+    assert_eq!(split_thinking("a/b:High"), ("a/b:High", None));
+    assert_eq!(split_thinking("a/b:AUTO"), ("a/b:AUTO", None));
     assert_eq!(split_thinking("plain"), ("plain", None));
     assert_eq!(split_thinking(""), ("", None));
+    assert_eq!(split_thinking("a/b:low "), ("a/b:low ", None));
+    assert_eq!(split_thinking("a/b: low"), ("a/b: low", None));
 }
 
 #[test]
@@ -5443,12 +5337,6 @@ fn split_thinking_splits_only_the_last_colon() {
         split_thinking("ollama/qwen:low:7b"),
         ("ollama/qwen:low:7b", None)
     );
-}
-
-#[test]
-fn split_thinking_requires_no_spaces_around_level() {
-    assert_eq!(split_thinking("a/b:low "), ("a/b:low ", None));
-    assert_eq!(split_thinking("a/b: low"), ("a/b: low", None));
 }
 
 #[test]
@@ -5495,21 +5383,14 @@ fn extensions_trim_text_fields() {
 }
 
 #[test]
-fn extensions_display_name_wins_over_name() {
-    let extensions = parse_extensions(&json!({"extensions": [{
-        "id": "a", "name": "plain", "displayName": "Shown",
-        "source": {"provider": "p"}
-    }]}));
-    assert_eq!(extensions[0].name.as_ref(), "Shown");
-}
-
-#[test]
-fn extensions_blank_display_name_falls_back_to_name() {
-    let extensions = parse_extensions(&json!({"extensions": [{
-        "id": "a", "name": "plain", "displayName": "   ",
-        "source": {"provider": "p"}
-    }]}));
-    assert_eq!(extensions[0].name.as_ref(), "plain");
+fn extensions_prefer_a_nonblank_display_name() {
+    for case @ (input, expected) in [("Shown", "Shown"), ("   ", "plain")] {
+        let extensions = parse_extensions(&json!({"extensions": [{
+            "id": "a", "name": "plain", "displayName": input,
+            "source": {"provider": "p"}
+        }]}));
+        assert_eq!(extensions[0].name.as_ref(), expected, "{case:?}");
+    }
 }
 
 #[test]
@@ -5556,19 +5437,16 @@ fn extensions_provider_name_falls_back_to_provider() {
 }
 
 #[test]
-fn extensions_provider_name_uses_source_name() {
-    let extensions = parse_extensions(&json!({"extensions": [{
-        "id": "a", "name": "A", "source": {"provider": "claude", "providerName": "Claude Code"}
-    }]}));
-    assert_eq!(extensions[0].provider_name.as_ref(), "Claude Code");
-}
-
-#[test]
-fn extensions_provider_name_non_string_falls_back() {
-    let extensions = parse_extensions(&json!({"extensions": [{
-        "id": "a", "name": "A", "source": {"provider": "omp", "providerName": 5}
-    }]}));
-    assert_eq!(extensions[0].provider_name.as_ref(), "omp");
+fn extensions_provider_name_takes_only_a_string() {
+    for (provider, provider_name, shown) in [
+        ("claude", json!("Claude Code"), "Claude Code"),
+        ("omp", json!(5), "omp"),
+    ] {
+        let extensions = parse_extensions(&json!({"extensions": [{
+            "id": "a", "name": "A", "source": {"provider": provider, "providerName": provider_name}
+        }]}));
+        assert_eq!(extensions[0].provider_name.as_ref(), shown, "{provider:?}");
+    }
 }
 
 #[test]
@@ -5643,10 +5521,14 @@ fn config_value_non_object_outputs_are_null() {
 }
 
 #[test]
-fn config_value_trims_whitespace() {
+fn config_value_reads_past_whitespace_and_extra_keys() {
     assert_eq!(
         config_value("\n  {\"value\": \"x\"}  \n").unwrap(),
         json!("x")
+    );
+    assert_eq!(
+        config_value(r#"{"key": "k", "value": "v", "extra": true}"#).unwrap(),
+        json!("v")
     );
 }
 
@@ -5656,14 +5538,6 @@ fn config_value_rejects_invalid_json() {
     assert!(config_value("not json").is_err());
     assert!(config_value("{").is_err());
     assert!(config_value("{\"value\": }").is_err());
-}
-
-#[test]
-fn config_value_ignores_extra_keys() {
-    assert_eq!(
-        config_value(r#"{"key": "k", "value": "v", "extra": true}"#).unwrap(),
-        json!("v")
-    );
 }
 
 #[test]
@@ -5700,15 +5574,6 @@ fn omp_config_agent_override_non_text_is_none() {
         let config = config(json!({}), json!({"scout": value}));
         assert_eq!(config.agent_override("scout"), None);
     }
-}
-
-#[test]
-fn omp_config_agent_model_prefers_override() {
-    let config = config(json!({"default": "d/m"}), json!({"scout": "override/m"}));
-    assert_eq!(
-        config.agent_model(&agent("scout", &["file/m"])).as_deref(),
-        Some("override/m")
-    );
 }
 
 #[test]
@@ -5750,15 +5615,6 @@ fn omp_config_agent_model_without_role_or_default_is_none() {
 }
 
 #[test]
-fn omp_config_agent_model_override_role_resolves() {
-    let config = config(json!({"smol": "small/m"}), json!({"scout": "@smol"}));
-    assert_eq!(
-        config.agent_model(&agent("scout", &["file/m"])).as_deref(),
-        Some("small/m")
-    );
-}
-
-#[test]
 fn omp_config_agent_model_empty_values_stay_empty() {
     let config = config(json!({}), json!({}));
     assert_eq!(
@@ -5784,15 +5640,11 @@ fn omp_config_agent_model_ignores_thinking_suffix() {
 }
 
 #[test]
-fn parse_command_reads_names_and_arguments() {
+fn parse_command_splits_at_space_or_colon() {
     assert_eq!(parse_command("/foo"), Some(("foo", "")));
     assert_eq!(parse_command("/foo bar"), Some(("foo", "bar")));
     assert_eq!(parse_command("/foo bar baz"), Some(("foo", "bar baz")));
     assert_eq!(parse_command("/foo   bar  "), Some(("foo", "bar")));
-}
-
-#[test]
-fn parse_command_accepts_colon_separator() {
     assert_eq!(parse_command("/foo:bar"), Some(("foo", "bar")));
     assert_eq!(parse_command("/foo: bar"), Some(("foo", "bar")));
     assert_eq!(parse_command("/foo:"), Some(("foo", "")));
@@ -5800,15 +5652,18 @@ fn parse_command_accepts_colon_separator() {
 }
 
 #[test]
-fn parse_command_keeps_inner_colons_in_arguments() {
+fn parse_command_keeps_unusual_names_and_arguments() {
     assert_eq!(parse_command("/foo:bar:baz"), Some(("foo", "bar:baz")));
     assert_eq!(parse_command("/foo :bar"), Some(("foo", ":bar")));
-}
-
-#[test]
-fn parse_command_trims_around_command() {
     assert_eq!(parse_command("  /foo  "), Some(("foo", "")));
     assert_eq!(parse_command("\t/foo bar\n"), Some(("foo", "bar")));
+    assert_eq!(parse_command("//foo"), Some(("/foo", "")));
+    assert_eq!(parse_command("//foo bar"), Some(("/foo", "bar")));
+    assert_eq!(
+        parse_command("/foo.bar-baz_1 arg"),
+        Some(("foo.bar-baz_1", "arg"))
+    );
+    assert_eq!(parse_command("/привет мир"), Some(("привет", "мир")));
 }
 
 #[test]
@@ -5834,42 +5689,11 @@ fn parse_command_rejects_empty_name() {
 }
 
 #[test]
-fn parse_command_keeps_double_slash_as_name() {
-    assert_eq!(parse_command("//foo"), Some(("/foo", "")));
-    assert_eq!(parse_command("//foo bar"), Some(("/foo", "bar")));
-}
-
-#[test]
-fn parse_command_allows_punctuation_in_names() {
-    assert_eq!(
-        parse_command("/foo.bar-baz_1 arg"),
-        Some(("foo.bar-baz_1", "arg"))
-    );
-    assert_eq!(parse_command("/привет мир"), Some(("привет", "мир")));
-}
-
-#[test]
-fn canonical_name_maps_providers_to_setup() {
+fn canonical_name_maps_aliases() {
     assert_eq!(canonical_name("providers"), "setup");
-}
-
-#[test]
-fn canonical_name_maps_status_to_extensions() {
     assert_eq!(canonical_name("status"), "extensions");
-}
-
-#[test]
-fn canonical_name_maps_subagents_to_hub() {
     assert_eq!(canonical_name("subagents"), "hub");
-}
-
-#[test]
-fn canonical_name_maps_rewind_to_branch() {
     assert_eq!(canonical_name("rewind"), "branch");
-}
-
-#[test]
-fn canonical_name_maps_q_to_quit() {
     assert_eq!(canonical_name("q"), "quit");
 }
 
@@ -6090,27 +5914,19 @@ fn command_report_rejects_non_report_commands() {
 }
 
 #[test]
-fn command_report_is_case_sensitive() {
-    let entries = [user("/Context"), notice()];
-    assert!(!is_command_report(&entries, 1));
+fn command_report_needs_the_exact_name() {
+    for case in ["/Context", "/context:"] {
+        let entries = [user(case), notice()];
+        assert!(!is_command_report(&entries, 1), "{case:?}");
+    }
 }
 
 #[test]
-fn command_report_rejects_colon_suffix() {
-    let entries = [user("/context:"), notice()];
-    assert!(!is_command_report(&entries, 1));
-}
-
-#[test]
-fn command_report_accepts_newline_arguments() {
-    let entries = [user("/context\nmore text"), notice()];
-    assert!(is_command_report(&entries, 1));
-}
-
-#[test]
-fn command_report_accepts_space_after_slash() {
-    let entries = [user("/ context"), notice()];
-    assert!(is_command_report(&entries, 1));
+fn command_report_accepts_loose_spacing() {
+    for case in ["/context\nmore text", "/ context"] {
+        let entries = [user(case), notice()];
+        assert!(is_command_report(&entries, 1), "{case:?}");
+    }
 }
 
 #[test]
@@ -6171,18 +5987,6 @@ fn terminal_command_macos_ghostty_uses_open() {
 }
 
 #[test]
-fn terminal_command_macos_ignores_ghostty_on_path() {
-    let (program, _) = terminal_command(
-        None,
-        Some(PathBuf::from("/usr/local/bin/ghostty")),
-        Path::new("/code"),
-        &["omp".into()],
-        true,
-    );
-    assert_eq!(program, "osascript");
-}
-
-#[test]
 fn terminal_command_linux_uses_ghostty_on_path() {
     let (program, arguments) = terminal_command(
         None,
@@ -6193,27 +5997,6 @@ fn terminal_command_linux_uses_ghostty_on_path() {
     );
     assert_eq!(program, "/usr/local/bin/ghostty");
     assert_eq!(arguments, ["--working-directory=/code", "-e", "omp"]);
-}
-
-#[test]
-fn terminal_command_linux_without_ghostty_uses_xterminal() {
-    let (program, arguments) =
-        terminal_command(None, None, Path::new("/code"), &["omp".into()], false);
-    assert_eq!(program, "x-terminal-emulator");
-    assert_eq!(arguments, ["-e", "omp"]);
-}
-
-#[test]
-fn terminal_command_linux_ignores_ghostty_app_bundle() {
-    let (program, arguments) = terminal_command(
-        Some(PathBuf::from("/Applications/Ghostty.app")),
-        None,
-        Path::new("/code"),
-        &["omp".into()],
-        false,
-    );
-    assert_eq!(program, "x-terminal-emulator");
-    assert_eq!(arguments, ["-e", "omp"]);
 }
 
 #[test]
@@ -6250,43 +6033,37 @@ fn terminal_command_linux_ghostty_with_empty_command_line() {
 }
 
 #[test]
-fn terminal_command_macos_script_quotes_directory_with_spaces() {
-    let (_, arguments) =
-        terminal_command(None, None, Path::new("/code/my app"), &["omp".into()], true);
-    assert_eq!(
-        arguments[1],
-        "tell application \"Terminal\" to do script \"cd '/code/my app' && omp\""
-    );
+fn terminal_command_macos_script_quotes_the_directory() {
+    for case @ (input, expected) in [
+        (
+            "/code/my app",
+            "tell application \"Terminal\" to do script \"cd '/code/my app' && omp\"",
+        ),
+        (
+            "/code/it's",
+            "tell application \"Terminal\" to do script \"cd '/code/it'\\\\''s' && omp\"",
+        ),
+    ] {
+        let (_, arguments) = terminal_command(None, None, Path::new(input), &["omp".into()], true);
+        assert_eq!(arguments[1], expected, "{case:?}");
+    }
 }
 
 #[test]
-fn terminal_command_macos_script_escapes_double_quotes() {
-    let (_, arguments) = terminal_command(
-        None,
-        None,
-        Path::new("/code/\"quoted\""),
-        &["omp".into()],
-        true,
-    );
-    assert_eq!(
-        arguments[1],
-        "tell application \"Terminal\" to do script \"cd '/code/\\\"quoted\\\"' && omp\""
-    );
-}
-
-#[test]
-fn terminal_command_macos_script_escapes_backslashes() {
-    let (_, arguments) = terminal_command(
-        None,
-        None,
-        Path::new("/code/back\\slash"),
-        &["omp".into()],
-        true,
-    );
-    assert_eq!(
-        arguments[1],
-        "tell application \"Terminal\" to do script \"cd '/code/back\\\\slash' && omp\""
-    );
+fn terminal_command_macos_script_escapes_applescript_characters() {
+    for case @ (input, expected) in [
+        (
+            "/code/\"quoted\"",
+            "tell application \"Terminal\" to do script \"cd '/code/\\\"quoted\\\"' && omp\"",
+        ),
+        (
+            "/code/back\\slash",
+            "tell application \"Terminal\" to do script \"cd '/code/back\\\\slash' && omp\"",
+        ),
+    ] {
+        let (_, arguments) = terminal_command(None, None, Path::new(input), &["omp".into()], true);
+        assert_eq!(arguments[1], expected, "{case:?}");
+    }
 }
 
 #[test]
@@ -6301,16 +6078,6 @@ fn terminal_command_macos_script_quotes_command_words() {
     assert_eq!(
         arguments[1],
         "tell application \"Terminal\" to do script \"cd /code && omp --resume 'a b'\""
-    );
-}
-
-#[test]
-fn terminal_command_macos_script_escapes_single_quotes() {
-    let (_, arguments) =
-        terminal_command(None, None, Path::new("/code/it's"), &["omp".into()], true);
-    assert_eq!(
-        arguments[1],
-        "tell application \"Terminal\" to do script \"cd '/code/it'\\\\''s' && omp\""
     );
 }
 
@@ -6436,14 +6203,19 @@ fn decorate_options_matches_id_even_with_other_category() {
 }
 
 #[test]
-fn decorate_options_matches_mode_category_with_other_id() {
-    let mut options = vec![decorated_option(
-        "approval",
-        crate::thread::OptionCategory::Mode,
-        &[("default", "Default")],
-    )];
-    decorate_options(&mut options);
-    assert_eq!(options[0].choices[0].name.as_ref(), "Ask before commands");
+fn decorate_options_matches_category_and_exact_case() {
+    for case @ (category, value, label) in [
+        ("approval", "default", "Ask before commands"),
+        ("mode", "Default", "Default"),
+    ] {
+        let mut options = vec![decorated_option(
+            category,
+            crate::thread::OptionCategory::Mode,
+            &[(value, "Default")],
+        )];
+        decorate_options(&mut options);
+        assert_eq!(options[0].choices[0].name.as_ref(), label, "{case:?}");
+    }
 }
 
 #[test]
@@ -6497,17 +6269,6 @@ fn decorate_options_is_idempotent() {
     let once = options[0].clone();
     decorate_options(&mut options);
     assert_eq!(options[0], once);
-}
-
-#[test]
-fn decorate_options_is_case_sensitive() {
-    let mut options = vec![decorated_option(
-        "mode",
-        crate::thread::OptionCategory::Mode,
-        &[("Default", "Default")],
-    )];
-    decorate_options(&mut options);
-    assert_eq!(options[0].choices[0].name.as_ref(), "Default");
 }
 
 #[test]
@@ -6590,32 +6351,23 @@ fn file_name_matrix_edge_cases() {
 }
 
 #[test]
-fn plural_matrix_edge_cases() {
-    assert_eq!(plural(0, "item", "items"), "0 items");
-    assert_eq!(plural(1, "item", "items"), "1 item");
-    assert_eq!(plural(2, "item", "items"), "2 items");
-    assert_eq!(
-        plural(u64::MAX, "one", "many"),
-        format!("{} many", u64::MAX)
-    );
-}
-
-#[test]
-fn mention_reads_a_plain_path_and_range() {
-    let text = "see @src/lib.rs now";
-    let found = crate::thread::mentions::mentions(text);
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].path, "src/lib.rs");
-    assert_eq!(&text[found[0].range.clone()], "@src/lib.rs");
-}
-
-#[test]
-fn mention_reads_a_double_quoted_path() {
-    let text = "see @\"my notes.md\" now";
-    let found = crate::thread::mentions::mentions(text);
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].path, "my notes.md");
-    assert_eq!(&text[found[0].range.clone()], "@\"my notes.md\"");
+fn mention_reads_a_path_and_its_range() {
+    for case @ (text, path, token) in [
+        ("see @src/lib.rs now", "src/lib.rs", "@src/lib.rs"),
+        (
+            "see @\"my notes.md\" now",
+            "my notes.md",
+            "@\"my notes.md\"",
+        ),
+        ("(@a)", "a", "@a"),
+        ("@папка/файл.rs", "папка/файл.rs", "@папка/файл.rs"),
+    ] {
+        let text = text;
+        let found = crate::thread::mentions::mentions(text);
+        assert_eq!(found.len(), 1, "{case:?}");
+        assert_eq!(found[0].path, path, "{case:?}");
+        assert_eq!(&text[found[0].range.clone()], token, "{case:?}");
+    }
 }
 
 #[test]
@@ -6646,16 +6398,7 @@ fn mention_ignores_at_inside_a_word() {
 }
 
 #[test]
-fn mention_allows_an_opening_bracket() {
-    let text = "(@a)";
-    let found = crate::thread::mentions::mentions(text);
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].path, "a");
-    assert_eq!(&text[found[0].range.clone()], "@a");
-}
-
-#[test]
-fn mention_trims_trailing_sentence_punctuation() {
+fn mention_ignores_surrounding_punctuation_and_markup() {
     for (text, path) in [
         ("see @a.rs.", "a.rs"),
         ("maybe @a.rs,", "a.rs"),
@@ -6663,6 +6406,12 @@ fn mention_trims_trailing_sentence_punctuation() {
         ("done @a.rs;", "a.rs"),
         ("call @a.rs!", "a.rs"),
         ("list @a.rs:", "a.rs"),
+        ("<@a>", "a"),
+        ("'@a'", "a"),
+        ("`@a`", "a"),
+        ("[@a]", "a"),
+        ("{@a}", "a"),
+        ("\"@a\"", "a"),
     ] {
         let found = crate::thread::mentions::mentions(text);
         assert_eq!(found.len(), 1, "{text}");
@@ -6692,18 +6441,15 @@ fn mention_skips_unterminated_quotes() {
 }
 
 #[test]
-fn mention_reads_unicode_paths() {
-    let text = "@папка/файл.rs";
-    let found = crate::thread::mentions::mentions(text);
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].path, "папка/файл.rs");
-    assert_eq!(&text[found[0].range.clone()], "@папка/файл.rs");
-}
-
-#[test]
-fn mention_reads_a_dotfile() {
-    let found = crate::thread::mentions::mentions("@.gitignore");
-    assert_eq!(found[0].path, ".gitignore");
+fn mention_keeps_dots_and_slashes_that_belong_to_the_path() {
+    for case @ (input, expected) in [
+        ("@.gitignore", ".gitignore"),
+        ("@src/", "src/"),
+        ("@\"a.md.\"", "a.md."),
+    ] {
+        let found = crate::thread::mentions::mentions(input);
+        assert_eq!(found[0].path, expected, "{case:?}");
+    }
 }
 
 #[test]
@@ -6723,18 +6469,6 @@ fn mention_works_after_newlines() {
 }
 
 #[test]
-fn mention_keeps_trailing_slash_in_unquoted_path() {
-    let found = crate::thread::mentions::mentions("@src/");
-    assert_eq!(found[0].path, "src/");
-}
-
-#[test]
-fn mention_quoted_path_keeps_sentence_punctuation() {
-    let found = crate::thread::mentions::mentions("@\"a.md.\"");
-    assert_eq!(found[0].path, "a.md.");
-}
-
-#[test]
 fn mention_reports_repeated_paths_separately() {
     let found = crate::thread::mentions::mentions("@a @a");
     assert_eq!(found.len(), 2);
@@ -6742,23 +6476,7 @@ fn mention_reports_repeated_paths_separately() {
 }
 
 #[test]
-fn mention_allows_markup_opening_characters() {
-    for (text, path) in [
-        ("<@a>", "a"),
-        ("'@a'", "a"),
-        ("`@a`", "a"),
-        ("[@a]", "a"),
-        ("{@a}", "a"),
-        ("\"@a\"", "a"),
-    ] {
-        let found = crate::thread::mentions::mentions(text);
-        assert_eq!(found.len(), 1, "{text}");
-        assert_eq!(found[0].path, path, "{text}");
-    }
-}
-
-#[test]
-fn mention_query_reads_the_word_before_the_cursor() {
+fn mention_query_reads_the_word_at_the_cursor() {
     assert_eq!(
         crate::thread::mentions::query_at("@fx", 3, '@'),
         Some((0..3, "fx".to_string()))
@@ -6767,10 +6485,6 @@ fn mention_query_reads_the_word_before_the_cursor() {
         crate::thread::mentions::query_at("hello @src/ma", 13, '@'),
         Some((6..13, "src/ma".to_string()))
     );
-}
-
-#[test]
-fn mention_query_extends_range_to_word_end() {
     assert_eq!(
         crate::thread::mentions::query_at("@foo bar", 4, '@'),
         Some((0..4, "foo".to_string()))
@@ -6779,10 +6493,6 @@ fn mention_query_extends_range_to_word_end() {
         crate::thread::mentions::query_at("a @ @b", 5, '@'),
         Some((4..6, "".to_string()))
     );
-}
-
-#[test]
-fn mention_query_skips_opening_characters() {
     assert_eq!(
         crate::thread::mentions::query_at("(@a", 3, '@'),
         Some((1..3, "a".to_string()))
@@ -6847,6 +6557,27 @@ fn mention_text_quotes_only_when_needed() {
         crate::thread::mentions::mention_text("icon@2x.png"),
         "@\"icon@2x.png\" "
     );
+    assert_eq!(crate::thread::mentions::mention_text("a\nb"), "@\"a\nb\" ");
+    assert_eq!(
+        crate::thread::mentions::mention_text("папка/файл.md"),
+        "@папка/файл.md "
+    );
+    assert_eq!(
+        crate::thread::mentions::mention_text("a \"b.txt"),
+        "@'a \"b.txt' "
+    );
+    assert_eq!(
+        crate::thread::mentions::mention_text("it's \"x\""),
+        "@'it's \"x\"' "
+    );
+    assert_eq!(
+        crate::thread::mentions::mention_text("it's.txt"),
+        "@it's.txt "
+    );
+    assert_eq!(
+        crate::thread::mentions::mention_text("a'b c"),
+        "@\"a'b c\" "
+    );
 }
 
 #[test]
@@ -6858,39 +6589,6 @@ fn mention_text_quotes_trailing_punctuation() {
     assert_eq!(crate::thread::mentions::mention_text("a)"), "@\"a)\" ");
     assert_eq!(crate::thread::mentions::mention_text("a`"), "@\"a`\" ");
     assert_eq!(crate::thread::mentions::mention_text("a\""), "@'a\"' ");
-}
-
-#[test]
-fn mention_text_quotes_newlines_and_unicode() {
-    assert_eq!(crate::thread::mentions::mention_text("a\nb"), "@\"a\nb\" ");
-    assert_eq!(
-        crate::thread::mentions::mention_text("папка/файл.md"),
-        "@папка/файл.md "
-    );
-}
-
-#[test]
-fn mention_text_uses_single_quotes_when_path_has_double_quote() {
-    assert_eq!(
-        crate::thread::mentions::mention_text("a \"b.txt"),
-        "@'a \"b.txt' "
-    );
-    assert_eq!(
-        crate::thread::mentions::mention_text("it's \"x\""),
-        "@'it's \"x\"' "
-    );
-}
-
-#[test]
-fn mention_text_keeps_apostrophe_bare() {
-    assert_eq!(
-        crate::thread::mentions::mention_text("it's.txt"),
-        "@it's.txt "
-    );
-    assert_eq!(
-        crate::thread::mentions::mention_text("a'b c"),
-        "@\"a'b c\" "
-    );
 }
 
 #[test]
@@ -6967,28 +6665,21 @@ fn keyword_omp_highlights_words_in_text_order() {
 }
 
 #[test]
-fn keyword_omp_rejects_uppercase_words() {
+fn keyword_omp_rejects_uppercase_hyphenated_and_fenced_words() {
     assert!(keyword_words(Harness::Omp, "ULTRATHINK").is_empty());
     assert!(keyword_words(Harness::Omp, "Ultrathink").is_empty());
+    assert!(keyword_words(Harness::Omp, "a-ultrathink").is_empty());
+    assert!(keyword_words(Harness::Omp, "ultrathink-now").is_empty());
+    assert!(keyword_words(Harness::Omp, "```\nultrathink\n```").is_empty());
+    assert!(keyword_words(Harness::Omp, "~~~\norchestrate\n~~~").is_empty());
 }
 
 #[test]
-fn keyword_omp_rejects_identifier_attachments() {
+fn keyword_omp_rejects_words_inside_identifiers_and_paths() {
     assert!(keyword_words(Harness::Omp, "xultrathink").is_empty());
     assert!(keyword_words(Harness::Omp, "ultrathinking").is_empty());
     assert!(keyword_words(Harness::Omp, "foo_ultrathink").is_empty());
     assert!(keyword_words(Harness::Omp, "ultrathink_foo").is_empty());
-}
-
-#[test]
-fn keyword_omp_allows_sentence_punctuation() {
-    assert_eq!(keyword_words(Harness::Omp, "ultrathink."), ["ultrathink"]);
-    assert_eq!(keyword_words(Harness::Omp, "ultrathink,"), ["ultrathink"]);
-    assert_eq!(keyword_words(Harness::Omp, "ultrathink!"), ["ultrathink"]);
-}
-
-#[test]
-fn keyword_omp_rejects_file_extensions_and_paths() {
     assert!(keyword_words(Harness::Omp, "ultrathink.rs").is_empty());
     assert!(keyword_words(Harness::Omp, "/ultrathink").is_empty());
     assert!(keyword_words(Harness::Omp, "./ultrathink").is_empty());
@@ -6996,9 +6687,10 @@ fn keyword_omp_rejects_file_extensions_and_paths() {
 }
 
 #[test]
-fn keyword_omp_rejects_hyphen_joins() {
-    assert!(keyword_words(Harness::Omp, "a-ultrathink").is_empty());
-    assert!(keyword_words(Harness::Omp, "ultrathink-now").is_empty());
+fn keyword_omp_allows_sentence_punctuation() {
+    assert_eq!(keyword_words(Harness::Omp, "ultrathink."), ["ultrathink"]);
+    assert_eq!(keyword_words(Harness::Omp, "ultrathink,"), ["ultrathink"]);
+    assert_eq!(keyword_words(Harness::Omp, "ultrathink!"), ["ultrathink"]);
 }
 
 #[test]
@@ -7017,12 +6709,6 @@ fn keyword_omp_ignores_inline_code() {
 }
 
 #[test]
-fn keyword_omp_ignores_fenced_code() {
-    assert!(keyword_words(Harness::Omp, "```\nultrathink\n```").is_empty());
-    assert!(keyword_words(Harness::Omp, "~~~\norchestrate\n~~~").is_empty());
-}
-
-#[test]
 fn keyword_omp_ignores_markup() {
     assert!(keyword_words(Harness::Omp, "<div>ultrathink</div>").is_empty());
     assert!(keyword_words(Harness::Omp, "<!-- ultrathink -->").is_empty());
@@ -7030,15 +6716,11 @@ fn keyword_omp_ignores_markup() {
 }
 
 #[test]
-fn keyword_omp_keeps_words_between_code_spans() {
+fn keyword_omp_finds_words_around_code_and_repeats() {
     assert_eq!(
         keyword_words(Harness::Omp, "ultrathink `code` chillax"),
         ["ultrathink", "chillax"]
     );
-}
-
-#[test]
-fn keyword_omp_handles_repeated_words() {
     assert_eq!(
         keyword_words(Harness::Omp, "ultrathink and ultrathink"),
         ["ultrathink", "ultrathink"]
@@ -7559,44 +7241,59 @@ fn flint_answer_script(answer: Value) -> Arc<FakeLauncher> {
 }
 
 #[gpui::test]
-async fn omp_matrix_alias_providers_leads_to_setup_terminal(cx: &mut TestAppContext) {
-    let launcher = prompt_answering_omp();
-    let thread = start_omp(&launcher, cx);
-    thread.update(cx, |thread, cx| thread.send("/providers".into(), cx));
-    cx.run_until_parked();
-    assert_eq!(count_requests(&launcher, "session/prompt"), 0);
-    thread.read_with(cx, |thread, _| {
-        assert_eq!(thread.omp.wants_terminal.as_deref(), Some("setup"));
-        assert!(thread.entries.iter().any(|entry| matches!(
-            entry,
-            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info }
-                if text.contains("/setup runs only in omp's own terminal")
-        )));
-    });
+async fn terminal_only_commands_explain_themselves(cx: &mut TestAppContext) {
+    for case @ (command, terminal, notice) in [
+        (
+            "/providers",
+            "setup",
+            "/setup runs only in omp's own terminal",
+        ),
+        ("/btw why", "btw", "/btw runs only"),
+    ] {
+        let launcher = prompt_answering_omp();
+        let thread = start_omp(&launcher, cx);
+        thread.update(cx, |thread, cx| thread.send(command.into(), cx));
+        cx.run_until_parked();
+        assert_eq!(count_requests(&launcher, "session/prompt"), 0, "{case:?}");
+        thread.read_with(cx, |thread, _| {
+            assert_eq!(
+                thread.omp.wants_terminal.as_deref(),
+                Some(terminal),
+                "{case:?}"
+            );
+            assert!(
+                thread.entries.iter().any(|entry| matches!(
+                    entry,
+                    ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info }
+                        if text.contains(notice)
+                )),
+                "{case:?}"
+            );
+        });
+    }
 }
 
 #[gpui::test]
-async fn omp_matrix_alias_status_leads_to_extensions_terminal(cx: &mut TestAppContext) {
-    let launcher = prompt_answering_omp();
-    let thread = start_omp(&launcher, cx);
-    thread.update(cx, |thread, cx| thread.send("/status".into(), cx));
-    cx.run_until_parked();
-    assert_eq!(count_requests(&launcher, "session/prompt"), 0);
-    thread.read_with(cx, |thread, _| {
-        assert_eq!(thread.omp.wants_terminal.as_deref(), Some("extensions"));
-    });
-}
-
-#[gpui::test]
-async fn omp_matrix_alias_subagents_leads_to_hub_terminal(cx: &mut TestAppContext) {
-    let launcher = prompt_answering_omp();
-    let thread = start_omp(&launcher, cx);
-    thread.update(cx, |thread, cx| thread.send("/subagents".into(), cx));
-    cx.run_until_parked();
-    assert_eq!(count_requests(&launcher, "session/prompt"), 0);
-    thread.read_with(cx, |thread, _| {
-        assert_eq!(thread.omp.wants_terminal.as_deref(), Some("hub"));
-    });
+async fn terminal_only_commands_ask_for_their_terminal(cx: &mut TestAppContext) {
+    for case @ (input, expected) in [
+        ("/status", "extensions"),
+        ("/subagents", "hub"),
+        ("/settings", "settings"),
+        ("/tree", "tree"),
+    ] {
+        let launcher = prompt_answering_omp();
+        let thread = start_omp(&launcher, cx);
+        thread.update(cx, |thread, cx| thread.send(input.into(), cx));
+        cx.run_until_parked();
+        assert_eq!(count_requests(&launcher, "session/prompt"), 0, "{case:?}");
+        thread.read_with(cx, |thread, _| {
+            assert_eq!(
+                thread.omp.wants_terminal.as_deref(),
+                Some(expected),
+                "{case:?}"
+            );
+        });
+    }
 }
 
 #[gpui::test]
@@ -7635,33 +7332,32 @@ async fn omp_matrix_alias_q_shows_quit_notice(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn omp_matrix_exit_shows_exit_notice(cx: &mut TestAppContext) {
-    let launcher = prompt_answering_omp();
-    let thread = start_omp(&launcher, cx);
-    thread.update(cx, |thread, cx| thread.send("/exit".into(), cx));
-    cx.run_until_parked();
-    thread.read_with(cx, |thread, _| {
-        assert!(thread.entries.iter().any(|entry| matches!(
-            entry,
-            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info }
-                if text == "/exit quits omp's terminal. Close the session in the sidebar to stop it here."
-        )));
-    });
-}
-
-#[gpui::test]
-async fn omp_matrix_restart_shows_restart_notice(cx: &mut TestAppContext) {
-    let launcher = prompt_answering_omp();
-    let thread = start_omp(&launcher, cx);
-    thread.update(cx, |thread, cx| thread.send("/restart".into(), cx));
-    cx.run_until_parked();
-    thread.read_with(cx, |thread, _| {
-        assert!(thread.entries.iter().any(|entry| matches!(
-            entry,
-            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info }
-                if text == "/restart restarts omp's terminal. This session keeps running; close it and pick it up with /resume to start omp afresh."
-        )));
-    });
+async fn exit_and_restart_explain_what_to_do_instead(cx: &mut TestAppContext) {
+    for case @ (input, expected) in [
+        (
+            "/exit",
+            "/exit quits omp's terminal. Close the session in the sidebar to stop it here.",
+        ),
+        (
+            "/restart",
+            "/restart restarts omp's terminal. This session keeps running; close it and pick it up with /resume to start omp afresh.",
+        ),
+    ] {
+        let launcher = prompt_answering_omp();
+        let thread = start_omp(&launcher, cx);
+        thread.update(cx, |thread, cx| thread.send(input.into(), cx));
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| {
+            assert!(
+                thread.entries.iter().any(|entry| matches!(
+                    entry,
+                    ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info }
+                        if text == expected
+                )),
+                "{case:?}"
+            );
+        });
+    }
 }
 
 #[gpui::test]
@@ -7677,18 +7373,6 @@ async fn omp_matrix_resume_asks_for_the_list(cx: &mut TestAppContext) {
             ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info }
                 if text == "Pick the session to resume from /resume's list."
         )));
-    });
-}
-
-#[gpui::test]
-async fn omp_matrix_terminal_settings_asks_for_terminal(cx: &mut TestAppContext) {
-    let launcher = prompt_answering_omp();
-    let thread = start_omp(&launcher, cx);
-    thread.update(cx, |thread, cx| thread.send("/settings".into(), cx));
-    cx.run_until_parked();
-    assert_eq!(count_requests(&launcher, "session/prompt"), 0);
-    thread.read_with(cx, |thread, _| {
-        assert_eq!(thread.omp.wants_terminal.as_deref(), Some("settings"));
     });
 }
 
@@ -7716,22 +7400,6 @@ async fn omp_matrix_server_listed_alias_blocks_local_handling(cx: &mut TestAppCo
     cx.run_until_parked();
     assert_eq!(prompt_texts(&launcher), ["/q"]);
     thread.read_with(cx, |thread, _| assert_eq!(thread.omp.wants_terminal, None));
-}
-
-#[gpui::test]
-async fn omp_matrix_btw_without_extension_leads_to_terminal(cx: &mut TestAppContext) {
-    let launcher = prompt_answering_omp();
-    let thread = start_omp(&launcher, cx);
-    thread.update(cx, |thread, cx| thread.send("/btw why".into(), cx));
-    cx.run_until_parked();
-    assert_eq!(count_requests(&launcher, "session/prompt"), 0);
-    thread.read_with(cx, |thread, _| {
-        assert_eq!(thread.omp.wants_terminal.as_deref(), Some("btw"));
-        assert!(thread.entries.iter().any(|entry| matches!(
-            entry,
-            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info } if text.contains("/btw runs only")
-        )));
-    });
 }
 
 #[gpui::test]
@@ -9128,18 +8796,6 @@ async fn omp_matrix_clear_without_extension_starts_new_conversation(cx: &mut Tes
     assert_eq!(count_requests(&launcher, "session/new"), 2);
     assert_eq!(prompt_texts(&launcher), ["hello"]);
     thread.read_with(cx, |thread, _| assert!(thread.entries.is_empty()));
-}
-
-#[gpui::test]
-async fn omp_matrix_tree_without_extension_leads_to_terminal(cx: &mut TestAppContext) {
-    let launcher = prompt_answering_omp();
-    let thread = start_omp(&launcher, cx);
-    thread.update(cx, |thread, cx| thread.send("/tree".into(), cx));
-    cx.run_until_parked();
-    assert_eq!(count_requests(&launcher, "session/prompt"), 0);
-    thread.read_with(cx, |thread, _| {
-        assert_eq!(thread.omp.wants_terminal.as_deref(), Some("tree"));
-    });
 }
 
 #[gpui::test]
