@@ -6362,7 +6362,6 @@ fn mention_reads_a_path_and_its_range() {
         ("(@a)", "a", "@a"),
         ("@папка/файл.rs", "папка/файл.rs", "@папка/файл.rs"),
     ] {
-        let text = text;
         let found = crate::thread::mentions::mentions(text);
         assert_eq!(found.len(), 1, "{case:?}");
         assert_eq!(found[0].path, path, "{case:?}");
