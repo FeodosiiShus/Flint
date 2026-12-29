@@ -15,7 +15,7 @@ mod open_path_prompt_tests;
 mod replace_confirmation_tests;
 
 #[cfg(test)]
-mod open_path_prompt_extra_tests;
+mod candidate_order_tests;
 
 use futures::channel::oneshot;
 use fuzzy::{CharBag, StringMatch, StringMatchCandidate};

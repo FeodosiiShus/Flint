@@ -8,6 +8,7 @@ packages=(
   libfreetype-dev
   libxkbcommon-dev
   libxkbcommon-x11-dev
+  mold
   nasm
   pkg-config
 )

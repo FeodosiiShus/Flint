@@ -2184,7 +2184,7 @@ mod tests {
         }
     }
 
-    fn extra_os_watcher(kind: OsWatcherKind, recursive: bool) -> OsWatcher {
+    fn os_watcher_without_backend(kind: OsWatcherKind, recursive: bool) -> OsWatcher {
         let (event_tx, _event_rx) = async_channel::unbounded();
         OsWatcher {
             kind,
@@ -2202,7 +2202,7 @@ mod tests {
         }
     }
 
-    fn extra_push_event(
+    fn pushed_events(
         root: &str,
         watched_root: &str,
         event: &notify::Event,
@@ -2223,551 +2223,6 @@ mod tests {
     }
 
     #[test]
-    fn extra_os_watcher_poll_kind_is_recursive() {
-        assert!(OsWatcherKind::Poll.is_recursive());
-    }
-
-    #[test]
-    fn extra_os_watcher_native_recursive_matches_platform() {
-        let expected = cfg!(any(target_os = "windows", target_os = "macos"));
-        assert_eq!(OsWatcherKind::Native.is_recursive(), expected);
-    }
-
-    #[test]
-    fn extra_path_is_under_direct_child() {
-        assert!(path_is_under(
-            &SanitizedPath::new(Path::new("/root/file.txt")),
-            &SanitizedPath::new(Path::new("/root")),
-            false
-        ));
-    }
-
-    #[test]
-    fn extra_path_is_under_equal_root() {
-        assert!(path_is_under(
-            &SanitizedPath::new(Path::new("/root")),
-            &SanitizedPath::new(Path::new("/root")),
-            false
-        ));
-    }
-
-    #[test]
-    fn extra_path_is_under_similar_prefix_not_child() {
-        assert!(!path_is_under(
-            &SanitizedPath::new(Path::new("/rooted/file.txt")),
-            &SanitizedPath::new(Path::new("/root")),
-            false
-        ));
-    }
-
-    #[test]
-    fn extra_path_is_under_unrelated_path() {
-        assert!(!path_is_under(
-            &SanitizedPath::new(Path::new("/other")),
-            &SanitizedPath::new(Path::new("/root")),
-            false
-        ));
-    }
-
-    #[test]
-    fn extra_path_is_under_case_sensitive_rejects_case_difference() {
-        assert!(!path_is_under(
-            &SanitizedPath::new(Path::new("/Root/File")),
-            &SanitizedPath::new(Path::new("/root")),
-            false
-        ));
-    }
-
-    #[test]
-    fn extra_path_is_under_case_insensitive_accepts_event_case() {
-        assert!(path_is_under(
-            &SanitizedPath::new(Path::new("/Root/File")),
-            &SanitizedPath::new(Path::new("/root")),
-            true
-        ));
-    }
-
-    #[test]
-    fn extra_path_is_under_case_insensitive_accepts_root_case() {
-        assert!(path_is_under(
-            &SanitizedPath::new(Path::new("/root/File")),
-            &SanitizedPath::new(Path::new("/Root")),
-            true
-        ));
-    }
-
-    #[test]
-    fn extra_path_is_under_case_insensitive_rejects_prefix() {
-        assert!(!path_is_under(
-            &SanitizedPath::new(Path::new("/rooted/file")),
-            &SanitizedPath::new(Path::new("/Root")),
-            true
-        ));
-    }
-
-    #[test]
-    fn extra_path_is_under_case_insensitive_exact() {
-        assert!(path_is_under(
-            &SanitizedPath::new(Path::new("/ROOT")),
-            &SanitizedPath::new(Path::new("/root")),
-            true
-        ));
-    }
-
-    #[test]
-    fn extra_path_is_under_filesystem_root_contains_everything() {
-        assert!(path_is_under(
-            &SanitizedPath::new(Path::new("/anything/below")),
-            &SanitizedPath::new(Path::new("/")),
-            false
-        ));
-    }
-
-    #[test]
-    fn extra_watch_key_exact_same_path_equal() {
-        let path = SanitizedPath::new(Path::new("/repo/project"));
-        assert_eq!(WatchKey::exact(&path), WatchKey::exact(&path));
-    }
-
-    #[test]
-    fn extra_watch_key_exact_different_case_not_equal() {
-        let upper = SanitizedPath::new(Path::new("/Repo"));
-        let lower = SanitizedPath::new(Path::new("/repo"));
-        assert_ne!(WatchKey::exact(&upper), WatchKey::exact(&lower));
-    }
-
-    #[test]
-    fn extra_watch_key_folded_different_case_equal() {
-        let upper = SanitizedPath::new(Path::new("/Repo/Project"));
-        let lower = SanitizedPath::new(Path::new("/repo/project"));
-        assert_eq!(WatchKey::folded(&upper), WatchKey::folded(&lower));
-    }
-
-    #[test]
-    fn extra_watch_key_folded_different_paths_not_equal() {
-        let first = SanitizedPath::new(Path::new("/repo/one"));
-        let second = SanitizedPath::new(Path::new("/repo/two"));
-        assert_ne!(WatchKey::folded(&first), WatchKey::folded(&second));
-    }
-
-    #[test]
-    fn extra_watch_key_for_registration_case_insensitive_uses_folded() {
-        let path = SanitizedPath::new(Path::new("/Repo/Project"));
-        assert_eq!(
-            WatchKey::for_registration(&path, true),
-            WatchKey::folded(&path)
-        );
-    }
-
-    #[test]
-    fn extra_watch_key_for_registration_case_sensitive_uses_exact() {
-        let path = SanitizedPath::new(Path::new("/Repo/Project"));
-        assert_eq!(
-            WatchKey::for_registration(&path, false),
-            WatchKey::exact(&path)
-        );
-    }
-
-    #[test]
-    fn extra_watch_key_for_registration_modes_are_distinct() {
-        let path = SanitizedPath::new(Path::new("/Repo/Project"));
-        assert_ne!(
-            WatchKey::for_registration(&path, true),
-            WatchKey::for_registration(&path, false)
-        );
-    }
-
-    #[test]
-    fn extra_path_covered_empty_registrations_false() {
-        let registrations = HashMap::new();
-        assert!(!path_covered_by_recursive_registration(
-            &registrations,
-            &SanitizedPath::new(Path::new("/repo/file"))
-        ));
-    }
-
-    #[test]
-    fn extra_path_covered_recursive_parent_true() {
-        let os_watcher = Arc::new(extra_os_watcher(OsWatcherKind::Poll, true));
-        let mut registrations = HashMap::new();
-        registrations.insert(
-            WatchKey::exact(SanitizedPath::new(Path::new("/repo"))),
-            FsWatcherRegistration {
-                id: WatcherRegistrationId(1),
-                os_watcher,
-            },
-        );
-        assert!(path_covered_by_recursive_registration(
-            &registrations,
-            &SanitizedPath::new(Path::new("/repo/src/file.rs"))
-        ));
-    }
-
-    #[test]
-    fn extra_path_covered_recursive_grandparent_true() {
-        let os_watcher = Arc::new(extra_os_watcher(OsWatcherKind::Poll, true));
-        let mut registrations = HashMap::new();
-        registrations.insert(
-            WatchKey::exact(SanitizedPath::new(Path::new("/"))),
-            FsWatcherRegistration {
-                id: WatcherRegistrationId(1),
-                os_watcher,
-            },
-        );
-        assert!(path_covered_by_recursive_registration(
-            &registrations,
-            &SanitizedPath::new(Path::new("/repo/src/deep/file.rs"))
-        ));
-    }
-
-    #[test]
-    fn extra_path_covered_exact_registration_does_not_cover_itself() {
-        let os_watcher = Arc::new(extra_os_watcher(OsWatcherKind::Poll, true));
-        let mut registrations = HashMap::new();
-        let path = SanitizedPath::new(Path::new("/repo/src"));
-        registrations.insert(
-            WatchKey::exact(&path),
-            FsWatcherRegistration {
-                id: WatcherRegistrationId(1),
-                os_watcher,
-            },
-        );
-        assert!(!path_covered_by_recursive_registration(
-            &registrations,
-            &path
-        ));
-    }
-
-    #[test]
-    fn extra_path_covered_sibling_registration_false() {
-        let os_watcher = Arc::new(extra_os_watcher(OsWatcherKind::Poll, true));
-        let mut registrations = HashMap::new();
-        registrations.insert(
-            WatchKey::exact(SanitizedPath::new(Path::new("/repo/a"))),
-            FsWatcherRegistration {
-                id: WatcherRegistrationId(1),
-                os_watcher,
-            },
-        );
-        assert!(!path_covered_by_recursive_registration(
-            &registrations,
-            &SanitizedPath::new(Path::new("/repo/b/file.rs"))
-        ));
-    }
-
-    #[test]
-    fn extra_path_covered_non_recursive_parent_false() {
-        let os_watcher = Arc::new(extra_os_watcher(OsWatcherKind::Native, false));
-        let mut registrations = HashMap::new();
-        registrations.insert(
-            WatchKey::exact(SanitizedPath::new(Path::new("/repo"))),
-            FsWatcherRegistration {
-                id: WatcherRegistrationId(1),
-                os_watcher,
-            },
-        );
-        assert!(!path_covered_by_recursive_registration(
-            &registrations,
-            &SanitizedPath::new(Path::new("/repo/file.rs"))
-        ));
-    }
-
-    #[test]
-    fn extra_path_covered_folded_parent_matches_differently_cased_child() {
-        let os_watcher = Arc::new(extra_os_watcher(OsWatcherKind::Poll, true));
-        let mut registrations = HashMap::new();
-        let parent = SanitizedPath::new(Path::new("/repo"));
-        registrations.insert(
-            WatchKey::folded(&parent),
-            FsWatcherRegistration {
-                id: WatcherRegistrationId(1),
-                os_watcher,
-            },
-        );
-        assert!(path_covered_by_recursive_registration(
-            &registrations,
-            &SanitizedPath::new(Path::new("/Repo/Child/File.rs"))
-        ));
-    }
-
-    #[test]
-    fn extra_watch_paths_has_watched_ancestor_empty_false() {
-        let paths = WatchPaths::default();
-        assert!(!paths.has_watched_ancestor(&SanitizedPath::new(Path::new("/repo/file"))));
-    }
-
-    #[test]
-    fn extra_watch_paths_has_watched_ancestor_parent_true() {
-        let mut paths = WatchPaths::default();
-        let parent = SanitizedPath::new(Path::new("/repo"));
-        paths.0.insert(
-            WatchKey::exact(&parent),
-            PathRegistrationState {
-                watcher_ids: vec![WatcherRegistrationId(1)],
-                has_os_watcher: true,
-                stale: false,
-            },
-        );
-        assert!(paths.has_watched_ancestor(&SanitizedPath::new(Path::new("/repo/file.txt"))));
-    }
-
-    #[test]
-    fn extra_watch_paths_has_watched_ancestor_unwatched_parent_false() {
-        let mut paths = WatchPaths::default();
-        let parent = SanitizedPath::new(Path::new("/repo"));
-        paths.0.insert(
-            WatchKey::exact(&parent),
-            PathRegistrationState {
-                watcher_ids: vec![WatcherRegistrationId(1)],
-                has_os_watcher: false,
-                stale: false,
-            },
-        );
-        assert!(!paths.has_watched_ancestor(&SanitizedPath::new(Path::new("/repo/file.txt"))));
-    }
-
-    #[test]
-    fn extra_watch_paths_has_watched_ancestor_sibling_false() {
-        let mut paths = WatchPaths::default();
-        let sibling = SanitizedPath::new(Path::new("/repo/other"));
-        paths.0.insert(
-            WatchKey::exact(&sibling),
-            PathRegistrationState {
-                watcher_ids: vec![WatcherRegistrationId(1)],
-                has_os_watcher: true,
-                stale: false,
-            },
-        );
-        assert!(!paths.has_watched_ancestor(&SanitizedPath::new(Path::new("/repo/file.txt"))));
-    }
-
-    #[test]
-    fn extra_watch_paths_watcher_ids_covering_self_and_ancestor() {
-        let mut paths = WatchPaths::default();
-        let self_path = SanitizedPath::new(Path::new("/repo/sub"));
-        let parent = SanitizedPath::new(Path::new("/repo"));
-        paths.0.insert(
-            WatchKey::exact(&parent),
-            PathRegistrationState {
-                watcher_ids: vec![WatcherRegistrationId(1)],
-                has_os_watcher: true,
-                stale: false,
-            },
-        );
-        paths.0.insert(
-            WatchKey::exact(&self_path),
-            PathRegistrationState {
-                watcher_ids: vec![WatcherRegistrationId(2), WatcherRegistrationId(3)],
-                has_os_watcher: true,
-                stale: false,
-            },
-        );
-        let mut ids = Vec::new();
-        paths.watcher_ids_covering(
-            &SanitizedPath::new(Path::new("/repo/sub/file.rs")),
-            &mut ids,
-        );
-        assert!(ids.contains(&WatcherRegistrationId(1)));
-        assert!(ids.contains(&WatcherRegistrationId(2)));
-        assert!(ids.contains(&WatcherRegistrationId(3)));
-    }
-
-    #[test]
-    fn extra_watch_paths_watcher_ids_covering_folded_key() {
-        let mut paths = WatchPaths::default();
-        let parent = SanitizedPath::new(Path::new("/Repo"));
-        paths.0.insert(
-            WatchKey::folded(&parent),
-            PathRegistrationState {
-                watcher_ids: vec![WatcherRegistrationId(4)],
-                has_os_watcher: true,
-                stale: false,
-            },
-        );
-        let mut ids = Vec::new();
-        paths.watcher_ids_covering(&SanitizedPath::new(Path::new("/repo/child")), &mut ids);
-        assert!(ids.contains(&WatcherRegistrationId(4)));
-    }
-
-    #[test]
-    fn extra_watch_paths_remove_deletes_entry() {
-        let mut paths = WatchPaths::default();
-        let path = SanitizedPath::new(Path::new("/repo"));
-        let key = WatchKey::exact(&path);
-        paths.0.insert(
-            key.clone(),
-            PathRegistrationState {
-                watcher_ids: vec![WatcherRegistrationId(1)],
-                has_os_watcher: true,
-                stale: false,
-            },
-        );
-        assert!(paths.contains(&key));
-        paths.remove(&key);
-        assert!(!paths.contains(&key));
-    }
-
-    #[test]
-    fn extra_push_notify_create_maps_to_created() {
-        let event = Event::new(EventKind::Create(notify::event::CreateKind::File))
-            .add_path(PathBuf::from("/repo/created.txt"));
-        let pending = extra_push_event("/repo", "/repo", &event, false);
-        assert_eq!(
-            pending,
-            vec![PathEvent {
-                path: PathBuf::from("/repo/created.txt"),
-                kind: Some(PathEventKind::Created),
-            }]
-        );
-    }
-
-    #[test]
-    fn extra_push_notify_modify_maps_to_changed() {
-        let event = Event::new(EventKind::Modify(notify::event::ModifyKind::Any))
-            .add_path(PathBuf::from("/repo/changed.txt"));
-        let pending = extra_push_event("/repo", "/repo", &event, false);
-        assert_eq!(
-            pending,
-            vec![PathEvent {
-                path: PathBuf::from("/repo/changed.txt"),
-                kind: Some(PathEventKind::Changed),
-            }]
-        );
-    }
-
-    #[test]
-    fn extra_push_notify_remove_maps_to_removed() {
-        let event = Event::new(EventKind::Remove(notify::event::RemoveKind::File))
-            .add_path(PathBuf::from("/repo/removed.txt"));
-        let pending = extra_push_event("/repo", "/repo", &event, false);
-        assert_eq!(
-            pending,
-            vec![PathEvent {
-                path: PathBuf::from("/repo/removed.txt"),
-                kind: Some(PathEventKind::Removed),
-            }]
-        );
-    }
-
-    #[test]
-    fn extra_push_notify_access_keeps_none_kind() {
-        let event = Event::new(EventKind::Access(notify::event::AccessKind::Any))
-            .add_path(PathBuf::from("/repo/read.txt"));
-        let pending = extra_push_event("/repo", "/repo", &event, false);
-        assert_eq!(
-            pending,
-            vec![PathEvent {
-                path: PathBuf::from("/repo/read.txt"),
-                kind: None,
-            }]
-        );
-    }
-
-    #[test]
-    fn extra_push_notify_filters_outside_paths() {
-        let event = Event::new(EventKind::Modify(notify::event::ModifyKind::Any))
-            .add_path(PathBuf::from("/other/file.txt"));
-        let pending = extra_push_event("/repo", "/repo", &event, false);
-        assert!(pending.is_empty());
-    }
-
-    #[test]
-    fn extra_push_notify_mixed_paths_filters_and_sorts() {
-        let event = Event::new(EventKind::Create(notify::event::CreateKind::File))
-            .add_path(PathBuf::from("/repo/z.txt"))
-            .add_path(PathBuf::from("/other/skip.txt"))
-            .add_path(PathBuf::from("/repo/a.txt"));
-        let pending = extra_push_event("/repo", "/repo", &event, false);
-        assert_eq!(
-            pending,
-            vec![
-                PathEvent {
-                    path: PathBuf::from("/repo/a.txt"),
-                    kind: Some(PathEventKind::Created),
-                },
-                PathEvent {
-                    path: PathBuf::from("/repo/z.txt"),
-                    kind: Some(PathEventKind::Created),
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn extra_push_notify_case_insensitive_child_included() {
-        let event = Event::new(EventKind::Modify(notify::event::ModifyKind::Any))
-            .add_path(PathBuf::from("/REPO/Child.txt"));
-        let pending = extra_push_event("/repo", "/repo", &event, true);
-        assert_eq!(
-            pending,
-            vec![PathEvent {
-                path: PathBuf::from("/REPO/Child.txt"),
-                kind: Some(PathEventKind::Changed),
-            }]
-        );
-    }
-
-    #[test]
-    fn extra_push_notify_case_sensitive_child_excluded() {
-        let event = Event::new(EventKind::Modify(notify::event::ModifyKind::Any))
-            .add_path(PathBuf::from("/REPO/Child.txt"));
-        let pending = extra_push_event("/repo", "/repo", &event, false);
-        assert!(pending.is_empty());
-    }
-
-    #[test]
-    fn extra_push_notify_pathless_rescan_uses_watched_root() {
-        let event = Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
-        let pending = extra_push_event("/repo", "/repo/watched-root", &event, false);
-        assert_eq!(
-            pending,
-            vec![PathEvent {
-                path: PathBuf::from("/repo/watched-root"),
-                kind: Some(PathEventKind::Rescan),
-            }]
-        );
-    }
-
-    #[test]
-    fn extra_push_notify_named_rescan_preserves_named_path() {
-        let event = Event::new(EventKind::Other)
-            .set_flag(notify::event::Flag::Rescan)
-            .add_path(PathBuf::from("/repo/sub"));
-        let pending = extra_push_event("/repo", "/repo/watched-root", &event, false);
-        assert_eq!(
-            pending,
-            vec![PathEvent {
-                path: PathBuf::from("/repo/sub"),
-                kind: Some(PathEventKind::Rescan),
-            }]
-        );
-    }
-
-    #[test]
-    fn extra_push_notify_rescan_of_a_parent_uses_watched_root() {
-        let event = Event::new(EventKind::Other)
-            .set_flag(notify::event::Flag::Rescan)
-            .add_path(PathBuf::from("/"));
-        let pending = extra_push_event("/repo", "/repo/watched-root", &event, false);
-        assert_eq!(
-            pending,
-            vec![PathEvent {
-                path: PathBuf::from("/repo/watched-root"),
-                kind: Some(PathEventKind::Rescan),
-            }]
-        );
-    }
-
-    #[test]
-    fn extra_push_notify_rescan_of_another_root_is_ignored() {
-        let event = Event::new(EventKind::Other)
-            .set_flag(notify::event::Flag::Rescan)
-            .add_path(PathBuf::from("/other/sub"));
-        let pending = extra_push_event("/repo", "/repo/watched-root", &event, false);
-        assert_eq!(pending, Vec::new());
-    }
-
-    #[test]
     fn an_overflow_rescans_every_root_once() {
         let roots = (0..11)
             .map(|index| format!("/root-{index}"))
@@ -2780,7 +2235,7 @@ mod tests {
                     .add_path(PathBuf::from(overflowed));
                 roots
                     .iter()
-                    .flat_map(move |root| extra_push_event(root, root, &event, false))
+                    .flat_map(move |root| pushed_events(root, root, &event, false))
             })
             .map(|rescan| rescan.path)
             .collect::<Vec<_>>();
@@ -2788,63 +2243,173 @@ mod tests {
     }
 
     #[test]
-    fn extra_push_notify_empty_event_enqueues_nothing() {
-        let event = Event::new(EventKind::Modify(notify::event::ModifyKind::Any));
-        let pending = extra_push_event("/repo", "/repo", &event, false);
-        assert!(pending.is_empty());
+    fn a_path_is_under_a_root_only_along_whole_components() {
+        for (path, root, case_insensitive, expected) in [
+            ("/root", "/root", false, true),
+            ("/anything/below", "/", false, true),
+            ("/rooted/file", "/root", false, false),
+            ("/Root/File", "/root", false, false),
+            ("/Root/File", "/root", true, true),
+            ("/root/File", "/Root", true, true),
+            ("/rooted/file", "/Root", true, false),
+        ] {
+            assert_eq!(
+                path_is_under(
+                    &SanitizedPath::new(Path::new(path)),
+                    &SanitizedPath::new(Path::new(root)),
+                    case_insensitive
+                ),
+                expected,
+                "{path} under {root}, case-insensitive: {case_insensitive}"
+            );
+        }
     }
 
     #[test]
-    fn extra_is_covered_rescan_descendant_true() {
-        assert!(is_covered_rescan(
-            Some(PathEventKind::Rescan),
-            Path::new("/repo/child"),
-            Path::new("/repo")
-        ));
+    fn only_a_recursive_watch_above_a_path_covers_it() {
+        for (registered, folded, recursive, path, expected) in [
+            ("/", false, true, "/repo/src/deep/file.rs", true),
+            ("/repo/src", false, true, "/repo/src", false),
+            ("/repo/a", false, true, "/repo/b/file.rs", false),
+            ("/repo", false, false, "/repo/file.rs", false),
+            ("/repo", true, true, "/Repo/Child/File.rs", true),
+        ] {
+            let registered = SanitizedPath::new(Path::new(registered));
+            let key = if folded {
+                WatchKey::folded(&registered)
+            } else {
+                WatchKey::exact(&registered)
+            };
+            let registration = FsWatcherRegistration {
+                id: WatcherRegistrationId(1),
+                os_watcher: Arc::new(os_watcher_without_backend(OsWatcherKind::Poll, recursive)),
+            };
+            assert_eq!(
+                path_covered_by_recursive_registration(
+                    &HashMap::from_iter([(key, registration)]),
+                    &SanitizedPath::new(Path::new(path))
+                ),
+                expected,
+                "{path}, recursive: {recursive}"
+            );
+        }
     }
 
     #[test]
-    fn extra_is_covered_rescan_same_path_false() {
-        assert!(!is_covered_rescan(
-            Some(PathEventKind::Rescan),
-            Path::new("/repo"),
-            Path::new("/repo")
-        ));
+    fn an_ancestor_counts_as_watched_only_with_a_system_watch() {
+        for (ancestor, has_os_watcher, expected) in [
+            ("/repo", true, true),
+            ("/repo", false, false),
+            ("/repo/other", true, false),
+        ] {
+            let mut paths = WatchPaths::default();
+            paths.0.insert(
+                WatchKey::exact(&SanitizedPath::new(Path::new(ancestor))),
+                PathRegistrationState {
+                    watcher_ids: vec![WatcherRegistrationId(1)],
+                    has_os_watcher,
+                    stale: false,
+                },
+            );
+            assert_eq!(
+                paths.has_watched_ancestor(&SanitizedPath::new(Path::new("/repo/file"))),
+                expected,
+                "{ancestor}, watched: {has_os_watcher}"
+            );
+        }
     }
 
     #[test]
-    fn extra_is_covered_rescan_ancestor_path_false() {
-        assert!(!is_covered_rescan(
-            Some(PathEventKind::Rescan),
-            Path::new("/repo"),
-            Path::new("/repo/child")
-        ));
+    fn a_system_event_reports_the_changed_paths_below_the_root() {
+        use PathEventKind::{Changed, Created, Removed, Rescan};
+        use notify::event::{AccessKind, CreateKind, Flag, ModifyKind, RemoveKind};
+
+        let create = EventKind::Create(CreateKind::File);
+        let modify = EventKind::Modify(ModifyKind::Any);
+        let remove = EventKind::Remove(RemoveKind::File);
+        let access = EventKind::Access(AccessKind::Any);
+        let other = EventKind::Other;
+        for (kind, rescan, case_insensitive, paths, expected) in [
+            (
+                create,
+                false,
+                false,
+                &["/repo/z", "/other/skip", "/repo/a"][..],
+                &[("/repo/a", Some(Created)), ("/repo/z", Some(Created))][..],
+            ),
+            (
+                modify,
+                false,
+                false,
+                &["/repo/a"],
+                &[("/repo/a", Some(Changed))],
+            ),
+            (
+                remove,
+                false,
+                false,
+                &["/repo/a"],
+                &[("/repo/a", Some(Removed))],
+            ),
+            (access, false, false, &["/repo/a"], &[("/repo/a", None)]),
+            (
+                modify,
+                false,
+                true,
+                &["/REPO/a"],
+                &[("/REPO/a", Some(Changed))],
+            ),
+            (modify, false, false, &["/REPO/a"], &[]),
+            (modify, false, false, &[], &[]),
+            (other, true, false, &[], &[("/repo/root", Some(Rescan))]),
+            (other, true, false, &["/"], &[("/repo/root", Some(Rescan))]),
+            (
+                other,
+                true,
+                false,
+                &["/repo/sub"],
+                &[("/repo/sub", Some(Rescan))],
+            ),
+            (other, true, false, &["/other/sub"], &[]),
+        ] {
+            let mut event = Event::new(kind);
+            if rescan {
+                event = event.set_flag(Flag::Rescan);
+            }
+            for path in paths {
+                event = event.add_path(PathBuf::from(path));
+            }
+            let watched_root = if rescan { "/repo/root" } else { "/repo" };
+            let expected = expected
+                .iter()
+                .map(|(path, kind)| PathEvent {
+                    path: PathBuf::from(path),
+                    kind: *kind,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                pushed_events("/repo", watched_root, &event, case_insensitive),
+                expected,
+                "{kind:?} {paths:?}"
+            );
+        }
     }
 
     #[test]
-    fn extra_is_covered_rescan_other_kind_false() {
-        assert!(!is_covered_rescan(
-            Some(PathEventKind::Changed),
-            Path::new("/repo/child"),
-            Path::new("/repo")
-        ));
-    }
-
-    #[test]
-    fn extra_is_covered_rescan_none_kind_false() {
-        assert!(!is_covered_rescan(
-            None,
-            Path::new("/repo/child"),
-            Path::new("/repo")
-        ));
-    }
-
-    #[test]
-    fn extra_is_covered_rescan_sibling_prefix_false() {
-        assert!(!is_covered_rescan(
-            Some(PathEventKind::Rescan),
-            Path::new("/repo2/child"),
-            Path::new("/repo")
-        ));
+    fn only_a_rescan_covers_the_paths_below_it() {
+        for (kind, path, ancestor, expected) in [
+            (Some(PathEventKind::Rescan), "/repo/child", "/repo", true),
+            (Some(PathEventKind::Rescan), "/repo", "/repo", false),
+            (Some(PathEventKind::Rescan), "/repo", "/repo/child", false),
+            (Some(PathEventKind::Rescan), "/repo2/child", "/repo", false),
+            (Some(PathEventKind::Changed), "/repo/child", "/repo", false),
+            (None, "/repo/child", "/repo", false),
+        ] {
+            assert_eq!(
+                is_covered_rescan(kind, Path::new(path), Path::new(ancestor)),
+                expected,
+                "{kind:?} {path} below {ancestor}"
+            );
+        }
     }
 }

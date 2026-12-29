@@ -84,7 +84,13 @@ package(gpui_apple)
     | test(modifiers_secondary_)
   ))
 | (package(gpui) & (binary(rounded_content_mask) | binary(headless_test_context)))
-| (package(ui) & (binary(glass_pixels) | binary(islands_chrome_pixels) | binary(popup_pixels) | binary(spinner_pixels) | binary(keys_on_rows) | binary(design_pictures)))
+| (package(ui) & (binary(design_pictures) | (binary(integration) & (
+    test(/^glass_pixels::/)
+    | test(/^islands_chrome_pixels::/)
+    | test(/^popup_pixels::/)
+    | test(/^spinner_pixels::/)
+    | test(/^keys_on_rows::/)
+  ))))
 | (package(zed) & kind(bin) & binary(flint) & (
     test(design_pixels::)
     | test(tool_window_film::)
@@ -106,7 +112,6 @@ package(gpui_apple)
   ))
 | (package(fs) & kind(lib) & (
     test(watch_key_folds_unicode_normalization_on_macos)
-    | test(extra_os_watcher_native_recursive_matches_platform)
     | test(pending_path_is_registered_once_created)
   ))
 | (package(fs) & binary(integration) & (

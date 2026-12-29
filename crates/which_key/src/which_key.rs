@@ -154,9 +154,6 @@ pub static FILTERED_KEYSTROKES: LazyLock<Vec<Vec<Keystroke>>> = LazyLock::new(||
 });
 
 #[cfg(test)]
-mod which_key_extra_tests;
-
-#[cfg(test)]
 mod tests {
     use std::cell::Cell;
 

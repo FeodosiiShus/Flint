@@ -153,6 +153,15 @@ class SourceTimesTest(unittest.TestCase):
 
         self.assertEqual(self.times(self.check_out(build)), self.times(build))
 
+    def test_the_history_of_a_new_checkout_is_older_than_the_build(self):
+        build = self.build()
+        self.write("crates/a/src/lib.rs", "changed")
+        self.commit()
+
+        history = self.check_out(build) / ".git/logs/HEAD"
+
+        self.assertLess(history.stat().st_mtime_ns, min(self.times(build).values()))
+
     def test_the_embedded_folders_of_this_repository_are_found(self):
         root = ci_source_times.REPOSITORY_ROOT
         folders = ci_source_times.embedded_folders(root, ci_source_times.tracked_versions(root))

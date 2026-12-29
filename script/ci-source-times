@@ -10,6 +10,8 @@ from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 RECORD = "target/source-times.json"
+# The build scripts that report the commit watch it, and every checkout writes it again.
+GIT_HISTORY = ".git/logs/HEAD"
 EMBEDDED_FOLDER = re.compile(
     r'^util::fs_embed! \{[^}]*\bcrate_relative = "(?P<folder>[^"]+)"', re.MULTILINE
 )
@@ -70,6 +72,8 @@ def restore(root: Path) -> None:
     for path in versions:
         modified = unchanged.get(path, now)
         os.utime(root / path, ns=(modified, modified), follow_symlinks=False)
+    if (root / GIT_HISTORY).exists():
+        os.utime(root / GIT_HISTORY, ns=(0, 0))
     changed = sorted(path for path in versions if path not in unchanged)
     print(f"Unchanged since the restored build: {len(unchanged)} files and folders")
     print(f"Changed: {' '.join(changed) or 'nothing'}")

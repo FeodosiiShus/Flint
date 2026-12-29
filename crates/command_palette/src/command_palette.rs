@@ -800,7 +800,7 @@ impl std::fmt::Debug for Command {
 }
 
 #[cfg(test)]
-mod command_palette_extra_tests;
+mod query_history_tests;
 
 #[cfg(test)]
 mod tests {

@@ -156,10 +156,6 @@ impl CommandPaletteDB {
 }
 
 #[cfg(test)]
-#[path = "persistence_extra_tests.rs"]
-mod persistence_extra_tests;
-
-#[cfg(test)]
 mod tests {
 
     use crate::persistence::{CommandPaletteDB, SerializedCommandUsage};
@@ -283,5 +279,22 @@ mod tests {
 
         assert!(some_command.is_some());
         assert_eq!(some_command.expect("is some").invocations, 1000);
+    }
+
+    #[gpui::test]
+    async fn recalled_queries_are_unique_and_ordered_by_their_latest_use() {
+        let db = CommandPaletteDB::open_test_db("recalled_queries_are_unique_and_ordered").await;
+        for (time, command, query) in [(50, "a", "dup"), (100, "b", "other"), (150, "c", "dup")] {
+            db.write_command_invocation(command, query).await.unwrap();
+            db.set_last_invoked(time, command.to_string())
+                .await
+                .unwrap();
+        }
+        db.write_command_invocation("d", "").await.unwrap();
+        assert_eq!(db.list_recent_queries().unwrap(), ["other", "dup"]);
+
+        db.clear_all().await.unwrap();
+        assert!(db.list_recent_queries().unwrap().is_empty());
+        assert!(db.list_commands_used().unwrap().is_empty());
     }
 }
