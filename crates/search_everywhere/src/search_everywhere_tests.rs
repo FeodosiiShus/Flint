@@ -21,6 +21,8 @@ use crate::{
     delegate::{Entry, SEARCH_DEBOUNCE, SearchEverywhereDelegate, Section},
 };
 
+mod text_search_row_beginning;
+
 pub(crate) fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
     cx.update(|cx| {
         // Or a preview that one test opens is stored for all of them.

@@ -339,6 +339,40 @@ pub(super) fn line_number_button_x(line_numbers_end: Pixels, button_width: Pixel
 }
 
 #[cfg(test)]
+pub(crate) fn painted_line_number_bounds(
+    layout: &super::EditorLayout,
+    row: multi_buffer::MultiBufferRow,
+    right_padding: Pixels,
+) -> Vec<Bounds<Pixels>> {
+    use crate::display_map::ToDisplayPoint as _;
+
+    let Some(line_layout) = layout.line_numbers.get(&row) else {
+        return Vec::new();
+    };
+    let display_row = language::Point::new(row.0, 0)
+        .to_display_point(&layout.position_map.snapshot.display_snapshot)
+        .row();
+    let line_height = layout.position_map.line_height;
+    let scroll_top = layout.position_map.scroll_position.y * f64::from(line_height);
+    let y = layout.gutter_hitbox.origin.y
+        + (display_row
+            .0
+            .saturating_sub(layout.position_map.visible_row_range.start.0) as f32
+            * line_height)
+        - Pixels::from(scroll_top % f64::from(line_height));
+    line_layout
+        .segments
+        .iter()
+        .map(|segment| {
+            let x = layout.gutter_hitbox.origin.x + layout.gutter_hitbox.size.width
+                - segment.shaped_line.width
+                - right_padding;
+            Bounds::new(point(x, y), size(segment.shaped_line.width, line_height))
+        })
+        .collect()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use settings::PixelSetting;

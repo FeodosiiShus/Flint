@@ -15,6 +15,8 @@ mod text;
 mod search_everywhere_tests;
 #[cfg(test)]
 mod search_panel_tests;
+#[cfg(test)]
+mod text_results_after_edit_tests;
 
 use file_finder::FoundPath;
 use gpui::{

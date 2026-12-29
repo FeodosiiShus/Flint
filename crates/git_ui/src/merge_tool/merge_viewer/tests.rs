@@ -17,6 +17,8 @@ use crate::merge_tool::{
     merge_window::MergePaneTitle,
 };
 
+mod line_number_cut;
+
 const BASE: &str = "a\nb\nc\n";
 const LEFT_ONLY_CHANGE: &str = "a\nB\nc\n";
 

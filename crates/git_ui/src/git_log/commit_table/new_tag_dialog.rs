@@ -32,10 +32,10 @@ pub(super) fn open(context: BranchContext, commit: Oid, window: &mut Window, cx:
     });
 }
 
-struct NewTagDialog {
+pub(crate) struct NewTagDialog {
     context: BranchContext,
     reference: String,
-    title: SharedString,
+    pub(crate) title: SharedString,
     input: Entity<InputField>,
     _editor_subscription: Subscription,
 }

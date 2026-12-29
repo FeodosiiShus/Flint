@@ -29,6 +29,7 @@ use crate::stash_picker::{DropStashItem, ShowStashItem, StashList};
 mod changes_panel;
 mod clone;
 mod commit_dialog;
+mod commit_dialog_files;
 mod commit_view;
 mod partial_staging;
 

@@ -19,9 +19,15 @@ pub mod smart_operation;
 pub mod update_dialog;
 
 #[cfg(test)]
+mod abort_merge_prompt_tests;
+#[cfg(test)]
+mod merged_with_conflicts_notice_tests;
+#[cfg(test)]
 mod no_commit_merge_tests;
 #[cfg(test)]
 pub(crate) mod operation_tests;
+#[cfg(test)]
+mod pull_request_notice_tests;
 #[cfg(test)]
 mod restore_missing_tests;
 #[cfg(test)]

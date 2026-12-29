@@ -440,9 +440,23 @@ impl ConflictsDialog {
             .pb(px(12.))
             .gap(px(SOUTH_BUTTON_GAP))
             .justify_end()
-            .child(close_button)
-            .child(accept_button)
-            .when(review_visible, |this| this.child(review_button))
+            .child(
+                div()
+                    .debug_selector(|| "conflicts-close".into())
+                    .child(close_button),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "conflicts-accept-and-finish".into())
+                    .child(accept_button),
+            )
+            .when(review_visible, |this| {
+                this.child(
+                    div()
+                        .debug_selector(|| "conflicts-review-or-resolve".into())
+                        .child(review_button),
+                )
+            })
             .into_any_element()
     }
 }

@@ -1502,6 +1502,7 @@ fn incoming_outgoing_tooltip(incoming: u32, outgoing: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     mod close_room;
+    mod hover_name;
     mod narrow;
     mod project_tabs;
 
