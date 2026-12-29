@@ -1685,7 +1685,7 @@ mod server_tests {
         assert!(!adapter.pulls_diagnostics_only_on_save(Some(&json!({"run": "onType"}))));
         assert!(!adapter.pulls_diagnostics_only_on_save(None));
 
-        let server_path = Path::new("/container/eslintServer.js");
+        let server_path = Path::new("/container/vscode-eslint/server/out/eslintServer.js");
         let mut binary = LanguageServerBinary {
             path: PathBuf::from("/node/bin/node"),
             env: None,

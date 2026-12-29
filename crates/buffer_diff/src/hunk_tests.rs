@@ -68,10 +68,29 @@ async fn hunks_cover_the_changed_lines_and_say_how_they_changed(cx: &mut TestApp
     assert_eq!(hunks[0].range, Point::new(1, 0)..Point::new(1, 3));
     assert_eq!(hunks[0].status(), modified);
 
+    let buffer = Buffer::new(
+        ReplicaId::LOCAL,
+        BufferId::new(1).unwrap(),
+        "a\n".to_string(),
+    );
+    let diff = cx.new(|cx| BufferDiff::new(&buffer, None, None, cx));
+    diff.update(cx, |diff, cx| {
+        diff.set_base_text(None, buffer.snapshot().clone(), cx)
+    })
+    .await;
+    let created: Vec<_> = diff.update(cx, |diff, cx| {
+        diff.snapshot(cx)
+            .hunks(&buffer)
+            .map(|hunk| hunk.is_created_file())
+            .collect()
+    });
+    assert_eq!(created, [true], "a file without a base is a new one");
+
     let (buffer, diff) = make_diff("", "a\n", cx);
-    assert!(diff.hunks(&buffer).all(|hunk| hunk.is_created_file()));
-    let (buffer, diff) = make_diff("a\n", "b\n", cx);
-    assert!(diff.hunks(&buffer).all(|hunk| !hunk.is_created_file()));
+    assert!(
+        diff.hunks(&buffer).all(|hunk| !hunk.is_created_file()),
+        "an empty file that got content is not a new one"
+    );
 }
 
 #[gpui::test]
