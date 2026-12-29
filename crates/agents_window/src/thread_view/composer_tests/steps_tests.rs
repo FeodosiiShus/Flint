@@ -406,6 +406,45 @@ async fn a_user_message_is_a_right_aligned_bubble_without_image_markers(cx: &mut
 }
 
 #[gpui::test]
+async fn a_short_user_message_bubble_shrinks_to_its_text_and_a_long_one_stops_at_eighty_percent(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    cx.run_until_parked();
+    let long = "the quick brown fox jumps over the lazy dog ".repeat(6);
+    push_entries(&view, cx, vec![user("hi"), user(&long)]);
+    draw(cx);
+
+    let row = assert_bounds(cx, "timeline-row-content-0");
+    let short = assert_bounds(cx, "thread-bubble-0");
+    let right = row.right() - px(16.);
+    assert!(
+        (short.right() - right).abs() <= px(1.5),
+        "{short:?} in {row:?}"
+    );
+    assert!(
+        short.size.width < px(294.),
+        "a short message must not span the whole 80 % column: {short:?}"
+    );
+
+    let row = assert_bounds(cx, "timeline-row-content-1");
+    let long = assert_bounds(cx, "thread-bubble-1");
+    let right = row.right() - px(16.);
+    assert!(
+        (long.right() - right).abs() <= px(1.5),
+        "{long:?} in {row:?}"
+    );
+    assert!(long.size.width <= px(736.) * 0.8 + px(1.), "{long:?}");
+    assert!(
+        long.size.width > short.size.width + px(100.),
+        "{long:?} beside {short:?}"
+    );
+}
+
+#[gpui::test]
 async fn the_column_is_768_pixels_wide_with_736_pixels_of_text(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));
