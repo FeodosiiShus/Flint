@@ -333,12 +333,11 @@ mod tests {
         });
 
         cx.update(|cx| {
-            let default_icon = FileIcons::get_icon(Path::new("notes.unknown"), cx);
             let backup_icon = FileIcons::get_icon(Path::new("notes.bak"), cx);
-            assert!(backup_icon.is_some(), "a .bak file resolves to an icon");
-            assert_ne!(
-                backup_icon, default_icon,
-                "a .bak file shows the backup icon instead of the default file icon"
+            assert_eq!(
+                backup_icon.as_deref(),
+                Some("icons/file_icons/archive.svg"),
+                "a .bak file shows the backup icon"
             );
         });
     }
