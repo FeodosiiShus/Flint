@@ -6,6 +6,11 @@ on:
     # and "converted_to_draft" replaces a full run that is no longer needed.
     types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
   workflow_dispatch:
+    inputs:
+      # The main that a train of the merge queue was built on, see script/merge_train.py.
+      base:
+        description: Commit to compare with, as for a pull request
+        type: string
 
 permissions:
   contents: read
@@ -22,7 +27,7 @@ defaults:
 jobs:
   plan:
     # script/ci-watch reads from this name which merge with main the run has tested.
-    name: ${{ github.event_name == 'pull_request' && format('Plan (merge {0})', github.sha) || 'Plan' }}
+    name: ${{ github.event_name == 'pull_request' && format('Plan (merge {0})', github.sha) || inputs.base && format('Plan (train {0})', inputs.base) || 'Plan' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -42,12 +47,14 @@ jobs:
       lint-tests: ${{ steps.plan.outputs.lint-tests }}
       shards: ${{ steps.plan.outputs.shards }}
       # Empty when the run takes no place among the full runs.
-      slot: ${{ steps.plan.outputs.takes-slot == 'true' && steps.load.outputs.slot || '' }}
+      # A train of the merge queue never waits for a place.
+      slot: ${{ !inputs.base && steps.plan.outputs.takes-slot == 'true' && steps.load.outputs.slot || '' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 2
+          # The base of a train is one commit per member further back.
+          fetch-depth: ${{ inputs.base && 100 || 2 }}
           persist-credentials: false
 
       - name: Test the scripts
@@ -97,12 +104,15 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           MAXIMUM_SHARDS: ${{ steps.load.outputs.maximum-shards }}
           IS_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+          TRAIN_BASE: ${{ inputs.base }}
         run: |
           mkdir -p "${RUNNER_TEMP}/plan"
           arguments=(plan --timings "${RUNNER_TEMP}/plan/test-timings.json" --output "${RUNNER_TEMP}/plan/plan.json")
           arguments+=(--maximum-shards "$MAXIMUM_SHARDS")
           if [ "$EVENT_NAME" = "pull_request" ]; then
             arguments+=(--base HEAD^1 --passed "${RUNNER_TEMP}/passed-checks.json")
+          elif [ -n "$TRAIN_BASE" ]; then
+            arguments+=(--base "$TRAIN_BASE")
           fi
           if [ "$IS_DRAFT" = "true" ]; then
             arguments+=(--draft)
@@ -119,7 +129,7 @@ jobs:
 
       # The next runs count these to find the place with the shortest queue.
       - name: Say which place this run takes
-        if: steps.plan.outputs.takes-slot == 'true'
+        if: ${{ !inputs.base && steps.plan.outputs.takes-slot == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: full-checks-${{ steps.load.outputs.slot }}
