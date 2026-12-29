@@ -558,7 +558,9 @@ impl DiffMultibuffer {
             (was_empty, is_newly_added)
         });
 
-        scroll_reset::reset_if_automatic(self, was_empty, window, cx);
+        let new_conflict =
+            is_excerpt_newly_added && path_key.sort_prefix == Some(CONFLICT_SORT_PREFIX);
+        scroll_reset::reset_if_automatic(self, was_empty, new_conflict, window, cx);
         if is_excerpt_newly_added
             && (file_status.is_deleted()
                 || (file_status.is_untracked()
@@ -717,7 +719,7 @@ impl DiffMultibuffer {
                 .ok();
             })?;
         }
-        this.update_in(cx, |this, window, cx| {
+        this.update(cx, |this, cx| {
             if !buffers_to_fold.is_empty() {
                 this.editor.update(cx, |editor, cx| {
                     editor
@@ -728,7 +730,6 @@ impl DiffMultibuffer {
             this.pending_scroll.take();
             this.not_shown = not_shown;
             this.loaded = true;
-            scroll_reset::finish_refresh(this, window, cx);
             cx.notify();
         })?;
 

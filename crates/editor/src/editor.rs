@@ -3513,7 +3513,8 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let project = workspace.read(cx).project().clone();
-        crate::project_transaction_undo::register(&transaction, &project, cx);
+        let source_buffer = cx.entity().read(cx).buffer().clone();
+        crate::project_transaction_undo::register(&transaction, &project, Some(&source_buffer), cx);
         if transaction.0.is_empty() {
             return;
         }
@@ -7704,11 +7705,9 @@ impl Editor {
             return;
         }
 
-        let active_buffer = self.active_buffer(cx);
         let workspace = self.workspace();
         let transaction_id = crate::project_transaction_undo::undo(
             &self.buffer,
-            active_buffer.as_ref(),
             self.project(),
             workspace.as_ref(),
             window,
@@ -7738,11 +7737,9 @@ impl Editor {
             return;
         }
 
-        let active_buffer = self.active_buffer(cx);
         let workspace = self.workspace();
         let transaction_id = crate::project_transaction_undo::redo(
             &self.buffer,
-            active_buffer.as_ref(),
             self.project(),
             workspace.as_ref(),
             window,

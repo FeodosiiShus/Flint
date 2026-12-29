@@ -285,6 +285,18 @@ impl MultiBuffer {
         }
     }
 
+    pub fn last_redo_transaction_id(&self, cx: &App) -> Option<TransactionId> {
+        if let Some(buffer) = self.as_singleton() {
+            buffer
+                .read(cx)
+                .peek_redo_stack()
+                .map(|history_entry| history_entry.transaction_id())
+        } else {
+            let last_transaction = self.history.redo_stack.last()?;
+            Some(last_transaction.id)
+        }
+    }
+
     pub fn end_transaction(&mut self, cx: &mut Context<Self>) -> Option<TransactionId> {
         self.end_transaction_at(Instant::now(), cx)
     }

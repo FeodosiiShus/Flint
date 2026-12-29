@@ -22,7 +22,15 @@ pub(crate) async fn open_project_transaction(
             return;
         };
         let project = workspace.read(cx).project().clone();
-        crate::project_transaction_undo::register(&transaction, &project, cx);
+        let source_buffer = editor
+            .upgrade()
+            .map(|editor| editor.read(cx).buffer().clone());
+        crate::project_transaction_undo::register(
+            &transaction,
+            &project,
+            source_buffer.as_ref(),
+            cx,
+        );
     })?;
     let mut entries = transaction.0.into_iter().collect::<Vec<_>>();
     cx.update(|_, cx| {

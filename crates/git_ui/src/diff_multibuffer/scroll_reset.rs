@@ -7,13 +7,14 @@ use super::DiffMultibuffer;
 pub(super) fn reset_if_automatic(
     diff: &mut DiffMultibuffer,
     was_empty: bool,
+    new_conflict: bool,
     window: &mut Window,
     cx: &mut Context<DiffMultibuffer>,
 ) {
-    let automatic = diff.auto_anchor.is_some();
+    let auto_anchor = diff.auto_anchor;
     let anchor = diff.editor.update(cx, |editor, cx| {
         editor.rhs_editor().update(cx, |editor, cx| {
-            reset(editor, was_empty, automatic, window, cx)
+            reset(editor, was_empty, auto_anchor, new_conflict, window, cx)
         })
     });
     if anchor.is_some() {
@@ -24,35 +25,27 @@ pub(super) fn reset_if_automatic(
 fn reset(
     editor: &mut Editor,
     was_empty: bool,
-    allow_stale: bool,
+    auto_anchor: Option<Anchor>,
+    new_conflict: bool,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Option<Anchor> {
-    if !was_empty && !allow_stale {
-        return None;
+    if was_empty {
+        return Some(select_start(editor, window, cx));
     }
-    let anchor = editor.selections.newest_anchor().head();
-    let stale = !editor.buffer().read(cx).snapshot(cx).can_resolve(&anchor);
-    if !was_empty && !stale {
-        return None;
+    let auto_anchor = auto_anchor?;
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let stale = !snapshot.can_resolve(&auto_anchor);
+    let first_buffer = snapshot
+        .excerpts()
+        .next()
+        .map(|excerpt| excerpt.context.start.buffer_id);
+    let inserted_above = new_conflict && first_buffer != auto_anchor.buffer_id();
+    if stale || inserted_above {
+        Some(select_start(editor, window, cx))
+    } else {
+        None
     }
-    Some(select_start(editor, window, cx))
-}
-
-pub(super) fn finish_refresh(
-    diff: &mut DiffMultibuffer,
-    window: &mut Window,
-    cx: &mut Context<DiffMultibuffer>,
-) {
-    if diff.auto_anchor.is_none() || diff.multibuffer.read(cx).is_empty() {
-        return;
-    }
-    let anchor = diff.editor.update(cx, |editor, cx| {
-        editor
-            .rhs_editor()
-            .update(cx, |editor, cx| select_start(editor, window, cx))
-    });
-    diff.auto_anchor = Some(anchor);
 }
 
 fn select_start(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> Anchor {

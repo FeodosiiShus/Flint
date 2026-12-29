@@ -2,9 +2,11 @@ use std::{path::PathBuf, sync::Arc};
 
 use fs::{FakeFs, Fs as _};
 use futures::StreamExt;
-use gpui::{Entity, EntityId, TestAppContext, VisualContext as _, VisualTestContext};
-use language::{FakeLspAdapter, rust_lang};
-use multi_buffer::MultiBufferOffset;
+use gpui::{
+    AppContext as _, Entity, EntityId, TestAppContext, VisualContext as _, VisualTestContext,
+};
+use language::{Capability, FakeLspAdapter, Point, rust_lang};
+use multi_buffer::{MultiBuffer, MultiBufferOffset, PathKey};
 use project::{Project, ProjectPath};
 use serde_json::json;
 use util::rel_path::rel_path;
@@ -17,6 +19,7 @@ use crate::{
 
 const CART_BEFORE: &str = "fn total() -> u32 { 1 }\n";
 const DISCOUNT_BEFORE: &str = "fn discount() -> u32 { total() }\n";
+const EXTRA_BEFORE: &str = "fn extra() -> u32 { 0 }\n";
 const CART_AFTER: &str = "fn grandTotal() -> u32 { 1 }\n";
 const DISCOUNT_AFTER: &str = "fn discount() -> u32 { grandTotal() }\n";
 
@@ -42,6 +45,7 @@ async fn open_rename_fixture(cx: &mut TestAppContext) -> RenameFixture {
             "src": {
                 "cart.rs": CART_BEFORE,
                 "discount.rs": DISCOUNT_BEFORE,
+                "extra.rs": EXTRA_BEFORE,
             },
         }),
     )
@@ -126,6 +130,11 @@ async fn open_rename_fixture(cx: &mut TestAppContext) -> RenameFixture {
 }
 
 async fn rename_total_to_grand_total(fixture: &mut RenameFixture) {
+    let editor = fixture.cart_editor.clone();
+    rename_total_to_grand_total_in(fixture, &editor).await;
+}
+
+async fn rename_total_to_grand_total_in(fixture: &mut RenameFixture, editor: &Entity<Editor>) {
     let cart_uri = lsp::Uri::from_file_path(&fixture.cart_path).expect("cart.rs has a URI");
     let discount_uri =
         lsp::Uri::from_file_path(&fixture.discount_path).expect("discount.rs has a URI");
@@ -137,15 +146,12 @@ async fn rename_total_to_grand_total(fixture: &mut RenameFixture) {
                 lsp::Position::new(0, 8),
             ))))
         });
-    fixture
-        .cart_editor
-        .update_in(&mut fixture.cx, |editor, window, cx| {
-            editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
-                selections.select_ranges([MultiBufferOffset(4)..MultiBufferOffset(4)]);
-            });
+    editor.update_in(&mut fixture.cx, |editor, window, cx| {
+        editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+            selections.select_ranges([MultiBufferOffset(4)..MultiBufferOffset(4)]);
         });
-    let prepare_task = fixture
-        .cart_editor
+    });
+    let prepare_task = editor
         .update_in(&mut fixture.cx, |editor, window, cx| {
             editor.rename(&Rename, window, cx)
         })
@@ -184,8 +190,7 @@ async fn rename_total_to_grand_total(fixture: &mut RenameFixture) {
             }
         });
     fixture.cx.simulate_input("grandTotal");
-    let rename_task = fixture
-        .cart_editor
+    let rename_task = editor
         .update_in(&mut fixture.cx, |editor, window, cx| {
             editor.confirm_rename(&ConfirmRename, window, cx)
         })
@@ -367,5 +372,149 @@ async fn undo_with_later_edits_in_another_file_undoes_only_the_current_file(
         discount_editor.read_with(&fixture.cx, |editor, cx| editor.text(cx)),
         edited_discount_text,
         "redo keeps the later edit in the other changed file"
+    );
+}
+
+#[gpui::test]
+async fn undo_and_redo_in_multibuffer_follow_multibuffer_history_order(cx: &mut TestAppContext) {
+    let mut fixture = open_rename_fixture(cx).await;
+    let worktree_id = fixture.discount_project_path.worktree_id;
+    let project = fixture
+        .workspace
+        .read_with(&fixture.cx, |workspace, _| workspace.project().clone());
+    let cart_buffer = fixture.cart_editor.read_with(&fixture.cx, |editor, cx| {
+        editor
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .expect("cart.rs is open in a single-file editor")
+    });
+    let discount_buffer = project
+        .update(&mut fixture.cx, |project, cx| {
+            project.open_buffer((worktree_id, rel_path("src/discount.rs")), cx)
+        })
+        .await
+        .expect("discount.rs opens");
+    let extra_buffer = project
+        .update(&mut fixture.cx, |project, cx| {
+            project.open_buffer((worktree_id, rel_path("src/extra.rs")), cx)
+        })
+        .await
+        .expect("extra.rs opens");
+    let multi_buffer = fixture.cx.new(|cx| {
+        let mut multibuffer = MultiBuffer::new(Capability::ReadWrite);
+        for (index, buffer) in [
+            cart_buffer.clone(),
+            discount_buffer.clone(),
+            extra_buffer.clone(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let max_point = buffer.read(cx).snapshot().max_point();
+            multibuffer.set_excerpts_for_path(
+                PathKey::sorted(index as u64),
+                buffer,
+                [Point::new(0, 0)..max_point],
+                0,
+                cx,
+            );
+        }
+        multibuffer
+    });
+    let multibuffer_editor =
+        fixture
+            .workspace
+            .update_in(&mut fixture.cx, |workspace, window, cx| {
+                let editor = cx.new(|cx| {
+                    Editor::for_multibuffer(multi_buffer, Some(project.clone()), window, cx)
+                });
+                workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
+                editor
+            });
+    fixture.cx.focus(&multibuffer_editor);
+    eprintln!("MARK before rename");
+    rename_total_to_grand_total_in(&mut fixture, &multibuffer_editor).await;
+    eprintln!("MARK after rename");
+    assert_eq!(
+        cart_buffer.read_with(&fixture.cx, |buffer, _| buffer.text()),
+        CART_AFTER,
+        "the rename updates the first changed file in the multibuffer"
+    );
+    assert_eq!(
+        discount_buffer.read_with(&fixture.cx, |buffer, _| buffer.text()),
+        DISCOUNT_AFTER,
+        "the rename updates the second changed file in the multibuffer"
+    );
+    assert_eq!(
+        extra_buffer.read_with(&fixture.cx, |buffer, _| buffer.text()),
+        EXTRA_BEFORE,
+        "the unchanged file in the multibuffer keeps its text"
+    );
+    fixture.cx.focus(&multibuffer_editor);
+    multibuffer_editor.update_in(&mut fixture.cx, |editor, window, cx| {
+        editor.move_to_end(&MoveToEnd, window, cx);
+        editor.handle_input("// later edit", window, cx);
+    });
+    fixture.cx.run_until_parked();
+    let edited_extra_text = extra_buffer.read_with(&fixture.cx, |buffer, _| buffer.text());
+    assert!(
+        edited_extra_text.contains("// later edit"),
+        "the later edit is applied to the third file in the multibuffer: {edited_extra_text:?}"
+    );
+    fixture.cx.focus(&multibuffer_editor);
+    fixture.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(
+        extra_buffer.read_with(&fixture.cx, |buffer, _| buffer.text()),
+        EXTRA_BEFORE,
+        "the first undo removes the later edit in the multibuffer"
+    );
+    assert_eq!(
+        cart_buffer.read_with(&fixture.cx, |buffer, _| buffer.text()),
+        CART_AFTER,
+        "the rename stays in the first file until its own transaction is undone"
+    );
+    assert_eq!(
+        discount_buffer.read_with(&fixture.cx, |buffer, _| buffer.text()),
+        DISCOUNT_AFTER,
+        "the rename stays in the second file until its own transaction is undone"
+    );
+    fixture.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(
+        cart_buffer.read_with(&fixture.cx, |buffer, _| buffer.text()),
+        CART_BEFORE,
+        "the second undo restores the first renamed file"
+    );
+    assert_eq!(
+        discount_buffer.read_with(&fixture.cx, |buffer, _| buffer.text()),
+        DISCOUNT_BEFORE,
+        "the second undo restores the second renamed file"
+    );
+    assert_eq!(
+        extra_buffer.read_with(&fixture.cx, |buffer, _| buffer.text()),
+        EXTRA_BEFORE,
+        "the third file stays unchanged after the rename is undone"
+    );
+    fixture.cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(
+        cart_buffer.read_with(&fixture.cx, |buffer, _| buffer.text()),
+        CART_AFTER,
+        "the first redo restores the rename in the first file"
+    );
+    assert_eq!(
+        discount_buffer.read_with(&fixture.cx, |buffer, _| buffer.text()),
+        DISCOUNT_AFTER,
+        "the first redo restores the rename in the second file"
+    );
+    assert_eq!(
+        extra_buffer.read_with(&fixture.cx, |buffer, _| buffer.text()),
+        EXTRA_BEFORE,
+        "the later edit stays undone while the rename is redone"
+    );
+    fixture.cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(
+        extra_buffer.read_with(&fixture.cx, |buffer, _| buffer.text()),
+        edited_extra_text,
+        "the second redo restores the later edit in the third file"
     );
 }
