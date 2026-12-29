@@ -41,8 +41,6 @@ fn a_local_image_is_found_from_the_document_the_workspace_or_the_root(cx: &mut T
     let tree = image_tree();
     let root = tree.path().to_path_buf();
     let docs = root.join("docs");
-    let absolute = root.join("docs/images/pic.png");
-    let absolute = absolute.to_str().expect("a temporary path is unicode");
     for (destination, base, expected) in [
         ("images/pic.png", Some(&docs), Some("docs/images/pic.png")),
         (
@@ -69,7 +67,6 @@ fn a_local_image_is_found_from_the_document_the_workspace_or_the_root(cx: &mut T
             Some(&docs),
             Some("docs/images/pic.png"),
         ),
-        (absolute, None, Some("docs/images/pic.png")),
         ("images/pic.png", None, None),
         ("images/missing.png", Some(&docs), None),
         ("/missing.png", Some(&docs), None),
@@ -97,6 +94,19 @@ fn a_local_image_is_found_from_the_document_the_workspace_or_the_root(cx: &mut T
             "{destination}"
         );
     }
+}
+
+#[gpui::test]
+fn without_a_workspace_an_absolute_image_path_is_used_as_it_is(cx: &mut TestAppContext) {
+    let tree = image_tree();
+    let image = tree.path().join("docs/images/pic.png");
+    let destination = image.to_str().expect("a temporary path is unicode");
+    let resolved = cx.update(|cx| {
+        resolve_preview_image(destination, None, None, None, None, PathStyle::local(), cx)
+    });
+    assert!(
+        matches!(&resolved, Some(ImageSource::Resource(Resource::Path(path))) if **path == *image)
+    );
 }
 
 #[gpui::test]

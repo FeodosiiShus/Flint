@@ -109,8 +109,11 @@ fn unknown_wrappers_and_unclosed_tags_still_show_their_content() {
 }
 
 #[test]
-fn an_ordered_list_numbers_its_items_and_ignores_other_children() {
-    let parsed = elements("<ol><span>x</span><li>one</li><li>two</li></ol>");
+fn a_list_numbers_its_ordered_items_and_ignores_other_children() {
+    let parsed = elements("<ul><span>x</span><li>item</li></ul>");
+    assert!(matches!(parsed.as_slice(), [ParsedHtmlElement::List(list)] if list.items.len() == 1));
+
+    let parsed = elements("<ol><li>one</li><li>two</li></ol>");
     let [ParsedHtmlElement::List(list)] = parsed.as_slice() else {
         panic!("expected a list: {parsed:?}");
     };

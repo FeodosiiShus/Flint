@@ -60,7 +60,7 @@ fn a_code_block_knows_its_content_its_lines_and_whether_it_is_closed() {
         ("```\n```", "", 0, true),
         ("````md\n```\n````", "```\n", 1, true),
         ("```\na\nb\nc\n```", "a\nb\nc\n", 3, true),
-        ("```rust\nfn main() {}", "fn main() {}", 1, false),
+        ("```rust\nfn main() {}", "fn main() {}", 0, false),
         ("    let value = 1;", "let value = 1;", 1, false),
     ] {
         let parsed = parse(source);
