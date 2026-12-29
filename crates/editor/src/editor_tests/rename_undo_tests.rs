@@ -433,9 +433,7 @@ async fn undo_and_redo_in_multibuffer_follow_multibuffer_history_order(cx: &mut 
                 editor
             });
     fixture.cx.focus(&multibuffer_editor);
-    eprintln!("MARK before rename");
     rename_total_to_grand_total_in(&mut fixture, &multibuffer_editor).await;
-    eprintln!("MARK after rename");
     assert_eq!(
         cart_buffer.read_with(&fixture.cx, |buffer, _| buffer.text()),
         CART_AFTER,

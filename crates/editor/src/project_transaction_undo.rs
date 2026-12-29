@@ -71,7 +71,12 @@ pub(crate) fn register(
     prune_invalid_groups(cx);
 
     let source_multibuffer = source_buffer.and_then(|source_buffer| {
-        if source_buffer.read(cx).is_singleton() {
+        let multibuffer = source_buffer.read(cx);
+        let holds_a_changed_buffer = transaction
+            .0
+            .keys()
+            .any(|buffer| multibuffer.buffer(buffer.read(cx).remote_id()).is_some());
+        if multibuffer.is_singleton() || !holds_a_changed_buffer {
             return None;
         }
         let multibuffer_id = source_buffer.entity_id();
@@ -276,10 +281,19 @@ fn undo_multibuffer(
             .map(|entry| entry.transaction_id())
             == Some(*entry_transaction_id)
     });
-    if !all_ready {
-        return buffer.update(cx, |buffer, cx| buffer.undo(cx));
-    }
     let missing = missing_group_entries(buffer, &entries, cx);
+    if !all_ready {
+        buffer.update(cx, |buffer, cx| buffer.undo_transaction(transaction_id, cx));
+        for (entry_buffer, entry_transaction_id) in &missing {
+            entry_buffer.update(cx, |buffer, cx| {
+                buffer.undo_transaction(*entry_transaction_id, cx);
+            });
+        }
+        if let Some(workspace) = workspace {
+            save_peer_buffers(&entries, workspace, window, cx);
+        }
+        return Some(transaction_id);
+    }
     let undone = buffer.update(cx, |buffer, cx| buffer.undo(cx));
     let mut undone_any = undone.is_some();
     undone_any |= undo_entries(&missing, cx);
@@ -313,7 +327,7 @@ fn redo_multibuffer(
             == Some(*entry_transaction_id)
     });
     if !all_ready {
-        return buffer.update(cx, |buffer, cx| buffer.redo(cx));
+        return None;
     }
     let missing = missing_group_entries(buffer, &entries, cx);
     let redone = buffer.update(cx, |buffer, cx| buffer.redo(cx));

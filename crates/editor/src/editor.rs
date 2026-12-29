@@ -2102,6 +2102,7 @@ impl Editor {
 
                             Self::open_transaction_for_hidden_buffers(
                                 workspace,
+                                editor.buffer.clone(),
                                 transaction.clone(),
                                 "Rename".to_string(),
                                 window,
@@ -2122,6 +2123,7 @@ impl Editor {
                         if active_editor.entity_id() == cx.entity_id() {
                             Self::open_transaction_for_hidden_buffers(
                                 workspace,
+                                editor.buffer.clone(),
                                 transaction.clone(),
                                 "LSP Edit".to_string(),
                                 window,
@@ -3507,13 +3509,13 @@ impl Editor {
 
     fn open_transaction_for_hidden_buffers(
         workspace: Entity<Workspace>,
+        source_buffer: Entity<MultiBuffer>,
         transaction: ProjectTransaction,
         title: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let project = workspace.read(cx).project().clone();
-        let source_buffer = cx.entity().read(cx).buffer().clone();
         crate::project_transaction_undo::register(&transaction, &project, Some(&source_buffer), cx);
         if transaction.0.is_empty() {
             return;
