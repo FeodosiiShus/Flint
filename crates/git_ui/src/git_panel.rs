@@ -5058,6 +5058,7 @@ mod tests {
             ("no escape codes here\n", "no escape codes here\n"),
             ("\x1b[31mhello\x1b[0m", "hello"),
             ("\x1b[1;32mfoo\x1b[0m bar", "foo bar"),
+            ("done\r\nnext", "done\nnext"),
             ("progress 10%\rprogress 100%\n", "progress 100%\n"),
         ];
 
