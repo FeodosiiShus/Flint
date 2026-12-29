@@ -595,4 +595,25 @@ mod tests {
             "inverted ranges must yield an empty string"
         );
     }
+
+    #[test]
+    fn test_markdown_for_selection_keeps_the_syntax_around_a_part_of_each_construct() {
+        for (marked, expected) in [
+            ("This is ~~de«let»ed~~ text.", "~~let~~"),
+            ("~~strike *«inner»*~~", "~~*inner*~~"),
+            ("# Hello **«Wor»ld**", "**Wor**"),
+            ("- item **«bold»**\n- next", "**bold**"),
+            ("[«Doc»s][guide]\n\n[guide]: https://example.com", "[Doc][guide]"),
+            ("[Visit Rust](https://«rust.org»)", ""),
+            ("run `cargo test` now«»", ""),
+            ("run `«cargo test` now»", "`cargo test` now"),
+            ("«run `cargo» test` now", "run `cargo`"),
+            ("a `«one` b `two»` c", "`one` b `two`"),
+            ("**bold _«italic»_ text**", "**_italic_**"),
+            ("a \\* «b»", "b"),
+            ("**ca«fé»**", "**fé**"),
+        ] {
+            assert_marked_selection(marked, expected);
+        }
+    }
 }

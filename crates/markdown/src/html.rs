@@ -1,4 +1,6 @@
 mod html_minifier;
+#[cfg(test)]
+mod html_parser_tests;
 pub(crate) mod html_parser;
 mod html_rendering;
 

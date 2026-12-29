@@ -8273,6 +8273,6 @@ mod tests {
 }
 
 #[cfg(test)]
-mod deep_tests;
+mod syntax_tests;
 #[cfg(test)]
 mod reading_tests;
