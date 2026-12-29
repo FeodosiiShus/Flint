@@ -1,6 +1,5 @@
 use gpui::UpdateGlobal as _;
 use settings::{SettingsStore, ThemeColorsContent, ThemeStyleContent};
-use theme::ActiveTheme as _;
 
 use super::*;
 

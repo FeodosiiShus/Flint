@@ -138,7 +138,7 @@ async fn omp_goal_as_the_first_message_offers_the_terminal(cx: &mut TestAppConte
         prompts.is_empty(),
         "/goal was sent to the model: {prompts:?}"
     );
-    let (notice_index, notice) =
+    let (notice_index, _) =
         info_notice_containing(&view, &mut cx, "/goal runs only in omp's own terminal");
     assert!(
         painted(&mut cx, &format!("notice-text-{notice_index}")),

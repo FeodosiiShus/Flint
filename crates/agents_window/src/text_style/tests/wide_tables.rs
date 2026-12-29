@@ -1,7 +1,5 @@
 use super::*;
-use gpui::{
-    InteractiveElement as _, ParentElement as _, ScrollDelta, ScrollWheelEvent, TouchPhase,
-};
+use gpui::{ScrollDelta, ScrollWheelEvent, TouchPhase};
 
 const WIDE_ANSWER_WIDTH: Pixels = px(768.);
 const NARROW_ANSWER_WIDTH: Pixels = px(420.);

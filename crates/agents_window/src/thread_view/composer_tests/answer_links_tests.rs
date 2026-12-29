@@ -19,11 +19,8 @@ async fn open_root_file_from_answer(tree: serde_json::Value, file: &str, cx: &mu
     app_state.fs.as_fake().insert_tree("/code/app", tree).await;
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
-    push_entries(
-        &view,
-        cx,
-        vec![view_tests::answer(&format!("`{file}` is here."), cx)],
-    );
+    let reply = view_tests::answer(&format!("`{file}` is here."), cx);
+    push_entries(&view, cx, vec![reply]);
     let windows = cx.windows().len();
     click_answer_first_word(cx, 0);
     assert_eq!(
@@ -51,15 +48,12 @@ async fn a_root_manifest_in_backticks_opens_the_editor(cx: &mut TestAppContext) 
         .await;
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
-    push_entries(
-        &view,
-        cx,
-        vec![
-            view_tests::answer("`package.json` is the manifest.", cx),
-            view_tests::answer("`missing.json` is not in the folder.", cx),
-            view_tests::answer("`build` is a folder here.", cx),
-        ],
-    );
+    let entries = [
+        view_tests::answer("`package.json` is the manifest.", cx),
+        view_tests::answer("`missing.json` is not in the folder.", cx),
+        view_tests::answer("`build` is a folder here.", cx),
+    ];
+    push_entries(&view, cx, entries.into());
     let windows = cx.windows().len();
     click_answer_first_word(cx, 1);
     assert_eq!(
