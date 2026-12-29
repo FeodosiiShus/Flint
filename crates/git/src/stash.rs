@@ -249,9 +249,9 @@ mod tests {
         assert_eq!(entry.branch, None);
 
         for line in [
-            "stash@{0}\0abc123\0123",
-            "nope\0abc123\0123\0message",
-            "stash@{0}\0nothex\0123\0message",
+            "stash@{0}\0abc123\x00123",
+            "nope\0abc123\x00123\0message",
+            "stash@{0}\0nothex\x00123\0message",
             "stash@{0}\0abc123\0yesterday\0message",
             "stash@{0}\0abc123\0\0message",
         ] {
@@ -262,7 +262,7 @@ mod tests {
     #[test]
     fn test_git_stash_keeps_the_readable_entries_in_git_order() {
         let stash = GitStash::from_str(
-            "garbage\r\nstash@{1}\0abc\01\0On dev: second\r\n\nstash@{0}\0def\02\0first\r\n",
+            "garbage\r\nstash@{1}\0abc\x001\0On dev: second\r\n\nstash@{0}\0def\x002\0first\r\n",
         )
         .unwrap();
         let entries = stash
