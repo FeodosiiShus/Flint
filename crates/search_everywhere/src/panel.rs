@@ -435,4 +435,4 @@ impl Panel for SearchPanel {
 }
 
 #[cfg(test)]
-mod extra_tests;
+mod deploy_tests;

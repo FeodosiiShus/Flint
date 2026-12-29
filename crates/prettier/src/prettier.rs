@@ -1413,4 +1413,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod deep_tests;
+mod lookup_rules_tests;

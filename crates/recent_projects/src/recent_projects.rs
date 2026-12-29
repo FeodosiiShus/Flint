@@ -1306,7 +1306,7 @@ impl RecentProjectsDelegate {
 }
 
 #[cfg(test)]
-mod recent_projects_extra_tests;
+mod selection_tests;
 
 #[cfg(test)]
 mod tests {
