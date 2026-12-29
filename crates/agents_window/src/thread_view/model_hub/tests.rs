@@ -909,15 +909,19 @@ async fn the_in_out_prices_stay_in_the_hub_at_a_narrow_width(cx: &mut TestAppCon
 
     let hub = cx.debug_bounds("model-hub").expect("the card is drawn");
     let prices = cx.update(|window, cx| {
-        let scale = window.scale_factor();
+        let scale = f64::from(window.scale_factor());
         window
             .read_accessibility_tree(cx)
             .into_iter()
             .filter_map(|node| {
                 let text = node.value()?;
                 let bounds = node.bounds()?;
-                (text.starts_with('$') && text.contains(" / $"))
-                    .then(|| (px(bounds.x0 / scale), px(bounds.x1 / scale)))
+                (text.starts_with('$') && text.contains(" / $")).then(|| {
+                    (
+                        px((bounds.x0 / scale) as f32),
+                        px((bounds.x1 / scale) as f32),
+                    )
+                })
             })
             .collect::<Vec<_>>()
     });
