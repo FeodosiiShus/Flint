@@ -6797,6 +6797,31 @@ mod keyboard {
     }
 
     #[gpui::test]
+    async fn the_agents_command_does_not_open_the_missing_folder_as_a_file(
+        cx: &mut TestAppContext,
+    ) {
+        let Setup { code_window, .. } = setup_with_files(json!({"a.rs": ""}), cx).await;
+        press(code_window, "cmd-i", cx);
+        let agents = agents_window(cx);
+        start_session_in(agents, "/code/app", Harness::ClaudeCode, cx);
+
+        type_text(agents.into(), "/agents ", cx);
+        press(agents.into(), "enter", cx);
+
+        let opened = code_workspace(code_window, cx, |workspace, cx| {
+            workspace
+                .items(cx)
+                .filter_map(|item| item.project_path(cx))
+                .filter_map(|path| workspace.project().read(cx).absolute_path(&path, cx))
+                .collect::<Vec<_>>()
+        });
+        assert!(
+            !opened.contains(&PathBuf::from("/code/app/.claude/agents")),
+            "the missing agents folder opened as an editor tab: {opened:?}"
+        );
+    }
+
+    #[gpui::test]
     async fn files_an_agent_opens_change_nothing_on_screen(cx: &mut TestAppContext) {
         let Setup { code_window, .. } = setup(cx).await;
         press(code_window, "cmd-i", cx);
