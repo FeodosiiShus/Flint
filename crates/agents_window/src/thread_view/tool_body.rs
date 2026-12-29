@@ -120,7 +120,9 @@ fn summarize(look: ToolLook, tool: &ToolEntry) -> ToolSummary {
     let mut summary = summary_in(look, tool);
     if tool.status == ToolCallStatus::Failed {
         summary.detail = match tool.failure {
-            Some(ToolFailure::Cancelled) => Some("Stopped".into()),
+            Some(ToolFailure::Cancelled | ToolFailure::StoppedBeforeAllowed) => {
+                Some("Stopped".into())
+            }
             Some(ToolFailure::Denied) => Some("Denied".into()),
             None => summary.detail.or_else(|| failure_reason(look, tool)),
         };

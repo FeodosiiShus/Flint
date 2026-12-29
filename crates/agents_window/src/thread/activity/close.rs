@@ -1,7 +1,7 @@
 use gpui::Context;
 
 use super::Loading;
-use crate::thread::{AgentThread, ThreadEvent, ThreadStatus};
+use crate::thread::{AgentThread, ThreadEvent, ThreadStatus, ToolFailure};
 
 impl AgentThread {
     /// Ends everything that waited on the agent.
@@ -41,6 +41,7 @@ impl AgentThread {
         let children = self.children.stop_all();
         self.note_child_updates(children);
         for permission in std::mem::take(&mut self.permissions) {
+            self.note_tool_failure(&permission.tool_call_id, ToolFailure::StoppedBeforeAllowed);
             self.note_permission_update(&permission);
         }
         for elicitation in std::mem::take(&mut self.elicitations) {

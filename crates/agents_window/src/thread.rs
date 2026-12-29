@@ -284,6 +284,17 @@ pub enum ToolFailure {
     Cancelled,
     /// The user or a rule did not allow it.
     Denied,
+    StoppedBeforeAllowed,
+}
+
+impl ToolFailure {
+    pub fn is_stopped(self) -> bool {
+        matches!(self, Self::Cancelled | Self::StoppedBeforeAllowed)
+    }
+
+    pub fn is_not_allowed(self) -> bool {
+        matches!(self, Self::Denied | Self::StoppedBeforeAllowed)
+    }
 }
 
 /// A tool's output as the agent streams it: pieces are appended to the printed text once and
@@ -2898,7 +2909,7 @@ impl AgentThread {
                 )
         });
         if is_denied {
-            self.note_denied_tool(&permission.tool_call_id);
+            self.note_tool_failure(&permission.tool_call_id, ToolFailure::Denied);
         }
         let outcome = match option_id {
             Some(option_id) => schema::RequestPermissionOutcome::Selected(
@@ -2933,22 +2944,6 @@ impl AgentThread {
     fn is_model_option(&self, option_id: &str) -> bool {
         self.option(OptionCategory::Model)
             .is_some_and(|option| option.id == option_id)
-    }
-
-    /// Keeps why the tool fails until the agent reports that it did.
-    fn note_denied_tool(&mut self, id: &str) {
-        if let Some(tool) = self.entries.tool_mut(id) {
-            tool.failure = Some(ToolFailure::Denied);
-            return;
-        }
-        let children = self.children.update_tools(|tool| {
-            let is_denied = tool.id == id;
-            if is_denied {
-                tool.failure = Some(ToolFailure::Denied);
-            }
-            is_denied
-        });
-        self.note_child_updates(children);
     }
 
     pub fn set_option(&mut self, option_id: &str, value: SharedString, cx: &mut Context<Self>) {
@@ -3535,7 +3530,10 @@ impl AgentThread {
                 mut request,
             } => {
                 if self.is_stopping() {
-                    self.cancel_permission(request_id);
+                    self.turn_down_permission_request(
+                        &request.tool_call.tool_call_id.0,
+                        request_id,
+                    );
                     return;
                 }
                 self.prepare_kiro_permission(&mut request);

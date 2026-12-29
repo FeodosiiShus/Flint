@@ -21,7 +21,7 @@ use util::ResultExt as _;
 
 use super::{
     AgentThread, OptionCategory, SessionChange, SessionCost, ThreadEntry, ThreadEvent,
-    ThreadOption, ThreadStatus, TitleSource, ToolCallStatus, TranscriptState,
+    ThreadOption, ThreadStatus, TitleSource, ToolCallStatus, ToolFailure, TranscriptState,
     claude::{self, ReplayedText, WorkSign},
     elicitation::{Elicitation, ElicitationResponse},
     keywords,
@@ -1046,8 +1046,7 @@ impl AgentThread {
             });
         self.elicitations = kept;
         for permission in permissions {
-            self.note_permission_update(&permission);
-            self.cancel_permission(permission.request_id);
+            self.note_turned_down_permission(permission);
         }
         for elicitation in elicitations {
             self.note_elicitation_update(&elicitation);
@@ -1093,6 +1092,7 @@ impl AgentThread {
             return;
         }
         if let Some(permission) = permission {
+            self.note_tool_failure(&permission.tool_call_id, ToolFailure::StoppedBeforeAllowed);
             self.note_permission_update(&permission);
         }
         if let Some(elicitation) = elicitation {
