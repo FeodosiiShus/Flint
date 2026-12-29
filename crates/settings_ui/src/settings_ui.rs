@@ -4609,10 +4609,7 @@ fn update_project_setting_file(
 }
 
 #[cfg(test)]
-mod settings_ui_extra_tests;
-
-#[cfg(test)]
-mod settings_ui_deep_tests;
+mod window_tests;
 
 #[cfg(test)]
 pub mod test {
