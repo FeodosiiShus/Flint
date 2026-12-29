@@ -507,7 +507,7 @@ fn only_user_and_project_files_can_be_edited() {
         (settings::SettingsFile::User, Some(SettingsUiFile::User)),
         (
             settings::SettingsFile::Project(location.clone()),
-            Some(SettingsUiFile::Project(location.clone())),
+            Some(SettingsUiFile::Project(location)),
         ),
         (settings::SettingsFile::Default, None),
         (settings::SettingsFile::Global, None),
