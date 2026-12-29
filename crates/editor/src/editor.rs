@@ -62,6 +62,8 @@ mod code_actions;
 #[cfg(test)]
 mod code_completion_tests;
 mod columnar_selection;
+#[cfg(test)]
+mod completion_word_tests;
 mod completions;
 mod config;
 mod cursor_animation;
