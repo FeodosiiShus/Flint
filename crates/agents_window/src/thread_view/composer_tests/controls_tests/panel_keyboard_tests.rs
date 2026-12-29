@@ -587,3 +587,58 @@ async fn more_panel_rows_work_from_the_keyboard(cx: &mut TestAppContext) {
         assert_eq!(kiro_tab(&view, cx), Some(KiroTab::Knowledge));
     }
 }
+
+/// The ring of the whole row is wider than the control.
+fn has_ring_of_its_own(cx: &mut VisualTestContext, selector: &str) -> bool {
+    let control = assert_bounds(cx, selector);
+    cx.update(|window, _| {
+        let scale_factor = window.scale_factor();
+        let center = control.center().scale(scale_factor);
+        let widest_ring = (control.size.width + px(4.)).scale(scale_factor);
+        window.painted_shadows().iter().any(|shadow| {
+            shadow.inset == 1
+                && shadow.color.a > 0.
+                && shadow.element_bounds.size.width <= widest_ring
+                && shadow.element_bounds.contains(&center)
+        })
+    })
+}
+
+#[gpui::test]
+async fn each_control_of_an_agent_row_shows_when_it_is_selected(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_launcher, _cli, view, cx) = open_omp(&app_state, cx);
+    cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+    type_and_send(cx, &["/agents"]);
+    cx.run_until_parked();
+    draw(cx);
+    let (stops_before, index) = view.read_with(cx, |view, cx| {
+        let config = view.thread.read(cx).omp.config.as_ref();
+        let config = config.expect("the settings of omp are read");
+        let index = config
+            .agents
+            .iter()
+            .position(|agent| agent.name.as_ref() == "scout")
+            .expect("the agent is listed");
+        // Only the row of scout has an override, and with it a third control.
+        (index * 2, index)
+    });
+    for _ in 0..stops_before {
+        cx.simulate_keystrokes("down");
+    }
+    let controls = [
+        format!("omp-agent-enabled-{index}"),
+        format!("omp-agent-{index}"),
+        format!("omp-agent-clear-{index}"),
+    ];
+    for selected in &controls {
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        draw(cx);
+        let marked = controls
+            .iter()
+            .filter(|control| has_ring_of_its_own(cx, control))
+            .collect::<Vec<_>>();
+        assert_eq!(marked, [selected], "Enter would use {selected}");
+    }
+}

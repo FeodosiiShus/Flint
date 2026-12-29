@@ -286,3 +286,31 @@ async fn a_rejected_single_command_names_it_as_requested(cx: &mut TestAppContext
         "the rejected command names it: {labels:?}"
     );
 }
+
+#[gpui::test]
+async fn a_thought_before_a_single_command_still_names_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent_that_keeps_working();
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    cx.run_until_parked();
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    launcher.agent().update(
+        "session-1",
+        json!({
+            "sessionUpdate": "agent_thought_chunk",
+            "content": {"type": "text", "text": "Checking."},
+        }),
+    );
+    single_step_command(&launcher, "cmd-1", "git status");
+    cx.run_until_parked();
+    draw(cx);
+    let labels = single_step_labels(cx);
+    assert!(
+        labels.iter().any(|label| label == "Ran `git status`"),
+        "the command is named next to a thought: {labels:?}"
+    );
+}
