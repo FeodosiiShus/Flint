@@ -166,7 +166,7 @@ fn choosing_a_theme_replaces_the_side_of_its_appearance() {
         });
 
         set_theme(&mut content, "New", chosen, system);
-        set_icon_theme(&mut content, IconThemeName(Arc::from("New")), chosen);
+        set_icon_theme(&mut content, IconThemeName(Arc::from("New")), system);
 
         let case = format!("{chosen:?} chosen on a {system:?} system in mode {before:?}");
         let (light, dark) = match chosen {
@@ -182,12 +182,20 @@ fn choosing_a_theme_replaces_the_side_of_its_appearance() {
             }),
             "{case}"
         );
+        // Icons replace the side that is shown: that of the mode, or of the system.
+        let (light_icons, dark_icons) =
+            match (before, system) {
+                (ThemeAppearanceMode::Light, _)
+                | (ThemeAppearanceMode::System, Appearance::Light) => ("New", "Dark"),
+                (ThemeAppearanceMode::Dark, _)
+                | (ThemeAppearanceMode::System, Appearance::Dark) => ("Light", "New"),
+            };
         assert_eq!(
             content.theme.icon_theme,
             Some(SettingsIconThemeSelection::Dynamic {
                 mode: before,
-                light: IconThemeName(Arc::from(light)),
-                dark: IconThemeName(Arc::from(dark)),
+                light: IconThemeName(Arc::from(light_icons)),
+                dark: IconThemeName(Arc::from(dark_icons)),
             }),
             "{case}"
         );

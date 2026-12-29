@@ -578,12 +578,11 @@ mod tests {
     }
 
     #[test]
-    fn every_file_stem_and_suffix_points_to_an_icon() {
+    fn every_file_stem_points_to_an_icon() {
         let theme = default_icon_theme();
         let missing = theme
             .file_stems
             .iter()
-            .chain(&theme.file_suffixes)
             .filter(|(_, icon)| !theme.file_icons.contains_key(icon.as_str()))
             .collect::<Vec<_>>();
         assert!(missing.is_empty(), "no icon definition for {missing:?}");

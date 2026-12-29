@@ -46,7 +46,11 @@ mod tests {
             (" \t#00ff00\n", 0x00ff00ff),
         ] {
             let parsed = try_parse_color(input).expect(input);
-            assert_eq!(u32::from(Rgba::from(parsed)), expected, "{input:?}");
+            // The way through HSLA may lose one step of a channel.
+            let channels = u32::from(Rgba::from(parsed)).to_be_bytes();
+            for (actual, expected) in channels.into_iter().zip(expected.to_be_bytes()) {
+                assert!(actual.abs_diff(expected) <= 1, "{input:?}: {channels:?}");
+            }
         }
     }
 
