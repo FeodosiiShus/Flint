@@ -7265,6 +7265,33 @@ fn test_edits_reach_the_buffers_unless_the_multibuffer_is_read_only(cx: &mut App
 }
 
 #[gpui::test]
+fn test_text_is_found_and_converted_across_buffers(cx: &mut App) {
+    let (multibuffer, _, second) = two_buffer_multibuffer(cx);
+    let snapshot = multibuffer.read(cx).snapshot(cx);
+
+    assert!(snapshot.contains_str_at(MultiBufferOffset(11), "gamma"));
+    assert!(!snapshot.contains_str_at(MultiBufferOffset(0), "gamma"));
+    assert_eq!(
+        snapshot.offset_to_point_utf16(MultiBufferOffset(13)),
+        PointUtf16::new(2, 2)
+    );
+    assert_eq!(
+        snapshot.prev_non_blank_row(MultiBufferRow(3)),
+        Some(MultiBufferRow(2))
+    );
+    assert_eq!(snapshot.prev_non_blank_row(MultiBufferRow(0)), None);
+
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.edit_non_coalesce(
+            [(MultiBufferOffset(11)..MultiBufferOffset(11), "!")],
+            None,
+            cx,
+        );
+    });
+    assert_eq!(second.read(cx).text(), "!gamma\ndelta");
+}
+
+#[gpui::test]
 fn test_clearing_a_multibuffer_reports_the_removed_buffers(cx: &mut App) {
     let (multibuffer, first, second) = two_buffer_multibuffer(cx);
     let events = recorded_events(&multibuffer, cx);
