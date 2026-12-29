@@ -46,6 +46,7 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use git::repository::{
     Branch, GitFailure, REMOTE_CANCELLED_BY_USER, RemoteProgress, RemoteProgressSender,
+    UpstreamTracking,
 };
 use git_ui_core::askpass_modal::AskPassModal;
 use gpui::{
@@ -363,6 +364,23 @@ impl BranchContext {
                 .log_err();
         });
     }
+}
+
+pub(crate) fn pull_request_target(
+    requested: Option<(String, String)>,
+    current_branch: Option<&Branch>,
+) -> anyhow::Result<(String, String)> {
+    if let Some(target) = requested {
+        return Ok(target);
+    }
+    let branch = current_branch.ok_or_else(|| anyhow::anyhow!("No active branch"))?;
+    let (remote, source_branch) = branch
+        .upstream
+        .as_ref()
+        .filter(|upstream| matches!(upstream.tracking, UpstreamTracking::Tracked(_)))
+        .and_then(|upstream| upstream.remote_name().zip(upstream.branch_name()))
+        .ok_or_else(|| anyhow::anyhow!("No remote configured for repository"))?;
+    Ok((remote.to_string(), source_branch.to_string()))
 }
 
 fn saves_before_operation(buffer: &Buffer) -> bool {
