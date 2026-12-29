@@ -3,7 +3,7 @@ name: Measure build
 
 on:
   pull_request:
-    types: [opened]
+    types: [opened, synchronize]
   workflow_dispatch:
 
 permissions:
@@ -23,7 +23,6 @@ jobs:
       matrix:
         variant: [base, debug0, opt0, unpacked]
     env:
-      FEATURES: fs/test-support,project/test-support,worktree/test-support
       PACKAGES: -p zed -p editor -p agents_window
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -54,19 +53,19 @@ jobs:
           git config --global user.name "Flint CI"
           git config --global user.email "flint-ci@users.noreply.github.com"
       - name: Build the dependencies
-        run: cargo test --no-run --locked $PACKAGES --features "$FEATURES"
+        run: cargo test --no-run --locked $PACKAGES
       - name: Time a build of every workspace crate
         run: |
           git ls-files 'crates/*.rs' 'tooling/*.rs' | xargs touch
           start=$SECONDS
-          cargo test --no-run --locked --timings $PACKAGES --features "$FEATURES"
+          cargo test --no-run --locked --timings $PACKAGES
           echo "RESULT build_seconds=$((SECONDS - start))"
           du -sh target/debug
           ls -l target/debug/deps | awk '$5 > 100000000 {print "RESULT size", $5, $9}'
       - name: Time the tests
         run: |
           start=$SECONDS
-          cargo nextest run --locked --profile ci --no-fail-fast --tests $PACKAGES --features "$FEATURES" 2>&1 | tail -40 || true
+          cargo nextest run --locked --profile ci --no-fail-fast --tests $PACKAGES 2>&1 | tail -40 || true
           echo "RESULT test_seconds=$((SECONDS - start))"
       - name: Time the linkers
         if: matrix.variant == 'base'
@@ -115,7 +114,7 @@ jobs:
           WRAPPER
           chmod +x "$RUNNER_TEMP/wrapper/cc"
           touch crates/zed/src/main.rs crates/editor/src/editor.rs crates/agents_window/src/agents_window.rs
-          PATH="$RUNNER_TEMP/wrapper:$PATH" cargo test --no-run --locked -j1 $PACKAGES --features "$FEATURES"
+          PATH="$RUNNER_TEMP/wrapper:$PATH" cargo test --no-run --locked -j1 $PACKAGES
           cat "$RUNNER_TEMP/links"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
