@@ -564,11 +564,6 @@ impl Cell {
         self.cell.c
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_character(&mut self, character: char) {
-        self.cell.c = character;
-    }
-
     #[inline]
     pub fn foreground(&self) -> Color {
         self.cell.fg
