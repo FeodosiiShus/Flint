@@ -52,6 +52,8 @@ impl Timeline {
                 .color(Color::Muted)
                 .into_any_element()
         };
+        let repeats = thought_body_repeats_preview(text);
+        let wraps = opened && repeats;
         let preview = thought_preview(text);
         let label = match preview {
             Some(preview) => div()
@@ -60,7 +62,7 @@ impl Timeline {
                     Label::new(preview)
                         .size(LabelSize::Default)
                         .color(Color::Muted)
-                        .truncate(),
+                        .when(!wraps, |label| label.truncate()),
                 ),
             None => div().child(
                 Label::new("Thought".to_string())
@@ -94,8 +96,7 @@ impl Timeline {
             .child(icon)
             .child(div().flex_1().min_w_0().child(label))
             .children(detail);
-        let body = (opened && !thought_body_repeats_preview(text))
-            .then(|| self.open_thought(index, text, cx).pt(px(4.)));
+        let body = (opened && !repeats).then(|| self.open_thought(index, text, cx).pt(px(4.)));
         v_flex()
             .w_full()
             .min_w_0()

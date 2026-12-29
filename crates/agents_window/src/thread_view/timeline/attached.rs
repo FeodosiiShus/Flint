@@ -28,11 +28,23 @@ impl Timeline {
                 .children(cards)
                 .into_any_element();
         }
-        let message = div()
-            .w_full()
-            .min_w_0()
-            .overflow_hidden()
-            .child(self.agent_markdown(markdown, &self.markdown_style, cx));
+        let answer = self.agent_markdown(markdown, &self.markdown_style, cx);
+        let content = div().w_full().min_w_0().overflow_hidden().child(answer);
+        let message = if starts_with_code_block(text) {
+            content
+        } else {
+            let copied = markdown.downgrade();
+            copyable(
+                format!("answer-{}", markdown.entity_id()),
+                content,
+                move |cx| {
+                    copied
+                        .read_with(cx, |markdown, _| markdown.source().to_string())
+                        .unwrap_or_default()
+                },
+                cx,
+            )
+        };
         if !has_attachments {
             return message.into_any_element();
         }
@@ -106,4 +118,39 @@ impl Timeline {
     ) -> Option<AnyElement> {
         file_cards::render_file_cards(prefix, files, is_typing, cx.weak_entity())
     }
+}
+
+fn starts_with_code_block(source: &str) -> bool {
+    for line in source.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let mut columns = 0usize;
+        let mut index = 0usize;
+        for byte in line.bytes() {
+            match byte {
+                b' ' => columns += 1,
+                b'\t' => columns += 4 - columns % 4,
+                _ => break,
+            }
+            index += 1;
+        }
+        let rest = &line[index..];
+        if rest.is_empty() {
+            continue;
+        }
+        if columns >= 4 {
+            return true;
+        }
+        let Some(fence) = rest.bytes().next() else {
+            return false;
+        };
+        if !matches!(fence, b'`' | b'~') {
+            return false;
+        }
+        let count = rest.bytes().take_while(|byte| *byte == fence).count();
+        if count < 3 {
+            return false;
+        }
+        return fence != b'`' || !rest[count..].contains('`');
+    }
+    false
 }

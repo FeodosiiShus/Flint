@@ -330,6 +330,14 @@ fn open_settings_window_for_search(
     cx.update(|cx| {
         crate::test::register_settings(cx);
         let app_state = workspace::AppState::test(cx);
+        for name in ["C", "C++", "C#"] {
+            app_state
+                .languages
+                .register_test_language(language::LanguageConfig {
+                    name: language::LanguageName::new(name),
+                    ..Default::default()
+                });
+        }
         workspace::AppState::set_global(app_state, cx);
     });
     let (settings_window, cx) =
@@ -375,6 +383,38 @@ fn visible_setting_titles(
     })
 }
 
+fn matched_setting_titles(
+    settings_window: &Entity<SettingsWindow>,
+    cx: &mut VisualTestContext,
+) -> Vec<String> {
+    settings_window.read_with(cx, |settings_window, _| {
+        settings_window
+            .pages
+            .iter()
+            .zip(&settings_window.filter_table)
+            .flat_map(|(page, matched_items)| {
+                page.items
+                    .iter()
+                    .zip(matched_items)
+                    .filter_map(|(item, matched)| {
+                        if !*matched {
+                            return None;
+                        }
+                        match item {
+                            SettingsPageItem::SettingItem(item) => Some(item.title.to_string()),
+                            SettingsPageItem::DynamicItem(item) => {
+                                Some(item.discriminant.title.to_string())
+                            }
+                            SettingsPageItem::SubPageLink(item) => Some(item.title.to_string()),
+                            SettingsPageItem::ActionLink(item) => Some(item.title.to_string()),
+                            SettingsPageItem::SectionHeader(_) => None,
+                        }
+                    })
+            })
+            .collect()
+    })
+}
+
 #[gpui::test]
 fn settings_window_search_finds_settings_by_their_settings_json_names(cx: &mut TestAppContext) {
     let (settings_window, cx) = open_settings_window_for_search(cx);
@@ -404,6 +444,30 @@ fn settings_window_search_keeps_hash_json_path_queries(cx: &mut TestAppContext) 
         assert!(
             visible.contains(&expected_title),
             "searching for `{query}` should show `{expected_title}`, visible settings: {visible:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn settings_window_search_handles_symbols_and_language_placeholder(cx: &mut TestAppContext) {
+    let (settings_window, cx) = open_settings_window_for_search(cx);
+    for (query, title, expected) in [
+        ("C++", "C++", true),
+        ("C++", "C", false),
+        ("C++", "C#", false),
+        ("C++", "Format On Save", false),
+        ("C#", "C#", true),
+        ("C#", "C++", false),
+        ("language", "Format On Save", false),
+        ("language", "Soft Wrap", false),
+    ] {
+        search_settings_window(&settings_window, cx, query);
+        let matched = matched_setting_titles(&settings_window, cx);
+        assert_eq!(
+            matched.iter().any(|matched_title| matched_title == title),
+            expected,
+            "searching for `{query}` should {} `{title}`, matched settings: {matched:?}",
+            if expected { "show" } else { "not show" },
         );
     }
 }

@@ -531,8 +531,9 @@ fn code_blocks(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
 
 fn code_copy_button(cx: &mut VisualTestContext, block: Bounds<Pixels>) -> Bounds<Pixels> {
     let wrappers: Vec<_> = cx
-        .debug_bounds_with_prefix("copy-turn-")
+        .debug_bounds_with_prefix("copy-answer-")
         .into_iter()
+        .chain(cx.debug_bounds_with_prefix("copy-turn-"))
         .map(|(_, bounds)| bounds)
         .collect();
     cx.debug_bounds_with_prefix("ICON-Copy")
@@ -612,5 +613,26 @@ async fn a_code_block_at_the_start_of_an_answer_copies_only_its_code(cx: &mut Te
         clipboard_text(cx).as_deref(),
         Some(source.as_str()),
         "the turn footer still copies the whole answer"
+    );
+}
+
+#[gpui::test]
+async fn an_answer_starting_with_text_keeps_its_answer_copy_button(cx: &mut TestAppContext) {
+    let source = "Here is the explanation.\n\n```ts\nconst item = 1;\n```";
+    let (view, cx) = open_answer(cx);
+    push_answer(&view, &source, cx);
+    draw(cx);
+
+    let button = cx
+        .debug_bounds_with_prefix("copy-answer-")
+        .into_iter()
+        .map(|(_, bounds)| bounds)
+        .next()
+        .expect("the answer has a copy button");
+    click_position(cx, button.center());
+    assert_eq!(
+        clipboard_text(cx).as_deref(),
+        Some(source),
+        "the answer copy button still copies the whole Markdown"
     );
 }
