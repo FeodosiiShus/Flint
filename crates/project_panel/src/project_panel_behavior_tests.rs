@@ -570,11 +570,11 @@ async fn cut_and_paste_in_the_same_directory_keeps_the_file(cx: &mut TestAppCont
     assert!(fs.is_file(Path::new(path!("/root/b/c.txt"))).await);
     assert!(!fs.is_file(Path::new(path!("/root/b/c copy.txt"))).await);
 
-    // The paste has happened, so the clipboard only copies from now on.
+    // Nothing was moved, so the file is still cut and moves with the next paste.
     select_entry(&panel, "d", cx);
     panel.update_in(cx, |panel, window, cx| panel.paste(&Paste, window, cx));
     cx.run_until_parked();
-    assert!(fs.is_file(Path::new(path!("/root/b/c.txt"))).await);
+    assert!(!fs.is_file(Path::new(path!("/root/b/c.txt"))).await);
     assert!(fs.is_file(Path::new(path!("/root/d/c.txt"))).await);
 }
 
