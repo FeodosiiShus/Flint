@@ -9,14 +9,14 @@
 mod checkout;
 mod column_edges;
 mod keyword_paint;
-mod option_triggers;
+pub(crate) mod option_triggers;
 #[cfg(test)]
 use keyword_paint::keyword_highlight_key;
 pub(crate) use keyword_paint::paint_keywords;
 mod usage_table;
 
 use column_edges::{footer_room, transcript_edge};
-use option_triggers::option_trigger;
+use option_triggers::{Controls, effort_has_room, option_trigger, option_trigger_label};
 pub(crate) use option_triggers::{model_trigger, option_trigger_colored};
 use std::{
     cell::{Cell, RefCell},
@@ -184,7 +184,11 @@ impl From<UserMessage> for ComposerDraft {
         let images = numbers
             .into_iter()
             .zip(message.images)
-            .map(|(number, image)| PastedImage { number, image })
+            .map(|(number, image)| PastedImage {
+                number,
+                image: image.image,
+                name: image.name,
+            })
             .collect();
         Self::new(message.text.to_string(), images)
     }
@@ -739,7 +743,7 @@ impl ComposerArea {
         } else {
             let images = self.take_pasted_images(&text);
             self.thread.update(cx, |thread, cx| {
-                thread.attach_images(images);
+                thread.attach_pictures(images);
                 thread.send(text, cx)
             });
         }
@@ -985,7 +989,7 @@ impl ComposerArea {
         }
     }
 
-    fn render_control_options(&self, cx: &App) -> (Vec<AnyElement>, Vec<AnyElement>) {
+    fn render_control_options(&self, window: &Window, cx: &App) -> Controls {
         let thread = self.thread.read(cx);
         if let Some(model) = thread.stored_model() {
             let full = model_button_label(&model.choices, &model.current).text();
@@ -1023,6 +1027,7 @@ impl ComposerArea {
             OptionCategory::Thinking => 2,
             OptionCategory::Other => 3,
         });
+        let effort_fits = effort_has_room(window, cx, self.column_width(), &options);
         let mut left = Vec::new();
         let mut models = Vec::new();
         let mut efforts = Vec::new();
@@ -1032,7 +1037,7 @@ impl ComposerArea {
                 OptionCategory::Mode | OptionCategory::Other => {
                     left.push(self.render_option_menu(option, false, cx))
                 }
-                OptionCategory::Thinking => efforts.push(option),
+                OptionCategory::Thinking => efforts.extend(effort_fits.then_some(option)),
             }
         }
         let has_effort = !efforts.is_empty();
@@ -1043,13 +1048,7 @@ impl ComposerArea {
         for effort in efforts {
             let menu = self.render_option_menu(effort, true, cx);
             // The two buttons read as one label, "Opus 5.6 Max".
-            right.push(
-                div()
-                    .min_w_0()
-                    .ml(design::EFFORT_PULL)
-                    .child(menu)
-                    .into_any_element(),
-            );
+            right.push(option_triggers::effort_trigger(menu));
         }
         (left, right)
     }
@@ -1088,7 +1087,7 @@ impl ComposerArea {
                     .trigger_with_tooltip(
                         option_trigger_colored(
                             "option-menu-trigger",
-                            option.current_name(),
+                            option_trigger_label(option),
                             design::option_color(color, cx),
                         ),
                         Tooltip::text(option.name.clone()),
@@ -1242,7 +1241,7 @@ impl ComposerArea {
     }
 
     fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let (left_options, right_options) = self.render_control_options(cx);
+        let (left_options, right_options) = self.render_control_options(window, cx);
         let option_count = left_options.len() + right_options.len();
         let plus = self.render_plus_button(cx);
         let actions = self.render_actions(cx);

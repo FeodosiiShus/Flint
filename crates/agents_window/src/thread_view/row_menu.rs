@@ -123,7 +123,8 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) -> Entity<ContextMenu> {
         if let Some((file, is_missing)) = self.pressed_file.take() {
-            return file_menu(&file, is_missing, window, cx);
+            let project = self.thread.read(cx).directory.clone();
+            return file_menu(&file, is_missing, Some(project), window, cx);
         }
         let thread = self.thread.read(cx);
         let entry = thread.shown_entries().get(row);

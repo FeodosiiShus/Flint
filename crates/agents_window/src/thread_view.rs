@@ -272,7 +272,7 @@ impl ThreadView {
                         }
                     }
                     ComposerEvent::OpenInFlint(path) => {
-                        open_in_editor::show_file_in_editor(path.clone(), window, cx);
+                        open_in_editor::show_file_in_session(path.clone(), None, window, cx);
                     }
                     ComposerEvent::ShowTool(id) => this.timeline.update(cx, |timeline, cx| {
                         timeline.close_subagent(cx);
@@ -615,7 +615,7 @@ impl ThreadView {
             return Some(inspector.clone());
         }
         let app_state = AppState::try_global(cx)?;
-        let directory = self.thread.read(cx).directory.clone();
+        let (directory, folder) = self.inspector_folder(cx);
         let thread = self.thread.clone();
         let composer_area = self.composer_area.downgrade();
         let inspector = cx.new(|cx| {
@@ -634,15 +634,15 @@ impl ThreadView {
             &inspector,
             window,
             |this, _, event: &InspectorEvent, window, cx| match event {
-                InspectorEvent::OpenInFlint(path) => {
-                    open_in_editor::show_file_in_editor(path.clone(), window, cx);
+                InspectorEvent::OpenInFlint(path, row) => {
+                    open_in_editor::show_file_in_session(path.clone(), *row, window, cx);
                 }
                 InspectorEvent::Close => this.toggle_review(&ToggleReview, window, cx),
                 InspectorEvent::ToggleExpanded => this.toggle_review_expanded(cx),
                 InspectorEvent::AddToMessage(paths) => this.attach_dropped(paths, window, cx),
             },
         ));
-        if let Some(folder) = self.folder.take() {
+        if let Some(folder) = folder {
             inspector.update(cx, |inspector, cx| inspector.show_folder(folder, cx));
         }
         self.inspector = Some(inspector.clone());

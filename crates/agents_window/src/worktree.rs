@@ -576,7 +576,7 @@ async fn ensure_pushed(git: &Path, directory: &Path, location: &[&str], name: &s
     Ok(())
 }
 
-async fn git_output(git: &Path, directory: &Path, arguments: &[&str]) -> Result<String> {
+pub(crate) async fn git_output(git: &Path, directory: &Path, arguments: &[&str]) -> Result<String> {
     let output = util::command::new_command(git)
         .arg("--no-optional-locks")
         .args(arguments)

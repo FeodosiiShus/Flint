@@ -1,21 +1,94 @@
 use super::*;
-use crate::thread::ChangesState;
+use crate::thread::{ChangesRange, ChangesState};
+
+fn branch_commit_label(commits: usize, branch: Option<&str>) -> SharedString {
+    let count = if commits == 1 {
+        "1 commit".to_string()
+    } else {
+        format!("{commits} commits")
+    };
+    SharedString::from(match branch {
+        Some(branch) => format!("{count} on {branch}"),
+        None => count,
+    })
+}
 
 impl Inspector {
-    fn empty_changes(&self, cx: &App) -> Option<EmptyState> {
-        let (title, detail) = match self.thread.read(cx).changes_state() {
+    fn range_choice(
+        &self,
+        range: ChangesRange,
+        label: &'static str,
+        selector: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let selected = self.thread.read(cx).changes_range() == range;
+        let thread = self.thread.clone();
+        named(
+            selector,
+            Button::new(selector, label)
+                .style(ButtonStyle::Ghost)
+                .toggle_state(selected)
+                .selected_style(ButtonStyle::Filled)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    thread.update(cx, |thread, cx| thread.set_changes_range(range, cx));
+                })),
+        )
+        .into_any_element()
+    }
+
+    fn empty_changes(&self, cx: &mut Context<Self>) -> Option<EmptyState> {
+        let thread = self.thread.clone();
+        let (state, range, commits, branch) = {
+            let thread = thread.read(cx);
+            (
+                thread.changes_state().clone(),
+                thread.changes_range(),
+                thread.branch_commit_count(),
+                thread.branch_name().cloned(),
+            )
+        };
+        let is_read = state == ChangesState::Read;
+        let (title, detail) = match &state {
             ChangesState::Reading => return None,
             ChangesState::NoRepository => (
-                "No Git repository",
+                SharedString::new_static("No Git repository"),
                 SharedString::new_static("Changes are shown for folders in a Git repository."),
             ),
-            ChangesState::Failed(error) => ("Git could not read the changes", error.clone()),
-            ChangesState::Read => (
-                "No uncommitted changes",
-                SharedString::new_static("Changed files show here until they are committed."),
+            ChangesState::Failed(error) => (
+                SharedString::new_static("Git could not read the changes"),
+                error.clone(),
             ),
+            ChangesState::Read => match range {
+                ChangesRange::Uncommitted if commits > 0 => (
+                    SharedString::new_static("No uncommitted changes"),
+                    branch_commit_label(commits, branch.as_deref()),
+                ),
+                ChangesRange::Branch => (
+                    SharedString::new_static("No branch changes"),
+                    SharedString::new_static("Changes since the branch left its base show here."),
+                ),
+                ChangesRange::Uncommitted => (
+                    SharedString::new_static("No uncommitted changes"),
+                    SharedString::new_static("Changed files show here until they are committed."),
+                ),
+            },
         };
-        Some(EmptyState::new(IconName::FileDiff, title).detail(detail))
+        let empty = EmptyState::new(IconName::FileDiff, title).detail(detail);
+        if is_read && range == ChangesRange::Uncommitted && commits > 0 {
+            let action = named(
+                "changes-show-branch",
+                Button::new("changes-show-branch", "Show Branch Changes")
+                    .style(ButtonStyle::Secondary)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        thread.update(cx, |thread, cx| {
+                            thread.set_changes_range(ChangesRange::Branch, cx);
+                        });
+                    })),
+            );
+            Some(empty.action(action))
+        } else {
+            Some(empty)
+        }
     }
 
     pub(crate) fn render_changes(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -87,6 +160,21 @@ impl Inspector {
                 )),
             );
 
+        let range_row = h_flex()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .px(px(8.))
+            .pb(px(4.))
+            .gap(px(4.))
+            .child(self.range_choice(
+                ChangesRange::Uncommitted,
+                "Uncommitted",
+                "changes-range-uncommitted",
+                cx,
+            ))
+            .child(self.range_choice(ChangesRange::Branch, "Branch", "changes-range-branch", cx));
+
         let changes = if self.changes.is_empty() {
             div()
                 .debug_selector(|| "inspector-changes-empty".into())
@@ -107,6 +195,7 @@ impl Inspector {
             .min_h_0()
             .size_full()
             .overflow_hidden()
+            .child(range_row)
             .child(div().w_full().flex_none().px(px(8.)).child(header))
             .children(error_line)
             .child(

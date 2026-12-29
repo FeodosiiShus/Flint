@@ -37,6 +37,7 @@ use crate::{
 mod change_refresh;
 mod changes;
 mod changes_view;
+mod diff_comment;
 mod disk_sync;
 mod disk_watch;
 mod editor_files;
@@ -51,6 +52,7 @@ mod tab_strip;
 mod tests;
 mod text_diff;
 mod toolbar;
+mod working_folder_sync;
 
 use changes_view::{ChangesView, ChangesViewEvent};
 use disk_sync::DiskSync;
@@ -82,7 +84,7 @@ pub(crate) fn panel_width(viewport_width: Pixels) -> Pixels {
 }
 
 pub enum InspectorEvent {
-    OpenInFlint(PathBuf),
+    OpenInFlint(PathBuf, Option<u32>),
     Close,
     ToggleExpanded,
     AddToMessage(Vec<PathBuf>),
@@ -161,6 +163,7 @@ pub(crate) struct ChangedFile {
     removed: usize,
     version: usize,
     state: DiffState,
+    renamed_from: Option<PathBuf>,
 }
 
 impl ChangedFile {
@@ -534,6 +537,7 @@ impl Render for Inspector {
         {
             self.renders += 1;
         }
+        self.sync_working_folder(window, cx);
         if self.file_tree.sync_settings(cx) {
             self.file_tree.tree_rows = None;
         }

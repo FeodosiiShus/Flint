@@ -34,6 +34,9 @@ impl PanelToolbar {
     ) -> Self {
         let search_bar: Entity<BufferSearchBar> =
             cx.new(|cx| BufferSearchBar::new(language_registry, window, cx));
+        search_bar.update(cx, |search_bar, cx| {
+            search_bar.set_host_provides_diff_controls(true, cx);
+        });
         let inspector = cx.entity();
         let subscriptions = vec![
             cx.observe_in(&inspector, window, |inspector, _, window, cx| {
@@ -204,7 +207,7 @@ impl Inspector {
             .read(cx)
             .snapshot(cx)
             .show_headers();
-        let toggle_all = (shows_headers && !self.toolbar.is_searching(cx)).then(|| {
+        let toggle_all = shows_headers.then(|| {
             let folded = rhs_editor.read(cx).has_any_buffer_folded(cx);
             let (icon, title) = if folded {
                 (IconName::ChevronUpDown, "Expand All")

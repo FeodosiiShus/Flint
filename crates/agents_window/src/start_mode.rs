@@ -13,7 +13,9 @@ use crate::{
     harness::Harness,
     remember,
     thread::{self, OptionCategory, OptionChoice, OptionSource, ThreadOption},
-    thread_view::composer::{choices_menu, option_trigger_colored},
+    thread_view::composer::{
+        choices_menu, option_trigger_colored, option_triggers::option_trigger_label,
+    },
 };
 
 const OFFERED_MODES_KEY_PREFIX: &str = "agents_window_modes_";
@@ -145,7 +147,7 @@ impl AgentsWindow {
     pub(crate) fn render_start_mode_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let harness = self.selected_harness;
         let option = self.start_modes.shown(harness);
-        let label = option.current_name();
+        let label = option_trigger_label(&option);
         let tooltip = option.name;
         let weak_this = cx.weak_entity();
         div()

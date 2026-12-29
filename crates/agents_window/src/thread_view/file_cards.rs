@@ -18,8 +18,9 @@ use anyhow::{Context as _, Result};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use fs::Fs;
 use gpui::{
-    App, ClipboardItem, Context, ElementId, MouseButton, ObjectFit, RenderImage, RenderOnce, Size,
-    StyledImage as _, Subscription, Task, WeakEntity, Window, img,
+    App, ClipboardItem, Context, ElementId, MouseButton, ObjectFit, RenderImage, RenderOnce,
+    SMOOTH_SVG_SCALE_FACTOR, Size, StyledImage as _, Subscription, SvgRenderer, Task, WeakEntity,
+    Window, img,
 };
 use pulldown_cmark::{Event, Parser, Tag, TagEnd, TextMergeStream};
 use ui::{ContextMenu, GLASS_RADIUS_MEDIUM, ListItem, Tooltip, prelude::*, right_click_menu};
@@ -312,10 +313,19 @@ fn spaced_size(size: u64) -> String {
     text
 }
 
-fn picture_thumbnail(bytes: &[u8]) -> Result<Thumbnail> {
-    let picture = decode_picture(bytes)?;
-    let shown = file_shown_size(gpui::size(picture.width(), picture.height()));
-    Ok((Arc::new(rendered(picture, shown)), shown))
+fn picture_thumbnail(bytes: &[u8], svg_renderer: &SvgRenderer) -> Result<Thumbnail> {
+    if let Ok(picture) = decode_picture(bytes) {
+        let shown = file_shown_size(gpui::size(picture.width(), picture.height()));
+        return Ok((Arc::new(rendered(picture, shown)), shown));
+    }
+    let frame = svg_renderer
+        .render_single_frame(bytes, 1.0)
+        .map_err(|error| anyhow::Error::msg(error.to_string()))?;
+    let pixels = frame.size(0);
+    let width = (pixels.width.0.unsigned_abs() as f32 / SMOOTH_SVG_SCALE_FACTOR).round() as u32;
+    let height = (pixels.height.0.unsigned_abs() as f32 / SMOOTH_SVG_SCALE_FACTOR).round() as u32;
+    let shown = file_shown_size(gpui::size(width, height));
+    Ok((frame, shown))
 }
 
 fn video_thumbnail(path: &Path) -> Result<Thumbnail> {
@@ -329,7 +339,7 @@ fn video_thumbnail(path: &Path) -> Result<Thumbnail> {
 }
 
 /// Takes long, and belongs into the background.
-async fn preview_of(file: AgentFile, fs: Arc<dyn Fs>) -> Preview {
+async fn preview_of(file: AgentFile, fs: Arc<dyn Fs>, svg_renderer: SvgRenderer) -> Preview {
     match &file.source {
         FileSource::Local(path) => {
             let metadata = match fs.metadata(path).await {
@@ -351,7 +361,9 @@ async fn preview_of(file: AgentFile, fs: Arc<dyn Fs>) -> Preview {
             match file.kind() {
                 FileKind::Image if metadata.len <= MAX_THUMBNAIL_BYTES => {
                     match fs.load_bytes(path).await {
-                        Ok(bytes) => preview.thumbnail = picture_thumbnail(&bytes).log_err(),
+                        Ok(bytes) => {
+                            preview.thumbnail = picture_thumbnail(&bytes, &svg_renderer).log_err();
+                        }
                         Err(error) => {
                             log::warn!("cannot read {}: {error:#}", path.display());
                             return Preview::missing(PICTURE_CANNOT_BE_READ);
@@ -377,7 +389,7 @@ async fn preview_of(file: AgentFile, fs: Arc<dyn Fs>) -> Preview {
             };
             let mut preview = Preview::of_size(bytes.len() as u64);
             if file.kind() == FileKind::Image {
-                preview.thumbnail = picture_thumbnail(&bytes).log_err();
+                preview.thumbnail = picture_thumbnail(&bytes, &svg_renderer).log_err();
             }
             preview
         }
@@ -406,9 +418,12 @@ impl CardState {
         let recalled = remembered::recall(key, cx);
         // Its place is taken, so the frame that fills it is read even while the agent types.
         let is_awaited = recalled.is_none() && remembered::size(key, cx).is_some();
+        let svg_renderer = cx.svg_renderer();
         let preview = AppState::try_global(cx)
             .filter(|_| !is_typing || is_awaited)
-            .map(|app_state| cx.background_spawn(preview_of(file, app_state.fs.clone())));
+            .map(|app_state| {
+                cx.background_spawn(preview_of(file, app_state.fs.clone(), svg_renderer))
+            });
         Self {
             preview: recalled.unwrap_or_default(),
             _loading: cx.spawn(async move |this, cx| {
@@ -464,7 +479,15 @@ fn open_path(path: PathBuf, timeline: &WeakEntity<Timeline>, window: &mut Window
             .update(cx, |_, cx| cx.emit(TimelineEvent::OpenFile(path)))
             .ok();
     } else {
-        links::open_file(util::paths::PathWithPosition::from_path(path), window, cx);
+        let project = timeline
+            .upgrade()
+            .map(|timeline| timeline.read(cx).thread.read(cx).directory.clone());
+        links::open_file(
+            util::paths::PathWithPosition::from_path(path),
+            project,
+            window,
+            cx,
+        );
     }
 }
 
@@ -503,6 +526,7 @@ fn open(file: &AgentFile, timeline: &WeakEntity<Timeline>, window: &mut Window, 
 pub(super) fn file_menu(
     file: &AgentFile,
     is_missing: bool,
+    project: Option<PathBuf>,
     window: &mut Window,
     cx: &mut App,
 ) -> gpui::Entity<ContextMenu> {
@@ -511,11 +535,18 @@ pub(super) fn file_menu(
         FileSource::Local(path) => {
             let revealed = path.clone();
             let copied = path.to_string_lossy().into_owned();
+            let open_project = project.clone();
             menu.item(
                 ui::ContextMenuEntry::new("Open in Editor")
                     .disabled(is_missing)
                     .handler(move |window, cx| {
-                        open_in_editor::show_file_in_editor(path.clone(), window, cx)
+                        open_in_editor::show_file_in_editor(
+                            path.clone(),
+                            open_project.clone(),
+                            None,
+                            window,
+                            cx,
+                        )
                     }),
             )
             .item(
@@ -698,6 +729,9 @@ impl RenderOnce for FileCard {
         let state = window.use_keyed_state(key.clone(), cx, |_, cx| {
             CardState::new(file.clone(), is_typing, cx)
         });
+        let project = timeline
+            .upgrade()
+            .map(|timeline| timeline.read(cx).thread.read(cx).directory.clone());
         let preview = &state.read(cx).preview;
         let (detail, thumbnail, is_missing, is_folder) = (
             preview.detail.clone(),
@@ -741,7 +775,7 @@ impl RenderOnce for FileCard {
             });
         let menu = right_click_menu(key)
             .trigger(move |_, _, _| card)
-            .menu(move |window, cx| file_menu(&file, is_missing, window, cx));
+            .menu(move |window, cx| file_menu(&file, is_missing, project.clone(), window, cx));
         // A row has its line to itself; pictures stand side by side.
         div()
             .max_w_full()

@@ -933,13 +933,7 @@ impl AgentsSidebar {
         }
         history.update(cx, |history, cx| history.focus_filter(window, cx));
         let subscription = cx.subscribe(&history, |_, _, event: &HistoryEvent, cx| {
-            cx.emit(match event {
-                HistoryEvent::Open(id) => AgentsSidebarEvent::Activate(*id),
-                HistoryEvent::Archive(id) => AgentsSidebarEvent::Archive(*id),
-                HistoryEvent::Restore(id) => AgentsSidebarEvent::Restore(*id),
-                HistoryEvent::Delete(id) => AgentsSidebarEvent::Delete(*id),
-                HistoryEvent::Closed => AgentsSidebarEvent::ToggleHistory,
-            })
+            cx.emit(AgentsSidebarEvent::from(event))
         });
         self.history = Some((history, subscription));
         true

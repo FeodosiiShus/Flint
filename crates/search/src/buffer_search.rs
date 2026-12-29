@@ -2,6 +2,7 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 4952 lines")
 )]
+mod host_controls;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
@@ -20,7 +21,7 @@ use crate::{
 use any_vec::AnyVec;
 use collections::HashMap;
 use editor::{
-    DiffStyleControls, Editor, EditorSettings, MultiBufferOffset, SplittableEditor,
+    Editor, EditorSettings, MultiBufferOffset, SplittableEditor,
     actions::{Backtab, FoldAll, Tab, ToggleFoldAll, ToggleSoftWrap, UnfoldAll},
     scroll::Autoscroll,
 };
@@ -108,6 +109,7 @@ pub struct BufferSearchBar {
     regex_language: Option<Arc<Language>>,
     splittable_editor: Option<WeakEntity<SplittableEditor>>,
     _splittable_editor_subscription: Option<Subscription>,
+    host_provides_diff_controls: bool,
 }
 
 impl EventEmitter<Event> for BufferSearchBar {}
@@ -116,14 +118,10 @@ impl Render for BufferSearchBar {
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focus_handle = self.focus_handle(cx);
-        let has_splittable_editor = self.splittable_editor.is_some();
-        let split_buttons = self
-            .splittable_editor
-            .as_ref()
-            .and_then(|weak| weak.upgrade())
-            .map(DiffStyleControls::new);
+        let has_splittable_editor = self.has_splittable_editor();
+        let split_buttons = self.search_split_buttons();
 
-        let collapse_expand_button = if self.needs_expand_collapse_option(cx) {
+        let collapse_expand_button = if self.shows_collapse_expand_button(cx) {
             let query_editor_focus = self.query_editor.focus_handle(cx);
 
             let is_collapsed = self
@@ -843,6 +841,7 @@ impl BufferSearchBar {
             regex_language: None,
             splittable_editor: None,
             _splittable_editor_subscription: None,
+            host_provides_diff_controls: false,
         }
     }
 

@@ -46,6 +46,7 @@ use util::rel_path::RelPath;
 use util::{ResultExt, paths};
 use uuid::Uuid;
 
+mod construction;
 mod fast_forward;
 mod forced_checkout;
 mod line_stats;
@@ -3379,6 +3380,10 @@ pub trait GitRepository: ForcedCheckout {
 
     fn merge_base(&self, first: String, second: String) -> BoxFuture<'_, Result<Option<String>>>;
 
+    fn commit_count(&self, _base: String, _head: String) -> BoxFuture<'_, Result<usize>> {
+        Box::pin(async { Ok(0usize) })
+    }
+
     fn rebase_onto(&self) -> BoxFuture<'_, Option<String>>;
 
     fn rebase_current_commit(&self) -> BoxFuture<'_, Option<String>>;
@@ -3652,77 +3657,6 @@ impl RefEdit {
 }
 
 impl RealGitRepository {
-    pub fn new(
-        dotgit_path: &Path,
-        bundled_git_binary_path: Option<PathBuf>,
-        system_git_binary_path: Option<PathBuf>,
-        executor: BackgroundExecutor,
-    ) -> Result<Self> {
-        let any_git_binary_path = system_git_binary_path
-            .clone()
-            .or(bundled_git_binary_path)
-            .context("no git binary available")?;
-        log::info!(
-            "opening git repository at {dotgit_path:?} using git binary {any_git_binary_path:?}"
-        );
-        let dotgit_parent = dotgit_path.parent().context(".git has no parent")?;
-        let has_working_directory =
-            dotgit_path.is_file() || dotgit_path.file_name() == Some(OsStr::new(".git"));
-        let working_directory = if has_working_directory {
-            Some(normalize_git_metadata_path(dotgit_parent.to_path_buf())?)
-        } else {
-            None
-        };
-
-        let git_dir = if dotgit_path.is_file() {
-            let content =
-                std::fs::read_to_string(dotgit_path).context("reading .git worktree file")?;
-            let path_str = content
-                .strip_prefix("gitdir: ")
-                .context("expected .git file to start with 'gitdir: '")?
-                .trim();
-            let resolved = PathBuf::from(path_str);
-            let resolved = if resolved.is_absolute() {
-                resolved
-            } else {
-                dotgit_parent.join(resolved)
-            };
-            normalize_git_metadata_path(resolved)?
-        } else {
-            normalize_git_metadata_path(dotgit_path.to_path_buf())?
-        };
-
-        let common_dir = {
-            let commondir_file = git_dir.join("commondir");
-            if commondir_file.is_file() {
-                let content =
-                    std::fs::read_to_string(&commondir_file).context("reading commondir file")?;
-                let path_str = content.trim();
-                let resolved = PathBuf::from(path_str);
-                let resolved = if resolved.is_absolute() {
-                    resolved
-                } else {
-                    git_dir.join(resolved)
-                };
-                normalize_git_metadata_path(resolved)?
-            } else {
-                git_dir.clone()
-            }
-        };
-
-        Ok(Self {
-            git_dir,
-            common_dir,
-            working_directory,
-            system_git_binary_path,
-            any_git_binary_path,
-            executor,
-            any_git_binary_help_output: Arc::new(Mutex::new(None)),
-            is_trusted: Arc::new(AtomicBool::new(false)),
-            console: Arc::new(Mutex::new(None)),
-        })
-    }
-
     fn working_directory(&self) -> Result<PathBuf> {
         self.working_directory
             .clone()
@@ -5804,6 +5738,27 @@ impl GitRepository for RealGitRepository {
             }
             let merge_base = String::from_utf8_lossy(&output.stdout).trim().to_string();
             Ok((!merge_base.is_empty()).then_some(merge_base))
+        }))
+    }
+
+    fn commit_count(&self, base: String, head: String) -> BoxFuture<'_, Result<usize>> {
+        let git = self.git_binary();
+        classify_task(self.executor.spawn(async move {
+            ensure_revision_is_not_an_option(&base)?;
+            ensure_revision_is_not_an_option(&head)?;
+            let range = format!("{base}..{head}");
+            let output = git
+                .build_stable_command(&["rev-list", "--count", range.as_str()])
+                .output()
+                .await?;
+            anyhow::ensure!(
+                output.status.success(),
+                "git rev-list failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+            let output = String::from_utf8_lossy(&output.stdout);
+            let count = output.trim().parse::<usize>()?;
+            Ok(count)
         }))
     }
 

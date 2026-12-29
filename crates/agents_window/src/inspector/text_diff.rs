@@ -52,12 +52,13 @@ pub(super) struct TextDiff {
 impl TextDiff {
     pub(super) fn new(
         path: &Path,
+        renamed_from: Option<&Path>,
         directory: &Path,
         text: NormalizedText,
         language_registry: Option<Arc<LanguageRegistry>>,
         cx: &mut App,
     ) -> (Self, Task<()>) {
-        let file: Arc<dyn File> = Arc::new(DiffFile::for_path(path, directory));
+        let file: Arc<dyn File> = Arc::new(DiffFile::for_path(path, renamed_from, directory));
         let buffer_languages = language_registry.clone();
         let buffer = cx.new(move |cx| {
             let text_buffer = text.into_buffer(cx);
@@ -124,6 +125,23 @@ impl TextDiff {
     }
 }
 
+fn renamed_relative_path(path: &Path, old_path: &Path, directory: &Path) -> Arc<RelPath> {
+    let relative = relative_path(path, directory);
+    let old_name = DiffFile::name_of(old_path);
+    let new_name = DiffFile::name_of(path);
+    if old_name.is_empty() || new_name.is_empty() {
+        return relative;
+    }
+    let display = format!("{old_name} → {new_name}");
+    let mut renamed = relative.to_rel_path_buf();
+    renamed.pop();
+    if renamed.push_component(&display).is_ok() {
+        Arc::from(renamed.as_rel_path())
+    } else {
+        relative
+    }
+}
+
 pub(super) fn relative_path(path: &Path, directory: &Path) -> Arc<RelPath> {
     if let Ok(relative) = path.strip_prefix(directory)
         && let Ok(relative) = RelPath::new(relative, PathStyle::local())
@@ -185,11 +203,12 @@ fn load_language(
 
 pub(super) fn note_buffer(
     path: &Path,
+    renamed_from: Option<&Path>,
     directory: &Path,
     text: String,
     cx: &mut App,
 ) -> Entity<Buffer> {
-    let file: Arc<dyn File> = Arc::new(DiffFile::for_path(path, directory));
+    let file: Arc<dyn File> = Arc::new(DiffFile::for_path(path, renamed_from, directory));
     cx.new(move |cx| {
         let text_buffer = NormalizedText::new(text).into_buffer(cx);
         Buffer::build(text_buffer, Some(file), Capability::ReadWrite, cx)
@@ -202,9 +221,12 @@ pub(super) struct DiffFile {
 }
 
 impl DiffFile {
-    pub(super) fn for_path(path: &Path, directory: &Path) -> Self {
+    pub(super) fn for_path(path: &Path, renamed_from: Option<&Path>, directory: &Path) -> Self {
         Self {
-            relative: relative_path(path, directory),
+            relative: match renamed_from {
+                Some(old_path) => renamed_relative_path(path, old_path, directory),
+                None => relative_path(path, directory),
+            },
             absolute: path.to_path_buf(),
         }
     }

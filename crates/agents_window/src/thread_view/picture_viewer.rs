@@ -21,7 +21,10 @@ const VIEWER_PRIORITY: usize = 3;
 #[derive(Clone, PartialEq)]
 pub(crate) enum ViewedPicture {
     File(PathBuf),
-    Data(Arc<Image>),
+    Data {
+        image: Arc<Image>,
+        name: Option<SharedString>,
+    },
     /// As the agent sent it, decoded when it is shown.
     Agent(AgentImage),
 }
@@ -38,6 +41,18 @@ pub(crate) struct ViewPictures {
 #[derive(Clone, PartialEq, Default, Action)]
 #[action(namespace = agents_window)]
 pub(crate) struct ViewAttachedImages;
+
+#[derive(Clone, PartialEq, Default, Action)]
+#[action(namespace = agents_window)]
+pub(crate) struct ZoomPictureIn;
+
+#[derive(Clone, PartialEq, Default, Action)]
+#[action(namespace = agents_window)]
+pub(crate) struct ZoomPictureOut;
+
+#[derive(Clone, PartialEq, Default, Action)]
+#[action(namespace = agents_window)]
+pub(crate) struct FitPicture;
 
 /// `child` as a button that shows `pictures[index]`.
 pub(crate) fn viewable(
@@ -73,6 +88,7 @@ pub(crate) struct PictureViewer {
     focus_handle: FocusHandle,
     previous_focus: Option<FocusHandle>,
     _loading: Task<()>,
+    _view_subscription: Option<Subscription>,
 }
 
 impl EventEmitter<DismissEvent> for PictureViewer {}
@@ -95,6 +111,7 @@ impl PictureViewer {
             focus_handle,
             previous_focus,
             _loading: Task::ready(()),
+            _view_subscription: None,
         };
         this.show(action.index, cx);
         this
@@ -106,17 +123,20 @@ impl PictureViewer {
         };
         self.index = index;
         self.view = None;
+        self._view_subscription = None;
         self._loading = Task::ready(());
         match picture {
             ViewedPicture::File(path) => {
                 let path = path.clone();
                 // gpui would go on showing what it read before the file was written again.
                 gpui::ImageSource::from(path.clone()).remove_asset(cx);
-                self.view = Some(cx.new(|cx| ImageView::for_file(path, cx).bare()));
+                let view = cx.new(|cx| ImageView::for_file(path, cx).bare());
+                self.set_view(view, cx);
             }
-            ViewedPicture::Data(image) => {
+            ViewedPicture::Data { image, .. } => {
                 let image = image.clone();
-                self.view = Some(cx.new(|cx| ImageView::for_image(image, cx).bare()));
+                let view = cx.new(|cx| ImageView::for_image(image, cx).bare());
+                self.set_view(view, cx);
             }
             ViewedPicture::Agent(picture) => {
                 let picture = picture.clone();
@@ -126,8 +146,8 @@ impl PictureViewer {
                         return;
                     };
                     this.update(cx, |this, cx| {
-                        this.view =
-                            Some(cx.new(|cx| ImageView::for_image(Arc::new(image), cx).bare()));
+                        let view = cx.new(|cx| ImageView::for_image(Arc::new(image), cx).bare());
+                        this.set_view(view, cx);
                         cx.notify();
                     })
                     .ok();
@@ -147,6 +167,55 @@ impl PictureViewer {
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         cx.emit(DismissEvent);
+    }
+
+    fn set_view(&mut self, view: Entity<ImageView>, cx: &mut Context<Self>) {
+        self._view_subscription = Some(cx.observe(&view, |_, _, cx| cx.notify()));
+        self.view = Some(view);
+    }
+
+    fn zoom_in(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.view.as_ref() {
+            view.update(cx, |view, cx| view.zoom_in(cx));
+        }
+        cx.notify();
+    }
+
+    fn zoom_out(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.view.as_ref() {
+            view.update(cx, |view, cx| view.zoom_out(cx));
+        }
+        cx.notify();
+    }
+
+    fn fit(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.view.as_ref() {
+            view.update(cx, |view, cx| view.fit_to_window(cx));
+        }
+        cx.notify();
+    }
+
+    fn zoom_controls(&self, cx: &mut Context<Self>) -> Div {
+        h_flex()
+            .gap(px(8.))
+            .child(viewer_button(
+                "picture-viewer-zoom-out",
+                IconName::SquareMinus,
+                "Zoom Out",
+                cx.listener(|this, _, _, cx| this.zoom_out(cx)),
+            ))
+            .child(viewer_button(
+                "picture-viewer-zoom-in",
+                IconName::Plus,
+                "Zoom In",
+                cx.listener(|this, _, _, cx| this.zoom_in(cx)),
+            ))
+            .child(viewer_button(
+                "picture-viewer-fit",
+                IconName::Maximize,
+                "Fit",
+                cx.listener(|this, _, _, cx| this.fit(cx)),
+            ))
     }
 
     fn open_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -186,7 +255,7 @@ fn open_picture(picture: &ViewedPicture, cx: &mut Context<PictureViewer>) {
             })
             .detach();
         }
-        ViewedPicture::Data(_) => {}
+        ViewedPicture::Data { .. } => {}
     }
 }
 
@@ -201,7 +270,7 @@ fn write_picture(picture: &AgentImage) -> Option<PathBuf> {
 
 fn copy_picture(picture: ViewedPicture, cx: &mut Context<PictureViewer>) {
     match picture {
-        ViewedPicture::Data(image) => {
+        ViewedPicture::Data { image, .. } => {
             cx.write_to_clipboard(ClipboardItem::new_image(image.as_ref()));
         }
         ViewedPicture::File(path) => {
@@ -255,7 +324,12 @@ fn picture_name(picture: &ViewedPicture) -> SharedString {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string())
             .into(),
-        ViewedPicture::Data(_) | ViewedPicture::Agent(_) => SharedString::new_static("Image"),
+        ViewedPicture::Data {
+            name: Some(name), ..
+        } => name.clone(),
+        ViewedPicture::Data { name: None, .. } | ViewedPicture::Agent(_) => {
+            SharedString::new_static("Image")
+        }
     }
 }
 
@@ -327,16 +401,30 @@ impl Render for PictureViewer {
                 "Close",
                 cx.listener(|this, _, _, cx| this.dismiss(cx)),
             ));
+        let zoom_controls = self.zoom_controls(cx);
         let top = h_flex()
             .absolute()
             .top(px(12.))
             .right(px(12.))
             .gap(px(8.))
+            .child(zoom_controls)
             .child(copy)
             .children(open)
             .child(close);
         let name = self.pictures.get(self.index).map(picture_name);
         let count = format!("{} of {}", self.index + 1, self.pictures.len());
+        let zoom = self
+            .view
+            .as_ref()
+            .and_then(|view| view.read(cx).zoom_percentage())
+            .unwrap_or(100.);
+        let zoom_label = div()
+            .debug_selector(|| "picture-viewer-zoom-label".into())
+            .child(
+                Label::new(format!("{zoom:.0}%"))
+                    .size(LabelSize::Small)
+                    .color(Color::Custom(gpui::white())),
+            );
         let label = h_flex()
             .absolute()
             .bottom(px(12.))
@@ -353,6 +441,7 @@ impl Render for PictureViewer {
                     .rounded(px(14.))
                     .bg(gpui::black().opacity(0.62))
                     .children(name.map(|name| Label::new(name).color(Color::Custom(gpui::white()))))
+                    .child(zoom_label)
                     .child(
                         Label::new(count)
                             .size(LabelSize::Small)
@@ -367,6 +456,9 @@ impl Render for PictureViewer {
             .on_action(cx.listener(|this, _: &menu::Cancel, _, cx| this.dismiss(cx)))
             .on_action(cx.listener(|this, _: &menu::SelectNext, _, cx| this.step(true, cx)))
             .on_action(cx.listener(|this, _: &menu::SelectPrevious, _, cx| this.step(false, cx)))
+            .on_action(cx.listener(|this, _: &ZoomPictureIn, _, cx| this.zoom_in(cx)))
+            .on_action(cx.listener(|this, _: &ZoomPictureOut, _, cx| this.zoom_out(cx)))
+            .on_action(cx.listener(|this, _: &FitPicture, _, cx| this.fit(cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.dismiss(cx)),
@@ -462,7 +554,10 @@ impl AgentsWindow {
         let pictures: Arc<[ViewedPicture]> = pasted
             .iter()
             .filter(|pasted| text.contains(&image_marker(pasted.number)))
-            .map(|pasted| ViewedPicture::Data(pasted.image.clone()))
+            .map(|pasted| ViewedPicture::Data {
+                image: pasted.image.clone(),
+                name: pasted.name.clone(),
+            })
             .collect();
         if !pictures.is_empty() {
             self.view_pictures(&ViewPictures { pictures, index: 0 }, window, cx);

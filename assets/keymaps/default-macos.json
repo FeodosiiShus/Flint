@@ -1896,7 +1896,10 @@
     "bindings": {
       "escape": "menu::Cancel",
       "left": "menu::SelectPrevious",
-      "right": "menu::SelectNext"
+      "right": "menu::SelectNext",
+      "cmd-+": "agents_window::ZoomPictureIn",
+      "cmd-=": "agents_window::ZoomPictureIn",
+      "cmd--": "agents_window::ZoomPictureOut"
     }
   },
   {

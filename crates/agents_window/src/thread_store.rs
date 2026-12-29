@@ -820,6 +820,10 @@ impl ThreadStore {
         });
     }
 
+    pub(crate) fn set_project(&mut self, id: ThreadId, project: Arc<Path>, cx: &mut Context<Self>) {
+        self.edit(id, cx, |thread| thread.project = project);
+    }
+
     pub(crate) fn set_title(&mut self, id: ThreadId, title: SharedString, cx: &mut Context<Self>) {
         if title != UNTITLED {
             self.edit(id, cx, |thread| thread.title = Some(title));

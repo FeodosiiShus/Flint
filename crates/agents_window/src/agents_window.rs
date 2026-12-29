@@ -16,6 +16,7 @@ mod notifications;
 mod open_in_editor;
 mod open_timer;
 mod opening;
+mod repository_root;
 mod session_switcher;
 mod session_titles;
 mod shell_environment;
@@ -29,7 +30,9 @@ mod thread_store;
 mod thread_view;
 mod title_row;
 mod usage;
+mod workspace_folders;
 mod worktree;
+mod worktree_cleanup;
 
 use crate::thread::working_folder::{self, WorkingFolder};
 use std::{
@@ -48,8 +51,8 @@ use editor::{Editor, EditorEvent};
 use fs::{Fs, RemoveOptions};
 use futures::channel::oneshot;
 use git_ui_core::worktree_dialog::{
-    NewWorktreeForm, NewWorktreeFormEvent, NewWorktreePrefill, NewWorktreeRequest,
-    WorktreeFormRepository, recent_repositories,
+    NewWorktreeForm, NewWorktreeFormEvent, NewWorktreeRequest, WorktreeFormRepository,
+    recent_repositories,
 };
 use gpui::{
     AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, AsyncApp, BorrowAppContext as _,
@@ -319,15 +322,14 @@ fn folders_of(workspace: &Workspace, cx: &App) -> Vec<PathBuf> {
 }
 
 fn folders_of_window(code_window: AnyWindowHandle, cx: &App) -> Vec<PathBuf> {
+    let Some(code_window) = code_window.downcast::<MultiWorkspace>() else {
+        return Vec::new();
+    };
     code_window
-        .downcast::<MultiWorkspace>()
-        .and_then(|code_window| {
-            code_window
-                .read_with(cx, |multi_workspace, cx| {
-                    folders_of(multi_workspace.workspace().read(cx), cx)
-                })
-                .log_err()
+        .read_with(cx, |multi_workspace, cx| {
+            workspace_folders::folders_of_multi_workspace(multi_workspace, cx)
         })
+        .log_err()
         .unwrap_or_default()
 }
 
@@ -894,6 +896,7 @@ pub struct AgentsWindow {
     selected_worktree: Option<PathBuf>,
     folder_chip_hovered: bool,
     checkout_chip_hovered: bool,
+    start_page_base_height: Rc<Cell<Option<Pixels>>>,
     prompt_editor: Entity<Editor>,
     start_prompt: Entity<start_prompt::StartPrompt>,
     prompt_images: Vec<PastedImage>,
@@ -1031,6 +1034,7 @@ impl AgentsWindow {
             cx.observe_in(&store, window, |this, _, window, cx| {
                 this.sync_sidebar(cx);
                 this.restore_state(window, cx);
+                this.resolve_stored_projects(cx);
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.is_window_active = window.is_window_active();
@@ -1158,6 +1162,7 @@ impl AgentsWindow {
             selected_worktree: None,
             folder_chip_hovered: false,
             checkout_chip_hovered: false,
+            start_page_base_height: Rc::new(Cell::new(None)),
             prompt_editor,
             start_prompt,
             prompt_images: Vec::new(),
@@ -1286,6 +1291,7 @@ impl AgentsWindow {
         }
         self.state_restored = true;
         self.mark_opening("state read");
+        self.resolve_stored_projects(cx);
         for harness in Harness::ALL {
             if !self.model_catalogs.contains_key(&harness)
                 && let Some(catalog) = self.store.read(cx).model_catalog(harness)
@@ -1638,8 +1644,10 @@ impl AgentsWindow {
             }
             self.selected_worktree = None;
             let was_repository = self.checkouts.is_repository;
+            let repository_roots = std::mem::take(&mut self.checkouts.repository_roots);
             self.checkouts = FolderCheckouts {
                 is_repository: was_repository,
+                repository_roots,
                 ..Default::default()
             };
             self.checkouts_folder = None;
@@ -1658,28 +1666,23 @@ impl AgentsWindow {
     /// The repositories the New Worktree form offers: the folder's own first,
     /// then the ones worktrees were last made in, then the other folders.
     fn worktree_form_repositories(&self, cx: &App) -> Vec<WorktreeFormRepository> {
-        let mut paths: Vec<PathBuf> = Vec::new();
-        paths.extend(self.checkouts.work_directory.clone());
-        paths.extend(recent_repositories(cx));
-        for folder in &self.folders {
-            // A folder inside a listed repository is that repository again.
-            if !paths.iter().any(|path| folder.starts_with(path)) {
-                paths.push(folder.clone());
-            }
-        }
-        let mut seen = std::collections::HashSet::new();
-        paths
-            .into_iter()
-            .filter(|path| seen.insert(path.clone()))
-            .map(WorktreeFormRepository::new)
-            .collect()
+        repository_root::worktree_form_repositories(
+            &self.checkouts,
+            recent_repositories(cx),
+            &self.folders,
+        )
     }
 
     fn sync_worktree_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.worktree_form.clone() else {
             return;
         };
-        let Some(work_directory) = self.checkouts.work_directory.clone() else {
+        let Some(work_directory) = self
+            .checkouts
+            .work_directory
+            .as_deref()
+            .map(|folder| repository_root::repository_of(&self.checkouts, folder))
+        else {
             return;
         };
         let repositories = self.worktree_form_repositories(cx);
@@ -1704,10 +1707,7 @@ impl AgentsWindow {
         });
         let fs = self.app_state.fs.clone();
         let repositories = self.worktree_form_repositories(cx);
-        let prefill = NewWorktreePrefill {
-            repository: self.checkouts.work_directory.clone(),
-            ..NewWorktreePrefill::default()
-        };
+        let prefill = self.worktree_form_prefill(cx);
         let form =
             cx.new(|cx| NewWorktreeForm::new(backend, fs, repositories, prefill, window, cx));
         self._worktree_form_subscription =
@@ -2762,17 +2762,18 @@ impl AgentsWindow {
             .map(|session| session.id)
             .collect::<HashSet<_>>();
         let store = self.store.read(cx);
+        let root = |project: &Arc<Path>| repository_root::project_root(&self.checkouts, project);
         let mut project_starts = HashMap::<Arc<Path>, DateTime<Utc>>::new();
         let live = self
             .sessions
             .iter()
-            .map(|session| (&session.project, session.history.created_at));
+            .map(|session| (root(&session.project), session.history.created_at));
         let stored = store
             .entries()
-            .map(|thread| (&thread.project, thread.created_at));
+            .map(|thread| (root(&thread.project), thread.created_at));
         for (project, created_at) in live.chain(stored) {
             project_starts
-                .entry(project.clone())
+                .entry(project)
                 .and_modify(|start| *start = (*start).min(created_at))
                 .or_insert(created_at);
         }
@@ -2785,7 +2786,7 @@ impl AgentsWindow {
                 store
                     .entries()
                     .filter(|thread| !thread.archived && !live_ids.contains(&thread.id))
-                    .map(SessionSummary::stored),
+                    .map(|thread| repository_root::stored_summary(&self.checkouts, thread)),
             )
             .map(|summary| (project_starts.get(&summary.project), summary))
             .collect::<Vec<_>>();
@@ -2822,7 +2823,7 @@ impl AgentsWindow {
         let (lines_added, lines_removed) = lines.unwrap_or_default();
         SessionSummary {
             id: session.id,
-            project: session.project.clone(),
+            project: repository_root::project_root(&self.checkouts, &session.project),
             harness: session.harness,
             title: session.title(cx),
             status: match thread.status {
@@ -4064,6 +4065,16 @@ impl AgentsWindow {
         let running = self
             .session(id)
             .is_some_and(|session| session.thread.read(cx).status.is_running());
+        let title = self
+            .session(id)
+            .map(|session| session.title(cx))
+            .or_else(|| {
+                self.store
+                    .read(cx)
+                    .entry(id)
+                    .map(ThreadMetadata::display_title)
+            })
+            .unwrap_or_else(|| thread::UNTITLED.into());
         let detail = if running {
             "The agent is still working. Deleting the session stops it. The conversation is \
              also deleted from the agent when the agent supports it."
@@ -4072,7 +4083,7 @@ impl AgentsWindow {
         };
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Delete this session?",
+            &format!("Delete “{}”?", title),
             Some(detail),
             &["Delete", "Cancel"],
             cx,
@@ -4150,21 +4161,26 @@ impl AgentsWindow {
             let Some(worktree) = worktree else {
                 return anyhow::Ok(());
             };
-            let ignored = cx
+            let (ignored, uncommitted) = cx
                 .background_spawn({
                     let worktree = worktree.clone();
                     let git_binary = git_binary.clone();
-                    async move { worktree::ignored_paths(&worktree, git_binary.as_deref()).await }
+                    async move { worktree_cleanup::inspect(&worktree, git_binary.as_deref()).await }
                 })
                 .await;
-            let detail = cleanup_detail(&worktree, ignored);
+            let detail = worktree_cleanup::cleanup_detail(&worktree, ignored, uncommitted);
+            let answers: &[&str] = if uncommitted {
+                &["Keep"]
+            } else {
+                &["Delete Worktree", "Keep"]
+            };
             let Some(answer) = this
                 .update_in(cx, |_, window, cx| {
                     window.prompt(
                         PromptLevel::Warning,
                         "This session is the only one in this worktree",
                         Some(&detail),
-                        &["Delete Worktree", "Keep"],
+                        answers,
                         cx,
                     )
                 })
@@ -4172,29 +4188,29 @@ impl AgentsWindow {
             else {
                 return anyhow::Ok(());
             };
-            if answer.await == Ok(0) {
-                let path = worktree.clone();
-                let result = cx
-                    .background_spawn(async move {
-                        worktree::remove_worktree(fs.as_ref(), &path, git_binary.as_deref()).await
-                    })
-                    .await;
-                this.update_in(cx, |this, _window, cx| match result {
-                    Ok(()) => {
-                        if let Some(folder) = this.selected_folder.clone() {
-                            this.read_checkouts(folder, cx);
-                        }
-                    }
-                    Err(error) => {
-                        let problem =
-                            format!("The worktree {} stays: {error:#}", worktree.display());
-                        this.sidebar.update(cx, |sidebar, cx| {
-                            sidebar.report_history_problem(problem.into(), cx)
-                        });
-                    }
-                })
-                .ok();
+            let answer = answer.await;
+            if uncommitted || answer != Ok(0) {
+                return anyhow::Ok(());
             }
+            let path = worktree.clone();
+            let result = cx
+                .background_spawn(async move {
+                    worktree_cleanup::remove(fs.as_ref(), &path, git_binary.as_deref()).await
+                })
+                .await;
+            this.update_in(cx, |this, _window, cx| match result {
+                Ok(()) => {
+                    if let Some(folder) = this.selected_folder.clone() {
+                        this.read_checkouts(folder, cx);
+                    }
+                }
+                Err(problem) => {
+                    this.sidebar.update(cx, |sidebar, cx| {
+                        sidebar.report_history_problem(problem.into(), cx)
+                    });
+                }
+            })
+            .ok();
             anyhow::Ok(())
         })
         .detach_and_log_err(cx);
@@ -4852,9 +4868,7 @@ impl AgentsWindow {
                 match request {
                     Ok(request) => CheckoutChoice::NewWorktree(request),
                     Err(problem) => {
-                        self.refused_worktree = Some(Err(problem.clone()));
-                        self.error = Some(problem.into());
-                        cx.notify();
+                        self.refuse_worktree(problem, window, cx);
                         return;
                     }
                 }
@@ -5018,6 +5032,11 @@ impl AgentsWindow {
         if let Some(shown_model) = shown_model {
             thread.update(cx, |thread, _| thread.show_model_until_loaded(shown_model));
         }
+        let project = repository_root::session_project(
+            requested_worktree.as_ref(),
+            &self.checkouts,
+            &project,
+        );
         let new_session = NewAgentSession {
             harness,
             project,
@@ -5567,10 +5586,8 @@ impl AgentsWindow {
         if session.working == working {
             return;
         }
-        let composer_area = session.view.read(cx).composer_area.clone();
-        composer_area.update(cx, |composer_area, cx| {
-            composer_area.set_working_folder(working.clone(), cx)
-        });
+        let view = session.view.clone();
+        view.update(cx, |view, cx| view.set_working_folder(working.clone(), cx));
         if let Some(session) = self.session_mut(id) {
             session.working = working;
         }
@@ -6037,13 +6054,14 @@ async fn resolve_checkout(
             // The session keeps the folder's place inside the repository when the
             // form's repository is the folder's; a repository chosen apart from the
             // folder starts the session at the worktree's root.
+            let folder_is_in_repository = folder.starts_with(&request.repository)
+                || repository_root::checkout_root(fs.as_ref(), folder).await == request.repository;
             let folder_repository = load_folder_repository(fs, folder, git_binary, cx)
                 .await
                 .log_err()
                 .flatten()
                 .filter(|found| {
-                    folder.starts_with(&request.repository)
-                        || found.work_directory == request.repository
+                    folder_is_in_repository || found.work_directory == request.repository
                 });
             let repository = match folder_repository {
                 Some(repository) => repository,
@@ -6355,29 +6373,6 @@ impl Render for AgentsWindow {
             .children(self.picture_viewer_overlay())
             .children(self.render_open_timer(cx))
     }
-}
-
-fn cleanup_detail(worktree: &Path, ignored: anyhow::Result<Vec<String>>) -> String {
-    const NAMED: usize = 10;
-    let mut detail = format!("{}\nIts branch stays.", worktree.display());
-    match ignored {
-        Ok(ignored) if ignored.is_empty() => {}
-        Ok(ignored) => {
-            detail.push_str("\n\nThese files are ignored by git and will be deleted too:");
-            for path in ignored.iter().take(NAMED) {
-                detail.push('\n');
-                detail.push_str(path);
-            }
-            if ignored.len() > NAMED {
-                detail.push_str(&format!("\nand {} more", ignored.len() - NAMED));
-            }
-        }
-        Err(error) => {
-            log::warn!("listing the ignored files of a worktree: {error:#}");
-            detail.push_str("\n\nFiles that git ignores will be deleted too.");
-        }
-    }
-    detail
 }
 
 fn session_worktree(directory: &Path, branch: Option<&SharedString>) -> SessionWorktree {

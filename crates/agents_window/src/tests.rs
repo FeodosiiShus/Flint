@@ -4913,10 +4913,10 @@ pub(crate) mod window {
         })
         .await;
         view.update_in(&mut cx, |this, window, cx| {
+            this.set_checkout_mode(CheckoutMode::NewWorktree, None, window, cx);
             this.prompt_editor.update(cx, |editor, cx| {
                 editor.set_text("fix the build", window, cx)
             });
-            this.set_checkout_mode(CheckoutMode::NewWorktree, None, window, cx);
         });
         wait_for_window(&view, &mut cx, "the branches are loaded", |this, cx| {
             this.worktree_form
@@ -7385,6 +7385,7 @@ mod keyboard {
             .expect("the agents window is open");
         cx.run_until_parked();
         let form = worktree_form(agents, cx);
+        press(agents.into(), "cmd-a", cx);
         type_text(agents.into(), "feature-x", cx);
         assert_eq!(
             read(agents, cx, |this, cx| {
@@ -7424,7 +7425,6 @@ mod keyboard {
             );
         });
         assert!(branch_focused(cx), "the worktree field keeps focus");
-
         agents
             .update(cx, |this, window, cx| {
                 this.set_checkout_mode(CheckoutMode::Local, None, window, cx);

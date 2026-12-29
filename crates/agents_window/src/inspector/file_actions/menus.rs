@@ -221,7 +221,7 @@ impl Inspector {
         });
         let open_in_flint: PathMenuAction = Rc::new(move |path, _window, cx| {
             open_inspector
-                .update(cx, |_, cx| cx.emit(InspectorEvent::OpenInFlint(path)))
+                .update(cx, |_, cx| cx.emit(InspectorEvent::OpenInFlint(path, None)))
                 .ok();
         });
         let fs = self.fs.clone();

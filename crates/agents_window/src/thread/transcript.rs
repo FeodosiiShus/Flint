@@ -9,13 +9,12 @@ use std::{
     cell::RefCell,
     collections::{BTreeSet, HashMap},
     ops::{Deref, Range},
-    sync::Arc,
     time::Duration,
 };
 
-use gpui::{Image, SharedString};
+use gpui::SharedString;
 
-use super::{AgentFile, AgentImage, ThreadEntry, ThreadEvent, ToolEntry};
+use super::{AgentFile, AgentImage, NamedImage, ThreadEntry, ThreadEvent, ToolEntry};
 
 mod marks;
 
@@ -40,7 +39,7 @@ pub struct Transcript {
     tools: HashMap<SharedString, usize>,
     subagents: HashMap<SharedString, usize>,
     subagent_rows: RefCell<SubagentRows>,
-    user_images: HashMap<usize, Vec<Arc<Image>>>,
+    user_images: HashMap<usize, Vec<NamedImage>>,
     user_image_numbers: HashMap<usize, Vec<usize>>,
     answer_images: HashMap<usize, Vec<AgentImage>>,
     answer_files: HashMap<usize, Vec<AgentFile>>,
@@ -82,7 +81,12 @@ impl Transcript {
         self.entries.push(entry);
     }
 
-    pub fn set_user_images(&mut self, index: usize, images: Vec<Arc<Image>>) {
+    #[cfg(test)]
+    pub fn set_user_images(&mut self, index: usize, images: Vec<std::sync::Arc<gpui::Image>>) {
+        self.set_user_pictures(index, images.into_iter().map(NamedImage::new).collect());
+    }
+
+    pub fn set_user_pictures(&mut self, index: usize, images: Vec<NamedImage>) {
         let Some(ThreadEntry::User { text }) = self.entries.get(index) else {
             return;
         };
@@ -102,7 +106,7 @@ impl Transcript {
         self.note_update(index);
     }
 
-    pub fn user_images(&self, index: usize) -> Option<&[Arc<Image>]> {
+    pub fn user_images(&self, index: usize) -> Option<&[NamedImage]> {
         self.user_images.get(&index).map(Vec::as_slice)
     }
 
@@ -110,7 +114,7 @@ impl Transcript {
         self.user_image_numbers.get(&index).map(Vec::as_slice)
     }
 
-    pub fn take_user_images(&mut self) -> HashMap<usize, Vec<Arc<Image>>> {
+    pub fn take_user_images(&mut self) -> HashMap<usize, Vec<NamedImage>> {
         std::mem::take(&mut self.user_images)
     }
 
@@ -118,7 +122,7 @@ impl Transcript {
         std::mem::take(&mut self.user_image_numbers)
     }
 
-    pub fn replace_user_images(&mut self, images: HashMap<usize, Vec<Arc<Image>>>) {
+    pub fn replace_user_images(&mut self, images: HashMap<usize, Vec<NamedImage>>) {
         self.user_images = images;
     }
 
@@ -330,7 +334,7 @@ impl Transcript {
         self.remove(index);
         self.push(entry);
         if let Some(images) = images {
-            self.set_user_images(self.entries.len() - 1, images);
+            self.set_user_pictures(self.entries.len() - 1, images);
         }
     }
 

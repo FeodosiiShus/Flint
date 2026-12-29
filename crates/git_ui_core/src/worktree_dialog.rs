@@ -1062,8 +1062,7 @@ impl NewWorktreeForm {
                 window,
                 |this, _, event: &EditorEvent, window, cx| {
                     if matches!(event, EditorEvent::BufferEdited) {
-                        this.follow_branch_with_folder_name(window, cx);
-                        cx.notify();
+                        this.branch_name_edited(window, cx);
                     }
                 },
             ),
@@ -1675,12 +1674,7 @@ impl NewWorktreeForm {
     /// The branch problem to show under the field: a field the user has not filled in yet keeps
     /// Create disabled without greeting them with an error.
     pub fn shown_branch_problem(&self, cx: &App) -> Option<String> {
-        if self.mode == BranchMode::New
-            && self.branch_name_editor.read(cx).text(cx).trim().is_empty()
-        {
-            return None;
-        }
-        self.branch_problem(cx)
+        self.shown_branch_problem_for_submit(cx)
     }
 
     /// The location problem to show, quiet while the folder name is still empty.
@@ -1748,7 +1742,7 @@ impl NewWorktreeForm {
                 request,
                 in_new_window,
             }),
-            Err(_) => cx.notify(),
+            Err(problem) => self.reject_submit(&problem, cx),
         }
     }
 

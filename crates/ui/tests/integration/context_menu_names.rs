@@ -62,7 +62,7 @@ fn open_pair<'a>(
                 ContextMenu::new(window, cx, |menu, _, _| {
                     let mut menu = menu.fixed_width(MENU_WIDTH.into());
                     for (index, (name, _)) in choices.iter().enumerate() {
-                        menu = menu.item(option_entry(*name, None, index == 0));
+                        menu = menu.item(option_entry(name, None, index == 0));
                     }
                     menu
                 })
@@ -72,7 +72,7 @@ fn open_pair<'a>(
                 ContextMenu::new(window, cx, |menu, _, _| {
                     let mut menu = menu.fixed_width(MENU_WIDTH.into());
                     for (index, (name, detail)) in choices.iter().enumerate() {
-                        menu = menu.item(option_entry(*name, Some(*detail), index == 0));
+                        menu = menu.item(option_entry(name, Some(detail), index == 0));
                     }
                     menu
                 })
@@ -155,7 +155,7 @@ fn long_descriptions_do_not_cut_mode_names(cx: &mut TestAppContext) {
     let cx = open_pair(cx, &MODE_CHOICES);
     let labels = label_boxes(cx);
     for (name, _) in &MODE_CHOICES {
-        assert_name_is_whole(&labels, *name);
+        assert_name_is_whole(&labels, name);
     }
 }
 
@@ -179,6 +179,6 @@ fn long_paths_do_not_cut_worktree_names_with_the_same_beginning(cx: &mut TestApp
     let cx = open_pair(cx, &WORKTREE_CHOICES);
     let labels = label_boxes(cx);
     for (name, _) in &WORKTREE_CHOICES {
-        assert_name_is_whole(&labels, *name);
+        assert_name_is_whole(&labels, name);
     }
 }

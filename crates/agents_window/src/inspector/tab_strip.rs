@@ -186,7 +186,6 @@ impl Inspector {
                     )),
             )
             .child(div().flex_1().min_w_0())
-            .when_some(self.expand_button(cx), |this, button| this.child(button))
             .when(self.layout != PanelLayout::Beside, |this| {
                 this.child(named(
                     "inspector-close",
@@ -196,6 +195,7 @@ impl Inspector {
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(InspectorEvent::Close))),
                 ))
             })
+            .when_some(self.expand_button(cx), |this, button| this.child(button))
             .into_any_element()
     }
 }

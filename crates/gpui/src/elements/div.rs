@@ -48,6 +48,7 @@ use std::{
 };
 
 use super::ImageCacheProvider;
+mod tooltip_dismissal;
 
 #[cfg(feature = "stacker")]
 type StackSafe<T> = stacksafe::StackSafe<T>;
@@ -2421,6 +2422,7 @@ impl Interactivity {
                     }
                     if let Some(active_tooltip) = element_state.active_tooltip.as_ref() {
                         if self.tooltip_builder.is_some() {
+                            tooltip_dismissal::clear_outside(element_state, bounds, window);
                             self.tooltip_id = set_tooltip_on_window(active_tooltip, window);
                         } else {
                             // If there is no longer a tooltip builder, remove the active tooltip.
@@ -3944,10 +3946,8 @@ pub(crate) fn register_tooltip_mouse_handlers(
 
     window.on_mouse_event({
         let active_tooltip = active_tooltip.clone();
-        move |_: &MouseDownEvent, _phase, window: &mut Window, cx| {
-            if !tooltip_id.is_some_and(|tooltip_id| tooltip_id.is_hovered(window)) {
-                clear_active_tooltip_if_not_hoverable(&active_tooltip, current_view, cx);
-            }
+        move |_: &MouseDownEvent, _phase, window: &mut Window, cx: &mut App| {
+            tooltip_dismissal::press(&active_tooltip, tooltip_id, window, current_view, cx);
         }
     });
 

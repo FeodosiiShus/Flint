@@ -24,14 +24,16 @@ use super::{
     ThreadOption, ThreadStatus, TitleSource, ToolCallStatus, TranscriptState, UNTITLED,
     claude::{self, ReplayedText, WorkSign},
     elicitation::{Elicitation, ElicitationResponse},
-    keywords, live_token_rate,
-    message_queue::{MessageQueue, UserMessage},
+    keywords,
+    message_queue::{MessageQueue, NamedImage, UserMessage},
     omp::{OmpChooser, parse_command},
     text_of,
 };
 use crate::{acp, harness::Harness};
 
 mod close;
+mod tokens;
+pub(super) use tokens::{estimated_argument_tokens, estimated_tokens, live_token_rate};
 
 /// How long an agent may take to end a turn it was told to stop before Stop
 /// ends the agent itself.
@@ -45,37 +47,6 @@ const COMPACTED_NOTICE: &str = "Compacted the conversation.";
 const KIRO_CANCEL_HOLD: Duration = Duration::from_secs(2);
 
 const UNPROMPTED_QUIET: Duration = Duration::from_secs(3);
-
-const ASCII_CHARS_PER_TOKEN: f64 = 4.;
-const OTHER_CHARS_PER_TOKEN: f64 = 2.;
-const UTF8_LEADING_BYTE: u8 = 0xC0;
-
-pub(super) fn estimated_tokens(text: &str) -> f64 {
-    let (ascii, other) = text
-        .bytes()
-        .fold((0_usize, 0_usize), |(ascii, other), byte| {
-            if byte.is_ascii() {
-                (ascii + 1, other)
-            } else if byte >= UTF8_LEADING_BYTE {
-                (ascii, other + 1)
-            } else {
-                (ascii, other)
-            }
-        });
-    ascii as f64 / ASCII_CHARS_PER_TOKEN + other as f64 / OTHER_CHARS_PER_TOKEN
-}
-
-pub(super) fn estimated_argument_tokens(argument: &Value) -> f64 {
-    match argument {
-        Value::String(text) => estimated_tokens(text),
-        Value::Array(items) => items.iter().map(estimated_argument_tokens).sum(),
-        Value::Object(fields) => fields
-            .iter()
-            .map(|(name, value)| estimated_tokens(name) + estimated_argument_tokens(value))
-            .sum(),
-        Value::Null | Value::Bool(_) | Value::Number(_) => 0.,
-    }
-}
 
 struct ModelResponse {
     began: Instant,
@@ -870,14 +841,15 @@ impl AgentThread {
                         .user_images(index)
                         .map(<[_]>::to_vec)
                         .unwrap_or_default();
-                    images.push(image);
-                    self.entries.set_user_images(index, images);
+                    images.push(NamedImage::new(image));
+                    self.entries.set_user_pictures(index, images);
                 }
             } else {
                 self.reported_message = Some((self.entries.len(), id));
                 self.push_user_entry("");
                 let index = self.entries.len().saturating_sub(1);
-                self.entries.set_user_images(index, vec![image]);
+                self.entries
+                    .set_user_pictures(index, vec![NamedImage::new(image)]);
             }
             self.note_kiro_user_message(chunk.meta.as_ref(), None);
             return;

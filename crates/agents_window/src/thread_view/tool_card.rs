@@ -482,8 +482,9 @@ impl Timeline {
         label: E,
         cx: &App,
     ) -> AnyElement {
+        let directory = self.thread.read(cx).directory.clone();
         let file = PathWithPosition {
-            path: self.thread.read(cx).directory.join(&location.path),
+            path: directory.join(&location.path),
             ..location.clone()
         };
         div()
@@ -495,7 +496,7 @@ impl Timeline {
             .tooltip(Tooltip::text("Open File"))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
-                links::open_file(file.clone(), window, cx);
+                links::open_file(file.clone(), Some(directory.clone()), window, cx);
             })
             .child(label)
             .into_any_element()

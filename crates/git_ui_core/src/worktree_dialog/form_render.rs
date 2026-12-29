@@ -245,6 +245,42 @@ impl NewWorktreeForm {
             .child(status)
             .into_any_element()
     }
+
+    pub(super) fn shown_branch_problem_for_submit(&self, cx: &App) -> Option<String> {
+        if self.mode == BranchMode::New
+            && self.branch_name_editor.read(cx).text(cx).trim().is_empty()
+        {
+            return self
+                .branch_name_input
+                .read(cx)
+                .has_error()
+                .then_some("Specify name for the new branch".to_string());
+        }
+        self.branch_problem(cx)
+    }
+
+    pub fn reject_submit(&mut self, problem: &str, cx: &mut Context<Self>) {
+        if self.mode == BranchMode::New
+            && self.branch_name_editor.read(cx).text(cx).trim().is_empty()
+            && problem == "Specify name for the new branch"
+        {
+            self.branch_name_input.update(cx, |field, cx| {
+                field.set_error(
+                    Some(SharedString::new_static("Specify name for the new branch")),
+                    cx,
+                );
+            });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn branch_name_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.branch_name_input.update(cx, |field, cx| {
+            field.set_error(None::<SharedString>, cx);
+        });
+        self.follow_branch_with_folder_name(window, cx);
+        cx.notify();
+    }
 }
 
 impl Render for NewWorktreeForm {

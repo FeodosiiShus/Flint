@@ -2968,7 +2968,6 @@ async fn a_narrow_composer_shrinks_its_drop_downs_and_keeps_the_footer_on_one_li
     let picker = assert_bounds(cx, "thread-model-picker");
     for selector in [
         "thread-option-mode",
-        "thread-option-effort",
         "thread-option-tier",
         "thread-option-style",
     ] {
@@ -5296,9 +5295,9 @@ async fn a_command_of_kiros_panel_gives_the_message_back(cx: &mut TestAppContext
                 gpui::ImageFormat::Png,
                 b"shot".to_vec(),
             )),
+            name: None,
         })
     });
-
     click_at(cx, "kiro-context-add");
     assert_eq!(composer_text(&view, cx), "/context add ");
     assert_eq!(pictures(&view, cx), 0, "a command takes no pictures");

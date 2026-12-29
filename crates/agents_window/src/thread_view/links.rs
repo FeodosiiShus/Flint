@@ -31,7 +31,7 @@ pub(super) enum LinkTarget {
 pub(super) fn open(link: &str, directory: &Path, window: &mut Window, cx: &mut App) {
     match link_target(link, directory) {
         Some(LinkTarget::Web(url)) => workspace::system_open::open_link(&url, window, cx),
-        Some(LinkTarget::File(file)) => open_file(file, window, cx),
+        Some(LinkTarget::File(file)) => open_file(file, Some(directory.to_path_buf()), window, cx),
         None => log::warn!("the link {link:?} leads nowhere"),
     }
 }
@@ -256,7 +256,12 @@ fn opens_in_system_app(path: &Path) -> bool {
 }
 
 /// Opens a file the user clicked in the editor window, at the line it names.
-pub(super) fn open_file(file: PathWithPosition, window: &mut Window, cx: &mut App) {
+pub(super) fn open_file(
+    file: PathWithPosition,
+    project: Option<PathBuf>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let Some(app_state) = AppState::try_global(cx) else {
         log::error!("no app state to open {}", file.path.display());
         return;
@@ -285,7 +290,14 @@ pub(super) fn open_file(file: PathWithPosition, window: &mut Window, cx: &mut Ap
                 return Ok(());
             }
             let opened = cx
-                .update(|_, cx| open_in_editor::open_paths(vec![file.path.clone()], true, cx))?
+                .update(|_, cx| {
+                    open_in_editor::open_paths_in(
+                        vec![file.path.clone()],
+                        project.as_deref(),
+                        true,
+                        cx,
+                    )
+                })?
                 .await?;
             let Some(row) = file.row else {
                 return Ok(());

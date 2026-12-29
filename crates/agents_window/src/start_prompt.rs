@@ -8,17 +8,20 @@ use std::{
 
 use editor::{Editor, EditorEvent};
 use gpui::{
-    AnyElement, App, Context, Empty, Entity, Global, InteractiveElement, Subscription, Window,
-    deferred, relative,
+    AnyElement, App, Bounds, Context, Empty, Entity, Global, InteractiveElement, Pixels,
+    Subscription, Window, deferred, relative,
 };
-use ui::prelude::*;
+use ui::{SurfaceKind, prelude::*};
 
 use crate::{
     AgentsWindow, CheckoutMode, StartSession,
     harness::Harness,
+    repository_root,
     thread::{AgentThread, SlashCommand},
     thread_view::{Completes, Completion, EarlyKey},
 };
+
+const LIST_GAP: Rems = rems(0.5);
 
 /// The commands each agent announced last in each folder. No agent runs on the start page to ask.
 #[derive(Default)]
@@ -44,6 +47,11 @@ pub(crate) fn remember_commands(thread: &Entity<AgentThread>, project: &Path, cx
     }
 }
 
+struct SuggestionPlacement {
+    below: bool,
+    max_height: Option<Pixels>,
+}
+
 pub(crate) struct StartPrompt {
     editor: Entity<Editor>,
     pub(crate) completion: Completion,
@@ -51,6 +59,7 @@ pub(crate) struct StartPrompt {
     project: Option<PathBuf>,
     /// Where the session will work, whose files `@` lists.
     root: Option<PathBuf>,
+    card_bounds: Option<Bounds<Pixels>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -78,6 +87,7 @@ impl StartPrompt {
             harness: Harness::ClaudeCode,
             project: None,
             root: None,
+            card_bounds: None,
             _subscriptions: subscriptions,
         }
     }
@@ -85,12 +95,15 @@ impl StartPrompt {
     fn follow_choices(&mut self, agents_window: Entity<AgentsWindow>, cx: &mut Context<Self>) {
         let agents_window = agents_window.read(cx);
         let harness = agents_window.selected_harness;
-        let project = agents_window.selected_folder.clone();
+        let project = agents_window
+            .selected_folder
+            .as_deref()
+            .map(|folder| repository_root::repository_of(&agents_window.checkouts, folder));
         let root = match agents_window.checkout_mode {
             CheckoutMode::ExistingWorktree => agents_window.selected_worktree.clone(),
             CheckoutMode::Local | CheckoutMode::NewWorktree => None,
         }
-        .or_else(|| project.clone());
+        .or_else(|| agents_window.selected_folder.clone());
         if self.harness == harness && self.project == project && self.root == root {
             return;
         }
@@ -101,6 +114,42 @@ impl StartPrompt {
         self.project = project;
         self.root = root;
         self.update_suggestions(cx);
+    }
+
+    fn suggestion_placement(&self, window: &Window) -> SuggestionPlacement {
+        let Some(card) = self.card_bounds else {
+            return SuggestionPlacement {
+                below: false,
+                max_height: None,
+            };
+        };
+        let gap = LIST_GAP.to_pixels(window.rem_size());
+        let margin = SurfaceKind::Popup.standard().viewport_margin;
+        let viewport = window.viewport_size();
+        let desired = self.suggestion_list_height();
+        let above = (card.top() - gap - margin).max(px(0.));
+        let below = (viewport.height - margin - card.bottom() - gap).max(px(0.));
+        if desired <= above {
+            SuggestionPlacement {
+                below: false,
+                max_height: None,
+            }
+        } else if desired <= below {
+            SuggestionPlacement {
+                below: true,
+                max_height: None,
+            }
+        } else if below >= above {
+            SuggestionPlacement {
+                below: true,
+                max_height: Some(below),
+            }
+        } else {
+            SuggestionPlacement {
+                below: false,
+                max_height: Some(above),
+            }
+        }
     }
 
     /// Whether Enter is for the list, so that it must not start the session.
@@ -152,6 +201,10 @@ impl Completes for StartPrompt {
         self.root.clone()
     }
 
+    fn suggestion_list_max_height(&self, window: &Window, _: &App) -> Option<Pixels> {
+        self.suggestion_placement(window).max_height
+    }
+
     fn take_early_key(&mut self, key: EarlyKey, window: &mut Window, cx: &mut Context<Self>) {
         match key {
             EarlyKey::Enter => {
@@ -174,14 +227,24 @@ impl Render for StartPrompt {
         self.completion
             .suggestions_loading
             .set_loading(is_searching, cx);
+        let placement = self.suggestion_placement(window);
         match self.render_suggestions(window, cx) {
             // Above the card, which stays where it is.
-            Some(list) => div()
+            Some(list) if !placement.below => div()
                 .absolute()
                 .left_0()
                 .bottom(relative(1.))
                 .w_full()
-                .pb_2()
+                .pb(LIST_GAP)
+                .occlude()
+                .child(list)
+                .into_any_element(),
+            Some(list) => div()
+                .absolute()
+                .left_0()
+                .top(relative(1.))
+                .w_full()
+                .pt(LIST_GAP)
                 .occlude()
                 .child(list)
                 .into_any_element(),
@@ -237,8 +300,22 @@ pub(crate) fn capture_keys<E: InteractiveElement>(prompt: &Entity<StartPrompt>, 
 
 /// `card` with the list over it.
 pub(crate) fn with_list(prompt: &Entity<StartPrompt>, card: impl IntoElement) -> AnyElement {
+    let bounds_prompt = prompt.downgrade();
     div()
         .relative()
+        .on_children_prepainted(move |bounds, _, cx| {
+            let Some(card_bounds) = bounds.first().copied() else {
+                return;
+            };
+            bounds_prompt
+                .update(cx, |prompt, cx| {
+                    if prompt.card_bounds != Some(card_bounds) {
+                        prompt.card_bounds = Some(card_bounds);
+                        cx.notify();
+                    }
+                })
+                .ok();
+        })
         .child(card)
         .child(deferred(prompt.clone()))
         .into_any_element()

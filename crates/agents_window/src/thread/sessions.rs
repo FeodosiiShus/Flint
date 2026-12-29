@@ -1805,7 +1805,7 @@ impl AgentThread {
     /// Empties what the transcript shows for a session, returning its
     /// entries.
     pub(in crate::thread) fn reset_transcript(&mut self) -> super::TranscriptState {
-        self.changes_revision += 1;
+        self.changes.revision += 1;
         let kiro = self.kiro.as_ref().map(|kiro| kiro.session_snapshot());
         self.reset_kiro_session();
         self.joining_messages.clear();
@@ -1832,7 +1832,7 @@ impl AgentThread {
     }
 
     pub(in crate::thread) fn restore_transcript(&mut self, state: super::TranscriptState) {
-        self.changes_revision += 1;
+        self.changes.revision += 1;
         self.entries.replace(state.entries);
         self.entries.replace_user_images(state.user_images);
         self.entries

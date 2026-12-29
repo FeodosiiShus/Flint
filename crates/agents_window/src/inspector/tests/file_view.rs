@@ -441,6 +441,7 @@ fn pending_file(relative: &str, old_text: &str, new_text: &str) -> ChangedFile {
         removed: 0,
         version: 1,
         state: DiffState::Pending,
+        renamed_from: None,
     }
 }
 
@@ -574,6 +575,7 @@ async fn a_deleted_file_with_a_note_is_not_an_empty_page(cx: &mut TestAppContext
         removed: 0,
         version: 1,
         state: DiffState::Ready,
+        renamed_from: None,
     };
     set_changes(&inspector, vec![change], cx);
     open_file_in_panel(&inspector, "removed.png", cx);

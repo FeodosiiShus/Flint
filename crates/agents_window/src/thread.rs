@@ -64,9 +64,12 @@ mod text_search;
 mod transcript;
 pub(crate) mod transcript_tail;
 pub(crate) mod working_folder;
-pub(crate) use changed_files::{ChangesState, FolderChangeSet};
+use changed_files::FileChanges;
+pub(crate) use changed_files::{BranchChangeSet, ChangesRange, ChangesState, FolderChangeSet};
 pub use notice::NoticeKind;
 
+#[cfg(test)]
+use activity::live_token_rate;
 use activity::{
     Generated, Loading, MidTurnMessages, RunningTurn, SentMessage, estimated_argument_tokens,
     estimated_tokens,
@@ -78,7 +81,7 @@ pub use agent_file::{AgentFile, FileKind, FileSource};
 pub use agent_image::{AgentImage, decode_picture, size_in};
 use child_sessions::ChildSessions;
 use mentions::MentionDelivery;
-use message_queue::{MessageQueue, UserMessage};
+use message_queue::{MessageQueue, NamedImage, UserMessage};
 use printed_text::PrintedText;
 pub(crate) use printed_text::printed;
 use sessions::{AgentFeatures, PastSession};
@@ -967,6 +970,7 @@ impl ComputedDiff {
             || self.state != other.state
             || self.place != other.place
             || self.line != other.line
+            || self.renamed_from != other.renamed_from
     }
 
     fn has_texts(&self, old_text: Option<&str>, new_text: &str) -> bool {
@@ -1524,11 +1528,10 @@ const STEERING_METHOD: &str = "_session/steering";
 const SET_MODEL_METHOD: &str = "session/set_model";
 /// The most agent events applied between two redraws.
 const EVENT_BATCH_SIZE: usize = 256;
-const LIVE_RATE_MIN_TOKENS: f64 = 1.;
 
 pub(in crate::thread) struct TranscriptState {
     entries: Vec<ThreadEntry>,
-    user_images: HashMap<usize, Vec<Arc<Image>>>,
+    user_images: HashMap<usize, Vec<NamedImage>>,
     user_image_numbers: HashMap<usize, Vec<usize>>,
     attachments: transcript::AnswerAttachments,
     plan: Vec<PlanItem>,
@@ -1667,8 +1670,7 @@ pub struct AgentThread {
     accepts_embedded_context: bool,
     /// Whether a message sent during a turn can join it.
     pub supports_steering: bool,
-    folder_changes: FolderChangeSet,
-    changes_revision: u64,
+    changes: FileChanges,
     tool_diffs_may_wait: bool,
     subagents_changed: bool,
     /// How many commands of subagents, and how many subagents, had finished when last told.
@@ -1705,7 +1707,7 @@ pub struct AgentThread {
     /// The message omp got while it answered without it, see [`Self::start_answer`].
     unread_message: Option<usize>,
     /// Images pasted for the next message, sent after its text.
-    pending_images: Vec<Arc<Image>>,
+    pending_images: Vec<NamedImage>,
     /// Subagents that run as child sessions, of this session or of each
     /// other.
     pub children: ChildSessions,
@@ -1931,8 +1933,7 @@ impl AgentThread {
             accepts_images: false,
             accepts_embedded_context: false,
             supports_steering: false,
-            folder_changes: FolderChangeSet::default(),
-            changes_revision: 0,
+            changes: FileChanges::default(),
             tool_diffs_may_wait: false,
             subagents_changed: false,
             finished_subagent_work: (0, 0),
@@ -2214,7 +2215,8 @@ impl AgentThread {
     /// message in the terminal.
     pub fn attach_images(&mut self, images: Vec<Arc<Image>>) {
         if self.may_accept_images() {
-            self.pending_images.extend(images);
+            self.pending_images
+                .extend(images.into_iter().map(NamedImage::new));
         }
     }
 
@@ -2282,7 +2284,8 @@ impl AgentThread {
     fn push_user_message(&mut self, message: &UserMessage) {
         self.push_user_entry(message.text.clone());
         let index = self.entries.len().saturating_sub(1);
-        self.entries.set_user_images(index, message.images.clone());
+        self.entries
+            .set_user_pictures(index, message.images.clone());
     }
 
     pub fn awaits_answer(&self) -> bool {
@@ -3427,7 +3430,7 @@ impl AgentThread {
     }
 
     /// The pictures sent with the entry at `index`.
-    pub(crate) fn shown_images(&self, index: usize) -> Option<&[Arc<Image>]> {
+    pub(crate) fn shown_images(&self, index: usize) -> Option<&[NamedImage]> {
         if self.stored_tail.is_some() {
             return None;
         }
@@ -4497,11 +4500,6 @@ pub(crate) fn preferred_mode_choice(
             .find(|choice| matches(choice, candidate))
             .map(|choice| choice.value.clone())
     })
-}
-
-fn live_token_rate(generating: Duration, tokens: f64) -> Option<f64> {
-    (generating >= MIN_GENERATING && tokens >= LIVE_RATE_MIN_TOKENS)
-        .then(|| tokens / generating.as_secs_f64())
 }
 
 /// Whether the call is a command for the background. A subagent there has a row of its own.

@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use chrono::Utc;
 use gpui::{Focusable as _, Role, TestAppContext, px, size};
 use serde_json::json;
 use workspace::AppState;
@@ -16,7 +17,7 @@ use crate::{
         tests::{TestWindow, silent_agent},
     },
     tests::window::{init, open},
-    thread_store::ThreadId,
+    thread_store::{ThreadId, ThreadMetadata, ThreadStore},
 };
 
 const REPOSITORY: &str = "/code/app";
@@ -53,6 +54,40 @@ async fn repository_with_worktree(cx: &mut TestAppContext) -> Arc<AppState> {
     fs.set_head_and_index_for_repo(&worktree_dot_git, &committed);
     fs.set_head_for_repo(&worktree_dot_git, &committed, "first");
     app_state
+}
+
+fn store_worktree_session(cx: &mut TestAppContext) -> ThreadId {
+    let now = Utc::now();
+    let id = cx.update(|cx| {
+        let store = ThreadStore::global(cx);
+        store.update(cx, |store, cx| {
+            let id = ThreadId::new();
+            store.save(
+                ThreadMetadata {
+                    id,
+                    session_id: "stored-session".into(),
+                    harness: Harness::KiroCli,
+                    title: Some("stored worktree session".into()),
+                    title_override: None,
+                    project: Path::new(WORKTREE).into(),
+                    directory: PathBuf::from(WORKTREE),
+                    branch: Some("topic".into()),
+                    is_linked_worktree: true,
+                    created_at: now,
+                    interacted_at: now,
+                    archived: false,
+                    choices: Vec::new(),
+                    draft: None,
+                    lines_added: 0,
+                    lines_removed: 0,
+                },
+                cx,
+            );
+            id
+        })
+    });
+    cx.run_until_parked();
+    id
 }
 
 fn open_window(
@@ -145,7 +180,15 @@ fn start_worktree_session(window: &mut TestWindow, prompt: &str, branch: &str) -
         this.set_checkout_mode(CheckoutMode::NewWorktree, None, window, cx);
     });
     settle(window);
-    window.type_text(branch);
+    let form = window.view.read_with(&window.cx, |this, _| {
+        this.worktree_form
+            .clone()
+            .expect("New worktree shows the form")
+    });
+    form.update_in(&mut window.cx, |form, window, cx| {
+        form.branch_name_editor()
+            .update(cx, |editor, cx| editor.set_text(branch, window, cx));
+    });
     window.press("cmd-enter");
     settle(window);
     window.active().expect("a worktree session started")
@@ -282,4 +325,30 @@ async fn the_new_worktree_form_names_the_repository(cx: &mut TestAppContext) {
         Some("app"),
         "the Repository field shows the repository's name"
     );
+}
+
+#[gpui::test]
+async fn pre_existing_sessions_in_a_worktree_are_under_the_repository(cx: &mut TestAppContext) {
+    let app_state = repository_with_worktree(cx).await;
+    let id = store_worktree_session(cx);
+    let mut window = open_window(app_state, vec![PathBuf::from(WORKTREE)], cx);
+    settle(&mut window);
+
+    assert_eq!(
+        window.rows(),
+        ["app", "  stored worktree session"],
+        "a stored session from a worktree folder is grouped under the repository"
+    );
+    let project = window.view.read_with(&window.cx, |this, cx| {
+        this.store
+            .read(cx)
+            .entry(id)
+            .map(|thread| thread.project.clone())
+    });
+    assert_eq!(
+        project.as_deref(),
+        Some(Path::new(REPOSITORY)),
+        "the stored session's project is normalized"
+    );
+    assert_tooltip_names(&mut window, id, "feature_wt-one");
 }

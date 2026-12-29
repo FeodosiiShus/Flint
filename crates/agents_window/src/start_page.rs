@@ -11,14 +11,13 @@ use gpui::{
     Window, px,
 };
 use ui::{
-    Button, ButtonLike, ButtonSize, ButtonStyle, ContextMenu, ContextMenuEntry, PopoverMenu,
-    RoundButton, Tooltip, prelude::*,
+    ButtonLike, ButtonSize, ButtonStyle, ContextMenu, ContextMenuEntry, PopoverMenu, RoundButton,
+    Tooltip, prelude::*,
 };
 use util::paths::PathExt as _;
 
 use crate::{
-    AgentsWindow, BaseFetch, CheckoutMode, StartEffort, StartSession, composer_card, design,
-    folder_name,
+    AgentsWindow, CheckoutMode, StartEffort, StartSession, composer_card, design, folder_name,
     harness::Harness,
     missing_harness_message,
     sidebar::turning_ring,
@@ -28,7 +27,10 @@ use crate::{
         attachments::{
             Incoming, accept_file_drops, attach_button, attached_images_strip, pick_files,
         },
-        composer::{MIN_OPTION_WIDTH, model_trigger, option_trigger_colored},
+        composer::{
+            MIN_OPTION_WIDTH, model_trigger, option_trigger_colored,
+            option_triggers::option_trigger_name,
+        },
     },
     usage::{self, UsageState},
 };
@@ -149,7 +151,8 @@ impl AgentsWindow {
         let name = full_label.strip_prefix("Claude ").unwrap_or(&full_label);
         // A narrow window's card has no room for a long one.
         let limit = if is_narrow { 24 } else { 60 };
-        let label = SharedString::from(util::truncate_and_trailoff(name, limit));
+        let label = option_trigger_name("Model", name.into());
+        let label = SharedString::from(util::truncate_and_trailoff(&label, limit));
         let tooltip = format!("Model: {name}");
         let with_chevron = self.start_effort(harness, cx).is_none();
         let weak_this = cx.weak_entity();
@@ -187,6 +190,7 @@ impl AgentsWindow {
     fn render_start_effort_picker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let harness = self.selected_harness;
         let StartEffort { label, levels } = self.start_effort(harness, cx)?;
+        let label = option_trigger_name("Effort", label);
         let weak_this = cx.weak_entity();
         let builder = Self::start_effort_menu_builder(
             weak_this.clone(),
@@ -631,6 +635,7 @@ impl AgentsWindow {
             .as_ref()
             .and_then(NewWorktreeRequest::remote_to_fetch)
             .map(|remote| remote.display_name());
+        let error = error.map(|error| placement::start_page_error(error, local_base, window, cx));
         let starting = self.starting || self.start_when_detected;
         let prompt_focus_handle = self
             .prompt_editor
@@ -686,6 +691,7 @@ impl AgentsWindow {
                             .min_w(narrowest_model_side)
                             .flex_shrink(1000.)
                             .items_center()
+                            .justify_end()
                             .gap(CONTROL_GAP)
                             .child(model_picker)
                             .children(
@@ -741,98 +747,50 @@ impl AgentsWindow {
                 .child(form)
         });
 
-        v_flex()
-            .id("agent-composer")
-            .on_action(|_: &menu::SelectNext, window, cx| window.focus_next(cx))
-            .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
-            .size_full()
-            .overflow_y_scroll()
-            .items_center()
-            .justify_center()
-            .px(design::COLUMN_MARGIN)
+        let column = design::column()
+            .flex_col()
+            .pb(START_PAGE_BOTTOM_SPACE)
             .child(
-                design::column()
-                    .flex_col()
-                    .pb(START_PAGE_BOTTOM_SPACE)
-                    .child(
-                        div().px(design::COLUMN_INSET).pb(HEADING_GAP).child(
-                            Headline::new("New session")
-                                .size(HeadlineSize::XLarge)
-                                .color(Color::Custom(ui::strong_text(cx))),
-                        ),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap(AGENTS_SPACING)
-                            .px(AGENTS_PADDING)
-                            .pb(AGENTS_GAP)
-                            .children(harness_buttons),
-                    )
-                    .child(card)
-                    .child(location)
-                    .children(worktree_card.map(|card| div().pt(WORKTREE_TOP_GAP).child(card)))
-                    .when_some(missing_harness, |this, warning| {
-                        let color = ui::waiting_color(cx);
-                        this.child(
-                            h_flex()
-                                .debug_selector(|| "missing-harness".into())
-                                .pt(MESSAGE_TOP_GAP)
-                                .px(design::COLUMN_INSET)
-                                .gap(MESSAGE_ICON_GAP)
-                                .child(
-                                    Icon::new(IconName::Warning)
-                                        .size(IconSize::Medium)
-                                        .color(color),
-                                )
-                                .child(Label::new(warning).size(LabelSize::Small).color(color)),
-                        )
-                    })
-                    .when_some(error, |this, error| {
-                        let color = Color::Custom(ui::danger_color(cx));
-                        this.child(
-                            h_flex()
-                                .debug_selector(|| "start-session-error".into())
-                                .pt(MESSAGE_TOP_GAP)
-                                .px(design::COLUMN_INSET)
-                                .gap(MESSAGE_ICON_GAP)
-                                .child(
-                                    Icon::new(IconName::XCircle)
-                                        .size(IconSize::Medium)
-                                        .color(color),
-                                )
-                                .child(
-                                    div().min_w_0().child(
-                                        Label::new(error).size(LabelSize::Small).color(color),
-                                    ),
-                                )
-                                .children(local_base.map(|branch| {
-                                    div()
-                                        .flex_none()
-                                        .debug_selector(|| "use-local-base".into())
-                                        .child(
-                                            Button::new(
-                                                "use-local-base",
-                                                format!("Use local {branch}"),
-                                            )
-                                            .style(ButtonStyle::Secondary)
-                                            .color(Color::Custom(ui::strong_text(cx)))
-                                            .on_click(
-                                                cx.listener(|this, _, window, cx| {
-                                                    this.start_session_with(
-                                                        BaseFetch::UseLocal,
-                                                        window,
-                                                        cx,
-                                                    )
-                                                }),
-                                            ),
-                                        )
-                                })),
-                        )
-                    }),
+                div().px(design::COLUMN_INSET).pb(HEADING_GAP).child(
+                    Headline::new("New session")
+                        .size(HeadlineSize::XLarge)
+                        .color(Color::Custom(ui::strong_text(cx))),
+                ),
             )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(AGENTS_SPACING)
+                    .px(AGENTS_PADDING)
+                    .pb(AGENTS_GAP)
+                    .children(harness_buttons),
+            )
+            .child(card)
+            .child(location)
+            .children(worktree_card.map(|card| div().pt(WORKTREE_TOP_GAP).child(card)))
+            .when_some(missing_harness, |this, warning| {
+                let color = ui::waiting_color(cx);
+                this.child(
+                    h_flex()
+                        .debug_selector(|| "missing-harness".into())
+                        .pt(MESSAGE_TOP_GAP)
+                        .px(design::COLUMN_INSET)
+                        .gap(MESSAGE_ICON_GAP)
+                        .child(
+                            Icon::new(IconName::Warning)
+                                .size(IconSize::Medium)
+                                .color(color),
+                        )
+                        .child(Label::new(warning).size(LabelSize::Small).color(color)),
+                )
+            })
+            .when_some(error, |this, error| this.child(error));
+        placement::start_page_body(window, self.start_page_base_height.clone(), column)
     }
 }
+
+mod placement;
+mod worktree_form;
 
 #[cfg(test)]
 mod tests;
