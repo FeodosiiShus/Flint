@@ -89,6 +89,18 @@ pub fn keyword_letters(harness: Harness, text: &str) -> Vec<KeywordLetter> {
     }
 }
 
+/// Whether a message shows a keyword, when folded to its first `rows`. A row
+/// of the conversation holds at least 40 bytes, so later ones may be cut off.
+pub fn has_keyword_in_view(harness: Harness, text: &str, rows: Option<usize>) -> bool {
+    let end = rows.map_or(text.len(), |rows| {
+        let lines = text.split_inclusive('\n').take(rows);
+        lines.map(str::len).sum::<usize>().min(rows * 40)
+    });
+    keyword_letters(harness, text)
+        .iter()
+        .any(|letter| letter.range.start < end)
+}
+
 /// omp matches the exact lowercase word as prose: not inside code or markup,
 /// and not as part of an identifier, path or file name.
 fn omp_letters(text: &str) -> Vec<KeywordLetter> {

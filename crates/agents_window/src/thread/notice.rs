@@ -82,9 +82,18 @@ impl AgentThread {
                 | ThreadEntry::TurnEnd(_)
                 | ThreadEntry::Subagent(_) => false,
             });
-        if !shown {
-            self.entries.push(ThreadEntry::Notice { text, kind });
+        if shown {
+            return;
         }
+        // A status that an earlier turn already showed moves down to this one.
+        let earlier = self.entries.iter().position(|entry| {
+            matches!(entry, ThreadEntry::Notice { text: earlier, kind: NoticeKind::Info }
+                if *earlier == text)
+        });
+        if let Some(index) = earlier {
+            self.remove_entry(index);
+        }
+        self.entries.push(ThreadEntry::Notice { text, kind });
     }
 
     pub(crate) fn push_compacting_notice(&mut self) {
