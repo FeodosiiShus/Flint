@@ -2564,5 +2564,5 @@ impl Editor {
 }
 
 #[cfg(test)]
-#[path = "navigation_deep_tests.rs"]
-mod navigation_deep_tests;
+#[path = "navigation_tests.rs"]
+mod navigation_tests;
