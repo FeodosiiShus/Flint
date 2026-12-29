@@ -293,26 +293,55 @@ def assemble(repository, wanted, main):
     return members, commit, changer
 
 
+def merged_branch(repository, main):
+    """The branch of the pull request merged last that still has the workflows of main, or None."""
+    closed = repository.read("pulls?state=closed&sort=updated&direction=desc&per_page=30")
+    merged = sorted(
+        (pull for pull in closed if pull.get("merged_at")),
+        key=lambda pull: pull["merged_at"],
+        reverse=True,
+    )
+    for pull in merged:
+        source = pull["head"]["repo"]
+        if not source or source["full_name"].lower() != repository.name.lower():
+            continue
+        if not (head := repository.branch_head(pull["head"]["ref"])):
+            continue
+        if not has(head):
+            fetch(*(["--depth=1", "--filter=blob:none"] if is_shallow() else []), head)
+        if not differs(main, head, *TRAIN_WORKFLOWS):
+            return pull["head"]["ref"]
+    return None
+
+
 def start_train(repository, wanted, main):
     members, commit, changer = assemble(repository, wanted, main)
     if not members:
         return
-    for pull, _ in members:
-        if not differs(commit, pull["head"]["sha"], *TRAIN_WORKFLOWS):
-            break
-    else:
+    ref = next(
+        (
+            pull["head"]["ref"]
+            for pull, _ in members
+            if not differs(commit, pull["head"]["sha"], *TRAIN_WORKFLOWS)
+        ),
+        None,
+    )
+    # Never main: the run would let pull requests write the caches that every other one restores.
+    if not ref and not changer:
+        ref = merged_branch(repository, commit)
+    if not ref:
         take_out(
             repository,
             changer or members[0][0]["number"],
-            "no branch in the train has the workflows that it would test. Merge origin/main into "
-            "the branch, push, and wait for script/ci-watch checks",
+            "no branch has the workflows that the train would test. Merge origin/main into the "
+            "branch, push, and wait for script/ci-watch checks",
         )
         return
     pulls = " ".join(f"{m.number}@{m.head}@{m.tree}" for _, m in members)
     repository.write(
         "POST",
         f"actions/workflows/{CHECKS_WORKFLOW}/dispatches",
-        ref=pull["head"]["ref"],
+        ref=ref,
         **{"inputs[base]": main, "inputs[pulls]": pulls},
     )
     print(f"Started a train on {main[:7]} with {pulls}", flush=True)
