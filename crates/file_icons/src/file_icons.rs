@@ -325,4 +325,20 @@ mod tests {
             );
         });
     }
+
+    #[gpui::test]
+    fn test_bak_file_gets_a_backup_icon_distinct_from_the_default(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            theme::init(theme::LoadThemes::JustBase, cx);
+        });
+
+        cx.update(|cx| {
+            let backup_icon = FileIcons::get_icon(Path::new("notes.bak"), cx);
+            assert_eq!(
+                backup_icon.as_deref(),
+                Some("icons/file_icons/archive.svg"),
+                "a .bak file shows the backup icon"
+            );
+        });
+    }
 }

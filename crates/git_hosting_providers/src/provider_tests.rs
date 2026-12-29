@@ -217,6 +217,18 @@ const REMOTES: &[(&str, &str, &str, &str)] = &[
         "src",
     ),
     (
+        "chromium",
+        "https://chromium.googlesource.com/chromium/src/",
+        "",
+        "chromium/src",
+    ),
+    (
+        "chromium",
+        "https://chromium.googlesource.com/chromium/src.git/",
+        "",
+        "chromium/src",
+    ),
+    (
         "forgejo",
         "https://codeberg.org/owner/repo/src/branch/main",
         "owner",
@@ -702,6 +714,48 @@ fn trailing_slash_of_a_remote_url_is_not_part_of_the_repository_name() {
         .as_deref(),
         Some("https://bitbucket.org/owner/repo/commits/abc123")
     );
+    assert_eq!(
+        commit_permalink(&Chromium, "https://chromium.googlesource.com/chromium/src/").as_deref(),
+        Some("https://chromium.googlesource.com/chromium/src/+/abc123")
+    );
+    assert_eq!(
+        commit_permalink(
+            &Chromium,
+            "https://chromium.googlesource.com/chromium/src.git/"
+        )
+        .as_deref(),
+        Some("https://chromium.googlesource.com/chromium/src/+/abc123")
+    );
+}
+
+#[test]
+fn chromium_commit_message_links_its_review_for_a_remote_with_a_trailing_slash() {
+    let registry = Arc::new(GitHostingProviderRegistry::new());
+    registry.register_hosting_provider(Arc::new(Chromium));
+
+    for remote_url in [
+        "https://chromium.googlesource.com/chromium/src/",
+        "https://chromium.googlesource.com/chromium/src.git/",
+    ] {
+        let parsed = ParsedCommitMessage::parse(
+            "abc123".to_string(),
+            "Fix a bug\n\nReviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/3310961\n"
+                .to_string(),
+            Some(remote_url),
+            Some(registry.clone()),
+        );
+
+        assert_eq!(
+            parsed
+                .pull_request
+                .map(|pull_request| (pull_request.number, pull_request.url.to_string())),
+            Some((
+                3310961,
+                "https://chromium-review.googlesource.com/c/chromium/src/+/3310961".to_string(),
+            )),
+            "{remote_url}"
+        );
+    }
 }
 
 #[test]
