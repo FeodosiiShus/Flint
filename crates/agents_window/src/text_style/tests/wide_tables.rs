@@ -157,3 +157,36 @@ fn short_columns_follow_their_content(cx: &mut TestAppContext) {
         "the description column follows its content and is wider than the short file column: {first:?} vs {second:?}"
     );
 }
+
+#[gpui::test]
+fn narrow_prose_table_wraps_into_the_column(cx: &mut TestAppContext) {
+    let source = "| Code | Description |\n\
+                  | --- | --- |\n\
+                  | `add` | Adds two numbers together and returns the sum of them |\n\
+                  | `subtract` | Takes one number away from another and returns what remains |\n\n\
+                  After the table.";
+    let markdown = answer(cx, source);
+    let view = show_table_answer(markdown, NARROW_ANSWER_WIDTH, cx);
+
+    let column = selector_bounds(view, "wide-table-column");
+    let table = selector_bounds(view, "markdown_table");
+    let last_header = selector_bounds(view, "markdown_table_header_cell_1");
+    let last_row = selector_bounds(view, "markdown_table_cell_0_1");
+
+    assert!(
+        table.right() <= column.right() + px(1.),
+        "the table fits the narrow column: {table:?} in {column:?}"
+    );
+    assert!(
+        last_header.right() <= column.right() + px(1.),
+        "the last header column is visible: {last_header:?} in {column:?}"
+    );
+    assert!(
+        last_row.right() <= column.right() + px(1.),
+        "the last column is visible: {last_row:?} in {column:?}"
+    );
+    assert!(
+        last_row.size.height > px(35.),
+        "the description wraps instead of being cut off: {last_row:?}"
+    );
+}
