@@ -325,4 +325,21 @@ mod tests {
             );
         });
     }
+
+    #[gpui::test]
+    fn test_bak_file_gets_a_backup_icon_distinct_from_the_default(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            theme::init(theme::LoadThemes::JustBase, cx);
+        });
+
+        cx.update(|cx| {
+            let default_icon = FileIcons::get_icon(Path::new("notes.unknown"), cx);
+            let backup_icon = FileIcons::get_icon(Path::new("notes.bak"), cx);
+            assert!(backup_icon.is_some(), "a .bak file resolves to an icon");
+            assert_ne!(
+                backup_icon, default_icon,
+                "a .bak file shows the backup icon instead of the default file icon"
+            );
+        });
+    }
 }

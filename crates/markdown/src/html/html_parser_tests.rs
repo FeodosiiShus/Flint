@@ -133,6 +133,27 @@ fn a_list_numbers_its_ordered_items_and_ignores_other_children() {
 }
 
 #[test]
+fn an_ordered_list_numbers_only_its_items_when_other_children_precede_them() {
+    let parsed = elements("<ol>\n  <p>Steps:</p>\n  <li>one</li>\n  <li>two</li>\n</ol>");
+    let [ParsedHtmlElement::List(list)] = parsed.as_slice() else {
+        panic!("expected a list: {parsed:?}");
+    };
+    let types: Vec<_> = list
+        .items
+        .iter()
+        .map(|item| item.item_type.clone())
+        .collect();
+    assert!(list.ordered);
+    assert_eq!(
+        types,
+        [
+            ParsedHtmlListItemType::Ordered(1),
+            ParsedHtmlListItemType::Ordered(2)
+        ]
+    );
+}
+
+#[test]
 fn a_table_keeps_its_caption_and_ignores_invalid_spans() {
     let parsed = elements(
         "<table><caption>Title</caption><tbody>\
