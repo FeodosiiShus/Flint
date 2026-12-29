@@ -43,7 +43,10 @@ async fn a_relative_link_opens_the_file_next_to_the_document(cx: &mut TestAppCon
         .await;
     cx.update(|cx| {
         open_paths(
-            &[PathBuf::from(path!("/dir/note.md"))],
+            &[
+                PathBuf::from(path!("/dir")),
+                PathBuf::from(path!("/dir/note.md")),
+            ],
             app_state.clone(),
             workspace::OpenOptions::default(),
             cx,
