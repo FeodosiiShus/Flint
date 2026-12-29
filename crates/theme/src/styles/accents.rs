@@ -66,3 +66,20 @@ impl AccentColors {
         self.0[index as usize % self.0.len()]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accent_colors_repeat_after_the_last_one() {
+        let accents = AccentColors::dark();
+        for (index, expected) in [(0, 0), (12, 12), (13, 0), (27, 1)] {
+            assert_eq!(
+                accents.color_for_index(index),
+                accents.0[expected],
+                "index {index}"
+            );
+        }
+    }
+}

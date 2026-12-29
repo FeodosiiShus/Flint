@@ -672,4 +672,17 @@ mod tests {
         assert_eq!(colors.background, Some(gpui::rgb(0xff00ff).into()));
         assert_eq!(colors.text, Some(gpui::rgb(0xff0000).into()));
     }
+
+    #[test]
+    fn code_lens_color_falls_back_to_muted_text() {
+        let mut colors = ThemeColors::dark();
+        colors.text_muted = gpui::rgb(0x00ff00).into();
+        for explicit in [None, Some(Hsla::from(gpui::rgb(0xff00ff)))] {
+            colors.editor_code_lens_foreground = explicit;
+            assert_eq!(
+                colors.color(ThemeColorField::EditorCodeLensForeground),
+                explicit.unwrap_or(colors.text_muted)
+            );
+        }
+    }
 }

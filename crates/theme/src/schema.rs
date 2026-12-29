@@ -28,3 +28,43 @@ pub fn try_parse_color(color: &str) -> anyhow::Result<Hsla> {
 
     Ok(hsla)
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::Rgba;
+
+    use super::*;
+
+    #[test]
+    fn hex_colors_are_parsed() {
+        for (input, expected) in [
+            ("#f00", 0xff0000ff_u32),
+            ("#f008", 0xff000088),
+            ("#336699", 0x336699ff),
+            ("#33669980", 0x33669980),
+            ("#AbCdEf", 0xabcdefff),
+            (" \t#00ff00\n", 0x00ff00ff),
+        ] {
+            let parsed = try_parse_color(input).expect(input);
+            assert_eq!(u32::from(Rgba::from(parsed)), expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn other_color_notations_are_rejected() {
+        for input in [
+            "",
+            "#",
+            "336699",
+            "#12",
+            "#12345",
+            "#1234567",
+            "#gggggg",
+            "#１２３４５６",
+            "red",
+            "rgb(255, 0, 0)",
+        ] {
+            assert!(try_parse_color(input).is_err(), "{input:?}");
+        }
+    }
+}

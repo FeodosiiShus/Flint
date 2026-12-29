@@ -372,3 +372,58 @@ pub(crate) fn zed_default_dark() -> Theme {
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_status_color_without_a_background_gets_a_translucent_one() {
+        let color = hsla(0.4, 0.7, 0.5, 1.);
+        let explicit = hsla(0.1, 0.2, 0.3, 1.);
+        let mut status = StatusColorsRefinement {
+            deleted: Some(color),
+            created: Some(color),
+            modified: Some(color),
+            conflict: Some(color),
+            error: Some(color),
+            hidden: Some(color),
+            warning: Some(color),
+            created_background: Some(explicit),
+            ..Default::default()
+        };
+
+        apply_status_color_defaults(&mut status);
+
+        let translucent = Some(color.opacity(0.25));
+        assert_eq!(status.deleted_background, translucent);
+        assert_eq!(status.modified_background, translucent);
+        assert_eq!(status.conflict_background, translucent);
+        assert_eq!(status.error_background, translucent);
+        assert_eq!(status.hidden_background, translucent);
+        assert_eq!(status.created_background, Some(explicit));
+        assert_eq!(status.warning_background, None);
+    }
+
+    #[test]
+    fn the_selection_background_defaults_to_a_translucent_local_selection() {
+        let explicit = hsla(0.1, 0.2, 0.3, 1.);
+        for (local_alpha, background, expected_alpha) in [
+            (1.0, None, 0.25),
+            (0.4, None, 0.4),
+            (1.0, Some(explicit), 1.0),
+        ] {
+            let mut players = PlayerColors::dark();
+            players.0[0].selection = hsla(0.3, 0.5, 0.5, local_alpha);
+            let mut colors = ThemeColorsRefinement {
+                element_selection_background: background,
+                ..Default::default()
+            };
+
+            apply_theme_color_defaults(&mut colors, &players);
+
+            let expected = background.unwrap_or(hsla(0.3, 0.5, 0.5, expected_alpha));
+            assert_eq!(colors.element_selection_background, Some(expected));
+        }
+    }
+}

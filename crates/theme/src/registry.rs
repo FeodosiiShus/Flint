@@ -329,3 +329,181 @@ impl Default for ThemeRegistry {
         Self::new(Box::new(()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{DirectoryIconsContent, IconDefinitionContent, IconThemeContent, fallback_themes};
+
+    use super::*;
+
+    fn theme(name: &str, appearance: Appearance) -> Theme {
+        let mut theme = fallback_themes::zed_default_dark();
+        theme.name = name.to_string().into();
+        theme.appearance = appearance;
+        theme
+    }
+
+    fn icon_family(themes: Vec<IconThemeContent>) -> IconThemeFamilyContent {
+        IconThemeFamilyContent {
+            name: "Family".into(),
+            author: "Author".into(),
+            themes,
+        }
+    }
+
+    fn icon_theme(name: &str, appearance: AppearanceContent) -> IconThemeContent {
+        IconThemeContent {
+            name: name.into(),
+            appearance,
+            directory_icons: DirectoryIconsContent::default(),
+            named_directory_icons: Default::default(),
+            chevron_icons: Default::default(),
+            file_stems: Default::default(),
+            file_suffixes: Default::default(),
+            file_icons: Default::default(),
+        }
+    }
+
+    #[test]
+    fn themes_are_listed_replaced_and_removed_by_name() {
+        let registry = ThemeRegistry::default();
+        registry.clear();
+        registry.insert_themes([
+            theme("Zulu", Appearance::Light),
+            theme("Alpha", Appearance::Dark),
+        ]);
+        registry.insert_themes([theme("Zulu", Appearance::Dark)]);
+
+        assert_eq!(registry.list_names(), ["Alpha", "Zulu"]);
+        let mut listed = registry
+            .list()
+            .into_iter()
+            .map(|meta| (meta.name, meta.appearance))
+            .collect::<Vec<_>>();
+        listed.sort_by(|left, right| left.0.cmp(&right.0));
+        assert_eq!(
+            listed,
+            [
+                ("Alpha".into(), Appearance::Dark),
+                ("Zulu".into(), Appearance::Dark)
+            ]
+        );
+
+        registry.remove_user_themes(&["Alpha".into()]);
+        assert_eq!(registry.list_names(), ["Zulu"]);
+        assert_eq!(
+            registry.get("Alpha").err().map(|error| error.to_string()),
+            Some("theme not found: Alpha".to_string())
+        );
+    }
+
+    #[test]
+    fn clearing_themes_keeps_the_icon_themes() {
+        let registry = ThemeRegistry::default();
+        assert!(registry.get(crate::DEFAULT_DARK_THEME).is_ok());
+
+        registry.clear();
+
+        assert!(registry.list_names().is_empty());
+        assert!(registry.default_icon_theme().is_ok());
+    }
+
+    #[test]
+    fn extensions_count_as_loaded_once_they_say_so() {
+        let registry = ThemeRegistry::default();
+        assert!(!registry.extensions_loaded());
+        registry.set_extensions_loaded();
+        assert!(registry.extensions_loaded());
+    }
+
+    #[test]
+    fn a_loaded_icon_theme_resolves_its_paths_and_keeps_the_default_icons() {
+        let registry = ThemeRegistry::default();
+        let mut content = icon_theme("Custom", AppearanceContent::Light);
+        content.directory_icons.collapsed = Some("folder.svg".into());
+        content.chevron_icons.expanded = Some("down.svg".into());
+        content.named_directory_icons.insert(
+            "src".into(),
+            DirectoryIconsContent {
+                collapsed: None,
+                expanded: Some("src.svg".into()),
+            },
+        );
+        content.file_stems.insert("Makefile".into(), "make".into());
+        content.file_suffixes.insert("rs".into(), "ferris".into());
+        content.file_icons.insert(
+            "make".into(),
+            IconDefinitionContent {
+                path: "make.svg".into(),
+            },
+        );
+
+        registry
+            .load_icon_theme(icon_family(vec![content]), Path::new("/icons"))
+            .expect("icon theme loads");
+
+        let loaded = registry.get_icon_theme("Custom").expect("loaded theme");
+        let resolved = |name: &str| Some(SharedString::from(format!("/icons/{name}")));
+        assert_eq!(loaded.appearance, Appearance::Light);
+        assert_eq!(loaded.directory_icons.collapsed, resolved("folder.svg"));
+        assert_eq!(loaded.chevron_icons.expanded, resolved("down.svg"));
+        assert_eq!(
+            loaded.named_directory_icons["src"].expanded,
+            resolved("src.svg")
+        );
+        assert_eq!(
+            loaded.file_icons.get("make").map(|icon| icon.path.clone()),
+            resolved("make.svg")
+        );
+        assert_eq!(loaded.file_stems["Makefile"], "make");
+        assert_eq!(loaded.file_suffixes["rs"], "ferris");
+
+        let default = default_icon_theme();
+        assert_eq!(loaded.file_suffixes["md"], default.file_suffixes["md"]);
+        assert_eq!(
+            loaded.file_stems["Dockerfile"],
+            default.file_stems["Dockerfile"]
+        );
+        assert!(loaded.named_directory_icons.contains_key(".github"));
+    }
+
+    #[test]
+    fn icon_themes_are_replaced_and_removed_by_name() {
+        let registry = ThemeRegistry::default();
+        for appearance in [AppearanceContent::Light, AppearanceContent::Dark] {
+            let content = vec![
+                icon_theme("Replaced", appearance),
+                icon_theme("Dropped", appearance),
+            ];
+            registry
+                .load_icon_theme(icon_family(content), Path::new("/icons"))
+                .expect("icon themes load");
+        }
+
+        registry.remove_icon_themes(&["Dropped".into()]);
+
+        let mut listed = registry
+            .list_icon_themes()
+            .into_iter()
+            .map(|meta| (meta.name.to_string(), meta.appearance))
+            .collect::<Vec<_>>();
+        listed.sort_by(|left, right| left.0.cmp(&right.0));
+        assert_eq!(
+            listed,
+            [
+                ("Replaced".to_string(), Appearance::Dark),
+                (
+                    crate::DEFAULT_ICON_THEME_NAME.to_string(),
+                    default_icon_theme().appearance
+                )
+            ]
+        );
+        assert_eq!(
+            registry
+                .get_icon_theme("Dropped")
+                .err()
+                .map(|error| error.to_string()),
+            Some("icon theme not found: Dropped".to_string())
+        );
+    }
+}
