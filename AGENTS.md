@@ -7,14 +7,14 @@ Flint is a macOS-only fork of the Zed editor, written in Rust on the GPUI framew
 Every change goes this way, on a Mac and in a cloud session. The `ship-change` skill has the commands. CI and GitHub do the waiting, not you.
 
 1. Write the test first, from the report, and commit it alone. See it fail once for the reported reason (for new behavior: because it is missing). Write the code while the test runs and the subagent `test-checker` looks at it.
-2. Push when the change is complete, and open a normal pull request, never a draft. Don't run the test suites on this machine: compile at most the crate you edit.
+2. Push when the change is complete, and open a normal pull request, never a draft. Don't run the test suites on this machine: compile at most the crate you edit, and the app only to look at a visual change.
 3. Turn on auto-merge in the same step, without asking. GitHub merges the pull request as soon as "Checks result" is green. Don't merge `main` into the branch because it moved.
 4. Go on with other work, or end your turn. If a check fails, fix everything that is known to be wrong and push once. Auto-merge stays on.
 5. If the app changed, publish it once from `main`, when everything planned is merged: `script/publish-mac` on a Mac, the workflow "Build macOS" everywhere else. No macOS builds of single pull requests. Only the last pull request before that raises `version` and runs `loq tighten`.
 6. Don't call a version published before checking the file that people download: its program contains the commit of the release, and its screenshots show the change. If the file is wrong, tell the user at once and publish a corrected version before any other work.
 
 - A pull request that conflicts with `main` gets no checks: merge `origin/main` into the branch and push.
-- Performance and memory are measured by a workflow of their own, "Performance". Never wait for it, neither before a merge nor after it: once the pull request is merged, the task is done and the next one starts. If you hear that it is red, finish what you are doing and then fix the slowdown, or tell the user if it is intended.
+- Performance and memory are measured by a workflow of their own, "Performance". Never wait for it, neither before a merge nor after it: once the pull request is merged, that change is done and the next one starts. If you hear that it is red, finish what you are doing and then fix the slowdown, or tell the user if it is intended.
 - CI has to stay fast. A pull request compiles only what differs from the build of `main` that `warm-cache.yml` saves. If a job compiles crates that nothing changed, find out why; don't split it over more machines or raise its time limit.
 - A change of `rust-toolchain.toml`, `.cargo/config.toml` or `.github/actions/setup-rust/cargo-config.toml` makes every pull request compile everything until `warm-cache.yml` has finished on `main`. Make it a pull request of its own.
 - A test must not pass only because the code is slow. Where an animation runs on the real clock or a git command of the app is still running, wait for its end instead of a fixed time.
@@ -42,7 +42,7 @@ If a script checks code or needs tests of its own, you most likely skipped a ste
 - Put these variables, and `CARGO_TARGET_DIR`, in front of the one command that needs them. Never `export` them: they stay in the shell and change every later build. 1.44.0 and 1.45.0 were released with the program of 1.35.0 because of that.
 - Feature unification hides missing feature declarations. After editing features or dependencies in a `Cargo.toml`, also run `cargo check -p <crate> --tests` without the prefix, and `cargo update --workspace --offline` to refresh `Cargo.lock`.
 - Always pass `-p` or `--workspace`: at the repository root bare cargo commands select only `zed`.
-- `cargo check -p <crate>` doesn't check the crates that depend on it. After changing a public API also run `cargo check -p zed`, or `--workspace --all-targets`.
+- `cargo check -p <crate>` doesn't check the crates that depend on it. After changing a public API, search for its uses and adapt them. CI compiles the crates that depend on it, so don't do that here.
 - CI (`.github/workflows/checks.yml`) runs for pull requests or by hand, only on Ubuntu, and never on pushes to `main`. Clippy checks the code for macOS there too. It skips checks whose inputs are the same as on `main` or already passed in the same pull request. `script/ci-plan` works out the inputs; a file that a crate reads from outside its own folder has to be listed there.
 
 # Limits for code

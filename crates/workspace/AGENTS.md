@@ -42,7 +42,7 @@ All keys stay. The menu of a former bar icon (move to another side, hide) is on 
 
 The user requires that the design costs no speed and that nothing flickers.
 
-- No scenario of "Performance" is more than 3 % slower than on `main`, and the numbers in `crates/performance_checks/tests/frames.rs` don't grow.
+- No scenario of the workflow "Performance" is more than 3 % slower than on `main`, and the numbers in `crates/performance_checks/tests/frames.rs` don't grow. The workflow reports that by itself after a push; don't wait for it.
 - Every opening, closing and switching has a test that it is done in one frame, such as `left_tool_windows_open_and_close_in_one_frame` in `crates/zed/src/zed/design_tests.rs`.
 - No measuring, allocating or reading of settings per frame beyond what `main` does, and no extra blurs or layers. `cx.notify` only on a real change of state.
 - Hover changes no size and moves no neighbour. Buttons that show on hover keep their place from the start; the close cross of a tab is the exception, it lies over the name.

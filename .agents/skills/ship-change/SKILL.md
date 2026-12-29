@@ -12,7 +12,7 @@ description: >-
 
 Your part is finished when the change is pushed, its pull request is open and auto-merge is on. GitHub merges it when the checks are green. If they fail, you fix that and push again. The app is published once for all planned changes, see step 3. Don't ask in between.
 
-The test suites run in GitHub Actions, never on this machine, whether that is a Mac or a cloud container. The most to run here is a compile check of the crate you edit, `cargo check -p <crate> --tests` with the prefix from `AGENTS.md`, and the one test of step 1.
+The test suites run in GitHub Actions, never on this machine, whether that is a Mac or a cloud container. The most to run here is a compile check of the crate you edit, `cargo check -p <crate> --tests` with the prefix from `AGENTS.md`, the one test of step 1, and for a visual change the app (`ui-check` skill).
 
 ## 1. Test, then code
 
@@ -55,7 +55,7 @@ gh run list --workflow checks.yml --branch <branch> --limit 1
 gh run watch <run id> --exit-status
 ```
 
-Once the pull request is merged, the task is done. Nothing that still runs for it, such as "Performance" or "Mutants", is a reason to wait or to come back.
+Once the pull request is merged, that change is done. Nothing that still runs for it, such as "Performance" or "Mutants", is a reason to wait or to come back.
 
 When a check fails:
 
@@ -88,7 +88,7 @@ gh run watch <run id> --exit-status
 - If a build or a test fails, nothing is published. Fix it in a new pull request, starting at step 1.
 - If only the upload failed, run `script/publish-mac` again, or re-run the failed job in GitHub Actions. Both reuse the DMG that was already tested.
 
-Then check the file that people download. The last command has to print 1 or more:
+Then check the file that people download. The last command has to print 1 or more. On a Mac:
 
 ```sh
 folder="$(mktemp -d)"
@@ -97,8 +97,19 @@ hdiutil attach -nobrowse -readonly -mountpoint "$folder/image" "$folder/Flint-aa
 grep -caF "$(gh release view <tag> --json targetCommitish --jq .targetCommitish)" "$folder/image/Flint.app/Contents/MacOS/flint"
 ```
 
+In a cloud session, where `gh release` and `hdiutil` don't work:
+
+```sh
+folder="$(mktemp -d)"
+releases=repos/FeodosiiShus/Flint/releases
+file="$(gh api "$releases/tags/<tag>" --jq '.assets[] | select(.name == "Flint-aarch64.dmg").id')"
+gh api -H "Accept: application/octet-stream" "$releases/assets/$file" > "$folder/Flint-aarch64.dmg"
+7z x -y -o"$folder" "$folder/Flint-aarch64.dmg" Flint.app/Contents/MacOS/flint
+grep -caF "$(gh api "$releases/tags/<tag>" --jq .target_commitish)" "$folder/Flint.app/Contents/MacOS/flint"
+```
+
 - `cli --version` and the version in Finder prove nothing: they come from `Info.plist`, which is right even around an old program.
-- Look at the screenshots in `target/aarch64-apple-darwin/release/app-test` of the publish worktree, and compare them with what this version changed.
+- Look at the screenshots and compare them with what this version changed. `script/publish-mac` leaves them in `target/aarch64-apple-darwin/release/app-test` of the publish worktree, "Build macOS" in the artifact `flint-macos-screenshots`: `gh run download <run id> --name flint-macos-screenshots --dir "$folder"`. If the network of a cloud session doesn't allow the download, give the user the link of the run and say that nobody has looked at them yet.
 - Publishing doesn't update any Mac. Give the user the install command from the end of the output, and say that Flint has to be closed first.
 - If the file is wrong, tell the user which versions are affected. GitHub doesn't let anyone replace the file of a published release, so raise the version and publish again.
 
