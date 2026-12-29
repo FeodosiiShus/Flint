@@ -262,7 +262,7 @@ async fn every_kind_of_change_is_listed_as_in_the_editor(cx: &mut TestAppContext
     checkout.write("picture.bin", &[0, 9, 9, 9]);
     checkout.write("folder/\u{fc}ber.txt", b"two\n");
     checkout.write("untracked.txt", b"untracked\n");
-    checkout.write("untracked folder/deep/file.txt", b"one\n");
+    checkout.write("untracked folder/deep/file.txt", b"deep\n");
     checkout.write("empty.txt", b"");
     checkout.write("intended.txt", b"intended\n");
     git(&checkout.root, &["add", "--intent-to-add", "intended.txt"]);

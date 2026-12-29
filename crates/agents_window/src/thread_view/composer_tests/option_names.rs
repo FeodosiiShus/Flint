@@ -182,13 +182,13 @@ async fn a_squeezed_effort_menu_is_not_left_as_an_ellipsis(cx: &mut TestAppConte
         narrow_composer < wide_composer,
         "the changes panel takes room from the composer: {narrow_composer:?} against {wide_composer:?}"
     );
-    let effort = assert_bounds(cx, "thread-option-effort");
+    let effort = assert_bounds(cx, "thread-option-reasoning_effort");
     assert!(
         effort.size.width <= px(40.),
         "the squeezed effort menu is a compact icon, not a cut value: {effort:?}"
     );
     assert_trigger_named(cx, "Reasoning", "Default");
-    super::view_tests::open_popover(cx, "thread-option-effort");
+    super::view_tests::open_popover(cx, "thread-option-reasoning_effort");
     assert_bounds(cx, "MENU_ITEM-Default");
 }
 
@@ -215,13 +215,13 @@ async fn effort_compacts_when_fixed_controls_and_context_ring_take_room(cx: &mut
     cx.run_until_parked();
     draw(cx);
     draw(cx);
-    let effort = assert_bounds(cx, "thread-option-effort");
+    let effort = assert_bounds(cx, "thread-option-reasoning_effort");
     assert!(
         effort.size.width <= px(40.),
         "with plus, context ring, send and spacer taking room, effort is compact: {effort:?}"
     );
     assert_trigger_named(cx, "Effort", "Default");
-    super::view_tests::open_popover(cx, "thread-option-effort");
+    super::view_tests::open_popover(cx, "thread-option-reasoning_effort");
     assert_bounds(cx, "MENU_ITEM-Default");
 }
 

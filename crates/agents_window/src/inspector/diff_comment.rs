@@ -81,6 +81,7 @@ struct CommentGroup {
 }
 
 /// Which text the line numbers of a comment count in.
+#[derive(PartialEq)]
 enum LineVersion {
     New,
     Removed,
@@ -143,7 +144,7 @@ fn selected_groups(
     cx: &App,
 ) -> Vec<CommentGroup> {
     let range = editor.selections.newest::<Point>(snapshot).range();
-    snapshot
+    let regions = snapshot
         .buffer_snapshot()
         .range_to_buffer_ranges_with_deleted_hunks(range)
         .filter_map(|(buffer, range, deleted_anchor)| {
@@ -161,8 +162,29 @@ fn selected_groups(
                 text,
                 version: LineVersion::of(buffer, deleted_anchor.is_some(), view, cx),
             })
-        })
-        .collect()
+        });
+    joined_groups(regions)
+}
+
+/// A changed line and the unchanged line after it are regions of their own in the diff, but
+/// one piece of the file.
+fn joined_groups(regions: impl Iterator<Item = CommentGroup>) -> Vec<CommentGroup> {
+    let mut groups: Vec<CommentGroup> = Vec::new();
+    for region in regions {
+        match groups.last_mut() {
+            Some(group)
+                if group.path == region.path
+                    && group.version == region.version
+                    && group.last_line + 1 == region.first_line =>
+            {
+                group.last_line = region.last_line;
+                group.text.push('\n');
+                group.text.push_str(&region.text);
+            }
+            _ => groups.push(region),
+        }
+    }
+    groups
 }
 
 fn buffer_lines(buffer: &BufferSnapshot, start: Point, end: Point) -> (u32, u32, String) {

@@ -625,6 +625,7 @@ impl AgentsWindow {
             .clone()
             .filter(|_| self.checkout_mode == CheckoutMode::NewWorktree);
         let error = placement::visible_start_error(self.error.clone(), worktree_form.as_ref(), cx);
+        self.start_page_placement.reveal_new_error(error.as_ref());
         let local_base = self
             .failed_fetch
             .as_ref()
@@ -781,7 +782,7 @@ impl AgentsWindow {
                 )
             })
             .when_some(error, |this, error| this.child(error));
-        placement::start_page_body(self.start_page_placement.clone(), column)
+        placement::start_page_body(&self.start_page_placement, column)
     }
 }
 

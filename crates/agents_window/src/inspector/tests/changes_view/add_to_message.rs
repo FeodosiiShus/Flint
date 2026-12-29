@@ -47,7 +47,7 @@ async fn open_diff_with_message_field_files(
     window.cx.update(|_, cx| {
         let mut settings = editor::EditorSettings::get_global(cx).clone();
         settings.diff_view_style = style;
-        settings.minimum_split_diff_width = 100.;
+        settings.minimum_split_diff_width = 1.;
         editor::EditorSettings::override_global(settings, cx);
     });
     let app_state = window.app_state.clone();

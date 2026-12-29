@@ -1,7 +1,10 @@
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use git_ui_core::worktree_dialog::NewWorktreeForm;
-use gpui::{App, Div, Entity, Pixels, Window};
+use gpui::{App, Div, Entity, Pixels, ScrollHandle, Window};
 use ui::Button;
 
 use super::*;
@@ -9,10 +12,31 @@ use crate::BaseFetch;
 
 const BASE_CHILDREN: usize = 4;
 
+#[derive(Default)]
+pub(crate) struct StartPagePlacement {
+    anchor: Rc<Cell<StartPageAnchor>>,
+    scroll: ScrollHandle,
+    shown_error: RefCell<Option<SharedString>>,
+}
+
 #[derive(Clone, Copy, Default)]
-pub(crate) struct StartPageAnchor {
+struct StartPageAnchor {
     base_height: Option<Pixels>,
     top: Option<Pixels>,
+}
+
+impl StartPagePlacement {
+    /// The page stays where it is when something is added below, so a new error can lie
+    /// below the edge of the window.
+    pub(super) fn reveal_new_error(&self, error: Option<&SharedString>) {
+        if self.shown_error.borrow().as_ref() == error {
+            return;
+        }
+        self.shown_error.replace(error.cloned());
+        if error.is_some() {
+            self.scroll.scroll_to_bottom();
+        }
+    }
 }
 
 pub(super) fn visible_start_error(
@@ -30,7 +54,8 @@ pub(super) fn visible_start_error(
     })
 }
 
-pub(super) fn start_page_body(anchor: Rc<Cell<StartPageAnchor>>, column: Div) -> Div {
+pub(super) fn start_page_body(placement: &StartPagePlacement, column: Div) -> Div {
+    let anchor = placement.anchor.clone();
     let base_anchor = anchor.clone();
     let column = column.on_children_prepainted(move |bounds, _, _| {
         let Some(top) = bounds.first().map(|bounds| bounds.top()) else {
@@ -63,6 +88,7 @@ pub(super) fn start_page_body(anchor: Rc<Cell<StartPageAnchor>>, column: Div) ->
         .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
         .size_full()
         .overflow_y_scroll()
+        .track_scroll(&placement.scroll)
         .items_center()
         .px(design::COLUMN_MARGIN)
         .child(column);

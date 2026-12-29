@@ -677,6 +677,8 @@ async fn tool_rows_after_a_move_open_the_worktree(cx: &mut TestAppContext) {
     checkout.settle();
     enter_worktree(&mut checkout, id);
     initialize_for_opening(&mut checkout);
+    // Two steps in a row are one line that only counts them, so an answer separates them.
+    push_answer(&mut checkout, id, "Reading the notes.");
     checkout.agent().update(
         "s",
         json!({"sessionUpdate": "tool_call", "toolCallId": "read",
