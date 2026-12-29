@@ -193,7 +193,7 @@ async fn a_folder_that_becomes_a_repository_shows_its_own_changes(cx: &mut TestA
 }
 
 #[gpui::test]
-async fn git_in_a_folder_without_a_repository_clears_the_review_after_a_commit(
+async fn git_initialized_below_an_outer_repository_replaces_its_files_in_the_review(
     cx: &mut TestAppContext,
 ) {
     let fixture = Fixture::new();
@@ -205,6 +205,7 @@ async fn git_in_a_folder_without_a_repository_clears_the_review_after_a_commit(
     std::fs::write(&readme, "# Flint regression workspace\n").expect("the file is written");
     std::fs::write(&notes, "A short note.\n").expect("the file is written");
     std::fs::write(&app, "export const greet = 1\n").expect("the file is written");
+    git(&fixture.app, &["add", "workspace"]);
     let mut test = session_in(&workspace, cx).await;
     test.expect_changes(&[&readme, &notes, &app]).await;
 
