@@ -288,9 +288,21 @@ class MergeTest(unittest.TestCase):
             "head": {"sha": NEW, "ref": "topic"},
         }
         merges = []
+        self.joined, self.waited = [], []
+
+        def wait(repository, number, commit):
+            self.waited.append((number, commit))
+            return ci_watch.Merge.REFUSED
 
         def github(*arguments):
             path = next(argument for argument in arguments if argument.startswith("repos/"))
+            if path.endswith("/issues/5/labels"):
+                self.joined.append(arguments)
+                return "[]"
+            if path.endswith("/pulls?state=open&per_page=100"):
+                return json.dumps(main.get("queue", []))
+            if path.endswith("/files?per_page=100"):
+                return json.dumps([{"filename": name} for name in main.get("files", ["a.rs"])])
             if path.endswith("/merge"):
                 merges.append(arguments)
                 return json.dumps({"sha": "c" * 40})
@@ -320,7 +332,10 @@ class MergeTest(unittest.TestCase):
                 found = [run_ for run_ in runs if run_["event"] == "pull_request"]
             return json.dumps({"workflow_runs": found})
 
-        with mock.patch.object(ci_watch, "checks_to_repeat", repeat):
+        with (
+            mock.patch.object(ci_watch, "checks_to_repeat", repeat),
+            mock.patch.object(ci_watch.merge_train, "wait", wait),
+        ):
             self.result, output = watch(lambda repository: repository.merge(5), github)
         self.assertEqual(self.result is ci_watch.Merge.REFUSED, not merges)
         return bool(merges), merges, output
@@ -380,8 +395,27 @@ class MergeTest(unittest.TestCase):
         self.assertFalse(merged)
         self.assertEqual(merges, [])
         self.assertEqual(self.compared, [(OLD, NEW, MAIN)])
-        self.assertIn("To repeat: clippy, tests of ui.", output)
-        self.assertIn("the next one to be merged, merge origin/main", output)
+        self.assertIn("joins the merge queue", output)
+        self.assertIn("To repeat: clippy, tests of ui", output)
+        self.assertEqual(self.waited, [(5, NEW)])
+        self.assertIn("labels[]=merge-queue", self.joined[0])
+
+    def test_waits_behind_those_that_are_queued_already(self):
+        green = run("completed", "success", commit=NEW)
+        queued = [{"number": 8, "labels": [{"name": "merge-queue"}]}]
+        merged, _, output = self.merge(green, queue=queued)
+        self.assertFalse(merged)
+        self.assertIn("others wait in the queue", output)
+        self.assertEqual(self.waited, [(5, NEW)])
+
+    def test_a_change_of_a_workflow_can_not_be_part_of_a_train(self):
+        green = run("completed", "success", commit=NEW)
+        merged, _, output = self.merge(
+            green, tested=OLD, repeat=["clippy"], files=[".github/workflows/checks.yml"]
+        )
+        self.assertFalse(merged)
+        self.assertEqual(self.waited, [])
+        self.assertIn("Merge origin/main into the branch", output)
 
     def test_merges_when_main_moved_without_changing_an_input(self):
         green = run("completed", "success", commit=NEW)
@@ -462,6 +496,7 @@ class MergeTest(unittest.TestCase):
             self.assertFalse(merged)
             self.assertEqual(merges, [])
             self.assertIn("can't be compared", output)
+            self.assertEqual(self.waited, [(5, NEW)])
 
     def test_compares_again_when_main_moves_before_the_merge(self):
         green = run("completed", "success", commit=NEW)
