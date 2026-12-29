@@ -27,6 +27,7 @@ impl Inspector {
                 removed: computed.removed,
                 version: *version,
                 state: computed.state,
+                renamed_from: computed.renamed_from.clone(),
             })
             .collect()
     }

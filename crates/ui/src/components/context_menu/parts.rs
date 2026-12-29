@@ -31,6 +31,14 @@ pub(super) fn entry_label(
         .into_any_element()
 }
 
+pub(super) fn detail_label(detail: SharedString) -> Label {
+    Label::new(detail)
+        .size(LabelSize::Small)
+        .color(Color::Placeholder)
+        .truncate()
+        .flex_1()
+}
+
 pub(super) fn empty_menu_row() -> ListItem {
     ListItem::new("no-items")
         .inset(true)

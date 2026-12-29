@@ -1,6 +1,6 @@
 //! Messages that wait for the running turn to end, in the order they go out.
 
-use std::{collections::VecDeque, sync::Arc};
+use std::{collections::VecDeque, ops::Deref, sync::Arc};
 
 use gpui::{Context, Image, SharedString};
 
@@ -9,11 +9,31 @@ use super::{AgentThread, ThreadEntry, ThreadStatus, activity::Loading};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct QueuedMessageId(pub(crate) usize);
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct NamedImage {
+    pub image: Arc<Image>,
+    pub name: Option<SharedString>,
+}
+
+impl NamedImage {
+    pub fn new(image: Arc<Image>) -> Self {
+        Self { image, name: None }
+    }
+}
+
+impl Deref for NamedImage {
+    type Target = Image;
+
+    fn deref(&self) -> &Image {
+        &self.image
+    }
+}
+
 /// A message and the images that go with it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UserMessage {
     pub text: SharedString,
-    pub images: Vec<Arc<Image>>,
+    pub images: Vec<NamedImage>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -184,6 +204,12 @@ impl MessageQueue {
 }
 
 impl AgentThread {
+    pub(crate) fn attach_pictures(&mut self, images: Vec<NamedImage>) {
+        if self.may_accept_images() {
+            self.pending_images.extend(images);
+        }
+    }
+
     /// The messages that wait to be sent. None of them is in the transcript.
     pub fn queue(&self) -> &MessageQueue {
         &self.queue

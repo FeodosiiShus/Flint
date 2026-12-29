@@ -391,7 +391,7 @@ async fn a_repeated_remote_control_notice_in_a_running_claude_session_is_shown_o
 }
 
 #[gpui::test]
-async fn a_status_notice_repeats_in_a_later_claude_turn(cx: &mut TestAppContext) {
+async fn a_status_notice_moves_to_a_later_claude_turn(cx: &mut TestAppContext) {
     let app_state = app(cx).await;
     let launcher = claude_launcher_with_remote_control(RemoteControlScript {
         on_prompt: true,
@@ -415,20 +415,17 @@ async fn a_status_notice_repeats_in_a_later_claude_turn(cx: &mut TestAppContext)
     window.cx.run_until_parked();
     window.draw();
     let repeated = conversation_with_notices(&window, id);
-    let notice = remote_control_notice_line();
     assert_eq!(
-        repeated
-            .iter()
-            .filter(|line| line.as_str() == notice.as_str())
-            .count(),
-        2,
-        "{repeated:?}"
+        repeated,
+        [
+            "user: fix the build",
+            "agent: It builds again.",
+            "user: again",
+            &remote_control_notice_line(),
+            "agent: It builds again.",
+        ]
     );
-    assert_eq!(
-        repeated.last().map(String::as_str),
-        Some("agent: It builds again.")
-    );
-    assert_eq!(rendered_notice_selectors(&mut window).len(), 2);
+    assert_eq!(rendered_notice_selectors(&mut window).len(), 1);
 }
 
 #[gpui::test]

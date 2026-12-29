@@ -413,7 +413,7 @@ async fn next_and_previous_change_unfold_the_file_they_go_to(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-async fn search_hides_only_the_multi_file_controls(cx: &mut TestAppContext) {
+async fn search_keeps_the_panel_controls_in_the_header(cx: &mut TestAppContext) {
     init_with_keymap(cx);
     let fs = project_fs(cx).await;
     let new_main = "fn main() {\n    let needle = 1;\n}\n";
@@ -444,5 +444,5 @@ async fn search_hides_only_the_multi_file_controls(cx: &mut TestAppContext) {
     assert_bounds(cx, "ICON-DiffUnified");
     click_at(cx, "inspector-changes-tab");
     assert_bounds(cx, "ICON-DiffUnified");
-    assert!(!has_bounds(cx, "inspector-toggle-all-changes"));
+    assert_bounds(cx, "inspector-toggle-all-changes");
 }

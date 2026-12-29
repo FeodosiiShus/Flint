@@ -1,4 +1,8 @@
+pub(crate) mod branch;
 mod following;
+mod renamed;
+#[cfg(test)]
+mod renamed_tests;
 #[cfg(test)]
 mod session_tests;
 #[cfg(test)]
@@ -54,12 +58,13 @@ pub(crate) struct FolderFile {
     source: FileSource,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct FileSource {
     status: FileStatus,
     stat: Option<DiffStat>,
     head: Option<SharedString>,
     on_disk: Option<(MTime, u64)>,
+    renamed_from: Option<PathBuf>,
 }
 
 struct ScannedFile {
@@ -68,6 +73,7 @@ struct ScannedFile {
     source: FileSource,
     is_symlink: bool,
     is_folder: bool,
+    old_repo_path: Option<RepoPath>,
 }
 
 #[derive(Default)]
@@ -82,6 +88,9 @@ pub(crate) struct FolderChanges {
     fs: Arc<dyn Fs>,
     real_work_directory: PathBuf,
     files: Vec<FolderFile>,
+    branch_files: Vec<FolderFile>,
+    branch_commits: usize,
+    rename_cache: Arc<parking_lot::Mutex<renamed::RenameCache>>,
     nested_folders: Vec<PathBuf>,
     branch: Option<SharedString>,
     status_error: Option<SharedString>,
@@ -118,6 +127,9 @@ impl FolderChanges {
             fs,
             real_work_directory,
             files: Vec::new(),
+            branch_files: Vec::new(),
+            branch_commits: 0,
+            rename_cache: Default::default(),
             nested_folders: Vec::new(),
             branch: None,
             status_error: None,
@@ -137,6 +149,14 @@ impl FolderChanges {
 
     pub(crate) fn files(&self) -> &[FolderFile] {
         &self.files
+    }
+
+    pub(crate) fn branch_files(&self) -> &[FolderFile] {
+        &self.branch_files
+    }
+
+    pub(crate) fn branch_commit_count(&self) -> usize {
+        self.branch_commits
     }
 
     pub(crate) fn nested_folders(&self) -> &[PathBuf] {
@@ -203,11 +223,12 @@ impl FolderChanges {
     }
 
     async fn read(this: &WeakEntity<Self>, refresh: Refresh, cx: &mut AsyncApp) -> Result<()> {
-        let (repository, backend, fs) = this.read_with(cx, |this, _| {
+        let (repository, backend, fs, rename_cache) = this.read_with(cx, |this, _| {
             (
                 this.repository.clone(),
                 this.backend.clone(),
                 this.fs.clone(),
+                this.rename_cache.clone(),
             )
         })?;
         let scanned = repository.update(cx, |repository, cx| {
@@ -223,7 +244,18 @@ impl FolderChanges {
         let scan = cx
             .background_spawn({
                 let fs = fs.clone();
-                async move { Scan::read(&snapshot, backend.as_ref(), fs.as_ref()).await }
+                let backend = backend.clone();
+                let snapshot = snapshot.clone();
+                let rename_cache = rename_cache.clone();
+                async move {
+                    Scan::read(
+                        &snapshot,
+                        backend.as_ref(),
+                        fs.as_ref(),
+                        rename_cache.as_ref(),
+                    )
+                    .await
+                }
             })
             .await;
         let waiting = this.update(cx, |this, cx| match scan {
@@ -233,17 +265,52 @@ impl FolderChanges {
                 None
             }
         })?;
-        let Some(waiting) = waiting else {
-            return Ok(());
+        let compared = match waiting {
+            Some(waiting) => match compare(&repository, waiting, "HEAD", fs.clone(), cx).await {
+                Ok(compared) => Some(compared),
+                Err(error) => {
+                    this.update(cx, |this, cx| this.show_scan_error(&error, cx))?;
+                    return Ok(());
+                }
+            },
+            None => None,
         };
-        let compared = match compare(&repository, waiting, fs, cx).await {
-            Ok(compared) => compared,
-            Err(error) => {
-                this.update(cx, |this, cx| this.show_scan_error(&error, cx))?;
-                return Ok(());
-            }
+        if let Some(compared) = compared {
+            this.update(cx, |this, cx| this.show_texts(compared, cx))?;
+        }
+        let branch_scan = cx
+            .background_spawn({
+                let fs = fs.clone();
+                async move {
+                    branch::read(
+                        &snapshot,
+                        backend.as_ref(),
+                        fs.as_ref(),
+                        rename_cache.as_ref(),
+                    )
+                    .await
+                }
+            })
+            .await;
+        let branch_base = match &branch_scan.base {
+            Some(base) => base.to_string(),
+            None => String::new(),
         };
-        this.update(cx, |this, cx| this.show_texts(compared, cx))
+        let branch_waiting = this.update(cx, |this, cx| this.list_branch(branch_scan, cx))?;
+        let branch_compared = match branch_waiting {
+            Some(waiting) => match compare(&repository, waiting, &branch_base, fs, cx).await {
+                Ok(compared) => Some(compared),
+                Err(error) => {
+                    log::warn!("comparing the branch changes: {error:#}");
+                    None
+                }
+            },
+            None => None,
+        };
+        if let Some(compared) = branch_compared {
+            this.update(cx, |this, cx| this.show_branch_texts(compared, cx))?;
+        }
+        Ok(())
     }
 
     fn show_branch(&mut self, snapshot: &RepositorySnapshot, cx: &mut Context<Self>) {
@@ -299,20 +366,53 @@ impl FolderChanges {
         (self.is_shown && !waiting.is_empty()).then_some(waiting)
     }
 
-    fn show_texts(&mut self, compared: HashMap<PathBuf, ComputedDiff>, cx: &mut Context<Self>) {
-        let mut compared = compared;
-        for file in &mut self.files {
-            let Some(diff) = compared.remove(file.diff.path()) else {
-                continue;
+    fn list_branch(
+        &mut self,
+        scan: branch::BranchScan,
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<ScannedFile>> {
+        let mut known = std::mem::take(&mut self.branch_files)
+            .into_iter()
+            .map(|file| (file.diff.path().to_path_buf(), file))
+            .collect::<HashMap<_, _>>();
+        let mut has_changed = self.branch_commits != scan.commits;
+        self.branch_commits = scan.commits;
+        let mut waiting = Vec::new();
+        for scanned in scan.files {
+            let previous = known.remove(&scanned.path);
+            let is_as_before = previous
+                .as_ref()
+                .is_some_and(|previous| previous.source == scanned.source);
+            let file = match previous {
+                Some(previous) if is_as_before => previous,
+                previous => {
+                    has_changed = true;
+                    FolderFile::listed(&scanned, previous.as_ref())
+                }
             };
-            let has_same_texts = *file.diff.file == *diff.file;
-            if has_same_texts && file.diff.lines == diff.lines {
-                file.diff.state = diff.state;
-                file.diff.place = diff.place;
-            } else {
-                file.diff = diff;
+            if file.diff.state == DiffState::Pending {
+                waiting.push(scanned);
             }
+            self.branch_files.push(file);
         }
+        has_changed |= !known.is_empty();
+        if has_changed {
+            cx.notify();
+        }
+        (self.is_shown && !waiting.is_empty()).then_some(waiting)
+    }
+
+    fn show_texts(&mut self, compared: HashMap<PathBuf, ComputedDiff>, cx: &mut Context<Self>) {
+        apply_texts(&mut self.files, compared);
+        cx.notify();
+    }
+
+    fn show_branch_texts(
+        &mut self,
+        compared: HashMap<PathBuf, ComputedDiff>,
+        cx: &mut Context<Self>,
+    ) {
+        apply_texts(&mut self.branch_files, compared);
         cx.notify();
     }
 
@@ -369,10 +469,14 @@ impl FolderChanges {
 
 impl FolderFile {
     fn listed(scanned: &ScannedFile, previous: Option<&Self>) -> Self {
-        let is_new = scanned.source.status.is_created();
+        let is_new = scanned.source.status.is_created() && scanned.source.renamed_from.is_none();
         let path = scanned.path.clone();
-        let stat = scanned.source.stat.unwrap_or_default();
-        let diff = if scanned.is_folder {
+        let stat = if scanned.source.renamed_from.is_some() {
+            DiffStat::default()
+        } else {
+            scanned.source.stat.unwrap_or_default()
+        };
+        let mut diff = if scanned.is_folder {
             ComputedDiff::with_note(path, is_new, stat, REPOSITORY_NOTE.to_string())
         } else {
             ComputedDiff::waiting_for_texts(
@@ -382,6 +486,7 @@ impl FolderFile {
                 previous.map(|previous| &previous.diff),
             )
         };
+        diff.renamed_from = scanned.source.renamed_from.clone();
         let version = match previous {
             Some(previous) if previous.source.on_disk == scanned.source.on_disk => previous.version,
             Some(previous) => previous.version + 1,
@@ -400,6 +505,7 @@ impl Scan {
         snapshot: &RepositorySnapshot,
         backend: &dyn GitRepository,
         fs: &dyn Fs,
+        rename_cache: &parking_lot::Mutex<renamed::RenameCache>,
     ) -> Result<Self> {
         if !fs.is_dir(&snapshot.work_directory_abs_path).await {
             return Ok(Self::default());
@@ -425,11 +531,14 @@ impl Scan {
                     stat: entry.diff_stat,
                     head: head.clone(),
                     on_disk: metadata.map(|metadata| (metadata.mtime, metadata.len)),
+                    renamed_from: None,
                 },
                 is_symlink: metadata.is_some_and(|metadata| metadata.is_symlink),
                 is_folder,
+                old_repo_path: None,
             });
         }
+        renamed::pair_renamed_files(&mut scan.files, "HEAD", backend, fs, rename_cache).await;
         let whole_repository = RepoPath::from_rel_path(RelPath::empty());
         for repository in backend.untracked_repositories(&[whole_repository]).await? {
             scan.nested_folders
@@ -461,9 +570,25 @@ impl Scan {
     }
 }
 
+fn apply_texts(files: &mut [FolderFile], mut compared: HashMap<PathBuf, ComputedDiff>) {
+    for file in files {
+        let Some(diff) = compared.remove(file.diff.path()) else {
+            continue;
+        };
+        let has_same_texts = *file.diff.file == *diff.file;
+        if has_same_texts && file.diff.lines == diff.lines {
+            file.diff.state = diff.state;
+            file.diff.place = diff.place;
+        } else {
+            file.diff = diff;
+        }
+    }
+}
+
 async fn compare(
     repository: &Entity<Repository>,
     files: Vec<ScannedFile>,
+    revision: &str,
     fs: Arc<dyn Fs>,
     cx: &mut AsyncApp,
 ) -> Result<HashMap<PathBuf, ComputedDiff>> {
@@ -482,8 +607,10 @@ async fn compare(
     }
     let revisions = readable
         .iter()
-        .filter(|file| !file.source.status.is_created())
-        .map(|file| format!("HEAD:{}", file.repo_path.as_unix_str()))
+        .filter_map(|file| {
+            file.committed_repo_path()
+                .map(|path| format!("{revision}:{}", path.as_unix_str()))
+        })
         .collect::<Vec<_>>();
     let committed = if revisions.is_empty() {
         Vec::new()
@@ -497,10 +624,9 @@ async fn compare(
     cx.background_spawn(async move {
         let mut committed = committed.into_iter();
         for file in readable {
-            let old_bytes = if file.source.status.is_created() {
-                None
-            } else {
-                Some(committed.next().flatten().unwrap_or_default())
+            let old_bytes = match file.committed_repo_path() {
+                Some(_) => Some(committed.next().flatten().unwrap_or_default()),
+                None => None,
             };
             let diff = file.compare(old_bytes, fs.as_ref()).await;
             compared.insert(file.path, diff);
@@ -511,13 +637,28 @@ async fn compare(
 }
 
 impl ScannedFile {
+    fn committed_repo_path(&self) -> Option<&RepoPath> {
+        match &self.old_repo_path {
+            Some(path) => Some(path),
+            None if !self.source.status.is_created() => Some(&self.repo_path),
+            None => None,
+        }
+    }
+
+    fn is_new(&self) -> bool {
+        self.source.status.is_created() && self.source.renamed_from.is_none()
+    }
+
     fn with_note(&self, note: &str) -> ComputedDiff {
-        ComputedDiff::with_note(
-            self.path.clone(),
-            self.source.status.is_created(),
-            self.source.stat.unwrap_or_default(),
-            note.to_string(),
-        )
+        let stat = if self.source.renamed_from.is_some() {
+            DiffStat::default()
+        } else {
+            self.source.stat.unwrap_or_default()
+        };
+        let mut diff =
+            ComputedDiff::with_note(self.path.clone(), self.is_new(), stat, note.to_string());
+        diff.renamed_from = self.source.renamed_from.clone();
+        diff
     }
 
     async fn compare(&self, old_bytes: Option<Vec<u8>>, fs: &dyn Fs) -> ComputedDiff {
@@ -527,7 +668,16 @@ impl ScannedFile {
             return self.with_note(&too_large_note(old_size + new_size));
         }
         match self.texts(old_bytes, fs).await {
-            Ok(texts) => ComputedDiff::with_texts(texts, self.source.stat),
+            Ok(texts) => {
+                let stat = if self.source.renamed_from.is_some() {
+                    None
+                } else {
+                    self.source.stat
+                };
+                let mut diff = ComputedDiff::with_texts(texts, stat);
+                diff.renamed_from = self.source.renamed_from.clone();
+                diff
+            }
             Err(error) => {
                 log::debug!("comparing {}: {error:#}", self.path.display());
                 self.with_note(NOT_TEXT_NOTE)

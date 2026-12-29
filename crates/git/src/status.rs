@@ -570,7 +570,7 @@ impl FromStr for TreeDiff {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct DiffStat {
     pub added: u32,
     pub deleted: u32,

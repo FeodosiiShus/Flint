@@ -9,13 +9,13 @@ use super::{
         agent, end_turn, held_load, messages, past_session, prompts, requests, send, start,
         start_with,
     },
-    message_queue::QueuedMessageId,
+    message_queue::{NamedImage, QueuedMessageId},
     streaming_text::{REVEAL_INTERVAL, REVEAL_TIME},
     tests::{queued_texts, scripted_agent},
     *,
 };
 use crate::acp::tests::{FakeAgentHandle, FakeLauncher, method};
-use gpui::{ImageFormat, TestAppContext};
+use gpui::{Image, ImageFormat, TestAppContext};
 use parking_lot::Mutex;
 use serde_json::json;
 
@@ -477,7 +477,7 @@ async fn queued_messages_keep_their_images_and_stay_out_of_the_transcript(cx: &m
             .iter()
             .map(|queued| queued.message.images.clone())
             .collect::<Vec<_>>();
-        assert_eq!(images, [vec![image], Vec::new()]);
+        assert_eq!(images, [vec![NamedImage::new(image)], Vec::new()]);
     });
 
     end_turn(&launcher, cx);
@@ -731,7 +731,7 @@ async fn restore_paused_messages_keeps_them_for_the_user(cx: &mut TestAppContext
                 UserMessage::from("first".to_string()),
                 UserMessage {
                     text: "second".into(),
-                    images: vec![image],
+                    images: vec![NamedImage::new(image)],
                 },
             ],
             cx,

@@ -65,7 +65,7 @@ impl Inspector {
                             .icon_color(Color::Muted)
                             .tooltip(Tooltip::text("Open in Flint"))
                             .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(InspectorEvent::OpenInFlint(flint_path.clone()));
+                                cx.emit(InspectorEvent::OpenInFlint(flint_path.clone(), None));
                             })),
                     )),
             )
@@ -445,8 +445,13 @@ pub(super) fn configure_file_editor(
         editor.set_allow_git_diff_scrollbar_markers(true, cx);
         let menu_path = path.clone();
         let menu_inspector = inspector.clone();
-        editor.set_custom_context_menu(move |editor, _, window, cx| {
+        editor.set_custom_context_menu(move |editor, point, window, cx| {
             let snapshot = editor.display_snapshot(cx);
+            let point = snapshot.display_point_to_point(point, Bias::Right);
+            let line = snapshot
+                .buffer_snapshot()
+                .point_to_buffer_point(point)
+                .map_or(1, |(_, buffer_point)| buffer_point.row + 1);
             let has_selection = editor.has_non_empty_selection(&snapshot);
             let focus = editor.focus_handle(cx);
             let path = menu_path.clone();
@@ -456,7 +461,7 @@ pub(super) fn configure_file_editor(
                     .context(focus.clone())
                     .action_disabled_when(!has_selection, "Copy", Box::new(editor::actions::Copy))
                     .separator();
-                extend_inspector_path_menu(menu, &path, &inspector, true, cx)
+                extend_inspector_path_menu(menu, &path, &inspector, true, Some(line), cx)
             }))
         });
     });

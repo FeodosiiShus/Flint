@@ -488,6 +488,10 @@ impl ComposerArea {
             let (clear, clear_selected) =
                 self.role_clear(row_index, role.id, value.is_some(), &weak_thread);
             let selected = picker_selected || thinking_selected || clear_selected;
+            let picker = self.panel_control(picker, picker_selected, cx);
+            let thinking =
+                thinking.map(|thinking| self.panel_control(thinking, thinking_selected, cx));
+            let clear = clear.map(|clear| self.panel_control(clear, clear_selected, cx));
             rows.push(self.role_row(
                 role.id,
                 role.name,

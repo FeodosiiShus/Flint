@@ -43,6 +43,7 @@ mod kiro_hook_command_runs_tests;
 mod kiro_steps_tests;
 mod link_menu_tests;
 mod omp_task_approval_tests;
+mod option_names;
 mod rejected_omp_command;
 mod single_step_names_tests;
 mod steps_tests;

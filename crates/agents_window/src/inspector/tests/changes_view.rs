@@ -7,6 +7,8 @@ use gpui::{Modifiers, MouseButton};
 use language::{BufferId, Point};
 use settings::Settings as _;
 
+mod add_to_message;
+
 fn init_with_keymap(cx: &mut TestAppContext) {
     init(cx);
     cx.update(|cx| {
@@ -421,6 +423,7 @@ async fn a_binary_file_shows_its_note(cx: &mut TestAppContext) {
         removed: 0,
         version: 1,
         state: DiffState::Ready,
+        renamed_from: None,
     };
     set_inspector_changes(&inspector, vec![file], cx);
     draw(cx);
@@ -718,6 +721,7 @@ async fn line_endings_and_mode_only_changes_show_their_notes(cx: &mut TestAppCon
         removed: computed.removed,
         version: 1,
         state: computed.state,
+        renamed_from: computed.renamed_from,
     };
     let line_endings = ComputedDiff::with_texts(
         FileDiff {
@@ -775,6 +779,7 @@ async fn a_note_file_in_split_view_keeps_both_columns_aligned(cx: &mut TestAppCo
         removed: 0,
         version: 1,
         state: DiffState::Ready,
+        renamed_from: None,
     };
     let changed = changed_file(
         "z/main.rs",

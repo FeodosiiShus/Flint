@@ -26,7 +26,8 @@ mod parts;
 mod preview;
 
 use parts::{
-    empty_menu_row, entry_label, menu_header, menu_row_content, menu_separator, menu_submenu_icon,
+    detail_label, empty_menu_row, entry_label, menu_header, menu_row_content, menu_separator,
+    menu_submenu_icon,
 };
 
 const MENU_WINDOW_MARGIN: Pixels = px(8.);
@@ -1930,12 +1931,7 @@ impl ContextMenu {
                 .min_w_0()
                 .gap(px(8.))
                 .child(label_text)
-                .child(
-                    Label::new(detail.clone())
-                        .size(LabelSize::Small)
-                        .color(Color::Placeholder)
-                        .truncate(),
-                )
+                .child(detail_label(detail.clone()))
                 .into_any_element(),
             None => label_text,
         };

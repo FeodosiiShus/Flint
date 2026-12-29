@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     future::Future,
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
@@ -8,9 +8,10 @@ use std::{
 };
 
 use gpui::{
-    Asset, AssetLogger, DevicePixels, DispatchPhase, Entity, EntityId, EventEmitter, FocusHandle,
-    Focusable, Image, ImageId, ImgResourceLoader, MouseButton, MouseDownEvent, ObjectFit, Resource,
-    Size, StyledImage, Subscription, Task, Window, canvas, checkerboard, fill, img, px,
+    Asset, AssetLogger, Bounds, DispatchPhase, Entity, EntityId, EventEmitter, FocusHandle,
+    Focusable, Image, ImageId, ImgResourceLoader, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ObjectFit, PinchEvent, Point, Resource, ScrollWheelEvent, Size, StyledImage, Subscription,
+    Task, Window, canvas, checkerboard, fill, img, px,
 };
 use project::{ImageItem, Project, image_store::ImageItemEvent};
 use ui::{KeyBinding, LoadingGate, Spinner, light_fill, prelude::*};
@@ -23,6 +24,10 @@ use workspace::{
 use zed_actions::workspace::OpenWithSystem;
 
 use crate::{MediaViewerEvent, error_state::media_error_state};
+
+mod zoom;
+
+use zoom::ImageZoom;
 
 #[derive(Clone)]
 struct DecodedImage {
@@ -110,6 +115,10 @@ pub struct ImageView {
     /// Shown over something else, which stays visible beside the picture.
     is_bare: bool,
     loading: LoadingGate,
+    zoom: ImageZoom,
+    natural_size: Option<Size<Pixels>>,
+    viewport_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    dragging: Option<Point<Pixels>>,
     _subscription: Option<Subscription>,
 }
 
@@ -127,6 +136,10 @@ impl ImageView {
             focus_handle: cx.focus_handle(),
             is_bare: false,
             loading: LoadingGate::new(),
+            zoom: ImageZoom::default(),
+            natural_size: None,
+            viewport_bounds: Rc::new(Cell::new(None)),
+            dragging: None,
             _subscription: Some(subscription),
         }
     }
@@ -137,6 +150,10 @@ impl ImageView {
             focus_handle: cx.focus_handle(),
             is_bare: false,
             loading: LoadingGate::new(),
+            zoom: ImageZoom::default(),
+            natural_size: None,
+            viewport_bounds: Rc::new(Cell::new(None)),
+            dragging: None,
             _subscription: None,
         }
     }
@@ -147,6 +164,10 @@ impl ImageView {
             focus_handle: cx.focus_handle(),
             is_bare: false,
             loading: LoadingGate::new(),
+            zoom: ImageZoom::default(),
+            natural_size: None,
+            viewport_bounds: Rc::new(Cell::new(None)),
+            dragging: None,
             _subscription: None,
         }
     }
@@ -157,6 +178,178 @@ impl ImageView {
     pub fn bare(mut self) -> Self {
         self.is_bare = true;
         self
+    }
+
+    pub fn zoom_in(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+        if let (Some(viewport), Some(natural)) = (self.viewport_bounds.get(), self.natural_size) {
+            self.zoom.zoom_in(viewport, natural, pointer);
+            cx.notify();
+        }
+    }
+
+    pub fn zoom_out(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+        if let (Some(viewport), Some(natural)) = (self.viewport_bounds.get(), self.natural_size) {
+            self.zoom.zoom_out(viewport, natural, pointer);
+            cx.notify();
+        }
+    }
+
+    pub fn fit_to_window(&mut self, cx: &mut Context<Self>) {
+        self.zoom.reset();
+        self.dragging = None;
+        cx.notify();
+    }
+
+    pub fn zoom_percentage(&self) -> Option<f32> {
+        let viewport = self.viewport_bounds.get()?;
+        let natural = self.natural_size?;
+        Some(self.zoom.percentage(viewport, natural))
+    }
+
+    fn render_picture(
+        &self,
+        source: gpui::ImageSource,
+        natural_size: Option<Size<Pixels>>,
+        has_alpha: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let viewport_bounds = self.viewport_bounds.clone();
+        let entity_id = cx.entity_id();
+        let bounds_tracker = canvas(
+            move |bounds, window, cx| {
+                if viewport_bounds.get() != Some(bounds) {
+                    viewport_bounds.set(Some(bounds));
+                    cx.notify(entity_id);
+                    window.on_next_frame(move |_, cx| cx.notify(entity_id));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let container = div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(bounds_tracker);
+        let (Some(viewport), Some(natural_size)) = (self.viewport_bounds.get(), natural_size)
+        else {
+            let preview = img(source)
+                .object_fit(ObjectFit::ScaleDown)
+                .max_w_full()
+                .max_h_full()
+                .debug_selector(|| "image-preview".into());
+            return container
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(preview)
+                .into_any_element();
+        };
+        let is_bare = self.is_bare;
+        let picture_bounds = self.zoom.picture_bounds(viewport, natural_size);
+        let visible_bounds = picture_bounds.intersect(&viewport);
+        let picture = img(source)
+            .object_fit(ObjectFit::Fill)
+            .absolute()
+            .left(picture_bounds.left() - viewport.left())
+            .top(picture_bounds.top() - viewport.top())
+            .w(picture_bounds.size.width)
+            .h(picture_bounds.size.height)
+            .debug_selector(|| "image-preview".into())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    if !visible_bounds.contains(&event.position) {
+                        return;
+                    }
+                    if is_bare {
+                        cx.stop_propagation();
+                    }
+                    if event.click_count == 2 {
+                        this.zoom.toggle_actual_size();
+                        this.dragging = None;
+                        cx.notify();
+                    } else {
+                        this.dragging = Some(event.position);
+                    }
+                }),
+            );
+        container
+            .when(has_alpha || is_bare, |this| {
+                this.child(transparency_pattern(
+                    picture_bounds,
+                    viewport,
+                    has_alpha,
+                    is_bare,
+                ))
+            })
+            .child(picture)
+            .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
+                if event.delta == 0. {
+                    return;
+                }
+                let (Some(viewport), Some(natural)) =
+                    (this.viewport_bounds.get(), this.natural_size)
+                else {
+                    return;
+                };
+                this.zoom
+                    .zoom_from_pinch(viewport, natural, event.position, event.delta);
+                cx.notify();
+            }))
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+                let delta = event.delta.pixel_delta(window.line_height());
+                let (Some(viewport), Some(natural)) =
+                    (this.viewport_bounds.get(), this.natural_size)
+                else {
+                    return;
+                };
+                if event.modifiers.secondary() {
+                    if delta.y == px(0.) {
+                        return;
+                    }
+                    this.zoom
+                        .zoom_from_wheel(viewport, natural, event.position, delta.y);
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if this.zoom.pan_by(viewport, natural, delta) {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                let Some(last) = this.dragging else {
+                    return;
+                };
+                if event.pressed_button != Some(MouseButton::Left) {
+                    this.dragging = None;
+                    return;
+                }
+                let delta = event.position - last;
+                this.dragging = Some(event.position);
+                let (Some(viewport), Some(natural)) =
+                    (this.viewport_bounds.get(), this.natural_size)
+                else {
+                    return;
+                };
+                if this.zoom.pan_by(viewport, natural, delta) {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.dragging = None;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.dragging = None;
+                }),
+            )
+            .into_any_element()
     }
 }
 
@@ -233,7 +426,12 @@ impl Render for ImageView {
         self.loading.set_loading(load_result.is_none(), cx);
         let warning_color = ui::waiting_color(cx);
         let loaded_image = load_result.as_ref().and_then(|result| result.as_ref().ok());
-        let picture_size = loaded_image.map(|image| image.size(0));
+        let natural_size = loaded_image.map(|image| image.render_size(0));
+        if self.natural_size != natural_size {
+            self.natural_size = natural_size;
+            let entity_id = cx.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(entity_id));
+        }
         let has_alpha = match decoded_alpha {
             Some(has_alpha) => has_alpha,
             None => loaded_image
@@ -248,36 +446,20 @@ impl Render for ImageView {
                 })
                 .unwrap_or(false),
         };
-        let is_bare = self.is_bare;
         let content = if let Some(Err(_)) = &load_result {
-            let reason = error_reason
-                .borrow()
-                .clone()
-                .unwrap_or_else(|| SharedString::new_static("Could not open image"));
-            let key_binding = path
+            let failure = error_reason.borrow();
+            let reason = match failure.as_ref() {
+                Some(failure) => failure.reason.clone(),
+                None => SharedString::new_static("This file is not a valid picture"),
+            };
+            let can_open = failure.as_ref().is_some_and(|failure| failure.can_open);
+            let action_path = if can_open { path } else { None };
+            let key_binding = action_path
                 .as_ref()
                 .map(|_| KeyBinding::for_action(&OpenWithSystem, cx));
-            image_error_state(path, reason, warning_color, key_binding)
+            image_error_state(action_path, reason, warning_color, key_binding)
         } else {
-            let preview = img(source)
-                .object_fit(ObjectFit::ScaleDown)
-                .max_w_full()
-                .max_h_full()
-                .debug_selector(|| "image-preview".into());
-            div()
-                .relative()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .when_some(
-                    picture_size.filter(|_| has_alpha || is_bare),
-                    |this, image_size| {
-                        this.child(transparency_pattern(image_size, has_alpha, is_bare))
-                    },
-                )
-                .child(preview)
-                .into_any_element()
+            self.render_picture(source, natural_size, has_alpha, cx)
         };
         v_flex()
             .size_full()
@@ -303,13 +485,39 @@ impl Render for ImageView {
     }
 }
 
+struct ImageErrorInfo {
+    reason: SharedString,
+    can_open: bool,
+}
+
 fn record_image_error(
-    error_reason: &Rc<RefCell<Option<SharedString>>>,
+    error_reason: &Rc<RefCell<Option<ImageErrorInfo>>>,
     result: &Option<Result<Arc<gpui::RenderImage>, gpui::ImageCacheError>>,
 ) {
-    if let Some(Err(error)) = result {
-        *error_reason.borrow_mut() = Some(error.to_string().into());
-    }
+    let Some(Err(error)) = result else {
+        return;
+    };
+    let info = match error {
+        gpui::ImageCacheError::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            ImageErrorInfo {
+                reason: SharedString::new_static("This file no longer exists"),
+                can_open: false,
+            }
+        }
+        gpui::ImageCacheError::Io(_) => ImageErrorInfo {
+            reason: SharedString::new_static("This file can't be read"),
+            can_open: true,
+        },
+        gpui::ImageCacheError::Other(_)
+        | gpui::ImageCacheError::BadStatus { .. }
+        | gpui::ImageCacheError::Asset(_)
+        | gpui::ImageCacheError::Image(_)
+        | gpui::ImageCacheError::Usvg(_) => ImageErrorInfo {
+            reason: SharedString::new_static("This file is not a valid picture"),
+            can_open: true,
+        },
+    };
+    *error_reason.borrow_mut() = Some(info);
 }
 
 fn image_error_state(
@@ -335,14 +543,15 @@ fn image_error_state(
 }
 
 fn transparency_pattern(
-    image_size: Size<DevicePixels>,
+    picture_bounds: Bounds<Pixels>,
+    viewport: Bounds<Pixels>,
     has_alpha: bool,
     stop_clicks_outside: bool,
 ) -> impl IntoElement {
+    let click_bounds = picture_bounds.intersect(&viewport);
     canvas(
         |_, _, _| {},
-        move |bounds, (), window, cx| {
-            let picture_bounds = ObjectFit::ScaleDown.get_bounds(bounds, image_size);
+        move |_, (), window, cx| {
             if has_alpha {
                 window.paint_quad(fill(
                     picture_bounds,
@@ -353,7 +562,7 @@ fn transparency_pattern(
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, _window, cx| {
                     if phase == DispatchPhase::Bubble
                         && event.button == MouseButton::Left
-                        && picture_bounds.contains(&event.position)
+                        && click_bounds.contains(&event.position)
                     {
                         cx.stop_propagation();
                     }

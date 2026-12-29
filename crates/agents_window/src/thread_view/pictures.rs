@@ -23,7 +23,7 @@ const ANSWER_MAX_HEIGHT: f32 = 480.;
 const FILE_MAX_WIDTH: f32 = 480.;
 const FILE_MAX_HEIGHT: f32 = 360.;
 /// How many pixels a decoded picture keeps for each one it is shown in, for sharp displays.
-const KEPT_SCALE: f32 = 2.;
+pub(super) const KEPT_SCALE: f32 = 2.;
 
 /// A picture no larger than the row, decoded while it is in sight.
 #[derive(IntoElement)]

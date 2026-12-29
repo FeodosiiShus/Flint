@@ -14,7 +14,8 @@ use fs::Fs;
 use futures::StreamExt as _;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    ImageSource, Pixels, ScrollHandle, SharedString, Subscription, Task, Window, px, uniform_list,
+    ImageSource, Pixels, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, px,
+    uniform_list,
 };
 use language::{Buffer, LanguageRegistry};
 use media_viewer::{ImageView, VideoView};
@@ -37,6 +38,7 @@ use crate::{
 mod change_refresh;
 mod changes;
 mod changes_view;
+mod diff_comment;
 mod disk_sync;
 mod disk_watch;
 mod editor_files;
@@ -51,6 +53,7 @@ mod tab_strip;
 mod tests;
 mod text_diff;
 mod toolbar;
+mod working_folder_sync;
 
 use changes_view::{ChangesView, ChangesViewEvent};
 use disk_sync::DiskSync;
@@ -82,7 +85,7 @@ pub(crate) fn panel_width(viewport_width: Pixels) -> Pixels {
 }
 
 pub enum InspectorEvent {
-    OpenInFlint(PathBuf),
+    OpenInFlint(PathBuf, Option<u32>),
     Close,
     ToggleExpanded,
     AddToMessage(Vec<PathBuf>),
@@ -161,6 +164,7 @@ pub(crate) struct ChangedFile {
     removed: usize,
     version: usize,
     state: DiffState,
+    renamed_from: Option<PathBuf>,
 }
 
 impl ChangedFile {
@@ -182,6 +186,7 @@ pub struct Inspector {
     changes_reads: usize,
     changes_view: Entity<ChangesView>,
     file_tree: FileTree,
+    open_tree_menu: Option<WeakEntity<ContextMenu>>,
     tabs: Vec<FileTab>,
     /// The file tab shown; `None` shows the changes.
     active_file: Option<PathBuf>,
@@ -260,6 +265,7 @@ impl Inspector {
             changes_reads: 0,
             changes_view,
             file_tree,
+            open_tree_menu: None,
             tabs: Vec::new(),
             active_file: None,
             changes_tab_closed: false,

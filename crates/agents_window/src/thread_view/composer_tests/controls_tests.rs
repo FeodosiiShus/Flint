@@ -1984,7 +1984,7 @@ async fn a_tools_file_opens_in_the_editor(cx: &mut TestAppContext) {
             item.tab_content_text(0, cx).to_string()
         })
         .expect("the window is open");
-    assert_eq!(title, "/code/app/b.rs");
+    assert_eq!(title, "b.rs");
 }
 
 #[gpui::test]
@@ -5300,9 +5300,9 @@ async fn a_command_of_kiros_panel_gives_the_message_back(cx: &mut TestAppContext
                 gpui::ImageFormat::Png,
                 b"shot".to_vec(),
             )),
+            name: None,
         })
     });
-
     click_at(cx, "kiro-context-add");
     assert_eq!(composer_text(&view, cx), "/context add ");
     assert_eq!(pictures(&view, cx), 0, "a command takes no pictures");

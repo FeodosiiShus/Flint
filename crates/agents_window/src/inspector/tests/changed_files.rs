@@ -38,6 +38,7 @@ pub(super) fn changed(
         removed,
         version: 1,
         state: DiffState::Ready,
+        renamed_from: None,
     }
 }
 
@@ -54,5 +55,6 @@ pub(super) fn changed_file(relative: &str, old_text: Option<&str>, new_text: &st
         removed: computed.removed,
         version: 1,
         state: computed.state,
+        renamed_from: computed.renamed_from,
     }
 }

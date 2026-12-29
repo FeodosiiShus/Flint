@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, Context, DragMoveEvent, Empty, MouseButton, MouseUpEvent, Pixels, Render,
-    SharedString, Window, deferred, px,
+    AnyElement, AnyView, App, Context, DismissEvent, DragMoveEvent, Empty, MouseButton,
+    MouseUpEvent, Pixels, Render, SharedString, Window, deferred, px,
 };
 use ui::{
     CloseButton, CloseButtonSize, ContextMenu, ContextMenuEntry, HighlightedLabel, IconButton,
@@ -468,9 +468,15 @@ impl Inspector {
                         .into_any_element(),
                 )
             })
-            .tooltip(move |_, cx| Tooltip::with_meta(title.clone(), None, meta.clone(), cx))
             .on_click(row_click_handler(path, true, cx));
-        self.finish_row(path, content, appearance, true, cx)
+        self.finish_row(
+            path,
+            content,
+            move |_, cx| Tooltip::with_meta(title.clone(), None, meta.clone(), cx),
+            appearance,
+            true,
+            cx,
+        )
     }
 
     fn render_file_row(
@@ -528,10 +534,15 @@ impl Inspector {
             content,
             row_end_slot(path, show_counts, *status, (*added, *removed)),
         );
-        let content = content
-            .tooltip(move |_, cx| Tooltip::with_meta(title.clone(), None, meta.clone(), cx))
-            .on_click(row_click_handler(path, false, cx));
-        self.finish_row(path, content, appearance, false, cx)
+        let content = content.on_click(row_click_handler(path, false, cx));
+        self.finish_row(
+            path,
+            content,
+            move |_, cx| Tooltip::with_meta(title.clone(), None, meta.clone(), cx),
+            appearance,
+            false,
+            cx,
+        )
     }
 
     fn render_match_row(
@@ -593,10 +604,15 @@ impl Inspector {
             content,
             row_end_slot(path, show_counts, *status, (*added, *removed)),
         );
-        let content = content
-            .tooltip(move |_, cx| Tooltip::with_meta(title.clone(), None, meta.clone(), cx))
-            .on_click(row_click_handler(path, false, cx));
-        self.finish_row(path, content, appearance, false, cx)
+        let content = content.on_click(row_click_handler(path, false, cx));
+        self.finish_row(
+            path,
+            content,
+            move |_, cx| Tooltip::with_meta(title.clone(), None, meta.clone(), cx),
+            appearance,
+            false,
+            cx,
+        )
     }
 
     fn row_appearance(
@@ -618,12 +634,13 @@ impl Inspector {
     fn finish_row(
         &self,
         path: &Path,
-        content: impl IntoElement + 'static,
+        content: ListItem,
+        tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
         appearance: RowAppearance,
         is_directory: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let content = self.row_with_menu(path, is_directory, content, cx);
+        let content = self.row_with_menu(path, is_directory, content, tooltip, cx);
         wrap_tree_row(
             path,
             content,
@@ -644,20 +661,46 @@ impl Inspector {
         &self,
         path: &Path,
         is_directory: bool,
-        element: impl IntoElement + 'static,
+        content: ListItem,
+        tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let inspector = cx.weak_entity();
         let menu_path = path.to_path_buf();
+        let show_tooltip = self
+            .open_tree_menu
+            .as_ref()
+            .is_none_or(|menu| !menu.is_upgradable());
         right_click_menu::<ContextMenu>(SharedString::from(format!(
             "inspector-tree-row-menu-{}",
             path.display()
         )))
-        .trigger(move |_, _, _| element)
+        .trigger(move |menu_open, _, _| {
+            if menu_open || !show_tooltip {
+                content
+            } else {
+                content.tooltip(tooltip)
+            }
+        })
         .maybe_menu(move |window, cx| {
             inspector
                 .update(cx, |this, cx| {
-                    this.tree_row_menu(&menu_path, is_directory, window, cx)
+                    let menu = this.tree_row_menu(&menu_path, is_directory, window, cx);
+                    this.open_tree_menu = Some(menu.downgrade());
+                    let menu_id = menu.entity_id();
+                    cx.subscribe(&menu, move |this, _, _: &DismissEvent, cx| {
+                        if this
+                            .open_tree_menu
+                            .as_ref()
+                            .is_some_and(|open| open.entity_id() == menu_id)
+                        {
+                            this.open_tree_menu = None;
+                            cx.notify();
+                        }
+                    })
+                    .detach();
+                    cx.notify();
+                    menu
                 })
                 .log_err()
         })

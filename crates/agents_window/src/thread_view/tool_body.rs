@@ -513,6 +513,7 @@ fn render_file_name(
     cx: &App,
 ) -> AnyElement {
     let file = PathWithPosition::from_path(directory.join(path));
+    let project = directory.to_path_buf();
     let selector = format!("{id}-file");
     let name = path
         .file_name()
@@ -532,7 +533,9 @@ fn render_file_name(
         .items_center()
         .cursor_pointer()
         .tooltip(Tooltip::text("Open File"))
-        .on_click(move |_, window, cx| links::open_file(file.clone(), window, cx))
+        .on_click(move |_, window, cx| {
+            links::open_file(file.clone(), Some(project.clone()), window, cx)
+        })
         .child(file_icon(path, cx))
         .child(
             div()

@@ -7,7 +7,21 @@ impl ComposerArea {
         cx: &mut Context<Self>,
     ) {
         self.working = working;
+        self.completion.reset_mentions();
+        self.completion.suggestions = None;
+        self.update_suggestions(cx);
         cx.notify();
+    }
+
+    pub(crate) fn working_folder(&self) -> Option<&WorkingFolder> {
+        self.working.as_ref()
+    }
+
+    pub(crate) fn working_directory(&self, cx: &App) -> PathBuf {
+        self.working_folder().map_or_else(
+            || self.thread.read(cx).directory.clone(),
+            |working| working.folder.clone(),
+        )
     }
 
     pub(crate) fn set_checkout(

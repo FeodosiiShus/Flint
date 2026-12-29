@@ -9,7 +9,7 @@ use anyhow::Result;
 use buffer_diff::BufferDiff;
 use collections::{HashMap, HashSet};
 use editor::{
-    Addon, Bias, BufferOffset, Editor, EditorEvent, EditorSettings, HiddenDiffHunkRenderer,
+    Addon, BufferOffset, Editor, EditorEvent, EditorSettings, HiddenDiffHunkRenderer,
     SelectionEffects, SplittableEditor,
     actions::ToggleGitBlameInline,
     display_map::{Block, DisplayRow},
@@ -17,8 +17,8 @@ use editor::{
 use fs::Fs;
 use git::status::{FileStatus, StatusCode, TrackedStatus};
 use gpui::{
-    App, AppContext as _, AsyncWindowContext, Context, Entity, EventEmitter, Focusable as _,
-    Subscription, Task, WeakEntity, Window,
+    App, AppContext as _, AsyncWindowContext, Context, Entity, EventEmitter, Subscription, Task,
+    WeakEntity, Window,
 };
 use language::{
     Buffer, BufferId, Capability, LanguageRegistry, Point, language_settings::SoftWrap,
@@ -60,6 +60,7 @@ struct FileEntry {
     diff: Arc<FileDiff>,
     kind: ChangeKind,
     content: Option<EntryContent>,
+    renamed_from: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -101,6 +102,7 @@ struct DesiredFile {
     diff: Arc<FileDiff>,
     note: Option<String>,
     kind: ChangeKind,
+    renamed_from: Option<PathBuf>,
 }
 
 struct TextUpdate {
@@ -256,7 +258,7 @@ impl ChangesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let desired = desired_files(changes, deleted_files, &self.directory);
+        let desired = desired::desired_files(changes, deleted_files, &self.directory);
         self.wanted = desired.clone();
         let paths = desired
             .iter()
@@ -309,10 +311,11 @@ impl ChangesView {
                 entry.kind = wanted.kind;
                 changed = true;
             }
+            let renamed_changed = entry.renamed_from != wanted.renamed_from;
             entry.relative = wanted.relative.clone();
             if let Some(note_text) = wanted.note.as_deref() {
                 let needs_note = match entry.content.as_ref() {
-                    Some(EntryContent::Note(note)) => note.text != note_text,
+                    Some(EntryContent::Note(note)) => note.text != note_text || renamed_changed,
                     Some(EntryContent::Text(_)) | None => true,
                 };
                 if needs_note {
@@ -342,7 +345,13 @@ impl ChangesView {
                 .map(|content| content_buffer_id(content, cx))
         });
         let was_folded = old_buffer_id.is_some_and(|id| is_folded(&editor, id, cx));
-        let note_buffer = note_buffer(&desired.path, &self.directory, note_text.to_string(), cx);
+        let note_buffer = note_buffer(
+            &desired.path,
+            desired.renamed_from.as_deref(),
+            &self.directory,
+            note_text.to_string(),
+            cx,
+        );
         let max_point = note_buffer.read(cx).max_point();
         let note_diff = cx.new(|cx| {
             let snapshot = note_buffer.read(cx).snapshot();
@@ -382,6 +391,7 @@ impl ChangesView {
                 buffer: note_buffer,
                 diff: note_diff,
             })),
+            renamed_from: desired.renamed_from.clone(),
         };
         match existing {
             Some(index) => self.files[index] = entry,
@@ -447,6 +457,7 @@ impl ChangesView {
                 this.update(cx, |this, cx| {
                     let (text_diff, colors) = TextDiff::new(
                         &update.desired.path,
+                        update.desired.renamed_from.as_deref(),
                         &this.directory,
                         text,
                         this.language_registry.clone(),
@@ -476,9 +487,9 @@ impl ChangesView {
             }
             match entry.content.as_ref() {
                 Some(EntryContent::Note(_)) => Some(wanted.clone()),
-                Some(EntryContent::Text(_)) => {
-                    (!Arc::ptr_eq(&entry.diff, &wanted.diff)).then(|| wanted.clone())
-                }
+                Some(EntryContent::Text(_)) => (!Arc::ptr_eq(&entry.diff, &wanted.diff)
+                    || entry.renamed_from != wanted.renamed_from)
+                    .then(|| wanted.clone()),
                 None => Some(wanted.clone()),
             }
         })
@@ -506,10 +517,16 @@ impl ChangesView {
             Some(EntryContent::Note(note)) => Some(note.buffer.read(cx).remote_id()),
             Some(EntryContent::Text(_)) | None => None,
         });
-        let shown = index.and_then(|index| match self.files[index].content.as_ref() {
-            Some(EntryContent::Text(text)) => Some(text.clone()),
-            Some(EntryContent::Note(_)) | None => None,
-        });
+        let rename_changed =
+            index.is_some_and(|index| self.files[index].renamed_from != desired.renamed_from);
+        let shown = if rename_changed {
+            None
+        } else {
+            index.and_then(|index| match self.files[index].content.as_ref() {
+                Some(EntryContent::Text(text)) => Some(text.clone()),
+                Some(EntryContent::Note(_)) | None => None,
+            })
+        };
         let remove_old_excerpt = index
             .filter(|_| shown.is_none())
             .map(|index| self.files[index].key.clone());
@@ -571,6 +588,7 @@ impl ChangesView {
             self.files[index].key = update.desired.key.clone();
             self.files[index].diff = update.desired.diff.clone();
             self.files[index].kind = kind;
+            self.files[index].renamed_from = update.desired.renamed_from.clone();
             self.files[index].content = Some(EntryContent::Text(text_diff));
         } else {
             self.files.push(FileEntry {
@@ -580,6 +598,7 @@ impl ChangesView {
                 diff: update.desired.diff.clone(),
                 kind,
                 content: Some(EntryContent::Text(text_diff)),
+                renamed_from: update.desired.renamed_from.clone(),
             });
         }
         self.files.sort_by(|left, right| left.key.cmp(&right.key));
@@ -714,7 +733,7 @@ impl ChangesView {
         }
     }
 
-    fn path_for_buffer(&self, buffer_id: BufferId, cx: &App) -> Option<PathBuf> {
+    pub(super) fn path_for_buffer(&self, buffer_id: BufferId, cx: &App) -> Option<PathBuf> {
         self.files
             .iter()
             .find(|entry| {
@@ -724,6 +743,18 @@ impl ChangesView {
                     .is_some_and(|content| content_has_buffer(content, buffer_id, cx))
             })
             .map(|entry| entry.path.clone())
+    }
+
+    /// Whether the buffer is the text before the changes: the left column of a side-by-side diff.
+    pub(super) fn is_old_version(&self, buffer_id: BufferId, cx: &App) -> bool {
+        self.files.iter().any(|entry| {
+            let diff = match entry.content.as_ref() {
+                Some(EntryContent::Text(text_diff)) => &text_diff.diff,
+                Some(EntryContent::Note(note)) => &note.diff,
+                None => return false,
+            };
+            diff.read(cx).base_text_buffer().read(cx).remote_id() == buffer_id
+        })
     }
 
     fn status_for_buffer(&self, buffer_id: BufferId, cx: &App) -> Option<FileStatus> {
@@ -737,29 +768,6 @@ impl ChangesView {
             })
             .map(|entry| entry.kind.status())
     }
-}
-
-fn desired_files(
-    changes: &[ChangedFile],
-    deleted_files: &HashSet<PathBuf>,
-    directory: &Path,
-) -> Vec<DesiredFile> {
-    changes
-        .iter()
-        .map(|change| {
-            let path = change.diff.path.clone();
-            let relative = relative_path(&path, directory);
-            let sort_prefix = if path.starts_with(directory) { 0 } else { 1 };
-            DesiredFile {
-                key: PathKey::with_sort_prefix(sort_prefix, relative.clone()),
-                relative,
-                kind: ChangeKind::of(change, &path, deleted_files),
-                note: note_of(change),
-                diff: change.diff.clone(),
-                path,
-            }
-        })
-        .collect()
 }
 
 fn content_buffer_id(content: &EntryContent, cx: &App) -> BufferId {
@@ -861,28 +869,7 @@ fn custom_context_menu(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Option<Entity<ContextMenu>> {
-    let snapshot = editor.display_snapshot(cx);
-    let point = snapshot.display_point_to_point(point, Bias::Right);
-    let (buffer, _) = snapshot.buffer_snapshot().point_to_buffer_point(point)?;
-    let buffer_id = buffer.remote_id();
-    let path = buffer
-        .file()
-        .and_then(|file| file.as_local())
-        .map(|local| local.abs_path(cx))
-        .or_else(|| {
-            view.read_with(cx, |view, app| view.path_for_buffer(buffer_id, app))
-                .ok()
-                .flatten()
-        })?;
-    let has_selection = editor.has_non_empty_selection(&snapshot);
-    let focus = editor.focus_handle(cx);
-    Some(ContextMenu::build(window, cx, move |menu, _, cx| {
-        let menu = menu
-            .context(focus.clone())
-            .action_disabled_when(!has_selection, "Copy", Box::new(editor::actions::Copy))
-            .separator();
-        extend_inspector_path_menu(menu, &path, &inspector, true, cx)
-    }))
+    super::diff_comment::custom_context_menu(editor, point, view, inspector, window, cx)
 }
 
 pub(super) fn extend_inspector_path_menu(
@@ -890,6 +877,7 @@ pub(super) fn extend_inspector_path_menu(
     path: &Path,
     inspector: &WeakEntity<Inspector>,
     include_copy_path: bool,
+    row: Option<u32>,
     cx: &mut App,
 ) -> ContextMenu {
     let Some(inspector_entity) = inspector.upgrade() else {
@@ -902,7 +890,7 @@ pub(super) fn extend_inspector_path_menu(
             inspector.fs.clone(),
         )
     });
-    let actions = path_menu_actions(inspector.clone(), fs);
+    let actions = path_menu_actions(inspector.clone(), fs, row);
     extend_path_menu(
         menu,
         path,
@@ -914,7 +902,11 @@ pub(super) fn extend_inspector_path_menu(
     )
 }
 
-fn path_menu_actions(inspector: WeakEntity<Inspector>, fs: Arc<dyn Fs>) -> PathMenuActions {
+fn path_menu_actions(
+    inspector: WeakEntity<Inspector>,
+    fs: Arc<dyn Fs>,
+    row: Option<u32>,
+) -> PathMenuActions {
     let open_inspector = inspector.clone();
     let open: PathMenuAction = Rc::new(move |path, window, cx| {
         open_inspector
@@ -923,7 +915,7 @@ fn path_menu_actions(inspector: WeakEntity<Inspector>, fs: Arc<dyn Fs>) -> PathM
     });
     let open_in_flint: PathMenuAction = Rc::new(move |path, _window, cx| {
         inspector
-            .update(cx, |_, cx| cx.emit(InspectorEvent::OpenInFlint(path)))
+            .update(cx, |_, cx| cx.emit(InspectorEvent::OpenInFlint(path, row)))
             .ok();
     });
     let reveal: Rc<dyn Fn(PathBuf, bool, &mut Window, &mut App)> =
@@ -973,9 +965,11 @@ impl Addon for ChangesAddon {
         else {
             return menu;
         };
-        extend_inspector_path_menu(menu, &path, &self.inspector, false, cx)
+        extend_inspector_path_menu(menu, &path, &self.inspector, false, None, cx)
     }
 }
 
+mod desired;
+mod directory;
 #[cfg(test)]
 mod tests;

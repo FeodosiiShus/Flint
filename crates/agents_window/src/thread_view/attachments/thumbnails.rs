@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(in crate::thread_view) fn sent_images(row: usize, images: &[Arc<Image>]) -> Div {
+pub(in crate::thread_view) fn sent_images(row: usize, images: &[NamedImage]) -> Div {
     h_flex()
         .flex_wrap()
         .justify_end()
@@ -13,13 +13,18 @@ pub(in crate::thread_view) fn sent_images(row: usize, images: &[Arc<Image>]) -> 
                 format!("sent-image-{row}-{number}"),
                 viewed(images.iter()),
                 index,
-                Thumbnail::new(image.clone()),
+                Thumbnail::new(image.image.clone()),
             ))
         }))
 }
 
-pub(super) fn viewed<'a>(images: impl Iterator<Item = &'a Arc<Image>>) -> Arc<[ViewedPicture]> {
-    images.cloned().map(ViewedPicture::Data).collect()
+pub(super) fn viewed<'a>(images: impl Iterator<Item = &'a NamedImage>) -> Arc<[ViewedPicture]> {
+    images
+        .map(|image| ViewedPicture::Data {
+            image: image.image.clone(),
+            name: image.name.clone(),
+        })
+        .collect()
 }
 
 pub(super) fn thumbnail(

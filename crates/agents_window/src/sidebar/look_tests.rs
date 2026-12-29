@@ -4,6 +4,9 @@ use gpui::{Modifiers, TestAppContext, px};
 
 use super::tests::TestWindow;
 
+mod tooltip_tests;
+mod worktree_repository_tests;
+
 #[gpui::test]
 async fn session_rows_are_one_line_with_state_time_and_action_at_the_right(
     cx: &mut TestAppContext,

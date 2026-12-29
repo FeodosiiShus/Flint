@@ -11,7 +11,7 @@ use gpui::{App, AppContext as _, Context, Entity, SharedString, Subscription, Ta
 use super::{FolderChanges, Refresh};
 use crate::{
     AgentSession, AgentsWindow,
-    thread::{ChangesState, FolderChangeSet, working_folder::WorkingFolder},
+    thread::{BranchChangeSet, ChangesState, FolderChangeSet, working_folder::WorkingFolder},
     thread_store::ThreadId,
     worktree::{self, FolderRepository},
 };
@@ -135,6 +135,49 @@ impl FollowedFolders {
             diffs,
             versions,
             state: self.state_of(home, cx),
+        }
+    }
+
+    fn branch_changes(&self, cx: &App) -> BranchChangeSet {
+        let mut listed_checkouts = HashSet::new();
+        let mut diffs = Vec::new();
+        let mut versions = Vec::new();
+        let mut commits = 0;
+        let mut branch = None;
+        let mut without_commits = Vec::new();
+        for entity in self.repositories() {
+            let changes = entity.read(cx);
+            if !listed_checkouts.insert(changes.real_work_directory()) {
+                continue;
+            }
+            if branch.is_none() {
+                branch = changes.branch().cloned();
+            }
+            let repo_commits = changes.branch_commit_count();
+            commits += repo_commits;
+            if repo_commits > 0 {
+                for file in changes.branch_files() {
+                    diffs.push(file.diff.clone());
+                    versions.push(file.version);
+                }
+            } else if !changes.files().is_empty() {
+                without_commits.push(entity.clone());
+            }
+        }
+        if commits > 0 {
+            for entity in without_commits {
+                let changes = entity.read(cx);
+                for file in changes.files() {
+                    diffs.push(file.diff.clone());
+                    versions.push(file.version);
+                }
+            }
+        }
+        BranchChangeSet {
+            diffs,
+            versions,
+            commits,
+            branch,
         }
     }
 }
@@ -360,6 +403,7 @@ impl AgentsWindow {
             return;
         };
         let changes = session.followed.change_set(&session.directory, cx);
+        let branch = session.followed.branch_changes(cx);
         let is_read = changes.state == ChangesState::Read;
         let checkout = is_read
             .then(|| session.followed.repository_of(&session.directory))
@@ -379,7 +423,10 @@ impl AgentsWindow {
             (changes.is_read() && *working != current).then_some(current)
         });
         let thread = session.thread.clone();
-        thread.update(cx, |thread, cx| thread.set_folder_changes(changes, cx));
+        thread.update(cx, |thread, cx| {
+            thread.set_folder_changes(changes, cx);
+            thread.set_branch_changes(branch, cx);
+        });
         if let Some((branch, is_linked_worktree)) = checkout {
             self.set_checkout(id, branch, is_linked_worktree, cx);
         }

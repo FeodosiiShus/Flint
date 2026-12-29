@@ -4,7 +4,7 @@ use chrono::{DateTime, Datelike as _, Local, NaiveDate, TimeDelta, Utc};
 use editor::{Editor, EditorEvent};
 use gpui::{
     Action, App, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable, KeyContext,
-    ListAlignment, ListState, Render, SharedString, Subscription, Task, Window, list,
+    ListAlignment, ListState, MouseButton, Render, SharedString, Subscription, Task, Window, list,
 };
 use menu::{Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use ui::{
@@ -14,11 +14,13 @@ use ui::{
 use zed_actions::editor::{MoveDown, MoveUp};
 
 use crate::{
-    ArchiveSelectedSession, DeleteSelectedSession, RestoreSelectedSession, folder_name,
+    ArchiveSelectedSession, DeleteSelectedSession, RenameSelectedSession, RestoreSelectedSession,
+    folder_name,
     sidebar::{
-        SIDE_INSET, SessionSummary, format_timestamp, fuzzy_match_positions, row_fills,
-        search_field, session_item, splice_changed_items, turning_ring,
+        AgentsSidebarEvent, SIDE_INSET, SessionSummary, format_timestamp, fuzzy_match_positions,
+        row_fills, search_field, session_item, splice_changed_items, turning_ring,
     },
+    text_style::{AgentText, text_field},
     thread_store::{ThreadId, ThreadStore},
 };
 use text_search::{Excerpt, LoadedTexts};
@@ -75,6 +77,13 @@ struct HistoryRow {
     excerpt: Option<Excerpt>,
 }
 
+struct Renaming {
+    id: ThreadId,
+    editor: Entity<Editor>,
+    previous_focus: Option<FocusHandle>,
+    _subscription: Subscription,
+}
+
 enum HistoryItem {
     Bucket(TimeBucket),
     InConversations,
@@ -110,13 +119,30 @@ impl HistoryItem {
 }
 
 /// What the user asked for. The window owns the sessions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum HistoryEvent {
     Open(ThreadId),
     Archive(ThreadId),
     Restore(ThreadId),
     Delete(ThreadId),
+    Rename { id: ThreadId, title: SharedString },
     Closed,
+}
+
+impl From<&HistoryEvent> for AgentsSidebarEvent {
+    fn from(event: &HistoryEvent) -> Self {
+        match event {
+            HistoryEvent::Open(id) => Self::Activate(*id),
+            HistoryEvent::Archive(id) => Self::Archive(*id),
+            HistoryEvent::Restore(id) => Self::Restore(*id),
+            HistoryEvent::Delete(id) => Self::Delete(*id),
+            HistoryEvent::Rename { id, title } => Self::Rename {
+                id: *id,
+                title: title.clone(),
+            },
+            HistoryEvent::Closed => Self::ToggleHistory,
+        }
+    }
 }
 
 /// Every session the user has written in, the archived ones included, latest first.
@@ -129,6 +155,7 @@ pub(crate) struct HistoryView {
     active_session: Option<ThreadId>,
     selection: Option<ThreadId>,
     hovered_session: Option<ThreadId>,
+    renaming: Option<Renaming>,
     problem: Option<SharedString>,
     /// The saved conversations, read once, when something is first searched for.
     texts: Option<LoadedTexts>,
@@ -192,6 +219,7 @@ impl HistoryView {
             active_session,
             selection: None,
             hovered_session: None,
+            renaming: None,
             problem: None,
             texts: None,
             text_matches: HashMap::new(),
@@ -442,6 +470,81 @@ impl HistoryView {
         cx.notify();
     }
 
+    fn start_renaming(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .renaming
+            .as_ref()
+            .is_some_and(|renaming| renaming.id == id)
+        {
+            return;
+        }
+        self.finish_renaming(true, window, cx);
+        let Some(title) = self
+            .items
+            .iter()
+            .filter_map(HistoryItem::session)
+            .find(|row| row.summary.id == id)
+            .map(|row| row.summary.title.clone())
+        else {
+            return;
+        };
+        let previous_focus = window.focused(cx);
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_text(title, window, cx);
+            editor.select_all(&editor::actions::SelectAll, window, cx);
+            editor
+        });
+        window.focus(&editor.focus_handle(cx), cx);
+        let subscription = cx.subscribe_in(
+            &editor,
+            window,
+            |this, _, event: &EditorEvent, window, cx| {
+                if matches!(event, EditorEvent::Blurred) {
+                    this.finish_renaming(true, window, cx);
+                }
+            },
+        );
+        self.renaming = Some(Renaming {
+            id,
+            editor,
+            previous_focus,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    fn finish_renaming(&mut self, accept: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(renaming) = self.renaming.take() else {
+            return;
+        };
+        let title = renaming.editor.read(cx).text(cx).trim().to_string();
+        let current = self
+            .items
+            .iter()
+            .filter_map(HistoryItem::session)
+            .find(|row| row.summary.id == renaming.id)
+            .map(|row| row.summary.title.to_string());
+        if accept && !title.is_empty() && current.as_deref() != Some(title.as_str()) {
+            self.request(
+                HistoryEvent::Rename {
+                    id: renaming.id,
+                    title: title.into(),
+                },
+                cx,
+            );
+        }
+        if renaming.editor.focus_handle(cx).is_focused(window) {
+            window.focus(
+                &renaming
+                    .previous_focus
+                    .unwrap_or_else(|| self.focus_handle.clone()),
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
     fn archive_selected(
         &mut self,
         _: &ArchiveSelectedSession,
@@ -478,11 +581,24 @@ impl HistoryView {
         }
     }
 
+    fn rename_selected(
+        &mut self,
+        _: &RenameSelectedSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = self.selection {
+            self.start_renaming(id, window, cx);
+        }
+    }
+
     fn dispatch_context(&self, window: &Window, cx: &App) -> KeyContext {
         let mut context = KeyContext::new_with_defaults();
         context.add("AgentsHistory");
         context.add("menu");
-        context.add(if self.filter_editor.focus_handle(cx).is_focused(window) {
+        context.add(if self.renaming.is_some() {
+            "renaming"
+        } else if self.filter_editor.focus_handle(cx).is_focused(window) {
             "searching"
         } else {
             "not_searching"
@@ -514,30 +630,38 @@ impl HistoryView {
     ) -> Entity<ContextMenu> {
         let history = cx.weak_entity();
         ContextMenu::build(window, cx, move |menu, _, _| {
+            let rename = history.clone();
             let open = history.clone();
             let move_session = history.clone();
             let delete = history.clone();
-            let (move_label, move_event, move_action): (&str, HistoryEvent, Box<dyn Action>) =
-                if is_archived {
-                    (
-                        "Restore",
-                        HistoryEvent::Restore(id),
-                        Box::new(RestoreSelectedSession),
-                    )
-                } else {
-                    (
-                        "Archive",
-                        HistoryEvent::Archive(id),
-                        Box::new(ArchiveSelectedSession),
-                    )
-                };
-            menu.entry("Open", Some(Box::new(Confirm)), move |_, cx| {
+            let (move_label, move_action): (&str, Box<dyn Action>) = if is_archived {
+                ("Restore", Box::new(RestoreSelectedSession))
+            } else {
+                ("Archive", Box::new(ArchiveSelectedSession))
+            };
+            menu.entry(
+                "Rename",
+                Some(Box::new(RenameSelectedSession)),
+                move |window, cx| {
+                    rename
+                        .update(cx, |this, cx| this.start_renaming(id, window, cx))
+                        .ok();
+                },
+            )
+            .entry("Open", Some(Box::new(Confirm)), move |_, cx| {
                 open.update(cx, |this, cx| this.request(HistoryEvent::Open(id), cx))
                     .ok();
             })
             .entry(move_label, Some(move_action), move |_, cx| {
                 move_session
-                    .update(cx, |this, cx| this.request(move_event, cx))
+                    .update(cx, |this, cx| {
+                        let event = if is_archived {
+                            HistoryEvent::Restore(id)
+                        } else {
+                            HistoryEvent::Archive(id)
+                        };
+                        this.request(event, cx);
+                    })
                     .ok();
             })
             .separator()
@@ -554,6 +678,26 @@ impl HistoryView {
         })
     }
 
+    fn render_title_editor(
+        &self,
+        editor: &Entity<Editor>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .debug_selector(|| "agent-session-title-editor".into())
+            .flex_1()
+            .min_w_0()
+            .h(AgentText::Body.row_height(cx))
+            .on_action(
+                cx.listener(|this, _: &Confirm, window, cx| this.finish_renaming(true, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &Cancel, window, cx| this.finish_renaming(false, window, cx)),
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(text_field(editor, AgentText::Body, cx))
+    }
+
     fn render_session(
         &self,
         row: &HistoryRow,
@@ -562,6 +706,7 @@ impl HistoryView {
     ) -> AnyElement {
         let id = row.summary.id;
         let is_hovered = self.hovered_session == Some(id);
+        let renaming = self.renaming.as_ref().filter(|renaming| renaming.id == id);
         let has_keyboard_cursor =
             self.selection == Some(id) && self.focus_handle.contains_focused(window, cx);
         let is_active = self.active_session == Some(id);
@@ -590,8 +735,11 @@ impl HistoryView {
                 }
                 cx.notify();
             }))
-            .when(is_hovered, |this| {
+            .when(is_hovered && renaming.is_none(), |this| {
                 this.action_slot(self.render_actions(id, row.is_archived, cx))
+            })
+            .when_some(renaming, |this, renaming| {
+                this.title_slot(self.render_title_editor(&renaming.editor, cx))
             })
             .on_click(cx.listener(move |this, _, _, cx| this.request(HistoryEvent::Open(id), cx)));
         let history = cx.weak_entity();
@@ -774,6 +922,7 @@ impl Render for HistoryView {
             .on_action(cx.listener(Self::archive_selected))
             .on_action(cx.listener(Self::restore_selected))
             .on_action(cx.listener(Self::delete_selected))
+            .on_action(cx.listener(Self::rename_selected))
             .w_full()
             .flex_1()
             .min_h_0()

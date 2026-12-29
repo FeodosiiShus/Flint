@@ -13,7 +13,7 @@ use std::{
 use command_options::{command_argument_suggestions, command_suggestion};
 use editor::{Editor, MultiBufferOffset};
 use gpui::{
-    AnyElement, AnyWindowHandle, App, Context, Entity, Focusable as _, ScrollStrategy,
+    AnyElement, AnyWindowHandle, App, Context, Entity, Focusable as _, Pixels, ScrollStrategy,
     SharedString, Task, UniformListScrollHandle, Window, px, uniform_list,
 };
 use ui::{
@@ -40,6 +40,15 @@ const MENTION_INDEX_LIFETIME: Duration = Duration::from_secs(20);
 const MAX_FILE_SUGGESTIONS: usize = 50;
 const MAX_MODEL_SUGGESTIONS: usize = 50;
 const MAX_VISIBLE_SUGGESTIONS: usize = 8;
+const SUGGESTION_LIST_PADDING: Pixels = px(5.);
+
+fn suggestion_rows_height(count: usize) -> Pixels {
+    LIST_ROW_HEIGHT * count.min(MAX_VISIBLE_SUGGESTIONS) as f32
+}
+
+fn suggestion_surface_height(count: usize) -> Pixels {
+    suggestion_rows_height(count) + SUGGESTION_LIST_PADDING * 2.
+}
 
 /// What the composer can complete at the cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +124,15 @@ impl Completion {
         self.mention_index_built = None;
     }
 
+    pub(crate) fn reset_mentions(&mut self) {
+        self.mention_index = None;
+        self.mention_index_built = None;
+        self.mention_index_building = false;
+        self.mention_cancel.store(true, Ordering::Relaxed);
+        self._mention_index_task = Task::ready(());
+        self._mention_search = Task::ready(());
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             suggestions: None,
@@ -158,7 +176,8 @@ impl Completes for ComposerArea {
     }
 
     fn completion_root(&self, cx: &App) -> Option<PathBuf> {
-        Some(self.thread.read(cx).directory.clone())
+        let working = self.working_folder().map(|working| working.folder.clone());
+        Some(working.unwrap_or_else(|| self.thread.read(cx).directory.clone()))
     }
 
     fn completion_models<'a>(&'a self, cx: &'a App) -> Option<&'a ThreadOption> {
@@ -212,6 +231,17 @@ pub(crate) trait Completes: Sized + 'static {
     fn completion_commands<'a>(&'a self, cx: &'a App) -> &'a [SlashCommand];
     /// The folder whose files `@` lists.
     fn completion_root(&self, cx: &App) -> Option<PathBuf>;
+    fn suggestion_list_height(&self) -> Pixels {
+        let count = self
+            .completion()
+            .suggestions
+            .as_ref()
+            .map_or(1, |suggestions| suggestions.items.len().max(1));
+        suggestion_surface_height(count)
+    }
+    fn suggestion_list_max_height(&self, _: &Window, _: &App) -> Option<Pixels> {
+        None
+    }
     /// The models omp's `^` lists.
     fn completion_models<'a>(&'a self, _: &'a App) -> Option<&'a ThreadOption> {
         None
@@ -390,6 +420,7 @@ pub(crate) trait Completes: Sized + 'static {
             }
             return;
         };
+        let cancelled = cancel.clone();
         self.completion_mut()._mention_search = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(MENTION_SEARCH_DELAY).await;
             let executor = cx.background_executor().clone();
@@ -403,6 +434,9 @@ pub(crate) trait Completes: Sized + 'static {
                     }
                 })
                 .await;
+            if cancelled.load(Ordering::Relaxed) {
+                return;
+            }
             let early_key = this.update(cx, |this, cx| {
                 let suggestions =
                     this.completion_mut()
@@ -455,12 +489,16 @@ pub(crate) trait Completes: Sized + 'static {
         let Some(root) = self.completion_root(cx) else {
             return;
         };
+        let expected_root = root.clone();
         self.completion_mut().mention_index_building = true;
         self.completion_mut()._mention_index_task = cx.spawn(async move |this, cx| {
             let index = cx
                 .background_spawn(FileIndex::build(fs, root, mentions::MAX_INDEXED_FILES))
                 .await;
             this.update(cx, |this, cx| {
+                if this.completion_root(cx).as_deref() != Some(expected_root.as_path()) {
+                    return;
+                }
                 this.completion_mut().mention_index = Some(Arc::new(index));
                 this.completion_mut().mention_index_built = Some(cx.background_executor().now());
                 this.completion_mut().mention_index_building = false;
@@ -666,8 +704,8 @@ pub(crate) trait Completes: Sized + 'static {
                 v_flex()
                     .id("composer-suggestions")
                     .popup_surface(cx)
-                    .px(px(5.))
-                    .py(px(5.))
+                    .px(SUGGESTION_LIST_PADDING)
+                    .py(SUGGESTION_LIST_PADDING)
                     .child(
                         h_flex()
                             .h(LIST_ROW_HEIGHT)
@@ -693,6 +731,12 @@ pub(crate) trait Completes: Sized + 'static {
         let items = suggestions.items.clone();
         let selected = suggestions.selected;
         let count = items.len();
+        let desired_height = suggestion_rows_height(count);
+        let height =
+            self.suggestion_list_max_height(window, cx)
+                .map_or(desired_height, |max_height| {
+                    desired_height.min((max_height - SUGGESTION_LIST_PADDING * 2.).max(px(0.)))
+                });
         let list = uniform_list(
             "composer-suggestion-list",
             count,
@@ -707,14 +751,14 @@ pub(crate) trait Completes: Sized + 'static {
         )
         .debug_selector(|| "composer-suggestion-list".into())
         .track_scroll(&self.completion().suggestion_scroll)
-        .h(LIST_ROW_HEIGHT * count.min(MAX_VISIBLE_SUGGESTIONS) as f32)
+        .h(height)
         .min_h_0();
         Some(
             v_flex()
                 .id("composer-suggestions")
                 .popup_surface(cx)
-                .px(px(5.))
-                .py(px(5.))
+                .px(SUGGESTION_LIST_PADDING)
+                .py(SUGGESTION_LIST_PADDING)
                 .min_h_0()
                 .child(
                     div()

@@ -186,6 +186,7 @@ impl Inspector {
                         .any(|change| change.diff.path.as_path() == path.as_path());
                     let (text_diff, colors) = TextDiff::new(
                         &path,
+                        None,
                         &this.directory,
                         text,
                         this.language_registry.clone(),

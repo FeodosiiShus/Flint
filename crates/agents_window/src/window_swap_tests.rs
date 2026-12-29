@@ -17,6 +17,7 @@ use settings::KeymapFileLoadResult;
 use workspace::{AppState, CloseWindow, MultiWorkspace, NewFile, NewWindow, Workspace};
 
 mod editor_text_tests;
+mod folder_menu_tests;
 mod opening_tests;
 mod restore_tests;
 

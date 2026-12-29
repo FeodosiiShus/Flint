@@ -327,6 +327,9 @@ impl ComposerArea {
         let (clear, clear_selected) =
             self.agent_clear(index, name.as_ref(), override_value.is_some(), weak_thread);
         let selected = toggle_selected || picker_selected || clear_selected;
+        let toggle = self.panel_control(toggle, toggle_selected, cx);
+        let picker = picker.map(|picker| self.panel_control(picker, picker_selected, cx));
+        let clear = clear.map(|clear| self.panel_control(clear, clear_selected, cx));
         h_flex()
             .w_full()
             .min_w_0()

@@ -942,7 +942,7 @@ impl Timeline {
         cx: &App,
     ) -> MarkdownElement {
         let timeline = self.this.clone();
-        let directory = self.thread.read(cx).directory.clone();
+        let directory = self.thread.read(cx).working_directory().to_path_buf();
         let named_files = self.named_files.clone();
         let named_from = directory.clone();
         let clicked_markdown = markdown.clone();
@@ -1299,13 +1299,11 @@ impl Timeline {
             let image_count = thread.shown_images(index).map_or(0, |images| images.len());
             (thread.harness, shown_text(text.as_ref(), image_count))
         };
-        if keywords::keyword_letters(harness, shown.as_ref()).is_empty() {
-            return;
-        }
         let Some(message) = self.messages.get(index).and_then(Option::as_ref) else {
             return;
         };
-        if message.is_long && !message.is_open {
+        let rows = (message.is_long && !message.is_open).then_some(FOLDED_MESSAGE_ROWS as usize);
+        if !keyword_paint::has_keyword_in_view(harness, shown.as_ref(), rows) {
             return;
         }
         let weak = cx.weak_entity();

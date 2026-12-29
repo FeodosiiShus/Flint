@@ -48,6 +48,7 @@ pub(super) struct WorkTrail {
     finished_commands: HashSet<SharedString>,
     /// Where Claude Code's hook writes the folder of its shell.
     shell_folder_file: Option<PathBuf>,
+    working_folder: Option<PathBuf>,
 }
 
 impl WorkTrail {
@@ -90,6 +91,21 @@ pub(super) fn ask_for_shell_folder(mut params: Value, file: Option<&Path>) -> Va
 }
 
 impl AgentThread {
+    pub(crate) fn working_directory(&self) -> &Path {
+        self.work_trail
+            .working_folder
+            .as_deref()
+            .unwrap_or(&self.directory)
+    }
+
+    pub(crate) fn set_working_folder(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+        if self.work_trail.working_folder == folder {
+            return;
+        }
+        self.work_trail.working_folder = folder;
+        cx.notify();
+    }
+
     pub(crate) fn work_evidence(&self) -> Option<&WorkEvidence> {
         self.work_trail.evidence.as_ref()
     }

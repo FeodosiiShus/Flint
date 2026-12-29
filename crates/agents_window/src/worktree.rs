@@ -19,6 +19,10 @@ use git_ui_core::worktree_service::RemoteBranchName;
 use gpui::{App, AppContext as _, AsyncApp, Task};
 use util::ResultExt as _;
 
+mod paths;
+use crate::folder_changes::branch::remember_base;
+use paths::resolve_symlinks;
+
 /// Where an agent session runs: the folder itself, a fresh worktree from the
 /// New Worktree form, or a worktree that already exists.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -261,6 +265,9 @@ pub async fn create_worktree_or_roll_back(
                 .log_err();
         }
     }
+    if let Ok(worktree) = &created {
+        remember_base(fs, folder_repository, worktree, request).await;
+    }
     created
 }
 
@@ -342,21 +349,6 @@ async fn listed_worktree(
         }
     }
     Ok(None)
-}
-
-async fn resolve_symlinks(fs: &dyn Fs, path: &Path) -> PathBuf {
-    for ancestor in path.ancestors() {
-        if let Ok(resolved) = fs.canonicalize(ancestor).await
-            && let Ok(rest) = path.strip_prefix(ancestor)
-        {
-            return if rest.as_os_str().is_empty() {
-                resolved
-            } else {
-                resolved.join(rest)
-            };
-        }
-    }
-    path.to_path_buf()
 }
 
 pub fn orphaned_worktree_path(
@@ -576,7 +568,7 @@ async fn ensure_pushed(git: &Path, directory: &Path, location: &[&str], name: &s
     Ok(())
 }
 
-async fn git_output(git: &Path, directory: &Path, arguments: &[&str]) -> Result<String> {
+pub(crate) async fn git_output(git: &Path, directory: &Path, arguments: &[&str]) -> Result<String> {
     let output = util::command::new_command(git)
         .arg("--no-optional-locks")
         .args(arguments)

@@ -22,7 +22,7 @@ use workspace::{
     notifications::DetachAndPromptErr as _,
 };
 
-use crate::agents_window_handle;
+use crate::{agents_window_handle, thread_view::ThreadView};
 
 pub(crate) const FILE_IS_MISSING: &str = "This file does not exist.";
 pub(crate) const FOLDER_IS_MISSING: &str = "This folder does not exist.";
@@ -33,22 +33,99 @@ pub(crate) fn show_editor_window(editor_window: &Window, agents_window: AnyWindo
     cx.activate(true);
 }
 
-/// Opens `path` in the editor window that has its project open, or else in the one the user came
-/// from, and shows that window instead of the agents window. `window` is the agents window, which
-/// reports a failure.
+#[cfg(test)]
 pub(crate) fn show_in_editor(path: PathBuf, window: &Window, cx: &mut App) {
+    show_path_in_editor(path, None, None, window, cx);
+}
+
+pub(crate) fn show_path_in_editor(
+    path: PathBuf,
+    project: Option<PathBuf>,
+    row: Option<u32>,
+    window: &Window,
+    cx: &mut App,
+) {
     let message = format!("Could not open {} in the editor", path.display());
-    open_paths(vec![path], true, cx).detach_and_prompt_err(&message, window, cx, |_, _, _| None);
+    let open = open_paths_in(vec![path.clone()], project.as_deref(), true, cx);
+    if let Some(row) = row {
+        cx.spawn(async move |cx| -> Result<()> {
+            let OpenResult {
+                window: editor_window,
+                workspace,
+                opened_items,
+            } = open.await?;
+            let item = cx.update(|cx| opened_item_for_path(opened_items, &workspace, &path, cx))?;
+            let point = language::Point::new(row.saturating_sub(1), 0);
+            editor_window.update(cx, |_, window, cx| {
+                if let Some(editor) = item.downcast::<editor::Editor>() {
+                    editor.update(cx, |editor, cx| {
+                        editor.go_to_singleton_buffer_point(point, window, cx)
+                    });
+                }
+            })?;
+            anyhow::Ok(())
+        })
+        .detach_and_prompt_err(&message, window, cx, |_, _, _| None);
+    } else {
+        open.detach_and_prompt_err(&message, window, cx, |_, _, _| None);
+    }
+}
+
+pub(crate) fn opened_item_for_path(
+    opened_items: Vec<Option<Result<Box<dyn workspace::ItemHandle>>>>,
+    workspace: &Entity<workspace::Workspace>,
+    path: &Path,
+    cx: &App,
+) -> Result<Box<dyn workspace::ItemHandle>> {
+    let workspace = workspace.read(cx);
+    let project = workspace.project().read(cx);
+    let mut failure = None;
+    for result in opened_items.into_iter().flatten() {
+        match result {
+            Ok(item) => {
+                let is_target = item
+                    .project_path(cx)
+                    .and_then(|project_path| project.absolute_path(&project_path, cx))
+                    .is_some_and(|absolute| absolute.as_path() == path);
+                if is_target {
+                    return Ok(item);
+                }
+            }
+            Err(error) => {
+                if failure.is_none() {
+                    failure = Some(error);
+                }
+            }
+        }
+    }
+    Err(failure.unwrap_or_else(|| anyhow::anyhow!("the file did not open")))
 }
 
 /// Like [`show_in_editor`], for a file that may be gone.
-pub(crate) fn show_file_in_editor(path: PathBuf, window: &Window, cx: &mut App) {
-    show_existing_in_editor(path, FILE_IS_MISSING, window, cx);
+pub(crate) fn show_file_in_editor(
+    path: PathBuf,
+    project: Option<PathBuf>,
+    row: Option<u32>,
+    window: &Window,
+    cx: &mut App,
+) {
+    show_existing_in_editor(path, project, row, FILE_IS_MISSING, window, cx);
 }
 
 /// Like [`show_in_editor`], for a folder that may be gone.
 pub(crate) fn show_folder_in_editor(path: PathBuf, window: &Window, cx: &mut App) {
-    show_existing_in_editor(path, FOLDER_IS_MISSING, window, cx);
+    show_existing_in_editor(path, None, None, FOLDER_IS_MISSING, window, cx);
+}
+
+pub(crate) fn show_file_in_thread(
+    path: PathBuf,
+    view: &ThreadView,
+    row: Option<u32>,
+    window: &Window,
+    cx: &mut App,
+) {
+    let project = view.open_project(cx);
+    show_file_in_editor(path, Some(project), row, window, cx);
 }
 
 pub(crate) fn show_uncommitted_changes(path: PathBuf, window: &Window, cx: &mut App) {
@@ -133,16 +210,23 @@ async fn wait_for_repository(
 
 /// The editor opens an empty document in the place of what is missing, and saving that would
 /// bring the file back.
-fn show_existing_in_editor(path: PathBuf, missing: &'static str, window: &Window, cx: &mut App) {
+fn show_existing_in_editor(
+    path: PathBuf,
+    project: Option<PathBuf>,
+    row: Option<u32>,
+    missing: &'static str,
+    window: &Window,
+    cx: &mut App,
+) {
     let Some(app_state) = AppState::try_global(cx) else {
-        return show_in_editor(path, window, cx);
+        return show_path_in_editor(path, project, row, window, cx);
     };
     window
         .spawn(cx, async move |cx| {
             if !is_on_disk(app_state.fs.as_ref(), &path, missing, cx).await {
                 return anyhow::Ok(());
             }
-            cx.update(|window, cx| show_in_editor(path, window, cx))
+            cx.update(|window, cx| show_path_in_editor(path, project, row, window, cx))
         })
         .detach_and_log_err(cx);
 }
@@ -180,6 +264,24 @@ pub(crate) fn open_behind(paths: Vec<PathBuf>, cx: &mut App) -> Task<Result<()>>
         }
         Ok(())
     })
+}
+
+pub(crate) fn open_paths_in(
+    paths: Vec<PathBuf>,
+    project: Option<&Path>,
+    raise_window: bool,
+    cx: &mut App,
+) -> Task<Result<OpenResult>> {
+    let mut paths_to_open = paths;
+    if let Some(project) = project
+        && !paths_to_open.is_empty()
+        && paths_to_open
+            .iter()
+            .all(|path| path.as_path() != project && path.starts_with(project))
+    {
+        paths_to_open.insert(0, project.to_path_buf());
+    }
+    open_paths(paths_to_open, raise_window, cx)
 }
 
 /// Opens `paths` in the editor, bringing its window to the front if `raise_window`.

@@ -29,6 +29,7 @@ use crate::{
     video_view::format_time,
 };
 
+mod picture_faults_tests;
 mod video_seek_pixels;
 
 const TEST_PNG: &[u8] = &[

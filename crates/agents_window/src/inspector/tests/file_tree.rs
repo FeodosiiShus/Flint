@@ -664,3 +664,87 @@ async fn the_tree_keys_move_select_open_and_fold(cx: &mut TestAppContext) {
     draw(cx);
     assert!(!has_bounds(cx, "inspector-tree-main.rs"));
 }
+
+mod file_tree_tooltip_menu;
+
+fn entry(path: &str, is_dir: bool) -> TreeEntry {
+    TreeEntry {
+        path: PathBuf::from(path),
+        is_dir,
+    }
+}
+
+fn sorted(mut entries: Vec<TreeEntry>) -> Vec<String> {
+    sort_entries(&mut entries);
+    entries
+        .into_iter()
+        .map(|entry| entry.path.to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn sort_entries_orders_folders_first_ignoring_case() {
+    assert_eq!(
+        sorted(vec![
+            entry("/r/zeta", true),
+            entry("/r/alpha", true),
+            entry("/r/A.txt", false),
+        ]),
+        ["/r/alpha", "/r/zeta", "/r/A.txt"]
+    );
+    assert_eq!(
+        sorted(vec![
+            entry("/r/B.txt", false),
+            entry("/r/a.txt", false),
+            entry("/r/C.txt", false),
+        ]),
+        ["/r/a.txt", "/r/B.txt", "/r/C.txt"]
+    );
+}
+
+#[test]
+fn sort_entries_unicode_folders_before_files() {
+    assert_eq!(
+        sorted(vec![entry("/r/файл", false), entry("/r/Папка", true),]),
+        ["/r/Папка", "/r/файл"]
+    );
+}
+
+#[test]
+fn entries_are_sorted_by_kind_then_name() {
+    assert_eq!(
+        sorted(vec![
+            entry("/r/a.rs", false),
+            entry("/r/z", true),
+            entry("/r/b", true)
+        ]),
+        ["/r/b", "/r/z", "/r/a.rs"]
+    );
+    assert_eq!(
+        sorted(vec![
+            entry("/r/b.rs", false),
+            entry("/r/A.rs", false),
+            entry("/r/C.rs", false)
+        ]),
+        ["/r/A.rs", "/r/b.rs", "/r/C.rs"]
+    );
+}
+
+#[test]
+fn hidden_and_unicode_names_sort_by_their_text() {
+    assert_eq!(
+        sorted(vec![
+            entry("/r/яблоко", false),
+            entry("/r/.env", false),
+            entry("/r/Арбуз", false),
+            entry("/r/main.rs", false),
+        ]),
+        ["/r/.env", "/r/main.rs", "/r/Арбуз", "/r/яблоко"]
+    );
+}
+
+#[test]
+fn sorting_nothing_or_one_entry_is_fine() {
+    assert!(sorted(Vec::new()).is_empty());
+    assert_eq!(sorted(vec![entry("/", true)]), ["/"]);
+}

@@ -53,7 +53,7 @@ impl Timeline {
                 let mut files = thread.answer_files(row).to_vec();
                 // Only a text with a dot can name a file.
                 if text.contains('.') {
-                    files.extend(file_cards::files_in_text(text, &thread.directory));
+                    files.extend(file_cards::files_in_text(text, thread.working_directory()));
                 }
                 files
             }
@@ -71,7 +71,7 @@ impl Timeline {
         if files.is_empty() {
             return files;
         }
-        file_cards::resolved(files, &thread.directory).to_vec()
+        file_cards::resolved(files, thread.working_directory()).to_vec()
     }
 }
 

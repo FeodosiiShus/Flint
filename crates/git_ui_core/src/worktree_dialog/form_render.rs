@@ -118,10 +118,14 @@ impl NewWorktreeForm {
         .into_any_element()
     }
 
+    fn name_field_shows_problem(&self, cx: &App) -> bool {
+        self.mode == BranchMode::New && self.branch_name_input.read(cx).has_error()
+    }
+
     fn render_branch_hint(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let problem = self
             .shown_branch_problem(cx)
-            .filter(|_| self.loaded_refs().is_some());
+            .filter(|_| self.loaded_refs().is_some() && !self.name_field_shows_problem(cx));
         if let Some(problem) = problem {
             let open_worktree = (self.mode == BranchMode::Existing
                 && !self.filter_hides_every_branch(cx))
@@ -134,6 +138,7 @@ impl NewWorktreeForm {
             .flatten();
             return Some(
                 h_flex()
+                    .debug_selector(|| "worktree-branch-problem".into())
                     .w_full()
                     .gap(px(12.))
                     .items_center()
@@ -244,6 +249,107 @@ impl NewWorktreeForm {
             )
             .child(status)
             .into_any_element()
+    }
+
+    pub(super) fn shown_branch_problem_for_submit(&self, cx: &App) -> Option<String> {
+        if self.mode == BranchMode::New
+            && self.branch_name_editor.read(cx).text(cx).trim().is_empty()
+        {
+            return self
+                .branch_name_input
+                .read(cx)
+                .has_error()
+                .then_some("Specify name for the new branch".to_string());
+        }
+        self.branch_problem(cx)
+    }
+
+    pub fn reject_submit(&mut self, problem: &str, cx: &mut Context<Self>) {
+        if self.mode == BranchMode::New
+            && self.branch_name_editor.read(cx).text(cx).trim().is_empty()
+            && problem == "Specify name for the new branch"
+        {
+            self.branch_name_input.update(cx, |field, cx| {
+                field.set_error(
+                    Some(SharedString::new_static("Specify name for the new branch")),
+                    cx,
+                );
+            });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn branch_name_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.branch_name_input.update(cx, |field, cx| {
+            field.set_error(None::<SharedString>, cx);
+        });
+        self.follow_branch_with_folder_name(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn resolve_prefilled_branch_name(
+        &mut self,
+        prefill: &NewWorktreePrefill,
+        refs: &LoadedRefs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(prefilled) = prefill.branch_name.as_deref() else {
+            return;
+        };
+        if self.mode != BranchMode::New || self.branch_name_editor.read(cx).text(cx) != prefilled {
+            return;
+        }
+        let unique = refs.unique_branch_name(prefilled);
+        if unique == prefilled {
+            return;
+        }
+        self.branch_name_input.update(cx, |field, cx| {
+            field.set_text(&unique, window, cx);
+        });
+    }
+
+    pub fn problem_focus_handle(&self, problem: &str, cx: &App) -> FocusHandle {
+        if self.shown_location_problem(cx).as_deref() == Some(problem) {
+            if folder_name_problem(&self.folder_name(cx)).as_deref() == Some(problem) {
+                return self.folder_name_input.focus_handle(cx);
+            }
+            return self.location_input.focus_handle(cx);
+        }
+        if self.shown_branch_problem(cx).as_deref() == Some(problem) {
+            return self.branch_name_input.focus_handle(cx);
+        }
+        self.focus_handle(cx)
+    }
+
+    pub fn refusal_cleared(
+        &self,
+        refused: &Result<NewWorktreeRequest, String>,
+        request: &Result<NewWorktreeRequest, String>,
+        cx: &App,
+    ) -> bool {
+        match refused {
+            Ok(_) => refused != request,
+            Err(problem) => {
+                self.shown_branch_problem(cx).as_deref() != Some(problem)
+                    && self.shown_location_problem(cx).as_deref() != Some(problem)
+            }
+        }
+    }
+}
+
+impl LoadedRefs {
+    pub(super) fn unique_branch_name(&self, base: &str) -> String {
+        if !is_valid_branch_name(base) || new_branch_problem(base, self).is_none() {
+            return base.to_string();
+        }
+        for suffix in 2..1000 {
+            let candidate = format!("{base}-{suffix}");
+            if new_branch_problem(&candidate, self).is_none() {
+                return candidate;
+            }
+        }
+        base.to_string()
     }
 }
 

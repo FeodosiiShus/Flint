@@ -251,6 +251,10 @@ impl InputField {
         cx.notify();
     }
 
+    pub fn has_error(&self) -> bool {
+        self.error.is_some()
+    }
+
     pub fn is_empty(&self, cx: &App) -> bool {
         self.editor().text(cx).trim().is_empty()
     }

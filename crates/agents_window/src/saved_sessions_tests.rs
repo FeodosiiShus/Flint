@@ -747,7 +747,7 @@ async fn the_history_opens_restores_and_deletes_with_the_mouse(cx: &mut TestAppC
     window.hover(&history_row(first));
     window.click(&format!("agents-history-delete-{first}"));
     let (message, detail) = window.cx.pending_prompt().expect("deleting asks first");
-    assert_eq!(message, "Delete this session?");
+    assert_eq!(message, "Delete “first”?");
     assert!(detail.contains("deleted from the agent"));
     window.cx.simulate_prompt_answer("Delete");
     window.draw();
@@ -866,7 +866,7 @@ async fn deleting_a_working_session_asks_first(cx: &mut TestAppContext) {
     window.hover(&history_row(id));
     window.click(&delete);
     let (message, detail) = window.cx.pending_prompt().expect("deleting asks first");
-    assert_eq!(message, "Delete this session?");
+    assert_eq!(message, "Delete “work”?");
     assert!(detail.contains("still working"));
     window.cx.simulate_prompt_answer("Cancel");
     window.draw();
@@ -875,7 +875,7 @@ async fn deleting_a_working_session_asks_first(cx: &mut TestAppContext) {
     window.hover(&history_row(id));
     window.click(&delete);
     let (message, detail) = window.cx.pending_prompt().expect("deleting asks once");
-    assert_eq!(message, "Delete this session?");
+    assert_eq!(message, "Delete “work”?");
     assert!(detail.contains("still working"));
     assert!(detail.contains("agent"));
     window.cx.simulate_prompt_answer("Delete");

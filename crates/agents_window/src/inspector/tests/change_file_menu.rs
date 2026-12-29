@@ -11,7 +11,7 @@ async fn changed_files_and_rows_of_the_tree_have_a_menu(cx: &mut TestAppContext)
     let _events = cx.update(|_, cx| {
         let opened_in_flint = opened_in_flint.clone();
         cx.subscribe(&inspector, move |_, event: &InspectorEvent, _| {
-            if let InspectorEvent::OpenInFlint(path) = event {
+            if let InspectorEvent::OpenInFlint(path, _) = event {
                 opened_in_flint.borrow_mut().push(path.clone());
             }
         })

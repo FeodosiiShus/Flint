@@ -6,12 +6,13 @@ use project::Project;
 use super::{following::find_checkout, *};
 use crate::{thread::DiffLine, worktree_scenario_tests::git};
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct ListedFile {
     path: PathBuf,
     is_new: bool,
     added: usize,
     removed: usize,
+    renamed_from: Option<PathBuf>,
 }
 
 struct Checkout {
@@ -96,6 +97,7 @@ impl BothWindows {
                         is_new: entry.status.is_created(),
                         added: stat.added as usize,
                         removed: stat.deleted as usize,
+                        renamed_from: None,
                     }
                 })
                 .collect::<Vec<_>>();
@@ -103,7 +105,22 @@ impl BothWindows {
             files
         });
         let in_agents = listed(&self.changes, cx);
-        assert_eq!(in_agents, in_editor);
+        let renamed_sources = in_agents
+            .iter()
+            .filter_map(|file| file.renamed_from.clone())
+            .collect::<Vec<_>>();
+        let renamed_targets = in_agents
+            .iter()
+            .filter(|file| file.renamed_from.is_some())
+            .map(|file| file.path.clone())
+            .collect::<Vec<_>>();
+        let mut comparable_editor = in_editor;
+        comparable_editor.retain(|file| {
+            !renamed_sources.contains(&file.path) && !renamed_targets.contains(&file.path)
+        });
+        let mut comparable_agents = in_agents.clone();
+        comparable_agents.retain(|file| file.renamed_from.is_none());
+        assert_eq!(comparable_agents, comparable_editor);
         self.assert_lines_add_up(cx);
         in_agents
     }
@@ -173,6 +190,7 @@ fn listed(changes: &Entity<FolderChanges>, cx: &mut TestAppContext) -> Vec<Liste
                 is_new: file.diff.file.old_text.is_none(),
                 added: file.diff.added,
                 removed: file.diff.removed,
+                renamed_from: file.diff.renamed_from.clone(),
             })
             .collect::<Vec<_>>();
         files.sort();
@@ -243,10 +261,10 @@ async fn every_kind_of_change_is_listed_as_in_the_editor(cx: &mut TestAppContext
     checkout.write("emptied.txt", b"");
     checkout.write("picture.bin", &[0, 9, 9, 9]);
     checkout.write("folder/\u{fc}ber.txt", b"two\n");
-    checkout.write("untracked.txt", b"one\ntwo\n");
-    checkout.write("untracked folder/deep/file.txt", b"one\n");
+    checkout.write("untracked.txt", b"untracked\n");
+    checkout.write("untracked folder/deep/file.txt", b"deep\n");
     checkout.write("empty.txt", b"");
-    checkout.write("intended.txt", b"one\ntwo\nthree\n");
+    checkout.write("intended.txt", b"intended\n");
     git(&checkout.root, &["add", "--intent-to-add", "intended.txt"]);
     checkout.write("target/output.txt", b"ignored\n");
     std::os::unix::fs::symlink("unchanged.txt", checkout.root.join("link"))
@@ -271,13 +289,34 @@ async fn every_kind_of_change_is_listed_as_in_the_editor(cx: &mut TestAppContext
             "no newline.txt",
             "picture.bin",
             "removed from index.txt",
-            "renamed.txt",
             "staged and edited.txt",
             "staged.txt",
             "untracked folder/deep/file.txt",
             "untracked.txt",
         ]
     );
+}
+
+#[gpui::test]
+async fn a_plain_worktree_rename_is_one_entry_on_every_refresh(cx: &mut TestAppContext) {
+    let checkout = Checkout::new(&[("old.txt", b"line one\nline two\n")]);
+    let old_path = checkout.root.join("old.txt");
+    let new_path = checkout.root.join("new.txt");
+    fs::rename(&old_path, &new_path).expect("the file is moved");
+    cx.executor().allow_parking();
+    let changes = open_changes(&checkout.root, cx).await;
+    for _ in 0..2 {
+        refreshed(&changes, Refresh::Everything, cx).await;
+        changes.read_with(cx, |changes, _| {
+            let files = changes.files();
+            assert_eq!(files.len(), 1, "the rename is one entry");
+            let file = &files[0];
+            assert_eq!(file.diff.path(), new_path.as_path());
+            assert_eq!(file.diff.renamed_from.as_deref(), Some(old_path.as_path()));
+            assert_eq!(file.diff.state, DiffState::Ready);
+            assert_eq!((file.diff.added, file.diff.removed), (0, 0));
+        });
+    }
 }
 
 #[gpui::test]

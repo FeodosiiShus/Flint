@@ -15,38 +15,36 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
-use base64::{Engine as _, prelude::BASE64_STANDARD};
 use fs::Fs;
 use gpui::{
     App, ClipboardItem, Context, ElementId, MouseButton, ObjectFit, RenderImage, RenderOnce, Size,
     StyledImage as _, Subscription, Task, WeakEntity, Window, img,
 };
+use preview::{MAX_THUMBNAIL_BYTES, Preview, data_bytes, preview_of};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd, TextMergeStream};
 use ui::{ContextMenu, GLASS_RADIUS_MEDIUM, ListItem, Tooltip, prelude::*, right_click_menu};
-use util::{ResultExt as _, size::format_file_size};
+use util::ResultExt as _;
 use workspace::AppState;
 
+mod preview;
 mod remembered;
+
+#[cfg(test)]
+mod picture_faults_tests;
 
 use super::{
     links::{self, LinkTarget},
     picture_viewer::{ViewPictures, ViewedPicture},
-    pictures::{file_shown_size, rendered},
+    pictures::file_shown_size,
     timeline::{Timeline, TimelineEvent},
 };
 use crate::{
     design::BLOCK_GAP,
     inspector, open_in_editor,
     text_style::{AgentText, StyledAgentText as _},
-    thread::{AgentFile, FileKind, FileSource, decode_picture, size_in},
+    thread::{AgentFile, FileKind, FileSource, size_in},
 };
 
-/// A larger picture is not read for its thumbnail.
-const MAX_THUMBNAIL_BYTES: u64 = 32 * 1024 * 1024;
-/// The largest first frame that is kept, twice the largest size it is shown in.
-const POSTER_WIDTH: u32 = 960;
-const POSTER_HEIGHT: u32 = 720;
-const PICTURE_CANNOT_BE_READ: &str = "Can't be read";
 /// Files that are handed over rather than read as source, besides pictures, videos and sound.
 const DOCUMENT_EXTENSIONS: &[&str] = &[
     "7z", "apk", "dmg", "doc", "docx", "epub", "gz", "ipa", "key", "numbers", "pages", "pdf",
@@ -273,127 +271,6 @@ impl AnswerFiles {
     }
 }
 
-/// A picture and the size it is shown in.
-type Thumbnail = (Arc<RenderImage>, Size<f32>);
-
-#[derive(Default, Clone)]
-struct Preview {
-    detail: SharedString,
-    thumbnail: Option<Thumbnail>,
-    is_missing: bool,
-    is_folder: bool,
-}
-
-impl Preview {
-    fn missing(reason: &'static str) -> Self {
-        Self {
-            detail: reason.into(),
-            thumbnail: None,
-            is_missing: true,
-            is_folder: false,
-        }
-    }
-
-    fn of_size(size: u64) -> Self {
-        Self {
-            detail: spaced_size(size).into(),
-            thumbnail: None,
-            is_missing: false,
-            is_folder: false,
-        }
-    }
-}
-
-fn spaced_size(size: u64) -> String {
-    let mut text = format_file_size(size, true);
-    if let Some(unit) = text.find(|character: char| character.is_alphabetic()) {
-        text.insert(unit, ' ');
-    }
-    text
-}
-
-fn picture_thumbnail(bytes: &[u8]) -> Result<Thumbnail> {
-    let picture = decode_picture(bytes)?;
-    let shown = file_shown_size(gpui::size(picture.width(), picture.height()));
-    Ok((Arc::new(rendered(picture, shown)), shown))
-}
-
-fn video_thumbnail(path: &Path) -> Result<Thumbnail> {
-    let poster = media_viewer::video_poster(path, POSTER_WIDTH, POSTER_HEIGHT)?;
-    let pixels = poster.size(0);
-    let shown = file_shown_size(gpui::size(
-        pixels.width.0.unsigned_abs(),
-        pixels.height.0.unsigned_abs(),
-    ));
-    Ok((Arc::new(poster), shown))
-}
-
-/// Takes long, and belongs into the background.
-async fn preview_of(file: AgentFile, fs: Arc<dyn Fs>) -> Preview {
-    match &file.source {
-        FileSource::Local(path) => {
-            let metadata = match fs.metadata(path).await {
-                Ok(Some(metadata)) => metadata,
-                Ok(None) => return Preview::missing("File not found"),
-                Err(error) => {
-                    log::warn!("cannot read {}: {error:#}", path.display());
-                    return Preview::missing(PICTURE_CANNOT_BE_READ);
-                }
-            };
-            if metadata.is_dir {
-                return Preview {
-                    detail: "Folder".into(),
-                    is_folder: true,
-                    ..Preview::default()
-                };
-            }
-            let mut preview = Preview::of_size(metadata.len);
-            match file.kind() {
-                FileKind::Image if metadata.len <= MAX_THUMBNAIL_BYTES => {
-                    match fs.load_bytes(path).await {
-                        Ok(bytes) => preview.thumbnail = picture_thumbnail(&bytes).log_err(),
-                        Err(error) => {
-                            log::warn!("cannot read {}: {error:#}", path.display());
-                            return Preview::missing(PICTURE_CANNOT_BE_READ);
-                        }
-                    }
-                }
-                FileKind::Video => preview.thumbnail = video_thumbnail(path).log_err(),
-                FileKind::Image | FileKind::Audio | FileKind::Other => {}
-            }
-            preview
-        }
-        FileSource::Remote(url) => Preview {
-            detail: url.clone(),
-            ..Preview::default()
-        },
-        FileSource::Data { data, is_base64 } => {
-            let bytes = match data_bytes(data, *is_base64) {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    log::warn!("cannot read {}: {error:#}", file.name);
-                    return Preview::missing(PICTURE_CANNOT_BE_READ);
-                }
-            };
-            let mut preview = Preview::of_size(bytes.len() as u64);
-            if file.kind() == FileKind::Image {
-                preview.thumbnail = picture_thumbnail(&bytes).log_err();
-            }
-            preview
-        }
-    }
-}
-
-fn data_bytes(data: &str, is_base64: bool) -> Result<Vec<u8>> {
-    if is_base64 {
-        BASE64_STANDARD
-            .decode(data)
-            .context("the file is not base64")
-    } else {
-        Ok(data.as_bytes().to_vec())
-    }
-}
-
 struct CardState {
     preview: Preview,
     _loading: Task<()>,
@@ -406,9 +283,12 @@ impl CardState {
         let recalled = remembered::recall(key, cx);
         // Its place is taken, so the frame that fills it is read even while the agent types.
         let is_awaited = recalled.is_none() && remembered::size(key, cx).is_some();
+        let svg_renderer = cx.svg_renderer();
         let preview = AppState::try_global(cx)
             .filter(|_| !is_typing || is_awaited)
-            .map(|app_state| cx.background_spawn(preview_of(file, app_state.fs.clone())));
+            .map(|app_state| {
+                cx.background_spawn(preview_of(file, app_state.fs.clone(), svg_renderer))
+            });
         Self {
             preview: recalled.unwrap_or_default(),
             _loading: cx.spawn(async move |this, cx| {
@@ -464,7 +344,20 @@ fn open_path(path: PathBuf, timeline: &WeakEntity<Timeline>, window: &mut Window
             .update(cx, |_, cx| cx.emit(TimelineEvent::OpenFile(path)))
             .ok();
     } else {
-        links::open_file(util::paths::PathWithPosition::from_path(path), window, cx);
+        let project = timeline.upgrade().map(|timeline| {
+            timeline
+                .read(cx)
+                .thread
+                .read(cx)
+                .working_directory()
+                .to_path_buf()
+        });
+        links::open_file(
+            util::paths::PathWithPosition::from_path(path),
+            project,
+            window,
+            cx,
+        );
     }
 }
 
@@ -503,6 +396,7 @@ fn open(file: &AgentFile, timeline: &WeakEntity<Timeline>, window: &mut Window, 
 pub(super) fn file_menu(
     file: &AgentFile,
     is_missing: bool,
+    project: Option<PathBuf>,
     window: &mut Window,
     cx: &mut App,
 ) -> gpui::Entity<ContextMenu> {
@@ -511,11 +405,18 @@ pub(super) fn file_menu(
         FileSource::Local(path) => {
             let revealed = path.clone();
             let copied = path.to_string_lossy().into_owned();
+            let open_project = project.clone();
             menu.item(
                 ui::ContextMenuEntry::new("Open in Editor")
                     .disabled(is_missing)
                     .handler(move |window, cx| {
-                        open_in_editor::show_file_in_editor(path.clone(), window, cx)
+                        open_in_editor::show_file_in_editor(
+                            path.clone(),
+                            open_project.clone(),
+                            None,
+                            window,
+                            cx,
+                        )
                     }),
             )
             .item(
@@ -698,6 +599,14 @@ impl RenderOnce for FileCard {
         let state = window.use_keyed_state(key.clone(), cx, |_, cx| {
             CardState::new(file.clone(), is_typing, cx)
         });
+        let project = timeline.upgrade().map(|timeline| {
+            timeline
+                .read(cx)
+                .thread
+                .read(cx)
+                .working_directory()
+                .to_path_buf()
+        });
         let preview = &state.read(cx).preview;
         let (detail, thumbnail, is_missing, is_folder) = (
             preview.detail.clone(),
@@ -741,7 +650,7 @@ impl RenderOnce for FileCard {
             });
         let menu = right_click_menu(key)
             .trigger(move |_, _, _| card)
-            .menu(move |window, cx| file_menu(&file, is_missing, window, cx));
+            .menu(move |window, cx| file_menu(&file, is_missing, project.clone(), window, cx));
         // A row has its line to itself; pictures stand side by side.
         div()
             .max_w_full()
@@ -896,12 +805,6 @@ impl AgentSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_size_has_a_space_before_its_unit() {
-        assert_eq!(spaced_size(2100), "2.1 KB");
-        assert_eq!(spaced_size(3), "3 B");
-    }
 
     #[test]
     fn backticks_around_words_on_one_line_open_no_block() {

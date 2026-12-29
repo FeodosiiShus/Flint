@@ -66,7 +66,8 @@ impl Timeline {
             }
             None => {
                 let thread = self.thread.read(cx);
-                let line = steps::line_text(thread.shown_entries(), rows, &thread.directory);
+                let line =
+                    steps::line_text(thread.shown_entries(), rows, thread.working_directory());
                 let label = line.text.clone();
                 let words = self.render_step_words(index, &line, location.as_ref(), cx);
                 let inner = h_flex()

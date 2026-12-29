@@ -11,6 +11,7 @@
 
 mod banner_action;
 mod button_link_width;
+mod context_menu_names;
 mod context_menu_submenu_icon;
 mod dropdown;
 mod floating_elements;

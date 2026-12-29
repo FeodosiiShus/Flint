@@ -27,7 +27,7 @@ use super::{
     picture_viewer::{ViewedPicture, viewable},
     pictures::Thumbnail,
 };
-use crate::thread::mentions::mention_text;
+use crate::thread::{mentions::mention_text, message_queue::NamedImage};
 
 const ATTACH_FAILED: &str = "Could not attach the files";
 const REMOVE_INSET: Pixels = px(4.);
@@ -39,6 +39,7 @@ struct ImageMarkerPlaceholder;
 pub(crate) struct PastedImage {
     pub(crate) number: usize,
     pub(crate) image: Arc<Image>,
+    pub(crate) name: Option<SharedString>,
 }
 
 pub(crate) fn image_marker(number: usize) -> String {
@@ -118,6 +119,10 @@ pub(crate) fn without_marker_numbers(
 
 pub(crate) enum Attachment {
     Image(Arc<Image>),
+    Picture {
+        image: Arc<Image>,
+        name: SharedString,
+    },
     File(PathBuf),
     Text(String),
 }
@@ -219,10 +224,17 @@ async fn read_file(path: &Path, takes_images: bool, fs: Option<&dyn Fs>) -> Resu
     let fs = fs.context("Flint has not finished starting yet")?;
     let metadata = fs.metadata(path).await?.context("there is no such file")?;
     match image_format(path).filter(|_| takes_images && !metadata.is_dir) {
-        Some(format) => Ok(Attachment::Image(Arc::new(Image::from_bytes(
-            format,
-            fs.load_bytes(path).await?,
-        )))),
+        Some(format) => {
+            let image = Arc::new(Image::from_bytes(format, fs.load_bytes(path).await?));
+            let name = path.file_name().map_or_else(
+                || path.to_string_lossy().into_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            Ok(Attachment::Picture {
+                image,
+                name: name.into(),
+            })
+        }
         None => Ok(Attachment::File(path.to_path_buf())),
     }
 }
@@ -311,7 +323,21 @@ pub(crate) fn written_attachments(
         match attachment {
             Attachment::Image(image) => {
                 let number = next_image_number(images);
-                images.push(PastedImage { number, image });
+                images.push(PastedImage {
+                    number,
+                    image,
+                    name: None,
+                });
+                written.push_str(&image_marker(number));
+                written.push(' ');
+            }
+            Attachment::Picture { image, name } => {
+                let number = next_image_number(images);
+                images.push(PastedImage {
+                    number,
+                    image,
+                    name: Some(name),
+                });
                 written.push_str(&image_marker(number));
                 written.push(' ');
             }
@@ -419,7 +445,7 @@ mod thumbnails;
 mod drops;
 pub(crate) use drops::accept_file_drops;
 pub(in crate::thread_view) use thumbnails::sent_images;
-use thumbnails::{thumbnail, viewed};
+use thumbnails::thumbnail;
 
 pub(crate) fn attach_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -453,7 +479,13 @@ pub(crate) fn attached_images_strip(
         .iter()
         .filter(|pasted| text.contains(&image_marker(pasted.number)))
         .collect::<Vec<_>>();
-    let pictures = viewed(shown.iter().map(|pasted| &pasted.image));
+    let pictures: Arc<[ViewedPicture]> = shown
+        .iter()
+        .map(|pasted| ViewedPicture::Data {
+            image: pasted.image.clone(),
+            name: pasted.name.clone(),
+        })
+        .collect();
     let thumbnails = shown
         .iter()
         .enumerate()
@@ -531,9 +563,12 @@ impl ComposerArea {
                 if !is_open {
                     return;
                 }
-                let directory = this.thread.read(cx).directory.as_path();
-                let written =
-                    written_attachments(attachments, &mut this.queued_edit_images, Some(directory));
+                let directory = this.working_directory(cx);
+                let written = written_attachments(
+                    attachments,
+                    &mut this.queued_edit_images,
+                    Some(&directory),
+                );
                 insert_written(&editor, written, window, cx);
                 hide_image_markers(&editor, &this.queued_edit_images, window, cx);
                 cx.notify();
@@ -570,8 +605,8 @@ impl ComposerArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let directory = self.thread.read(cx).directory.as_path();
-        let written = written_attachments(attachments, &mut self.pasted_images, Some(directory));
+        let directory = self.working_directory(cx);
+        let written = written_attachments(attachments, &mut self.pasted_images, Some(&directory));
         insert_written(&self.composer, written, window, cx);
         hide_image_markers(&self.composer, &self.pasted_images, window, cx);
         cx.notify();
@@ -579,7 +614,7 @@ impl ComposerArea {
 
     /// The pasted images whose marker is still in `text`; the rest were
     /// deleted with their marker.
-    pub(super) fn take_pasted_images(&mut self, text: &str) -> Vec<Arc<Image>> {
+    pub(super) fn take_pasted_images(&mut self, text: &str) -> Vec<NamedImage> {
         drain_marked_images(&mut self.pasted_images, text)
     }
 }
@@ -607,15 +642,18 @@ pub(crate) fn next_image_number(pasted: &[PastedImage]) -> usize {
 }
 
 /// The images whose marker `text` still holds, in the order they were pasted.
-pub(crate) fn images_still_marked(pasted: Vec<PastedImage>, text: &str) -> Vec<Arc<Image>> {
+pub(crate) fn images_still_marked(pasted: Vec<PastedImage>, text: &str) -> Vec<NamedImage> {
     pasted
         .into_iter()
         .filter(|image| text.contains(&image_marker(image.number)))
-        .map(|pasted| pasted.image)
+        .map(|pasted| NamedImage {
+            image: pasted.image,
+            name: pasted.name,
+        })
         .collect()
 }
 
-pub(crate) fn drain_marked_images(pasted: &mut Vec<PastedImage>, text: &str) -> Vec<Arc<Image>> {
+pub(crate) fn drain_marked_images(pasted: &mut Vec<PastedImage>, text: &str) -> Vec<NamedImage> {
     images_still_marked(std::mem::take(pasted), text)
 }
 
@@ -630,10 +668,11 @@ mod tests {
                 gpui::ImageFormat::Png,
                 format!("data-{number}").into_bytes(),
             )),
+            name: None,
         }
     }
 
-    fn data(images: Vec<Arc<Image>>) -> Vec<String> {
+    fn data(images: Vec<NamedImage>) -> Vec<String> {
         images
             .into_iter()
             .map(|image| String::from_utf8(image.bytes.clone()).unwrap())
@@ -805,9 +844,10 @@ mod tests {
         let pasted = PastedImage {
             number: 1,
             image: image.clone(),
+            name: None,
         };
         let images = images_still_marked(vec![pasted], "[Image #1]");
-        assert_eq!(images, [image]);
+        assert_eq!(images, [NamedImage::new(image)]);
     }
 
     #[test]

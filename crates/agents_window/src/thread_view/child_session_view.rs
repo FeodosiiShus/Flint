@@ -1263,7 +1263,7 @@ impl Timeline {
                     .children(render_sections(
                         &format!("child-{cache_key}-{}", tool.id),
                         sections,
-                        &self.thread.read(cx).directory,
+                        self.thread.read(cx).working_directory(),
                         Some(&prepared.summary.label),
                         tool_running(tool),
                         true,

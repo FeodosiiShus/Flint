@@ -35,6 +35,7 @@ fn a_file_without_compared_lines_says_why() {
             removed: 0,
             version: 1,
             state,
+            renamed_from: None,
         };
         assert_eq!(note_of(&change).as_deref(), note, "{new_text:?}");
     }

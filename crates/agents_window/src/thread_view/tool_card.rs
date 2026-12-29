@@ -176,7 +176,7 @@ impl Timeline {
                     None => this.children(render_sections(
                         &format!("tool-{}", tool.id),
                         sections,
-                        &thread.directory,
+                        thread.working_directory(),
                         None,
                         running,
                         !needs_answer,
@@ -304,7 +304,7 @@ impl Timeline {
                 .children(render_sections(
                     &format!("tool-{}", tool.id),
                     sections,
-                    &self.thread.read(cx).directory,
+                    self.thread.read(cx).working_directory(),
                     title,
                     running,
                     true,
@@ -489,8 +489,9 @@ impl Timeline {
         label: E,
         cx: &App,
     ) -> AnyElement {
+        let directory = self.thread.read(cx).working_directory().to_path_buf();
         let file = PathWithPosition {
-            path: self.thread.read(cx).directory.join(&location.path),
+            path: directory.join(&location.path),
             ..location.clone()
         };
         div()
@@ -502,7 +503,7 @@ impl Timeline {
             .tooltip(Tooltip::text("Open File"))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
-                links::open_file(file.clone(), window, cx);
+                links::open_file(file.clone(), Some(directory.clone()), window, cx);
             })
             .child(label)
             .into_any_element()
