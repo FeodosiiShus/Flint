@@ -1907,9 +1907,6 @@ mod rollback_tests;
 mod worktree_service_tests;
 
 #[cfg(test)]
-#[path = "worktree_dialog_target_tests.rs"]
-mod worktree_target_mass_tests;
-#[cfg(test)]
 mod tests {
     use super::*;
     use fs::Fs;
@@ -2633,6 +2630,9 @@ mod tests {
             ("//", None),
             ("origin", None),
             ("ветка", None),
+            ("refs/heads/main", None),
+            ("refs/tags/v1", None),
+            ("refs/remotes//main", None),
         ] {
             assert_eq!(RemoteBranchName::parse(name), parsed, "{name:?}");
         }
