@@ -243,6 +243,9 @@ pub(crate) fn show_no_more_matches(window: &mut Window, cx: &mut App) {
 }
 
 #[cfg(test)]
+mod deleted_text_search_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

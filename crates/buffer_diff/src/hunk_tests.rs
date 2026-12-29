@@ -132,6 +132,31 @@ fn a_status_says_how_the_hunk_changed_and_how_far_it_is_staged() {
     }
 }
 
+#[gpui::test]
+async fn a_point_keeps_its_line_in_the_base_text_around_changes(cx: &mut TestAppContext) {
+    for (base, buffer_text, point, base_point) in [
+        (
+            "a\nb\nc\n",
+            "x\nx\na\nb\nc\n",
+            Point::new(3, 1),
+            Point::new(1, 1),
+        ),
+        ("a\nb\nc\n", "a\nc\n", Point::new(1, 1), Point::new(2, 1)),
+    ] {
+        let (buffer, diff) = make_diff(base, buffer_text, cx);
+        assert_eq!(
+            diff.buffer_point_to_base_text_point(point, &buffer),
+            base_point,
+            "{buffer_text:?}"
+        );
+        assert_eq!(
+            diff.base_text_point_to_buffer_point(base_point, &buffer),
+            point,
+            "{buffer_text:?}"
+        );
+    }
+}
+
 #[test]
 fn a_diff_that_only_restores_cannot_stage() {
     assert!(RestoreDiffOperations.supports_restore());
