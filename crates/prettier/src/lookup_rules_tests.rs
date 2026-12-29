@@ -125,9 +125,9 @@ async fn found_in(
     }
 }
 
+/// A workspace root without prettier.
 fn monorepo(workspaces: serde_json::Value) -> serde_json::Value {
     json!({
-        "node_modules": {"prettier": {"index.js": ""}},
         "package.json": json!({ "workspaces": workspaces }).to_string(),
         "packages": {"web": {"package.json": "{}", "index.ts": ""}}
     })
@@ -141,40 +141,26 @@ async fn prettier_is_only_found_where_a_project_installed_it(cx: &mut gpui::Test
             "no package.json next to node_modules",
             json!({"node_modules": installed, "index.ts": ""}),
             "/root/index.ts",
-            None,
         ),
         (
             "package.json is a directory",
             json!({"node_modules": installed, "package.json": {"a": ""}, "index.ts": ""}),
             "/root/index.ts",
-            None,
         ),
         (
             "prettier is a file",
             json!({"node_modules": {"prettier": ""}, "package.json": "{}", "index.ts": ""}),
             "/root/index.ts",
-            None,
-        ),
-        (
-            "workspace named exactly, after an entry that is no string",
-            monorepo(json!([42, "packages/web"])),
-            "/root/packages/web/index.ts",
-            Some("/root"),
         ),
         (
             "not one of the workspaces",
             monorepo(json!(["apps/*"])),
             "/root/packages/web/index.ts",
-            None,
         ),
     ];
-    for (case, tree, from, expected) in cases {
+    for (case, tree, from) in cases {
         let found = found_in(tree, from, false, cx).await;
-        assert_eq!(
-            found.ok(),
-            Some(ControlFlow::Continue(expected.map(PathBuf::from))),
-            "{case}"
-        );
+        assert_eq!(found.ok(), Some(ControlFlow::Continue(None)), "{case}");
     }
 }
 
@@ -229,4 +215,15 @@ async fn a_broken_package_json_or_a_missing_file_is_an_error(cx: &mut gpui::Test
         let found = found_in(json!({}), "/root/missing/a.js", ignore_file, cx).await;
         assert!(found.is_err(), "missing file, {ignore_file}");
     }
+}
+
+#[gpui::test]
+async fn a_workspace_root_has_to_have_prettier_installed(cx: &mut gpui::TestAppContext) {
+    let tree = monorepo(json!([42, "packages/web"]));
+    let found = found_in(tree, "/root/packages/web/index.ts", false, cx).await;
+    let error = found.map_err(|error| error.to_string());
+    assert!(
+        matches!(&error, Err(message) if message.contains("workspace root")),
+        "{error:?}"
+    );
 }

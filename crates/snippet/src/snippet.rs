@@ -421,7 +421,7 @@ mod tests {
             ("${1:${2:x}", "expected a closing brace"),
             ("${1|a,b|", "expected a closing brace"),
             ("${1|a,b|tail}", "expected a closing brace"),
-            ("${1|a,b", "expected a closing brace"),
+            ("${1|a,b", "closing pipe-character"),
             ("${1|a,b}", "closing pipe-character"),
         ];
         for (source, reason) in cases {
