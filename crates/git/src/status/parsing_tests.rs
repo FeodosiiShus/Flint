@@ -101,6 +101,8 @@ fn a_status_is_modified_created_or_deleted_on_either_side() {
         assert_eq!(status.is_deleted(), deleted, "{status:?}");
         let has_changes = modified || created || deleted;
         assert_eq!(status.has_changes(), has_changes, "{status:?}");
+        assert_eq!(status.is_ignored(), status == FileStatus::Ignored);
+        assert_eq!(status.is_untracked(), status == FileStatus::Untracked);
     }
 }
 
@@ -139,6 +141,13 @@ fn summaries_count_each_side_and_can_be_added_and_taken_away() {
         }
     );
     assert_eq!(total - both_sides - staged, others);
+
+    let counts = |added, modified, deleted| TrackedSummary {
+        added,
+        modified,
+        deleted,
+    };
+    assert_eq!(counts(3, 4, 5) + counts(3, 4, 5), counts(6, 8, 10));
 }
 
 #[test]
