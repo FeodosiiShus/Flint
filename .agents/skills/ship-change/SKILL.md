@@ -16,9 +16,15 @@ Tests run in GitHub Actions, never on this machine, whether that is a Mac or a c
 
 ## 1. Test, then code
 
-1. Write the test that describes the behavior and commit it on its own.
-2. For a bug, push that commit and open the pull request as a draft now. The test has to fail in CI for the reported reason. Write the fix while it runs.
-3. Write the code and commit it.
+For a bug, the test is the proof that the issue exists:
+
+1. Write only the test, from the report, not from a theory about the cause. It takes the path a user takes and asserts what the user sees. Commit it on its own.
+2. Push that commit alone and open the pull request as a draft. CI has to fail in that test for the reported reason. Don't push the fix before the job that runs the test has finished: a push cancels the run, and the proof is lost. You may write the fix meanwhile.
+3. If the test passes, the issue isn't reproduced: don't fix anything. Get closer to the conditions of the report. If it still passes, tell whoever reported it, with the test as evidence.
+4. Start the subagent `test-checker`. Give it the text of the report, the file and name of the test, and the failure output copied from CI. Not your theory and not the fix. Correct what it finds. If the test changed, see it fail in CI again.
+5. Commit the fix and push it. The same test, unchanged, has to pass. The pull request links the red run and the green run.
+
+New behavior takes the same order: the test first, red in CI, checked by `test-checker`, then the code. There the test fails because the behavior is missing, so add only the names it needs to compile.
 
 Tests must run on Ubuntu, because the pull request checks do. If one can only run on macOS, add it to `[profile.macos]` in `.config/nextest.toml`.
 
