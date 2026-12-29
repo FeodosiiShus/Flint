@@ -1225,11 +1225,11 @@ fn test_moving_one_end_of_a_selection_past_the_other_reverses_it() {
         goal: SelectionGoal::None,
     };
 
-    let mut moved = selection.clone();
+    let mut moved = selection;
     moved.set_tail(8, SelectionGoal::None);
     assert_eq!((moved.start, moved.end, moved.reversed), (5, 8, true));
 
-    let mut moved = selection.clone();
+    let mut moved = selection;
     moved.set_head_tail(7, 3, SelectionGoal::None);
     assert_eq!((moved.start, moved.end, moved.reversed), (3, 7, false));
     moved.set_head_tail(2, 6, SelectionGoal::None);
