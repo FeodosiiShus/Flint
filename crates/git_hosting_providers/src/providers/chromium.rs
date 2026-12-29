@@ -112,7 +112,7 @@ impl GitHostingProvider for Chromium {
             return None;
         }
 
-        let path_segments = url.path_segments()?.collect::<Vec<_>>();
+        let path_segments = url.repository_segments()?;
         let joined_path = path_segments.join("/");
         let repo = joined_path.trim_end_matches(".git");
 

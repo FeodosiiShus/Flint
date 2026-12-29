@@ -675,13 +675,13 @@ fn extract_html_list(
     source_range: Range<usize>,
 ) -> Option<ParsedHtmlList> {
     let mut items = Vec::with_capacity(node.children.borrow().len());
-
-    for (index, child) in node.children.borrow().iter().enumerate() {
+    let mut ordered_index = 0u64;
+    for child in node.children.borrow().iter() {
         if let NodeData::Element { name, .. } = &child.data {
             if name.local != local_name!("li") {
                 continue;
             }
-
+            ordered_index += u64::from(ordered);
             let mut content = Vec::new();
             consume_children(
                 source_range.clone(),
@@ -696,7 +696,7 @@ fn extract_html_list(
                 items.push(ParsedHtmlListItem {
                     source_range: source_range.clone(),
                     item_type: if ordered {
-                        ParsedHtmlListItemType::Ordered(index as u64 + 1)
+                        ParsedHtmlListItemType::Ordered(ordered_index)
                     } else {
                         ParsedHtmlListItemType::Unordered
                     },
