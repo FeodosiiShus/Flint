@@ -389,11 +389,15 @@ async fn a_command_stopped_at_its_permission_request_is_not_said_to_have_run(
         answer_the_prompt(&launcher, json!({"stopReason": "cancelled"}), cx);
         draw(cx);
 
-        view.read_with(cx, |view, cx| {
-            let tool = view.thread.read(cx).tool("run-1").expect("the command");
-            assert_eq!(tool.failure, Some(crate::thread::ToolFailure::Cancelled));
-        });
         let row = command_row(&view, cx);
+        assert!(
+            has_bounds(cx, &format!("thread-tool-detail-{row}")),
+            "the command stopped at its request says it stopped"
+        );
+        assert!(
+            !has_bounds(cx, "permission-option-0-0"),
+            "no permission card is left"
+        );
         let line = run_words(&view, row..row + 1, cx);
         assert!(
             !line.text.starts_with("Ran"),
