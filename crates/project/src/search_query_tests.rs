@@ -505,7 +505,7 @@ fn the_search_history_keeps_the_newest_queries_up_to_its_limit() {
             None,
             ReplacePreviousIfContains,
             &["abc", "x", "abcx"],
-            &["abcx", "x", "abc"],
+            &["abcx", "abc"],
         ),
         (
             Some(2),

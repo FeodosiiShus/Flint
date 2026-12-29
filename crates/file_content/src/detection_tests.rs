@@ -36,12 +36,15 @@ fn files_with_a_known_magic_number_are_binary() {
         b"\x95\x04\x12\xDE",
         b"\xDE\x12\x04\x95",
         b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1",
-        b"Rar!\x1A\x07\x00AAAAAAAAAAAAAAAA",
-        b"\xFD7zXZ\x00AAAAAAAAAAAAAAAA",
+        b"Rar!\x1A\x07\x00",
+        b"\xFD7zXZ\x00",
     ];
     for header in headers {
+        // A whole analysis block, so that the NULs of a header alone don't make it binary.
+        let mut bytes = header.to_vec();
+        bytes.resize(FILE_ANALYSIS_BYTES, b'A');
         assert_eq!(
-            analyze_byte_content(header),
+            analyze_byte_content(&bytes),
             ByteContent::Binary,
             "{header:?}"
         );
