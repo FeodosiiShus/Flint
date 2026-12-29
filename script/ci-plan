@@ -143,10 +143,17 @@ NEXTEST_TESTS_FAILED = 100
 SOURCE_BYTES_PER_COMPILE_SECOND = 116_000
 TESTS_AT_ONCE = 4
 MINIMUM_SHARD_BUDGET_SECONDS = 120
+# How many Linux jobs GitHub runs at once for this repository, x86 and ARM together. Measured with
+# 80 jobs at once; no three days of runs ever had more.
+RUNNERS = 40
 # How many full runs of checks.yml work at once, and into how many shards each splits its tests when
-# it is alone and when it is not. Next to the tests a full run has four jobs, so one run that began
-# alone and two that came later use (4 + 9) + 2 * (4 + 5) = 31 of 40 runners.
-FULL_RUN_SLOTS, MAXIMUM_SHARDS, MAXIMUM_SHARDS_WHEN_BUSY = 3, 9, 5
+# it is alone and when it is not. Next to its tests a full run has four jobs, which end after about
+# three minutes, and a train of the merge queue waits for no place. So the shards of every place and
+# of a train take (7 + 1) * 4 = 32 runners, which leaves 8 for the four jobs of the run that began
+# last and of the train. More places or shards would queue the jobs of a train behind those of single
+# pull requests, because GitHub knows no priority. Fewer shards than 4 would hardly save a runner:
+# each one needs some minutes before its first test, so the run would hold its place much longer.
+FULL_RUN_SLOTS, MAXIMUM_SHARDS, MAXIMUM_SHARDS_WHEN_BUSY = 7, 9, 4
 SLOT_ARTIFACT = "full-checks-{}"
 UNFINISHED_STATUSES = ("in_progress", "queued", "pending", "waiting", "requested")
 MAXIMUM_PLAUSIBLE_TEST_SECONDS = 1_000_000_000
