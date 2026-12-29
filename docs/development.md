@@ -154,6 +154,8 @@ The dependency audit in the CI workflows ignores only [RUSTSEC-2026-0724](https:
 
 At most three full runs work at the same time. Others wait for their turn in the order they came, without taking a runner. A new push goes to the end of the queue. Drafts, and pull requests that change nothing the larger checks depend on, don't wait. Closing a pull request, or turning it back into a draft, cancels its run. The number of runs and of parallel test jobs is in one line of `script/ci-plan`, at `FULL_RUN_SLOTS`. The jobs themselves are in [`run-checks.yml`](../.github/workflows/run-checks.yml).
 
+`script/ci-watch merge` merges a pull request at once when its checks still fit `main`. Otherwise it queues it: what waits is merged on the runner, without a branch, checked once and then merged into `main`. Such a run doesn't wait for one of the three places.
+
 ### Why a pull request compiles only what it changes
 
 Every job starts on an empty machine. Without help, each of them would compile all crates of Flint again: the tests once for every machine, Clippy, our own lints and the performance checks. Instead, `warm-cache.yml` builds `main` after every merge and saves the `target` folder. A job of a pull request restores the newest one.
