@@ -557,6 +557,8 @@ predicate_parse_err_tests! {
     predicate_err_dangling_child: "a >";
     predicate_err_single_equals: "a = b";
     predicate_err_double_eq_chain: "a == b == c";
+    predicate_err_not_equals_chain: "a != b != c";
+    predicate_err_unbalanced_inner: "a && (b == c";
     predicate_err_operand_not_identifier: "a == !b";
     predicate_err_unknown_character: "@a";
 }
