@@ -81,6 +81,13 @@ async fn starting_without_a_branch_name_marks_the_field_and_focuses_it(cx: &mut 
     let fixture = Fixture::new();
     let mut test = AgentsTest::open(&fixture.app, cx).await;
     let form = test.show_form().await;
+    test.view.update_in(&mut test.cx, |this, window, cx| {
+        window.focus(&this.prompt_editor.focus_handle(cx), cx)
+    });
+    assert!(
+        !branch_name_field_is_focused(&mut test, &form),
+        "the keyboard is in the message field"
+    );
 
     test.click("start-agent-session");
 
