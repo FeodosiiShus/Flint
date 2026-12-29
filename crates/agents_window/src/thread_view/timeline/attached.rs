@@ -28,18 +28,11 @@ impl Timeline {
                 .children(cards)
                 .into_any_element();
         }
-        let answer = self.agent_markdown(markdown, &self.markdown_style, cx);
-        let copied = markdown.downgrade();
-        let message = copyable(
-            format!("answer-{}", markdown.entity_id()),
-            div().w_full().min_w_0().overflow_hidden().child(answer),
-            move |cx| {
-                copied
-                    .read_with(cx, |markdown, _| markdown.source().to_string())
-                    .unwrap_or_default()
-            },
-            cx,
-        );
+        let message = div()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .child(self.agent_markdown(markdown, &self.markdown_style, cx));
         if !has_attachments {
             return message.into_any_element();
         }

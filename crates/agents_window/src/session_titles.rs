@@ -153,13 +153,61 @@ pub(crate) fn clean_title(output: &str) -> Option<SharedString> {
 }
 
 fn strip_title_label(text: &str) -> &str {
-    let Some((label, rest)) = text.trim_start().split_once(':') else {
+    let trimmed = text.trim_start();
+    let unmarked = trimmed
+        .strip_prefix('#')
+        .map(|rest| rest.trim_start_matches('#').trim_start())
+        .unwrap_or(trimmed);
+    let Some((label, rest)) = unmarked.split_once(':') else {
         return text;
     };
-    if label.trim().eq_ignore_ascii_case("title") {
-        rest.trim_start()
+    let label = label.trim();
+    let opener = leading_markdown_marker(label);
+    let body = &label[opener.len()..];
+    let (closed_before_colon, inner) = if opener.is_empty() {
+        (false, label)
     } else {
-        text
+        match body.strip_suffix(opener) {
+            Some(stripped) => (true, stripped.trim()),
+            None => (false, body.trim()),
+        }
+    };
+    if !is_title_label(inner) {
+        return text;
+    }
+    let mut rest = rest.trim_start();
+    if !opener.is_empty() && !closed_before_colon {
+        if let Some(stripped) = rest.strip_prefix(opener) {
+            rest = stripped.trim_start();
+        }
+    }
+    rest
+}
+
+fn leading_markdown_marker(text: &str) -> &str {
+    let mut end = 0;
+    for character in text.chars() {
+        if !matches!(character, '*' | '_' | '`') {
+            break;
+        }
+        end += character.len_utf8();
+    }
+    &text[..end]
+}
+
+fn is_title_label(label: &str) -> bool {
+    let mut words = label.split_whitespace();
+    match words.next() {
+        Some(first) if first.eq_ignore_ascii_case("title") => words.next().is_none(),
+        Some(first) if first.eq_ignore_ascii_case("session") => {
+            matches!(
+                words.next(),
+                Some(second)
+                    if second.eq_ignore_ascii_case("title")
+                        || second.eq_ignore_ascii_case("name")
+            ) && words.next().is_none()
+        }
+        _ => false,
     }
 }
 
@@ -283,6 +331,18 @@ mod tests {
         assert_eq!(
             clean_title("**Session title:** \"Fix the build.\"").as_deref(),
             Some("Fix the build")
+        );
+        assert_eq!(
+            clean_title("`Title`: `Fix the build`").as_deref(),
+            Some("Fix the build")
+        );
+        assert_eq!(
+            clean_title("**Title**: **Fix the build**").as_deref(),
+            Some("**Fix the build**")
+        );
+        assert_eq!(
+            clean_title("_Title_: _Fix the build_").as_deref(),
+            Some("_Fix the build_")
         );
         assert_eq!(
             clean_title("🚀 Fix the build").as_deref(),

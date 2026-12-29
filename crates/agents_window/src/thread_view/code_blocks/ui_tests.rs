@@ -451,7 +451,7 @@ fn idle_launcher() -> Arc<FakeLauncher> {
     }))
 }
 
-fn open_answer<'a>(cx: &'a mut TestAppContext) -> (Entity<ThreadView>, &'a mut VisualTestContext) {
+fn open_answer(cx: &mut TestAppContext) -> (Entity<ThreadView>, &mut VisualTestContext) {
     let app_state = init_app(cx);
     let launcher = idle_launcher();
     let (chat, cx) = cx.add_window_view(move |window, cx| {
@@ -531,9 +531,8 @@ fn code_blocks(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
 
 fn code_copy_button(cx: &mut VisualTestContext, block: Bounds<Pixels>) -> Bounds<Pixels> {
     let wrappers: Vec<_> = cx
-        .debug_bounds_with_prefix("copy-answer-")
+        .debug_bounds_with_prefix("copy-turn-")
         .into_iter()
-        .chain(cx.debug_bounds_with_prefix("copy-turn-"))
         .map(|(_, bounds)| bounds)
         .collect();
     cx.debug_bounds_with_prefix("ICON-Copy")

@@ -43,7 +43,6 @@ use gpui::{
     popup::PopupNotSupportedError,
 };
 use gpui_util::{ResultExt, new_std_command};
-use itertools::Itertools;
 use objc::{
     class,
     declare::ClassDecl,
@@ -391,7 +390,7 @@ impl MacPlatform {
                     // https://github.com/zed-industries/zed/issues/23621
                     let keystrokes = keymap
                         .bindings_for_action(action.as_ref())
-                        .find_or_first(|binding| {
+                        .find(|binding| {
                             binding.predicate().is_none_or(|predicate| {
                                 predicate.eval(DEFAULT_CONTEXT.get_or_init(|| {
                                     let mut workspace_context = KeyContext::new_with_defaults();

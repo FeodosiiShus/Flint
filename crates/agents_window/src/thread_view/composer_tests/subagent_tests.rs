@@ -327,7 +327,7 @@ async fn a_child_sessions_report_that_differs_only_in_whitespace_is_not_repeated
     agent.update(
         "child-1",
         json!({"sessionUpdate": "agent_message_chunk",
-            "content": {"type": "text", "text": "First line. \r\n\r\nSecond line. \n"}}),
+            "content": {"type": "text", "text": "First line.\r\n\r\nSecond line.\r\n"}}),
     );
     agent.update(
         "child-1",
@@ -431,4 +431,65 @@ async fn a_one_line_child_thought_is_not_repeated_above_its_own_body(cx: &mut Te
         long.size.height > short.size.height + px(10.),
         "a thought with more lines keeps its body: {long:?} against {short:?}"
     );
+}
+
+#[gpui::test]
+async fn a_child_sessions_report_with_different_code_whitespace_is_still_shown(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (_view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(800.)));
+    cx.run_until_parked();
+    let agent = launcher.agent();
+    let finish = |id: &str, title: &str, message: &str, report: &str| {
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "subagent_update", "sessionId": id,
+                "title": title, "state": {"background": [], "state": "running"}}),
+        );
+        agent.update(
+            id,
+            json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": message}}),
+        );
+        agent.update(
+            id,
+            json!({"sessionUpdate": "session_message", "messageId": format!("answer-{id}"),
+                "senderSessionId": id, "recipientSessionId": "session-1",
+                "content": [{"type": "text", "text": report}]}),
+        );
+        agent.update(
+            id,
+            json!({"sessionUpdate": "subagent_update", "sessionId": id,
+                "state": {"background": [], "state": "idle", "stopReason": "end_turn"}}),
+        );
+    };
+    finish(
+        "child-1",
+        "Spaces",
+        "```rust\nlet text = \"two  spaces\";\n```",
+        "```rust\nlet text = \"two spaces\";\n```",
+    );
+    finish(
+        "child-2",
+        "Indent",
+        "```rust\nfn main() {\n    let value = 1;\n}\n```",
+        "```rust\nfn main() {\n  let value = 1;\n}\n```",
+    );
+    cx.run_until_parked();
+
+    open_subagent("child-1", cx);
+    draw(cx);
+    assert_bounds(cx, "thread-child-said-child-1-Message(0)");
+    assert_bounds(cx, "thread-child-report-child-1");
+    assert_bounds(cx, "thread-child-report-text-child-1");
+    click_at(cx, "subagent-back");
+
+    open_subagent("child-2", cx);
+    draw(cx);
+    assert_bounds(cx, "thread-child-said-child-2-Message(0)");
+    assert_bounds(cx, "thread-child-report-child-2");
+    assert_bounds(cx, "thread-child-report-text-child-2");
 }

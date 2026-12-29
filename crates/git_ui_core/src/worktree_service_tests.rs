@@ -613,7 +613,7 @@ async fn worktree_fixture(cx: &mut TestAppContext) -> WorktreeFixture {
             .cloned()
             .expect("the repository is open")
     });
-    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    let cx = VisualTestContext::from_window(window.into(), cx);
     cx.run_until_parked();
     WorktreeFixture {
         _tree: tree,

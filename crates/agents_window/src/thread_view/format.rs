@@ -169,6 +169,49 @@ pub(super) fn thought_preview(text: &str) -> Option<SharedString> {
         })
 }
 
+fn compared_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.trim_end()
+        .lines()
+        .skip_while(|line| line.trim().is_empty())
+}
+
+pub(super) fn same_text(left: &str, right: &str) -> bool {
+    compared_lines(left).eq(compared_lines(right))
+}
+
+pub(super) fn thought_body_repeats_preview(text: &str) -> bool {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let Some(line) = lines.next() else {
+        return false;
+    };
+    if lines.next().is_some() || line.starts_with("```") || line.contains("](") {
+        return false;
+    }
+    let heading = line.trim_start_matches('#');
+    let line = if heading.is_empty() || heading.starts_with(' ') {
+        heading
+    } else {
+        line
+    };
+    if line.chars().count() > MAX_THOUGHT_PREVIEW_CHARS {
+        return false;
+    }
+    let mut characters = line.chars().peekable();
+    let mut visible = false;
+    while let Some(character) = characters.next() {
+        if character == '*' {
+            if characters.peek() == Some(&'*') {
+                characters.next();
+            } else {
+                return false;
+            }
+        } else if character != '`' {
+            visible |= !character.is_whitespace();
+        }
+    }
+    visible
+}
+
 /// Reads like Grok Build's activity lines: a past-tense verb once the step is
 /// done, a present-tense one while it runs on a file or a command that reads in
 /// plain words, and the agent's own title otherwise.

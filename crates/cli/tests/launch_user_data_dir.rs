@@ -141,7 +141,7 @@ fn launch_and_record(user_data_dir: Option<&Path>) -> (u32, Vec<String>) {
     (cli_pid, lines)
 }
 
-fn user_data_dir_argument<'a>(lines: &'a [String]) -> Option<&'a str> {
+fn user_data_dir_argument(lines: &[String]) -> Option<&str> {
     let mut arguments = lines.iter().filter_map(|line| line.strip_prefix("ARG="));
     while let Some(argument) = arguments.next() {
         if argument == "--user-data-dir" {

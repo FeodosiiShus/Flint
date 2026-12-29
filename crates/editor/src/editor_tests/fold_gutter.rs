@@ -206,172 +206,185 @@ fn test_crease_insertion_and_rendering(cx: &mut TestAppContext) {
     assert!(!snapshot.is_line_folded(MultiBufferRow(1)));
 }
 
+const FOLD_GUTTER_SOURCE: &str = concat!(
+    "class Example {\n",
+    "    method() {\n",
+    "        const first = 1;\n",
+    "        const second = 2;\n",
+    "        return first + second;\n",
+    "    }\n",
+    "}\n",
+);
+
+fn draw_editor(cx: &mut EditorTestContext) {
+    cx.update(|window, cx| {
+        window.refresh();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
+        let _ = window.draw(cx);
+    });
+}
+
+fn fold_area_position(cx: &mut EditorTestContext, buffer_row: u32) -> gpui::Point<Pixels> {
+    cx.update_editor(|editor, window, cx| {
+        let style = editor.style(cx);
+        let font_id = window.text_system().resolve_font(&style.text.font());
+        let font_size = style.text.font_size.to_pixels(window.rem_size());
+        let snapshot = editor.snapshot(window, cx);
+        let fold_area_x = snapshot
+            .gutter_dimensions(font_id, font_size, window, cx)
+            .fold_area_x;
+        let position_map = editor
+            .last_position_map
+            .as_ref()
+            .expect("expected editor position map");
+        let line_height = position_map.line_height;
+        let x = position_map.gutter_hitbox.origin.x + fold_area_x + px(4.);
+        let y = position_map.gutter_hitbox.origin.y
+            + line_height * ((buffer_row as f64 - position_map.scroll_position.y) as f32)
+            + line_height / 2.;
+        gpui::Point { x, y }
+    })
+}
+
+fn text_area_position(cx: &mut EditorTestContext) -> gpui::Point<Pixels> {
+    cx.update_editor(|editor, _, _| {
+        editor
+            .last_position_map
+            .as_ref()
+            .expect("expected editor position map")
+            .text_hitbox
+            .bounds
+            .center()
+    })
+}
+
+fn cursor_is_empty_at_eof(cx: &mut EditorTestContext) -> bool {
+    cx.update_editor(|editor, _, cx| {
+        let display_snapshot = editor.display_snapshot(cx);
+        let buffer_snapshot = display_snapshot.buffer_snapshot();
+        let selections = editor.selections.all::<Point>(&display_snapshot);
+        selections.len() == 1
+            && selections[0].is_empty()
+            && selections[0].head() == buffer_snapshot.max_point()
+    })
+}
+
+fn restore_cursor_at_eof(cx: &mut EditorTestContext) {
+    cx.update_editor(|editor, window, cx| {
+        editor.move_to_end(&MoveToEnd, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        cursor_is_empty_at_eof(cx),
+        "cursor must be at EOF with an empty selection before clicking the fold arrow"
+    );
+}
+
+fn move_pointer_away(cx: &mut EditorTestContext) {
+    let position = text_area_position(cx);
+    cx.simulate_mouse_move(position, None, Modifiers::none());
+    cx.run_until_parked();
+    draw_editor(cx);
+}
+
+async fn fold_gutter_fixture(cx: &mut TestAppContext) -> EditorTestContext {
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.update_buffer(|buffer, cx| {
+        buffer.set_language(
+            Some(language(
+                "typescript",
+                tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+            )),
+            cx,
+        );
+    });
+    cx.set_state(&format!("{FOLD_GUTTER_SOURCE}ˇ"));
+    cx.run_until_parked();
+    draw_editor(&mut cx);
+    cx
+}
+
+async fn run_fold_arrow_cycle(
+    app_cx: &mut TestAppContext,
+    mode: &str,
+    hover_first: bool,
+    failures: &mut Vec<String>,
+) {
+    let mut cx = fold_gutter_fixture(app_cx).await;
+
+    restore_cursor_at_eof(&mut cx);
+    move_pointer_away(&mut cx);
+    if hover_first {
+        let fold_position = fold_area_position(&mut cx, 1);
+        cx.simulate_mouse_move(fold_position, None, Modifiers::none());
+        cx.run_until_parked();
+        draw_editor(&mut cx);
+    } else {
+        let reveal_position = fold_area_position(&mut cx, 7);
+        cx.simulate_mouse_move(reveal_position, None, Modifiers::none());
+        cx.run_until_parked();
+        draw_editor(&mut cx);
+    }
+
+    let fold_position = fold_area_position(&mut cx, 1);
+    cx.simulate_click(fold_position, Modifiers::none());
+    cx.run_until_parked();
+
+    if !cx.display_text().contains('⋯') {
+        failures.push(format!(
+            "{mode}: clicking the gutter fold arrow must fold the method"
+        ));
+    }
+    if !cursor_is_empty_at_eof(&mut cx) {
+        failures.push(format!(
+            "{mode}: clicking the gutter fold arrow must keep the cursor at EOF with an empty selection"
+        ));
+    }
+
+    restore_cursor_at_eof(&mut cx);
+    move_pointer_away(&mut cx);
+    let unfold_position = fold_area_position(&mut cx, 1);
+    if hover_first {
+        cx.simulate_mouse_move(unfold_position, None, Modifiers::none());
+        cx.run_until_parked();
+        draw_editor(&mut cx);
+    }
+    cx.simulate_click(unfold_position, Modifiers::none());
+    cx.run_until_parked();
+
+    if cx.display_text() != FOLD_GUTTER_SOURCE {
+        failures.push(format!(
+            "{mode}: clicking the gutter unfold arrow must restore the method"
+        ));
+    }
+    if !cursor_is_empty_at_eof(&mut cx) {
+        failures.push(format!(
+            "{mode}: clicking the gutter unfold arrow must keep the cursor at EOF with an empty selection"
+        ));
+    }
+
+    cx.simulate_input("x");
+    cx.run_until_parked();
+
+    let actual_text = cx.buffer_text();
+    let expected_text = format!("{FOLD_GUTTER_SOURCE}x");
+    if actual_text != expected_text {
+        failures.push(format!(
+            "{mode}: typing after unfolding must insert at EOF and leave the method intact\nexpected: {expected_text:?}\nactual:   {actual_text:?}"
+        ));
+    }
+}
+
 #[gpui::test]
 async fn test_gutter_fold_arrow_fold_and_unfold_keep_cursor_and_selection(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
-    const SOURCE: &str = concat!(
-        "class Example {\n",
-        "    method() {\n",
-        "        const first = 1;\n",
-        "        const second = 2;\n",
-        "        return first + second;\n",
-        "    }\n",
-        "}\n",
-    );
-
-    fn draw_editor(cx: &mut EditorTestContext) {
-        cx.update(|window, cx| {
-            window.refresh();
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "The error has to be handled"
-            )]
-            let _ = window.draw(cx);
-        });
-    }
-
-    fn fold_area_position(cx: &mut EditorTestContext, buffer_row: u32) -> gpui::Point<Pixels> {
-        cx.update_editor(|editor, window, cx| {
-            let style = editor.style(cx);
-            let font_id = window.text_system().resolve_font(&style.text.font());
-            let font_size = style.text.font_size.to_pixels(window.rem_size());
-            let snapshot = editor.snapshot(window, cx);
-            let fold_area_x = snapshot
-                .gutter_dimensions(font_id, font_size, window, cx)
-                .fold_area_x;
-            let position_map = editor
-                .last_position_map
-                .as_ref()
-                .expect("expected editor position map");
-            let line_height = position_map.line_height;
-            let x = position_map.gutter_hitbox.origin.x + fold_area_x + px(4.);
-            let y = position_map.gutter_hitbox.origin.y
-                + line_height * ((buffer_row as f64 - position_map.scroll_position.y) as f32)
-                + line_height / 2.;
-            gpui::Point { x, y }
-        })
-    }
-
-    fn text_area_position(cx: &mut EditorTestContext) -> gpui::Point<Pixels> {
-        cx.update_editor(|editor, _, _| {
-            editor
-                .last_position_map
-                .as_ref()
-                .expect("expected editor position map")
-                .text_hitbox
-                .bounds
-                .center()
-        })
-    }
-
-    fn cursor_is_empty_at_eof(cx: &mut EditorTestContext) -> bool {
-        cx.update_editor(|editor, _, cx| {
-            let display_snapshot = editor.display_snapshot(cx);
-            let buffer_snapshot = display_snapshot.buffer_snapshot();
-            let selections = editor.selections.all::<Point>(&display_snapshot);
-            selections.len() == 1
-                && selections[0].is_empty()
-                && selections[0].head() == buffer_snapshot.max_point()
-        })
-    }
-
-    fn restore_cursor_at_eof(cx: &mut EditorTestContext) {
-        cx.update_editor(|editor, window, cx| {
-            editor.move_to_end(&MoveToEnd, window, cx);
-        });
-        cx.run_until_parked();
-        assert!(
-            cursor_is_empty_at_eof(cx),
-            "cursor must be at EOF with an empty selection before clicking the fold arrow"
-        );
-    }
-
-    fn move_pointer_away(cx: &mut EditorTestContext) {
-        let position = text_area_position(cx);
-        cx.simulate_mouse_move(position, None, Modifiers::none());
-        cx.run_until_parked();
-        draw_editor(cx);
-    }
-
     let mut failures = Vec::new();
-
     for (mode, hover_first) in [("hover-first", true), ("immediate-entry", false)] {
-        let mut cx = EditorTestContext::new(cx).await;
-        cx.update_buffer(|buffer, cx| {
-            buffer.set_language(
-                Some(language(
-                    "typescript",
-                    tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-                )),
-                cx,
-            );
-        });
-        cx.set_state(&format!("{SOURCE}ˇ"));
-        cx.run_until_parked();
-        draw_editor(&mut cx);
-
-        restore_cursor_at_eof(&mut cx);
-        move_pointer_away(&mut cx);
-        if hover_first {
-            let fold_position = fold_area_position(&mut cx, 1);
-            cx.simulate_mouse_move(fold_position, None, Modifiers::none());
-            cx.run_until_parked();
-            draw_editor(&mut cx);
-        } else {
-            let reveal_position = fold_area_position(&mut cx, 7);
-            cx.simulate_mouse_move(reveal_position, None, Modifiers::none());
-            cx.run_until_parked();
-            draw_editor(&mut cx);
-        }
-
-        let fold_position = fold_area_position(&mut cx, 1);
-        cx.simulate_click(fold_position, Modifiers::none());
-        cx.run_until_parked();
-
-        if !cx.display_text().contains('⋯') {
-            failures.push(format!(
-                "{mode}: clicking the gutter fold arrow must fold the method"
-            ));
-        }
-        if !cursor_is_empty_at_eof(&mut cx) {
-            failures.push(format!(
-                "{mode}: clicking the gutter fold arrow must keep the cursor at EOF with an empty selection"
-            ));
-        }
-
-        restore_cursor_at_eof(&mut cx);
-        move_pointer_away(&mut cx);
-        let unfold_position = fold_area_position(&mut cx, 1);
-        if hover_first {
-            cx.simulate_mouse_move(unfold_position, None, Modifiers::none());
-            cx.run_until_parked();
-            draw_editor(&mut cx);
-        }
-        cx.simulate_click(unfold_position, Modifiers::none());
-        cx.run_until_parked();
-
-        if cx.display_text() != SOURCE {
-            failures.push(format!(
-                "{mode}: clicking the gutter unfold arrow must restore the method"
-            ));
-        }
-        if !cursor_is_empty_at_eof(&mut cx) {
-            failures.push(format!(
-                "{mode}: clicking the gutter unfold arrow must keep the cursor at EOF with an empty selection"
-            ));
-        }
-
-        cx.simulate_input("x");
-        cx.run_until_parked();
-
-        let actual_text = cx.buffer_text();
-        let expected_text = format!("{SOURCE}x");
-        if actual_text != expected_text {
-            failures.push(format!(
-                "{mode}: typing after unfolding must insert at EOF and leave the method intact\nexpected: {expected_text:?}\nactual:   {actual_text:?}"
-            ));
-        }
+        run_fold_arrow_cycle(cx, mode, hover_first, &mut failures).await;
     }
 
     assert!(failures.is_empty(), "{}", failures.join("\n"));

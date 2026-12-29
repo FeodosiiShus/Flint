@@ -1368,20 +1368,20 @@ fn smart_restore_customizer_names_the_destination_and_the_saved_changes_source()
         stash: false,
     });
 
-    let stash_texts = build_dialog_texts(&stash, &RepositoryFacts::default(), None, true);
-    let shelf_texts = build_dialog_texts(&shelf, &RepositoryFacts::default(), None, true);
+    let stash_texts = build_dialog_texts(&stash, &RepositoryFacts::default(), None, false);
+    let shelf_texts = build_dialog_texts(&shelf, &RepositoryFacts::default(), None, false);
 
+    assert_eq!(stash_texts.theirs_column, "Theirs (stashed local changes)");
+    assert_eq!(shelf_texts.theirs_column, "Theirs (shelved local changes)");
+    let destination = unadorned(RichText::plain("Changes from ").with_bold("feature"));
+    assert_eq!(stash_texts.pane_titles.left, destination);
     assert_eq!(
-        stash_texts.pane_titles.left,
+        stash_texts.pane_titles.right,
         PaneTitleText::plain("Uncommitted changes from the stash")
     );
     assert_eq!(
-        shelf_texts.pane_titles.left,
+        shelf_texts.pane_titles.right,
         PaneTitleText::plain("Uncommitted changes from the shelf")
-    );
-    assert_eq!(
-        stash_texts.pane_titles.right,
-        unadorned(RichText::plain("Changes from ").with_bold("feature"))
     );
     assert_eq!(
         build_description(&stash, &RepositoryFacts::default(), 1),
@@ -1821,7 +1821,7 @@ fn smart_restore_params_put_leading_actions_before_resolve() {
 
     let stash_notice =
         unresolved_conflicts_notice(&stash, noop_resolve()).expect("restoring from a stash warns");
-    assert!(stash.reverse);
+    assert!(!stash.reverse);
     assert_eq!(
         stash.error_notification_title,
         "Local changes were not restored"

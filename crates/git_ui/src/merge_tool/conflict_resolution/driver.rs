@@ -257,7 +257,7 @@ impl ConflictParams {
         Self {
             error_notification_title: SharedString::new_static(LOCAL_CHANGES_NOT_RESTORED_TITLE),
             unresolved_notice,
-            ..Self::reversed(CustomizerKind::SmartRestore(SmartRestoreSpec {
+            ..Self::forward(CustomizerKind::SmartRestore(SmartRestoreSpec {
                 operation_title: SharedString::from(operation_title),
                 destination_name: SharedString::from(destination_name),
                 stash,

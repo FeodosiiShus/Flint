@@ -4864,7 +4864,6 @@ dependencies = [
  "gpui_apple",
  "gpui_util",
  "image",
- "itertools 0.14.0",
  "log",
  "objc",
  "objc2 0.6.5",

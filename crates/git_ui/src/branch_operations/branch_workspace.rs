@@ -5,11 +5,11 @@ use collections::HashSet;
 use db::kvp::KeyValueStore;
 use gpui::{App, AsyncWindowContext, Entity, EntityId};
 use language::DiskState;
-use project::project_settings::ProjectSettings;
+use project::{Project, project_settings::ProjectSettings};
 use serde::{Deserialize, Serialize};
 use settings::Settings as _;
 use util::ResultExt as _;
-use workspace::{Pane, SaveIntent, Workspace};
+use workspace::{ItemHandle, Pane, SaveIntent, Workspace, item::ItemBufferKind};
 
 use super::{BranchContext, BranchNotice};
 
@@ -44,15 +44,20 @@ fn restore_enabled(cx: &App) -> bool {
         .restore_workspace_on_branch_switch
 }
 
+fn single_file_path(item: &dyn ItemHandle, project: &Project, cx: &App) -> Option<PathBuf> {
+    if item.buffer_kind(cx) != ItemBufferKind::Singleton {
+        return None;
+    }
+    let project_path = item.project_path(cx)?;
+    project.absolute_path(&project_path, cx)
+}
+
 pub fn capture(workspace: &Workspace, cx: &App) -> BranchWorkspace {
     let project = workspace.project().read(cx);
     let mut open_paths = Vec::new();
     for pane in workspace.panes() {
         for item in pane.read(cx).items() {
-            let Some(path) = item
-                .project_path(cx)
-                .and_then(|project_path| project.absolute_path(&project_path, cx))
-            else {
+            let Some(path) = single_file_path(item.as_ref(), &project, cx) else {
                 continue;
             };
             if !open_paths.contains(&path) {
@@ -62,8 +67,7 @@ pub fn capture(workspace: &Workspace, cx: &App) -> BranchWorkspace {
     }
     let active_path = workspace
         .active_item(cx)
-        .and_then(|item| item.project_path(cx))
-        .and_then(|project_path| project.absolute_path(&project_path, cx));
+        .and_then(|item| single_file_path(item.as_ref(), &project, cx));
     BranchWorkspace {
         open_paths,
         active_path,
@@ -202,10 +206,7 @@ fn items_to_close(
     let mut items = Vec::new();
     for pane in workspace.panes() {
         for item in pane.read(cx).items() {
-            let Some(path) = item
-                .project_path(cx)
-                .and_then(|project_path| project.absolute_path(&project_path, cx))
-            else {
+            let Some(path) = single_file_path(item.as_ref(), &project, cx) else {
                 continue;
             };
             if !keep.contains(&path) {
@@ -270,9 +271,12 @@ async fn is_removed(
     let loading = workspace.update_in(cx, |workspace, _, cx| {
         let project = workspace.project().clone();
         let project_path = project.read(cx).find_project_path(path, cx)?;
-        let is_open = workspace
-            .items(cx)
-            .any(|item| item.project_path(cx).as_ref() == Some(&project_path));
+        let is_open = {
+            let project_ref = project.read(cx);
+            workspace.items(cx).any(|item| {
+                single_file_path(item.as_ref(), &project_ref, cx).as_deref() == Some(path)
+            })
+        };
         (!is_open).then(|| project.update(cx, |project, cx| project.open_buffer(project_path, cx)))
     });
     let Some(loading) = loading.log_err().flatten() else {

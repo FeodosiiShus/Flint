@@ -1143,7 +1143,7 @@ async fn answers_output_and_diffs_can_be_copied(cx: &mut TestAppContext) {
     toggle_entry(&view, 1, cx);
     toggle_entry(&view, 2, cx);
 
-    click_copy(cx, "copy-answer-");
+    click_at(cx, "copy-turn-3");
     assert_eq!(copied(cx).as_deref(), Some("An **answer**."));
     click_copy(cx, "copy-tool-shell-");
     assert_eq!(copied(cx).as_deref(), Some("a.rs\nb.rs"));
@@ -1792,16 +1792,11 @@ async fn an_answer_shows_its_picture_between_its_texts(cx: &mut TestAppContext) 
     let second = assert_bounds(cx, "timeline-row-content-1");
     assert!(second.top() >= shown.bottom(), "above the second text");
 
-    let copy_first = cx
-        .debug_bounds_with_prefix("copy-answer-")
-        .into_iter()
-        .map(|(_, bounds)| bounds)
-        .min_by_key(|bounds| bounds.top())
-        .expect("the text has a copy button");
-    cx.simulate_mouse_move(copy_first.center(), None::<MouseButton>, Modifiers::none());
-    cx.run_until_parked();
-    cx.simulate_click(copy_first.center(), Modifiers::none());
-    assert_eq!(copied(cx).as_deref(), Some("Here is the chart:"));
+    click_at(cx, "copy-turn-2");
+    assert_eq!(
+        copied(cx).as_deref(),
+        Some("Here is the chart:\n\nIt goes up.")
+    );
 }
 
 #[gpui::test]
@@ -1817,7 +1812,7 @@ async fn an_answer_can_be_only_a_picture(cx: &mut TestAppContext) {
     draw(cx);
     assert_bounds(cx, "answer-0-picture-0");
     assert!(
-        cx.debug_bounds_with_prefix("copy-answer-").is_empty(),
+        cx.debug_bounds_with_prefix("copy-turn-").is_empty(),
         "there is no text to copy"
     );
 }
