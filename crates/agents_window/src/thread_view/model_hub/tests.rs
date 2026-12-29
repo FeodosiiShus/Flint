@@ -887,6 +887,50 @@ async fn a_long_problem_stays_in_the_hub_at_every_width(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+async fn the_in_out_prices_stay_in_the_hub_at_a_narrow_width(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let listing = json!({"models": [{
+        "selector": "opencode-go/minimax-m3.1-flash",
+        "name": "MiniMax M3.1 Flash",
+        "kind": "chat",
+        "contextWindow": 1_000_000,
+        "maxTokens": 128_000,
+        "reasoning": true,
+        "input": ["text"],
+        "cost": {"input": 0.15, "output": 0.3},
+        "thinking": ["low"],
+    }]});
+    let cli = HubCli::new(Some(listing));
+    let (_view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    run_command("/model", cx);
+    cx.simulate_resize(gpui::size(px(440.), px(800.)));
+    draw_next_frames(cx);
+
+    let hub = cx.debug_bounds("model-hub").expect("the card is drawn");
+    let prices = cx.update(|window, cx| {
+        let scale = window.scale_factor();
+        window
+            .read_accessibility_tree(cx)
+            .into_iter()
+            .filter_map(|node| {
+                let text = node.value()?;
+                let bounds = node.bounds()?;
+                (text.starts_with('$') && text.contains(" / $"))
+                    .then(|| (px(bounds.x0 / scale), px(bounds.x1 / scale)))
+            })
+            .collect::<Vec<_>>()
+    });
+    assert!(!prices.is_empty(), "the model row shows its price");
+    for (left, right) in prices {
+        assert!(
+            left >= hub.left() && right <= hub.right() && right <= px(440.),
+            "the price is cut off: {left:?}..{right:?} in {hub:?}"
+        );
+    }
+}
+
+#[gpui::test]
 async fn other_choosers_open_from_their_commands(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = omp_agent();
