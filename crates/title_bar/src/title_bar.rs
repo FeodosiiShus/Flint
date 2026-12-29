@@ -3732,7 +3732,7 @@ mod tests {
                     (IconName::SquarePlus, Color::VersionControlAdded),
                 ),
                 (
-                    summary(clean, clean, 0, 1),
+                    summary(clean, tracked(0, 0, 1), 0, 1),
                     (IconName::SquarePlus, Color::VersionControlAdded),
                 ),
                 (
@@ -4026,8 +4026,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod coverage_tests;
-
-#[cfg(test)]
-#[path = "title_bar_deep_tests.rs"]
-mod title_bar_deep_tests;
+mod external_git_tests;

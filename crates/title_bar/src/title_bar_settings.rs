@@ -94,4 +94,22 @@ mod tests {
         assert!(!settings.show_menus);
         assert!(!settings.open_menus_on_hover);
     }
+
+    #[test]
+    fn a_button_layout_is_used_only_where_the_platform_draws_the_window_buttons() {
+        for layout in [
+            WindowButtonLayoutContent::Standard,
+            WindowButtonLayoutContent::Custom("close:minimize,maximize".into()),
+        ] {
+            let settings = TitleBarSettings::from_settings(&content(TitleBarSettingsContent {
+                button_layout: Some(layout.clone()),
+                ..every_flag(false)
+            }));
+            assert_eq!(
+                settings.button_layout.is_some(),
+                cfg!(any(target_os = "linux", target_os = "freebsd")),
+                "{layout:?}"
+            );
+        }
+    }
 }
