@@ -433,6 +433,39 @@ async fn a_command_stopped_at_its_permission_request_is_not_said_to_have_run(
             line.text
         );
     }
+
+    {
+        let launcher = kiro_permission_agent();
+        let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+        cx.simulate_input("run the tests");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        draw(cx);
+        assert!(
+            has_bounds(cx, "permission-option-0-0"),
+            "Kiro asks before running the command"
+        );
+
+        launcher.agent().exit();
+        cx.run_until_parked();
+        draw(cx);
+
+        let row = command_row(&view, cx);
+        assert!(
+            has_bounds(cx, &format!("thread-tool-detail-{row}")),
+            "the command stopped at its request says it stopped"
+        );
+        assert!(
+            !has_bounds(cx, "permission-option-0-0"),
+            "no permission card is left"
+        );
+        let line = run_words(&view, row..row + 1, cx);
+        assert!(
+            !line.text.starts_with("Ran"),
+            "a command whose agent vanished at its permission request was never run: {}",
+            line.text
+        );
+    }
 }
 
 #[gpui::test]
