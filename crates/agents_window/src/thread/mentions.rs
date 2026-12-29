@@ -511,10 +511,13 @@ mod tests {
     }
 
     #[test]
-    fn a_mention_may_open_the_text_or_follow_any_whitespace() {
+    fn mentions_are_read_with_their_paths() {
         assert_eq!(paths("@a.rs"), ["a.rs"]);
         assert_eq!(paths("x\n@b.rs"), ["b.rs"]);
         assert_eq!(paths("x\t@c.rs"), ["c.rs"]);
+        assert_eq!(paths("@src/a.b.rs"), ["src/a.b.rs"]);
+        assert_eq!(paths("@../up/x"), ["../up/x"]);
+        assert_eq!(paths("@a(1).txt"), ["a(1).txt"]);
     }
 
     #[test]
@@ -544,13 +547,6 @@ mod tests {
         ] {
             assert_eq!(paths(text), [path], "{text}");
         }
-    }
-
-    #[test]
-    fn punctuation_inside_a_path_is_kept() {
-        assert_eq!(paths("@src/a.b.rs"), ["src/a.b.rs"]);
-        assert_eq!(paths("@../up/x"), ["../up/x"]);
-        assert_eq!(paths("@a(1).txt"), ["a(1).txt"]);
     }
 
     #[test]
@@ -1473,17 +1469,15 @@ mod tests {
     }
 
     #[test]
-    fn men_ext_quoted_path_with_apostrophe_reads_back() {
-        let path = "it's here.md";
-        assert_eq!(mention_text(path), "@\"it's here.md\" ");
-        assert_eq!(paths(&mention_text(path)), [path]);
-    }
-
-    #[test]
-    fn men_ext_quoted_path_without_apostrophe_reads_back() {
-        let path = "say \"hi\".txt";
-        assert_eq!(mention_text(path), "@'say \"hi\".txt' ");
-        assert_eq!(paths(&mention_text(path)), [path]);
+    fn quoted_paths_read_back() {
+        for case @ (input, expected) in [
+            ("it's here.md", "@\"it's here.md\" "),
+            ("say \"hi\".txt", "@'say \"hi\".txt' "),
+        ] {
+            let path = input;
+            assert_eq!(mention_text(path), expected, "{case:?}");
+            assert_eq!(paths(&mention_text(path)), [path], "{case:?}");
+        }
     }
 
     #[test]

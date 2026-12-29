@@ -1431,16 +1431,21 @@ fn omp_usage_computes_the_share_from_used_and_limit() {
 }
 
 #[test]
-fn omp_credits_come_from_credit_limits_even_without_a_share() {
-    let report = parse_omp_usage(
-        &json!({"reports": [{"provider": "zai", "limits": [
-            {"amount": {"unit": "credits", "remaining": 41.6}}
-        ]}]})
-        .to_string(),
-    )
-    .expect("a report");
-    assert!(report.windows.is_empty());
-    assert_eq!(report.credits.as_deref(), Some("42 zai credits left"));
+fn omp_credit_limits_become_credits_not_windows() {
+    for (provider, amount, notice) in [
+        ("zai", json!(41.6), "42 zai credits left"),
+        ("p", json!(2), "2 p credits left"),
+    ] {
+        let report = parse_omp_usage(
+            &json!({"reports": [{"provider": provider, "limits": [
+                {"amount": {"unit": "credits", "remaining": amount}}
+            ]}]})
+            .to_string(),
+        )
+        .expect("a report");
+        assert!(report.windows.is_empty(), "{provider:?}");
+        assert_eq!(report.credits.as_deref(), Some(notice), "{provider:?}");
+    }
 }
 
 #[test]
@@ -1569,17 +1574,13 @@ fn a_few_windows_are_all_kept() {
 }
 
 #[test]
-fn the_most_used_windows_are_kept_in_their_order() {
+fn the_most_used_windows_are_kept_in_order() {
     assert_eq!(
         labels(&keep_most_used(windows_used(&[
             10., 90., 5., 50., 70., 60.
         ]))),
         ["w1", "w3", "w4", "w5"]
     );
-}
-
-#[test]
-fn ties_at_the_cut_keep_the_earlier_windows() {
     assert_eq!(
         labels(&keep_most_used(windows_used(&[
             20., 20., 20., 20., 20., 99.
@@ -2028,41 +2029,29 @@ fn claude_credentials_profile_with_other_scopes_is_trusted() {
 }
 
 #[test]
-fn claude_credentials_lowercase_subscription_is_capitalized() {
-    let credentials = parse_claude_credentials(
-        &json!({"claudeAiOauth": {"accessToken": "t", "subscriptionType": "max"}}).to_string(),
-    )
-    .expect("credentials");
-    assert_eq!(credentials.plan.as_deref(), Some("Max"));
+fn claude_credentials_capitalize_the_subscription() {
+    for case @ (input, expected) in [("max", "Max"), ("MAX pro", "MAX pro")] {
+        let credentials = parse_claude_credentials(
+            &json!({"claudeAiOauth": {"accessToken": "t", "subscriptionType": input}}).to_string(),
+        )
+        .expect("credentials");
+        assert_eq!(credentials.plan.as_deref(), Some(expected), "{case:?}");
+    }
 }
 
 #[test]
-fn claude_credentials_uppercase_subscription_keeps_rest() {
-    let credentials = parse_claude_credentials(
-        &json!({"claudeAiOauth": {"accessToken": "t", "subscriptionType": "MAX pro"}}).to_string(),
-    )
-    .expect("credentials");
-    assert_eq!(credentials.plan.as_deref(), Some("MAX pro"));
-}
-
-#[test]
-fn codex_usage_reads_primary_only() {
-    let report = parse_codex_usage(
-        &json!({"rate_limit": {"primary_window": {"used_percent": 42, "limit_window_seconds": 3600}}})
+fn codex_usage_reads_a_single_window() {
+    for case @ (window, used_percent, seconds, label, used) in [
+        ("primary_window", 42, 3600, "1h", 42.),
+        ("secondary_window", 12, 604800, "Weekly", 12.),
+    ] {
+        let report = parse_codex_usage(
+        &json!({"rate_limit": {window: {"used_percent": used_percent, "limit_window_seconds": seconds}}})
             .to_string(),
     )
     .expect("a report");
-    assert_eq!(percent(&report), [("1h".to_string(), 42.)]);
-}
-
-#[test]
-fn codex_usage_reads_secondary_only() {
-    let report = parse_codex_usage(
-        &json!({"rate_limit": {"secondary_window": {"used_percent": 12, "limit_window_seconds": 604800}}})
-            .to_string(),
-    )
-    .expect("a report");
-    assert_eq!(percent(&report), [("Weekly".to_string(), 12.)]);
+        assert_eq!(percent(&report), [(label.to_string(), used)], "{case:?}");
+    }
 }
 
 #[test]
@@ -2127,17 +2116,9 @@ fn codex_credentials_non_string_account_id_fail() {
 }
 
 #[test]
-fn window_label_604799_seconds_rounds_down_to_hours() {
+fn window_label_names_hours_and_days() {
     assert_eq!(window_label(Some(604_799)), "167h");
-}
-
-#[test]
-fn window_label_86400_is_one_day() {
     assert_eq!(window_label(Some(86_400)), "1d");
-}
-
-#[test]
-fn window_label_3600_is_one_hour() {
     assert_eq!(window_label(Some(3_600)), "1h");
 }
 
@@ -2221,15 +2202,11 @@ fn kiro_usage_empty_list_has_no_windows() {
 }
 
 #[test]
-fn kiro_endpoint_uses_q_for_non_default_region() {
+fn kiro_endpoint_uses_the_q_host_outside_the_default_region() {
     assert_eq!(
         kiro_endpoint("ap-south-1"),
         "https://q.ap-south-1.amazonaws.com/"
     );
-}
-
-#[test]
-fn kiro_endpoint_with_empty_region_uses_q_host() {
     assert_eq!(kiro_endpoint(""), "https://q..amazonaws.com/");
 }
 
@@ -2294,17 +2271,6 @@ fn omp_usage_later_credits_report_wins() {
 }
 
 #[test]
-fn omp_usage_credits_do_not_create_windows() {
-    let report = parse_omp_usage(
-        &json!({"reports": [{"provider": "p", "limits": [{"amount": {"unit": "credits", "remaining": 2}}]}]})
-            .to_string(),
-    )
-    .expect("a report");
-    assert!(report.windows.is_empty());
-    assert_eq!(report.credits.as_deref(), Some("2 p credits left"));
-}
-
-#[test]
 fn omp_quota_returns_none_for_non_array_reports() {
     let now = current_time();
     assert_eq!(omp_quota(&json!({"reports": []}), "p", "m", now), None);
@@ -2313,12 +2279,14 @@ fn omp_quota_returns_none_for_non_array_reports() {
 }
 
 #[test]
-fn omp_quota_ignores_reports_of_other_providers() {
-    let now = current_time();
-    let reports = json!([{"provider": "other", "limits": [
-        {"scope": {"provider": "other", "windowId": "5h"}, "amount": {"usedFraction": 0.5}}
-    ]}]);
-    assert_eq!(omp_quota(&reports, "wanted", "m", now), None);
+fn omp_quota_skips_foreign_and_unknown_reports() {
+    for case @ (provider, window, wanted) in [("other", "5h", "wanted"), ("p", "forever", "p")] {
+        let now = current_time();
+        let reports = json!([{"provider": provider, "limits": [
+            {"scope": {"provider": provider, "windowId": window}, "amount": {"usedFraction": 0.5}}
+        ]}]);
+        assert_eq!(omp_quota(&reports, wanted, "m", now), None, "{case:?}");
+    }
 }
 
 #[test]
@@ -2409,15 +2377,6 @@ fn omp_quota_keeps_first_window_of_each_class() {
     let quota = omp_quota(&reports, "p", "m", now).expect("quota");
     assert_eq!(quota.windows.len(), 1);
     assert_eq!(quota.windows[0].used_percent, 10.);
-}
-
-#[test]
-fn omp_quota_skips_unknown_window_classes() {
-    let now = current_time();
-    let reports = json!([{"provider": "p", "limits": [
-        {"scope": {"provider": "p", "windowId": "forever"}, "amount": {"usedFraction": 0.5}}
-    ]}]);
-    assert_eq!(omp_quota(&reports, "p", "m", now), None);
 }
 
 #[test]
