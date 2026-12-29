@@ -20874,8 +20874,8 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "workspace_chrome_deep_tests.rs"]
-mod workspace_chrome_deep_tests;
+#[path = "window_chrome_tests.rs"]
+mod window_chrome_tests;
 #[cfg(test)]
 #[path = "workspace_pane_focus_tests.rs"]
 mod workspace_pane_focus_tests;
