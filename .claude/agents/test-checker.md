@@ -1,6 +1,6 @@
 ---
 name: test-checker
-description: Checks that a new test, which failed in CI, proves the reported issue or the missing behavior. Start it before the code that should make the test pass is pushed.
+description: Checks that a new test, which failed without the fix, proves the reported issue or the missing behavior. Start it in the background while you write the code that makes the test pass.
 tools: Read, Grep, Glob
 skills:
   - check-test

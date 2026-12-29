@@ -4,23 +4,22 @@ Flint is a macOS-only fork of the Zed editor, written in Rust on the GPUI framew
 
 # Workflow
 
-Every change goes this way, on a Mac and in a cloud session. The `ship-change` skill has the commands.
+Every change goes this way, on a Mac and in a cloud session. The `ship-change` skill has the commands. CI and GitHub do the waiting, not you.
 
-1. Write the test first, from the report. Push it alone, see it fail in CI for the reported reason (for new behavior: because it is missing), and start the subagent `test-checker` on it. Then write the code that makes it pass.
-2. Don't run tests on this machine. Compile at most the crate you edit, then push and open the pull request as a draft. A draft gets quick checks: formatting and the tests of the crates it edits.
-3. Wait with `script/ci-watch checks`, which ends at the first failed job. Don't wait for the other jobs: push the fixes for everything known to be wrong together.
-4. When the draft is green and you plan no more changes, mark it as ready. That starts the full checks, also without a new commit. If they show that more than a small fix is needed, turn it back into a draft.
-5. As soon as the full checks are green, run `script/ci-watch merge <number>` in the background, from a checkout of `origin/main`, without asking. It merges, or queues and merges together with others, so don't merge `main` into the branch because it moved. A draft's checks or a run started by hand never allow a merge.
-6. If the app changed, publish it once from `main`, when everything planned is merged: `script/publish-mac` on a Mac, `script/ci-watch build` everywhere else. No macOS builds of single pull requests. Only the last pull request before that raises `version` and runs `loq tighten`.
-7. Don't call a version published before checking the file that people download: its program contains the commit of the release, and its screenshots show the change. If the file is wrong, tell the user at once and publish a corrected version before any other work.
+1. Write the test first, from the report, and commit it alone. See it fail once for the reported reason (for new behavior: because it is missing). Write the code while the test runs and the subagent `test-checker` looks at it.
+2. Push when the change is complete, and open a normal pull request, never a draft. Don't run the test suites on this machine: compile at most the crate you edit.
+3. Turn on auto-merge in the same step, without asking. GitHub merges the pull request as soon as "Checks result" is green. Don't merge `main` into the branch because it moved.
+4. Go on with other work, or end your turn. If a check fails, fix everything that is known to be wrong and push once. Auto-merge stays on.
+5. If the app changed, publish it once from `main`, when everything planned is merged: `script/publish-mac` on a Mac, the workflow "Build macOS" everywhere else. No macOS builds of single pull requests. Only the last pull request before that raises `version` and runs `loq tighten`.
+6. Don't call a version published before checking the file that people download: its program contains the commit of the release, and its screenshots show the change. If the file is wrong, tell the user at once and publish a corrected version before any other work.
 
 - A pull request that conflicts with `main` gets no checks: merge `origin/main` into the branch and push.
-- Performance and memory are measured by a workflow of their own, "Performance". Don't wait for it before merging. If it is red, `ci-watch merge` refuses: fix the slowdown, or leave the merge to the user if it is intended. If you merged before it finished, check it afterwards and fix a red one first, in the next pull request.
+- Performance and memory are measured by a workflow of their own, "Performance". It never holds up a merge. If it is red, fix the slowdown first, in the same pull request or in the next one, or tell the user if it is intended.
 - CI has to stay fast. A pull request compiles only what differs from the build of `main` that `warm-cache.yml` saves. If a job compiles crates that nothing changed, find out why; don't split it over more machines or raise its time limit.
 - A change of `rust-toolchain.toml`, `.cargo/config.toml` or `.github/actions/setup-rust/cargo-config.toml` makes every pull request compile everything until `warm-cache.yml` has finished on `main`. Make it a pull request of its own.
 - A test must not pass only because the code is slow. Where an animation runs on the real clock or a git command of the app is still running, wait for its end instead of a fixed time.
-- GitHub still reports failures of runs that a push cancelled. Before acting on a CI notification, run `script/ci-watch status` and ignore runs that it calls OUT OF DATE.
-- Run cargo and `ci-watch` in the background and end your turn when nothing else is left to do: you are woken when they finish. A hook refuses waiting in the foreground with `sleep` or a loop, which hides a failure.
+- GitHub still reports failures of runs that a push cancelled. Before acting on a CI notification, compare its commit with the latest one of the branch.
+- Run cargo and everything else that takes long in the background, and don't wait for it with `sleep` or a loop: you are woken when it finishes.
 
 # Tools before scripts
 
@@ -35,7 +34,7 @@ If a script checks code or needs tests of its own, you most likely skipped a ste
 
 # Commands
 
-- Run a test here only to debug a failure that CI reported and its log doesn't explain, such as a flaky seed. Run only that test, with `bash script/local-ci-tests -p <crate> <test>` (for the app: `-p zed --bin flint`). It sets the feature unification, toolchains and `test-support` features that plain cargo leaves out. Its result doesn't replace CI.
+- Run a test here only to see a new test fail when its crate is already built, or to debug a failure that CI reported and its log doesn't explain, such as a flaky seed. Run only that test, with `bash script/local-ci-tests -p <crate> <test>` (for the app: `-p zed --bin flint`). It sets the feature unification, toolchains and `test-support` features that plain cargo leaves out. Its result doesn't replace CI.
 - For any other cargo command (`check -p <crate> --tests`) use this prefix. Without it every `-p` builds its own copy of gpui, project and editor and fills the disk:
   ```sh
   CARGO_UNSTABLE_FEATURE_UNIFICATION=true CARGO_RESOLVER_FEATURE_UNIFICATION=workspace RUSTC="$(rustup which rustc)" cargo +nightly-2026-03-21 <command>
@@ -50,7 +49,7 @@ If a script checks code or needs tests of its own, you most likely skipped a ste
 
 loq (`loq.toml`) allows at most 1000 lines in a file (1500 with tests); Clippy and our lints in `tooling/lints` allow 150 lines in a function and 10 levels of nesting. They forbid `unwrap` outside tests, `let _ =` on a result, and `mod.rs`.
 
-- The linters run by themselves on the crates you changed: Clippy when you end your turn, and before a push also the check for long files. When they can't run, a note says so and CI does it.
+- The linters run by themselves on the crates you changed: the fast checks in `tooling/fast-lints` when you end your turn. Clippy and Dylint run in CI. A linter that isn't installed here is skipped, and CI does its part.
 - Never add a rule for a file to `loq.toml` or raise a number there.
 - Never add `#[allow]` or `#[expect]` for these rules, and never raise a limit or the number in a `reason`. Move one topic into a module of its own, or a step of the function into a function named after what it does. Replace `unwrap` with `?` or a handled case, or say with `.expect("why")` why it can't fail.
 - Older code has an `expect` for what it breaks. It also hides the same mistake in code you add there, so put new code into a function or file of its own. When the linter says that an `expect` is unfulfilled or not needed, remove it.
@@ -67,9 +66,9 @@ These mistakes compile, but lose errors or work, or panic:
 
 # Verification
 
-A change is done when the full checks are green for the final commit and the pull request is merged. Reading the code or a run from before the last push don't count. Name the checks and their results in your reply; if one can't run, name it and what blocks it.
+A change is proven when "Checks result" is green for the final commit. Reading the code or a run from before the last push don't count. If you end your turn before that, say that the checks still run and that auto-merge is on. If a check can't run, name it and what blocks it.
 
-- Bug fix: one test is the proof, red in CI for the reported reason before the fix and green, unchanged, after it. In between, start the subagent `test-checker` on it.
+- Bug fix: one test is the proof, red for the reported reason without the fix and green, unchanged, with it. The subagent `test-checker` judges it while you write the fix.
 - New or changed action, button, menu item, keybinding, panel or dialog: test it by dispatching the real action or simulating real input, and assert what the user would see. The `gpui-test` skill has the patterns.
 - Visual change: look at the rendered surface, in the app or in a pixel test. On Ubuntu, use the running app with the `ui-check` skill. Compiling is not proof.
 - Never delete, ignore or weaken an assertion to get green. If behavior changes on purpose, update its tests and say so. If a test was red before your change, report it.

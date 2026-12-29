@@ -14,9 +14,9 @@ description: >-
 
 ## Run
 
-Tests run in the pull request's checks: push, then `script/ci-watch checks`. The `ship-change` skill has the whole way to a merge.
+Tests run in the pull request's checks. The `ship-change` skill has the whole way to a merge.
 
-Run a test by hand only to debug a failure that CI reported and its log doesn't explain. Run just that test, and always through `script/local-ci-tests`. It sets the toolchain and features that plain cargo gets wrong here.
+Run a test by hand only to see a new test fail when its crate is already built, or to debug a failure that CI reported and its log doesn't explain. Run just that test, and always through `script/local-ci-tests`. It sets the toolchain and features that plain cargo gets wrong here.
 
 ```sh
 bash script/local-ci-tests -p <crate> <test_name> -- --nocapture
@@ -88,8 +88,8 @@ Copy from an existing test:
 | Shipped keymaps             | `bind_shipped_jetbrains_keymaps` in `crates/search_everywhere/src/search_everywhere_tests.rs`                                     |
 | Pane actions in the app     | `test_pane_actions` in `crates/zed/src/zed.rs`                                                                                    |
 
-A new test has to fail in CI and pass `test-checker` before the code: see step 1 of the `ship-change` skill.
+A new test has to fail once without the code it is for: see step 1 of the `ship-change` skill.
 
 ## Before you finish
 
-Push and wait for the checks, which also test the crates that depend on your change. If the test needs macOS, add it to `[profile.macos]` in `.config/nextest.toml`. Otherwise nothing runs it.
+Push. The checks also test the crates that depend on your change. If the test needs macOS, add it to `[profile.macos]` in `.config/nextest.toml`. Otherwise nothing runs it.
