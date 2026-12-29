@@ -271,7 +271,7 @@ impl AgentsWindow {
             let is_looked_up = match &followed.state {
                 FolderState::Open { changes, .. } => {
                     changes.update(cx, |changes, cx| changes.refresh(refresh, cx));
-                    refresh == Refresh::Everything
+                    true
                 }
                 FolderState::NoRepository | FolderState::Failed(_) => true,
                 FolderState::Opening => false,
