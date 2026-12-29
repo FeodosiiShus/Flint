@@ -673,7 +673,7 @@ filename "\303\274rlich \"file\".txt"
     #[test]
     fn test_parse_git_blame_rejects_broken_lines() {
         for header in [
-            String::new(),
+            " ".to_string(),
             format!("{SHA_A} 1 2"),
             "not-a-sha 1 1 1".to_string(),
             format!("{SHA_A} 1 x 1"),
