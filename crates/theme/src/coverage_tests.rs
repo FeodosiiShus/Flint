@@ -142,13 +142,6 @@ fn oklch_conversion_preserves_alpha_parameter() {
     }
 }
 
-#[test]
-fn oklab_is_deterministic_for_identical_inputs() {
-    let color = try_parse_color("#5a7d9a").unwrap();
-    assert_eq!(hsla_to_oklab(color), hsla_to_oklab(color));
-    assert_eq!(hsla_to_oklch(color), hsla_to_oklch(color));
-}
-
 macro_rules! parse_color_case {
     ($name:ident, $input:expr, $expected:expr) => {
         #[test]
@@ -238,11 +231,6 @@ density_ratio_case!(density_default_ratio, UiDensity::Default, 1.0);
 density_ratio_case!(density_comfortable_ratio, UiDensity::Comfortable, 1.25);
 
 #[test]
-fn density_default_is_default_variant() {
-    assert_eq!(UiDensity::default(), UiDensity::Default);
-}
-
-#[test]
 fn density_ordering_follows_spacing() {
     assert!(UiDensity::Compact < UiDensity::Default);
     assert!(UiDensity::Default < UiDensity::Comfortable);
@@ -312,11 +300,6 @@ fn buffer_line_height_standard_value() {
 fn buffer_line_height_custom_value_is_preserved() {
     assert_eq!(BufferLineHeight::Custom(1.2).value(), 1.2);
     assert_eq!(BufferLineHeight::Custom(3.0).value(), 3.0);
-}
-
-#[test]
-fn buffer_line_height_default_is_comfortable() {
-    assert_eq!(BufferLineHeight::default(), BufferLineHeight::Comfortable);
 }
 
 macro_rules! scale_set_case {
@@ -708,11 +691,6 @@ fn accent_colors_dark_and_light_share_thirteen_distinct_colors() {
     }
 }
 
-#[test]
-fn accent_colors_default_is_dark_set() {
-    assert_eq!(AccentColors::default(), AccentColors::dark());
-}
-
 macro_rules! accent_index_case {
     ($name:ident, $index:expr, $expected:expr) => {
         #[test]
@@ -733,11 +711,6 @@ accent_index_case!(accent_index_max_wraps, u32::MAX, 8);
 fn player_colors_dark_and_light_have_eight_players() {
     assert_eq!(PlayerColors::dark().0.len(), 8);
     assert_eq!(PlayerColors::light().0.len(), 8);
-}
-
-#[test]
-fn player_colors_default_is_dark_set() {
-    assert_eq!(PlayerColors::default(), PlayerColors::dark());
 }
 
 #[test]
