@@ -1,5 +1,6 @@
 use super::*;
-use fs::Fs;
+use crate::worktree_dialog::WorktreeBranch;
+use fs::{Fs, RealFs};
 use futures::channel::oneshot;
 use gpui::{TestAppContext, VisualTestContext};
 use language::language_settings::AllLanguageSettings;
@@ -8,8 +9,10 @@ use project::{FakeFs, WorktreeSettings};
 use serde_json::json;
 use settings::SettingsStore;
 use std::path::Path;
+use std::process::Command;
 use theme::LoadThemes;
 use util::path;
+use util::test::TempTree;
 use workspace::WorkspaceSettings;
 
 pub(super) fn init_service_test(cx: &mut TestAppContext) {
@@ -542,4 +545,326 @@ fn switching_opens_the_matching_worktree_of_every_repository() {
             "{case}"
         );
     }
+}
+
+const TRACKED_CONTENTS: &str = "tracked contents\n";
+const DRAFT_CONTENTS: &str = "original draft contents\n";
+
+fn git(directory: &Path, arguments: &[&str]) -> String {
+    #[expect(clippy::disallowed_methods, reason = "a test runs git before the app")]
+    let output = Command::new("git")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(arguments)
+        .current_dir(directory)
+        .env("GIT_CONFIG_GLOBAL", "")
+        .env("GIT_CONFIG_SYSTEM", "")
+        .output()
+        .expect("git runs");
+    assert!(
+        output.status.success(),
+        "git {arguments:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+struct WorktreeFixture {
+    _tree: TempTree,
+    repository_path: PathBuf,
+    tracked_path: PathBuf,
+    draft_path: PathBuf,
+    repository: Entity<Repository>,
+    multi_workspace: Entity<MultiWorkspace>,
+    workspace: Entity<Workspace>,
+    cx: VisualTestContext,
+}
+
+async fn worktree_fixture(cx: &mut TestAppContext) -> WorktreeFixture {
+    cx.executor().allow_parking();
+    init_service_test(cx);
+    let tree = TempTree::new(json!({}));
+    let repository_path = tree.path().join("project");
+    std::fs::create_dir(&repository_path).expect("the repository folder is created");
+    git(&repository_path, &["init", "-q", "-b", "main"]);
+    let tracked_path = repository_path.join("tracked.txt");
+    std::fs::write(&tracked_path, TRACKED_CONTENTS).expect("the tracked file is written");
+    git(&repository_path, &["add", "tracked.txt"]);
+    git(&repository_path, &["commit", "-q", "-m", "initial"]);
+    let draft_path = repository_path.join("draft.txt");
+    std::fs::write(&draft_path, DRAFT_CONTENTS).expect("the untracked draft is written");
+
+    let fs: Arc<dyn Fs> = RealFs::new(None, cx.executor());
+    cx.update(|cx| <dyn Fs>::set_global(fs.clone(), cx));
+    let project = Project::test(fs, [repository_path.as_path()], cx).await;
+    project
+        .update(cx, |project, cx| project.git_scans_complete(cx))
+        .await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let multi_workspace = window.root(cx).expect("the window has a multi workspace");
+    let workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    let repository = project.read_with(cx, |project, cx| {
+        project
+            .repositories(cx)
+            .values()
+            .find(|repository| {
+                repository.read(cx).work_directory_abs_path.as_ref() == repository_path.as_path()
+            })
+            .cloned()
+            .expect("the repository is open")
+    });
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    WorktreeFixture {
+        _tree: tree,
+        repository_path,
+        tracked_path,
+        draft_path,
+        repository,
+        multi_workspace,
+        workspace,
+        cx,
+    }
+}
+
+async fn open_workspace_file(
+    workspace: &Entity<Workspace>,
+    path: &Path,
+    cx: &mut VisualTestContext,
+) {
+    workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.open_abs_path(path.to_path_buf(), Default::default(), window, cx)
+        })
+        .await
+        .expect("the file opens");
+    cx.run_until_parked();
+}
+
+async fn create_requested_worktree(
+    workspace: &Entity<Workspace>,
+    repository: &Entity<Repository>,
+    repository_path: &Path,
+    cx: &mut VisualTestContext,
+) -> Entity<Workspace> {
+    let worktree_path = repository_path
+        .parent()
+        .expect("the repository has a parent")
+        .join("worktrees")
+        .join("project")
+        .join("feature");
+    let repository = repository.clone();
+    let repository_path = repository_path.to_path_buf();
+    let task = workspace.update_in(cx, |workspace, window, cx| {
+        create_worktree_from_request(
+            workspace,
+            repository,
+            NewWorktreeRequest {
+                repository: repository_path,
+                path: worktree_path,
+                branch: WorktreeBranch::New {
+                    name: "feature".to_string(),
+                    base_ref: "refs/heads/main".to_string(),
+                    base_remote: None,
+                },
+            },
+            false,
+            window,
+            None,
+            cx,
+        )
+    });
+    let new_workspace = task.await.expect("the worktree is created and opened");
+    cx.run_until_parked();
+    new_workspace
+}
+
+fn root_path(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> PathBuf {
+    let roots = workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .root_paths(cx)
+            .into_iter()
+            .map(|root| root.to_path_buf())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(roots.len(), 1, "the new workspace has one worktree root");
+    roots.into_iter().next().expect("one worktree root")
+}
+
+fn open_file_paths(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<PathBuf> {
+    workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .items(cx)
+            .filter_map(|item| item.project_path(cx))
+            .filter_map(|path| workspace.project().read(cx).absolute_path(&path, cx))
+            .collect()
+    })
+}
+
+fn active_file_path(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<PathBuf> {
+    workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .active_item(cx)
+            .and_then(|item| item.project_path(cx))
+            .and_then(|path| workspace.project().read(cx).absolute_path(&path, cx))
+    })
+}
+
+fn assert_missing_draft_notice(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    assert!(
+        workspace.read_with(cx, |workspace, _| !workspace.notification_ids().is_empty()),
+        "a notice reports the file that was not reopened"
+    );
+    let labels = cx.update(|window, cx| {
+        window
+            .read_accessibility_tree(cx)
+            .into_iter()
+            .filter_map(|node| node.label().map(|label| label.to_string()))
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        labels.iter().any(|label| label.contains("draft.txt")),
+        "the notice names the missing file: {labels:?}"
+    );
+}
+
+async fn save_active_item(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    let (sender, receiver) = oneshot::channel();
+    let mut sender = Some(sender);
+    let subscription = cx.update(|_, cx| {
+        cx.subscribe(workspace, move |_, event: &workspace::Event, _| {
+            if matches!(event, workspace::Event::UserSavedItem { .. })
+                && let Some(sender) = sender.take()
+            {
+                sender.send(()).ok();
+            }
+        })
+    });
+    cx.dispatch_action(workspace::Save { save_intent: None });
+    receiver.await.expect("the active item is saved");
+    drop(subscription);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn new_worktree_restores_the_active_tracked_tab_and_skips_the_missing_untracked_draft(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = worktree_fixture(cx).await;
+    let tracked_path = fixture.tracked_path.clone();
+    let draft_path = fixture.draft_path.clone();
+    open_workspace_file(&fixture.workspace, &draft_path, &mut fixture.cx).await;
+    open_workspace_file(&fixture.workspace, &tracked_path, &mut fixture.cx).await;
+    assert_eq!(
+        active_file_path(&fixture.workspace, &mut fixture.cx),
+        Some(tracked_path.clone()),
+        "the tracked file is active before the worktree is created"
+    );
+
+    let new_workspace = create_requested_worktree(
+        &fixture.workspace,
+        &fixture.repository,
+        &fixture.repository_path,
+        &mut fixture.cx,
+    )
+    .await;
+    assert_eq!(
+        fixture
+            .multi_workspace
+            .read_with(&fixture.cx, |multi_workspace, _| {
+                multi_workspace.workspace().clone()
+            }),
+        new_workspace,
+        "the new worktree opens in the window"
+    );
+    let new_root = root_path(&new_workspace, &mut fixture.cx);
+    let tracked_in_worktree = new_root.join("tracked.txt");
+    let draft_in_worktree = new_root.join("draft.txt");
+
+    assert_eq!(
+        open_file_paths(&new_workspace, &mut fixture.cx),
+        vec![tracked_in_worktree.clone()],
+        "only files that exist in the new worktree are opened"
+    );
+    assert_eq!(
+        active_file_path(&new_workspace, &mut fixture.cx),
+        Some(tracked_in_worktree.clone()),
+        "the active tracked file is restored"
+    );
+    assert!(
+        !draft_in_worktree.exists(),
+        "the untracked draft is not in the new worktree"
+    );
+    assert_eq!(
+        std::fs::read(&draft_path).expect("the original draft is readable"),
+        DRAFT_CONTENTS.as_bytes()
+    );
+    assert_missing_draft_notice(&new_workspace, &mut fixture.cx);
+
+    save_active_item(&new_workspace, &mut fixture.cx).await;
+    assert!(
+        !draft_in_worktree.exists(),
+        "saving in the new worktree does not create an empty draft"
+    );
+    assert_eq!(
+        std::fs::read(&draft_path).expect("the original draft is unchanged"),
+        DRAFT_CONTENTS.as_bytes()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&tracked_in_worktree).expect("the tracked file is in the worktree"),
+        TRACKED_CONTENTS
+    );
+}
+
+#[gpui::test]
+async fn new_worktree_filters_a_missing_active_file_and_saving_does_not_create_it(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = worktree_fixture(cx).await;
+    let tracked_path = fixture.tracked_path.clone();
+    let draft_path = fixture.draft_path.clone();
+    open_workspace_file(&fixture.workspace, &tracked_path, &mut fixture.cx).await;
+    open_workspace_file(&fixture.workspace, &draft_path, &mut fixture.cx).await;
+    assert_eq!(
+        active_file_path(&fixture.workspace, &mut fixture.cx),
+        Some(draft_path.clone()),
+        "the untracked file is active before the worktree is created"
+    );
+
+    let new_workspace = create_requested_worktree(
+        &fixture.workspace,
+        &fixture.repository,
+        &fixture.repository_path,
+        &mut fixture.cx,
+    )
+    .await;
+    let new_root = root_path(&new_workspace, &mut fixture.cx);
+    let tracked_in_worktree = new_root.join("tracked.txt");
+    let draft_in_worktree = new_root.join("draft.txt");
+
+    assert_eq!(
+        open_file_paths(&new_workspace, &mut fixture.cx),
+        vec![tracked_in_worktree.clone()],
+        "the missing active file does not open"
+    );
+    assert_eq!(
+        active_file_path(&new_workspace, &mut fixture.cx),
+        Some(tracked_in_worktree.clone()),
+        "an existing file becomes active in place of the missing one"
+    );
+    assert_missing_draft_notice(&new_workspace, &mut fixture.cx);
+
+    save_active_item(&new_workspace, &mut fixture.cx).await;
+    assert!(
+        !draft_in_worktree.exists(),
+        "saving with the missing file active does not create an empty draft"
+    );
+    assert_eq!(
+        std::fs::read(&draft_path).expect("the original draft is unchanged"),
+        DRAFT_CONTENTS.as_bytes()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&tracked_in_worktree).expect("the tracked file is in the worktree"),
+        TRACKED_CONTENTS
+    );
 }

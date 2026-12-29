@@ -2,13 +2,23 @@ use crate::thread::diff_place::SourcePlace;
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use gpui::{
-    Bounds, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase,
-    VisualTestContext, point, size,
+    Bounds, Context, Entity, IntoElement, Modifiers, MouseButton, Render, ScrollDelta,
+    ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, Window, point, size,
 };
+use serde_json::json;
 use ui::prelude::*;
 
 use super::{OUTPUT_VISIBLE_LINES, PreparedDiff, output::OutputScrollArea, render_diff_card};
-use crate::thread::{DiffLine, FileDiff};
+use crate::{
+    acp::{
+        AgentCommand,
+        tests::{FakeLauncher, method},
+    },
+    harness::Harness,
+    thread::{AgentThread, DiffLine, FileDiff, StartOptions, ThreadEntry},
+    thread_view::ThreadView,
+    usage::{UsageEnvironment, UsageMonitor, UsageSources, tests::FakeCommands},
+};
 
 fn init_theme(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -395,5 +405,213 @@ async fn a_running_output_leaves_the_reader_scrolled_up(cx: &mut TestAppContext)
     assert!(
         (after.top() - before.top()).abs() <= px(1.),
         "the output stays where the reader left it: {before:?} -> {after:?}"
+    );
+}
+
+struct AnswerWindow(Entity<ThreadView>);
+
+impl Render for AnswerWindow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .key_context("AgentsWindow")
+            .size_full()
+            .child(self.0.clone())
+    }
+}
+
+fn init_app(cx: &mut TestAppContext) -> Arc<workspace::AppState> {
+    cx.update(|cx| {
+        let app_state = workspace::AppState::test(cx);
+        editor::init(cx);
+        workspace::AppState::set_global(app_state.clone(), cx);
+        app_state
+    })
+}
+
+fn idle_launcher() -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {
+                    "promptCapabilities": {"embeddedContext": true}}}),
+            ),
+            Some("session/new") => {
+                agent.respond(id, json!({"sessionId": "session-1", "configOptions": []}));
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "available_commands_update",
+                        "availableCommands": []}),
+                );
+            }
+            Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+            _ => {}
+        }
+    }))
+}
+
+fn open_answer<'a>(cx: &'a mut TestAppContext) -> (Entity<ThreadView>, &'a mut VisualTestContext) {
+    let app_state = init_app(cx);
+    let launcher = idle_launcher();
+    let (chat, cx) = cx.add_window_view(move |window, cx| {
+        let thread = cx.new(|cx| {
+            AgentThread::start(
+                StartOptions {
+                    harness: Harness::ClaudeCode,
+                    command: AgentCommand {
+                        program: PathBuf::from("agent"),
+                        arguments: Vec::new(),
+                        environment: Vec::new(),
+                    },
+                    directory: PathBuf::from("/code/app"),
+                    model: None,
+                    effort: None,
+                    mode: None,
+                    client_version: "0.0.0".into(),
+                },
+                None,
+                launcher,
+                None,
+                cx,
+            )
+        });
+        let usage = cx.new(|cx| {
+            UsageMonitor::new(
+                UsageSources::new(
+                    app_state.client.http_client(),
+                    app_state.fs.clone(),
+                    FakeCommands::new([]),
+                    UsageEnvironment {
+                        home: PathBuf::from("/home/nobody"),
+                        claude_config_dir: None,
+                        codex_home: None,
+                        data_home: None,
+                        use_keychain: false,
+                    },
+                ),
+                cx,
+            )
+        });
+        AnswerWindow(cx.new(|cx| ThreadView::new(thread, None, false, usage, window, cx)))
+    });
+    let view = chat.read_with(cx, |chat, _| chat.0.clone());
+    cx.simulate_resize(gpui::size(px(1000.), px(900.)));
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn push_answer(view: &Entity<ThreadView>, source: &str, cx: &mut VisualTestContext) {
+    let markdown = cx.update(|_, cx| {
+        cx.new(|cx| markdown::Markdown::new(source.to_string().into(), None, None, cx))
+    });
+    let answer = ThreadEntry::Assistant {
+        text: source.to_string(),
+        markdown,
+    };
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.entries.push(answer);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+}
+
+fn code_blocks(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
+    let mut blocks: Vec<_> = cx
+        .debug_bounds_with_prefix("markdown-code-block-")
+        .into_iter()
+        .filter(|(selector, _)| !selector.starts_with("markdown-code-block-fold-"))
+        .map(|(_, bounds)| bounds)
+        .collect();
+    blocks.sort_by_key(|bounds| bounds.top());
+    blocks
+}
+
+fn code_copy_button(cx: &mut VisualTestContext, block: Bounds<Pixels>) -> Bounds<Pixels> {
+    let wrappers: Vec<_> = cx
+        .debug_bounds_with_prefix("copy-answer-")
+        .into_iter()
+        .chain(cx.debug_bounds_with_prefix("copy-turn-"))
+        .map(|(_, bounds)| bounds)
+        .collect();
+    cx.debug_bounds_with_prefix("ICON-Copy")
+        .into_iter()
+        .map(|(_, bounds)| bounds)
+        .filter(|bounds| {
+            !wrappers.iter().any(|wrapper| {
+                (wrapper.center().x - bounds.center().x).abs() < px(0.5)
+                    && (wrapper.center().y - bounds.center().y).abs() < px(0.5)
+            })
+        })
+        .filter(|bounds| {
+            (bounds.center().y - block.top()).abs() < px(40.)
+                && (bounds.right() - block.right()).abs() < px(40.)
+        })
+        .min_by_key(|bounds| (bounds.center().y - block.top()).abs())
+        .expect("the code block's copy button")
+}
+
+fn hover_block(cx: &mut VisualTestContext, block: Bounds<Pixels>) {
+    cx.simulate_mouse_move(block.center(), None::<MouseButton>, Modifiers::none());
+    cx.run_until_parked();
+    draw(cx);
+}
+
+fn click_position(cx: &mut VisualTestContext, position: gpui::Point<Pixels>) {
+    cx.simulate_mouse_move(position, None::<MouseButton>, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_click(position, Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn clipboard_text(cx: &mut VisualTestContext) -> Option<String> {
+    cx.update(|_, cx| cx.read_from_clipboard())
+        .and_then(|item| item.text())
+}
+
+fn click_at(cx: &mut VisualTestContext, selector: &'static str) {
+    draw(cx);
+    let bounds = cx.debug_bounds(selector).expect("the control");
+    click_position(cx, bounds.center());
+}
+
+#[gpui::test]
+async fn a_code_block_at_the_start_of_an_answer_copies_only_its_code(cx: &mut TestAppContext) {
+    let first_code = "const item = 1;\nreturn item;\n";
+    let second_code = "console.log(item);\n";
+    let prose = "Here is how it works:\n\n- first\n- second";
+    let source = format!("```ts\n{first_code}```\n\n{prose}\n\n```js\n{second_code}```");
+    let (view, cx) = open_answer(cx);
+    push_answer(&view, &source, cx);
+    draw(cx);
+
+    let blocks = code_blocks(cx);
+    assert_eq!(blocks.len(), 2, "the answer shows both code blocks");
+
+    hover_block(cx, blocks[0]);
+    let first_button = code_copy_button(cx, blocks[0]);
+    click_position(cx, first_button.center());
+    assert_eq!(
+        clipboard_text(cx).as_deref(),
+        Some(first_code),
+        "the first code block copies only its code, not the whole answer"
+    );
+
+    hover_block(cx, blocks[1]);
+    let second_button = code_copy_button(cx, blocks[1]);
+    click_position(cx, second_button.center());
+    assert_eq!(
+        clipboard_text(cx).as_deref(),
+        Some(second_code),
+        "a later code block still copies its code"
+    );
+
+    click_at(cx, "copy-turn-1");
+    assert_eq!(
+        clipboard_text(cx).as_deref(),
+        Some(source.as_str()),
+        "the turn footer still copies the whole answer"
     );
 }

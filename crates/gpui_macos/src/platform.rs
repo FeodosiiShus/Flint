@@ -368,7 +368,7 @@ impl MacPlatform {
         }
     }
 
-    unsafe fn create_menu_item(
+    pub(crate) unsafe fn create_menu_item(
         item: &MenuItem,
         delegate: id,
         actions: &mut Vec<Box<dyn Action>>,

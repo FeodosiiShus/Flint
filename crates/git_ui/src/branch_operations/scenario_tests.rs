@@ -4,7 +4,7 @@
 )]
 mod closing_conflicts;
 mod rebase_update;
-
+mod smart_checkout_conflicts;
 use std::path::{Path, PathBuf};
 
 use gpui::{AnyWindowHandle, Entity, Modifiers, TestAppContext};

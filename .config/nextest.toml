@@ -75,6 +75,7 @@ package(gpui_apple)
 | (package(agents_window) & test(worktree_scenario_tests::external_git_tests::))
 | (package(project) & binary(integration) & test(external_git_))
 | package(gpui_macos)
+| (package(cli) & binary(launch_user_data_dir))
 | (package(gpui) & kind(lib) & (
     test(test_wrap_shaped_line)
     | test(keystroke_display_uppercases)

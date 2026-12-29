@@ -6,6 +6,7 @@ mod diff_baseline;
 mod fetching;
 mod replaced_edits;
 mod toolbar;
+mod undo_commit;
 use editor::Editor;
 use fs::RealFs;
 use git::repository::{LogFilter, LogOrder, LogSource};
@@ -32,7 +33,6 @@ use crate::git_log::changes_browser::{ShowDiff, ShowHistory};
 use crate::git_log::commit_table::{CopyRevisionNumber, SelectAll};
 use crate::git_log::log_tab::{FocusTextFilter, GitLogTab};
 use crate::git_log::properties::{LogFilterState, MAIN_LOG_TAB_ID, USER_FILTER_ME};
-use crate::git_panel::GitPanel;
 
 const TICK: Duration = Duration::from_millis(20);
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -744,24 +744,6 @@ async fn reverting_two_selected_commits_restores_the_content_before_both(cx: &mu
 }
 
 #[gpui::test]
-async fn a_merge_commit_cannot_be_reverted_or_undone_from_the_menu(cx: &mut TestAppContext) {
-    let sandbox = Sandbox::new(cx);
-    let history = branched_history(&sandbox);
-    let repository = history.repository.clone();
-    git(&repository, &["merge", "-q", "--no-ff", "feature"]);
-    let merge = head(&repository);
-    let mut scenario = Scenario::open(cx, sandbox, &[&repository]).await;
-
-    scenario.right_click_commit(&merge).await;
-    scenario.choose("Revert Commit").await;
-    scenario.choose("Undo Commit…").await;
-
-    assert!(!scenario.modal_is_open());
-    assert_eq!(head(&repository), merge);
-    assert_eq!(git(&repository, &["status", "--porcelain"]), "");
-}
-
-#[gpui::test]
 async fn a_soft_reset_moves_only_the_current_branch_and_keeps_changes_staged(
     cx: &mut TestAppContext,
 ) {
@@ -846,59 +828,6 @@ async fn cancelling_the_reset_dialog_changes_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn undoing_the_last_commit_stages_its_changes_and_restores_its_message(
-    cx: &mut TestAppContext,
-) {
-    let (mut scenario, history) = open_branched(cx).await;
-    let panel = scenario
-        .workspace
-        .update_in(&mut scenario.cx, GitPanel::new_test);
-    scenario
-        .workspace
-        .update_in(&mut scenario.cx, |workspace, window, cx| {
-            workspace.add_panel(panel.clone(), window, cx)
-        });
-    scenario.cx.run_until_parked();
-
-    scenario.right_click_commit(&history.third).await;
-    scenario.choose("Undo Commit…").await;
-
-    let repository = history.repository.clone();
-    scenario
-        .wait_for("the undo", |scenario| {
-            head(&repository) == history.second
-                && panel.read_with(&scenario.cx, |panel, cx| {
-                    panel.commit_message_buffer(cx).read(cx).text().trim() == "add b"
-                })
-        })
-        .await;
-    assert_eq!(
-        git(&repository, &["diff", "--cached", "--name-only"]),
-        "b.txt"
-    );
-}
-
-#[gpui::test]
-async fn undo_commit_refuses_when_head_moved_after_the_menu_opened(cx: &mut TestAppContext) {
-    let (mut scenario, history) = open_branched(cx).await;
-
-    scenario.right_click_commit(&history.third).await;
-    let newer = commit_file(&history.repository, "c.txt", "four\n", "add c");
-    scenario.choose("Undo Commit…").await;
-
-    scenario
-        .wait_for("the refusal", |scenario| {
-            scenario.reported("Undo commit failed")
-        })
-        .await;
-    assert_eq!(head(&history.repository), newer);
-    assert_eq!(
-        git(&history.repository, &["diff", "--cached", "--name-only"]),
-        ""
-    );
-}
-
-#[gpui::test]
 async fn a_reset_is_refused_when_the_branch_changed_behind_the_dialog(cx: &mut TestAppContext) {
     let (mut scenario, history) = open_branched(cx).await;
     scenario.remember_reset_mode("HARD").await;
@@ -917,17 +846,6 @@ async fn a_reset_is_refused_when_the_branch_changed_behind_the_dialog(cx: &mut T
         git(&history.repository, &["rev-parse", "refs/heads/main"]),
         history.third
     );
-}
-
-#[gpui::test]
-async fn a_commit_below_head_cannot_be_undone(cx: &mut TestAppContext) {
-    let (mut scenario, history) = open_branched(cx).await;
-
-    scenario.right_click_commit(&history.second).await;
-    scenario.choose("Undo Commit…").await;
-
-    assert!(!scenario.modal_is_open());
-    assert_eq!(head(&history.repository), history.third);
 }
 
 #[gpui::test]

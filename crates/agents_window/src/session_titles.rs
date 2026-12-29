@@ -241,6 +241,50 @@ mod tests {
             Some("Fix the build")
         );
         assert_eq!(
+            clean_title("Session title: Code snippet with inline markdown").as_deref(),
+            Some("Code snippet with inline markdown")
+        );
+        assert_eq!(
+            clean_title("Session name: Fix the build").as_deref(),
+            Some("Fix the build")
+        );
+        assert_eq!(
+            clean_title("session title: Fix the build").as_deref(),
+            Some("Fix the build")
+        );
+        assert_eq!(
+            clean_title("SESSION NAME: Fix the build").as_deref(),
+            Some("Fix the build")
+        );
+        assert_eq!(
+            clean_title("Session Title: Fix the build").as_deref(),
+            Some("Fix the build")
+        );
+        assert_eq!(
+            clean_title("**Title:** Fix the build").as_deref(),
+            Some("Fix the build")
+        );
+        assert_eq!(
+            clean_title("**Title**: Fix the build").as_deref(),
+            Some("Fix the build")
+        );
+        assert_eq!(
+            clean_title("**Session title:** Fix the build").as_deref(),
+            Some("Fix the build")
+        );
+        assert_eq!(
+            clean_title("### Title: Fix the build").as_deref(),
+            Some("Fix the build")
+        );
+        assert_eq!(
+            clean_title("`Title:` Fix the build").as_deref(),
+            Some("Fix the build")
+        );
+        assert_eq!(
+            clean_title("**Session title:** \"Fix the build.\"").as_deref(),
+            Some("Fix the build")
+        );
+        assert_eq!(
             clean_title("🚀 Fix the build").as_deref(),
             Some("Fix the build")
         );
@@ -251,6 +295,30 @@ mod tests {
         assert_eq!(
             clean_title("Fix   the\tbuild.").as_deref(),
             Some("Fix the build")
+        );
+    }
+
+    #[test]
+    fn a_title_keeps_its_colon_when_it_has_no_label() {
+        assert_eq!(
+            clean_title("Fix the build: Part 2").as_deref(),
+            Some("Fix the build: Part 2")
+        );
+        assert_eq!(
+            clean_title("Debug: the build fails").as_deref(),
+            Some("Debug: the build fails")
+        );
+        assert_eq!(
+            clean_title("Session: fix the build").as_deref(),
+            Some("Session: fix the build")
+        );
+        assert_eq!(
+            clean_title("Title case: a guide").as_deref(),
+            Some("Title case: a guide")
+        );
+        assert_eq!(
+            clean_title("Code snippet: inline markdown").as_deref(),
+            Some("Code snippet: inline markdown")
         );
     }
 

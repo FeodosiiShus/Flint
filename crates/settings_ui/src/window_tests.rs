@@ -1,7 +1,7 @@
 use super::*;
 use crate::AnySettingField;
 use crate::components::input_field::confirmed_value as input_confirmed_value;
-use gpui::{AnyElement, TestAppContext, div};
+use gpui::{AnyElement, Entity, TestAppContext, VisualTestContext, div};
 use std::sync::Arc;
 use util::rel_path::RelPath;
 
@@ -322,6 +322,90 @@ fn settings_window_filter_by_json_path_without_index_is_empty(cx: &mut TestAppCo
     settings_window.update(cx, |settings_window, _cx| {
         assert!(settings_window.filter_by_json_path("#vim_mode").is_empty());
     });
+}
+
+fn open_settings_window_for_search(
+    cx: &mut TestAppContext,
+) -> (Entity<SettingsWindow>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        crate::test::register_settings(cx);
+        let app_state = workspace::AppState::test(cx);
+        workspace::AppState::set_global(app_state, cx);
+    });
+    let (settings_window, cx) =
+        cx.add_window_view(|window, cx| SettingsWindow::new(None, window, cx));
+    cx.run_until_parked();
+    (settings_window, cx)
+}
+
+fn search_settings_window(
+    settings_window: &Entity<SettingsWindow>,
+    cx: &mut VisualTestContext,
+    query: &str,
+) {
+    settings_window.update_in(cx, |settings_window, window, cx| {
+        settings_window.search_field.update(cx, |field, cx| {
+            field.set_text("", window, cx);
+        });
+        settings_window
+            .search_field
+            .focus_handle(cx)
+            .focus(window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input(query);
+    cx.run_until_parked();
+    let text = settings_window.read_with(cx, |settings_window, cx| settings_window.search_text(cx));
+    assert_eq!(text, query, "the search field should contain the query");
+}
+
+fn visible_setting_titles(
+    settings_window: &Entity<SettingsWindow>,
+    cx: &mut VisualTestContext,
+) -> Vec<&'static str> {
+    settings_window.read_with(cx, |settings_window, _| {
+        settings_window
+            .visible_page_items()
+            .filter_map(|(_, item)| match item {
+                SettingsPageItem::SettingItem(item) => Some(item.title),
+                SettingsPageItem::DynamicItem(item) => Some(item.discriminant.title),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn settings_window_search_finds_settings_by_their_settings_json_names(cx: &mut TestAppContext) {
+    let (settings_window, cx) = open_settings_window_for_search(cx);
+    for (query, expected_title) in [
+        ("autosave", "Auto Save Mode"),
+        ("format_on_save", "Format On Save"),
+        ("auto save", "Auto Save Mode"),
+    ] {
+        search_settings_window(&settings_window, cx, query);
+        let visible = visible_setting_titles(&settings_window, cx);
+        assert!(
+            visible.contains(&expected_title),
+            "searching for `{query}` should show `{expected_title}`, visible settings: {visible:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn settings_window_search_keeps_hash_json_path_queries(cx: &mut TestAppContext) {
+    let (settings_window, cx) = open_settings_window_for_search(cx);
+    for (query, expected_title) in [
+        ("#autosave", "Auto Save Mode"),
+        ("#languages.$(language).format_on_save", "Format On Save"),
+    ] {
+        search_settings_window(&settings_window, cx, query);
+        let visible = visible_setting_titles(&settings_window, cx);
+        assert!(
+            visible.contains(&expected_title),
+            "searching for `{query}` should show `{expected_title}`, visible settings: {visible:?}"
+        );
+    }
 }
 
 #[gpui::test]

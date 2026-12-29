@@ -261,3 +261,174 @@ async fn code_in_a_subagents_transcript_is_highlighted(cx: &mut TestAppContext) 
         assert!(highlighted);
     });
 }
+
+#[gpui::test]
+async fn a_finished_child_sessions_final_answer_is_not_shown_again_as_the_report(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (_view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(800.)));
+    cx.run_until_parked();
+    let agent = launcher.agent();
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+            "title": "Scanner", "state": {"background": [], "state": "running"}}),
+    );
+    let answer = "The spec says X, and the scanner reads two files.";
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": answer}}),
+    );
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "session_message", "messageId": "answer-1",
+            "senderSessionId": "child-1", "recipientSessionId": "session-1",
+            "content": [{"type": "text", "text": answer}]}),
+    );
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+            "state": {"background": [], "state": "idle", "stopReason": "end_turn"}}),
+    );
+    cx.run_until_parked();
+    open_subagent("child-1", cx);
+    draw(cx);
+
+    assert_bounds(cx, "thread-child-said-child-1-Message(0)");
+    assert!(
+        !has_bounds(cx, "thread-child-report-child-1"),
+        "the conversation already ends with the answer {answer:?}"
+    );
+    assert!(
+        !has_bounds(cx, "thread-child-report-text-child-1"),
+        "the report repeats the final message"
+    );
+}
+
+#[gpui::test]
+async fn a_child_sessions_report_that_differs_only_in_whitespace_is_not_repeated(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (_view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(800.)));
+    cx.run_until_parked();
+    let agent = launcher.agent();
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+            "title": "Scanner", "state": {"background": [], "state": "running"}}),
+    );
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "First line. \r\n\r\nSecond line. \n"}}),
+    );
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "session_message", "messageId": "answer-1",
+            "senderSessionId": "child-1", "recipientSessionId": "session-1",
+            "content": [{"type": "text", "text": "First line.\n\nSecond line."}]}),
+    );
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+            "state": {"background": [], "state": "idle", "stopReason": "end_turn"}}),
+    );
+    cx.run_until_parked();
+    open_subagent("child-1", cx);
+    draw(cx);
+
+    assert_bounds(cx, "thread-child-said-child-1-Message(0)");
+    assert!(
+        !has_bounds(cx, "thread-child-report-child-1"),
+        "whitespace after the answer does not make the report new text"
+    );
+}
+
+#[gpui::test]
+async fn a_child_sessions_distinct_report_is_still_shown(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (_view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(800.)));
+    cx.run_until_parked();
+    let agent = launcher.agent();
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+            "title": "Scanner", "state": {"background": [], "state": "running"}}),
+    );
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "The spec says X."}}),
+    );
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "session_message", "messageId": "answer-1",
+            "senderSessionId": "child-1", "recipientSessionId": "session-1",
+            "content": [{"type": "text", "text": "The spec says X. It also says Y."}]}),
+    );
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+            "state": {"background": [], "state": "idle", "stopReason": "end_turn"}}),
+    );
+    cx.run_until_parked();
+    open_subagent("child-1", cx);
+    draw(cx);
+
+    assert_bounds(cx, "thread-child-said-child-1-Message(0)");
+    assert_bounds(cx, "thread-child-report-child-1");
+    assert_bounds(cx, "thread-child-report-text-child-1");
+}
+
+#[gpui::test]
+async fn a_one_line_child_thought_is_not_repeated_above_its_own_body(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (_view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(800.)));
+    cx.run_until_parked();
+    let agent = launcher.agent();
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+            "title": "Scanner", "state": {"background": [], "state": "running"}}),
+    );
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "agent_thought_chunk",
+            "content": {"type": "text", "text": "**Looking at the config**"}}),
+    );
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "Found it."}}),
+    );
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "agent_thought_chunk",
+            "content": {"type": "text", "text": "**Checking the result**\n\nIt matches the spec."}}),
+    );
+    cx.run_until_parked();
+    open_subagent("child-1", cx);
+    draw(cx);
+
+    let short = assert_bounds(cx, "thread-child-said-child-1-Thought(0)");
+    let long = assert_bounds(cx, "thread-child-said-child-1-Thought(2)");
+    assert!(
+        short.size.height < px(45.),
+        "a one-line thought repeats its preview in its body: {short:?}"
+    );
+    assert!(
+        long.size.height > short.size.height + px(10.),
+        "a thought with more lines keeps its body: {long:?} against {short:?}"
+    );
+}
