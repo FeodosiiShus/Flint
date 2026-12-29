@@ -419,12 +419,19 @@ fn a_narrow_tab_strip_hides_and_squeezes_tabs() {
         let layout = layout_tab_strip(&widths, Some(*selected), Some(px(*available)), px(*toolbar));
         let case = format!("{widths:?}, selected {selected}, width {available}");
         assert_eq!(layout.slots, *expected, "{case}");
-        assert_eq!(layout.has_dropped_tabs, expected.contains(&Hidden), "{case}");
+        assert_eq!(
+            layout.has_dropped_tabs,
+            expected.contains(&Hidden),
+            "{case}"
+        );
     }
     let widths = [px(100.); 4];
     let layout = layout_tab_strip(&widths, Some(2), Some(px(250.)), px(10.));
     assert!(layout.has_dropped_tabs);
-    assert!(!layout.hidden_indices().contains(&2), "the selected tab stays");
+    assert!(
+        !layout.hidden_indices().contains(&2),
+        "the selected tab stays"
+    );
 }
 
 #[test]
@@ -462,7 +469,11 @@ fn restore_keeps_filtered_tabs_and_only_one_filterless_tab() {
 fn restore_reopens_tabs_in_their_saved_order() {
     let cases: &[(&[(&str, bool)], &[&str], &[&str])] = &[
         (&[], &[], &[]),
-        (&[("a", false), ("b", false), ("c", false)], &["a"], &["b", "c"]),
+        (
+            &[("a", false), ("b", false), ("c", false)],
+            &["a"],
+            &["b", "c"],
+        ),
         (&[("a", true), ("b", true)], &["a", "b"], &[]),
         (
             &[("z", true), ("a", false), ("m", true), ("b", false)],

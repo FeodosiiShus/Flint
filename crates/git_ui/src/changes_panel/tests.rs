@@ -102,7 +102,6 @@ fn numbered_file_names(count: usize) -> Vec<String> {
         .collect()
 }
 
-
 #[test]
 fn the_list_is_ordered_as_designed() {
     use git::status::StatusCode::{Added, Deleted, Modified};

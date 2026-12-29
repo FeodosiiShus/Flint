@@ -121,7 +121,11 @@ fn every_key_of_the_russian_layout_maps_to_the_key_in_the_same_place() {
         ("", None),
     ];
     for (input, expected) in cases {
-        assert_eq!(fix_layout(input).as_deref(), expected, "layout of {input:?}");
+        assert_eq!(
+            fix_layout(input).as_deref(),
+            expected,
+            "layout of {input:?}"
+        );
     }
 }
 
