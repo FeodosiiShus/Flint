@@ -1,26 +1,16 @@
 import { expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRepo } from "../support/repo.js";
 
 const EXTENSION = fileURLToPath(new URL("../../../../.omp/extensions/lint-changed.js", import.meta.url));
-const FAKE_PUSH = `#!/bin/sh
-payload="$(cat)"
-case "$payload" in
-  *forbidden*) echo "push blocked" >&2; exit 2 ;;
-esac
-exit 0
-`;
 
 async function withExtension(fn) {
   const repo = createRepo();
   try {
     repo.write("package.json", '{"type":"module"}');
     repo.write(".omp/extensions/lint-changed.js", readFileSync(EXTENSION, "utf8"));
-    mkdirSync(join(repo.root, "script"), { recursive: true });
-    writeFileSync(join(repo.root, "script/lint-changed"), FAKE_PUSH);
-    chmodSync(join(repo.root, "script/lint-changed"), 0o755);
     const handlers = {};
     const extension = await import(pathToFileURL(join(repo.root, ".omp/extensions/lint-changed.js")).href);
     extension.default({ on: (event, handler) => (handlers[event] = handler) });
@@ -61,11 +51,9 @@ test("main stop and child yield allow clean code", async () => {
   });
 });
 
-test("bash push still blocks forbidden commands", async () => {
-  await withExtension(async ({ toolCall }) => {
-    const blocked = await toolCall({ toolName: "bash", input: { command: "forbidden" } });
-    expect(blocked.block).toBe(true);
-    expect(blocked.reason).toContain("push blocked");
-    expect(await toolCall({ toolName: "bash", input: { command: "echo ok" } })).toBeUndefined();
+test("bash commands run without a check", async () => {
+  await withExtension(async ({ repo, toolCall }) => {
+    violate(repo);
+    expect(await toolCall({ toolName: "bash", input: { command: "git push" } })).toBeUndefined();
   });
 });
