@@ -80,13 +80,18 @@ fn a_code_block_knows_its_content_its_lines_and_whether_it_is_closed() {
             "{source:?}"
         );
     }
-    assert!(!parse("```rust\ncode\n``` extra").events.iter().any(|(_, event)| {
-        matches!(
-            event,
-            MarkdownEvent::Start(MarkdownTag::CodeBlock { metadata, .. })
-                if metadata.is_fenced_closed
-        )
-    }));
+    assert!(
+        !parse("```rust\ncode\n``` extra")
+            .events
+            .iter()
+            .any(|(_, event)| {
+                matches!(
+                    event,
+                    MarkdownEvent::Start(MarkdownTag::CodeBlock { metadata, .. })
+                        if metadata.is_fenced_closed
+                )
+            })
+    );
 }
 
 #[test]
@@ -150,7 +155,10 @@ fn a_heading_slug_points_at_its_text_and_is_unique() {
 #[test]
 fn parsing_only_links_keeps_the_text_around_them() {
     assert!(parse_links_only("").is_empty());
-    assert_eq!(parse_links_only("plain text"), [(0..10, MarkdownEvent::Text)]);
+    assert_eq!(
+        parse_links_only("plain text"),
+        [(0..10, MarkdownEvent::Text)]
+    );
     let events = parse_links_only("see https://example.com end");
     let ranges: Vec<_> = events.iter().map(|(range, _)| range.clone()).collect();
     assert_eq!(ranges, [0..4, 4..23, 4..23, 4..23, 23..27]);

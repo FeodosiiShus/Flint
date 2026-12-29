@@ -74,7 +74,10 @@ mod tests {
             let color = gpui::Hsla::from(gpui::rgb(hex));
             let white = hsla(0.0, 0.0, 1.0, 0.2);
             let ratio = calculate_contrast_ratio(white, color);
-            assert!((ratio - expected).abs() < 0.05, "white on {hex:06x}: {ratio}");
+            assert!(
+                (ratio - expected).abs() < 0.05,
+                "white on {hex:06x}: {ratio}"
+            );
         }
     }
 }

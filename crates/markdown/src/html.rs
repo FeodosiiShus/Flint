@@ -1,7 +1,7 @@
 mod html_minifier;
+pub(crate) mod html_parser;
 #[cfg(test)]
 mod html_parser_tests;
-pub(crate) mod html_parser;
 mod html_rendering;
 
 use html5ever::{ParseOpts, parse_document, tendril::TendrilSink};

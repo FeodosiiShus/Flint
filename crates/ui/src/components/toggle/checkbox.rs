@@ -382,5 +382,4 @@ mod tests {
             label_start - visible_box_end
         );
     }
-
 }

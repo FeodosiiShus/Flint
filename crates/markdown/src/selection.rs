@@ -603,7 +603,10 @@ mod tests {
             ("~~strike *«inner»*~~", "~~*inner*~~"),
             ("# Hello **«Wor»ld**", "**Wor**"),
             ("- item **«bold»**\n- next", "**bold**"),
-            ("[«Doc»s][guide]\n\n[guide]: https://example.com", "[Doc][guide]"),
+            (
+                "[«Doc»s][guide]\n\n[guide]: https://example.com",
+                "[Doc][guide]",
+            ),
             ("[Visit Rust](https://«rust.org»)", ""),
             ("run `cargo test` now«»", ""),
             ("run `«cargo test` now»", "`cargo test` now"),

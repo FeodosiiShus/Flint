@@ -21,7 +21,10 @@ fn first_text(source: &str) -> (String, Vec<HtmlHighlightStyle>) {
     };
     (
         text.contents.to_string(),
-        text.highlights.iter().map(|(_, style)| style.clone()).collect(),
+        text.highlights
+            .iter()
+            .map(|(_, style)| style.clone())
+            .collect(),
     )
 }
 
@@ -50,7 +53,10 @@ fn tags_and_styles_mark_their_text() {
         ("<p style=\"font-style: italic\">x</p>", italic),
         ("<p style=\"font-style: oblique\">x</p>", oblique),
         ("<p style=\"text-decoration: underline\">x</p>", underline),
-        ("<p style=\"text-decoration: line-through\">x</p>", strikethrough),
+        (
+            "<p style=\"text-decoration: line-through\">x</p>",
+            strikethrough,
+        ),
         (
             "<p style=\"font-weight: bold; font-style: italic\">x</p>",
             |style| style.weight == FontWeight::BOLD && style.italic,
@@ -108,7 +114,11 @@ fn an_ordered_list_numbers_its_items_and_ignores_other_children() {
     let [ParsedHtmlElement::List(list)] = parsed.as_slice() else {
         panic!("expected a list: {parsed:?}");
     };
-    let types: Vec<_> = list.items.iter().map(|item| item.item_type.clone()).collect();
+    let types: Vec<_> = list
+        .items
+        .iter()
+        .map(|item| item.item_type.clone())
+        .collect();
     assert!(list.ordered);
     assert_eq!(
         types,
@@ -146,7 +156,10 @@ fn an_image_takes_its_size_from_attributes_or_style() {
     for (source, sized) in [
         ("<img src=\"a.png\" width=\"100\" height=\"50\">", true),
         ("<img src=\"a.png\" width=\"50%\" height=\"25%\">", true),
-        ("<img src=\"a.png\" style=\"width: 120px; height: 80px\">", true),
+        (
+            "<img src=\"a.png\" style=\"width: 120px; height: 80px\">",
+            true,
+        ),
         ("<img src=\"a.png\" width=\"wide\" height=\"2rem\">", false),
     ] {
         let parsed = elements(source);

@@ -437,6 +437,9 @@ mod tests {
             );
         }
         assert_eq!(distance_string(86_400, false, true, false), "1 day ago");
-        assert_eq!(distance_string(-86_400, false, true, false), "1 day from now");
+        assert_eq!(
+            distance_string(-86_400, false, true, false),
+            "1 day from now"
+        );
     }
 }

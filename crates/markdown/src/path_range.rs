@@ -245,7 +245,17 @@ mod tests {
 
     #[test]
     fn test_linecol_rejects_what_is_not_a_line_and_column() {
-        for text in ["1:", ":2", "1:2:3", "-1", " 1", "1 ", "4294967296", "1:4294967296", "1.5"] {
+        for text in [
+            "1:",
+            ":2",
+            "1:2:3",
+            "-1",
+            " 1",
+            "1 ",
+            "4294967296",
+            "1:4294967296",
+            "1.5",
+        ] {
             assert_eq!(LineCol::new(text), None, "{text:?}");
         }
     }
@@ -253,7 +263,15 @@ mod tests {
     #[test]
     fn test_pathrange_with_unusual_text_around_the_path_and_the_range() {
         let lines = |start, end| {
-            Some(LineCol { line: start, col: None }..LineCol { line: end, col: None })
+            Some(
+                LineCol {
+                    line: start,
+                    col: None,
+                }..LineCol {
+                    line: end,
+                    col: None,
+                },
+            )
         };
         for (text, path, range) in [
             ("src/main.rs   ", "src/main.rs   ", None),
@@ -268,7 +286,11 @@ mod tests {
             ("C:\\src\\foo.rs#L5", "C:\\src\\foo.rs", lines(5, 5)),
         ] {
             let parsed = PathWithRange::new(text);
-            assert_eq!((parsed.path.as_ref(), parsed.range), (path, range), "{text:?}");
+            assert_eq!(
+                (parsed.path.as_ref(), parsed.range),
+                (path, range),
+                "{text:?}"
+            );
         }
     }
 }

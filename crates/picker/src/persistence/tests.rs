@@ -9,10 +9,16 @@ const LAYOUTS: [Option<preview::Layout>; 4] = [
 
 #[test]
 fn the_stored_keys_and_layout_names_stay_readable_by_later_versions() {
-    for (layout, name) in LAYOUTS.into_iter().zip(["none", "hidden", "below", "right"]) {
+    for (layout, name) in LAYOUTS
+        .into_iter()
+        .zip(["none", "hidden", "below", "right"])
+    {
         assert_eq!(layout_as_str(layout), name);
         assert_eq!(parse_layout(name).unwrap(), layout);
-        assert_eq!(shape_key("text finder", layout), format!("text finder/{name}"));
+        assert_eq!(
+            shape_key("text finder", layout),
+            format!("text finder/{name}")
+        );
     }
     assert_eq!(
         last_layout_key("file_finder"),
@@ -40,8 +46,16 @@ fn a_stored_shape_is_read_back_within_the_viewport() {
         ),
     ] {
         let centered = parse_shape(json).unwrap();
-        assert_eq!(centered.width, RelativeWidth::viewport(expected.0), "{json}");
-        assert_eq!(centered.height, RelativeHeight::viewport(expected.1), "{json}");
+        assert_eq!(
+            centered.width,
+            RelativeWidth::viewport(expected.0),
+            "{json}"
+        );
+        assert_eq!(
+            centered.height,
+            RelativeHeight::viewport(expected.1),
+            "{json}"
+        );
         assert_eq!(centered.preview_size.raw(), expected.2, "{json}");
     }
     let stored = serde_json::to_string(&PickerConfig {

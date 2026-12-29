@@ -1,9 +1,7 @@
 use super::Button;
 use crate::prelude::*;
 use crate::{HOVER_FILL_OPACITY, OPEN_FILL_OPACITY, light_fill};
-use gpui::{
-    Context, Hsla, Modifiers, Render, SharedString, TestAppContext, VisualTestContext,
-};
+use gpui::{Context, Hsla, Modifiers, Render, SharedString, TestAppContext, VisualTestContext};
 
 struct GhostButtons;
 

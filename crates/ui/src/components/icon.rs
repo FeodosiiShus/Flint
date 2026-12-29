@@ -488,7 +488,10 @@ mod tests {
     fn a_path_outside_the_bundled_folders_is_an_external_icon() {
         let source = |path: &'static str| Icon::from_path(path).source;
         assert!(matches!(source("icons/a.svg"), IconSource::Embedded(_)));
-        assert!(matches!(source("images/a.svg"), IconSource::EmbeddedImage(_)));
+        assert!(matches!(
+            source("images/a.svg"),
+            IconSource::EmbeddedImage(_)
+        ));
         for path in ["/extensions/a.svg", "assets/icons/a.svg", "icons", "images"] {
             assert!(matches!(source(path), IconSource::External(_)), "{path}");
         }

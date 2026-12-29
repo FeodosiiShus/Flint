@@ -385,8 +385,8 @@ mod tests {
             ("`a``b`", "ab", vec![0..1, 1..2]),
             ("`a` `b` `c", "a b c", vec![0..1, 2..3]),
         ] {
-            let parsed = parse_backtick_spans(text)
-                .map(|(stripped, ranges)| (stripped.to_string(), ranges));
+            let parsed =
+                parse_backtick_spans(text).map(|(stripped, ranges)| (stripped.to_string(), ranges));
             assert_eq!(parsed, Some((stripped.to_string(), ranges)), "{text:?}");
         }
     }
