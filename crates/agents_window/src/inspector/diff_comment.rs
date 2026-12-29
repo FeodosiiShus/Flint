@@ -1,7 +1,7 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use editor::{Bias, Editor, display_map::DisplaySnapshot};
-use gpui::{AppContext, Context, Entity, Focusable as _, WeakEntity, Window};
+use gpui::{App, Context, Entity, Focusable as _, WeakEntity, Window};
 use language::{BufferSnapshot, Point};
 use ui::{ContextMenu, ContextMenuEntry};
 
@@ -31,7 +31,7 @@ pub(super) fn custom_context_menu(
                 .flatten()
         })?;
     let (line, has_selection, comment) =
-        diff_comment(editor, &snapshot, point, &path, &inspector, cx);
+        diff_comment(editor, &snapshot, point, &view, &inspector, cx);
     let focus = editor.focus_handle(cx);
     Some(ContextMenu::build(window, cx, move |menu, _, cx| {
         let menu = menu.context(focus.clone()).action_disabled_when(
@@ -44,70 +44,153 @@ pub(super) fn custom_context_menu(
     }))
 }
 
-pub(super) fn diff_comment<C: AppContext>(
+pub(super) fn diff_comment(
     editor: &Editor,
     snapshot: &DisplaySnapshot,
     point: Point,
-    path: &Path,
+    view: &WeakEntity<ChangesView>,
     inspector: &WeakEntity<Inspector>,
-    cx: &C,
+    cx: &mut Context<Editor>,
 ) -> (u32, bool, Option<String>) {
     let line = snapshot
         .buffer_snapshot()
         .point_to_buffer_point(point)
         .map_or(1, |(_, buffer_point)| buffer_point.row + 1);
     let has_selection = editor.has_non_empty_selection(snapshot);
-    let comment = inspector.upgrade().and_then(|inspector| {
-        let directory = inspector.read_with(cx, |inspector, _| inspector.directory.clone());
-        let (first_line, last_line, text) = if has_selection {
-            selected_lines(editor, snapshot).or_else(|| point_line(snapshot, point))?
-        } else {
-            point_line(snapshot, point)?
-        };
-        let line_numbers = if first_line == last_line {
-            first_line.to_string()
-        } else {
-            format!("{first_line}-{last_line}")
-        };
-        let path = relative_path(path, &directory);
-        Some(format!("{path}:{line_numbers}\n{text}"))
-    });
+    let comment = match inspector.upgrade() {
+        Some(inspector) => {
+            let directory = inspector.read_with(cx, |inspector, _| inspector.directory.clone());
+            let groups = if has_selection {
+                selected_groups(editor, snapshot, view, cx)
+            } else {
+                point_group(snapshot, point, view, cx).into_iter().collect()
+            };
+            format_groups(groups, &directory)
+        }
+        None => None,
+    };
     (line, has_selection, comment)
 }
 
-fn point_line(snapshot: &DisplaySnapshot, point: Point) -> Option<(u32, u32, String)> {
-    let (buffer, buffer_point) = snapshot.buffer_snapshot().point_to_buffer_point(point)?;
-    let row = buffer_point.row;
-    let text = line_text(buffer, row, 0, buffer.line_len(row));
-    Some((row + 1, row + 1, text))
+struct CommentGroup {
+    path: PathBuf,
+    first_line: u32,
+    last_line: u32,
+    text: String,
+    removed: bool,
 }
 
-fn selected_lines(editor: &Editor, snapshot: &DisplaySnapshot) -> Option<(u32, u32, String)> {
+fn point_group(
+    snapshot: &DisplaySnapshot,
+    point: Point,
+    view: &WeakEntity<ChangesView>,
+    cx: &App,
+) -> Option<CommentGroup> {
+    let multibuffer = snapshot.buffer_snapshot();
+    let (buffer, buffer_point) = multibuffer.point_to_buffer_point(point)?;
+    let path = buffer_path(buffer, view, cx)?;
+    let removed = multibuffer
+        .range_to_buffer_ranges_with_deleted_hunks(point..point)
+        .any(|(region_buffer, _, deleted_anchor)| {
+            region_buffer.remote_id() == buffer.remote_id() && deleted_anchor.is_some()
+        });
+    let row = buffer_point.row;
+    Some(CommentGroup {
+        path,
+        first_line: row + 1,
+        last_line: row + 1,
+        text: line_text(buffer, row, 0, buffer.line_len(row)),
+        removed,
+    })
+}
+
+fn selected_groups(
+    editor: &Editor,
+    snapshot: &DisplaySnapshot,
+    view: &WeakEntity<ChangesView>,
+    cx: &App,
+) -> Vec<CommentGroup> {
     let range = editor.selections.newest::<Point>(snapshot).range();
-    let (buffer, range) = snapshot.buffer_snapshot().range_to_buffer_range(range)?;
-    let start_row = range.start.row;
-    let mut end_row = range.end.row;
-    let end_column = if range.end.column == 0 && end_row > start_row {
+    snapshot
+        .buffer_snapshot()
+        .range_to_buffer_ranges_with_deleted_hunks(range)
+        .filter_map(|(buffer, range, deleted_anchor)| {
+            let start = buffer.offset_to_point(range.start.0);
+            let end = buffer.offset_to_point(range.end.0);
+            if start == end {
+                return None;
+            }
+            let (first_line, last_line, text) = buffer_lines(buffer, start, end);
+            let path = buffer_path(buffer, view, cx)?;
+            Some(CommentGroup {
+                path,
+                first_line,
+                last_line,
+                text,
+                removed: deleted_anchor.is_some(),
+            })
+        })
+        .collect()
+}
+
+fn buffer_lines(buffer: &BufferSnapshot, start: Point, end: Point) -> (u32, u32, String) {
+    let start_row = start.row;
+    let mut end_row = end.row;
+    let end_column = if end.column == 0 && end_row > start_row {
         end_row -= 1;
         buffer.line_len(end_row)
     } else {
-        range.end.column
+        end.column
     };
     let mut lines = Vec::new();
     for row in start_row..=end_row {
-        let start = if row == start_row {
-            range.start.column
-        } else {
-            0
-        };
-        let end = if row == end_row {
+        let start_column = if row == start_row { start.column } else { 0 };
+        let end_column = if row == end_row {
             end_column
         } else {
             buffer.line_len(row)
         };
-        lines.push(line_text(buffer, row, start, end));
+        lines.push(line_text(buffer, row, start_column, end_column));
     }
-    Some((start_row + 1, end_row + 1, lines.join("\n")))
+    (start_row + 1, end_row + 1, lines.join("\n"))
+}
+
+fn buffer_path(
+    buffer: &BufferSnapshot,
+    view: &WeakEntity<ChangesView>,
+    cx: &App,
+) -> Option<PathBuf> {
+    buffer
+        .file()
+        .and_then(|file| file.as_local())
+        .map(|local| local.abs_path(cx))
+        .or_else(|| {
+            view.read_with(cx, |view, app| {
+                view.path_for_buffer(buffer.remote_id(), app)
+            })
+            .ok()
+            .flatten()
+        })
+}
+
+fn format_groups(groups: Vec<CommentGroup>, directory: &Path) -> Option<String> {
+    if groups.is_empty() {
+        return None;
+    }
+    let blocks = groups
+        .into_iter()
+        .map(|group| {
+            let path = relative_path(&group.path, directory);
+            let line_numbers = if group.first_line == group.last_line {
+                group.first_line.to_string()
+            } else {
+                format!("{}-{}", group.first_line, group.last_line)
+            };
+            let removed = if group.removed { " (removed)" } else { "" };
+            format!("{path}:{line_numbers}{removed}\n{}", group.text)
+        })
+        .collect::<Vec<_>>();
+    Some(blocks.join("\n"))
 }
 
 fn line_text(buffer: &BufferSnapshot, row: u32, start: u32, end: u32) -> String {

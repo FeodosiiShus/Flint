@@ -897,7 +897,7 @@ impl Timeline {
         cx: &App,
     ) -> MarkdownElement {
         let timeline = self.this.clone();
-        let directory = self.thread.read(cx).directory.clone();
+        let directory = self.thread.read(cx).working_directory().to_path_buf();
         let named_files = self.named_files.clone();
         let named_from = directory.clone();
         MarkdownElement::new(markdown.clone(), style.clone())

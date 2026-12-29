@@ -1410,7 +1410,8 @@ impl NewWorktreeForm {
             self.auto_location = text.clone();
             set_editor_text(&self.location_editor, text, window, cx);
         }
-        self.refs = RefsState::Loaded(refs);
+        self.refs = RefsState::Loaded(refs.clone());
+        self.resolve_prefilled_branch_name(&prefill, &refs, window, cx);
         self.show_mode_in_list(window, cx);
         self.follow_branch_with_folder_name(window, cx);
         self.check_path(cx);

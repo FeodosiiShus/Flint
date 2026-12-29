@@ -169,7 +169,7 @@ impl Timeline {
                     None => this.children(render_sections(
                         &format!("tool-{}", tool.id),
                         sections,
-                        &thread.directory,
+                        thread.working_directory(),
                         None,
                         running,
                         !needs_answer,
@@ -297,7 +297,7 @@ impl Timeline {
                 .children(render_sections(
                     &format!("tool-{}", tool.id),
                     sections,
-                    &self.thread.read(cx).directory,
+                    self.thread.read(cx).working_directory(),
                     title,
                     running,
                     true,
@@ -482,7 +482,7 @@ impl Timeline {
         label: E,
         cx: &App,
     ) -> AnyElement {
-        let directory = self.thread.read(cx).directory.clone();
+        let directory = self.thread.read(cx).working_directory().to_path_buf();
         let file = PathWithPosition {
             path: directory.join(&location.path),
             ..location.clone()

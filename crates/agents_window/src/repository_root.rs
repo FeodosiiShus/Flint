@@ -5,17 +5,13 @@ use std::{
 };
 
 use fs::{Fs, linked_worktree_for_path};
-use git_ui_core::worktree_dialog::{NewWorktreeRequest, WorktreeFormRepository};
+use git_ui_core::worktree_dialog::WorktreeFormRepository;
 use gpui::{AppContext as _, Context};
 use util::ResultExt as _;
 
 use crate::{
-    AgentsWindow,
-    checkout_watch::FolderCheckouts,
-    folder_name,
-    sidebar::SessionSummary,
-    thread_store::{ThreadId, ThreadMetadata},
-    worktree,
+    AgentsWindow, checkout_watch::FolderCheckouts, folder_name, sidebar::SessionSummary,
+    thread_store::ThreadMetadata, worktree,
 };
 
 pub(crate) fn repository_of(checkouts: &FolderCheckouts, folder: &Path) -> PathBuf {
@@ -25,19 +21,13 @@ pub(crate) fn repository_of(checkouts: &FolderCheckouts, folder: &Path) -> PathB
     if !checkouts.is_repository {
         return folder.to_path_buf();
     }
-    let belongs = checkouts
+    let is_worktree_root = checkouts
         .worktrees
         .iter()
-        .any(|worktree| folder.starts_with(&worktree.path))
-        || checkouts
-            .work_directory
-            .as_ref()
-            .is_some_and(|directory| folder.starts_with(directory))
-        || checkouts
-            .real_work_directory
-            .as_ref()
-            .is_some_and(|directory| folder.starts_with(directory));
-    if !belongs {
+        .any(|worktree| worktree.path.as_path() == folder);
+    let is_work_directory = checkouts.work_directory.as_deref() == Some(folder)
+        || checkouts.real_work_directory.as_deref() == Some(folder);
+    if !is_worktree_root && !is_work_directory {
         return folder.to_path_buf();
     }
     checkouts
@@ -65,21 +55,12 @@ pub(crate) fn stored_summary(
     summary
 }
 
-pub(crate) fn session_project(
-    requested_worktree: Option<&NewWorktreeRequest>,
-    checkouts: &FolderCheckouts,
-    folder: &Path,
-) -> PathBuf {
-    match requested_worktree {
-        Some(request) => request.repository.clone(),
-        None => repository_of(checkouts, folder),
-    }
-}
-
 pub(crate) async fn checkout_root(fs: &dyn Fs, work_directory: &Path) -> PathBuf {
     match linked_worktree_for_path(fs, work_directory).await {
-        Some(linked) => linked.main_repository_root,
-        None => work_directory.to_path_buf(),
+        Some(linked) if fs.is_dir(&linked.main_repository_root.join(".git")).await => {
+            linked.main_repository_root
+        }
+        _ => work_directory.to_path_buf(),
     }
 }
 
@@ -109,35 +90,38 @@ impl AgentsWindow {
             let store = self.store.read(cx);
             let mut pending = Vec::new();
             for thread in store.entries() {
-                if cached_root(&self.checkouts, &thread.project).is_some() {
+                let project = thread.project.as_ref();
+                if cached_root(&self.checkouts, project).is_some()
+                    || self.checkouts.repository_roots_pending.contains(project)
+                {
                     continue;
                 }
-                let project = thread.project.to_path_buf();
-                if !pending.contains(&project) {
-                    pending.push(project);
+                let path = thread.project.to_path_buf();
+                if !pending.contains(&path) {
+                    pending.push(path);
                 }
             }
             pending
         };
         if pending.is_empty() {
-            self.apply_stored_repository_roots(HashMap::new(), cx);
             return;
         }
         for project in &pending {
             self.checkouts
-                .repository_roots
-                .insert(project.clone(), project.clone());
+                .repository_roots_pending
+                .insert(project.clone());
         }
         let fs = self.app_state.fs.clone();
         let git_binary = self.services.git_binary.clone();
         cx.spawn(async move |this, cx| {
+            let paths = pending.clone();
             let roots = cx
                 .background_spawn(async move {
-                    resolve_roots(fs.as_ref(), git_binary.as_deref(), pending).await
+                    resolve_roots(fs.as_ref(), git_binary.as_deref(), paths).await
                 })
                 .await;
             this.update(cx, |this, cx| {
-                this.apply_stored_repository_roots(roots, cx);
+                this.apply_stored_repository_roots(roots, &pending, cx);
             })
             .ok();
         })
@@ -147,37 +131,18 @@ impl AgentsWindow {
     fn apply_stored_repository_roots(
         &mut self,
         roots: HashMap<PathBuf, PathBuf>,
+        pending: &[PathBuf],
         cx: &mut Context<Self>,
     ) {
-        if !roots.is_empty() {
-            self.checkouts.repository_roots.extend(roots);
-        }
-        let mut updates: Vec<(ThreadId, Arc<Path>)> = Vec::new();
-        {
-            let store = self.store.read(cx);
-            for thread in store.entries() {
-                if let Some(root) = cached_root(&self.checkouts, &thread.project)
-                    && root.as_path() != thread.project.as_ref()
-                {
-                    let root: Arc<Path> = root.into();
-                    updates.push((thread.id, root));
-                }
+        for path in pending {
+            if roots.contains_key(path) {
+                self.checkouts.repository_roots_pending.remove(path);
             }
         }
-        if updates.is_empty() {
+        if roots.is_empty() {
             return;
         }
-        let projects: HashMap<ThreadId, Arc<Path>> = updates.into_iter().collect();
-        for session in &mut self.sessions {
-            if let Some(project) = projects.get(&session.id) {
-                session.project = project.clone();
-            }
-        }
-        self.store.update(cx, |store, cx| {
-            for (id, project) in projects {
-                store.set_project(id, project, cx);
-            }
-        });
+        self.checkouts.repository_roots.extend(roots);
         self.sync_sidebar(cx);
         cx.notify();
     }
@@ -197,10 +162,7 @@ pub(crate) fn worktree_form_repositories(
     }
     for folder in folders {
         let root = repository_of(checkouts, folder);
-        if paths
-            .iter()
-            .any(|path| folder.starts_with(path) || root.starts_with(path))
-        {
+        if paths.iter().any(|path| path.as_path() == root.as_path()) {
             continue;
         }
         push_unique(&mut paths, root);
@@ -215,27 +177,17 @@ pub(crate) fn worktree_form_repositories(
 }
 
 fn cached_root(checkouts: &FolderCheckouts, folder: &Path) -> Option<PathBuf> {
+    if let Some(root) = checkouts.repository_roots.get(folder) {
+        return Some(root.clone());
+    }
     if checkouts
         .repository_roots
         .values()
-        .any(|root| root == folder)
+        .any(|root| root.as_path() == folder)
     {
         return Some(folder.to_path_buf());
     }
-    let mut best: Option<(usize, PathBuf)> = None;
-    for (path, root) in &checkouts.repository_roots {
-        if !folder.starts_with(path) {
-            continue;
-        }
-        let depth = path.components().count();
-        if best
-            .as_ref()
-            .is_none_or(|(best_depth, _)| depth > *best_depth)
-        {
-            best = Some((depth, root.clone()));
-        }
-    }
-    best.map(|(_, root)| root)
+    None
 }
 
 fn push_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {

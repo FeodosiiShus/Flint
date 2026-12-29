@@ -17,6 +17,13 @@ impl ComposerArea {
         self.working.as_ref()
     }
 
+    pub(crate) fn working_directory(&self, cx: &App) -> PathBuf {
+        self.working_folder().map_or_else(
+            || self.thread.read(cx).directory.clone(),
+            |working| working.folder.clone(),
+        )
+    }
+
     pub(crate) fn set_checkout(
         &mut self,
         branch: Option<SharedString>,

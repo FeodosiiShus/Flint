@@ -664,7 +664,7 @@ impl ElicitationCard {
         let message =
             MarkdownElement::new(message.clone(), style).on_url_click(move |url, window, cx| {
                 if let Some(thread) = thread.upgrade() {
-                    let directory = thread.read(cx).directory.clone();
+                    let directory = thread.read(cx).working_directory().to_path_buf();
                     links::open(&url, &directory, window, cx);
                 }
             });

@@ -94,3 +94,32 @@ async fn a_missing_picture_says_it_no_longer_exists_without_a_default_app_action
         "the raw file system error is not shown: {labels:?}"
     );
 }
+
+#[gpui::test]
+async fn an_unreadable_picture_says_it_cannot_be_read(cx: &mut TestAppContext) {
+    init_test(cx);
+    let directory = tempfile::tempdir().expect("a temporary folder");
+    let path = directory.path().join("folder.png");
+    std::fs::create_dir(&path).expect("the folder is made");
+    let (_view, cx) = cx.add_window_view(move |_, cx| ImageView::for_file(path, cx));
+    draw_window(cx);
+    draw_window(cx);
+    draw_window(cx);
+
+    assert!(cx.debug_bounds("image-error").is_some());
+    let labels = shown_labels(cx);
+    assert!(
+        labels
+            .iter()
+            .any(|label| label.contains("This file can't be read")),
+        "{labels:?}"
+    );
+    assert!(
+        !labels
+            .iter()
+            .any(|label| label.contains("not a valid picture")
+                || label.contains("IO error")
+                || label.contains("Is a directory")),
+        "the raw file system error is not shown: {labels:?}"
+    );
+}

@@ -247,11 +247,11 @@ pub fn init(cx: &mut App) {
         });
     });
     cx.observe_new(|workspace: &mut Workspace, _, _| {
-        workspace.register_action(|workspace, _: &OpenAgentsWindow, window, cx| {
-            open_agents_window_for(workspace, window, cx)
+        workspace.register_action(|_, _: &OpenAgentsWindow, window, cx| {
+            open_agents_window_for(window, cx)
         });
-        workspace.register_action(|workspace, _: &ToggleAgentsWindow, window, cx| {
-            open_agents_window_for(workspace, window, cx)
+        workspace.register_action(|_, _: &ToggleAgentsWindow, window, cx| {
+            open_agents_window_for(window, cx)
         });
     })
     .detach();
@@ -333,9 +333,9 @@ fn folders_of_window(code_window: AnyWindowHandle, cx: &App) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-fn open_agents_window_for(workspace: &Workspace, window: &Window, cx: &mut Context<Workspace>) {
-    let folders = folders_of(workspace, cx);
+fn open_agents_window_for(window: &Window, cx: &mut Context<Workspace>) {
     let code_window = window.window_handle();
+    let folders = folders_of_window(code_window, cx);
     cx.defer(move |cx| open_agents_window(folders, Some(code_window), cx));
 }
 
@@ -896,7 +896,7 @@ pub struct AgentsWindow {
     selected_worktree: Option<PathBuf>,
     folder_chip_hovered: bool,
     checkout_chip_hovered: bool,
-    start_page_base_height: Rc<Cell<Option<Pixels>>>,
+    start_page_placement: Rc<Cell<start_page::placement::StartPageAnchor>>,
     prompt_editor: Entity<Editor>,
     start_prompt: Entity<start_prompt::StartPrompt>,
     prompt_images: Vec<PastedImage>,
@@ -1162,7 +1162,7 @@ impl AgentsWindow {
             selected_worktree: None,
             folder_chip_hovered: false,
             checkout_chip_hovered: false,
-            start_page_base_height: Rc::new(Cell::new(None)),
+            start_page_placement: Rc::new(Cell::new(Default::default())),
             prompt_editor,
             start_prompt,
             prompt_images: Vec::new(),
@@ -1645,9 +1645,12 @@ impl AgentsWindow {
             self.selected_worktree = None;
             let was_repository = self.checkouts.is_repository;
             let repository_roots = std::mem::take(&mut self.checkouts.repository_roots);
+            let repository_roots_pending =
+                std::mem::take(&mut self.checkouts.repository_roots_pending);
             self.checkouts = FolderCheckouts {
                 is_repository: was_repository,
                 repository_roots,
+                repository_roots_pending,
                 ..Default::default()
             };
             self.checkouts_folder = None;
@@ -1678,8 +1681,7 @@ impl AgentsWindow {
             return;
         };
         let Some(work_directory) = self
-            .checkouts
-            .work_directory
+            .selected_folder
             .as_deref()
             .map(|folder| repository_root::repository_of(&self.checkouts, folder))
         else {
@@ -1730,21 +1732,20 @@ impl AgentsWindow {
         cx: &mut Context<Self>,
     ) {
         let form = form.read(cx);
-        if !form.is_settled() {
-            return;
-        }
         let request = form.request(cx);
-        if let Some(failed) = &self.failed_fetch
+        let settled = form.is_settled();
+        let refused_cleared = self
+            .refused_worktree
+            .as_ref()
+            .is_some_and(|refused| form.refusal_cleared(refused, &request, cx));
+        if settled
+            && let Some(failed) = &self.failed_fetch
             && request.as_ref().ok() != Some(failed)
         {
             self.forget_failed_fetch();
             cx.notify();
         }
-        if self
-            .refused_worktree
-            .as_ref()
-            .is_some_and(|refused| *refused != request)
-        {
+        if refused_cleared {
             self.refused_worktree = None;
             self.error = None;
             cx.notify();
@@ -1772,7 +1773,9 @@ impl AgentsWindow {
                 // The folder follows the repository chosen in the form, unless it is
                 // already inside it.
                 let path = &repository.work_directory;
-                let is_current = self.checkouts.work_directory.as_ref() == Some(path)
+                let is_current = self.selected_folder.as_deref().is_some_and(|folder| {
+                    repository_root::repository_of(&self.checkouts, folder) == *path
+                }) || self.checkouts.work_directory.as_ref() == Some(path)
                     || self.selected_folder.as_ref() == Some(path);
                 if !is_current {
                     self.select_folder(path.clone(), cx);
@@ -4912,10 +4915,10 @@ impl AgentsWindow {
             self.add_started_session(
                 folder.clone(),
                 ResolvedCheckout {
+                    is_linked_worktree: self.checkouts.is_linked_worktree_root(&folder),
                     directory: folder,
                     // As the start page knows it. The session reads it again on its own.
                     branch: self.checkouts.current_branch(),
-                    is_linked_worktree: false,
                 },
                 harness,
                 command,
@@ -5032,11 +5035,6 @@ impl AgentsWindow {
         if let Some(shown_model) = shown_model {
             thread.update(cx, |thread, _| thread.show_model_until_loaded(shown_model));
         }
-        let project = repository_root::session_project(
-            requested_worktree.as_ref(),
-            &self.checkouts,
-            &project,
-        );
         let new_session = NewAgentSession {
             harness,
             project,

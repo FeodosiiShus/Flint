@@ -261,10 +261,10 @@ async fn every_kind_of_change_is_listed_as_in_the_editor(cx: &mut TestAppContext
     checkout.write("emptied.txt", b"");
     checkout.write("picture.bin", &[0, 9, 9, 9]);
     checkout.write("folder/\u{fc}ber.txt", b"two\n");
-    checkout.write("untracked.txt", b"one\ntwo\n");
+    checkout.write("untracked.txt", b"untracked\n");
     checkout.write("untracked folder/deep/file.txt", b"one\n");
     checkout.write("empty.txt", b"");
-    checkout.write("intended.txt", b"one\ntwo\nthree\n");
+    checkout.write("intended.txt", b"intended\n");
     git(&checkout.root, &["add", "--intent-to-add", "intended.txt"]);
     checkout.write("target/output.txt", b"ignored\n");
     std::os::unix::fs::symlink("unchanged.txt", checkout.root.join("link"))
@@ -295,6 +295,28 @@ async fn every_kind_of_change_is_listed_as_in_the_editor(cx: &mut TestAppContext
             "untracked.txt",
         ]
     );
+}
+
+#[gpui::test]
+async fn a_plain_worktree_rename_is_one_entry_on_every_refresh(cx: &mut TestAppContext) {
+    let checkout = Checkout::new(&[("old.txt", b"line one\nline two\n")]);
+    let old_path = checkout.root.join("old.txt");
+    let new_path = checkout.root.join("new.txt");
+    fs::rename(&old_path, &new_path).expect("the file is moved");
+    cx.executor().allow_parking();
+    let changes = open_changes(&checkout.root, cx).await;
+    for _ in 0..2 {
+        refreshed(&changes, Refresh::Everything, cx).await;
+        changes.read_with(cx, |changes, _| {
+            let files = changes.files();
+            assert_eq!(files.len(), 1, "the rename is one entry");
+            let file = &files[0];
+            assert_eq!(file.diff.path(), new_path.as_path());
+            assert_eq!(file.diff.renamed_from.as_deref(), Some(old_path.as_path()));
+            assert_eq!(file.diff.state, DiffState::Ready);
+            assert_eq!((file.diff.added, file.diff.removed), (0, 0));
+        });
+    }
 }
 
 #[gpui::test]

@@ -581,6 +581,17 @@ impl HistoryView {
         }
     }
 
+    fn rename_selected(
+        &mut self,
+        _: &RenameSelectedSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = self.selection {
+            self.start_renaming(id, window, cx);
+        }
+    }
+
     fn dispatch_context(&self, window: &Window, cx: &App) -> KeyContext {
         let mut context = KeyContext::new_with_defaults();
         context.add("AgentsHistory");
@@ -911,6 +922,7 @@ impl Render for HistoryView {
             .on_action(cx.listener(Self::archive_selected))
             .on_action(cx.listener(Self::restore_selected))
             .on_action(cx.listener(Self::delete_selected))
+            .on_action(cx.listener(Self::rename_selected))
             .w_full()
             .flex_1()
             .min_h_0()

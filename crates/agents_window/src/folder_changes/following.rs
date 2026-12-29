@@ -144,8 +144,9 @@ impl FollowedFolders {
         let mut versions = Vec::new();
         let mut commits = 0;
         let mut branch = None;
-        for changes in self.repositories() {
-            let changes = changes.read(cx);
+        let mut without_commits = Vec::new();
+        for entity in self.repositories() {
+            let changes = entity.read(cx);
             if !listed_checkouts.insert(changes.real_work_directory()) {
                 continue;
             }
@@ -156,6 +157,17 @@ impl FollowedFolders {
             commits += repo_commits;
             if repo_commits > 0 {
                 for file in changes.branch_files() {
+                    diffs.push(file.diff.clone());
+                    versions.push(file.version);
+                }
+            } else if !changes.files().is_empty() {
+                without_commits.push(entity.clone());
+            }
+        }
+        if commits > 0 {
+            for entity in without_commits {
+                let changes = entity.read(cx);
+                for file in changes.files() {
                     diffs.push(file.diff.clone());
                     versions.push(file.version);
                 }

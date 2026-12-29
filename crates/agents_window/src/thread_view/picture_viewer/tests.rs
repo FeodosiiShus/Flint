@@ -266,13 +266,19 @@ async fn a_picture_of_an_answer_opens_large(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn a_picture_file_of_an_answer_opens_large(cx: &mut TestAppContext) {
     let app_state = window::init(cx);
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let path = std::fs::canonicalize(folder.path())
+        .expect("the folder is there")
+        .join("shot.png");
+    let bytes = png(40, 20);
+    std::fs::write(&path, &bytes).expect("the picture is written");
     let fs = app_state.fs.as_fake();
-    fs.create_dir("/shots".as_ref())
+    fs.create_dir(path.parent().expect("the picture has a folder"))
         .await
         .expect("the folder is made");
-    fs.insert_file("/shots/shot.png", png(40, 20)).await;
+    fs.insert_file(&path, bytes).await;
     let content = json!({"type": "resource_link", "name": "shot.png",
-        "uri": "file:///shots/shot.png"});
+        "uri": format!("file://{}", path.display())});
     answer_and_click(content, app_state, "-file-0", cx);
 }
 

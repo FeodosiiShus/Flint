@@ -99,14 +99,41 @@ impl ImageZoom {
         self.zoom_to(viewport, natural, pointer, current * factor);
     }
 
-    pub(super) fn zoom_in(&mut self, viewport: Bounds<Pixels>, natural: Size<Pixels>) {
-        let center = viewport.center();
-        self.zoom_by(viewport, natural, center, ZOOM_STEP);
+    pub(super) fn zoom_in(
+        &mut self,
+        viewport: Bounds<Pixels>,
+        natural: Size<Pixels>,
+        pointer: Point<Pixels>,
+    ) {
+        let anchor = self.zoom_anchor(viewport, natural, pointer);
+        self.zoom_by(viewport, natural, anchor, ZOOM_STEP);
     }
 
-    pub(super) fn zoom_out(&mut self, viewport: Bounds<Pixels>, natural: Size<Pixels>) {
-        let center = viewport.center();
-        self.zoom_by(viewport, natural, center, 1. / ZOOM_STEP);
+    pub(super) fn zoom_out(
+        &mut self,
+        viewport: Bounds<Pixels>,
+        natural: Size<Pixels>,
+        pointer: Point<Pixels>,
+    ) {
+        let anchor = self.zoom_anchor(viewport, natural, pointer);
+        self.zoom_by(viewport, natural, anchor, 1. / ZOOM_STEP);
+    }
+
+    fn zoom_anchor(
+        &self,
+        viewport: Bounds<Pixels>,
+        natural: Size<Pixels>,
+        pointer: Point<Pixels>,
+    ) -> Point<Pixels> {
+        if self
+            .picture_bounds(viewport, natural)
+            .intersect(&viewport)
+            .contains(&pointer)
+        {
+            pointer
+        } else {
+            viewport.center()
+        }
     }
 
     pub(super) fn zoom_from_wheel(
@@ -132,11 +159,46 @@ impl ImageZoom {
         }
     }
 
-    pub(super) fn pan_by(&mut self, delta: Point<Pixels>) -> bool {
+    pub(super) fn pan_by(
+        &mut self,
+        viewport: Bounds<Pixels>,
+        natural: Size<Pixels>,
+        delta: Point<Pixels>,
+    ) -> bool {
         if self.scale.is_none() || (delta.x == px(0.) && delta.y == px(0.)) {
             return false;
         }
-        self.pan = self.pan + delta;
+        let size = self.picture_bounds(viewport, natural).size;
+        let centered = point(
+            viewport.left() + (viewport.size.width - size.width) / 2.,
+            viewport.top() + (viewport.size.height - size.height) / 2.,
+        );
+        let desired = centered + self.pan + delta;
+        let origin = point(
+            clamp_origin(desired.x, viewport.left(), viewport.right(), size.width),
+            clamp_origin(desired.y, viewport.top(), viewport.bottom(), size.height),
+        );
+        let pan = origin - centered;
+        if pan == self.pan {
+            return false;
+        }
+        self.pan = pan;
         true
+    }
+}
+
+fn clamp_origin(origin: Pixels, start: Pixels, end: Pixels, size: Pixels) -> Pixels {
+    let span = end - start;
+    let (min, max) = if size <= span {
+        (start, end - size)
+    } else {
+        (end - size, start)
+    };
+    if origin < min {
+        min
+    } else if origin > max {
+        max
+    } else {
+        origin
     }
 }

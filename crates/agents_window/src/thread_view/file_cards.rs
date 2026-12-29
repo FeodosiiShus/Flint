@@ -18,8 +18,8 @@ use anyhow::{Context as _, Result};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use fs::Fs;
 use gpui::{
-    App, ClipboardItem, Context, ElementId, MouseButton, ObjectFit, RenderImage, RenderOnce,
-    SMOOTH_SVG_SCALE_FACTOR, Size, StyledImage as _, Subscription, SvgRenderer, Task, WeakEntity,
+    App, ClipboardItem, Context, DevicePixels, ElementId, MouseButton, ObjectFit, RenderImage,
+    RenderOnce, Size, StyledImage as _, Subscription, SvgRenderer, SvgSize, Task, WeakEntity,
     Window, img,
 };
 use pulldown_cmark::{Event, Parser, Tag, TagEnd, TextMergeStream};
@@ -29,10 +29,13 @@ use workspace::AppState;
 
 mod remembered;
 
+#[cfg(test)]
+mod picture_faults_tests;
+
 use super::{
     links::{self, LinkTarget},
     picture_viewer::{ViewPictures, ViewedPicture},
-    pictures::{file_shown_size, rendered},
+    pictures::{KEPT_SCALE, file_shown_size, rendered},
     timeline::{Timeline, TimelineEvent},
 };
 use crate::{
@@ -318,13 +321,23 @@ fn picture_thumbnail(bytes: &[u8], svg_renderer: &SvgRenderer) -> Result<Thumbna
         let shown = file_shown_size(gpui::size(picture.width(), picture.height()));
         return Ok((Arc::new(rendered(picture, shown)), shown));
     }
-    let frame = svg_renderer
-        .render_single_frame(bytes, 1.0)
+    let svg = svg_renderer
+        .parse_svg(bytes)
         .map_err(|error| anyhow::Error::msg(error.to_string()))?;
-    let pixels = frame.size(0);
-    let width = (pixels.width.0.unsigned_abs() as f32 / SMOOTH_SVG_SCALE_FACTOR).round() as u32;
-    let height = (pixels.height.0.unsigned_abs() as f32 / SMOOTH_SVG_SCALE_FACTOR).round() as u32;
-    let shown = file_shown_size(gpui::size(width, height));
+    let natural = svg.size();
+    let natural = gpui::size(
+        natural.width.max(1.).round() as u32,
+        natural.height.max(1.).round() as u32,
+    );
+    let shown = file_shown_size(natural);
+    let width = (shown.width * KEPT_SCALE).ceil().max(1.) as i32;
+    let height = (shown.height * KEPT_SCALE).ceil().max(1.) as i32;
+    let frame = svg_renderer
+        .render_parsed(
+            &svg,
+            SvgSize::ExactSize(gpui::size(DevicePixels(width), DevicePixels(height))),
+        )
+        .map_err(|error| anyhow::Error::msg(error.to_string()))?;
     Ok((frame, shown))
 }
 
@@ -479,9 +492,14 @@ fn open_path(path: PathBuf, timeline: &WeakEntity<Timeline>, window: &mut Window
             .update(cx, |_, cx| cx.emit(TimelineEvent::OpenFile(path)))
             .ok();
     } else {
-        let project = timeline
-            .upgrade()
-            .map(|timeline| timeline.read(cx).thread.read(cx).directory.clone());
+        let project = timeline.upgrade().map(|timeline| {
+            timeline
+                .read(cx)
+                .thread
+                .read(cx)
+                .working_directory()
+                .to_path_buf()
+        });
         links::open_file(
             util::paths::PathWithPosition::from_path(path),
             project,
@@ -729,9 +747,14 @@ impl RenderOnce for FileCard {
         let state = window.use_keyed_state(key.clone(), cx, |_, cx| {
             CardState::new(file.clone(), is_typing, cx)
         });
-        let project = timeline
-            .upgrade()
-            .map(|timeline| timeline.read(cx).thread.read(cx).directory.clone());
+        let project = timeline.upgrade().map(|timeline| {
+            timeline
+                .read(cx)
+                .thread
+                .read(cx)
+                .working_directory()
+                .to_path_buf()
+        });
         let preview = &state.read(cx).preview;
         let (detail, thumbnail, is_missing, is_folder) = (
             preview.detail.clone(),

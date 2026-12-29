@@ -37,6 +37,7 @@ pub(crate) struct Checkout {
 impl Checkout {
     pub(crate) async fn new(committed: &[(&str, &str)], cx: &mut TestAppContext) -> Self {
         let app_state = init(cx);
+        cx.update(|cx| crate::AppState::set_global(app_state.clone(), cx));
         let fs = app_state.fs.as_fake();
         fs.insert_tree(FOLDER, json!({".git": {}})).await;
         let launcher = silent_agent();

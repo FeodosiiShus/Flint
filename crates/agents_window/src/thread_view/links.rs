@@ -7,7 +7,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::Context as _;
 use editor::Editor;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, DismissEvent, Entity, Focusable as _, Pixels, Point,
@@ -16,7 +15,7 @@ use gpui::{
 use ui::{ContextMenu, prelude::*};
 use url::Url;
 use util::{ResultExt as _, paths::PathWithPosition};
-use workspace::{AppState, system_open};
+use workspace::{AppState, OpenResult, system_open};
 
 use super::timeline::Timeline;
 use crate::open_in_editor;
@@ -191,7 +190,7 @@ fn named_file(code: &str, directory: &Path) -> Option<PathBuf> {
 #[derive(Default)]
 pub(super) struct NamedFiles {
     /// `false` also while a file is looked up.
-    known: RefCell<HashMap<String, bool>>,
+    known: RefCell<HashMap<(PathBuf, String), bool>>,
 }
 
 impl NamedFiles {
@@ -202,20 +201,20 @@ impl NamedFiles {
         directory: &Path,
         cx: &App,
     ) -> Option<SharedString> {
-        let known = this.read(cx).known.borrow().get(code).copied();
+        let key = (directory.to_path_buf(), code.to_string());
+        let known = this.read(cx).known.borrow().get(&key).copied();
         if let Some(exists) = known {
             return exists.then(|| code.to_string().into());
         }
-        let code = code.to_string();
-        this.read(cx).known.borrow_mut().insert(code.clone(), false);
-        let path = named_file(&code, directory)?;
+        this.read(cx).known.borrow_mut().insert(key.clone(), false);
+        let path = named_file(code, directory)?;
         let fs = AppState::try_global(cx)?.fs.clone();
         let this = this.downgrade();
         cx.spawn(async move |cx| {
             let metadata = fs.metadata(&path).await;
             if matches!(metadata, Ok(Some(metadata)) if !metadata.is_dir) {
                 this.update(cx, |this, cx| {
-                    this.known.get_mut().insert(code, true);
+                    this.known.get_mut().insert(key, true);
                     cx.notify();
                 })
                 .ok();
@@ -302,17 +301,19 @@ pub(super) fn open_file(
             let Some(row) = file.row else {
                 return Ok(());
             };
-            let item = opened
-                .opened_items
-                .into_iter()
-                .flatten()
-                .next()
-                .context("the file did not open")??;
+            let OpenResult {
+                window: editor_window,
+                workspace,
+                opened_items,
+            } = opened;
+            let item = cx.update(|_, cx| {
+                open_in_editor::opened_item_for_path(opened_items, &workspace, &file.path, cx)
+            })??;
             let point = language::Point::new(
                 row.saturating_sub(1),
                 file.column.unwrap_or(1).saturating_sub(1),
             );
-            opened.window.update(cx, |_, window, cx| {
+            editor_window.update(cx, |_, window, cx| {
                 if let Some(editor) = item.downcast::<Editor>() {
                     editor.update(cx, |editor, cx| {
                         editor.go_to_singleton_buffer_point(point, window, cx)

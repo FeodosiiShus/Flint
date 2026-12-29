@@ -8,9 +8,12 @@ use workspace::AppState;
 use super::{png, seeing_agent};
 use crate::{
     AgentsWindow, Harness,
-    acp::tests::FakeLauncher,
+    acp::tests::{FakeLauncher, method},
     tests::window::{self, add_session, click_painted, draw, painted},
-    thread_view::composer_tests::press_composer_menu,
+    thread_view::{
+        composer_tests::press_composer_menu,
+        picture_viewer::{ViewPictures, ViewedPicture},
+    },
 };
 
 const ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100"><rect width="200" height="100" fill="#ff8800"/></svg>"##;
@@ -49,27 +52,26 @@ fn open_session(
     (view, cx)
 }
 
-fn show_answer(
-    content: Value,
-    app_state: Arc<AppState>,
-    launcher: Arc<FakeLauncher>,
-    cx: &mut TestAppContext,
-) -> (Entity<AgentsWindow>, VisualTestContext) {
-    let (view, mut cx) = open_session(app_state, launcher.clone(), cx);
-    cx.simulate_input("show");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    launcher.agent().update(
-        "session-1",
-        json!({"sessionUpdate": "agent_message_chunk", "content": content}),
-    );
-    cx.run_until_parked();
-    draw(&mut cx);
-    cx.run_until_parked();
-    draw(&mut cx);
-    cx.run_until_parked();
-    draw(&mut cx);
-    (view, cx)
+fn answering_agent(content: Value) -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {
+                    "promptCapabilities": {"image": true}}}),
+            ),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => {
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "agent_message_chunk", "content": content.clone()}),
+                );
+                agent.respond(id, json!({"stopReason": "end_turn"}));
+            }
+            _ => {}
+        }
+    }))
 }
 
 #[gpui::test]
@@ -81,12 +83,14 @@ async fn an_svg_in_an_answer_is_shown_as_a_picture(cx: &mut TestAppContext) {
         .expect("the folder is made");
     fs.insert_file("/code/app/assets/icon.svg", ICON_SVG.as_bytes().to_vec())
         .await;
-    let (_view, mut cx) = show_answer(
-        json!({"type": "text", "text": "![icon](assets/icon.svg)"}),
-        app_state,
-        seeing_agent(),
-        cx,
-    );
+    let launcher = answering_agent(json!({"type": "text", "text": "![icon](assets/icon.svg)"}));
+    let (_view, mut cx) = open_session(app_state, launcher, cx);
+    cx.run_until_parked();
+    draw(&mut cx);
+    cx.run_until_parked();
+    draw(&mut cx);
+    cx.run_until_parked();
+    draw(&mut cx);
 
     let cards = cx.debug_bounds_with_prefix("answer-");
     let (selector, card) = cards
@@ -128,4 +132,22 @@ async fn a_sent_picture_attached_from_a_file_keeps_its_file_name(cx: &mut TestAp
         labels.iter().any(|label| label == "holiday.png"),
         "the viewer names the sent picture by its file: {labels:?}"
     );
+}
+
+#[gpui::test]
+async fn a_missing_picture_offers_no_open_in_app_action(cx: &mut TestAppContext) {
+    let app_state = window::init(cx);
+    cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let path = folder.path().join("gone.png");
+    let (_view, mut cx) = window::open(app_state, Vec::new(), seeing_agent(), cx);
+    cx.executor().allow_parking();
+    let action = ViewPictures {
+        pictures: Arc::from([ViewedPicture::File(path)]),
+        index: 0,
+    };
+    cx.update(|window, cx| window.dispatch_action(Box::new(action), cx));
+    draw(&mut cx);
+    assert!(painted(&mut cx, "picture-viewer"));
+    assert!(!painted(&mut cx, "picture-viewer-open"));
 }

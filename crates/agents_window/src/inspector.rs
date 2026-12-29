@@ -14,7 +14,8 @@ use fs::Fs;
 use futures::StreamExt as _;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    ImageSource, Pixels, ScrollHandle, SharedString, Subscription, Task, Window, px, uniform_list,
+    ImageSource, Pixels, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, px,
+    uniform_list,
 };
 use language::{Buffer, LanguageRegistry};
 use media_viewer::{ImageView, VideoView};
@@ -185,6 +186,7 @@ pub struct Inspector {
     changes_reads: usize,
     changes_view: Entity<ChangesView>,
     file_tree: FileTree,
+    open_tree_menu: Option<WeakEntity<ContextMenu>>,
     tabs: Vec<FileTab>,
     /// The file tab shown; `None` shows the changes.
     active_file: Option<PathBuf>,
@@ -263,6 +265,7 @@ impl Inspector {
             changes_reads: 0,
             changes_view,
             file_tree,
+            open_tree_menu: None,
             tabs: Vec::new(),
             active_file: None,
             changes_tab_closed: false,
@@ -537,7 +540,6 @@ impl Render for Inspector {
         {
             self.renders += 1;
         }
-        self.sync_working_folder(window, cx);
         if self.file_tree.sync_settings(cx) {
             self.file_tree.tree_rows = None;
         }

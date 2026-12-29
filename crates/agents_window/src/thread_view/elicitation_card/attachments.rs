@@ -91,7 +91,7 @@ impl ElicitationCard {
                 let Some(thread) = this.thread.upgrade() else {
                     return;
                 };
-                let directory = thread.read(cx).directory.clone();
+                let directory = thread.read(cx).working_directory().to_path_buf();
                 let (files, attachments) = attachments
                     .into_iter()
                     .partition::<Vec<_>, _>(|attachment| matches!(attachment, Attachment::File(_)));

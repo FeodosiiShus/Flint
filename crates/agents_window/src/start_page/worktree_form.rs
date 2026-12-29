@@ -49,7 +49,7 @@ impl AgentsWindow {
         self.error = Some(problem.clone().into());
         if let Some(form) = self.worktree_form.clone() {
             form.update(cx, |form, cx| form.reject_submit(&problem, cx));
-            let focus_handle = form.read(cx).focus_handle(cx);
+            let focus_handle = form.read(cx).problem_focus_handle(&problem, cx);
             window.focus(&focus_handle, cx);
         }
         cx.notify();

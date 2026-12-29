@@ -281,6 +281,71 @@ impl NewWorktreeForm {
         self.follow_branch_with_folder_name(window, cx);
         cx.notify();
     }
+
+    pub(super) fn resolve_prefilled_branch_name(
+        &mut self,
+        prefill: &NewWorktreePrefill,
+        refs: &LoadedRefs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(prefilled) = prefill.branch_name.as_deref() else {
+            return;
+        };
+        if self.mode != BranchMode::New || self.branch_name_editor.read(cx).text(cx) != prefilled {
+            return;
+        }
+        let unique = refs.unique_branch_name(prefilled);
+        if unique == prefilled {
+            return;
+        }
+        self.branch_name_input.update(cx, |field, cx| {
+            field.set_text(&unique, window, cx);
+        });
+    }
+
+    pub fn problem_focus_handle(&self, problem: &str, cx: &App) -> FocusHandle {
+        if self.shown_location_problem(cx).as_deref() == Some(problem) {
+            if folder_name_problem(&self.folder_name(cx)).as_deref() == Some(problem) {
+                return self.folder_name_input.focus_handle(cx);
+            }
+            return self.location_input.focus_handle(cx);
+        }
+        if self.shown_branch_problem(cx).as_deref() == Some(problem) {
+            return self.branch_name_input.focus_handle(cx);
+        }
+        self.focus_handle(cx)
+    }
+
+    pub fn refusal_cleared(
+        &self,
+        refused: &Result<NewWorktreeRequest, String>,
+        request: &Result<NewWorktreeRequest, String>,
+        cx: &App,
+    ) -> bool {
+        match refused {
+            Ok(_) => refused != request,
+            Err(problem) => {
+                self.shown_branch_problem(cx).as_deref() != Some(problem)
+                    && self.shown_location_problem(cx).as_deref() != Some(problem)
+            }
+        }
+    }
+}
+
+impl LoadedRefs {
+    pub(super) fn unique_branch_name(&self, base: &str) -> String {
+        if !is_valid_branch_name(base) || new_branch_problem(base, self).is_none() {
+            return base.to_string();
+        }
+        for suffix in 2..1000 {
+            let candidate = format!("{base}-{suffix}");
+            if new_branch_problem(&candidate, self).is_none() {
+                return candidate;
+            }
+        }
+        base.to_string()
+    }
 }
 
 impl Render for NewWorktreeForm {

@@ -1,4 +1,4 @@
-mod branch;
+pub(crate) mod branch;
 mod following;
 mod renamed;
 #[cfg(test)]
@@ -58,7 +58,7 @@ pub(crate) struct FolderFile {
     source: FileSource,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct FileSource {
     status: FileStatus,
     stat: Option<DiffStat>,
@@ -90,6 +90,7 @@ pub(crate) struct FolderChanges {
     files: Vec<FolderFile>,
     branch_files: Vec<FolderFile>,
     branch_commits: usize,
+    rename_cache: Arc<parking_lot::Mutex<renamed::RenameCache>>,
     nested_folders: Vec<PathBuf>,
     branch: Option<SharedString>,
     status_error: Option<SharedString>,
@@ -128,6 +129,7 @@ impl FolderChanges {
             files: Vec::new(),
             branch_files: Vec::new(),
             branch_commits: 0,
+            rename_cache: Default::default(),
             nested_folders: Vec::new(),
             branch: None,
             status_error: None,
@@ -221,11 +223,12 @@ impl FolderChanges {
     }
 
     async fn read(this: &WeakEntity<Self>, refresh: Refresh, cx: &mut AsyncApp) -> Result<()> {
-        let (repository, backend, fs) = this.read_with(cx, |this, _| {
+        let (repository, backend, fs, rename_cache) = this.read_with(cx, |this, _| {
             (
                 this.repository.clone(),
                 this.backend.clone(),
                 this.fs.clone(),
+                this.rename_cache.clone(),
             )
         })?;
         let scanned = repository.update(cx, |repository, cx| {
@@ -238,21 +241,23 @@ impl FolderChanges {
         scanned.await.context("the repository was closed")?;
         let snapshot = repository.read_with(cx, |repository, _| repository.snapshot());
         this.update(cx, |this, cx| this.show_branch(&snapshot, cx))?;
-        let (scan, branch_scan) = cx
+        let scan = cx
             .background_spawn({
                 let fs = fs.clone();
+                let backend = backend.clone();
+                let snapshot = snapshot.clone();
+                let rename_cache = rename_cache.clone();
                 async move {
-                    let scan = Scan::read(&snapshot, backend.as_ref(), fs.as_ref()).await;
-                    let branch = branch::read(&snapshot, backend.as_ref(), fs.as_ref()).await;
-                    (scan, branch)
+                    Scan::read(
+                        &snapshot,
+                        backend.as_ref(),
+                        fs.as_ref(),
+                        rename_cache.as_ref(),
+                    )
+                    .await
                 }
             })
             .await;
-        let branch_base = match &branch_scan.base {
-            Some(base) => base.to_string(),
-            None => String::new(),
-        };
-        let branch_waiting = this.update(cx, |this, cx| this.list_branch(branch_scan, cx))?;
         let waiting = this.update(cx, |this, cx| match scan {
             Ok(scan) => this.list(scan, cx),
             Err(error) => {
@@ -270,6 +275,28 @@ impl FolderChanges {
             },
             None => None,
         };
+        if let Some(compared) = compared {
+            this.update(cx, |this, cx| this.show_texts(compared, cx))?;
+        }
+        let branch_scan = cx
+            .background_spawn({
+                let fs = fs.clone();
+                async move {
+                    branch::read(
+                        &snapshot,
+                        backend.as_ref(),
+                        fs.as_ref(),
+                        rename_cache.as_ref(),
+                    )
+                    .await
+                }
+            })
+            .await;
+        let branch_base = match &branch_scan.base {
+            Some(base) => base.to_string(),
+            None => String::new(),
+        };
+        let branch_waiting = this.update(cx, |this, cx| this.list_branch(branch_scan, cx))?;
         let branch_compared = match branch_waiting {
             Some(waiting) => match compare(&repository, waiting, &branch_base, fs, cx).await {
                 Ok(compared) => Some(compared),
@@ -280,14 +307,10 @@ impl FolderChanges {
             },
             None => None,
         };
-        this.update(cx, |this, cx| {
-            if let Some(compared) = compared {
-                this.show_texts(compared, cx);
-            }
-            if let Some(compared) = branch_compared {
-                this.show_branch_texts(compared, cx);
-            }
-        })
+        if let Some(compared) = branch_compared {
+            this.update(cx, |this, cx| this.show_branch_texts(compared, cx))?;
+        }
+        Ok(())
     }
 
     fn show_branch(&mut self, snapshot: &RepositorySnapshot, cx: &mut Context<Self>) {
@@ -483,6 +506,7 @@ impl Scan {
         snapshot: &RepositorySnapshot,
         backend: &dyn GitRepository,
         fs: &dyn Fs,
+        rename_cache: &parking_lot::Mutex<renamed::RenameCache>,
     ) -> Result<Self> {
         if !fs.is_dir(&snapshot.work_directory_abs_path).await {
             return Ok(Self::default());
@@ -515,7 +539,7 @@ impl Scan {
                 old_repo_path: None,
             });
         }
-        renamed::pair_renamed_files(&mut scan.files, backend, fs).await;
+        renamed::pair_renamed_files(&mut scan.files, "HEAD", backend, fs, rename_cache).await;
         let whole_repository = RepoPath::from_rel_path(RelPath::empty());
         for repository in backend.untracked_repositories(&[whole_repository]).await? {
             scan.nested_folders

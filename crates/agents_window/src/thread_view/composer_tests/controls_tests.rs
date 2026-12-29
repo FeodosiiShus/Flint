@@ -1980,7 +1980,7 @@ async fn a_tools_file_opens_in_the_editor(cx: &mut TestAppContext) {
             item.tab_content_text(0, cx).to_string()
         })
         .expect("the window is open");
-    assert_eq!(title, "/code/app/b.rs");
+    assert_eq!(title, "b.rs");
 }
 
 #[gpui::test]
@@ -2968,6 +2968,7 @@ async fn a_narrow_composer_shrinks_its_drop_downs_and_keeps_the_footer_on_one_li
     let picker = assert_bounds(cx, "thread-model-picker");
     for selector in [
         "thread-option-mode",
+        "thread-option-effort",
         "thread-option-tier",
         "thread-option-style",
     ] {

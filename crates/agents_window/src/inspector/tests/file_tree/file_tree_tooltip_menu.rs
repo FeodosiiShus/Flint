@@ -159,3 +159,49 @@ async fn hovering_a_row_beside_its_open_menu_shows_no_tooltip(cx: &mut TestAppCo
         "the folder's tooltip must not appear beside its open menu"
     );
 }
+
+#[gpui::test]
+async fn another_row_shows_no_tooltip_while_a_tree_menu_is_open(cx: &mut TestAppContext) {
+    init_with_keys(cx);
+    let fs = project_fs(cx).await;
+    let (_inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(size(px(1400.), px(760.)));
+    cx.run_until_parked();
+    draw(cx);
+
+    let position = assert_bounds(cx, "inspector-tree-src").center();
+    cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+    finish_opening_tree_menu(cx);
+    assert_tree_menu_open(cx);
+
+    let neighbour = assert_bounds(cx, "inspector-tree-target");
+    cx.simulate_mouse_move(
+        point(neighbour.left() - px(8.), neighbour.center().y),
+        None,
+        Modifiers::none(),
+    );
+    wait_for_tooltip_delay(cx);
+    assert_tree_menu_open(cx);
+    assert!(
+        !tooltip_shown(cx),
+        "another row's tooltip must not appear while a tree menu is open"
+    );
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    assert!(
+        !has_bounds(cx, "MENU_ITEM-Add to Message"),
+        "Escape closes the tree menu"
+    );
+
+    let neighbour = assert_bounds(cx, "inspector-tree-target").center();
+    cx.simulate_mouse_move(neighbour, None, Modifiers::none());
+    wait_for_tooltip_delay(cx);
+    assert!(
+        tooltip_shown(cx),
+        "the row shows its tooltip again once the menu is closed"
+    );
+}

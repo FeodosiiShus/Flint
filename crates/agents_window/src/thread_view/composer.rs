@@ -16,7 +16,7 @@ pub(crate) use keyword_paint::paint_keywords;
 mod usage_table;
 
 use column_edges::{footer_room, transcript_edge};
-use option_triggers::{Controls, effort_has_room, option_trigger, option_trigger_label};
+use option_triggers::{Controls, OptionTriggers, option_trigger_label};
 pub(crate) use option_triggers::{model_trigger, option_trigger_colored};
 use std::{
     cell::{Cell, RefCell},
@@ -927,7 +927,7 @@ impl ComposerArea {
                     render_sections(
                         &format!("permission-{}", permission.request_id),
                         &sections,
-                        &thread.directory,
+                        &self.working_directory(cx),
                         None,
                         running,
                         false,
@@ -991,18 +991,7 @@ impl ComposerArea {
 
     fn render_control_options(&self, window: &Window, cx: &App) -> Controls {
         let thread = self.thread.read(cx);
-        if let Some(model) = thread.stored_model() {
-            let full = model_button_label(&model.choices, &model.current).text();
-            let shown = without_claude_prefix(full.clone());
-            let stored = div()
-                .min_w_0()
-                .debug_selector(|| "stored-model".into())
-                .child(
-                    option_trigger("stored-model", shown)
-                        .disabled(true)
-                        .tooltip(Tooltip::text(full)),
-                )
-                .into_any_element();
+        if let Some(stored) = option_triggers::stored_model_trigger(thread, cx) {
             return (Vec::new(), vec![stored]);
         }
         let is_kiro = thread.harness == Harness::KiroCli;
@@ -1027,7 +1016,7 @@ impl ComposerArea {
             OptionCategory::Thinking => 2,
             OptionCategory::Other => 3,
         });
-        let effort_fits = effort_has_room(window, cx, self.column_width(), &options);
+        let triggers = OptionTriggers::new(self, window, cx, &options);
         let mut left = Vec::new();
         let mut models = Vec::new();
         let mut efforts = Vec::new();
@@ -1035,9 +1024,9 @@ impl ComposerArea {
             match option.category {
                 OptionCategory::Model => models.push(option),
                 OptionCategory::Mode | OptionCategory::Other => {
-                    left.push(self.render_option_menu(option, false, cx))
+                    left.push(self.render_option_menu(option, false, &triggers, cx))
                 }
-                OptionCategory::Thinking => efforts.extend(effort_fits.then_some(option)),
+                OptionCategory::Thinking => efforts.push(option),
             }
         }
         let has_effort = !efforts.is_empty();
@@ -1046,7 +1035,7 @@ impl ComposerArea {
             right.push(self.render_model_picker(model, has_effort));
         }
         for effort in efforts {
-            let menu = self.render_option_menu(effort, true, cx);
+            let menu = self.render_option_menu(effort, true, &triggers, cx);
             // The two buttons read as one label, "Opus 5.6 Max".
             right.push(option_triggers::effort_trigger(menu));
         }
@@ -1054,7 +1043,13 @@ impl ComposerArea {
     }
 
     /// An option's menu is built when it is opened, from what the option offers then.
-    fn render_option_menu(&self, option: &ThreadOption, on_right: bool, cx: &App) -> AnyElement {
+    fn render_option_menu(
+        &self,
+        option: &ThreadOption,
+        on_right: bool,
+        triggers: &OptionTriggers,
+        cx: &App,
+    ) -> AnyElement {
         let id = SharedString::from(format!("thread-option-{}", option.id));
         let selector = id.clone();
         let thread = self.thread.downgrade();
@@ -1085,12 +1080,12 @@ impl ComposerArea {
                         option_menu(&thread, &option_id, window, cx)
                     })
                     .trigger_with_tooltip(
-                        option_trigger_colored(
-                            "option-menu-trigger",
-                            option_trigger_label(option),
+                        option_triggers::option_menu_trigger(
+                            option,
+                            triggers.is_compact(option),
                             design::option_color(color, cx),
                         ),
-                        Tooltip::text(option.name.clone()),
+                        Tooltip::text(option_trigger_label(option)),
                     )
                     .anchor(anchor),
             )

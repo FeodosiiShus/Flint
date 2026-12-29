@@ -5,8 +5,8 @@ use std::{path::PathBuf, sync::Arc};
 
 use gpui::{
     Action, AnyElement, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, Image, ImageFormat, MouseButton, SharedString, Subscription, Task, Window, anchored,
-    deferred, point,
+    Focusable, Image, ImageFormat, MouseButton, Pixels, Point, SharedString, Subscription, Task,
+    Window, anchored, deferred, point,
 };
 use media_viewer::ImageView;
 use ui::{ButtonLike, Tooltip, prelude::*};
@@ -174,16 +174,16 @@ impl PictureViewer {
         self.view = Some(view);
     }
 
-    fn zoom_in(&mut self, cx: &mut Context<Self>) {
+    fn zoom_in(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
         if let Some(view) = self.view.as_ref() {
-            view.update(cx, |view, cx| view.zoom_in(cx));
+            view.update(cx, |view, cx| view.zoom_in(pointer, cx));
         }
         cx.notify();
     }
 
-    fn zoom_out(&mut self, cx: &mut Context<Self>) {
+    fn zoom_out(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
         if let Some(view) = self.view.as_ref() {
-            view.update(cx, |view, cx| view.zoom_out(cx));
+            view.update(cx, |view, cx| view.zoom_out(pointer, cx));
         }
         cx.notify();
     }
@@ -202,13 +202,13 @@ impl PictureViewer {
                 "picture-viewer-zoom-out",
                 IconName::SquareMinus,
                 "Zoom Out",
-                cx.listener(|this, _, _, cx| this.zoom_out(cx)),
+                cx.listener(|this, _, window, cx| this.zoom_out(window.mouse_position(), cx)),
             ))
             .child(viewer_button(
                 "picture-viewer-zoom-in",
                 IconName::Plus,
                 "Zoom In",
-                cx.listener(|this, _, _, cx| this.zoom_in(cx)),
+                cx.listener(|this, _, window, cx| this.zoom_in(window.mouse_position(), cx)),
             ))
             .child(viewer_button(
                 "picture-viewer-fit",
@@ -219,23 +219,28 @@ impl PictureViewer {
     }
 
     fn open_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        match self.pictures.get(self.index) {
-            Some(ViewedPicture::File(_) | ViewedPicture::Agent(_)) => Some(
-                viewer_button(
-                    "picture-viewer-open",
-                    IconName::ArrowUpRight,
-                    "Open in App",
-                    cx.listener(|this, _, _, cx| {
-                        let Some(picture) = this.pictures.get(this.index).cloned() else {
-                            return;
-                        };
-                        open_picture(&picture, cx);
-                    }),
-                )
-                .into_any_element(),
-            ),
-            _ => None,
+        let can_open = match self.pictures.get(self.index) {
+            Some(ViewedPicture::File(path)) => path.exists(),
+            Some(ViewedPicture::Agent(_)) => true,
+            Some(ViewedPicture::Data { .. }) | None => false,
+        };
+        if !can_open {
+            return None;
         }
+        Some(
+            viewer_button(
+                "picture-viewer-open",
+                IconName::ArrowUpRight,
+                "Open in App",
+                cx.listener(|this, _, _, cx| {
+                    let Some(picture) = this.pictures.get(this.index).cloned() else {
+                        return;
+                    };
+                    open_picture(&picture, cx);
+                }),
+            )
+            .into_any_element(),
+        )
     }
 }
 
@@ -456,8 +461,12 @@ impl Render for PictureViewer {
             .on_action(cx.listener(|this, _: &menu::Cancel, _, cx| this.dismiss(cx)))
             .on_action(cx.listener(|this, _: &menu::SelectNext, _, cx| this.step(true, cx)))
             .on_action(cx.listener(|this, _: &menu::SelectPrevious, _, cx| this.step(false, cx)))
-            .on_action(cx.listener(|this, _: &ZoomPictureIn, _, cx| this.zoom_in(cx)))
-            .on_action(cx.listener(|this, _: &ZoomPictureOut, _, cx| this.zoom_out(cx)))
+            .on_action(cx.listener(|this, _: &ZoomPictureIn, window, cx| {
+                this.zoom_in(window.mouse_position(), cx)
+            }))
+            .on_action(cx.listener(|this, _: &ZoomPictureOut, window, cx| {
+                this.zoom_out(window.mouse_position(), cx)
+            }))
             .on_action(cx.listener(|this, _: &FitPicture, _, cx| this.fit(cx)))
             .on_mouse_down(
                 MouseButton::Left,

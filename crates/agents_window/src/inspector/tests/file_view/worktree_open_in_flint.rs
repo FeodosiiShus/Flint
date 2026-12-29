@@ -28,7 +28,7 @@ use serde_json::json;
 use settings::Settings as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use workspace::{AppState, MultiWorkspace};
+use workspace::{AppState, MultiWorkspace, OpenOptions};
 
 const WORKTREE: &str = "/code/worktree";
 const COUPON: &str = "/code/worktree/src/cart/coupon.ts";
@@ -414,4 +414,89 @@ async fn open_in_flint_on_a_diff_line_opens_the_worktree_project_at_that_line(
     assert_eq!(active_window(cx), Some(editor));
     assert_eq!(visible_folders(editor, cx), [PathBuf::from(WORKTREE)]);
     assert_eq!(active_editor(editor, cx), (PathBuf::from(COUPON), 3));
+}
+
+#[gpui::test]
+async fn open_in_flint_from_the_inspector_uses_the_thread_project(cx: &mut TestAppContext) {
+    let (_app_state, editor) = app_with_worktree(cx).await;
+    let agents = open_agents(editor, cx);
+    start_session(agents, WORKTREE, cx);
+    let inspector = show_changes(agents, cx);
+    agents
+        .update(cx, |_, window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.open_file(PathBuf::from(COUPON), window, cx);
+            });
+        })
+        .expect("the agents window is open");
+    cx.run_until_parked();
+
+    let mut visual = VisualTestContext::from_window(agents.into(), cx);
+    draw(&mut visual);
+    draw(&mut visual);
+    let open_in_flint = assert_bounds(&mut visual, "inspector-open-in-flint");
+    visual.simulate_click(open_in_flint.center(), Modifiers::none());
+    visual.run_until_parked();
+    drop(visual);
+
+    assert_eq!(active_window(cx), Some(editor));
+    assert_eq!(visible_folders(editor, cx), [PathBuf::from(WORKTREE)]);
+    assert_eq!(active_editor(editor, cx), (PathBuf::from(COUPON), 0));
+}
+
+#[gpui::test]
+async fn opened_item_for_path_picks_the_requested_file_among_restored_tabs(
+    cx: &mut TestAppContext,
+) {
+    let (app_state, _editor) = app_with_worktree(cx).await;
+    let project = Project::test(app_state.fs.clone(), [Path::new(WORKTREE)], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let open_total = window
+        .update(cx, |multi_workspace, window, cx| {
+            let workspace = multi_workspace.workspace().clone();
+            workspace.update(cx, |workspace, cx| {
+                workspace.open_abs_path(PathBuf::from(TOTAL), OpenOptions::default(), window, cx)
+            })
+        })
+        .expect("the workspace window is open");
+    let total = open_total.await.expect("total.ts opens");
+    let open_coupon = window
+        .update(cx, |multi_workspace, window, cx| {
+            let workspace = multi_workspace.workspace().clone();
+            workspace.update(cx, |workspace, cx| {
+                workspace.open_abs_path(PathBuf::from(COUPON), OpenOptions::default(), window, cx)
+            })
+        })
+        .expect("the workspace window is open");
+    let coupon = open_coupon.await.expect("coupon.ts opens");
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .expect("the workspace window is open");
+
+    let selected = cx.update(|cx| {
+        let restored_tabs = vec![
+            Some(Ok(total)),
+            Some(Err(anyhow::anyhow!("a restored tab failed"))),
+            None,
+            Some(Ok(coupon)),
+        ];
+        crate::open_in_editor::opened_item_for_path(
+            restored_tabs,
+            &workspace,
+            Path::new(COUPON),
+            cx,
+        )
+    });
+    let selected = selected.expect("the requested file is chosen among the restored tabs");
+    let selected_path = cx.update(|cx| {
+        let workspace = workspace.read(cx);
+        let project = workspace.project().read(cx);
+        let project_path = selected
+            .project_path(cx)
+            .expect("the chosen item has a path");
+        project
+            .absolute_path(&project_path, cx)
+            .expect("the path resolves")
+    });
+    assert_eq!(selected_path, PathBuf::from(COUPON));
 }

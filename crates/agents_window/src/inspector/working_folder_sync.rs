@@ -1,20 +1,8 @@
 use super::*;
 
 impl Inspector {
-    pub(super) fn sync_working_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(composer) = self
-            .file_tree
-            .composer
-            .as_ref()
-            .and_then(|composer| composer.upgrade())
-        else {
-            return;
-        };
-        let working = composer
-            .read(cx)
-            .working_folder()
-            .map(|working| working.folder.clone());
-        let directory = working.unwrap_or_else(|| self.thread.read(cx).directory.clone());
+    pub(crate) fn sync_working_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let directory = self.thread.read(cx).working_directory().to_path_buf();
         if directory == self.directory {
             return;
         }

@@ -2,7 +2,10 @@
 
 pub(crate) mod git_dir_watch;
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
 
 use gpui::{AppContext as _, AsyncApp, Context, SharedString, WeakEntity};
 use util::ResultExt as _;
@@ -22,6 +25,7 @@ pub(crate) struct FolderCheckouts {
     pub(crate) real_work_directory: Option<PathBuf>,
     pub(crate) worktrees: Vec<WorktreeEntry>,
     pub(crate) repository_roots: HashMap<PathBuf, PathBuf>,
+    pub(crate) repository_roots_pending: HashSet<PathBuf>,
 }
 
 impl FolderCheckouts {
@@ -39,6 +43,12 @@ impl FolderCheckouts {
             .into_iter()
             .flatten()
             .any(|work_directory| *work_directory == worktree.path)
+    }
+
+    pub(crate) fn is_linked_worktree_root(&self, folder: &Path) -> bool {
+        self.worktrees
+            .iter()
+            .any(|worktree| !worktree.is_main && worktree.path.as_path() == folder)
     }
 }
 
@@ -130,6 +140,7 @@ impl AgentsWindow {
                                     .log_err(),
                                 work_directory: Some(work_directory),
                                 repository_roots,
+                                repository_roots_pending: Default::default(),
                             }
                         }
                     })
@@ -180,8 +191,12 @@ impl AgentsWindow {
                 let mut roots = std::mem::take(&mut this.checkouts.repository_roots);
                 roots.extend(std::mem::take(&mut checkouts.repository_roots));
                 checkouts.repository_roots = roots;
+                let mut pending = std::mem::take(&mut this.checkouts.repository_roots_pending);
+                pending.extend(std::mem::take(&mut checkouts.repository_roots_pending));
+                checkouts.repository_roots_pending = pending;
                 this.checkouts = checkouts;
                 this.checkouts_folder = Some(folder.clone());
+                this.sync_sidebar(cx);
                 cx.notify();
                 Some((this.window_handle, form_is_stale))
             })

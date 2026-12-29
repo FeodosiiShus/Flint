@@ -630,6 +630,7 @@ impl ComposerArea {
         if changed.is_empty() || !self.is_section_open(ActivitySection::Edits, cx) {
             return None;
         }
+        let directory = self.working_directory(cx);
         let composer_area = cx.weak_entity();
         Some(
             self.section_rows(ActivitySection::Edits, "thread-edits-files")
@@ -644,23 +645,19 @@ impl ComposerArea {
                     let menu_path = path.clone();
                     let menu_area = composer_area.clone();
                     let name = if diff.renamed_from.is_some() {
-                        change_name(
-                            &diff.file.path,
-                            diff.renamed_from.as_deref(),
-                            &thread.directory,
-                        )
+                        change_name(&diff.file.path, diff.renamed_from.as_deref(), &directory)
                     } else {
                         diff.file
                             .path
                             .file_name()
                             .map(|name| name.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| relative_path(&diff.file.path, &thread.directory))
+                            .unwrap_or_else(|| relative_path(&diff.file.path, &directory))
                     };
                     let folder = diff
                         .file
                         .path
                         .parent()
-                        .map(|parent| relative_path(parent, &thread.directory))
+                        .map(|parent| relative_path(parent, &directory))
                         .filter(|folder| !folder.is_empty());
                     let row = ListItem::new(("thread-edit", index))
                         .rounded()
@@ -719,7 +716,7 @@ impl ComposerArea {
         cx: &mut Context<Self>,
     ) -> Option<Entity<ContextMenu>> {
         let fs = AppState::try_global(cx).map(|app_state| app_state.fs.clone())?;
-        let directory = self.thread.read(cx).directory.clone();
+        let directory = self.working_directory(cx);
         let composer_area = cx.weak_entity();
         let open: PathMenuAction = {
             let composer_area = composer_area.clone();

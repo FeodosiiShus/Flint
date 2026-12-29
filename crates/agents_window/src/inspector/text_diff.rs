@@ -127,14 +127,21 @@ impl TextDiff {
 
 fn renamed_relative_path(path: &Path, old_path: &Path, directory: &Path) -> Arc<RelPath> {
     let relative = relative_path(path, directory);
+    let old_relative = relative_path(old_path, directory);
     let old_name = DiffFile::name_of(old_path);
     let new_name = DiffFile::name_of(path);
     if old_name.is_empty() || new_name.is_empty() {
         return relative;
     }
     let display = format!("{old_name} → {new_name}");
-    let mut renamed = relative.to_rel_path_buf();
-    renamed.pop();
+    let old_parent = old_relative.parent().unwrap_or(RelPath::empty());
+    let new_parent = relative.parent().unwrap_or(RelPath::empty());
+    let parent = if old_parent == new_parent {
+        new_parent
+    } else {
+        old_parent
+    };
+    let mut renamed = parent.to_rel_path_buf();
     if renamed.push_component(&display).is_ok() {
         Arc::from(renamed.as_rel_path())
     } else {

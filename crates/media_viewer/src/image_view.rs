@@ -180,16 +180,16 @@ impl ImageView {
         self
     }
 
-    pub fn zoom_in(&mut self, cx: &mut Context<Self>) {
+    pub fn zoom_in(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
         if let (Some(viewport), Some(natural)) = (self.viewport_bounds.get(), self.natural_size) {
-            self.zoom.zoom_in(viewport, natural);
+            self.zoom.zoom_in(viewport, natural, pointer);
             cx.notify();
         }
     }
 
-    pub fn zoom_out(&mut self, cx: &mut Context<Self>) {
+    pub fn zoom_out(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
         if let (Some(viewport), Some(natural)) = (self.viewport_bounds.get(), self.natural_size) {
-            self.zoom.zoom_out(viewport, natural);
+            self.zoom.zoom_out(viewport, natural, pointer);
             cx.notify();
         }
     }
@@ -248,6 +248,7 @@ impl ImageView {
         };
         let is_bare = self.is_bare;
         let picture_bounds = self.zoom.picture_bounds(viewport, natural_size);
+        let visible_bounds = picture_bounds.intersect(&viewport);
         let picture = img(source)
             .object_fit(ObjectFit::Fill)
             .absolute()
@@ -259,7 +260,7 @@ impl ImageView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    if !picture_bounds.contains(&event.position) {
+                    if !visible_bounds.contains(&event.position) {
                         return;
                     }
                     if is_bare {
@@ -276,7 +277,12 @@ impl ImageView {
             );
         container
             .when(has_alpha || is_bare, |this| {
-                this.child(transparency_pattern(picture_bounds, has_alpha, is_bare))
+                this.child(transparency_pattern(
+                    picture_bounds,
+                    viewport,
+                    has_alpha,
+                    is_bare,
+                ))
             })
             .child(picture)
             .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
@@ -294,20 +300,20 @@ impl ImageView {
             }))
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
                 let delta = event.delta.pixel_delta(window.line_height());
+                let (Some(viewport), Some(natural)) =
+                    (this.viewport_bounds.get(), this.natural_size)
+                else {
+                    return;
+                };
                 if event.modifiers.secondary() {
                     if delta.y == px(0.) {
                         return;
                     }
-                    let (Some(viewport), Some(natural)) =
-                        (this.viewport_bounds.get(), this.natural_size)
-                    else {
-                        return;
-                    };
                     this.zoom
                         .zoom_from_wheel(viewport, natural, event.position, delta.y);
                     cx.stop_propagation();
                     cx.notify();
-                } else if this.zoom.pan_by(delta) {
+                } else if this.zoom.pan_by(viewport, natural, delta) {
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -322,7 +328,12 @@ impl ImageView {
                 }
                 let delta = event.position - last;
                 this.dragging = Some(event.position);
-                if this.zoom.pan_by(delta) {
+                let (Some(viewport), Some(natural)) =
+                    (this.viewport_bounds.get(), this.natural_size)
+                else {
+                    return;
+                };
+                if this.zoom.pan_by(viewport, natural, delta) {
                     cx.notify();
                 }
             }))
@@ -486,20 +497,25 @@ fn record_image_error(
     let Some(Err(error)) = result else {
         return;
     };
-    let missing = matches!(
-        error,
-        gpui::ImageCacheError::Io(error) if error.kind() == std::io::ErrorKind::NotFound
-    );
-    let info = if missing {
-        ImageErrorInfo {
-            reason: SharedString::new_static("This file no longer exists"),
-            can_open: false,
+    let info = match error {
+        gpui::ImageCacheError::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            ImageErrorInfo {
+                reason: SharedString::new_static("This file no longer exists"),
+                can_open: false,
+            }
         }
-    } else {
-        ImageErrorInfo {
+        gpui::ImageCacheError::Io(_) => ImageErrorInfo {
+            reason: SharedString::new_static("This file can't be read"),
+            can_open: true,
+        },
+        gpui::ImageCacheError::Other(_)
+        | gpui::ImageCacheError::BadStatus { .. }
+        | gpui::ImageCacheError::Asset(_)
+        | gpui::ImageCacheError::Image(_)
+        | gpui::ImageCacheError::Usvg(_) => ImageErrorInfo {
             reason: SharedString::new_static("This file is not a valid picture"),
             can_open: true,
-        }
+        },
     };
     *error_reason.borrow_mut() = Some(info);
 }
@@ -528,9 +544,11 @@ fn image_error_state(
 
 fn transparency_pattern(
     picture_bounds: Bounds<Pixels>,
+    viewport: Bounds<Pixels>,
     has_alpha: bool,
     stop_clicks_outside: bool,
 ) -> impl IntoElement {
+    let click_bounds = picture_bounds.intersect(&viewport);
     canvas(
         |_, _, _| {},
         move |_, (), window, cx| {
@@ -544,7 +562,7 @@ fn transparency_pattern(
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, _window, cx| {
                     if phase == DispatchPhase::Bubble
                         && event.button == MouseButton::Left
-                        && picture_bounds.contains(&event.position)
+                        && click_bounds.contains(&event.position)
                     {
                         cx.stop_propagation();
                     }

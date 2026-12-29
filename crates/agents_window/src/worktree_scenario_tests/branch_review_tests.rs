@@ -1,9 +1,10 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::TestAppContext;
+use serde_json::json;
 
-use super::{AgentsTest, Fixture, git};
+use super::{AgentsTest, Fixture, git, text};
 use crate::{AppState, CHECKOUT_MAX_AGE, ToggleReview};
 
 const UNCOMMITTED_SCOPE: &str = "changes-range-uncommitted";
@@ -46,6 +47,39 @@ async fn start_on_feature_branch(
     let directory = test.session().directory;
     open_changes_tab(&mut test);
     (test, directory)
+}
+
+async fn start_on_base(
+    fixture: &Fixture,
+    base: &str,
+    cx: &mut TestAppContext,
+) -> (AgentsTest, PathBuf) {
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+    let app_state = test
+        .view
+        .read_with(&test.cx, |this, _| this.app_state.clone());
+    test.cx.update(|_, cx| AppState::set_global(app_state, cx));
+    let form = test.show_form().await;
+    test.name_branch("feature/wishlist").await;
+    test.choose_branch(&form, base);
+    test.wait_until_ready().await;
+    test.write_task("add the wishlist");
+    test.start().await;
+    let directory = test.session().directory;
+    open_changes_tab(&mut test);
+    (test, directory)
+}
+
+async fn start_in_checkout(folder: &Path, cx: &mut TestAppContext) -> AgentsTest {
+    let mut test = AgentsTest::open(folder, cx).await;
+    let app_state = test
+        .view
+        .read_with(&test.cx, |this, _| this.app_state.clone());
+    test.cx.update(|_, cx| AppState::set_global(app_state, cx));
+    test.write_task("add the wishlist");
+    test.start().await;
+    open_changes_tab(&mut test);
+    test
 }
 
 fn open_changes_tab(test: &mut AgentsTest) {
@@ -229,4 +263,161 @@ async fn branch_review_lists_committed_and_uncommitted_changes_without_newer_mai
     assert!(text.contains("2 commits on feature/wishlist"), "{text}");
     test.click(SHOW_BRANCH_CHANGES);
     wait_for_changed_rows(&mut test, 3, "the branch keeps both commits").await;
+}
+
+#[gpui::test]
+async fn branch_review_pairs_a_renamed_file_into_one_entry(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (mut test, worktree) = start_on_feature_branch(&fixture, cx).await;
+    git(
+        &worktree,
+        &["mv", "packages/web/index.ts", "packages/web/home.ts"],
+    );
+    git(&worktree, &["commit", "-m", "rename the entry"]);
+    refresh_branch_changes(&mut test);
+    wait_for_empty_changes(&mut test).await;
+    test.click(SHOW_BRANCH_CHANGES);
+    wait_for_changed_rows(&mut test, 1, "the renamed file is one branch change").await;
+    let text = branch_review_text(&mut test);
+    assert!(text.contains("1 file changed"), "{text}");
+    assert!(text.contains("index.ts → home.ts"), "{text}");
+    assert!(text.contains("No text changes"), "{text}");
+}
+
+#[gpui::test]
+async fn branch_review_uses_the_chosen_base_after_pushing_to_upstream(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (mut test, worktree) = start_on_feature_branch(&fixture, cx).await;
+    let index = worktree.join("packages/web/index.ts");
+    test.edit(&index, "export {}\n", "export {}\nexport const a = 1\n")
+        .await;
+    git(&worktree, &["add", "packages/web/index.ts"]);
+    git(&worktree, &["commit", "-m", "add the wishlist"]);
+    git(&fixture.app, &["push", "origin", "feature/wishlist"]);
+    git(&fixture.app, &["fetch", "origin"]);
+    git(
+        &worktree,
+        &[
+            "branch",
+            "--set-upstream-to=origin/feature/wishlist",
+            "feature/wishlist",
+        ],
+    );
+    assert_eq!(
+        git(&worktree, &["rev-parse", "--abbrev-ref", "@{u}"]),
+        "origin/feature/wishlist"
+    );
+    refresh_branch_changes(&mut test);
+    wait_for_empty_changes(&mut test).await;
+    test.click(SHOW_BRANCH_CHANGES);
+    wait_for_changed_rows(&mut test, 1, "the committed file stays on the branch").await;
+    let text = branch_review_text(&mut test);
+    assert!(text.contains("1 file changed"), "{text}");
+    assert!(branch_review_has_token(&text, "+1"), "{text}");
+}
+
+#[gpui::test]
+async fn branch_review_uses_the_chosen_base_branch_not_the_default_branch(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    git(&fixture.app, &["branch", "develop"]);
+    git(&fixture.app, &["checkout", "develop"]);
+    std::fs::write(
+        fixture.app.join("develop-only.ts"),
+        "export const develop = 1\n",
+    )
+    .expect("the develop file is written");
+    git(&fixture.app, &["add", "develop-only.ts"]);
+    git(&fixture.app, &["commit", "-m", "develop work"]);
+    git(&fixture.app, &["checkout", "main"]);
+
+    let (mut test, worktree) = start_on_base(&fixture, "develop", cx).await;
+    std::fs::write(worktree.join("wishlist.ts"), "export const wishlist = 1\n")
+        .expect("the feature file is written");
+    git(&worktree, &["add", "wishlist.ts"]);
+    git(&worktree, &["commit", "-m", "add the wishlist"]);
+    refresh_branch_changes(&mut test);
+    wait_for_empty_changes(&mut test).await;
+    test.click(SHOW_BRANCH_CHANGES);
+    wait_for_changed_rows(&mut test, 1, "only the branch's own file is listed").await;
+    let text = branch_review_text(&mut test);
+    assert!(text.contains("1 file changed"), "{text}");
+    assert!(text.contains("wishlist.ts"), "{text}");
+    assert!(!text.contains("develop-only.ts"), "{text}");
+}
+
+#[gpui::test]
+async fn branch_review_ignores_a_stale_upstream_of_an_existing_worktree(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let worktree = fixture.linked_worktree("feature");
+    let feature = worktree.join("wishlist.ts");
+    std::fs::write(&feature, "export const wishlist = 1\n").expect("the feature file is written");
+    git(&worktree, &["add", "wishlist.ts"]);
+    git(&worktree, &["commit", "-m", "add the wishlist"]);
+    git(
+        &fixture.app,
+        &["push", "origin", "feature:refs/heads/other"],
+    );
+    git(&fixture.app, &["fetch", "origin"]);
+    git(
+        &worktree,
+        &["branch", "--set-upstream-to=origin/other", "feature"],
+    );
+    assert_eq!(
+        git(&worktree, &["rev-parse", "--abbrev-ref", "@{u}"]),
+        "origin/other"
+    );
+
+    let mut test = start_in_checkout(&worktree, cx).await;
+    refresh_branch_changes(&mut test);
+    wait_for_changed_rows(&mut test, 0, "no uncommitted changes").await;
+    test.click(BRANCH_SCOPE);
+    wait_for_changed_rows(&mut test, 1, "the feature commit is listed").await;
+    let text = branch_review_text(&mut test);
+    assert!(text.contains("1 file changed"), "{text}");
+    assert!(text.contains("wishlist.ts"), "{text}");
+}
+
+#[gpui::test]
+async fn branch_review_keeps_uncommitted_changes_of_repositories_without_commits(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let subagent = fixture.linked_worktree("subagent");
+    let subagent_file = subagent.join("packages/web/index.ts");
+    std::fs::write(&subagent_file, "export const subagent = 1\n")
+        .expect("the subagent file is written");
+    let (mut test, worktree) = start_on_feature_branch(&fixture, cx).await;
+    std::fs::write(worktree.join("feature.ts"), "export const wishlist = 1\n")
+        .expect("the feature file is written");
+    git(&worktree, &["add", "feature.ts"]);
+    git(&worktree, &["commit", "-m", "add the wishlist"]);
+    test.launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+            "cwd": text(&subagent), "capabilities": {"cancel": {}}}),
+    );
+    test.cx.run_until_parked();
+    refresh_branch_changes(&mut test);
+    wait_for_changed_rows(&mut test, 1, "the subagent uncommitted edit is listed").await;
+    test.click(BRANCH_SCOPE);
+    wait_for_changed_rows(&mut test, 2, "the branch lists home and subagent changes").await;
+    let text = branch_review_text(&mut test);
+    assert!(text.contains("2 files changed"), "{text}");
+}
+
+#[gpui::test]
+async fn branch_review_omits_files_with_no_net_change(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (mut test, worktree) = start_on_feature_branch(&fixture, cx).await;
+    let index = worktree.join("packages/web/index.ts");
+    test.edit(&index, "export {}\n", "export {}\nexport const a = 1\n")
+        .await;
+    git(&worktree, &["add", "packages/web/index.ts"]);
+    git(&worktree, &["commit", "-m", "change the entry"]);
+    std::fs::write(&index, "export {}\n").expect("the file is restored");
+    refresh_branch_changes(&mut test);
+    wait_for_changed_rows(&mut test, 1, "the reverted file is uncommitted").await;
+    test.click(BRANCH_SCOPE);
+    wait_for_empty_changes(&mut test).await;
+    assert_eq!(changed_file_rows(&mut test), 0);
 }

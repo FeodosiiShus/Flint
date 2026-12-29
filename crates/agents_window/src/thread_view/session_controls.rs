@@ -83,7 +83,7 @@ impl ComposerArea {
             }
             FlintCommand::ShowChanges => cx.emit(ComposerEvent::ShowChanges(None)),
             FlintCommand::OpenFile(file) => {
-                let directory = self.thread.read(cx).directory.clone();
+                let directory = self.working_directory(cx);
                 let path = directory.join(file.path());
                 open_in_editor::show_path_in_editor(path, Some(directory), None, window, cx);
             }

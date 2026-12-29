@@ -155,3 +155,26 @@ async fn a_pure_rename_is_one_entry_without_line_counts(cx: &mut TestAppContext)
     assert!(!has_token(&shown, "−300"), "{shown}");
     assert!(!shown.contains(FIRST_LINE), "{shown}");
 }
+
+#[gpui::test]
+async fn a_plain_worktree_rename_is_one_entry_with_only_its_changed_lines(cx: &mut TestAppContext) {
+    let fixture = checkout(&lines(None));
+    std::fs::rename(fixture.app.join(OLD_NAME), fixture.app.join(NEW_NAME))
+        .expect("the file is moved");
+    std::fs::write(fixture.app.join(NEW_NAME), lines(Some(CHANGED_LINE)))
+        .expect("the moved file is edited");
+    let new_path = fixture.app.join(NEW_NAME);
+    let mut test = session_showing_changes(&fixture.app, cx).await;
+    wait_for_change(&mut test, &new_path).await;
+
+    let shown = visible_text(&mut test);
+    let rename = format!("{OLD_NAME} → {NEW_NAME}");
+    assert!(shown.contains("1 file changed"), "{shown}");
+    assert!(shown.contains(rename.as_str()), "{shown}");
+    assert!(has_token(&shown, "+1"), "{shown}");
+    assert!(has_token(&shown, "−1"), "{shown}");
+    assert!(!has_token(&shown, "+300"), "{shown}");
+    assert!(!has_token(&shown, "−300"), "{shown}");
+    assert!(shown.contains(CHANGED_LINE), "{shown}");
+    assert!(!shown.contains(FIRST_LINE), "{shown}");
+}

@@ -1,6 +1,7 @@
 use std::{cell::Cell, rc::Rc};
 
-use gpui::{Div, Pixels, Stateful, Window};
+use git_ui_core::worktree_dialog::NewWorktreeForm;
+use gpui::{App, Div, Entity, Pixels, Window};
 use ui::Button;
 
 use super::*;
@@ -8,13 +9,30 @@ use crate::BaseFetch;
 
 const BASE_CHILDREN: usize = 4;
 
-pub(super) fn start_page_body(
-    window: &Window,
-    base_height: Rc<Cell<Option<Pixels>>>,
-    column: Div,
-) -> Stateful<Div> {
-    let measured = base_height.clone();
-    let column = column.on_children_prepainted(move |bounds, window, cx| {
+#[derive(Clone, Copy, Default)]
+pub(crate) struct StartPageAnchor {
+    base_height: Option<Pixels>,
+    top: Option<Pixels>,
+}
+
+pub(super) fn visible_start_error(
+    error: Option<SharedString>,
+    worktree_form: Option<&Entity<NewWorktreeForm>>,
+    cx: &App,
+) -> Option<SharedString> {
+    error.filter(|error| {
+        worktree_form.is_none_or(|form| {
+            let form = form.read(cx);
+            let error: &str = error.as_ref();
+            form.shown_branch_problem(cx).as_deref() != Some(error)
+                && form.shown_location_problem(cx).as_deref() != Some(error)
+        })
+    })
+}
+
+pub(super) fn start_page_body(anchor: Rc<Cell<StartPageAnchor>>, column: Div) -> Div {
+    let base_anchor = anchor.clone();
+    let column = column.on_children_prepainted(move |bounds, _, _| {
         let Some(top) = bounds.first().map(|bounds| bounds.top()) else {
             return;
         };
@@ -27,14 +45,13 @@ pub(super) fn start_page_body(
             return;
         };
         let height = bottom - top;
-        if measured.get() != Some(height) {
-            measured.set(Some(height));
-            window.defer(cx, |window, _| window.refresh());
+        let mut state = base_anchor.get();
+        if state.base_height != Some(height) {
+            state.base_height = Some(height);
+            base_anchor.set(state);
         }
     });
-    let top = base_height.get().map(|height| {
-        ((window.viewport_size().height - height - START_PAGE_BOTTOM_SPACE) * 0.5).max(px(0.))
-    });
+    let top = anchor.get().top;
     let anchored = top.is_some();
     let column = match top {
         Some(top) => column.pt(top),
@@ -49,11 +66,29 @@ pub(super) fn start_page_body(
         .items_center()
         .px(design::COLUMN_MARGIN)
         .child(column);
-    if anchored {
+    let scroll = if anchored {
         scroll
     } else {
         scroll.justify_center()
-    }
+    };
+    let scroll_anchor = anchor;
+    v_flex()
+        .size_full()
+        .on_children_prepainted(move |bounds, window, cx| {
+            let Some(scroll_bounds) = bounds.first() else {
+                return;
+            };
+            let mut state = scroll_anchor.get();
+            let top = state.base_height.map(|height| {
+                ((scroll_bounds.size.height - height - START_PAGE_BOTTOM_SPACE) * 0.5).max(px(0.))
+            });
+            if state.top != top {
+                state.top = top;
+                scroll_anchor.set(state);
+                window.defer(cx, |window, _| window.refresh());
+            }
+        })
+        .child(scroll)
 }
 
 pub(super) fn start_page_error(
@@ -64,10 +99,8 @@ pub(super) fn start_page_error(
 ) -> Div {
     let color = Color::Custom(ui::danger_color(cx));
     let action = local_base.map(|branch| {
-        v_flex()
+        div()
             .flex_none()
-            .h(window.line_height())
-            .justify_center()
             .debug_selector(|| "use-local-base".into())
             .child(
                 Button::new("use-local-base", format!("Use local {branch}"))

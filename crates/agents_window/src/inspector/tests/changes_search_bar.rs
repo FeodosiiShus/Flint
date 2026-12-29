@@ -201,9 +201,7 @@ async fn changes_search_shows_fold_and_diff_controls_only_in_the_panel_header(
 }
 
 #[gpui::test]
-async fn file_search_shows_fold_and_diff_controls_only_in_the_panel_header(
-    cx: &mut TestAppContext,
-) {
+async fn file_search_shows_diff_controls_only_in_the_panel_header(cx: &mut TestAppContext) {
     load_changes_search_keymap(cx);
     use_unified_diff_style(cx);
     let fs = project_fs(cx).await;
@@ -223,15 +221,9 @@ async fn file_search_shows_fold_and_diff_controls_only_in_the_panel_header(
     open_file_and_search(&inspector, "src/main.rs", cx);
     assert!(inspector.read_with(cx, |inspector, cx| inspector.toolbar.is_searching(cx)));
     assert_search_row_has_only_search_controls(cx);
-    for selector in ["ICON-ChevronDownUp", "ICON-DiffUnified", "ICON-DiffSplit"] {
+    for selector in ["ICON-DiffUnified", "ICON-DiffSplit"] {
         assert_only_in_row(cx, selector, "inspector-file-header", "file header");
     }
-    let header = assert_bounds(cx, "inspector-file-header");
-    let collapse_all = assert_bounds(cx, "inspector-toggle-all-changes");
-    assert!(
-        inside(collapse_all, header),
-        "Collapse All sits in the file header while searching: {collapse_all:?}"
-    );
 }
 
 #[gpui::test]
@@ -265,7 +257,7 @@ async fn switching_tabs_keeps_search_controls_in_the_shown_panel_header(cx: &mut
     draw(cx);
     assert!(inspector.read_with(cx, |inspector, cx| inspector.toolbar.is_searching(cx)));
     assert_search_row_has_only_search_controls(cx);
-    for selector in ["ICON-ChevronDownUp", "ICON-DiffUnified", "ICON-DiffSplit"] {
+    for selector in ["ICON-DiffUnified", "ICON-DiffSplit"] {
         assert_only_in_row(cx, selector, "inspector-file-header", "file header");
     }
 

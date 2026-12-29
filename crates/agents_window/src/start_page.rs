@@ -622,14 +622,7 @@ impl AgentsWindow {
             .worktree_form
             .clone()
             .filter(|_| self.checkout_mode == CheckoutMode::NewWorktree);
-        let error = self.error.clone().filter(|error| {
-            worktree_form.as_ref().is_none_or(|form| {
-                let form = form.read(cx);
-                let error: &str = error.as_ref();
-                form.shown_branch_problem(cx).as_deref() != Some(error)
-                    && form.shown_location_problem(cx).as_deref() != Some(error)
-            })
-        });
+        let error = placement::visible_start_error(self.error.clone(), worktree_form.as_ref(), cx);
         let local_base = self
             .failed_fetch
             .as_ref()
@@ -785,11 +778,11 @@ impl AgentsWindow {
                 )
             })
             .when_some(error, |this, error| this.child(error));
-        placement::start_page_body(window, self.start_page_base_height.clone(), column)
+        placement::start_page_body(self.start_page_placement.clone(), column)
     }
 }
 
-mod placement;
+pub(crate) mod placement;
 mod worktree_form;
 
 #[cfg(test)]

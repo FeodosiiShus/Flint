@@ -1,10 +1,10 @@
 use gpui::{
     Bounds, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PinchEvent, Pixels, Point,
-    ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point, px,
+    ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point, px, size,
 };
 use workspace::AppState;
 
-use super::{paste, png, preview, seeing_agent};
+use super::{click, paste, png, preview, seeing_agent};
 use crate::tests::window::{self, click_painted, draw, painted};
 
 fn open_tall_picture_viewer(cx: &mut TestAppContext, pictures: usize) -> VisualTestContext {
@@ -86,6 +86,16 @@ fn zoom_drag(cx: &mut VisualTestContext, from: Point<Pixels>, delta: Point<Pixel
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
     draw(cx);
     draw(cx);
+}
+
+fn zoom_viewport(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    let content = cx
+        .debug_bounds("picture-viewer-1")
+        .expect("the picture area is shown");
+    Bounds::new(
+        point(content.left() + px(16.), content.top() + px(16.)),
+        size(content.size.width - px(32.), content.size.height - px(32.)),
+    )
 }
 
 fn zoom_label_text(cx: &mut VisualTestContext) -> String {
@@ -299,6 +309,81 @@ async fn a_zoomed_picture_moves_by_dragging_and_scrolling(cx: &mut TestAppContex
     assert!(
         (moved_by_scroll + 100.).abs() <= 5.,
         "scrolling down moves the zoomed picture up: {dragged:?} -> {scrolled:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_zoomed_picture_stays_visible_when_dragged_far(cx: &mut TestAppContext) {
+    let mut cx = open_tall_picture_viewer(cx, 1);
+    let cx = &mut cx;
+    let fitted = preview(cx);
+    zoom_double_click(cx, fitted.center());
+    let actual = preview(cx);
+    let viewport = zoom_viewport(cx);
+    let start = point(actual.center().x, viewport.bottom() - px(50.));
+    let end = point(viewport.left() + px(50.), viewport.top() + px(50.));
+
+    zoom_drag(cx, start, end - start);
+    let clamped = preview(cx);
+    assert!(
+        clamped.left() >= viewport.left() - px(2.) && clamped.right() <= viewport.right() + px(2.),
+        "the picture cannot leave the view horizontally: {clamped:?} in {viewport:?}"
+    );
+    assert!(
+        clamped.top() <= viewport.top() + px(2.) && clamped.bottom() >= viewport.bottom() - px(2.),
+        "the zoomed picture still covers the view vertically: {clamped:?} in {viewport:?}"
+    );
+}
+
+#[gpui::test]
+async fn zoom_shortcuts_anchor_at_the_pointer_over_the_picture(cx: &mut TestAppContext) {
+    let mut cx = open_tall_picture_viewer(cx, 1);
+    let cx = &mut cx;
+    let before = preview(cx);
+    assert!(
+        before.size.width.as_f32() < 300.,
+        "the tall picture starts fitted: {before:?}"
+    );
+    let pointer = point(
+        before.left() + before.size.width * 0.3,
+        before.top() + before.size.height * 0.3,
+    );
+    cx.simulate_mouse_move(pointer, None, Modifiers::none());
+
+    cx.simulate_keystrokes("cmd-+");
+    let zoomed_in = preview(cx);
+    assert!(
+        zoomed_in.size.width > before.size.width,
+        "command plus zooms in: {before:?} -> {zoomed_in:?}"
+    );
+    assert_zoom_around(pointer, before, zoomed_in);
+
+    cx.simulate_keystrokes("cmd--");
+    let zoomed_out = preview(cx);
+    assert!(
+        zoomed_out.size.width < zoomed_in.size.width,
+        "command minus zooms out: {zoomed_in:?} -> {zoomed_out:?}"
+    );
+    assert_zoom_around(pointer, zoomed_in, zoomed_out);
+}
+
+#[gpui::test]
+async fn clicks_in_the_dark_margin_close_a_zoomed_picture(cx: &mut TestAppContext) {
+    let mut cx = open_tall_picture_viewer(cx, 1);
+    let cx = &mut cx;
+    let fitted = preview(cx);
+    zoom_double_click(cx, fitted.center());
+    let actual = preview(cx);
+    let margin = point(actual.center().x, px(20.));
+    assert!(
+        actual.contains(&margin),
+        "the clipped picture extends into the margin: {actual:?}"
+    );
+
+    click(cx, margin);
+    assert!(
+        !painted(cx, "picture-viewer"),
+        "a click in the margin closes the viewer"
     );
 }
 

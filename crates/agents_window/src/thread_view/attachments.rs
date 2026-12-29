@@ -563,9 +563,12 @@ impl ComposerArea {
                 if !is_open {
                     return;
                 }
-                let directory = this.thread.read(cx).directory.as_path();
-                let written =
-                    written_attachments(attachments, &mut this.queued_edit_images, Some(directory));
+                let directory = this.working_directory(cx);
+                let written = written_attachments(
+                    attachments,
+                    &mut this.queued_edit_images,
+                    Some(&directory),
+                );
                 insert_written(&editor, written, window, cx);
                 hide_image_markers(&editor, &this.queued_edit_images, window, cx);
                 cx.notify();
@@ -602,8 +605,8 @@ impl ComposerArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let directory = self.thread.read(cx).directory.as_path();
-        let written = written_attachments(attachments, &mut self.pasted_images, Some(directory));
+        let directory = self.working_directory(cx);
+        let written = written_attachments(attachments, &mut self.pasted_images, Some(&directory));
         insert_written(&self.composer, written, window, cx);
         hide_image_markers(&self.composer, &self.pasted_images, window, cx);
         cx.notify();

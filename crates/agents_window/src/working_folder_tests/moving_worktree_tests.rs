@@ -2,11 +2,15 @@ use super::*;
 
 use std::borrow::Cow;
 
-use crate::thread_view::{MENTION_SEARCH_DELAY, Suggestion};
+use crate::{
+    acp::tests::method,
+    thread::ThreadEntry,
+    thread_view::{MENTION_SEARCH_DELAY, Suggestion},
+};
 use gpui::{
     Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, Hsla, LineLayout, Modifiers,
-    NoopTextSystem, Pixels, PlatformTextSystem, RenderGlyphParams, Size, TestDispatcher,
-    TextRenderingMode, px, size,
+    MouseButton, NoopTextSystem, Pixels, PlatformTextSystem, RenderGlyphParams, Size,
+    TestDispatcher, TextRenderingMode, point, px, size,
 };
 use parking_lot::Mutex;
 use serde_json::json;
@@ -76,6 +80,11 @@ impl PlatformTextSystem for WorktreePathTextSystem {
 
 async fn worktree_checkout(cx: &mut TestAppContext) -> Checkout {
     let checkout = repository(cx).await;
+    prepare_worktree(&checkout).await;
+    checkout
+}
+
+async fn prepare_worktree(checkout: &Checkout) {
     let fs = &checkout.fs;
     for (path, text) in [
         ("/code/app/README.md", "old line\n"),
@@ -100,7 +109,6 @@ async fn worktree_checkout(cx: &mut TestAppContext) -> Checkout {
     ];
     fs.set_head_and_index_for_repo(&worktree_dot_git, &worktree_committed);
     fs.set_head_for_repo(&worktree_dot_git, &worktree_committed, "first");
-    checkout
 }
 
 fn draw_worktree_window(cx: &mut VisualTestContext) {
@@ -354,5 +362,412 @@ fn moving_to_a_worktree_shows_changes_relative_to_it() {
     assert!(
         !drawn.contains("trees/fix-login"),
         "Changes names files relative to the worktree: {drawn}"
+    );
+}
+
+fn bounds_of_painted(checkout: &mut Checkout, selector: &str) -> Bounds<Pixels> {
+    draw_worktree_window(&mut checkout.cx);
+    checkout
+        .cx
+        .debug_bounds_with_prefix(selector)
+        .into_iter()
+        .find(|(painted, _)| painted == selector)
+        .map(|(_, bounds)| bounds)
+        .unwrap_or_else(|| panic!("{selector} is painted"))
+}
+
+fn click_painted_named(checkout: &mut Checkout, selector: &str) {
+    let bounds = bounds_of_painted(checkout, selector);
+    checkout
+        .cx
+        .simulate_click(bounds.center(), Modifiers::none());
+    checkout.cx.run_until_parked();
+    draw_worktree_window(&mut checkout.cx);
+}
+
+fn click_first_word(checkout: &mut Checkout, row: usize) {
+    let selector = format!("timeline-row-content-{row}");
+    draw_worktree_window(&mut checkout.cx);
+    let bounds = bounds_of_painted(checkout, &selector);
+    let word = point(bounds.left() + px(24.), bounds.bottom() - px(11.));
+    checkout
+        .cx
+        .simulate_mouse_move(word, None::<MouseButton>, Modifiers::none());
+    checkout.cx.simulate_click(word, Modifiers::none());
+    checkout.cx.run_until_parked();
+}
+
+fn opened_editor(cx: &mut VisualTestContext) -> (PathBuf, Vec<PathBuf>) {
+    let window = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<workspace::MultiWorkspace>())
+        .expect("an editor window opened");
+    window
+        .update(cx, |multi_workspace, _, cx| {
+            let workspace = multi_workspace.workspace().read(cx);
+            let item = workspace.active_item(cx)?;
+            let path = item.project_path(cx)?;
+            let path = workspace.project().read(cx).absolute_path(&path, cx)?;
+            let folders: Vec<PathBuf> = workspace
+                .visible_worktrees(cx)
+                .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+                .collect();
+            Some((path, folders))
+        })
+        .expect("the editor window is open")
+        .expect("a file is open in the editor")
+}
+
+fn assert_worktree_opened(cx: &mut VisualTestContext, file: &str) {
+    let (path, folders) = opened_editor(cx);
+    assert_eq!(
+        path,
+        Path::new(WORKTREE).join(file),
+        "the worktree file opens"
+    );
+    assert!(
+        folders
+            .iter()
+            .any(|folder| folder.as_path() == Path::new(WORKTREE)),
+        "the worktree is the editor's project: {folders:?}"
+    );
+    assert!(
+        !folders
+            .iter()
+            .any(|folder| folder.as_path() == Path::new(FOLDER)),
+        "the old checkout is not the editor's project: {folders:?}"
+    );
+}
+
+fn initialize_for_opening(checkout: &mut Checkout) {
+    let app_state = checkout.cx.update(|_, cx| crate::AppState::global(cx));
+    checkout.cx.update(|_, cx| workspace::init(app_state, cx));
+}
+
+fn start_idle(checkout: &mut Checkout, harness: Harness) -> ThreadId {
+    let id = checkout.start(harness);
+    checkout.cx.run_until_parked();
+    let prompt = checkout
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .rev()
+        .find(|message| method(message) == Some("session/prompt"))
+        .map(|message| message["id"].clone());
+    if let Some(prompt) = prompt {
+        checkout
+            .agent()
+            .respond(&prompt, json!({"stopReason": "end_turn"}));
+    }
+    checkout.settle();
+    id
+}
+
+fn enter_worktree(checkout: &mut Checkout, id: ThreadId) {
+    claude_tool(
+        checkout,
+        "enter",
+        "EnterWorktree",
+        json!({"worktreePath": WORKTREE, "message": "Entered"}),
+    );
+    checkout.settle();
+    assert_shown(checkout, id, "fix-login", "topic", true);
+}
+
+fn push_answer(checkout: &mut Checkout, id: ThreadId, text: &str) -> usize {
+    let thread = checkout.view.read_with(&checkout.cx, |this, _| {
+        this.session(id)
+            .expect("the session is there")
+            .thread
+            .clone()
+    });
+    let row = thread.read_with(&checkout.cx, |thread, _| thread.shown_entries().len());
+    let markdown = checkout.cx.update(|_, cx| {
+        cx.new(|cx| markdown::Markdown::new(text.to_string().into(), None, None, cx))
+    });
+    thread.update(&mut checkout.cx, |thread, cx| {
+        thread.entries.push(ThreadEntry::Assistant {
+            text: text.to_string(),
+            markdown,
+        });
+        cx.notify();
+    });
+    checkout.cx.run_until_parked();
+    row
+}
+
+fn embedded_worktree_agent() -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": {"promptCapabilities": {"embeddedContext": true}},
+                    "_meta": {"steering": {"supported": true}}
+                }),
+            ),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "s"})),
+            Some("session/prompt") => {
+                let text = message["params"]["prompt"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default();
+                if text == "go on" {
+                    agent.respond(id, json!({"stopReason": "end_turn"}));
+                }
+            }
+            Some("_session/steering") => {
+                agent.respond(id, json!({"outcome": "injected"}));
+            }
+            _ => {}
+        }
+    }))
+}
+
+async fn checkout_with_launcher(launcher: Arc<FakeLauncher>, cx: &mut TestAppContext) -> Checkout {
+    let app_state = init(cx);
+    cx.update(|cx| crate::AppState::set_global(app_state.clone(), cx));
+    let fs = app_state.fs.as_fake();
+    fs.insert_tree(FOLDER, json!({".git": {}})).await;
+    let (view, cx) = open(app_state, Vec::new(), launcher.clone(), cx);
+    Checkout {
+        fs,
+        launcher,
+        view,
+        cx,
+    }
+}
+
+async fn repository_with(launcher: Arc<FakeLauncher>, cx: &mut TestAppContext) -> Checkout {
+    let checkout = checkout_with_launcher(launcher, cx).await;
+    checkout.commit(&[("a.rs", "one\n")], "first");
+    checkout.write("a.rs", "one\n").await;
+    let fs = &checkout.fs;
+    let dot_git = Path::new(FOLDER).join(".git");
+    fs.set_branch_name(&dot_git, Some("main"));
+    fs.insert_tree(WORKTREE, json!({"a.rs": "one\n"})).await;
+    fs.add_linked_worktree_for_repo(
+        &dot_git,
+        true,
+        git::repository::Worktree {
+            path: PathBuf::from(WORKTREE),
+            ref_name: Some("refs/heads/topic".into()),
+            sha: "deadbeef".into(),
+            is_main: false,
+            is_bare: false,
+        },
+    )
+    .await;
+    let committed = [("a.rs", "one\n".to_string())];
+    let worktree_dot_git = Path::new(WORKTREE).join(".git");
+    fs.set_head_and_index_for_repo(&worktree_dot_git, &committed);
+    fs.set_head_for_repo(&worktree_dot_git, &committed, "first");
+    checkout
+}
+
+async fn worktree_checkout_with(launcher: Arc<FakeLauncher>, cx: &mut TestAppContext) -> Checkout {
+    let checkout = repository_with(launcher, cx).await;
+    prepare_worktree(&checkout).await;
+    checkout
+}
+
+fn last_prompt_blocks(checkout: &Checkout, method_name: &str) -> Vec<serde_json::Value> {
+    checkout
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .rev()
+        .find(|message| method(message) == Some(method_name))
+        .and_then(|message| message["params"]["prompt"].as_array().cloned())
+        .unwrap_or_else(|| panic!("{method_name} was sent with prompt blocks"))
+}
+
+fn assert_embedded_mentions(blocks: &[serde_json::Value], label: &str) {
+    let resources: Vec<(&str, &str)> = blocks
+        .iter()
+        .filter_map(|block| {
+            let resource = &block["resource"];
+            let uri = resource["uri"].as_str().or(block["uri"].as_str())?;
+            Some((uri, resource["text"].as_str().unwrap_or_default()))
+        })
+        .collect();
+    let wt_check = format!("file://{WORKTREE}/wt-check.txt");
+    let readme = format!("file://{WORKTREE}/README.md");
+    assert!(
+        resources
+            .iter()
+            .any(|(uri, text)| *uri == wt_check.as_str() && *text == "check\n"),
+        "{label} attaches the worktree's new file: {blocks:?}"
+    );
+    assert!(
+        resources
+            .iter()
+            .any(|(uri, text)| *uri == readme.as_str() && *text == "old line\nnew line\n"),
+        "{label} attaches the worktree's README: {blocks:?}"
+    );
+    assert!(
+        resources.iter().all(|(uri, _)| !uri.contains(FOLDER)),
+        "{label} attaches nothing from the old checkout: {blocks:?}"
+    );
+}
+
+#[gpui::test]
+async fn mentions_after_a_move_send_the_worktree_files(cx: &mut TestAppContext) {
+    let launcher = embedded_worktree_agent();
+    let mut checkout = worktree_checkout_with(launcher, cx).await;
+    checkout.cx.simulate_resize(size(px(1400.), px(900.)));
+    let id = checkout.start(Harness::ClaudeCode);
+    checkout.settle();
+    enter_worktree(&mut checkout, id);
+    let thread = checkout.view.read_with(&checkout.cx, |this, _| {
+        this.session(id)
+            .expect("the session is there")
+            .thread
+            .clone()
+    });
+    let text = "compare @wt-check.txt and @README.md";
+    thread.update(&mut checkout.cx, |thread, cx| thread.send(text.into(), cx));
+    checkout.cx.run_until_parked();
+    let prompt = last_prompt_blocks(&checkout, "session/prompt");
+    assert_embedded_mentions(&prompt, "the prompt");
+    thread.update(&mut checkout.cx, |thread, cx| thread.send(text.into(), cx));
+    checkout.cx.run_until_parked();
+    let steer = last_prompt_blocks(&checkout, "_session/steering");
+    assert_embedded_mentions(&steer, "the steering message");
+}
+
+#[gpui::test]
+async fn answer_links_after_a_move_open_the_worktree(cx: &mut TestAppContext) {
+    let mut checkout = worktree_checkout(cx).await;
+    let id = start_idle(&mut checkout, Harness::ClaudeCode);
+    checkout.cx.simulate_resize(size(px(1400.), px(900.)));
+    checkout.settle();
+    enter_worktree(&mut checkout, id);
+    initialize_for_opening(&mut checkout);
+    let row = push_answer(&mut checkout, id, "[notes](README.md:1)");
+    click_first_word(&mut checkout, row);
+    assert_worktree_opened(&mut checkout.cx, "README.md");
+}
+
+#[gpui::test]
+async fn code_spans_after_a_move_open_the_worktree(cx: &mut TestAppContext) {
+    let mut checkout = worktree_checkout(cx).await;
+    let id = start_idle(&mut checkout, Harness::ClaudeCode);
+    checkout.cx.simulate_resize(size(px(1400.), px(900.)));
+    checkout.settle();
+    enter_worktree(&mut checkout, id);
+    initialize_for_opening(&mut checkout);
+    let row = push_answer(&mut checkout, id, "`README.md:1` has notes.");
+    click_first_word(&mut checkout, row);
+    assert_worktree_opened(&mut checkout.cx, "README.md");
+}
+
+#[gpui::test]
+async fn tool_rows_after_a_move_open_the_worktree(cx: &mut TestAppContext) {
+    let mut checkout = worktree_checkout(cx).await;
+    let id = start_idle(&mut checkout, Harness::ClaudeCode);
+    checkout.cx.simulate_resize(size(px(1400.), px(900.)));
+    checkout.settle();
+    enter_worktree(&mut checkout, id);
+    initialize_for_opening(&mut checkout);
+    checkout.agent().update(
+        "s",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "read",
+            "title": "Read README.md", "kind": "read", "status": "completed",
+            "locations": [{"path": "README.md", "line": 1}]}),
+    );
+    checkout.agent().update(
+        "s",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "read",
+            "locations": [{"path": "README.md", "line": 1}]}),
+    );
+    checkout.settle();
+    draw_worktree_window(&mut checkout.cx);
+    let selector = checkout
+        .cx
+        .debug_bounds_with_prefix("thread-tool-location-")
+        .into_iter()
+        .map(|(painted, _)| painted)
+        .next()
+        .expect("the tool location is painted");
+    click_painted_named(&mut checkout, &selector);
+    assert_worktree_opened(&mut checkout.cx, "README.md");
+}
+
+#[gpui::test]
+async fn file_cards_after_a_move_open_worktree_files(cx: &mut TestAppContext) {
+    let mut checkout = worktree_checkout(cx).await;
+    let id = start_idle(&mut checkout, Harness::ClaudeCode);
+    checkout.cx.simulate_resize(size(px(1400.), px(900.)));
+    checkout.settle();
+    enter_worktree(&mut checkout, id);
+    initialize_for_opening(&mut checkout);
+    checkout.agent().update(
+        "s",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "sent", "title": "Send",
+            "kind": "other", "status": "completed",
+            "_meta": {"claudeCode": {"toolName": "SendUserFile"}},
+            "rawInput": {"files": ["README.md"]}}),
+    );
+    checkout.settle();
+    click_painted_named(&mut checkout, "tool-sent-file-0");
+    assert_worktree_opened(&mut checkout.cx, "README.md");
+}
+
+async fn paint_worktree_files_strip(cx: &mut TestAppContext) {
+    let mut checkout = worktree_checkout(cx).await;
+    let id = start_idle(&mut checkout, Harness::ClaudeCode);
+    checkout.cx.simulate_resize(size(px(1400.), px(900.)));
+    checkout.settle();
+    enter_worktree(&mut checkout, id);
+    for _ in 0..10 {
+        draw_worktree_window(&mut checkout.cx);
+        if checkout.cx.debug_bounds("thread-edits-header").is_some() {
+            break;
+        }
+        checkout.settle();
+    }
+    let header = checkout
+        .cx
+        .debug_bounds("thread-edits-header")
+        .expect("the changed files header is painted");
+    checkout.cx.simulate_click(
+        header.left_center() + point(px(12.), px(0.)),
+        Modifiers::none(),
+    );
+    checkout.cx.run_until_parked();
+    draw_worktree_window(&mut checkout.cx);
+}
+
+#[test]
+fn changed_files_in_the_activity_bar_omit_the_worktree_path() {
+    let dispatcher = TestDispatcher::new(0);
+    let text_system = WorktreePathTextSystem::default();
+    let recorded = text_system.recorded.clone();
+    let mut cx =
+        TestAppContext::build_with_text_system(dispatcher.clone(), None, Arc::new(text_system));
+    let executor = cx.foreground_executor().clone();
+    executor.block_test(paint_worktree_files_strip(&mut cx));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        cx.background_executor().forbid_parking();
+        cx.quit();
+    });
+    cx.run_until_parked();
+    drop(cx);
+    dispatcher.drain_tasks();
+
+    let drawn = recorded.lock().join("\n");
+    assert!(
+        drawn.contains("README.md") && drawn.contains("wt-check.txt"),
+        "the changed files are listed: {drawn}"
+    );
+    assert!(
+        !drawn.contains("trees/fix-login"),
+        "the changed files are relative to the worktree: {drawn}"
     );
 }

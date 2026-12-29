@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, AnyView, App, Context, DragMoveEvent, Empty, MouseButton, MouseUpEvent, Pixels,
-    Render, SharedString, Window, deferred, px,
+    AnyElement, AnyView, App, Context, DismissEvent, DragMoveEvent, Empty, MouseButton,
+    MouseUpEvent, Pixels, Render, SharedString, Window, deferred, px,
 };
 use ui::{
     CloseButton, CloseButtonSize, ContextMenu, ContextMenuEntry, HighlightedLabel, IconButton,
@@ -667,12 +667,16 @@ impl Inspector {
     ) -> AnyElement {
         let inspector = cx.weak_entity();
         let menu_path = path.to_path_buf();
+        let show_tooltip = self
+            .open_tree_menu
+            .as_ref()
+            .is_none_or(|menu| !menu.is_upgradable());
         right_click_menu::<ContextMenu>(SharedString::from(format!(
             "inspector-tree-row-menu-{}",
             path.display()
         )))
         .trigger(move |menu_open, _, _| {
-            if menu_open {
+            if menu_open || !show_tooltip {
                 content
             } else {
                 content.tooltip(tooltip)
@@ -681,7 +685,22 @@ impl Inspector {
         .maybe_menu(move |window, cx| {
             inspector
                 .update(cx, |this, cx| {
-                    this.tree_row_menu(&menu_path, is_directory, window, cx)
+                    let menu = this.tree_row_menu(&menu_path, is_directory, window, cx);
+                    this.open_tree_menu = Some(menu.downgrade());
+                    let menu_id = menu.entity_id();
+                    cx.subscribe(&menu, move |this, _, _: &DismissEvent, cx| {
+                        if this
+                            .open_tree_menu
+                            .as_ref()
+                            .is_some_and(|open| open.entity_id() == menu_id)
+                        {
+                            this.open_tree_menu = None;
+                            cx.notify();
+                        }
+                    })
+                    .detach();
+                    cx.notify();
+                    menu
                 })
                 .log_err()
         })

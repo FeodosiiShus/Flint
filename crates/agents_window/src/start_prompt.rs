@@ -16,7 +16,6 @@ use ui::{SurfaceKind, prelude::*};
 use crate::{
     AgentsWindow, CheckoutMode, StartSession,
     harness::Harness,
-    repository_root,
     thread::{AgentThread, SlashCommand},
     thread_view::{Completes, Completion, EarlyKey},
 };
@@ -95,15 +94,12 @@ impl StartPrompt {
     fn follow_choices(&mut self, agents_window: Entity<AgentsWindow>, cx: &mut Context<Self>) {
         let agents_window = agents_window.read(cx);
         let harness = agents_window.selected_harness;
-        let project = agents_window
-            .selected_folder
-            .as_deref()
-            .map(|folder| repository_root::repository_of(&agents_window.checkouts, folder));
+        let project = agents_window.selected_folder.clone();
         let root = match agents_window.checkout_mode {
             CheckoutMode::ExistingWorktree => agents_window.selected_worktree.clone(),
             CheckoutMode::Local | CheckoutMode::NewWorktree => None,
         }
-        .or_else(|| agents_window.selected_folder.clone());
+        .or_else(|| project.clone());
         if self.harness == harness && self.project == project && self.root == root {
             return;
         }
@@ -303,18 +299,17 @@ pub(crate) fn with_list(prompt: &Entity<StartPrompt>, card: impl IntoElement) ->
     let bounds_prompt = prompt.downgrade();
     div()
         .relative()
-        .on_children_prepainted(move |bounds, _, cx| {
+        .on_children_prepainted(move |bounds, window, cx| {
             let Some(card_bounds) = bounds.first().copied() else {
                 return;
             };
-            bounds_prompt
-                .update(cx, |prompt, cx| {
-                    if prompt.card_bounds != Some(card_bounds) {
-                        prompt.card_bounds = Some(card_bounds);
-                        cx.notify();
-                    }
-                })
-                .ok();
+            if let Ok(true) = bounds_prompt.update(cx, |prompt, _| {
+                let changed = prompt.card_bounds != Some(card_bounds);
+                prompt.card_bounds = Some(card_bounds);
+                changed
+            }) {
+                window.defer(cx, |window, _| window.refresh());
+            }
         })
         .child(card)
         .child(deferred(prompt.clone()))

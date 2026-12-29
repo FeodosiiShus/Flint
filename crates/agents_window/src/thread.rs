@@ -24,7 +24,7 @@ use agent_client_protocol_schema::v1::{
 use anyhow::{Context as _, Result, anyhow};
 use base64::Engine as _;
 use futures::future::LocalBoxFuture;
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Image, SharedString, Task};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Task};
 use language::LanguageRegistry;
 use markdown::Markdown;
 use serde::{Deserialize, Serialize};
@@ -2213,7 +2213,8 @@ impl AgentThread {
 
     /// Adds images to the next message, as a pasted screenshot goes with the
     /// message in the terminal.
-    pub fn attach_images(&mut self, images: Vec<Arc<Image>>) {
+    #[cfg(test)]
+    pub fn attach_images(&mut self, images: Vec<Arc<gpui::Image>>) {
         if self.may_accept_images() {
             self.pending_images
                 .extend(images.into_iter().map(NamedImage::new));
@@ -2407,7 +2408,7 @@ impl AgentThread {
         let text = message.text.clone();
         let images = message.images.clone();
         let delivery = self.mention_delivery();
-        let directory = self.directory.clone();
+        let directory = self.working_directory().to_path_buf();
         let fs = self.fs.clone();
         cx.background_spawn(async move {
             let mut blocks = mentions::prompt_blocks(&text, &directory, delivery, fs).await;

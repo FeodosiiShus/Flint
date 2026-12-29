@@ -1,7 +1,9 @@
+use std::path::Path;
+
 use git_ui_core::worktree_dialog::{NewWorktreeForm, is_valid_branch_name};
 use gpui::{Entity, Focusable as _, TestAppContext};
 
-use super::{AgentsTest, Fixture};
+use super::{AgentsTest, Fixture, git};
 
 async fn open_new_worktree_through_the_menu(test: &mut AgentsTest) -> Entity<NewWorktreeForm> {
     test.click("agent-checkout");
@@ -92,7 +94,7 @@ async fn starting_without_a_branch_name_marks_the_field_and_focuses_it(cx: &mut 
         .bounds("INPUT_FIELD_ERROR")
         .expect("the branch name field shows its problem");
     let card = test.expect_bounds("agent-new-worktree");
-    let branch_list = test.expect_bounds("new-worktree-branch-list");
+    let branch_list = test.expect_bounds("worktree-branch-list");
     assert!(
         field_error.top() >= card.top() && field_error.bottom() <= card.bottom(),
         "the problem is inside the worktree form"
@@ -111,6 +113,20 @@ async fn starting_without_a_branch_name_marks_the_field_and_focuses_it(cx: &mut 
     );
 
     test.cx.simulate_input("agent");
+    test.cx.run_until_parked();
+    test.cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert_eq!(
+        test.error(),
+        None,
+        "the refused error clears on the first edit"
+    );
+    assert!(
+        test.cx.debug_bounds("start-session-error").is_none(),
+        "the old error does not reappear at the bottom while typing"
+    );
     test.wait("the branch name problem clears", |this, cx| {
         this.worktree_form
             .as_ref()
@@ -144,4 +160,67 @@ async fn a_multi_line_git_error_keeps_its_action_on_the_first_line(cx: &mut Test
         action.center().y < error_bounds.center().y,
         "the error action aligns with the first line instead of the middle of the multi-line message"
     );
+}
+
+#[gpui::test]
+async fn the_start_page_does_not_jump_between_the_first_and_later_frames(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+    test.write_task("Fix the login bug");
+    test.cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    test.cx.run_until_parked();
+    let first = test
+        .cx
+        .debug_bounds("start-session-card")
+        .expect("the card is painted on the first frame");
+
+    test.draw();
+
+    let later = test.expect_bounds("start-session-card");
+    assert!(
+        (later.top() - first.top()).abs() <= gpui::px(1.),
+        "the start page moved from the first frame ({}) to later frames ({})",
+        first.top().as_f32(),
+        later.top().as_f32()
+    );
+}
+
+#[gpui::test]
+async fn a_proposed_branch_that_already_exists_gets_a_suffix(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    git(&fixture.app, &["branch", "fix-the-login-bug"]);
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+    test.write_task("Fix the login bug");
+
+    let form = open_new_worktree_through_the_menu(&mut test).await;
+
+    let proposed = form.read_with(&test.cx, |form, cx| {
+        form.branch_name_editor().read(cx).text(cx)
+    });
+    assert_eq!(proposed, "fix-the-login-bug-2");
+}
+
+#[gpui::test]
+async fn refusing_an_invalid_location_focuses_the_location_field(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+    let form = test.show_form().await;
+    test.name_branch("agent").await;
+    form.update_in(&mut test.cx, |form, window, cx| {
+        form.set_location(Path::new("relative/path"), window, cx)
+    });
+    test.cx.run_until_parked();
+
+    test.click("start-agent-session");
+
+    let focused = test.view.update_in(&mut test.cx, |_, window, cx| {
+        form.read(cx)
+            .location_editor()
+            .focus_handle(cx)
+            .contains_focused(window, cx)
+    });
+    assert!(focused, "a location error focuses the location field");
 }

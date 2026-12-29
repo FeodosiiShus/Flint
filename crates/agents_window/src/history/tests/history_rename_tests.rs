@@ -176,3 +176,30 @@ async fn renaming_a_loaded_session_from_history_tells_its_agent_and_persists(
     let window = restart(window, launcher);
     assert_eq!(window.rows(), ["app", "  The build"]);
 }
+
+#[gpui::test]
+async fn f2_renames_the_selected_history_row(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::Codex, |_, _| false);
+    let mut window = open(app_state, launcher, cx);
+    let id = add_session(
+        &window.view,
+        Harness::Codex,
+        "fix the build",
+        &mut window.cx,
+    );
+    window.press("cmd-shift-h");
+    assert!(window.bounds("agents-history").is_some());
+    window.press("down");
+    window.press("f2");
+    assert!(window.bounds("agent-session-title-editor").is_some());
+    window.type_text("Keyboard name");
+    window.press("enter");
+    assert_eq!(window.bounds("agent-session-title-editor"), None);
+    assert_eq!(
+        history_rename_title(&window, id).as_deref(),
+        Some("Keyboard name")
+    );
+    assert!(window.bounds("agents-history").is_some());
+    assert!(window.bounds(&history_rename_row(id)).is_some());
+}

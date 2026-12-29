@@ -162,7 +162,6 @@ async fn a_squeezed_effort_menu_is_not_left_as_an_ellipsis(cx: &mut TestAppConte
     draw(cx);
     draw(cx);
     let wide_composer = assert_bounds(cx, "thread-composer").size.width;
-    let wide_effort = assert_bounds(cx, "thread-option-effort").size.width;
 
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
     draw(cx);
@@ -183,11 +182,122 @@ async fn a_squeezed_effort_menu_is_not_left_as_an_ellipsis(cx: &mut TestAppConte
         narrow_composer < wide_composer,
         "the changes panel takes room from the composer: {narrow_composer:?} against {wide_composer:?}"
     );
-    if has_bounds(cx, "thread-option-effort") {
-        let effort = assert_bounds(cx, "thread-option-effort").size.width;
-        assert!(
-            effort >= wide_effort,
-            "an effort menu with no room must not shrink to an ellipsis: {effort:?} is narrower than {wide_effort:?}"
-        );
-    }
+    let effort = assert_bounds(cx, "thread-option-effort");
+    assert!(
+        effort.size.width <= px(40.),
+        "the squeezed effort menu is a compact icon, not a cut value: {effort:?}"
+    );
+    assert_trigger_named(cx, "Reasoning", "Default");
+    super::view_tests::open_popover(cx, "thread-option-effort");
+    assert_bounds(cx, "MENU_ITEM-Default");
+}
+
+#[gpui::test]
+async fn effort_compacts_when_fixed_controls_and_context_ring_take_room(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let options = json!([
+        {"id": "model", "name": "Model", "category": "model", "type": "select",
+         "currentValue": "gpt-6-luna",
+         "options": [{"value": "gpt-6-luna", "name": "6 Luna"}, {"value": "gpt-6-astra", "name": "6 Astra"}]},
+        {"id": "reasoning_effort", "name": "Effort", "category": "thought_level",
+         "type": "select", "currentValue": "default",
+         "options": [{"value": "default", "name": "Default"}, {"value": "low", "name": "Low"}]},
+    ]);
+    let launcher = agent(json!([]), options);
+    let (view, cx) = open(Harness::Codex, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(342.), px(700.)));
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.context_percent = Some(50.);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    let effort = assert_bounds(cx, "thread-option-effort");
+    assert!(
+        effort.size.width <= px(40.),
+        "with plus, context ring, send and spacer taking room, effort is compact: {effort:?}"
+    );
+    assert_trigger_named(cx, "Effort", "Default");
+    super::view_tests::open_popover(cx, "thread-option-effort");
+    assert_bounds(cx, "MENU_ITEM-Default");
+}
+
+#[gpui::test]
+async fn a_long_option_name_keeps_its_value_when_the_composer_is_narrow(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let options = json!([
+        {"id": "model", "name": "Model", "category": "model", "type": "select",
+         "currentValue": "gpt-6-luna",
+         "options": [{"value": "gpt-6-luna", "name": "6 Luna"}, {"value": "gpt-6-astra", "name": "6 Astra"}]},
+        {"id": "collaboration_mode", "name": "Collaboration mode", "category": "collaboration_mode",
+         "type": "select", "currentValue": "default",
+         "options": [{"value": "default", "name": "Default"}, {"value": "plan", "name": "Plan"}]},
+    ]);
+    let launcher = agent(json!([]), options);
+    let (_view, cx) = open(Harness::Codex, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(700.)));
+    draw(cx);
+    draw(cx);
+    let wide = assert_bounds(cx, "thread-option-collaboration_mode")
+        .size
+        .width;
+
+    cx.simulate_resize(gpui::size(px(332.), px(700.)));
+    draw(cx);
+    draw(cx);
+    let narrow = assert_bounds(cx, "thread-option-collaboration_mode")
+        .size
+        .width;
+    assert!(
+        narrow <= px(40.) || narrow >= wide,
+        "a long menu is shortened or compacted without cutting its value: {narrow:?} against {wide:?}"
+    );
+    assert_trigger_named(cx, "Collaboration", "Default");
+    super::view_tests::open_popover(cx, "thread-option-collaboration_mode");
+    assert_bounds(cx, "MENU_ITEM-Plan");
+}
+
+#[gpui::test]
+async fn an_option_with_an_id_like_name_still_names_an_ambiguous_value(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let options = json!([
+        {"id": "model", "name": "Model", "category": "model", "type": "select",
+         "currentValue": "opus",
+         "options": [{"value": "opus", "name": "Opus"}, {"value": "haiku", "name": "Haiku"}]},
+        {"id": "ultracode", "name": "ultracode", "category": "model_config", "type": "select",
+         "currentValue": "off",
+         "options": [{"value": "on", "name": "On"}, {"value": "off", "name": "Off"}]},
+    ]);
+    let launcher = agent(json!([]), options);
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    draw(cx);
+    draw(cx);
+    assert_trigger_named(cx, "ultracode", "Off");
+}
+
+#[gpui::test]
+async fn a_start_page_effort_names_a_default_level(cx: &mut TestAppContext) {
+    let app_state = crate::tests::window::init(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/code/app", json!({"main.rs": ""}))
+        .await;
+    let launcher = agent(json!([]), json!([]));
+    let (view, mut cx) =
+        crate::tests::window::open(app_state, vec![PathBuf::from("/code/app")], launcher, cx);
+    cx.run_until_parked();
+    crate::tests::window::choose_harness(&view, Harness::KiroCli, &mut cx);
+    view.update(&mut cx, |this, cx| {
+        this.remembered_efforts
+            .insert(Harness::KiroCli, "Default".into());
+        cx.notify();
+    });
+    crate::tests::window::draw(&mut cx);
+    crate::tests::window::draw(&mut cx);
+    assert_bounds(&mut cx, "start-page-effort-picker");
+    assert_trigger_named(&mut cx, "Effort", "Default");
 }

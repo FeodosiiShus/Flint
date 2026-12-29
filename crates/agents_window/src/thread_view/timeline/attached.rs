@@ -71,7 +71,7 @@ impl Timeline {
         if !tool.has_files() {
             return step;
         }
-        let directory = self.thread.read(cx).directory.clone();
+        let directory = self.thread.read(cx).working_directory().to_path_buf();
         let files = file_cards::resolved(
             tool.files
                 .iter()
@@ -106,7 +106,7 @@ impl Timeline {
             .borrow_mut()
             .entry(markdown)
             .or_default()
-            .update(text, thread.answer_files(index), &thread.directory)
+            .update(text, thread.answer_files(index), thread.working_directory())
     }
 
     fn file_cards(

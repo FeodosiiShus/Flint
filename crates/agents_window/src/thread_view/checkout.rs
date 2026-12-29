@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use gpui::{App, Context, SharedString};
+use gpui::{App, AppContext as _, Context, SharedString};
 
 use super::ThreadView;
 use crate::{inspector::Folder, thread::working_folder::WorkingFolder};
@@ -15,21 +15,59 @@ impl ThreadView {
         working: Option<WorkingFolder>,
         cx: &mut Context<Self>,
     ) {
+        let folder = working.as_ref().map(|working| working.folder.clone());
+        self.thread
+            .update(cx, |thread, cx| thread.set_working_folder(folder, cx));
         self.composer_area.update(cx, |composer_area, cx| {
             composer_area.set_working_folder(working, cx);
         });
-        if let Some(inspector) = &self.inspector {
-            inspector.update(cx, |_, cx| cx.notify());
+        self.timeline.update(cx, |_, cx| cx.notify());
+        self.sync_inspector(cx);
+    }
+
+    fn sync_inspector(&self, cx: &mut Context<Self>) {
+        let Some(inspector) = self.inspector.clone() else {
+            return;
+        };
+        let synced = cx
+            .with_window(cx.entity_id(), |window, cx| {
+                inspector.update(cx, |inspector, cx| {
+                    inspector.sync_working_folder(window, cx);
+                });
+            })
+            .is_some();
+        if synced {
+            return;
         }
+        let view = cx.weak_entity();
+        cx.defer(move |cx| {
+            view.update(cx, |view, cx| {
+                let Some(inspector) = view.inspector.clone() else {
+                    return;
+                };
+                cx.with_window(cx.entity_id(), |window, cx| {
+                    inspector.update(cx, |inspector, cx| {
+                        inspector.sync_working_folder(window, cx);
+                    });
+                })
+                .is_some();
+            })
+            .ok();
+        });
+    }
+
+    pub(crate) fn open_project(&self, cx: &App) -> PathBuf {
+        let session_folder = self.thread.read(cx).directory.clone();
+        self.composer_area
+            .read(cx)
+            .working_folder()
+            .map_or_else(|| session_folder, |working| working.folder.clone())
     }
 
     pub(crate) fn inspector_folder(&mut self, cx: &App) -> (PathBuf, Option<Folder>) {
-        let session_folder = self.thread.read(cx).directory.clone();
-        let directory = self
-            .composer_area
-            .read(cx)
-            .working_folder()
-            .map_or_else(|| session_folder.clone(), |working| working.folder.clone());
+        let thread = self.thread.read(cx);
+        let session_folder = thread.directory.clone();
+        let directory = thread.working_directory().to_path_buf();
         let folder = if directory == session_folder {
             self.folder.take()
         } else {
