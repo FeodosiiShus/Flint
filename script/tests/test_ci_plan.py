@@ -581,6 +581,24 @@ class ShardTest(PlanTest):
         self.assertGreater(len(engine), 1)
 
 
+class RunnerTest(unittest.TestCase):
+    """The arithmetic in the comment of FULL_RUN_SLOTS."""
+
+    # Every job of run-checks.yml that is not a shard of the tests.
+    OTHER_JOBS = len({ci_plan.SHARED_JOBS.get(job, job) for job in ci_plan.JOBS})
+
+    def test_six_full_runs_and_more_work_at_once(self):
+        self.assertGreaterEqual(ci_plan.FULL_RUN_SLOTS, 6)
+
+    def test_the_tests_of_every_place_and_of_a_train_leave_runners_for_the_short_jobs(self):
+        shards = (ci_plan.FULL_RUN_SLOTS + 1) * ci_plan.MAXIMUM_SHARDS_WHEN_BUSY
+        # The other jobs of the run that began last and of a train.
+        self.assertLessEqual(shards + 2 * self.OTHER_JOBS, ci_plan.RUNNERS)
+
+    def test_a_run_alone_fits(self):
+        self.assertLessEqual(ci_plan.MAXIMUM_SHARDS + self.OTHER_JOBS, ci_plan.RUNNERS)
+
+
 class LoadTest(unittest.TestCase):
     ALONE = f"maximum-shards={ci_plan.MAXIMUM_SHARDS}"
     BUSY = f"maximum-shards={ci_plan.MAXIMUM_SHARDS_WHEN_BUSY}"
