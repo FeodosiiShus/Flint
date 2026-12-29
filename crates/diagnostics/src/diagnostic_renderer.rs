@@ -515,7 +515,7 @@ mod tests {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
 
             let related = grouped("related", DiagnosticSeverity::WARNING, false);
-            assert!(blocks_for(&[(0, related.clone())], cx).is_empty());
+            assert!(blocks_for(&[(0, related)], cx).is_empty());
 
             let group = [
                 (5, grouped("before", DiagnosticSeverity::WARNING, false)),
