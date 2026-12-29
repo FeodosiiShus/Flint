@@ -5,9 +5,9 @@ use futures::StreamExt;
 use gpui::{
     AppContext as _, Entity, EntityId, TestAppContext, VisualContext as _, VisualTestContext,
 };
-use language::{Capability, FakeLspAdapter, Point, rust_lang};
+use language::{Buffer, Capability, FakeLspAdapter, Point, rust_lang};
 use multi_buffer::{MultiBuffer, MultiBufferOffset, PathKey};
-use project::{Project, ProjectPath};
+use project::{Project, ProjectPath, ProjectTransaction};
 use serde_json::json;
 use util::rel_path::rel_path;
 use workspace::{CloseActiveItem, MultiWorkspace, Workspace};
@@ -200,6 +200,32 @@ async fn rename_total_to_grand_total_in(fixture: &mut RenameFixture, editor: &En
         .await
         .expect("the server answers the rename request");
     rename_task.await.expect("the rename succeeds");
+    fixture.cx.run_until_parked();
+}
+
+fn register_rename_without_popup(
+    fixture: &mut RenameFixture,
+    project: &Entity<Project>,
+    editor: &Entity<Editor>,
+    renames: [(&Entity<Buffer>, usize); 2],
+) {
+    let mut transaction = ProjectTransaction::default();
+    for (buffer, start) in renames {
+        let edit = buffer.update(&mut fixture.cx, |buffer, cx| {
+            buffer.finalize_last_transaction();
+            buffer.start_transaction();
+            buffer.edit([(start..start + 5, "grandTotal")], None, cx);
+            let id = buffer.end_transaction(cx).expect("the edit is recorded");
+            buffer
+                .get_transaction(id)
+                .cloned()
+                .expect("the edit is in the history")
+        });
+        transaction.0.insert(buffer.clone(), edit);
+    }
+    editor.update(&mut fixture.cx, |editor, cx| {
+        crate::project_transaction_undo::register(&transaction, project, Some(editor.buffer()), cx);
+    });
     fixture.cx.run_until_parked();
 }
 
@@ -433,29 +459,12 @@ async fn undo_and_redo_in_multibuffer_follow_multibuffer_history_order(cx: &mut 
                 editor
             });
     fixture.cx.focus(&multibuffer_editor);
-    let mut transaction = project::ProjectTransaction::default();
-    for (buffer, start) in [(&cart_buffer, 3), (&discount_buffer, 23)] {
-        let edit = buffer.update(&mut fixture.cx, |buffer, cx| {
-            buffer.finalize_last_transaction();
-            buffer.start_transaction();
-            buffer.edit([(start..start + 5, "grandTotal")], None, cx);
-            let id = buffer.end_transaction(cx).expect("the edit is recorded");
-            buffer
-                .get_transaction(id)
-                .cloned()
-                .expect("the edit is in the history")
-        });
-        transaction.0.insert(buffer.clone(), edit);
-    }
-    multibuffer_editor.update(&mut fixture.cx, |editor, cx| {
-        crate::project_transaction_undo::register(
-            &transaction,
-            &project,
-            Some(editor.buffer()),
-            cx,
-        );
-    });
-    fixture.cx.run_until_parked();
+    register_rename_without_popup(
+        &mut fixture,
+        &project,
+        &multibuffer_editor,
+        [(&cart_buffer, 3), (&discount_buffer, 23)],
+    );
     assert_eq!(
         cart_buffer.read_with(&fixture.cx, |buffer, _| buffer.text()),
         CART_AFTER,
