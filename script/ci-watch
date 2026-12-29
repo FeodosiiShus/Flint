@@ -70,8 +70,6 @@ PASSED_TEST = re.compile(r"^\s*PASS \[")
 ERROR_LINE = re.compile(r"^\s*error(\[|:)|^\s*FAIL \[|^Diff in |\bFAILED\b|panicked at|^##\[error\]")
 
 
-
-
 class State(enum.Enum):
     WAITING = "waiting"
     PASSED = "passed"

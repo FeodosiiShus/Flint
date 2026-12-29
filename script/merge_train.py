@@ -38,7 +38,9 @@ TREE_LENGTH = 12
 MINIMUM_POLL_SECONDS = 60
 SECONDS_PER_MEMBER = 20
 MAXIMUM_FAILURES = 3
-HISTORY_STEP = 500
+# How far back a shallow checkout fetches main and the heads. Without a depth it would get the whole
+# history of the upstream project below the branch point.
+HISTORY_STEP = 1000
 # Every job and every waiter makes the same commits.
 IDENTITY = {
     f"GIT_{role}_{key}": value
@@ -88,17 +90,28 @@ def fetch(*references):
     git("fetch", "--quiet", "--no-tags", "origin", *references)
 
 
+def is_shallow():
+    return git("rev-parse", "--is-shallow-repository").stdout.strip() == "true"
+
+
+def has_history(main, head):
+    return git("merge-base", main, head, check=False).returncode == 0
+
+
 def ensure(main, pulls=()):
     """Have a commit of main and the heads of pull requests, as (number, head), with enough history
     to merge them."""
-    missing = [f"refs/pull/{number}/head" for number, head in pulls if not has(head)]
-    if not has(main):
-        missing.append(main)
-    if missing:
-        fetch(*missing)
+    references = [f"refs/pull/{number}/head" for number, head in pulls if not has(head)]
+    if not references and has(main) and all(has_history(main, head) for _, head in pulls):
+        return
+    if is_shallow():
+        # Without the files of the history: git fetches the few that a merge reads.
+        fetch(f"--depth={HISTORY_STEP}", "--filter=blob:none", main, *references)
+    else:
+        fetch(*references, *([] if has(main) else [main]))
     for _, head in pulls:
         for _ in range(MAXIMUM_FAILURES * 2):
-            if git("merge-base", main, head, check=False).returncode == 0:
+            if has_history(main, head):
                 break
             fetch(f"--deepen={HISTORY_STEP}", main, head)
 

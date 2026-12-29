@@ -446,5 +446,50 @@ class TrainTest(unittest.TestCase):
         self.assertIs(result, ci_watch.Merge.DONE)
 
 
+class ShallowCloneTest(unittest.TestCase):
+    """The checkout of a job has almost no history."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.origin = Path(temporary.name, "origin")
+        self.clone = Path(temporary.name, "clone")
+        self.origin.mkdir()
+        self.github = FakeGitHub(self.origin)
+        for key in ("uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"):
+            self.github.git("config", key, "true")
+        for index in range(4):
+            self.github.commit("main", {"old": f"{index}\n"})
+        self.head = self.github.commit("topic", {"changed": "by the branch\n"})
+        self.github.git("update-ref", "refs/pull/1/head", self.head)
+        for index in range(8):
+            self.main = self.github.commit("main", {"new": f"{index}\n"})
+        url = self.origin.as_uri()
+        self.github.git("clone", "--quiet", "--depth=1", "--branch=main", url, str(self.clone))
+
+    def merge(self):
+        merged, _ = merge_train.merge_commit(self.head, self.main)
+        tree = merge_train.tree_of(merged)
+        output = contextlib.redirect_stdout(io.StringIO())
+        with mock.patch.object(merge_train, "DIRECTORY", self.clone), output:
+            merge_train.check_out_train(self.main, f"1@{self.head}@{tree[:12]}")
+
+    def test_an_old_branch_is_merged_without_the_files_of_the_history(self):
+        with mock.patch.object(merge_train, "DIRECTORY", self.origin):
+            self.merge()
+        self.assertEqual(Path(self.clone, "changed").read_text(), "by the branch\n")
+        self.assertEqual(Path(self.clone, "new").read_text(), "7\n")
+        config = Path(self.clone, ".git", "config").read_text()
+        self.assertIn("partialclonefilter = blob:none", config)
+
+    def test_fetches_more_when_the_branch_starts_below_the_first_depth(self):
+        with (
+            mock.patch.object(merge_train, "HISTORY_STEP", 2),
+            mock.patch.object(merge_train, "DIRECTORY", self.origin),
+        ):
+            self.merge()
+        self.assertEqual(Path(self.clone, "changed").read_text(), "by the branch\n")
+
+
 if __name__ == "__main__":
     unittest.main()
