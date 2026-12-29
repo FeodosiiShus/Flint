@@ -2,7 +2,6 @@ name: Performance
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
   workflow_dispatch:
 
 permissions:
@@ -19,7 +18,6 @@ defaults:
 jobs:
   plan:
     name: Plan
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -315,9 +313,7 @@ jobs:
       - memory
       - editor
       - agents_and_window
-    if: >-
-      always() && github.event_name == 'pull_request' && !github.event.pull_request.draft
-      && needs.plan.result == 'success'
+    if: always() && github.event_name == 'pull_request' && needs.plan.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -366,7 +362,7 @@ jobs:
       - memory
       - editor
       - agents_and_window
-    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (!cancelled() || contains(needs.*.result, 'failure')) }}
+    if: ${{ !cancelled() || contains(needs.*.result, 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

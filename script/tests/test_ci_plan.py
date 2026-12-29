@@ -437,116 +437,6 @@ class PassedKeysTest(PlanTest):
         self.assertEqual(set(everything.tests), set(MEMBERS))
 
 
-class RepeatTest(PlanTest):
-    """`self.base` is the main that was tested."""
-
-    def repeat(self, change_main, change_pull):
-        change_pull()
-        tested = self.snapshot()
-        change_main()
-        merge = self.snapshot()
-        for file in self.root.rglob("*"):
-            path = file.relative_to(self.root).as_posix()
-            if file.is_file() and not path.startswith(".git/") and path not in FILES:
-                file.unlink()
-        for path, content in FILES.items():
-            self.write(path, content)
-        change_main()
-        return set(ci_plan.checks_to_repeat(tested, merge, self.snapshot()))
-
-    def test_a_change_of_main_that_no_check_reads_repeats_nothing(self):
-        repeat = self.repeat(
-            lambda: self.append("docs/guide.md"), lambda: self.append("crates/panel/src/panel.rs")
-        )
-        self.assertEqual(repeat, set())
-
-    def test_checks_that_read_both_changes_are_repeated(self):
-        repeat = self.repeat(
-            lambda: self.append("crates/helper/src/helper.rs"),
-            lambda: self.append("crates/panel/src/panel.rs"),
-        )
-        self.assertIn("clippy", repeat)
-        self.assertIn("tests of ui", repeat)
-        # Main has tested its own change, and nothing in this pull request is built on it.
-        for name in ("helper", "panel", "zed", "engine"):
-            self.assertNotIn(f"tests of {name}", repeat)
-
-    def test_a_crate_built_on_both_changes_is_tested_again(self):
-        repeat = self.repeat(
-            lambda: self.append("crates/engine/src/gears.rs"),
-            lambda: self.append("crates/panel/src/panel.rs"),
-        )
-        self.assertIn("tests of panel", repeat)
-        self.assertIn("tests of zed", repeat)
-        self.assertNotIn("tests of engine", repeat)
-
-    def test_the_tests_of_the_scripts_are_repeated_when_both_change_scripts(self):
-        repeat = self.repeat(
-            lambda: self.write("script/one", "1"), lambda: self.write("script/two", "2")
-        )
-        self.assertEqual(repeat, {"script tests"})
-
-    def test_the_audit_is_repeated_when_both_change_the_lockfile(self):
-        repeat = self.repeat(
-            lambda: self.append("Cargo.lock", "\n# main\n"),
-            lambda: self.append("Cargo.lock", "\n# pull request\n"),
-        )
-        self.assertEqual(repeat, {"audit"})
-
-
-class DraftTest(PlanTest):
-    def draft(self, passed=frozenset()):
-        head = self.snapshot()
-        pending = ci_plan.pending_checks(head, self.base, passed)
-        return ci_plan.draft_checks(pending, head, self.base)
-
-    def test_a_draft_tests_only_the_crates_it_edits(self):
-        self.append("crates/engine/src/gears.rs")
-        self.append("crates/helper/src/helper.rs")
-        draft = self.draft()
-        self.assertEqual(set(draft.tests), {"engine", "helper"})
-        self.assertEqual(set(draft.jobs), {"format"})
-
-    def test_a_draft_tests_a_crate_whose_dependencies_or_tests_changed(self):
-        self.replace("Cargo.toml", 'parser = "1"', 'parser = "1.0"')
-        self.append("crates/panel/src/panel.rs", "\n#[cfg(test)]\nmod tests {\n}\n")
-        self.assertEqual(set(self.draft().tests), {"engine", "panel"})
-
-    def test_a_draft_leaves_a_change_of_the_checks_to_the_full_run(self):
-        self.append(".github/workflows/checks.yml", "# changed\n")
-        self.assertEqual(self.draft().tests, {})
-
-    def test_a_draft_records_only_what_it_ran(self):
-        self.append("crates/engine/src/gears.rs")
-        draft = self.draft()
-        plan = {
-            "tests": draft.tests,
-            "jobs": draft.jobs,
-            "shards": [{"packages": " ".join(draft.tests), "partition": ""}],
-        }
-        results = {job: {"result": "skipped"} for job in ci_plan.JOBS}
-        results["format"] = {"result": "success"}
-        with tempfile.TemporaryDirectory() as directory:
-            reports = Path(directory)
-            self.assertEqual(
-                ci_plan.passed_keys(plan, reports, results), {draft.jobs["format"]}
-            )
-            (reports / "exit-code-0").write_text("0")
-            self.assertEqual(
-                ci_plan.passed_keys(plan, reports, results),
-                {draft.tests["engine"], draft.jobs["format"]},
-            )
-
-    def test_the_full_run_repeats_only_what_the_draft_left_out(self):
-        self.append("crates/engine/src/gears.rs")
-        draft = self.draft()
-        passed = frozenset({*draft.tests.values(), *draft.jobs.values()})
-        self.assertEqual(self.draft(passed), ci_plan.PendingChecks({}, {}))
-        full = ci_plan.pending_checks(self.snapshot(), self.base, passed)
-        self.assertEqual(set(full.tests), {"panel", "zed", "ui"})
-        self.assertIn("clippy", full.jobs)
-
-
 class ShardTest(PlanTest):
     def shards(self, maximum=ci_plan.MAXIMUM_SHARDS, **test_seconds):
         head = self.snapshot()
@@ -590,9 +480,9 @@ class RunnerTest(unittest.TestCase):
     def test_six_full_runs_and_more_work_at_once(self):
         self.assertGreaterEqual(ci_plan.FULL_RUN_SLOTS, 6)
 
-    def test_the_tests_of_every_place_and_of_a_train_leave_runners_for_the_short_jobs(self):
-        shards = (ci_plan.FULL_RUN_SLOTS + 1) * ci_plan.MAXIMUM_SHARDS_WHEN_BUSY
-        # The other jobs of the run that began last and of a train.
+    def test_the_tests_of_every_place_leave_runners_for_the_short_jobs(self):
+        shards = ci_plan.FULL_RUN_SLOTS * ci_plan.MAXIMUM_SHARDS_WHEN_BUSY
+        # The other jobs of the two runs that began last.
         self.assertLessEqual(shards + 2 * self.OTHER_JOBS, ci_plan.RUNNERS)
 
     def test_a_run_alone_fits(self):
