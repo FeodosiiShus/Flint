@@ -20,7 +20,7 @@ use gpui::{
     App, ClipboardItem, Context, ElementId, MouseButton, ObjectFit, RenderImage, RenderOnce, Size,
     StyledImage as _, Subscription, Task, WeakEntity, Window, img,
 };
-use preview::{Preview, data_bytes, preview_of};
+use preview::{MAX_THUMBNAIL_BYTES, Preview, data_bytes, preview_of};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd, TextMergeStream};
 use ui::{ContextMenu, GLASS_RADIUS_MEDIUM, ListItem, Tooltip, prelude::*, right_click_menu};
 use util::ResultExt as _;
