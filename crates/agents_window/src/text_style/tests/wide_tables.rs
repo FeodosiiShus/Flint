@@ -190,3 +190,19 @@ fn narrow_prose_table_wraps_into_the_column(cx: &mut TestAppContext) {
         "the description wraps instead of being cut off: {last_row:?}"
     );
 }
+
+#[gpui::test]
+fn a_long_identifier_stays_on_one_line_in_a_narrow_column(cx: &mut TestAppContext) {
+    let source = "| Code | Description |\n\
+                  | --- | --- |\n\
+                  | `calculate_the_total_value_of_the_customer_account` | Computes it |\n\n\
+                  After the table.";
+    let markdown = answer(cx, source);
+    let view = show_table_answer(markdown, NARROW_ANSWER_WIDTH, cx);
+
+    let row = selector_bounds(view, "markdown_table_cell_0_0");
+    assert!(
+        row.size.height < px(50.),
+        "the long identifier stays on one line: {row:?}"
+    );
+}
