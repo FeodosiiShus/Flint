@@ -41,8 +41,6 @@ use self::refs_state::RefsState;
 use crate::notifications::show_error_toast;
 use crate::worktree_service::RemoteBranchName;
 
-#[cfg(test)]
-mod deep_tests;
 mod form_render;
 mod refs_state;
 
@@ -2585,6 +2583,7 @@ mod tests {
             "feature/.hidden",
             "topic.lock",
             "feature/x.lock/y",
+            "HEAD",
         ] {
             assert!(!is_valid_branch_name(invalid), "{invalid:?} is invalid");
         }
@@ -2794,6 +2793,13 @@ mod tests {
         );
         assert_eq!(new_branch.upstream(), None);
         assert_eq!(
+            new_branch.branch_target(),
+            NewWorktreeBranchTarget::RemoteBranch {
+                remote_name: "origin".to_string(),
+                branch_name: "main".to_string(),
+            }
+        );
+        assert_eq!(
             new_branch
                 .remote_to_fetch()
                 .map(RemoteBranchName::display_name),
@@ -2931,6 +2937,7 @@ mod tests {
             "日本語",
             "🚀-launch",
             "a\u{a0}b",
+            "a\u{85}b",
             "a'b",
             "a\"b",
             "a#b",
@@ -3080,6 +3087,7 @@ mod tests {
             (":", Some("The folder name cannot contain /, \\ or :")),
             ("../x", Some("The folder name cannot contain /, \\ or :")),
             ("...", None),
+            ("a..b", None),
             (".hidden", None),
             ("-dash", None),
             ("мой проект", None),
@@ -3140,6 +3148,7 @@ mod tests {
             (path!("/.."), PathBuf::from(path!("/"))),
             (path!("/a/b/../../.."), PathBuf::from(path!("/"))),
             (path!("/a/./b/"), PathBuf::from(path!("/a/b"))),
+            (path!("/a//b/"), PathBuf::from(path!("/a/b"))),
             (path!("/a/b/."), PathBuf::from(path!("/a/b"))),
             (path!("/a b/c"), PathBuf::from(path!("/a b/c"))),
             (path!("/ünï/мой/🚀"), PathBuf::from(path!("/ünï/мой/🚀"))),
@@ -3172,6 +3181,7 @@ mod tests {
             "trees/x",
             "ветка",
             "~~",
+            "~ /x",
         ] {
             assert_eq!(
                 resolve_location(relative),
@@ -3982,6 +3992,14 @@ mod tests {
         assert_eq!(
             branch_problem_for(&checkout_choice(Some(&busy)), &refs).as_deref(),
             Some("topic is checked out in /work/trees/topic")
+        );
+        let current = BranchEntry {
+            is_head: true,
+            ..local_entry("main")
+        };
+        assert_eq!(
+            branch_problem_for(&checkout_choice(Some(&current)), &refs).as_deref(),
+            Some("main is checked out in this worktree")
         );
         let remote = remote_entry("origin/review");
         assert_eq!(
