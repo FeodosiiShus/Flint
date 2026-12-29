@@ -904,32 +904,46 @@ async fn the_in_out_prices_stay_in_the_hub_at_a_narrow_width(cx: &mut TestAppCon
     let cli = HubCli::new(Some(listing));
     let (_view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
     run_command("/model", cx);
-    cx.simulate_resize(gpui::size(px(440.), px(800.)));
-    draw_next_frames(cx);
+    for width in [360., 440., 517.] {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        draw_next_frames(cx);
 
-    let hub = cx.debug_bounds("model-hub").expect("the card is drawn");
-    let prices = cx.update(|window, cx| {
-        let scale = f64::from(window.scale_factor());
-        window
-            .read_accessibility_tree(cx)
-            .into_iter()
-            .filter_map(|node| {
-                let text = node.value()?;
-                let bounds = node.bounds()?;
-                (text.starts_with('$') && text.contains(" / $")).then(|| {
-                    (
+        let row = cx
+            .debug_bounds("model-hub-model-opencode-go/minimax-m3.1-flash")
+            .expect("the model row is drawn");
+        let (price, name_width) = cx.update(|window, cx| {
+            let scale = f64::from(window.scale_factor());
+            let mut price = None;
+            let mut name_width = None;
+            for node in window.read_accessibility_tree(cx) {
+                let Some(text) = node.value() else {
+                    continue;
+                };
+                let Some(bounds) = node.bounds() else {
+                    continue;
+                };
+                if text == "MiniMax M3.1 Flash" {
+                    name_width = Some(px(((bounds.x1 - bounds.x0) / scale) as f32));
+                }
+                if text.starts_with('$') && text.contains(" / $") {
+                    price = Some((
                         px((bounds.x0 / scale) as f32),
                         px((bounds.x1 / scale) as f32),
-                    )
-                })
-            })
-            .collect::<Vec<_>>()
-    });
-    assert!(!prices.is_empty(), "the model row shows its price");
-    for (left, right) in prices {
+                    ));
+                }
+            }
+            (price, name_width)
+        });
+        let (price_left, price_right) = price.expect("the model row shows its price");
+        let name_width = name_width.expect("the model row shows its name");
+        let content_right = row.right() - px(8.);
         assert!(
-            left >= hub.left() && right <= hub.right() && right <= px(440.),
-            "the price is cut off: {left:?}..{right:?} in {hub:?}"
+            price_left >= row.left() + px(8.) && price_right <= content_right,
+            "the price is cut off at {width}: {price_left:?}..{price_right:?} in {row:?}"
+        );
+        assert!(
+            name_width >= px(96.),
+            "the name is not recognisable at {width}: {name_width:?}"
         );
     }
 }
