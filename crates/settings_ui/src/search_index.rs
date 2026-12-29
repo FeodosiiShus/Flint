@@ -3,7 +3,7 @@ use fuzzy::StringMatchCandidate;
 const LANGUAGE_SETTINGS_PREFIX: &str = "languages.$(language).";
 
 fn is_word_separator(character: char) -> bool {
-    character.is_whitespace() || matches!(character, '_' | '.' | '-')
+    character.is_whitespace() || matches!(character, '/' | '_' | '.' | '-')
 }
 
 fn is_edge_punctuation(character: char) -> bool {

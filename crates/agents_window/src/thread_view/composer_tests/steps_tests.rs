@@ -100,6 +100,13 @@ async fn a_one_line_thought_does_not_unfold_a_second_copy_of_its_preview(cx: &mu
                 2,
             ),
             spoken_thought("2**10", 2),
+            spoken_thought("Run **cargo test** now", 2),
+            spoken_thought("Run `cargo test` now", 2),
+            spoken_thought("## Title", 2),
+            spoken_thought("[the spec](https://example.com/spec)", 2),
+            spoken_thought("![diagram](https://example.com/diagram.png)", 2),
+            spoken_thought("Run `a * b` now", 2),
+            spoken_thought("Run `cargo", 2),
         ],
     );
     draw(cx);
@@ -142,6 +149,20 @@ async fn a_one_line_thought_does_not_unfold_a_second_copy_of_its_preview(cx: &mu
     draw(cx);
     assert_bounds(cx, "thread-thought-preview-3");
     assert_bounds(cx, "thread-thought-body-3");
+
+    for index in 4..=6 {
+        click_at(cx, &format!("thread-thought-{index}"));
+        draw(cx);
+        assert!(
+            !has_bounds(cx, &format!("thread-thought-body-{index}")),
+            "thought {index} repeats its preview"
+        );
+    }
+    for index in 7..=10 {
+        click_at(cx, &format!("thread-thought-{index}"));
+        draw(cx);
+        assert_bounds(cx, &format!("thread-thought-body-{index}"));
+    }
 }
 
 #[gpui::test]

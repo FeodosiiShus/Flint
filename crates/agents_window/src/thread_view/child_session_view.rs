@@ -1293,8 +1293,11 @@ fn render_child_thought(
     cx: &App,
 ) -> AnyElement {
     let selector = format!("thread-child-said-{id}-Thought({place})");
-    let preview = thought_preview(thought).unwrap_or_else(|| "Thought".into());
-    let repeats = thought_body_repeats_preview(thought);
+    let preview = thought_preview(thought);
+    let repeats = preview
+        .as_deref()
+        .is_some_and(|preview| thought_body_repeats_preview(thought, preview));
+    let preview = preview.unwrap_or_else(|| "Thought".into());
     let row = h_flex()
         .w_full()
         .min_w_0()

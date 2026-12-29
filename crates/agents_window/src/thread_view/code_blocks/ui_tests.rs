@@ -617,6 +617,47 @@ async fn a_code_block_at_the_start_of_an_answer_copies_only_its_code(cx: &mut Te
 }
 
 #[gpui::test]
+async fn an_answer_starting_with_a_quoted_or_listed_code_block_copies_its_code(
+    cx: &mut TestAppContext,
+) {
+    let cases = [
+        ("> ```ts\n> quoted()\n> ```\n\nAfter quoted.", "quoted()"),
+        ("- ```ts\n  listed()\n  ```\n\nAfter listed.", "listed()"),
+        (
+            "1. ```ts\n   ordered()\n   ```\n\nAfter ordered.",
+            "ordered()",
+        ),
+        (
+            "> - ```ts\n>   nested()\n>   ```\n\nAfter nested.",
+            "nested()",
+        ),
+    ];
+    let (view, cx) = open_answer(cx);
+    for (source, _) in cases {
+        push_answer(&view, source, cx);
+    }
+    draw(cx);
+
+    assert!(
+        cx.debug_bounds_with_prefix("copy-answer-").is_empty(),
+        "no answer-level copy button covers a quoted or listed code block"
+    );
+    let blocks = code_blocks(cx);
+    assert_eq!(blocks.len(), cases.len(), "all code blocks are shown");
+    for (index, (_, code)) in cases.iter().enumerate() {
+        hover_block(cx, blocks[index]);
+        let button = code_copy_button(cx, blocks[index]);
+        click_position(cx, button.center());
+        let copied = clipboard_text(cx).expect("the code is copied");
+        assert!(copied.contains(code), "{copied:?} contains {code:?}");
+        assert!(
+            !copied.contains("After"),
+            "{copied:?} is not the whole answer"
+        );
+    }
+}
+
+#[gpui::test]
 async fn an_answer_starting_with_text_keeps_its_answer_copy_button(cx: &mut TestAppContext) {
     let source = "Here is the explanation.\n\n```ts\nconst item = 1;\n```";
     let (view, cx) = open_answer(cx);

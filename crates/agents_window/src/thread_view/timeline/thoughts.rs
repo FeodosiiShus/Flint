@@ -52,9 +52,11 @@ impl Timeline {
                 .color(Color::Muted)
                 .into_any_element()
         };
-        let repeats = thought_body_repeats_preview(text);
-        let wraps = opened && repeats;
         let preview = thought_preview(text);
+        let repeats = opened
+            && preview
+                .as_deref()
+                .is_some_and(|preview| thought_body_repeats_preview(text, preview));
         let label = match preview {
             Some(preview) => div()
                 .debug_selector(move || format!("thread-thought-preview-{index}"))
@@ -62,7 +64,7 @@ impl Timeline {
                     Label::new(preview)
                         .size(LabelSize::Default)
                         .color(Color::Muted)
-                        .when(!wraps, |label| label.truncate()),
+                        .when(!repeats, |label| label.truncate()),
                 ),
             None => div().child(
                 Label::new("Thought".to_string())

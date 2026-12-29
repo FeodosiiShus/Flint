@@ -458,6 +458,7 @@ fn settings_window_search_handles_symbols_and_language_placeholder(cx: &mut Test
         ("C++", "Format On Save", false),
         ("C#", "C#", true),
         ("C#", "C++", false),
+        ("emacs modeline", "Vim/Emacs Modeline Support", true),
         ("language", "Format On Save", false),
         ("language", "Soft Wrap", false),
     ] {

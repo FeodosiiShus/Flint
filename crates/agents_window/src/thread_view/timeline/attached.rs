@@ -121,36 +121,87 @@ impl Timeline {
 }
 
 fn starts_with_code_block(source: &str) -> bool {
-    for line in source.split('\n') {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        let mut columns = 0usize;
-        let mut index = 0usize;
-        for byte in line.bytes() {
-            match byte {
-                b' ' => columns += 1,
-                b'\t' => columns += 4 - columns % 4,
-                _ => break,
+    'lines: for raw_line in source.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let mut rest = line;
+        loop {
+            let (columns, index) = leading_indentation(rest);
+            let content = &rest[index..];
+            if content.is_empty() {
+                continue 'lines;
             }
-            index += 1;
+            if columns >= 4 {
+                return true;
+            }
+            if let Some(after) = content.strip_prefix('>') {
+                rest = strip_one_space_or_tab(after);
+                continue;
+            }
+            if let Some(after) = strip_list_marker(content) {
+                rest = after;
+                continue;
+            }
+            return is_fence_start(content);
         }
-        let rest = &line[index..];
-        if rest.is_empty() {
-            continue;
-        }
-        if columns >= 4 {
-            return true;
-        }
-        let Some(fence) = rest.bytes().next() else {
-            return false;
-        };
-        if !matches!(fence, b'`' | b'~') {
-            return false;
-        }
-        let count = rest.bytes().take_while(|byte| *byte == fence).count();
-        if count < 3 {
-            return false;
-        }
-        return fence != b'`' || !rest[count..].contains('`');
     }
     false
+}
+
+fn leading_indentation(line: &str) -> (usize, usize) {
+    let mut columns = 0usize;
+    let mut index = 0usize;
+    for byte in line.bytes() {
+        match byte {
+            b' ' => columns += 1,
+            b'\t' => columns += 4 - columns % 4,
+            _ => break,
+        }
+        index += 1;
+    }
+    (columns, index)
+}
+
+fn strip_one_space_or_tab(text: &str) -> &str {
+    match text.as_bytes().first().copied() {
+        Some(b' ' | b'\t') => &text[1..],
+        _ => text,
+    }
+}
+
+fn strip_list_marker(content: &str) -> Option<&str> {
+    let bytes = content.as_bytes();
+    let marker_len = match bytes.first().copied()? {
+        b'-' | b'+' | b'*' => 1,
+        b'0'..=b'9' => {
+            let digits = bytes
+                .iter()
+                .take_while(|byte| byte.is_ascii_digit())
+                .count();
+            if digits > 9 {
+                return None;
+            }
+            if !matches!(bytes.get(digits).copied(), Some(b'.' | b')')) {
+                return None;
+            }
+            digits + 1
+        }
+        _ => return None,
+    };
+    let rest = &content[marker_len..];
+    match rest.as_bytes().first().copied() {
+        None => Some(rest),
+        Some(b' ' | b'\t') => Some(&rest[1..]),
+        Some(_) => None,
+    }
+}
+
+fn is_fence_start(content: &str) -> bool {
+    let Some(fence) = content.bytes().next() else {
+        return false;
+    };
+    if !matches!(fence, b'`' | b'~') {
+        return false;
+    }
+    let count = content.bytes().take_while(|byte| *byte == fence).count();
+    count >= 3 && (fence != b'`' || !content[count..].contains('`'))
 }
