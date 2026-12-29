@@ -327,6 +327,110 @@ async fn a_denied_edit_is_not_said_to_be_edited(cx: &mut TestAppContext) {
     assert_eq!(line.counts, None);
 }
 
+fn kiro_permission_agent() -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.ask(
+                "ask-1",
+                "session/request_permission",
+                json!({
+                    "sessionId": "session-1",
+                    "toolCall": {"toolCallId": "run-1",
+                        "title": "cd /private/tmp/flint-regression.bcqNgT && node --test",
+                        "kind": "execute", "status": "pending",
+                        "rawInput": {"command": "cd /private/tmp/flint-regression.bcqNgT && node --test"}},
+                    "options": [
+                        {"optionId": "yes", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "no", "name": "Deny", "kind": "reject_once"}
+                    ],
+                }),
+            ),
+            _ => {}
+        }
+    }))
+}
+
+fn command_row(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> usize {
+    view.read_with(cx, |view, cx| {
+        view.thread
+            .read(cx)
+            .shown_entries()
+            .iter()
+            .position(
+                |entry| matches!(entry, ThreadEntry::Tool(tool) if tool.id.as_ref() == "run-1"),
+            )
+            .expect("the command in the transcript")
+    })
+}
+
+#[gpui::test]
+async fn a_command_stopped_at_its_permission_request_is_not_said_to_have_run(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+
+    {
+        let launcher = kiro_permission_agent();
+        let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+        cx.simulate_input("run the tests");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        draw(cx);
+        assert!(
+            has_bounds(cx, "permission-option-0-0"),
+            "Kiro asks before running the command"
+        );
+
+        cx.dispatch_action(crate::StopTurn);
+        cx.run_until_parked();
+        answer_the_prompt(&launcher, json!({"stopReason": "cancelled"}), cx);
+        draw(cx);
+
+        view.read_with(cx, |view, cx| {
+            let tool = view.thread.read(cx).tool("run-1").expect("the command");
+            assert_eq!(tool.failure, Some(crate::thread::ToolFailure::Cancelled));
+        });
+        let row = command_row(&view, cx);
+        let line = run_words(&view, row..row + 1, cx);
+        assert!(
+            !line.text.starts_with("Ran"),
+            "a command stopped at its permission request was never run: {}",
+            line.text
+        );
+    }
+
+    {
+        let launcher = kiro_permission_agent();
+        let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+        cx.simulate_input("run the tests");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        click_at(cx, "permission-option-0-0");
+        launcher.agent().update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "run-1",
+                "status": "in_progress"}),
+        );
+        cx.run_until_parked();
+
+        cx.dispatch_action(crate::StopTurn);
+        cx.run_until_parked();
+        answer_the_prompt(&launcher, json!({"stopReason": "cancelled"}), cx);
+        draw(cx);
+
+        let row = command_row(&view, cx);
+        let line = run_words(&view, row..row + 1, cx);
+        assert!(
+            line.text.starts_with("Ran"),
+            "a command that was allowed and then stopped may still be said to have run: {}",
+            line.text
+        );
+    }
+}
+
 #[gpui::test]
 async fn the_running_step_shows_its_words(cx: &mut TestAppContext) {
     let app_state = init(cx);
