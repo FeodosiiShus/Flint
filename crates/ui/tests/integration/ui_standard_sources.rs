@@ -23,7 +23,7 @@ const CLOSE_GLYPH_ALLOWLIST: &[(&str, &str)] = &[
     ),
     ("crates/icons/src/icons.rs", "the icon names themselves"),
     (
-        "crates/ui/tests/ui_standard_sources.rs",
+        "crates/ui/tests/integration/ui_standard_sources.rs",
         "the patterns this test looks for",
     ),
 ];
