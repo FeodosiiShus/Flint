@@ -6,7 +6,7 @@ Flint is a macOS-only fork of the Zed editor, written in Rust on the GPUI framew
 
 Every change goes this way, on a Mac and in a cloud session. The `ship-change` skill has the commands.
 
-1. Write the tests first, then the code that makes them pass.
+1. Write the test first, from the report. Push it alone, see it fail in CI for the reported reason (for new behavior: because it is missing), and start the subagent `test-checker` on it. Then write the code that makes it pass.
 2. Don't run tests on this machine. Compile at most the crate you edit, then push and open the pull request as a draft. A draft gets quick checks: formatting and the tests of the crates it edits.
 3. Wait with `script/ci-watch checks`, which ends at the first failed job. Don't wait for the other jobs: push the fixes for everything known to be wrong together.
 4. When the draft is green and you plan no more changes, mark it as ready. That starts the full checks, also without a new commit. If they show that more than a small fix is needed, turn it back into a draft.
@@ -69,7 +69,7 @@ These mistakes compile, but lose errors or work, or panic:
 
 A change is done when the full checks are green for the final commit and the pull request is merged. Reading the code or a run from before the last push don't count. Name the checks and their results in your reply; if one can't run, name it and what blocks it.
 
-- Bug fix: push a test that reproduces the bug, see it fail in CI for the reported reason, then fix the bug and keep the test.
+- Bug fix: one test is the proof, red in CI for the reported reason before the fix and green, unchanged, after it. In between, start the subagent `test-checker` on it.
 - New or changed action, button, menu item, keybinding, panel or dialog: test it by dispatching the real action or simulating real input, and assert what the user would see. The `gpui-test` skill has the patterns.
 - Visual change: look at the rendered surface, in the app or in a pixel test. On Ubuntu, use the running app with the `ui-check` skill. Compiling is not proof.
 - Never delete, ignore or weaken an assertion to get green. If behavior changes on purpose, update its tests and say so. If a test was red before your change, report it.

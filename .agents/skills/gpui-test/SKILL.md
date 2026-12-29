@@ -88,7 +88,7 @@ Copy from an existing test:
 | Shipped keymaps             | `bind_shipped_jetbrains_keymaps` in `crates/search_everywhere/src/search_everywhere_tests.rs`                                     |
 | Pane actions in the app     | `test_pane_actions` in `crates/zed/src/zed.rs`                                                                                    |
 
-For a bug fix, push the new test before the fix and check in CI that it fails for the reported reason.
+A new test has to fail in CI and pass `test-checker` before the code: see step 1 of the `ship-change` skill.
 
 ## Before you finish
 
