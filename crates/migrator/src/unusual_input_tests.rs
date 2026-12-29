@@ -144,3 +144,26 @@ fn migrated_settings_are_not_migrated_again() {
     let again = migrate_settings(&migrated);
     assert!(matches!(again, Ok(None)), "{migrated}\n{again:?}");
 }
+
+#[test]
+fn a_default_mode_is_renamed_to_default_unless_a_default_is_set() {
+    let mut settings = json!({"agent": {"tool_permissions": {
+        "default_mode": "deny",
+        "tools": {
+            "terminal": {"default_mode": "confirm"},
+            "edit_file": {"default_mode": "allow", "default": "confirm"}
+        }
+    }}});
+    migrations::m_2026_02_04::migrate_tool_permission_defaults(&mut settings)
+        .expect("the settings are migrated");
+    assert_eq!(
+        settings,
+        json!({"agent": {"tool_permissions": {
+            "default": "deny",
+            "tools": {
+                "terminal": {"default": "confirm"},
+                "edit_file": {"default": "confirm"}
+            }
+        }}})
+    );
+}

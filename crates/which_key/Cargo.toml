@@ -23,4 +23,5 @@ workspace.workspace = true
 [dev-dependencies]
 collections.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
+workspace = { workspace = true, features = ["test-support"] }
 zed_actions.workspace = true

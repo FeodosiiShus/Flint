@@ -230,3 +230,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod which_key_tests;

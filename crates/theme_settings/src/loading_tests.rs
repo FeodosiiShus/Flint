@@ -514,3 +514,30 @@ fn settings_observer_reloads_icon_theme_when_icon_theme_selection_changes(cx: &m
         );
     });
 }
+
+#[test]
+fn colors_a_theme_leaves_out_are_taken_from_related_ones() {
+    let registry = theme::ThemeRegistry::new(Box::new(()));
+    let bytes = br##"{"name":"Sparse","author":"Me","themes":[{"name":"Sparse","appearance":"dark","style":{
+        "scrollbar_thumb.background":"#111111",
+        "search.match_background":"#222222",
+        "created":"#333333",
+        "deleted":"#444444"
+    }}]}"##;
+    load_user_theme(&registry, bytes).expect("the theme loads");
+    let theme = registry.get("Sparse").expect("the theme is registered");
+    let colors = theme.colors();
+    for (color, expected) in [
+        (colors.scrollbar_thumb_background, "#111111"),
+        (colors.scrollbar_thumb_active_background, "#111111"),
+        (colors.search_active_match_background, "#222222"),
+        (colors.version_control_added, "#333333"),
+        (colors.version_control_deleted, "#444444"),
+    ] {
+        assert_eq!(
+            Some(color),
+            theme::try_parse_color(expected).ok(),
+            "{expected}"
+        );
+    }
+}
