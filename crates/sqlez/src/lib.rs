@@ -14,6 +14,6 @@ pub mod typed_statements;
 mod util;
 
 #[cfg(test)]
-mod sqlez_tests;
+mod behavior_tests;
 
 pub use anyhow;
