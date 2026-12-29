@@ -443,7 +443,12 @@ pub fn decrease_buffer_font_size(cx: &mut App) {
 }
 
 #[cfg(test)]
-mod coverage_tests;
-
+mod font_size_tests;
 #[cfg(test)]
-mod theme_settings_deep_tests;
+mod loading_tests;
+#[cfg(test)]
+mod refinement_tests;
+#[cfg(test)]
+mod selection_tests;
+#[cfg(test)]
+mod setting_values_tests;
