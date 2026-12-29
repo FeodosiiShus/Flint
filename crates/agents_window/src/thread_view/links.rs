@@ -62,6 +62,14 @@ pub(super) fn is_web_page(link: &str) -> bool {
     })
 }
 
+pub(super) fn heading_slug(link: &str) -> Option<SharedString> {
+    let slug = link.trim().strip_prefix('#')?;
+    if slug.is_empty() {
+        return None;
+    }
+    Some(SharedString::from(slug.to_string()))
+}
+
 /// What a menu offers for a link: a web page opens in the browser or is copied.
 pub(super) fn link_entries(menu: ContextMenu, link: SharedString) -> ContextMenu {
     let link = SharedString::from(workspace::system_open::shown_address(&link));
@@ -181,8 +189,9 @@ fn without_last_line(link: &str) -> &str {
 /// The file that code in an answer may name, such as `src/main.rs` or `main.rs:12`. A single word
 /// is more often a command or a name in the code.
 fn named_file(code: &str, directory: &Path) -> Option<PathBuf> {
+    let names_a_file = code.contains('/') || code.contains('.');
     match link_target(code, directory)? {
-        LinkTarget::File(file) if file.row.is_some() || code.contains('/') => Some(file.path),
+        LinkTarget::File(file) if file.row.is_some() || names_a_file => Some(file.path),
         LinkTarget::File(_) | LinkTarget::Web(_) => None,
     }
 }

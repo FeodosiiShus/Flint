@@ -9,26 +9,27 @@ use gpui::{AnyElement, Focusable as _, WeakEntity};
 use picker::{Picker, RelativeHeight, RelativeWidth};
 use ui::{
     ButtonLike, CloseButton, CloseButtonSize, ContextMenu, ContextMenuEntry, DocumentationSide,
-    GLASS_RADIUS_SMALL, PopoverMenu, SideTab, Spinner, Switch, ToggleState, Tooltip, prelude::*,
+    GLASS_RADIUS_SMALL, PopoverMenu, PopoverMenuHandle, SideTab, Spinner, Switch, ToggleState,
+    Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 
 use super::{
     activity_bar::harness_status::{HarnessStatus, HarnessStatusAction},
     composer::{ComposerArea, ComposerDraft},
-    kiro_panel::muted,
-    model_picker::{ModelButtonLabel, ModelPickerDelegate, model_button_label},
+    model_picker::{ModelButtonLabel, ModelPickerDelegate},
     named,
 };
 mod sections;
+use sections::role_row;
 
 use crate::{
     harness::Harness,
     thread::{
         AgentThread, OptionCategory, ThreadOption,
         omp::{
-            AgentSource, MODELS_COMMAND, OmpConfig, ROLE_THINKING_LEVELS, ROLES, SESSION_ACTIONS,
-            TaskAgent, follows_default, split_thinking,
+            MODELS_COMMAND, ROLE_THINKING_LEVELS, ROLES, SESSION_ACTIONS, TaskAgent,
+            follows_default, split_thinking,
         },
     },
 };
@@ -138,6 +139,7 @@ fn add_more_omp_entries(
 
 impl ComposerArea {
     pub(super) fn open_omp_tab(&mut self, tab: OmpTab, cx: &mut Context<Self>) {
+        self.panel_opening();
         self.omp_tab = Some(tab);
         if tab == OmpTab::Extensions {
             self.thread
@@ -191,13 +193,16 @@ impl ComposerArea {
                 return;
             };
             if open_tree {
+                this.panel_opening();
                 this.omp_tab = Some(OmpTab::Tree);
             }
             if let Some(text) = composer_text {
                 let mut draft = this.draft(cx);
                 draft.append(ComposerDraft::new(text, Vec::new()));
                 this.restore_draft(draft, window, cx);
-                window.focus(&this.composer.focus_handle(cx), cx);
+                if this.omp_tab.is_none() && this.kiro_tab.is_none() {
+                    window.focus(&this.composer.focus_handle(cx), cx);
+                }
             }
             if open_tree {
                 cx.notify();
@@ -313,74 +318,70 @@ impl ComposerArea {
             OmpTab::Extensions => self.render_extensions(cx),
         };
         Some(
-            v_flex()
-                .id("omp-panel")
-                .w_full()
-                .min_h_0()
-                .popup_surface(cx)
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .h(px(40.))
-                        .px(px(13.))
-                        .gap(px(8.))
-                        .child(h_flex().flex_1().min_w_0().gap(px(14.)).children(tabs))
-                        .child(named(
-                            "omp-panel-refresh",
-                            IconButton::new("omp-panel-refresh", IconName::RotateCw)
-                                .icon_size(IconSize::Medium)
-                                .tooltip(Tooltip::text("Read omp's settings again"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.thread.update(cx, |thread, cx| {
-                                        if tab == OmpTab::Extensions {
-                                            thread.refresh_omp_extensions(cx)
-                                        } else if tab == OmpTab::Tree {
-                                            thread.refresh_omp_tree(cx)
-                                        } else {
-                                            thread.refresh_omp_config(cx)
-                                        }
-                                    });
-                                })),
-                        ))
-                        .child(named(
-                            "omp-panel-close",
-                            CloseButton::new("omp-panel-close", CloseButtonSize::Header)
-                                .aria_label("Close the omp panel")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.omp_tab = None;
-                                    cx.notify();
-                                })),
-                        )),
-                )
-                .child(
-                    v_flex()
-                        .id("omp-panel-body")
-                        .debug_selector(|| "omp-panel-body".into())
-                        .max_h(px(320.))
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.harness_panel_scroll)
-                        .px(px(5.))
-                        .pb(px(5.))
-                        .children(notice)
-                        .child(body),
-                )
-                .into_any_element(),
+            self.panel_keys(
+                v_flex()
+                    .id("omp-panel")
+                    .w_full()
+                    .min_h_0()
+                    .popup_surface(cx)
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .h(px(40.))
+                            .px(px(13.))
+                            .gap(px(8.))
+                            .child(h_flex().flex_1().min_w_0().gap(px(14.)).children(tabs))
+                            .child(named(
+                                "omp-panel-refresh",
+                                IconButton::new("omp-panel-refresh", IconName::RotateCw)
+                                    .icon_size(IconSize::Medium)
+                                    .tooltip(Tooltip::text("Read omp's settings again"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.thread.update(cx, |thread, cx| {
+                                            if tab == OmpTab::Extensions {
+                                                thread.refresh_omp_extensions(cx)
+                                            } else if tab == OmpTab::Tree {
+                                                thread.refresh_omp_tree(cx)
+                                            } else {
+                                                thread.refresh_omp_config(cx)
+                                            }
+                                        });
+                                    })),
+                            ))
+                            .child(named(
+                                "omp-panel-close",
+                                CloseButton::new("omp-panel-close", CloseButtonSize::Header)
+                                    .aria_label("Close the omp panel")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_panel(window, cx)
+                                    })),
+                            )),
+                    )
+                    .child(
+                        v_flex()
+                            .id("omp-panel-body")
+                            .debug_selector(|| "omp-panel-body".into())
+                            .max_h(px(320.))
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.harness_panel_scroll)
+                            .px(px(5.))
+                            .pb(px(5.))
+                            .children(notice)
+                            .child(body),
+                    )
+                    .into_any_element(),
+                cx,
+            ),
         )
     }
 
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    fn render_roles(
-        &self,
-        model_option: Option<ThreadOption>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_roles(&self, model_option: Option<ThreadOption>, cx: &Context<Self>) -> AnyElement {
         let thread = self.thread.read(cx);
         let Some(config) = thread.omp.config.clone() else {
             return div().into_any_element();
         };
         let weak_thread = self.thread.downgrade();
-        let fills = ui::window_fills(cx);
         let rows = ROLES.iter().map(|role| {
             let value = config.role(role.id).map(ToOwned::to_owned);
             let (model, level) = value
@@ -389,57 +390,17 @@ impl ComposerArea {
                 .map_or((None, None), |(model, level)| {
                     (Some(model.to_string()), level)
                 });
-            let follows_main = model.as_deref().is_some_and(follows_default);
-            let model_label = match (&model, &model_option) {
-                (Some(_), _) if follows_main => ModelButtonLabel {
-                    name: "Same as the main model".into(),
-                    provider: None,
-                },
-                (Some(model), Some(option)) => model_button_label(&option.choices, model),
-                (Some(model), None) => ModelButtonLabel {
-                    name: model.clone().into(),
-                    provider: None,
-                },
-                (None, _) if role.id == "default" => ModelButtonLabel {
-                    name: "Session model".into(),
-                    provider: None,
-                },
-                (None, _) => ModelButtonLabel {
-                    name: "Not set".into(),
-                    provider: None,
-                },
-            };
-            let picker = match (&model_option, role.chat) {
-                (Some(option), true) => {
-                    let level = level.map(ToOwned::to_owned);
-                    model_button(
-                        SharedString::from(format!("omp-role-{}", role.id)),
-                        model_label,
-                        option.clone(),
-                        model.clone().unwrap_or_default().into(),
-                        {
-                            let weak_thread = weak_thread.clone();
-                            let role = role.id;
-                            Rc::new(move |picked: SharedString, _, cx: &mut App| {
-                                let value = match &level {
-                                    Some(level) => format!("{picked}:{level}"),
-                                    None => picked.to_string(),
-                                };
-                                weak_thread
-                                    .update(cx, |thread, cx| {
-                                        thread.set_model_role(role, Some(value), cx)
-                                    })
-                                    .ok();
-                            })
-                        },
-                    )
-                }
-                // Image, speech and search models are not in the session's
-                // list; omp's terminal or `omp config` sets them.
-                _ => Label::new(model_label.name)
-                    .color(Color::Muted)
-                    .into_any_element(),
-            };
+            // Image, speech and search models are not in the session's
+            // list; omp's terminal or `omp config` sets them.
+            let (picker, follows_main, picker_selected) = self.role_picker(
+                role.id,
+                role.chat,
+                model_option.as_ref(),
+                model.as_deref(),
+                level,
+                &weak_thread,
+            );
+            let thinking_handle: PopoverMenuHandle<ContextMenu> = PopoverMenuHandle::default();
             let thinking = (role.chat && model.is_some()).then(|| {
                 let weak_thread = weak_thread.clone();
                 let model = model.clone().unwrap_or_default();
@@ -447,6 +408,7 @@ impl ComposerArea {
                 let current: SharedString = level.unwrap_or("default").to_string().into();
                 let menu =
                     PopoverMenu::new(SharedString::from(format!("omp-role-thinking-{role}")))
+                        .with_handle(thinking_handle.clone())
                         .menu(move |window, cx| {
                             let weak_thread = weak_thread.clone();
                             let model = model.clone();
@@ -491,63 +453,24 @@ impl ComposerArea {
                         );
                 named(format!("omp-role-level-{role}"), menu)
             });
-            let clear = value.is_some().then(|| {
-                let weak_thread = weak_thread.clone();
-                let role = role.id;
-                named(
-                    format!("omp-role-clear-{role}"),
-                    IconButton::new(
-                        SharedString::from(format!("omp-role-clear-{role}")),
-                        IconName::Eraser,
-                    )
-                    .icon_size(IconSize::Small)
-                    .tooltip(Tooltip::text("Clear: use omp's fallback for this role"))
-                    .on_click(move |_, _, cx| {
-                        weak_thread
-                            .update(cx, |thread, cx| thread.set_model_role(role, None, cx))
-                            .ok();
-                    }),
-                )
-                .into_any_element()
-            });
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .min_h(px(28.))
-                .px(px(8.))
-                .gap(px(8.))
-                .rounded(GLASS_RADIUS_SMALL)
-                .hover(move |style| style.bg(fills.hover))
-                .child(
-                    h_flex()
-                        .w(px(200.))
-                        .flex_none()
-                        .gap(px(6.))
-                        .child(Label::new(role.name))
-                        .child(
-                            Label::new(format!("@{}", role.id))
-                                .size(LabelSize::Small)
-                                .color(Color::Placeholder),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(picker)
-                        .when(follows_main, |this| {
-                            let id = role.id;
-                            this.debug_selector(move || format!("omp-role-{id}-follows-main"))
-                        }),
-                )
-                .children(thinking.map(|thinking| {
-                    h_flex()
-                        .w(px(92.))
-                        .flex_none()
-                        .justify_end()
-                        .child(thinking)
-                }))
-                .child(eraser_slot(clear))
+            let thinking = thinking.map(|thinking| thinking.into_any_element());
+            let thinking_selected = if thinking.is_some() {
+                self.panel_action(move |_, window, cx| thinking_handle.show(window, cx))
+            } else {
+                false
+            };
+            let (clear, clear_selected) = self.role_clear(role.id, value.is_some(), &weak_thread);
+            let selected = picker_selected || thinking_selected || clear_selected;
+            role_row(
+                role.id,
+                role.name,
+                picker,
+                follows_main,
+                thinking,
+                clear,
+                selected,
+                cx,
+            )
         });
         v_flex()
             .w_full()
@@ -569,172 +492,10 @@ impl ComposerArea {
             .children(rows)
             .into_any_element()
     }
-
-    fn render_agents(
-        &self,
-        model_option: Option<ThreadOption>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let thread = self.thread.read(cx);
-        let Some(config) = thread.omp.config.clone() else {
-            return div().into_any_element();
-        };
-        let weak_thread = self.thread.downgrade();
-        if config.agents.is_empty() {
-            return muted("omp lists no task agents.");
-        }
-        let rows = config.agents.iter().enumerate().map(|(index, agent)| {
-            Self::render_agent_row(index, &config, agent, model_option.as_ref(), &weak_thread)
-        });
-        v_flex().w_full().children(rows).into_any_element()
-    }
-
-    fn render_agent_row(
-        index: usize,
-        config: &OmpConfig,
-        agent: &TaskAgent,
-        model_option: Option<&ThreadOption>,
-        weak_thread: &WeakEntity<AgentThread>,
-    ) -> impl IntoElement + use<> {
-        let name = agent.name.clone();
-        let enabled = !config
-            .disabled_agents
-            .iter()
-            .any(|disabled| disabled.as_str() == name.as_ref());
-        let runs_on = config
-            .agent_model(agent)
-            .unwrap_or_else(|| "the session's model".to_string());
-        let asked = agent
-            .models
-            .first()
-            .map(ToString::to_string)
-            .unwrap_or_else(|| "session model".to_string());
-        let source = match agent.source {
-            AgentSource::Bundled => "bundled",
-            AgentSource::User => "yours",
-            AgentSource::Project => "project",
-        };
-        let override_value = config.agent_override(&name).map(ToOwned::to_owned);
-        let picker = model_option.cloned().map(|option| {
-            let weak_thread = weak_thread.clone();
-            let agent_name = name.to_string();
-            let label = override_value.as_deref().map_or_else(
-                || ModelButtonLabel {
-                    name: "Override…".into(),
-                    provider: None,
-                },
-                |value| model_button_label(&option.choices, value),
-            );
-            model_button(
-                SharedString::from(format!("omp-agent-{index}")),
-                label,
-                option,
-                override_value.clone().unwrap_or_default().into(),
-                Rc::new(move |picked: SharedString, _, cx: &mut App| {
-                    let agent_name = agent_name.clone();
-                    weak_thread
-                        .update(cx, |thread, cx| {
-                            thread.set_agent_model(&agent_name, Some(picked.to_string()), cx)
-                        })
-                        .ok();
-                }),
-            )
-        });
-        let clear = override_value.is_some().then(|| {
-            let weak_thread = weak_thread.clone();
-            let agent_name = name.to_string();
-            named(
-                format!("omp-agent-clear-{index}"),
-                IconButton::new(
-                    SharedString::from(format!("omp-agent-clear-{index}")),
-                    IconName::Eraser,
-                )
-                .icon_size(IconSize::Small)
-                .tooltip(Tooltip::text("Clear the override"))
-                .on_click(move |_, _, cx| {
-                    weak_thread
-                        .update(cx, |thread, cx| {
-                            thread.set_agent_model(&agent_name, None, cx)
-                        })
-                        .ok();
-                }),
-            )
-            .into_any_element()
-        });
-        let toggle = {
-            let weak_thread = weak_thread.clone();
-            let agent_name = name.to_string();
-            named(
-                format!("omp-agent-enabled-{index}"),
-                Switch::new(
-                    SharedString::from(format!("omp-agent-enabled-{index}")),
-                    if enabled {
-                        ToggleState::Selected
-                    } else {
-                        ToggleState::Unselected
-                    },
-                )
-                .on_click(move |state, _, cx| {
-                    let enabled = *state == ToggleState::Selected;
-                    weak_thread
-                        .update(cx, |thread, cx| {
-                            thread.set_agent_enabled(&agent_name, enabled, cx)
-                        })
-                        .ok();
-                }),
-            )
-        };
-        h_flex()
-            .w_full()
-            .min_w_0()
-            .items_start()
-            .px(px(8.))
-            .py(px(6.))
-            .gap(px(8.))
-            .child(toggle)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .gap(px(6.))
-                            .child(Label::new(name))
-                            .child(
-                                Label::new(source)
-                                    .size(LabelSize::Small)
-                                    .color(Color::Placeholder),
-                            ),
-                    )
-                    .child(
-                        Label::new(agent_asking_line(agent, &asked, &runs_on))
-                            .size(LabelSize::Small)
-                            .color(Color::Muted)
-                            .truncate(),
-                    )
-                    .when_some(agent.description.clone(), |this, description| {
-                        this.child(
-                            Label::new(description)
-                                .size(LabelSize::Small)
-                                .color(Color::Placeholder)
-                                .truncate(),
-                        )
-                    }),
-            )
-            .child(
-                h_flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(8.))
-                    .children(picker)
-                    .child(eraser_slot(clear)),
-            )
-    }
 }
 
 impl ComposerArea {
-    fn render_extensions(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_extensions(&self, cx: &Context<Self>) -> AnyElement {
         let Some(extensions) = self.thread.read(cx).omp.extensions.clone() else {
             return h_flex()
                 .w_full()
@@ -773,6 +534,7 @@ impl ComposerArea {
             }
         }
         let weak_thread = self.thread.downgrade();
+        let fills = ui::window_fills(cx);
         let groups = providers
             .into_iter()
             .enumerate()
@@ -782,6 +544,15 @@ impl ComposerArea {
                     .filter(|extension| extension.provider == provider)
                     .collect::<Vec<_>>();
                 let enabled = items.iter().any(|extension| extension.state != "disabled");
+                let action_thread = weak_thread.clone();
+                let action_provider = provider.to_string();
+                let selected = self.panel_action(move |_, _, cx| {
+                    action_thread
+                        .update(cx, |thread, cx| {
+                            thread.toggle_omp_provider(&action_provider, !enabled, cx)
+                        })
+                        .ok();
+                });
                 let toggle = {
                     let weak_thread = weak_thread.clone();
                     let provider = provider.to_string();
@@ -816,6 +587,7 @@ impl ComposerArea {
                             .px(px(8.))
                             .gap(px(8.))
                             .rounded(GLASS_RADIUS_SMALL)
+                            .when(selected, |row| row.bg(fills.open))
                             .child(toggle)
                             .child(Label::new(name))
                             .child(div().flex_1())
@@ -896,6 +668,7 @@ fn model_button(
     label: ModelButtonLabel,
     option: ThreadOption,
     current: SharedString,
+    handle: PopoverMenuHandle<Picker<ModelPickerDelegate>>,
     on_pick: super::model_picker::OnPick,
 ) -> AnyElement {
     let ModelButtonLabel { name, provider } = label;
@@ -928,6 +701,7 @@ fn model_button(
                 ),
         );
     let menu = PopoverMenu::new(id.clone())
+        .with_handle(handle)
         .menu(move |window, cx| {
             let delegate = ModelPickerDelegate::picking(&option, current.clone(), on_pick.clone());
             Some(cx.new(|cx| {

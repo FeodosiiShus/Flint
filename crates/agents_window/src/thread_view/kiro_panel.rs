@@ -3,18 +3,21 @@
 //! and the consent scope of its permission prompts.
 
 use gpui::{AnyElement, App, Context, Focusable as _, SharedString, WeakEntity, Window};
-use serde_json::json;
 use ui::{
-    CloseButton, CloseButtonSize, ContextMenu, GLASS_RADIUS_SMALL, Indicator, ListSubHeader,
-    ProgressBar, SideTab, Switch, SwitchLabelPosition, ToggleState, Tooltip, prelude::*,
+    CloseButton, CloseButtonSize, ContextMenu, GLASS_RADIUS_SMALL, ListSubHeader, SideTab, Switch,
+    SwitchLabelPosition, ToggleState, Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 
 use super::{activity_bar::harness_status::HarnessStatus, composer::ComposerArea, named};
 use crate::{
     open_in_editor,
-    thread::kiro::{self, KiroTab, McpState},
+    thread::kiro::{self, KiroTab},
 };
+
+mod context;
+mod hooks;
+mod mcp;
 
 pub(super) fn add_kiro_menu_entries(
     menu: ContextMenu,
@@ -67,6 +70,7 @@ impl ComposerArea {
             )
         });
         if let Some(tab) = tab {
+            self.panel_opening();
             self.kiro_tab = Some(tab);
         }
         if files.is_empty() {
@@ -89,6 +93,7 @@ impl ComposerArea {
     }
 
     pub(super) fn open_kiro_tab(&mut self, tab: KiroTab, cx: &mut Context<Self>) {
+        self.panel_opening();
         self.kiro_tab = Some(tab);
         self.thread.update(cx, |thread, cx| match tab {
             KiroTab::Context => thread.refresh_kiro_context(cx),
@@ -152,359 +157,63 @@ impl ComposerArea {
         };
         let can_refresh = matches!(tab, KiroTab::Context | KiroTab::Hooks | KiroTab::Knowledge);
         Some(
-            v_flex()
-                .id("kiro-panel")
-                .w_full()
-                .min_h_0()
-                .popup_surface(cx)
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .min_h(px(40.))
-                        .px(px(13.))
-                        .gap(px(8.))
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .flex_wrap()
-                                .gap(px(14.))
-                                .children(tabs),
-                        )
-                        .when(can_refresh, |head| {
-                            head.child(named(
-                                "kiro-panel-refresh",
-                                IconButton::new("kiro-panel-refresh", IconName::RotateCw)
-                                    .icon_size(IconSize::Medium)
-                                    .tooltip(Tooltip::text("Read this tab again"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_kiro_tab(tab, cx)
-                                    })),
-                            ))
-                        })
-                        .child(named(
-                            "kiro-panel-close",
-                            CloseButton::new("kiro-panel-close", CloseButtonSize::Header)
-                                .aria_label("Close the Kiro panel")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.kiro_tab = None;
-                                    cx.notify();
-                                })),
-                        )),
-                )
-                .child(
-                    v_flex()
-                        .id("kiro-panel-body")
-                        .debug_selector(|| "kiro-panel-body".into())
-                        .max_h(px(320.))
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.harness_panel_scroll)
-                        .px(px(5.))
-                        .when(foot.is_none(), |body| body.pb(px(5.)))
-                        .child(body),
-                )
-                .children(foot)
-                .into_any_element(),
-        )
-    }
-
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    fn render_kiro_context(&self, cx: &Context<Self>) -> (AnyElement, Option<AnyElement>) {
-        let thread = self.thread.read(cx);
-        let Some(kiro) = thread.kiro() else {
-            return (div().into_any_element(), None);
-        };
-        let mut rows: Vec<AnyElement> = Vec::new();
-        let percent = kiro
-            .breakdown
-            .as_ref()
-            .map(|breakdown| breakdown.percent)
-            .or(thread.context_percent);
-        match percent {
-            Some(percent) => {
-                let threshold = kiro
-                    .breakdown
-                    .as_ref()
-                    .and_then(|breakdown| breakdown.threshold);
-                rows.push(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .h(px(28.))
-                        .px(px(8.))
-                        .gap(px(8.))
-                        .justify_between()
-                        .child(Label::new(format!(
-                            "{percent:.1}% of the context window used"
-                        )))
-                        .children(threshold.map(|threshold| {
-                            Label::new(format!("Compacts at {threshold:.0}%"))
-                                .size(LabelSize::Small)
-                                .color(Color::Placeholder)
-                        }))
-                        .into_any_element(),
-                );
-                rows.push(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .px(px(8.))
-                        .pb(px(8.))
-                        .child(ProgressBar::new(
-                            "kiro-context-bar",
-                            percent as f32,
-                            100.,
-                            cx,
-                        ))
-                        .into_any_element(),
-                );
-            }
-            None => rows.push(muted(
-                "Kiro reports the context once the session has a turn.",
-            )),
-        }
-        if let Some(breakdown) = &kiro.breakdown {
-            for part in &breakdown.parts {
-                rows.push(value_row_end(
-                    part.name.clone(),
-                    format!("{} tokens · {:.1}%", part.tokens, part.percent).into(),
-                ));
-            }
-            if !breakdown.files.is_empty() {
-                rows.push(heading("Files in context"));
-                for file in &breakdown.files {
-                    rows.push(value_row_end(
-                        file.name.clone(),
-                        format!("{} tokens", file.tokens).into(),
-                    ));
-                }
-            }
-        }
-        if !kiro.session_credits.is_empty() || !kiro.last_turn_credits.is_empty() {
-            rows.push(heading("Credits"));
-            for credits in &kiro.session_credits {
-                rows.push(value_row_end("This session".into(), credits.label().into()));
-            }
-            for credits in &kiro.last_turn_credits {
-                rows.push(value_row_end("Last turn".into(), credits.label().into()));
-            }
-        }
-        if !kiro.context_rules.is_empty() {
-            rows.push(heading("Added with /context add"));
-            for (index, rule) in kiro.context_rules.iter().enumerate() {
-                let path = rule.path.clone();
-                rows.push(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .h(px(24.))
-                        .px(px(8.))
-                        .gap(px(8.))
-                        .rounded(GLASS_RADIUS_SMALL)
-                        .child(Label::new(rule.path.clone()))
-                        .child(div().flex_1())
-                        .when(!rule.matched, |row| {
-                            row.child(
-                                Label::new("matches no file")
-                                    .size(LabelSize::Small)
-                                    .color(ui::waiting_color(cx)),
-                            )
-                        })
-                        .child(named(
-                            format!("kiro-context-remove-{index}"),
-                            IconButton::new(("kiro-context-remove", index), IconName::Trash)
-                                .icon_size(IconSize::Medium)
-                                .icon_color(Color::Muted)
-                                .tooltip(Tooltip::text("Remove from the context"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let path = path.to_string();
-                                    this.thread.update(cx, |thread, cx| {
-                                        thread.change_kiro_context(
-                                            json!({"subcommand": "remove", "path": path}),
-                                            cx,
-                                        )
-                                    });
-                                })),
-                        ))
-                        .into_any_element(),
-                );
-            }
-        }
-        let running = thread.status.is_running();
-        let compacting = kiro.compacting;
-        (
-            v_flex().w_full().children(rows).into_any_element(),
-            Some(foot(vec![
-                named(
-                    "kiro-context-add",
-                    Button::new("kiro-context-add", "Add path…")
-                        .style(ButtonStyle::Ghost)
-                        .size(ButtonSize::Default)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.prefill_composer("/context add ", window, cx)
-                        })),
-                )
-                .into_any_element(),
-                named(
-                    "kiro-context-clear",
-                    Button::new("kiro-context-clear", "Clear added paths")
-                        .style(ButtonStyle::Ghost)
-                        .size(ButtonSize::Default)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.thread.update(cx, |thread, cx| {
-                                thread.change_kiro_context(json!({"subcommand": "clear"}), cx)
-                            })
-                        })),
-                )
-                .into_any_element(),
-                div().flex_1().min_w_0().into_any_element(),
-                named(
-                    "kiro-context-compact-with",
-                    Button::new("kiro-context-compact-with", "Compact with instructions…")
-                        .style(ButtonStyle::Ghost)
-                        .size(ButtonSize::Default)
-                        .disabled(running || compacting)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.prefill_composer("/compact ", window, cx)
-                        })),
-                )
-                .into_any_element(),
-                named(
-                    "kiro-context-compact",
-                    Button::new("kiro-context-compact", "Compact")
-                        .style(ButtonStyle::Secondary)
-                        .size(ButtonSize::Default)
-                        .disabled(running || compacting)
-                        .tooltip(Tooltip::text(
-                            "Summarize the conversation to free context, as /compact does",
-                        ))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.thread
-                                .update(cx, |thread, cx| thread.compact_kiro(None, cx))
-                        })),
-                )
-                .into_any_element(),
-            ])),
-        )
-    }
-
-    fn render_kiro_mcp(&self, cx: &Context<Self>) -> (AnyElement, Option<AnyElement>) {
-        let Some(kiro) = self.thread.read(cx).kiro() else {
-            return (div().into_any_element(), None);
-        };
-        let mut rows: Vec<AnyElement> = Vec::new();
-        if kiro.mcp_servers.is_empty() {
-            rows.push(muted(
-                "No MCP servers. Kiro reads them from ~/.kiro/settings/mcp.json and .kiro/settings/mcp.json.",
-            ));
-        }
-        for server in &kiro.mcp_servers {
-            let (color, state) = match server.state {
-                McpState::Connected => (Color::Success, "connected"),
-                McpState::Connecting => (Color::Muted, "connecting"),
-                McpState::Failed => (Color::Custom(ui::danger_color(cx)), "failed"),
-                McpState::NeedsSignIn => (ui::waiting_color(cx), "needs sign-in"),
-                McpState::Disabled => (Color::Disabled, "disabled"),
-            };
-            let mut detail = vec![state.to_string()];
-            if server.tool_count > 0 {
-                detail.push(format!("{} tools", server.tool_count));
-            }
-            if let Some(origin) = &server.origin {
-                detail.push(origin.to_string());
-            }
-            rows.push(
+            self.panel_keys(
                 v_flex()
+                    .id("kiro-panel")
                     .w_full()
-                    .min_w_0()
+                    .min_h_0()
+                    .popup_surface(cx)
                     .child(
                         h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .h(px(24.))
-                            .px(px(8.))
+                            .flex_none()
+                            .min_h(px(40.))
+                            .px(px(13.))
                             .gap(px(8.))
-                            .rounded(GLASS_RADIUS_SMALL)
                             .child(
-                                div()
-                                    .size(px(16.))
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(Indicator::dot().color(color)),
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex_wrap()
+                                    .gap(px(14.))
+                                    .children(tabs),
                             )
-                            .child(Label::new(server.name.clone()))
-                            .child(
-                                Label::new(detail.join(" · "))
-                                    .size(LabelSize::Small)
-                                    .color(Color::Placeholder)
-                                    .truncate(),
-                            ),
-                    )
-                    .children(server.error.clone().map(|error| {
-                        div().w_full().min_w_0().pl(px(32.)).pb(px(4.)).child(
-                            Label::new(error)
-                                .size(LabelSize::Small)
-                                .color(Color::Custom(ui::danger_color(cx))),
-                        )
-                    }))
-                    .into_any_element(),
-            );
-        }
-        for (index, request) in kiro.external_urls.iter().enumerate() {
-            let url = request.url.clone();
-            let dismissed = request.url.clone();
-            rows.push(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .min_h(px(28.))
-                    .px(px(8.))
-                    .gap(px(8.))
-                    .rounded(GLASS_RADIUS_SMALL)
-                    .child(
-                        Icon::new(IconName::Link)
-                            .size(IconSize::Medium)
-                            .color(Color::Accent),
+                            .when(can_refresh, |head| {
+                                head.child(named(
+                                    "kiro-panel-refresh",
+                                    IconButton::new("kiro-panel-refresh", IconName::RotateCw)
+                                        .icon_size(IconSize::Medium)
+                                        .tooltip(Tooltip::text("Read this tab again"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_kiro_tab(tab, cx)
+                                        })),
+                                ))
+                            })
+                            .child(named(
+                                "kiro-panel-close",
+                                CloseButton::new("kiro-panel-close", CloseButtonSize::Header)
+                                    .aria_label("Close the Kiro panel")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_panel(window, cx)
+                                    })),
+                            )),
                     )
                     .child(
-                        Label::new(match &request.server {
-                            Some(server) => format!("{server} asks you to sign in"),
-                            None => "Kiro asks you to open a page".to_string(),
-                        })
-                        .size(LabelSize::Small),
+                        v_flex()
+                            .id("kiro-panel-body")
+                            .debug_selector(|| "kiro-panel-body".into())
+                            .max_h(px(320.))
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.harness_panel_scroll)
+                            .px(px(5.))
+                            .when(foot.is_none(), |body| body.pb(px(5.)))
+                            .child(body),
                     )
-                    .child(div().flex_1())
-                    .child(named(
-                        format!("kiro-open-url-{index}"),
-                        Button::new(("kiro-open-url", index), "Open")
-                            .style(ButtonStyle::Secondary)
-                            .size(ButtonSize::Default)
-                            .tooltip(Tooltip::text(url.clone()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.open_url(&url);
-                                let url = url.clone();
-                                this.thread
-                                    .update(cx, |thread, cx| thread.dismiss_kiro_url(&url, cx));
-                            })),
-                    ))
-                    .child(named(
-                        format!("kiro-dismiss-url-{index}"),
-                        Button::new(("kiro-dismiss-url", index), "Dismiss")
-                            .style(ButtonStyle::Ghost)
-                            .size(ButtonSize::Default)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let url = dismissed.clone();
-                                this.thread
-                                    .update(cx, |thread, cx| thread.dismiss_kiro_url(&url, cx));
-                            })),
-                    ))
+                    .children(foot)
                     .into_any_element(),
-            );
-        }
-        (v_flex().w_full().children(rows).into_any_element(), None)
+                cx,
+            ),
+        )
     }
 
     fn render_kiro_tools(&self, cx: &Context<Self>) -> (AnyElement, Option<AnyElement>) {
@@ -512,6 +221,16 @@ impl ComposerArea {
         let Some(kiro) = thread.kiro() else {
             return (div().into_any_element(), None);
         };
+        let fills = ui::window_fills(cx);
+        let action_thread = self.thread.downgrade();
+        let trust_selected = self.panel_action(move |_, _, cx| {
+            action_thread
+                .update(cx, |thread, cx| {
+                    let trust = !thread.approves_all_tools();
+                    thread.set_trust_all_tools(trust, cx);
+                })
+                .ok();
+        });
         let mut rows: Vec<AnyElement> = vec![
             named(
                 "kiro-trust-all",
@@ -521,6 +240,8 @@ impl ComposerArea {
                     .h(px(28.))
                     .px(px(8.))
                     .gap(px(8.))
+                    .rounded(GLASS_RADIUS_SMALL)
+                    .when(trust_selected, |row| row.bg(fills.open))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.thread.update(cx, |thread, cx| {
@@ -583,6 +304,16 @@ impl ComposerArea {
             rows.push(heading("Session settings"));
         }
         for (index, (option_id, name, is_on, other)) in settings.into_iter().enumerate() {
+            let action_thread = self.thread.downgrade();
+            let action_option = option_id.clone();
+            let action_value = other.clone();
+            let selected = self.panel_action(move |_, _, cx| {
+                action_thread
+                    .update(cx, |thread, cx| {
+                        thread.set_option(&action_option, action_value.clone(), cx)
+                    })
+                    .ok();
+            });
             rows.push(
                 named(
                     format!("kiro-setting-{option_id}"),
@@ -592,6 +323,8 @@ impl ComposerArea {
                         .h(px(28.))
                         .px(px(8.))
                         .gap(px(8.))
+                        .rounded(GLASS_RADIUS_SMALL)
+                        .when(selected, |row| row.bg(fills.open))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let option_id = option_id.clone();
@@ -614,35 +347,6 @@ impl ComposerArea {
                 )
                 .into_any_element(),
             );
-        }
-        (v_flex().w_full().children(rows).into_any_element(), None)
-    }
-
-    fn render_kiro_hooks(&self, cx: &Context<Self>) -> (AnyElement, Option<AnyElement>) {
-        let Some(kiro) = self.thread.read(cx).kiro() else {
-            return (div().into_any_element(), None);
-        };
-        let mut rows: Vec<AnyElement> = Vec::new();
-        if kiro.hooks.is_empty() {
-            rows.push(muted(
-                "No hooks. Kiro reads them from the agent's configuration and .kiro/hooks.",
-            ));
-        }
-        for hook in &kiro.hooks {
-            let mut detail = Vec::new();
-            if let Some(trigger) = &hook.trigger {
-                detail.push(trigger.to_string());
-            }
-            if let Some(matcher) = &hook.matcher {
-                detail.push(format!("matches {matcher}"));
-            }
-            if !hook.action.is_empty() {
-                detail.push(hook.action.to_string());
-            }
-            if !hook.enabled {
-                detail.push("disabled".to_string());
-            }
-            rows.push(value_row(hook.name.clone(), detail.join(" · ").into()));
         }
         (v_flex().w_full().children(rows).into_any_element(), None)
     }
@@ -676,6 +380,10 @@ impl ComposerArea {
         let fills = ui::window_fills(cx);
         for (index, prompt) in kiro.prompts.iter().enumerate() {
             let invocation = format!("{} ", prompt.invocation());
+            let action_invocation = invocation.clone();
+            let selected = self.panel_action(move |this, window, cx| {
+                this.prefill_composer(&action_invocation, window, cx)
+            });
             rows.push(
                 named(
                     format!("kiro-prompt-{index}"),
@@ -689,6 +397,7 @@ impl ComposerArea {
                         .rounded(GLASS_RADIUS_SMALL)
                         .cursor_pointer()
                         .hover(move |style| style.bg(fills.hover))
+                        .when(selected, |row| row.bg(fills.open))
                         .child(Label::new(prompt.invocation()))
                         .child(
                             div().flex_1().min_w_0().child(
@@ -792,11 +501,10 @@ pub(super) fn foot(children: Vec<AnyElement>) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::json;
 
     use crate::thread::ThreadOption;
-    use crate::thread::kiro::{self, Consent, ConsentScope, Credits, KiroTab as Tab};
+    use crate::thread::kiro::{self, Consent, ConsentScope, Credits, KiroTab as Tab, McpState};
 
     #[test]
     fn kiro_tabs_keep_their_order() {

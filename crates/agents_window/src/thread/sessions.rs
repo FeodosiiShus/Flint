@@ -40,7 +40,6 @@ use crate::{
     acp::{self, AcpConnection, RpcError},
     harness::Harness,
     session_titles,
-    thread_view::attachments::without_all_markers,
     usage::CommandRunner,
 };
 
@@ -743,6 +742,7 @@ impl AgentThread {
         self.lost_prompt = None;
         self.sent_model_command = None;
         self.title_asked = false;
+        self.clear_terminal_hint();
         self._title = Task::ready(());
         PreviousSession {
             queue: if keeps_queue {
@@ -1501,28 +1501,7 @@ impl AgentThread {
         ) {
             return None;
         }
-        let mut users = self.entries.iter().filter_map(|entry| match entry {
-            ThreadEntry::User { text } => Some(text.as_ref()),
-            ThreadEntry::Assistant { .. }
-            | ThreadEntry::Thought { .. }
-            | ThreadEntry::Tool(_)
-            | ThreadEntry::Notice { .. }
-            | ThreadEntry::TurnEnd(_)
-            | ThreadEntry::Subagent(_) => None,
-        });
-        let text = users.next()?;
-        if users.next().is_some() {
-            return None;
-        }
-        let message = without_all_markers(text);
-        let trimmed = message.trim();
-        if trimmed.is_empty()
-            || trimmed.starts_with('/')
-            || !trimmed.chars().any(char::is_alphanumeric)
-        {
-            return None;
-        }
-        Some(message)
+        session_titles::first_title_message(&self.entries)
     }
 
     pub(crate) fn generate_title(

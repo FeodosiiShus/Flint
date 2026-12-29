@@ -7,9 +7,12 @@ use std::{
 
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::SharedString;
+use serde_json::Value;
 
 use super::format::{KnownCounts, format_duration, relative_path, sum_of_counts};
-use crate::thread::{NoticeKind, ThreadEntry, ToolEntry, ToolFailure};
+use crate::thread::{NoticeKind, ThreadEntry, ToolEntry, ToolFailure, command_summary::first_line};
+
+pub(crate) mod kiro_hooks;
 
 const BACKGROUND_JOB_PREFIX: &str = "Background job ";
 const FAILED_SEPARATOR: &str = ", ";
@@ -84,8 +87,8 @@ pub(super) fn step_kind(
             }
         }
         ThreadEntry::Thought { .. } => Some(StepKind::Quiet),
-        ThreadEntry::Notice { text, kind } => (*kind == NoticeKind::Info
-            && text.starts_with(BACKGROUND_JOB_PREFIX))
+        ThreadEntry::Notice { text, kind } => (kiro_hooks::is_hook_notice(text)
+            || (*kind == NoticeKind::Info && text.starts_with(BACKGROUND_JOB_PREFIX)))
         .then_some(StepKind::Quiet),
         ThreadEntry::User { .. }
         | ThreadEntry::Assistant { .. }
@@ -151,6 +154,7 @@ pub(super) fn live_words(entry: &ThreadEntry) -> Option<SharedString> {
 }
 
 pub(super) fn line_text(entries: &[ThreadEntry], rows: Range<usize>, directory: &Path) -> LineText {
+    let hook_failures = kiro_hooks::failed_hook_suffix(entries, rows.clone(), FAILED_SEPARATOR);
     let has_edit = rows
         .clone()
         .any(|row| matches!(entries.get(row), Some(ThreadEntry::Tool(tool)) if is_edit(tool)));
@@ -164,7 +168,8 @@ pub(super) fn line_text(entries: &[ThreadEntry], rows: Range<usize>, directory: 
                     if tool.status == ToolCallStatus::Failed && tool.failure.is_none()
             )
         })
-        .count();
+        .count()
+        + kiro_hooks::failed_hook_count(entries, rows.clone(), !hook_failures.is_empty());
     // A line of one call says these beside itself.
     let notes = (rows.len() > 1).then(|| {
         let mut stopped = 0;
@@ -197,6 +202,7 @@ pub(super) fn line_text(entries: &[ThreadEntry], rows: Range<usize>, directory: 
             text.push_str(&format!("{FAILED_SEPARATOR}{count} {note}"));
         }
     }
+    text.push_str(&hook_failures);
     let failed_range = if failed > 0 {
         text.push_str(FAILED_SEPARATOR);
         let start = text.len();
@@ -290,12 +296,16 @@ fn file_label(path: &Path, directory: &Path) -> String {
 }
 
 fn quiet_text(entries: &[ThreadEntry], rows: Range<usize>) -> String {
+    if let Some(text) = single_quiet_tool_text(entries, rows.clone()) {
+        return text;
+    }
     let mut categories: Vec<((QuietCategory, bool), usize)> = Vec::new();
     let mut read_paths: HashSet<PathBuf> = HashSet::new();
     let mut pathless_reads = 0usize;
     let mut duration = Duration::ZERO;
     let mut thoughts = 0usize;
     let mut reports = 0usize;
+    let mut hooks = 0usize;
     for entry in rows.filter_map(|row| entries.get(row)) {
         match entry {
             ThreadEntry::Tool(tool) => {
@@ -331,6 +341,7 @@ fn quiet_text(entries: &[ThreadEntry], rows: Range<usize>) -> String {
                 duration += *took;
             }
             ThreadEntry::Thought { duration: None, .. } => thoughts += 1,
+            ThreadEntry::Notice { text, .. } if kiro_hooks::is_hook_notice(text) => hooks += 1,
             ThreadEntry::Notice { .. } => reports += 1,
             ThreadEntry::User { .. }
             | ThreadEntry::Assistant { .. }
@@ -356,6 +367,8 @@ fn quiet_text(entries: &[ThreadEntry], rows: Range<usize>) -> String {
             format!("{reports} background jobs finished")
         } else if reports == 1 {
             "Background job finished".to_string()
+        } else if hooks > 0 {
+            format!("Ran {hooks} {}", if hooks == 1 { "hook" } else { "hooks" })
         } else {
             "Thought".to_string()
         }
@@ -385,6 +398,85 @@ fn category_words(category: QuietCategory, denied: bool, count: usize, files: us
     };
     let noun = if number == 1 { one } else { many };
     format!("{verb} {number} {noun}")
+}
+
+fn single_quiet_tool_text(entries: &[ThreadEntry], rows: Range<usize>) -> Option<String> {
+    let mut tool = None;
+    for row in rows {
+        match entries.get(row)? {
+            ThreadEntry::Tool(found) => {
+                if tool.is_some() {
+                    return None;
+                }
+                tool = Some(found);
+            }
+            ThreadEntry::Notice { .. } => {}
+            ThreadEntry::Thought { .. }
+            | ThreadEntry::User { .. }
+            | ThreadEntry::Assistant { .. }
+            | ThreadEntry::TurnEnd(_)
+            | ThreadEntry::Subagent(_) => return None,
+        }
+    }
+    single_tool_text(tool?)
+}
+
+fn single_tool_text(tool: &ToolEntry) -> Option<String> {
+    if is_denied(tool) {
+        return None;
+    }
+    match tool.kind {
+        ToolKind::Execute => {
+            let command = raw_command_text(tool).or_else(|| title_text(tool))?;
+            Some(format!("Ran `{command}`"))
+        }
+        ToolKind::Search => {
+            let words = raw_text(tool, &["pattern", "query"]).or_else(|| title_text(tool))?;
+            Some(format!("Searched for “{words}”"))
+        }
+        ToolKind::Fetch => {
+            let address = raw_text(tool, &["url"]).or_else(|| title_text(tool))?;
+            Some(format!("Opened {address}"))
+        }
+        ToolKind::Read => None,
+        _ => {
+            let name = tool
+                .tool_name
+                .as_deref()
+                .map(first_line)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .or_else(|| title_text(tool))?;
+            Some(format!("Used {name}"))
+        }
+    }
+}
+
+fn raw_command_text(tool: &ToolEntry) -> Option<String> {
+    let command = tool.raw_input.as_ref()?.get("command")?;
+    let text = match command {
+        Value::String(text) => text.as_str(),
+        Value::Array(words) => match words.as_slice() {
+            [.., flag, script] if matches!(flag.as_str(), Some("-lc" | "-c")) => script.as_str()?,
+            _ => return None,
+        },
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => return None,
+    };
+    let line = first_line(text);
+    (!line.is_empty()).then(|| line.to_string())
+}
+
+fn raw_text(tool: &ToolEntry, keys: &[&str]) -> Option<String> {
+    let input = tool.raw_input.as_ref()?;
+    keys.iter().find_map(|key| {
+        let text = first_line(input.get(*key)?.as_str()?);
+        (!text.is_empty()).then(|| text.to_string())
+    })
+}
+
+fn title_text(tool: &ToolEntry) -> Option<String> {
+    let title = first_line(&tool.title);
+    (!title.is_empty()).then(|| title.to_string())
 }
 
 fn note(categories: &mut Vec<((QuietCategory, bool), usize)>, category: (QuietCategory, bool)) {

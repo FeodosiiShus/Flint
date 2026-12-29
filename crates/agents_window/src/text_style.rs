@@ -1,6 +1,8 @@
 //! The text styles of the agents window. Everything drawn in it takes its size, line height and
 //! font from here, so the interface and buffer font settings reach all of it.
 
+mod field_code;
+
 use editor::{Editor, EditorElement, EditorStyle};
 use gpui::{
     AbsoluteLength, App, CornersRefinement, DefiniteLength, Entity, Font, FontWeight, Hsla, Length,
@@ -61,6 +63,7 @@ const TABLE_COLUMN_GAP: Pixels = px(24.);
 const TABLE_HEADER_FONT_SIZE: Pixels = px(13.);
 const TABLE_HEADER_LINE_HEIGHT: Pixels = px(20.);
 const LIST_MARKER_WIDTH: Pixels = px(24.);
+const LIST_WIDE_MARKER_WIDTH: Pixels = px(32.);
 const CODE_BLOCK_PADDING: CodeBlockPadding = CodeBlockPadding {
     horizontal: px(12.),
     vertical: px(8.),
@@ -179,6 +182,10 @@ impl<E: Styled> StyledAgentText for E {}
 
 /// `editor` without a background of its own, for the fields and boxes text is typed in.
 pub(crate) fn text_field(editor: &Entity<Editor>, text: AgentText, cx: &App) -> EditorElement {
+    let row_text_styles = match text {
+        AgentText::Message => field_code::row_text_styles(&editor.read(cx).text(cx), cx),
+        AgentText::Body | AgentText::Caption | AgentText::Code | AgentText::Output => Vec::new(),
+    };
     EditorElement::new(
         editor,
         EditorStyle {
@@ -186,6 +193,7 @@ pub(crate) fn text_field(editor: &Entity<Editor>, text: AgentText, cx: &App) -> 
             local_player: cx.theme().players().local(),
             text: text.text_style(cx.theme().colors().text, cx),
             placeholder_inset: crate::design::placeholder_inset(cx),
+            row_text_styles,
             ..Default::default()
         },
     )
@@ -228,6 +236,7 @@ pub(crate) fn markdown_style(body: AgentText, window: &Window, cx: &App) -> Mark
         warning: ui::waiting_color(cx).color(cx),
         caution: ui::danger_color(cx),
     };
+    style.table_columns_min_size = true;
     style.table_cell_padding = point(px(0.), TABLE_CELL_VERTICAL_PADDING);
     style.table_outline_width = px(0.);
     style.table_cell_borders = false;
@@ -246,6 +255,7 @@ pub(crate) fn markdown_style(body: AgentText, window: &Window, cx: &App) -> Mark
     style.heading_gap_after = Some(HEADING_GAP_AFTER);
     style.list_indent = px(0.);
     style.list_marker_width = Some(LIST_MARKER_WIDTH);
+    style.list_wide_marker_width = Some(LIST_WIDE_MARKER_WIDTH);
     style.list_marker_color = Some(colors.text_muted);
     style.list_level_two_marker = Some(gpui::SharedString::new_static("\u{25e6}"));
     let inline_code = AgentText::Code.refinement(cx);

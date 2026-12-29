@@ -601,6 +601,7 @@ impl ComposerArea {
             div()
                 .debug_selector(|| "thread-edits".into())
                 .min_w_0()
+                .flex_none()
                 .child(header)
                 .into_any_element(),
         )

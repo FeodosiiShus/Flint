@@ -49,6 +49,14 @@ fn command_options_omp_launcher() -> Arc<FakeLauncher> {
     )
 }
 
+fn command_options_scrolled_list(cx: &mut VisualTestContext) -> Vec<String> {
+    let mut words = command_options_visible_list(cx);
+    let list = assert_bounds(cx, "composer-suggestion-list");
+    scroll_wheel(cx, list.center(), 0., -list.size.height.as_f32());
+    words.extend(command_options_visible_list(cx));
+    words
+}
+
 fn command_options_visible_list(cx: &mut VisualTestContext) -> Vec<String> {
     draw(cx);
     let Some(list) = bounds_for(cx, "composer-suggestion-list") else {
@@ -250,7 +258,7 @@ async fn command_options_omp_memory_and_mcp_name_their_real_subcommands(cx: &mut
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(composer_text(&view, cx), "/memory ");
-    let words = command_options_visible_list(cx);
+    let words = command_options_scrolled_list(cx);
     command_options_assert_tokens(&words, MEMORY_SUBCOMMANDS);
     assert!(
         !command_options_list_mentions_subcommand(&words),
@@ -272,7 +280,7 @@ async fn command_options_omp_memory_and_mcp_name_their_real_subcommands(cx: &mut
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(composer_text(&view, cx), "/mcp ");
-    let words = command_options_visible_list(cx);
+    let words = command_options_scrolled_list(cx);
     command_options_assert_tokens(&words, MCP_SUBCOMMANDS);
     assert!(
         !command_options_list_mentions_subcommand(&words),

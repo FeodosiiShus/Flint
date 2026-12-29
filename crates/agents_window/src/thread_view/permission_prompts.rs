@@ -15,7 +15,7 @@ use gpui::{
 };
 use ui::{ButtonCommon as _, GLASS_RADIUS_MEDIUM, KeyBinding, Tooltip, prelude::*};
 
-use super::named;
+use super::{named, omp_tools::planned_subagents};
 use crate::{
     design,
     text_style::{AgentText, StyledAgentText as _},
@@ -447,6 +447,11 @@ pub(super) fn wants_to(asker: &str, kind: Option<ToolKind>) -> SharedString {
     format!("{asker} wants to {deed}").into()
 }
 
+fn starts_subagents(asker: &str, count: usize) -> SharedString {
+    let noun = if count == 1 { "subagent" } else { "subagents" };
+    format!("{asker} wants to start {count} {noun}").into()
+}
+
 pub(super) fn question_title(thread: &AgentThread, permission: &PendingPermission) -> SharedString {
     let asker: SharedString = match &permission.child_session {
         None => thread.harness.name().into(),
@@ -455,7 +460,12 @@ pub(super) fn question_title(thread: &AgentThread, permission: &PendingPermissio
             |child| format!("The {} subagent", child.label()).into(),
         ),
     };
-    let kind = thread.permission_tool(permission).map(|tool| tool.kind);
+    let tool = thread.permission_tool(permission);
+    let planned = tool.map_or(0, |tool| tool.reading(planned_subagents).len());
+    if planned > 0 {
+        return starts_subagents(&asker, planned);
+    }
+    let kind = tool.map(|tool| tool.kind);
     wants_to(&asker, kind)
 }
 

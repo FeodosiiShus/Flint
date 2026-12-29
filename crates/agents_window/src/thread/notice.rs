@@ -1,7 +1,7 @@
 use gpui::SharedString;
 use serde::{Deserialize, Serialize};
 
-use super::{AgentThread, ThreadEntry};
+use super::{AgentThread, ThreadEntry, activity::Loading};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NoticeKind {
@@ -27,6 +27,45 @@ impl AgentThread {
                 NoticeKind::Info
             },
         });
+    }
+
+    pub(crate) fn push_agent_notice(&mut self, text: impl Into<SharedString>, is_error: bool) {
+        let text = text.into();
+        let kind = if is_error {
+            NoticeKind::Error
+        } else {
+            NoticeKind::Info
+        };
+        let replaying = self.loading.as_ref().is_some_and(|loading| {
+            matches!(
+                loading,
+                Loading::Restored | Loading::Switch(_) | Loading::Reload(_)
+            )
+        });
+        if replaying {
+            self.entries.hold_notices();
+            return;
+        }
+        if self.turn.is_some() {
+            self.entries.open_notices();
+        } else if self.entries.notices_are_held()
+            || (!self.session_is_new && !self.entries.notices_were_opened())
+        {
+            self.entries.hold_notices();
+            return;
+        }
+        let shown = self.entries.iter().any(|entry| match entry {
+            ThreadEntry::Notice { text: shown, .. } => *shown == text,
+            ThreadEntry::User { .. }
+            | ThreadEntry::Assistant { .. }
+            | ThreadEntry::Thought { .. }
+            | ThreadEntry::Tool(_)
+            | ThreadEntry::TurnEnd(_)
+            | ThreadEntry::Subagent(_) => false,
+        });
+        if !shown {
+            self.entries.push(ThreadEntry::Notice { text, kind });
+        }
     }
 
     pub(crate) fn push_compacting_notice(&mut self) {

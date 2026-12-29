@@ -3,10 +3,53 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{AnyElement, FontWeight, WeakEntity};
+use serde_json::Value;
 use ui::{ButtonLink, Spinner, prelude::*};
 
 use super::{links, named, timeline::Timeline};
-use crate::thread::omp::{Answer, Source, TodoPhase, TodoStatus};
+use crate::text_style::{AgentText, StyledAgentText as _};
+use crate::thread::{
+    ToolEntry,
+    omp::{Answer, Source, TodoPhase, TodoStatus},
+};
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct PlannedSubagent {
+    pub(super) name: SharedString,
+    pub(super) task: SharedString,
+}
+
+fn planned_subagent_text(value: &Value, key: &str) -> Option<SharedString> {
+    let text = value.get(key)?.as_str()?.trim();
+    (!text.is_empty()).then(|| SharedString::from(text.to_string()))
+}
+
+pub(super) fn planned_subagents(tool: &ToolEntry) -> Vec<PlannedSubagent> {
+    let Some(tasks) = tool
+        .raw_input
+        .as_ref()
+        .and_then(|input| input.get("tasks"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    tasks
+        .iter()
+        .filter_map(|task| {
+            let name = planned_subagent_text(task, "name")
+                .or_else(|| planned_subagent_text(task, "agent"))
+                .unwrap_or_default();
+            let description = planned_subagent_text(task, "assignment")
+                .or_else(|| planned_subagent_text(task, "description"))
+                .or_else(|| planned_subagent_text(task, "task"))
+                .unwrap_or_default();
+            (!name.is_empty() || !description.is_empty()).then_some(PlannedSubagent {
+                name,
+                task: description,
+            })
+        })
+        .collect()
+}
 
 pub(super) fn render_todo(phases: &[TodoPhase], cx: &App) -> AnyElement {
     let strong = Color::Custom(ui::strong_text(cx));
@@ -177,6 +220,40 @@ pub(super) fn render_sources(
                     .label_size(LabelSize::Default)
                     .tooltip(tooltip),
                 ))
+        }))
+        .into_any_element()
+}
+
+pub(super) fn render_planned_subagents(
+    prefix: &str,
+    subagents: &[PlannedSubagent],
+    cx: &App,
+) -> AnyElement {
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .gap(px(8.))
+        .agent_text(AgentText::Caption, cx)
+        .debug_selector(|| "omp-planned-subagents".into())
+        .children(subagents.iter().enumerate().map(|(index, subagent)| {
+            let mut row = v_flex().w_full().min_w_0().gap(px(2.));
+            if !subagent.name.is_empty() {
+                row = row.child(named(
+                    format!("{prefix}-subagent-{index}-name"),
+                    Label::new(subagent.name.clone())
+                        .size(LabelSize::Small)
+                        .weight(FontWeight::SEMIBOLD),
+                ));
+            }
+            if !subagent.task.is_empty() {
+                row = row.child(named(
+                    format!("{prefix}-subagent-{index}-task"),
+                    Label::new(subagent.task.clone())
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                ));
+            }
+            row
         }))
         .into_any_element()
 }

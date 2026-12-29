@@ -8,7 +8,9 @@
 
 mod checkout;
 mod column_edges;
-mod keyword_paint;
+mod harness_panel;
+pub(crate) mod keyword_paint;
+mod markdown_field;
 mod option_triggers;
 #[cfg(test)]
 use keyword_paint::keyword_highlight_key;
@@ -272,6 +274,7 @@ pub(crate) struct ComposerArea {
     pub(super) harness_panel_gate: Option<ReadyGate>,
     pub(super) harness_panel_scroll: ScrollHandle,
     pub(super) harness_panel_loading: LoadingGate,
+    panel: harness_panel::PanelState,
     /// The cards above the composer now; `None` until it is drawn for the first time.
     cards: Option<HashMap<ComposerCard, SurfacePresence>>,
     pub(super) permission_prompts: Entity<PermissionPrompts>,
@@ -402,6 +405,7 @@ impl ComposerArea {
             harness_panel_gate: None,
             harness_panel_scroll: ScrollHandle::new(),
             harness_panel_loading: LoadingGate::new(),
+            panel: harness_panel::PanelState::new(cx),
             cards: None,
             permission_prompts,
             toggled_sections: HashSet::default(),
@@ -896,12 +900,7 @@ impl ComposerArea {
                     .sections
             })
             .filter(|sections| !sections.is_empty())?;
-        let shows_call = sections.iter().any(|section| {
-            matches!(
-                section,
-                ToolSection::Command { .. } | ToolSection::Diff { .. }
-            )
-        });
+        let shows_call = sections.iter().any(ToolSection::shows_call);
         let has_own_surface = sections.iter().any(|section| {
             matches!(
                 section,
@@ -1358,6 +1357,7 @@ impl ComposerArea {
                             cx.stop_propagation();
                         }
                     }))
+                    .capture_action(cx.listener(Self::newline_in_message_field))
                     .child(text_field(&self.composer, AgentText::Message, cx)),
             )
             .child(div().pt(px(8.)).px(CONTROL_INSET).pb(px(7.)).child(toolbar));
@@ -1944,20 +1944,6 @@ impl ComposerArea {
 }
 
 impl ComposerArea {
-    fn is_harness_panel_loading(&self, cx: &App) -> bool {
-        let thread = self.thread.read(cx);
-        match self.harness_panel {
-            Some(HarnessPanel::Kiro(KiroTab::Knowledge)) => {
-                thread.kiro().is_some_and(|kiro| kiro.knowledge.is_none())
-            }
-            Some(HarnessPanel::Kiro(_)) | None => false,
-            Some(HarnessPanel::Omp(tab)) => {
-                (thread.omp.loading && thread.omp.config.is_none())
-                    || (tab == OmpTab::Tree && thread.omp.extension.tree_loading)
-            }
-        }
-    }
-
     /// The open panel of the harness, or the closed one while it fades out.
     fn render_harness_panel(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open_panel = self
@@ -1980,10 +1966,12 @@ impl ComposerArea {
         }
         let is_loading = self.is_harness_panel_loading(cx);
         self.harness_panel_loading.set_loading(is_loading, cx);
+        self.panel_render_start();
         let panel = match self.harness_panel? {
             HarnessPanel::Kiro(tab) => self.render_kiro_panel(tab, cx),
             HarnessPanel::Omp(tab) => self.render_omp_panel(tab, cx),
         }?;
+        self.panel_render_end();
         let gate = self
             .harness_panel_gate
             .get_or_insert_with(|| ReadyGate::new(cx));
@@ -2082,6 +2070,7 @@ impl Render for ComposerArea {
                 leaving_panel = Some(panel);
             }
         }
+        self.panel_focus_pending(window, cx);
         let has_shown_panel = shown_panel.is_some();
         let is_searching = self
             .completion

@@ -6189,27 +6189,6 @@ async fn the_arrows_walk_through_the_tree_of_files(cx: &mut TestAppContext) {
     assert!(!has_bounds(cx, "inspector-tree-guide.md"));
 }
 
-#[gpui::test]
-async fn hiding_the_review_panel_leaves_the_focus_outside_of_it_alone(cx: &mut TestAppContext) {
-    let (view, cx) = open_review(1600., cx).await;
-    focus_transcript(cx);
-    let transcript_is_focused = |cx: &mut VisualTestContext| {
-        view.update_in(cx, |view, window, _| {
-            view.transcript_focus.is_focused(window)
-        })
-    };
-    assert!(transcript_is_focused(cx));
-    cx.simulate_keystrokes("cmd-shift-r");
-    settle_motion(cx);
-    assert!(transcript_is_focused(cx));
-    cx.simulate_input("typed");
-    assert_eq!(
-        composer_text(&view, cx),
-        "typed",
-        "what is typed in the transcript goes to the message"
-    );
-}
-
 fn send_now(cx: &mut VisualTestContext, row: &str) {
     draw(cx);
     right_click(cx, row);

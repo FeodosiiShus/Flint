@@ -9,7 +9,7 @@ use super::Transcript;
 use crate::{
     harness::Harness,
     thread::{
-        AgentThread, ThreadEntry,
+        AgentThread, NoticeKind, ThreadEntry,
         elicitation::{Elicitation, ElicitationKind, ElicitationResponse, FieldInput},
     },
 };
@@ -25,6 +25,8 @@ struct Mark {
     later_alike: usize,
     answers_before: usize,
     text: SharedString,
+    kind: NoticeKind,
+    at_turn_start: bool,
 }
 
 fn marks(tail: &[ThreadEntry]) -> Vec<Mark> {
@@ -33,32 +35,29 @@ fn marks(tail: &[ThreadEntry]) -> Vec<Mark> {
     for (index, entry) in tail.iter().enumerate() {
         match entry {
             ThreadEntry::User { text } => turn = Some((index, text)),
-            ThreadEntry::Notice { text, .. }
-                if text == STOPPED || text.starts_with(QUESTION_PREFIX) =>
-            {
-                let Some((start, prompt)) = turn else {
-                    continue;
-                };
-                let later_alike = tail
-                    .iter()
-                    .skip(start + 1)
-                    .filter(|entry| matches!(entry, ThreadEntry::User { text } if text == prompt))
-                    .count();
-                let answers_before = tail
-                    .iter()
-                    .take(index)
-                    .skip(start)
-                    .filter(|entry| matches!(entry, ThreadEntry::Assistant { .. }))
-                    .count();
-                marks.push(Mark {
-                    prompt: prompt.clone(),
-                    later_alike,
-                    answers_before,
-                    text: text.clone(),
-                });
+            ThreadEntry::Notice { text, kind } => {
+                let known_mark = text == STOPPED || text.starts_with(QUESTION_PREFIX);
+                if let Some((start, prompt)) = turn {
+                    marks.push(Mark {
+                        prompt: prompt.clone(),
+                        later_alike: later_alike(tail, start, prompt),
+                        answers_before: answers_before(tail, start, index),
+                        text: text.clone(),
+                        kind: *kind,
+                        at_turn_start: false,
+                    });
+                } else if !known_mark && let Some((start, prompt)) = next_user(tail, index + 1) {
+                    marks.push(Mark {
+                        prompt: prompt.clone(),
+                        later_alike: later_alike(tail, start, prompt),
+                        answers_before: 0,
+                        text: text.clone(),
+                        kind: *kind,
+                        at_turn_start: true,
+                    });
+                }
             }
-            ThreadEntry::Notice { .. }
-            | ThreadEntry::Assistant { .. }
+            ThreadEntry::Assistant { .. }
             | ThreadEntry::Thought { .. }
             | ThreadEntry::Tool(_)
             | ThreadEntry::TurnEnd(_)
@@ -68,16 +67,60 @@ fn marks(tail: &[ThreadEntry]) -> Vec<Mark> {
     marks
 }
 
+fn later_alike(tail: &[ThreadEntry], start: usize, prompt: &SharedString) -> usize {
+    tail.iter()
+        .skip(start + 1)
+        .filter(|entry| matches!(entry, ThreadEntry::User { text } if text == prompt))
+        .count()
+}
+
+fn answers_before(tail: &[ThreadEntry], start: usize, index: usize) -> usize {
+    tail.iter()
+        .take(index)
+        .skip(start)
+        .filter(|entry| matches!(entry, ThreadEntry::Assistant { .. }))
+        .count()
+}
+
+fn next_user(tail: &[ThreadEntry], from: usize) -> Option<(usize, &SharedString)> {
+    tail.iter()
+        .enumerate()
+        .skip(from)
+        .find_map(|(index, entry)| match entry {
+            ThreadEntry::User { text } => Some((index, text)),
+            ThreadEntry::Assistant { .. }
+            | ThreadEntry::Thought { .. }
+            | ThreadEntry::Tool(_)
+            | ThreadEntry::Notice { .. }
+            | ThreadEntry::TurnEnd(_)
+            | ThreadEntry::Subagent(_) => None,
+        })
+}
+
 impl Transcript {
     /// Puts the marks of `tail` into the turns they belong to.
     fn keep_marks(&mut self, tail: &[ThreadEntry]) {
         for mark in marks(tail) {
+            let is_mark = mark.text == STOPPED || mark.text.starts_with(QUESTION_PREFIX);
+            if !is_mark
+                && self.iter().any(|entry| match entry {
+                    ThreadEntry::Notice { text, kind } => *text == mark.text && *kind == mark.kind,
+                    ThreadEntry::User { .. }
+                    | ThreadEntry::Assistant { .. }
+                    | ThreadEntry::Thought { .. }
+                    | ThreadEntry::Tool(_)
+                    | ThreadEntry::TurnEnd(_)
+                    | ThreadEntry::Subagent(_) => false,
+                })
+            {
+                continue;
+            }
             if let Some(index) = self.place_of(&mark) {
                 self.insert(
                     index,
                     ThreadEntry::Notice {
                         text: mark.text,
-                        kind: crate::thread::NoticeKind::Info,
+                        kind: mark.kind,
                     },
                 );
             }
@@ -94,6 +137,9 @@ impl Transcript {
             )
             .nth(mark.later_alike)?
             .0;
+        if mark.at_turn_start {
+            return Some(start);
+        }
         let turn = self
             .iter()
             .skip(start + 1)

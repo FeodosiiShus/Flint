@@ -26,11 +26,12 @@ use super::{
     elicitation::{Elicitation, ElicitationResponse},
     keywords, live_token_rate,
     message_queue::{MessageQueue, UserMessage},
-    omp::{OmpChooser, parse_command},
+    omp::OmpChooser,
     text_of,
 };
 use crate::{acp, harness::Harness};
 
+mod chooser;
 mod close;
 
 /// How long an agent may take to end a turn it was told to stop before Stop
@@ -564,9 +565,7 @@ impl AgentThread {
 
     pub(crate) fn runs_chooser_command(&self, text: &str) -> bool {
         if self.harness != Harness::Omp {
-            return parse_command(text) == Some(("model", ""))
-                && !self.agent_lists_command("model")
-                && self.offers_menu(OptionCategory::Model);
+            return self.offers_chooser_menu(text);
         }
         match self.omp_chooser(text) {
             Some(OmpChooser::Models | OmpChooser::Agents | OmpChooser::Extensions) => true,
@@ -603,26 +602,22 @@ impl AgentThread {
         if self.has_agent_title() || self.title != UNTITLED {
             return;
         }
-        let first_message = self.entries.iter().find_map(|entry| match entry {
-            ThreadEntry::User { text } => Some(text.as_ref()),
-            ThreadEntry::Assistant { .. }
-            | ThreadEntry::Thought { .. }
-            | ThreadEntry::Tool(_)
-            | ThreadEntry::Notice { .. }
-            | ThreadEntry::TurnEnd(_)
-            | ThreadEntry::Subagent(_) => None,
-        });
-        if first_message.is_some() {
-            self.title = crate::harness::session_title(first_message);
+        if let Some(first_message) = crate::session_titles::first_title_message(&self.entries) {
+            self.title = crate::harness::session_title(Some(first_message.as_str()));
             cx.emit(ThreadEvent::TitleChanged);
         }
     }
 
     pub(super) fn show_user_message(&mut self, message: &UserMessage, cx: &mut Context<Self>) {
         self.push_user_message(message);
-        if !self.has_agent_title() && self.title == UNTITLED {
-            self.title = crate::harness::session_title(Some(message.text.as_ref()));
-            cx.emit(ThreadEvent::TitleChanged);
+        if !self.has_agent_title()
+            && let Some(text) = crate::session_titles::first_title_message(&self.entries)
+        {
+            let title = crate::harness::session_title(Some(text.as_str()));
+            if self.title != title {
+                self.title = title;
+                cx.emit(ThreadEvent::TitleChanged);
+            }
         }
     }
 
@@ -637,7 +632,7 @@ impl AgentThread {
             return;
         }
         if let Some(prompt) = self.opening_prompt.take() {
-            self.run_turn(prompt, cx);
+            self.run_opening_prompt(prompt, cx);
         } else if let Some(message) = self.queue.pop()
             && !self.run_queued_kiro_command(&message, cx)
         {

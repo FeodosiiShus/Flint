@@ -4,8 +4,8 @@
 use std::{collections::HashSet, ops::Range, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyElement, App, ClipboardItem, ElementId, Hsla, IntoElement, Pixels, RenderOnce, SharedString,
-    Window,
+    AnyElement, App, ClipboardItem, ElementId, Entity, Hsla, IntoElement, Pixels, RenderOnce,
+    SharedString, Window,
 };
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 use theme::ActiveTheme as _;
@@ -498,7 +498,7 @@ fn hunk_starts(header: &str) -> Option<(usize, usize)> {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct PreparedOutput {
     pub(super) full: SharedString,
-    shown: SharedString,
+    pub(super) shown: SharedString,
     skipped: usize,
 }
 
@@ -616,6 +616,7 @@ struct SelectableText {
     id: SharedString,
     text: SharedString,
     color: Hsla,
+    markdown: Option<Entity<Markdown>>,
 }
 
 impl SelectableText {
@@ -624,15 +625,24 @@ impl SelectableText {
             id: id.into(),
             text: text.into(),
             color,
+            markdown: None,
         }
+    }
+
+    fn with_markdown(mut self, markdown: Option<Entity<Markdown>>) -> Self {
+        self.markdown = markdown;
+        self
     }
 }
 
 impl RenderOnce for SelectableText {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let markdown = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
-            Markdown::new_text(self.text.clone(), cx)
-        });
+        let markdown = match self.markdown {
+            Some(markdown) => markdown,
+            None => window.use_keyed_state(self.id.clone(), cx, |_, cx| {
+                Markdown::new_text(self.text.clone(), cx)
+            }),
+        };
         if markdown.read(cx).source() != &self.text {
             markdown.update(cx, |markdown, cx| markdown.replace(self.text.clone(), cx));
         }
@@ -656,7 +666,12 @@ impl RenderOnce for SelectableText {
     }
 }
 
-fn output_lines(id: &SharedString, output: &PreparedOutput, cx: &App) -> Vec<AnyElement> {
+fn output_lines(
+    id: &SharedString,
+    output: &PreparedOutput,
+    markdown: Option<Entity<Markdown>>,
+    cx: &App,
+) -> Vec<AnyElement> {
     let colors = cx.theme().colors();
     let skipped = (output.skipped > 0)
         .then(|| hidden_note(format!("… {} earlier lines", output.skipped), cx).into_any_element());
@@ -666,11 +681,14 @@ fn output_lines(id: &SharedString, output: &PreparedOutput, cx: &App) -> Vec<Any
         .min_w_0()
         .whitespace_normal()
         .text_color(colors.text_muted)
-        .child(SelectableText::new(
-            format!("{id}-output"),
-            output.shown.clone(),
-            colors.text_muted,
-        ))
+        .child(
+            SelectableText::new(
+                format!("{id}-output"),
+                output.shown.clone(),
+                colors.text_muted,
+            )
+            .with_markdown(markdown),
+        )
         .into_any_element();
     skipped.into_iter().chain([shown]).collect()
 }
@@ -678,6 +696,7 @@ fn output_lines(id: &SharedString, output: &PreparedOutput, cx: &App) -> Vec<Any
 pub(super) fn render_output(
     id: impl Into<SharedString>,
     output: &PreparedOutput,
+    markdown: Option<Entity<Markdown>>,
     running: bool,
     scroll: bool,
     cx: &App,
@@ -687,7 +706,7 @@ pub(super) fn render_output(
     let full = output.full.clone();
     let version = output.full.len() + output.skipped;
     let content = output_body(cx)
-        .children(output_lines(&id, output, cx))
+        .children(output_lines(&id, output, markdown, cx))
         .into_any_element();
     copyable(
         id,
@@ -754,7 +773,7 @@ pub(super) fn render_command(
         })
         .children(
             output
-                .map(|output| output_lines(&id, output, cx))
+                .map(|output| output_lines(&id, output, None, cx))
                 .unwrap_or_default(),
         )
         .into_any_element();

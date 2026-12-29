@@ -342,3 +342,65 @@ async fn omps_tree_entries_move_and_activate_with_the_keyboard(cx: &mut TestAppC
     cx.simulate_input("x");
     assert_eq!(composer_text(&view, cx), "x");
 }
+
+#[gpui::test]
+async fn more_panel_rows_work_from_the_keyboard(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    {
+        let (_launcher, cli, view, cx) = open_omp(&app_state, cx);
+        type_and_send(cx, &["/agents"]);
+        cx.run_until_parked();
+        draw(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            cli.written.lock().last().cloned(),
+            Some(("task.disabledAgents".into(), json!(["scout"])))
+        );
+        assert_eq!(omp_tab(&view, cx), Some(OmpTab::Agents));
+    }
+    {
+        let launcher = kiro();
+        let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+        type_and_send(cx, &["/context"]);
+        cx.run_until_parked();
+        draw(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let sent = requests(&launcher, "_kiro/session/context");
+        assert!(
+            sent.iter().any(|params| {
+                params["subcommand"] == "remove" && params["path"] == "docs/*.md"
+            }),
+            "{sent:?}"
+        );
+        assert_eq!(kiro_tab(&view, cx), Some(KiroTab::Context));
+    }
+    {
+        let launcher = kiro();
+        let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+        type_and_send(cx, &["/prompts"]);
+        cx.run_until_parked();
+        draw(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(composer_text(&view, cx), "/release-notes ");
+    }
+    {
+        let launcher = kiro();
+        let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+        type_and_send(cx, &["/knowledge"]);
+        cx.run_until_parked();
+        draw(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let sent = requests(&launcher, "_kiro/knowledge");
+        assert!(
+            sent.iter().any(|params| {
+                params["subcommand"] == "remove" && params["target"] == "handbook"
+            }),
+            "{sent:?}"
+        );
+        assert_eq!(kiro_tab(&view, cx), Some(KiroTab::Knowledge));
+    }
+}

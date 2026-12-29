@@ -15,6 +15,7 @@ mod heading;
 pub mod html;
 mod image_fallback;
 pub mod link_opener;
+mod list_marker;
 pub mod parser;
 mod path_range;
 mod reading;
@@ -323,7 +324,10 @@ impl Markdown {
             source,
             language_registry,
             fallback_code_block_language,
-            MarkdownOptions::default(),
+            MarkdownOptions {
+                parse_heading_slugs: true,
+                ..Default::default()
+            },
             cx,
         )
     }
@@ -2578,18 +2582,13 @@ impl Element for MarkdownElement {
                                         .child(format!("{}.", bullet_index))
                                         .into_any_element()
                                 } else {
-                                    let mut marker = div().debug_selector(move || {
-                                        format!("markdown-list-marker-{marker_start}")
-                                    });
-                                    if let Some(width) = marker_width {
-                                        marker = marker.w(width).flex_none();
-                                    }
-                                    if let Some(color) = marker_style_color {
-                                        marker = marker.text_color(color);
-                                    }
-                                    marker
-                                        .child(format!("{}.", bullet_index))
-                                        .into_any_element()
+                                    list_marker::numbered(
+                                        bullet_index,
+                                        marker_start,
+                                        marker_width,
+                                        self.style.list_wide_marker_width,
+                                        marker_style_color,
+                                    )
                                 }
                             } else {
                                 let is_nested = builder.list_stack.len() >= 2;

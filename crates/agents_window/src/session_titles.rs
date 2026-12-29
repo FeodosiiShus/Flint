@@ -1,11 +1,11 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{borrow::Cow, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Result, anyhow, bail};
 use gpui::SharedString;
 
 use crate::{
-    acp::AgentCommand, harness::Harness, thread_view::attachments::without_all_markers,
-    usage::CommandRunner,
+    acp::AgentCommand, harness::Harness, thread::ThreadEntry,
+    thread_view::attachments::without_all_markers, usage::CommandRunner,
 };
 
 const SYSTEM: &str = "You name coding sessions. Reply with one title in English: 2 to 5 words, \
@@ -126,6 +126,7 @@ fn arguments(harness: Harness, request: &str) -> Result<Vec<String>> {
 }
 
 pub(crate) fn clean_title(output: &str) -> Option<SharedString> {
+    let output = strip_model_markup(output);
     let line = output.lines().rev().find(|line| !line.trim().is_empty())?;
     let mut title = line.trim();
     loop {
@@ -150,6 +151,65 @@ pub(crate) fn clean_title(output: &str) -> Option<SharedString> {
         return None;
     }
     Some(title.into())
+}
+
+fn strip_model_markup(output: &str) -> Cow<'_, str> {
+    let mut tags = Vec::new();
+    let mut search = 0;
+    while let Some(offset) = output[search..].find('<') {
+        let start = search + offset;
+        match model_markup_tag(output, start) {
+            Some((closing, end)) => {
+                tags.push((start, end, closing));
+                search = end;
+            }
+            None => search = start + 1,
+        }
+    }
+    if tags.is_empty() {
+        return Cow::Borrowed(output);
+    }
+    let mut skipped = vec![false; output.len()];
+    let mut opens = Vec::new();
+    for (start, end, closing) in tags {
+        if closing {
+            let from = opens.pop().map_or(start, |(open_start, _)| open_start);
+            skipped[from..end].fill(true);
+        } else {
+            opens.push((start, end));
+        }
+    }
+    for (start, end) in opens {
+        skipped[start..end].fill(true);
+    }
+    let mut stripped = String::with_capacity(output.len());
+    for (index, character) in output.char_indices() {
+        if !skipped[index] {
+            stripped.push(character);
+        }
+    }
+    Cow::Owned(stripped)
+}
+
+fn model_markup_tag(text: &str, start: usize) -> Option<(bool, usize)> {
+    let tag = text.get(start..)?;
+    let body = tag.strip_prefix('<')?;
+    let (closing, body) = match body.strip_prefix('/') {
+        Some(body) => (true, body),
+        None => (false, body),
+    };
+    let close = body.find('>')?;
+    let inner = &body[..close];
+    let bar = inner.chars().next()?;
+    if !matches!(bar, '\u{FF5C}' | '|') {
+        return None;
+    }
+    let rest = &inner[bar.len_utf8()..];
+    if rest.contains('\n') || (!rest.contains('\u{FF5C}') && !rest.contains('|')) {
+        return None;
+    }
+    let prefix = tag.len() - body.len();
+    Some((closing, start + prefix + close + 1))
 }
 
 fn strip_title_label(text: &str) -> &str {
@@ -266,6 +326,25 @@ fn is_emoji(character: char) -> bool {
             | 0x20E3
             | 0xE0020..=0xE007F
     )
+}
+
+pub(crate) fn first_title_message(entries: &[ThreadEntry]) -> Option<String> {
+    entries.iter().find_map(|entry| match entry {
+        ThreadEntry::User { text } => {
+            let message = without_all_markers(text.as_ref());
+            let trimmed = message.trim();
+            (!trimmed.is_empty()
+                && !trimmed.starts_with('/')
+                && trimmed.chars().any(char::is_alphanumeric))
+            .then_some(message)
+        }
+        ThreadEntry::Assistant { .. }
+        | ThreadEntry::Thought { .. }
+        | ThreadEntry::Tool(_)
+        | ThreadEntry::Notice { .. }
+        | ThreadEntry::TurnEnd(_)
+        | ThreadEntry::Subagent(_) => None,
+    })
 }
 
 #[cfg(test)]

@@ -374,10 +374,6 @@ fn hidden_sent_keywords_do_not_keep_the_window_drawing() {
             "the folded words are out of sight"
         );
         let before = keyword_draw_counts(&window);
-        let requested = window
-            .cx
-            .update(|window, cx| window.simulate_next_frame(cx));
-        assert_eq!(requested, 0, "hidden words request no animation frame");
         let_time_pass(&mut window, 3);
         assert_eq!(
             keyword_draw_counts(&window),

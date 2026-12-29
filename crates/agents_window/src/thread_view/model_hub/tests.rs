@@ -931,14 +931,14 @@ async fn the_model_command_of_another_agent_opens_its_model_menu(cx: &mut TestAp
 }
 
 #[gpui::test]
-async fn an_agents_own_model_command_is_sent_to_it(cx: &mut TestAppContext) {
+async fn an_agents_own_model_command_with_a_value_is_sent_to_it(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(&["model"]);
     let cli = HubCli::new(None);
     let (_view, cx) = open(Harness::ClaudeCode, &launcher, &cli, &app_state, cx);
-    run_command("/model", cx);
+    run_command("/model opus", cx);
 
-    assert_eq!(prompt_texts(&launcher), ["/model"]);
+    assert_eq!(prompt_texts(&launcher), ["/model opus"]);
 }
 
 #[test]
