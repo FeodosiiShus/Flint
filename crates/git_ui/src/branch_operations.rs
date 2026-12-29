@@ -11,6 +11,7 @@ pub mod manage;
 pub mod new_branch_dialog;
 pub mod ongoing;
 pub mod push_dialog;
+pub mod push_report;
 pub mod push_result;
 pub mod ref_diff;
 pub mod ref_suggestions;
@@ -19,9 +20,15 @@ pub mod smart_operation;
 pub mod update_dialog;
 
 #[cfg(test)]
+mod abort_merge_prompt_tests;
+#[cfg(test)]
+mod merged_with_conflicts_notice_tests;
+#[cfg(test)]
 mod no_commit_merge_tests;
 #[cfg(test)]
 pub(crate) mod operation_tests;
+#[cfg(test)]
+mod pull_request_notice_tests;
 #[cfg(test)]
 mod restore_missing_tests;
 #[cfg(test)]
@@ -282,12 +289,25 @@ impl BranchContext {
             .into_iter()
             .map(|action| self.acting_on_repository(action))
             .collect();
+        let tracks_conflicts = notice.tracks_conflicts;
+        let repository = tracks_conflicts.then(|| self.repository.clone());
+        let notification_id = if tracks_conflicts {
+            conflict_notification_id(&self.repository, cx)
+        } else {
+            next_notification_id()
+        };
         let workspace = self.workspace.clone();
         cx.defer(move |cx| {
             workspace
                 .update(cx, |workspace, cx| {
-                    workspace.show_notification(next_notification_id(), cx, |cx| {
-                        cx.new(|cx| BranchNotification::new(notice, cx))
+                    workspace.show_notification(notification_id, cx, |cx| {
+                        cx.new(|cx| {
+                            let mut notification = BranchNotification::new(notice, cx);
+                            if let Some(repository) = repository {
+                                notification.watch_conflicts(repository, cx);
+                            }
+                            notification
+                        })
                     });
                 })
                 .log_err();
@@ -361,6 +381,11 @@ fn next_notification_id() -> NotificationId {
     NotificationId::composite::<BranchNotification>(
         NEXT_NOTIFICATION_INDEX.fetch_add(1, Ordering::Relaxed),
     )
+}
+
+fn conflict_notification_id(repository: &Entity<Repository>, cx: &App) -> NotificationId {
+    let path = repository.read(cx).work_directory_abs_path.clone();
+    NotificationId::composite::<BranchNotification>(format!("conflicts:{}", path.display()))
 }
 
 /// A status-bar progress entry that lives as long as the operation holds it,
@@ -442,6 +467,7 @@ pub struct BranchNotice {
     pub severity: NoticeSeverity,
     pub actions: Vec<NoticeAction>,
     pub stays_until_closed: bool,
+    pub(crate) tracks_conflicts: bool,
 }
 
 impl BranchNotice {
@@ -498,6 +524,11 @@ impl BranchNotice {
         self
     }
 
+    pub(crate) fn tracking_conflicts(mut self) -> Self {
+        self.tracks_conflicts = true;
+        self
+    }
+
     fn with_severity(message: impl Into<SharedString>, severity: NoticeSeverity) -> Self {
         Self {
             title: None,
@@ -505,6 +536,7 @@ impl BranchNotice {
             severity,
             actions: Vec::new(),
             stays_until_closed: false,
+            tracks_conflicts: false,
         }
     }
 }

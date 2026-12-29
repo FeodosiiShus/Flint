@@ -1,3 +1,4 @@
+mod abort_merge;
 mod update_notification;
 
 use std::rc::Rc;
@@ -32,18 +33,13 @@ use crate::merge_tool::conflict_resolution::{
 const ABORT_LABEL: &str = "Abort";
 const CANCEL_LABEL: &str = "Cancel";
 const ABORT_REBASE_TITLE: &str = "Abort Rebase";
-const ABORT_MERGE_TITLE: &str = "Abort Merge";
 const REBASE_ABORTED_MESSAGE: &str = "Abort rebase succeeded";
-const MERGE_ABORTED_MESSAGE: &str = "Merge abort succeeded";
 const REBASE_ABORT_FAILED_TITLE: &str = "Abort rebase failed";
-const MERGE_ABORT_FAILED_TITLE: &str = "Merge abort failed";
 const ALL_CONFLICTS_RESOLVED_TITLE: &str = "Resolve Conflicts";
 const ALL_CONFLICTS_RESOLVED_MESSAGE: &str =
     "All conflicts have been resolved. Do you want to continue rebase?";
 const CONTINUE_REBASE_LABEL: &str = "Continue Rebase";
 const REBASE_RESTORE_OPERATION_TITLE: &str = "rebase";
-const MERGE_RESTORE_OPERATION_TITLE: &str = "merge";
-const MERGE_RESTORE_DESTINATION_NAME: &str = "HEAD";
 const STASHED_BEFORE_REBASE_NOTE: &str = "Local changes were stashed before rebase.";
 const VIEW_STASH_LABEL: &str = "View Stash…";
 const CHERRY_PICK_CONTINUE_PROGRESS_TITLE: &str = "Continuing cherry-pick\u{2026}";
@@ -254,7 +250,7 @@ pub fn run_ongoing_action(
         OngoingOperationAction::SkipCommit => {
             advance_rebase_in_background(context, report, RebaseAction::Skip, window, cx)
         }
-        OngoingOperationAction::AbortMerge => abort_merge(context, window, cx),
+        OngoingOperationAction::AbortMerge => abort_merge::abort_merge(context, window, cx),
         OngoingOperationAction::AbortCherryPick => {
             abort_operation(context, RepositoryOperation::CherryPick, window, cx)
         }
@@ -823,50 +819,6 @@ async fn advance_rebase(
             Ok(())
         }
     }
-}
-
-fn abort_merge(context: BranchContext, window: &mut Window, cx: &mut App) {
-    window
-        .spawn(cx, async move |cx| {
-            if let Err(error) = abort_merge_flow(&context, cx).await {
-                integrate::notify_failure(&context, MERGE_ABORT_FAILED_TITLE, &error, cx);
-            }
-        })
-        .detach();
-}
-
-async fn abort_merge_flow(context: &BranchContext, cx: &mut AsyncWindowContext) -> Result<()> {
-    let mention = cx.update(|_, app| integrate::repository_mention(context, app))?;
-    let message = format!("Abort merge{mention}?");
-    let answer = cx.prompt(
-        PromptLevel::Warning,
-        ABORT_MERGE_TITLE,
-        Some(message.as_str()),
-        &[
-            PromptButton::cancel(CANCEL_LABEL),
-            PromptButton::new(ABORT_LABEL),
-        ],
-    );
-    if !matches!(answer.await, Ok(1)) {
-        return Ok(());
-    }
-    let stash = stash_of_current_operation(context, cx).await;
-    let receiver = context
-        .repository
-        .update(cx, |repository, _| repository.merge_abort());
-    receiver.await??;
-    integrate::restore_stash(
-        context,
-        stash,
-        RestoreLabels::new(
-            MERGE_RESTORE_OPERATION_TITLE,
-            MERGE_RESTORE_DESTINATION_NAME,
-        ),
-        cx,
-    )
-    .await;
-    integrate::notify(context, BranchNotice::info(MERGE_ABORTED_MESSAGE), cx);
-    Ok(())
 }
 
 #[cfg(test)]

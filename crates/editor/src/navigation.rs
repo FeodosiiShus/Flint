@@ -1059,7 +1059,7 @@ impl Editor {
                     let focus_handle =
                         editor.read_with(cx, |editor, cx| editor.focus_handle(cx))?;
                     let showed_usages = cx.update(|window, cx| {
-                        let show_usages = ShowUsages::default();
+                        let show_usages = ShowUsages::for_go_to_definition();
                         let available = window.is_action_available_in(&show_usages, &focus_handle);
                         if available {
                             focus_handle.dispatch_action(&show_usages, window, cx);

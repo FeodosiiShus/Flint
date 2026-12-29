@@ -850,7 +850,7 @@ impl TitleBar {
             let pill = PillTab::new(("project_tab", workspace_id.as_u64()))
                 .shrinkable()
                 .toggle_state(is_active)
-                .close_slot(TabCloseSlot::over_name(icon_scale).content(close_button))
+                .close_slot(TabCloseSlot::new(icon_scale).content(close_button))
                 .menu_open(Some(workspace_id) == menu_workspace_id)
                 .debug_selector(move || format!("PROJECT_TAB-{debug_title}"))
                 .tooltip(Tooltip::text(tooltip))
@@ -1502,6 +1502,7 @@ fn incoming_outgoing_tooltip(incoming: u32, outgoing: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     mod close_room;
+    mod hover_name;
     mod narrow;
     mod project_tabs;
 
@@ -2082,7 +2083,7 @@ mod tests {
         draw_title_bar(cx);
         // The click left the mouse on the tab, where the cross takes the mark's place.
         assert!(cx.debug_bounds("PROJECT_TAB_CLOSE-zed").is_some());
-        assert_eq!(cx.debug_bounds("PROJECT_TAB_SNAKE-zed"), None);
+        assert!(cx.debug_bounds("PROJECT_TAB_SNAKE-zed").is_some());
         cx.simulate_mouse_move(point(px(1.), px(500.)), None, Modifiers::none());
         draw_title_bar(cx);
         assert!(
@@ -2153,8 +2154,7 @@ mod tests {
         let flint_tab = project_tab_bounds(cx, "PROJECT_TAB-flint");
         let flint_label = project_tab_bounds(cx, "PROJECT_TAB_LABEL-flint");
         assert_eq!(flint_label.left() - flint_tab.left(), PILL_TAB_PADDING);
-        // The cross takes no room: it lies over the end of the name under the mouse.
-        assert_eq!(flint_tab.right() - flint_label.right(), PILL_TAB_PADDING);
+        assert!(flint_tab.right() - flint_label.right() > PILL_TAB_PADDING);
 
         for root in [
             "/a-project-with-a-really-long-folder-name-number-one",
@@ -3029,12 +3029,12 @@ mod tests {
                 close_button.left() >= tab.left() && close_button.right() <= tab.right(),
                 "close button stays inside the tab at {description}: tab={tab:?}, close={close_button:?}"
             );
-            // The cross lies over the name and takes no room, so the name alone is centred.
-            let before_name = label.left() - tab.left();
             let after_name = tab.right() - label.right();
             assert!(
-                (before_name - after_name).abs() <= px(2.),
-                "project tab name stays centered at {description}: tab={tab:?}, label={label:?}"
+                label.left() - tab.left() >= PILL_TAB_PADDING
+                    && close_button.left() >= label.right()
+                    && after_name >= close_button.size.width,
+                "project tab keeps label and cross room at {description}: tab={tab:?}, label={label:?}, close={close_button:?}"
             );
         }
     }

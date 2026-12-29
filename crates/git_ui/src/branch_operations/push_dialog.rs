@@ -7,9 +7,9 @@ use std::time::Duration;
 use super::input_helpers::input_field_editor;
 use super::integrate::{self, UpdateMethod, is_protected_branch_name, protected_branch_patterns};
 use super::manage::{notify_failure, settle};
+use super::push_report::report_push_success;
 use super::push_result::{
-    PushTarget, push_failed_notice, push_succeeded_notice, rejection_needs_update,
-    upstream_ahead_count,
+    PushTarget, push_failed_notice, rejection_needs_update, upstream_ahead_count,
 };
 use super::{BranchContext, OperationProgress, PUSH_PROGRESS_TITLE};
 use crate::branch_refs::RefTarget;
@@ -207,15 +207,7 @@ pub(crate) async fn push_and_report(
                     }
                     None => None,
                 };
-                let notice =
-                    push_succeeded_notice(&request.target, request.pushed_commits, &output);
-                cx.update(|_, cx| {
-                    context.notify(notice, cx);
-                    if let Some(error) = upstream_error {
-                        notify_failure(&context, "Could not set upstream", error, cx);
-                    }
-                })
-                .log_err();
+                report_push_success(&context, &request, &output, upstream_error, cx).await;
                 return;
             }
             Err(error) => error,

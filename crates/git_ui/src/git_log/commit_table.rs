@@ -4,7 +4,7 @@
 )]
 mod columns;
 mod context_menu;
-mod new_tag_dialog;
+pub(crate) mod new_tag_dialog;
 mod operations;
 mod presentation;
 mod reset_dialog;

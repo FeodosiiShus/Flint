@@ -4,6 +4,7 @@
 )]
 mod empty_state;
 pub(crate) mod hunk_controls;
+mod scroll_reset;
 use crate::{
     commit_modal::ForceMode, conflict_view, git_panel::GitPanel,
     git_panel_settings::GitPanelSettings,
@@ -60,6 +61,7 @@ pub struct DiffMultibuffer {
     workspace: WeakEntity<Workspace>,
     focus_handle: FocusHandle,
     pending_scroll: Option<PathKey>,
+    auto_anchor: Option<multi_buffer::Anchor>,
     empty_label: SharedString,
     /// Changed files that couldn't be opened as text.
     not_shown: Vec<RepoPath>,
@@ -163,6 +165,7 @@ impl DiffMultibuffer {
             multibuffer,
             buffer_subscriptions: Default::default(),
             pending_scroll: None,
+            auto_anchor: None,
             empty_label: empty_label.into(),
             not_shown: Vec::new(),
             loaded: false,
@@ -412,6 +415,7 @@ impl DiffMultibuffer {
     ) {
         match event {
             EditorEvent::SelectionsChanged { local: true } => {
+                scroll_reset::selection_changed(&mut self.auto_anchor, editor, cx);
                 // Only follow the git panel selection from the view the user is
                 // actually interacting with. Background (non-active) diff views
                 // refresh on their own and must not hijack the panel selection.
@@ -419,6 +423,11 @@ impl DiffMultibuffer {
                     return;
                 }
                 cx.emit(event.clone());
+            }
+            EditorEvent::ScrollPositionChanged {
+                autoscroll: false, ..
+            } => {
+                self.auto_anchor = None;
             }
             EditorEvent::Saved => {
                 self._task =
@@ -549,29 +558,16 @@ impl DiffMultibuffer {
             (was_empty, is_newly_added)
         });
 
-        self.editor.update(cx, |editor, cx| {
-            editor.rhs_editor().update(cx, |editor, cx| {
-                if was_empty {
-                    editor.change_selections(
-                        SelectionEffects::no_scroll(),
-                        window,
-                        cx,
-                        |selections| {
-                            selections.select_ranges([
-                                multi_buffer::Anchor::Min..multi_buffer::Anchor::Min
-                            ])
-                        },
-                    );
-                }
-                if is_excerpt_newly_added
-                    && (file_status.is_deleted()
-                        || (file_status.is_untracked()
-                            && GitPanelSettings::get_global(cx).collapse_untracked_diff))
-                {
-                    needs_fold = true;
-                }
-            })
-        });
+        let new_conflict =
+            is_excerpt_newly_added && path_key.sort_prefix == Some(CONFLICT_SORT_PREFIX);
+        scroll_reset::reset_if_automatic(self, was_empty, new_conflict, window, cx);
+        if is_excerpt_newly_added
+            && (file_status.is_deleted()
+                || (file_status.is_untracked()
+                    && GitPanelSettings::get_global(cx).collapse_untracked_diff))
+        {
+            needs_fold = true;
+        }
 
         if self.multibuffer.read(cx).is_empty()
             && self

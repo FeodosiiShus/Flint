@@ -57,6 +57,7 @@ const DIALOG_MIN_HEIGHT: f32 = 312.;
 const FEW_FILES_LIMIT: usize = 6;
 const BOUNDS_KEY: &str = "MultipleFileMergeDialog";
 const SOUTH_BUTTON_GAP: f32 = 8.;
+const REVIEW_BUTTON_WIDTH: f32 = 144.;
 const CONTROLS_GAP: f32 = 8.;
 const ALL_RESOLVED_ICON_GAP: f32 = 8.;
 const ALL_RESOLVED_ICON_DEBUG_SELECTOR: &str = "conflicts-all-resolved-icon";
@@ -399,6 +400,7 @@ impl ConflictsDialog {
         let accept_enabled = self.state.accept_and_finish_enabled();
         let review_visible = self.state.review_button_visible();
         let review_label = self.state.review_button_label();
+        let review_enabled = enabled && review_visible;
 
         let close_button = Button::new("conflicts-close", messages::CLOSE)
             .size(ButtonSize::Medium)
@@ -421,13 +423,14 @@ impl ConflictsDialog {
             });
         let review_button = Button::new("conflicts-review-or-resolve", review_label)
             .size(ButtonSize::Medium)
+            .width(px(REVIEW_BUTTON_WIDTH))
             .style(if default_button == DefaultButton::ReviewOrResolve {
                 ButtonStyle::Primary
             } else {
                 ButtonStyle::Secondary
             })
-            .disabled(!enabled)
-            .when(enabled, |button| {
+            .disabled(!review_enabled)
+            .when(review_enabled, |button| {
                 button.on_click(cx.listener(|this, _, window, cx| {
                     this.review_button_pressed(window, cx);
                 }))
@@ -440,9 +443,21 @@ impl ConflictsDialog {
             .pb(px(12.))
             .gap(px(SOUTH_BUTTON_GAP))
             .justify_end()
-            .child(close_button)
-            .child(accept_button)
-            .when(review_visible, |this| this.child(review_button))
+            .child(
+                div()
+                    .debug_selector(|| "conflicts-close".into())
+                    .child(close_button),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "conflicts-accept-and-finish".into())
+                    .child(accept_button),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "conflicts-review-or-resolve".into())
+                    .child(review_button),
+            )
             .into_any_element()
     }
 }
@@ -509,7 +524,7 @@ impl Render for ConflictsDialog {
                     .w_full()
                     .flex_none()
                     .pl(title_inset)
-                    .child(ModalHeader::new().headline(title).show_dismiss_button(true)),
+                    .child(ModalHeader::new().headline(title)),
             ))
             .child(
                 v_flex()

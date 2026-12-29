@@ -1,5 +1,7 @@
 use super::*;
 
+mod files;
+
 #[gpui::test]
 async fn a_message_typed_into_a_commit_dialog_opened_at_startup_is_committed(
     cx: &mut TestAppContext,

@@ -83,6 +83,8 @@ Show Usages lists the places a symbol is used, in a popup next to it. It needs a
 | `⌘B` or `⌘`-click | On a declaration. Elsewhere they go to the definition |
 | Click "3 usages"  | On the hint at the end of a declaration's line        |
 
+On an empty line or a keyword, `⌘B` says that there is no declaration to go to.
+
 In the popup:
 
 - Type to search the results. `Enter` opens one.

@@ -131,8 +131,10 @@ impl Delegate {
                                         .flex_none()
                                         .justify_end()
                                         .child(
-                                            Label::new(search_match.line_number.to_string())
-                                                .color(Color::Placeholder),
+                                            Label::new(
+                                                search_match.current_line_number(cx).to_string(),
+                                            )
+                                            .color(Color::Placeholder),
                                         ),
                                 )
                                 .child(

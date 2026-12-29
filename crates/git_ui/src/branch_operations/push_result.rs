@@ -68,14 +68,16 @@ pub fn push_succeeded_notice(
     target: &PushTarget,
     pushed_commits: Option<usize>,
     output: &RemoteCommandOutput,
+    offer_pull_request: bool,
 ) -> BranchNotice {
     let title = pushed_title(target, pushed_update(&output.stderr), pushed_commits);
     let notice = BranchNotice::success(SharedString::default()).title(title);
     match extract_pull_request_link(output) {
         Some((label, url)) => notice.action(label, move |_window, cx| cx.open_url(&url)),
-        None => notice.action(CREATE_PULL_REQUEST, |window, cx| {
+        None if offer_pull_request => notice.action(CREATE_PULL_REQUEST, |window, cx| {
             window.dispatch_action(Box::new(zed_actions::git::CreatePullRequest), cx);
         }),
+        None => notice,
     }
 }
 
@@ -402,6 +404,7 @@ mod tests {
             &target("main", "origin", "main"),
             Some(1),
             &output(FAST_FORWARD),
+            true,
         );
         assert_eq!(notice.severity, NoticeSeverity::Success);
         assert_eq!(
@@ -420,6 +423,7 @@ mod tests {
             &target("main", "origin", "main"),
             Some(3),
             &output(FAST_FORWARD),
+            true,
         );
         assert_eq!(
             notice.title.as_deref(),
@@ -431,7 +435,7 @@ mod tests {
     fn a_fast_forward_without_a_known_count_names_the_branch() {
         let target = target("main", "origin", "main");
         for unknown in [None, Some(0)] {
-            let notice = push_succeeded_notice(&target, unknown, &output(FAST_FORWARD));
+            let notice = push_succeeded_notice(&target, unknown, &output(FAST_FORWARD), true);
             assert_eq!(notice.title.as_deref(), Some("Pushed main to origin/main"));
         }
     }
@@ -442,6 +446,7 @@ mod tests {
             &target("feature", "origin", "feature"),
             Some(4),
             &output(NEW_BRANCH),
+            true,
         );
         assert_eq!(
             notice.title.as_deref(),
@@ -451,8 +456,12 @@ mod tests {
 
     #[test]
     fn a_forced_update_is_reported_as_a_force_push() {
-        let notice =
-            push_succeeded_notice(&target("main", "origin", "main"), Some(2), &output(FORCED));
+        let notice = push_succeeded_notice(
+            &target("main", "origin", "main"),
+            Some(2),
+            &output(FORCED),
+            true,
+        );
         assert_eq!(
             notice.title.as_deref(),
             Some("Force pushed main to origin/main")
@@ -465,6 +474,7 @@ mod tests {
             &target("main", "origin", "main"),
             Some(0),
             &output(UP_TO_DATE),
+            true,
         );
         assert_eq!(notice.title.as_deref(), Some("Everything is up to date"));
         assert!(notice.message.is_empty());
@@ -472,8 +482,12 @@ mod tests {
 
     #[test]
     fn an_unrecognized_success_output_falls_back_to_the_branch_name() {
-        let notice =
-            push_succeeded_notice(&target("main", "fork", "release"), Some(5), &output(""));
+        let notice = push_succeeded_notice(
+            &target("main", "fork", "release"),
+            Some(5),
+            &output(""),
+            true,
+        );
         assert_eq!(notice.title.as_deref(), Some("Pushed main to fork/release"));
     }
 
@@ -483,6 +497,7 @@ mod tests {
             &target("feature", "origin", "feature"),
             None,
             &output(NEW_BRANCH),
+            true,
         );
         assert_eq!(labels(&notice), vec!["Create Pull Request".to_string()]);
 
@@ -498,16 +513,28 @@ mod tests {
             &target("feature", "origin", "feature"),
             Some(1),
             &output(merge_request),
+            true,
         );
         assert_eq!(labels(&notice), vec!["View Merge Request".to_string()]);
     }
 
     #[test]
-    fn a_success_without_a_link_still_offers_to_create_a_pull_request() {
+    fn a_success_without_a_link_offers_a_pull_request_only_when_pull_requests_make_sense() {
         for stderr in [FAST_FORWARD, FORCED, UP_TO_DATE] {
-            let notice =
-                push_succeeded_notice(&target("main", "origin", "main"), Some(1), &output(stderr));
-            assert_eq!(labels(&notice), vec!["Create Pull Request".to_string()]);
+            let offered = push_succeeded_notice(
+                &target("main", "origin", "main"),
+                Some(1),
+                &output(stderr),
+                true,
+            );
+            assert_eq!(labels(&offered), vec!["Create Pull Request".to_string()]);
+            let suppressed = push_succeeded_notice(
+                &target("main", "origin", "main"),
+                Some(1),
+                &output(stderr),
+                false,
+            );
+            assert!(labels(&suppressed).is_empty());
         }
     }
 
