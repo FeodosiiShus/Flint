@@ -7380,6 +7380,49 @@ fn test_lines_and_buffers_are_looked_up_across_excerpts(cx: &mut App) {
 }
 
 #[gpui::test]
+fn test_a_multibuffer_of_one_buffer_reads_like_that_buffer(cx: &mut App) {
+    let buffer = cx.new(|cx| Buffer::local("abc\ndef", cx));
+    let multibuffer = cx.new(|cx| MultiBuffer::singleton(buffer.clone(), cx));
+    let snapshot = multibuffer.read(cx).snapshot(cx);
+
+    assert!(multibuffer.read(cx).is_singleton());
+    assert!(snapshot.is_singleton());
+    assert_eq!(multibuffer.read(cx).as_singleton(), Some(buffer.clone()));
+    assert_eq!(
+        snapshot.as_singleton().map(|buffer| buffer.remote_id()),
+        Some(buffer.read(cx).remote_id())
+    );
+    assert_eq!(
+        snapshot.chars_at(MultiBufferOffset(2)).collect::<String>(),
+        "c\ndef"
+    );
+}
+
+#[gpui::test]
+fn test_positions_in_the_second_buffer_are_mapped_into_it(cx: &mut App) {
+    let (multibuffer, first, second) = two_buffer_multibuffer(cx);
+    let snapshot = multibuffer.read(cx).snapshot(cx);
+
+    let (buffer, point) = snapshot
+        .point_to_buffer_point(Point::new(3, 4))
+        .expect("the point is shown");
+    assert_eq!(buffer.remote_id(), second.read(cx).remote_id());
+    assert_eq!(point, Point::new(1, 4));
+    assert!(
+        snapshot
+            .anchor_before(MultiBufferOffset(13))
+            .is_valid(&snapshot)
+    );
+
+    let end = snapshot.len();
+    multibuffer.update(cx, |multibuffer, cx| {
+        multibuffer.edit([(end..end, "!")], None, cx);
+    });
+    assert_eq!(first.read(cx).text(), "alpha\nbeta");
+    assert_eq!(second.read(cx).text(), "gamma\ndelta!");
+}
+
+#[gpui::test]
 fn test_clearing_a_multibuffer_reports_the_removed_buffers(cx: &mut App) {
     let (multibuffer, first, second) = two_buffer_multibuffer(cx);
     let events = recorded_events(&multibuffer, cx);
