@@ -522,8 +522,8 @@ async fn a_short_user_message_bubble_shrinks_to_its_text_and_a_long_one_stops_at
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     cx.simulate_resize(gpui::size(px(1500.), px(900.)));
     cx.run_until_parked();
-    let long = "the quick brown fox jumps over the lazy dog ".repeat(6);
-    push_entries(&view, cx, vec![user("hi"), user(&long)]);
+    let long_text = "the quick brown fox jumps over the lazy dog ".repeat(6);
+    push_entries(&view, cx, vec![user("hi"), user(&long_text)]);
     draw(cx);
 
     let row = assert_bounds(cx, "timeline-row-content-0");
@@ -549,6 +549,55 @@ async fn a_short_user_message_bubble_shrinks_to_its_text_and_a_long_one_stops_at
     assert!(
         long.size.width > short.size.width + px(100.),
         "{long:?} beside {short:?}"
+    );
+
+    let with_code = format!("{long_text}\n\n```\n{}\n```", "x".repeat(160));
+    push_entries(
+        &view,
+        cx,
+        vec![
+            user("- fix the login\n- add a test"),
+            user(&with_code),
+            user("hi"),
+        ],
+    );
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.entries.set_user_images(
+                4,
+                (0..4)
+                    .map(|_| {
+                        Arc::new(gpui::Image::from_bytes(
+                            gpui::ImageFormat::Png,
+                            b"pixels".to_vec(),
+                        ))
+                    })
+                    .collect(),
+            );
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    draw(cx);
+
+    let listed = assert_bounds(cx, "thread-bubble-2");
+    assert!(listed.size.width > px(100.), "{listed:?}");
+    assert!(listed.size.height < px(120.), "{listed:?}");
+
+    let row = assert_bounds(cx, "timeline-row-3");
+    let coded = assert_bounds(cx, "thread-bubble-3");
+    assert!(coded.size.width <= px(736.) * 0.8 + px(1.), "{coded:?}");
+    assert!(
+        coded.bottom() <= row.bottom() + px(1.),
+        "{coded:?} in {row:?}"
+    );
+
+    let first = assert_bounds(cx, "sent-image-4-1");
+    let last = assert_bounds(cx, "sent-image-4-4");
+    let pictured = assert_bounds(cx, "thread-bubble-4");
+    assert!(
+        pictured.size.width < last.right() - first.left(),
+        "{pictured:?} beside {first:?}..{last:?}"
     );
 }
 
