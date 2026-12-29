@@ -2203,6 +2203,11 @@ mod tests {
         assert_eq!(match_query("abc", "ab"), None);
         assert_eq!(match_query("a", ""), None);
         assert_eq!(
+            match_query("b", "ключ/b").map(|(_, positions)| positions),
+            Some(vec![5]),
+            "positions count characters, not bytes"
+        );
+        assert_eq!(
             match_query("🚀", "x🚀").map(|(_, positions)| positions),
             Some(vec![1])
         );
