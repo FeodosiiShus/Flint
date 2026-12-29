@@ -15,6 +15,9 @@ actions!(
         CommandPaletteCommand,
         EditorOrKeymapCommand,
         DualContextCommand,
+        ModeFullCommand,
+        ModeFullFirstCommand,
+        EditorFirstCommand,
     ]
 );
 
@@ -46,6 +49,15 @@ fn menu_items_show_only_shortcuts_active_in_the_editor_context() {
         ),
         KeyBinding::new("cmd-e", DualContextCommand, Some("KeymapEditor")),
         KeyBinding::new("cmd-shift-e", DualContextCommand, Some("Editor")),
+        KeyBinding::new("cmd-f", ModeFullCommand, Some("Editor && mode == full")),
+        KeyBinding::new(
+            "cmd-1",
+            ModeFullFirstCommand,
+            Some("Editor && mode == full"),
+        ),
+        KeyBinding::new("cmd-2", ModeFullFirstCommand, Some("Editor")),
+        KeyBinding::new("cmd-3", EditorFirstCommand, Some("Editor")),
+        KeyBinding::new("cmd-4", EditorFirstCommand, Some("Editor && mode == full")),
     ]);
 
     let (key_equivalent, _) =
@@ -83,4 +95,19 @@ fn menu_items_show_only_shortcuts_active_in_the_editor_context() {
         modifiers,
         NSEventModifierFlags::NSCommandKeyMask | NSEventModifierFlags::NSShiftKeyMask
     );
+
+    let (key_equivalent, modifiers) =
+        menu_item_shortcut("Mode Full Command", ModeFullCommand, &keymap);
+    assert_eq!(key_equivalent, "f");
+    assert_eq!(modifiers, NSEventModifierFlags::NSCommandKeyMask);
+
+    let (key_equivalent, modifiers) =
+        menu_item_shortcut("Mode Full First Command", ModeFullFirstCommand, &keymap);
+    assert_eq!(key_equivalent, "1");
+    assert_eq!(modifiers, NSEventModifierFlags::NSCommandKeyMask);
+
+    let (key_equivalent, modifiers) =
+        menu_item_shortcut("Editor First Command", EditorFirstCommand, &keymap);
+    assert_eq!(key_equivalent, "3");
+    assert_eq!(modifiers, NSEventModifierFlags::NSCommandKeyMask);
 }

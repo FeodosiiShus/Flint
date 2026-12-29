@@ -1073,12 +1073,11 @@ impl Timeline {
             | EntryKey::Steps(_) => return None,
         };
         let entries = subject.entries(&opened.transcript);
-        let report_repeats =
-            report_repeats_last_message(subject.report(&opened.transcript), entries);
-        let text_of = |part: CardPart, copy_id: Option<String>| -> Option<AnyElement> {
-            let text = opened.texts.get(&part)?;
-            (!matches!(part, CardPart::Reply) || !report_repeats)
-                .then(|| self.markdown_block(&text.markdown, part, copy_id, cx))
+        let text_of = |part: CardPart, copy_id: Option<String>| {
+            opened
+                .texts
+                .get(&part)
+                .map(|text| self.markdown_block(&text.markdown, part, copy_id, cx))
         };
         let labelled =
             |label: &'static str, selector: String, text_selector: String, text: AnyElement| {
@@ -1125,44 +1124,8 @@ impl Timeline {
             };
             return match entry {
                 ChildEntry::Message(_) => said(CardPart::Message(place)),
-                ChildEntry::Thought(thought) => {
-                    let selector = format!("thread-child-said-{id}-Thought({place})");
-                    text_of(CardPart::Thought(place), None).map(|text| {
-                        let preview = thought_preview(thought).unwrap_or_else(|| "Thought".into());
-                        let row = h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .min_h(px(28.))
-                            .gap(px(8.))
-                            .child(
-                                Icon::new(IconName::ToolThink)
-                                    .size(IconSize::Medium)
-                                    .color(Color::Muted),
-                            )
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Label::new(preview)
-                                        .size(LabelSize::Default)
-                                        .color(Color::Muted)
-                                        .truncate(),
-                                ),
-                            );
-                        v_flex()
-                            .debug_selector(move || selector)
-                            .w_full()
-                            .min_w_0()
-                            .child(on_rail(
-                                v_flex().w_full().min_w_0().child(row).when(
-                                    !thought_body_repeats_preview(thought),
-                                    |this| {
-                                        this.child(div().w_full().min_w_0().pb(px(8.)).child(text))
-                                    },
-                                ),
-                                ui::separator_color(cx),
-                            ))
-                            .into_any_element()
-                    })
-                }
+                ChildEntry::Thought(thought) => text_of(CardPart::Thought(place), None)
+                    .map(|text| render_child_thought(&id, place, thought, text, cx)),
                 ChildEntry::Received(text) => {
                     let selector = format!("thread-child-received-{id}-{place}");
                     Some(
@@ -1320,6 +1283,54 @@ impl Timeline {
             ))
             .into_any_element()
     }
+}
+
+fn render_child_thought(
+    id: &SharedString,
+    place: usize,
+    thought: &str,
+    text: AnyElement,
+    cx: &App,
+) -> AnyElement {
+    let selector = format!("thread-child-said-{id}-Thought({place})");
+    let preview = thought_preview(thought);
+    let repeats = preview
+        .as_deref()
+        .is_some_and(|preview| thought_body_repeats_preview(thought, preview));
+    let preview = preview.unwrap_or_else(|| "Thought".into());
+    let row = h_flex()
+        .w_full()
+        .min_w_0()
+        .min_h(px(28.))
+        .gap(px(8.))
+        .child(
+            Icon::new(IconName::ToolThink)
+                .size(IconSize::Medium)
+                .color(Color::Muted),
+        )
+        .child(
+            div().flex_1().min_w_0().child(
+                Label::new(preview)
+                    .size(LabelSize::Default)
+                    .color(Color::Muted)
+                    .when(!repeats, |label| label.truncate()),
+            ),
+        );
+    v_flex()
+        .debug_selector(move || selector)
+        .w_full()
+        .min_w_0()
+        .child(on_rail(
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .child(row)
+                .when(!repeats, |this| {
+                    this.child(div().w_full().min_w_0().pb(px(8.)).child(text))
+                }),
+            ui::separator_color(cx),
+        ))
+        .into_any_element()
 }
 
 fn subagent_conversation_text(
