@@ -8,6 +8,11 @@ GITHUB_RUN_NUMBER = { value = "0", force = true }
 
 # The build script of yeslogic-fontconfig-sys watches /usr/lib/<triple>, which installing the
 # packages changes on every runner. These are the libraries that pkg-config names on Ubuntu 24.04.
+# The test programs link in seconds with mold, and in minutes with GNU ld, the default on ARM. On
+# x86_64 the default is already LLD. These flags add to those of .cargo/config.toml.
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+
 [target.aarch64-unknown-linux-gnu.fontconfig]
 rustc-link-lib = ["fontconfig", "freetype"]
 
