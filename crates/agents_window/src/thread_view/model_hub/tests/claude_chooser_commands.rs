@@ -220,6 +220,20 @@ async fn an_effort_command_updates_the_footer_and_menu_in_claude_code(cx: &mut T
         "/effort medium no longer shows Low in the footer, got {labels:?}"
     );
 
+    click("thread-option-mode", cx);
+    draw_next_frames(cx);
+    click("MENU_ITEM-Plan", cx);
+    draw_next_frames(cx);
+    let labels = effort_labels(cx);
+    assert!(
+        labels.iter().any(|(label, _)| label.as_str() == "Medium"),
+        "/effort medium still shows Medium after a mode change, got {labels:?}"
+    );
+    assert!(
+        !labels.iter().any(|(label, _)| label.as_str() == "Low"),
+        "/effort medium no longer shows Low after a mode change, got {labels:?}"
+    );
+
     run_command("/effort", cx);
     draw_next_frames(cx);
     let labels = effort_labels(cx);

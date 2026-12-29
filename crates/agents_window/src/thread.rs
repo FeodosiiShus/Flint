@@ -2557,6 +2557,7 @@ impl AgentThread {
         self.flush_streamed_text(cx);
         self.end_thoughts();
         self.restore_effort(cx);
+        self.note_claude_effort_command(&turn, failed, cx);
         let was_cancelled = matches!(
             &response,
             Ok(response) if response.stop_reason == schema::StopReason::Cancelled
@@ -3016,27 +3017,6 @@ impl AgentThread {
             this.update(cx, |this, cx| this.finish_option_change(change, result, cx))
                 .unwrap_or(false)
         }))
-    }
-
-    /// The model in use, if it is the one that `/model` was sent with.
-    fn current_model_if_called(&self, asked: &str) -> Option<SharedString> {
-        let option = self.option(OptionCategory::Model)?;
-        let is_called = is_called(&option.current, asked)
-            || option
-                .choices
-                .iter()
-                .any(|choice| choice.value == option.current && is_called(&choice.name, asked));
-        is_called.then(|| option.current.clone())
-    }
-
-    /// Whether one of the offered models is the one that `/model` was sent with.
-    fn offers_model_called(&self, asked: &str) -> bool {
-        self.option(OptionCategory::Model).is_some_and(|option| {
-            option
-                .choices
-                .iter()
-                .any(|choice| is_called(&choice.value, asked) || is_called(&choice.name, asked))
-        })
     }
 
     fn begin_option_change(
