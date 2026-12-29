@@ -9,7 +9,7 @@ Every change goes this way, on a Mac and in a cloud session. The `ship-change` s
 1. Write the tests first, then the code that makes them pass.
 2. Don't run tests on this machine. Compile at most the crate you edit, then push and open the pull request as a draft. A draft gets quick checks: formatting and the tests of the crates it edits.
 3. Wait with `script/ci-watch checks`, which ends at the first failed job. Don't wait for the other jobs: push the fixes for everything known to be wrong together.
-4. When the draft is green and you plan no more changes, mark it as ready. That starts the full checks, also without a new commit. If they need more than a small fix, turn it back into a draft.
+4. When the draft is green and you plan no more changes, mark it as ready. That starts the full checks, also without a new commit. If they show that more than a small fix is needed, turn it back into a draft.
 5. As soon as the full checks are green, run `script/ci-watch merge <number>` in the background, from a checkout of `origin/main`, without asking. It merges, or queues and merges together with others, so don't merge `main` into the branch because it moved. A draft's checks or a run started by hand never allow a merge.
 6. If the app changed, publish it once from `main`, when everything planned is merged: `script/publish-mac` on a Mac, `script/ci-watch build` everywhere else. No macOS builds of single pull requests. Only the last pull request before that raises `version` and runs `loq tighten`.
 7. Don't call a version published before checking the file that people download: its program contains the commit of the release, and its screenshots show the change. If the file is wrong, tell the user at once and publish a corrected version before any other work.

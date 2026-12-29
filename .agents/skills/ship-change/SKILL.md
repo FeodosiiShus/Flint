@@ -63,7 +63,7 @@ script/ci-watch status [--ref <branch>]
 
 ## 3. Merge
 
-As soon as the full checks are green, merge without asking, from a checkout of `origin/main` and in the background:
+As soon as the full checks are green, merge without asking, from a checkout of `origin/main` and in the background. The commands leave the checkout on a detached HEAD, so push your branch first:
 
 ```sh
 git fetch origin main && git checkout --detach origin/main
@@ -73,7 +73,7 @@ script/ci-watch merge <number>
 It merges at once, or puts the pull request into the merge queue and waits: what waits is checked together and merged. So don't merge `main` into the branch because it moved, and don't wait for a turn. Keep the command running. If it ends early, start it again. A push or turning the pull request back into a draft takes it out.
 
 - Exit status 0: merged.
-- Exit status 1: not merged, and it says why. Fix that, push, get the full checks green, and run it again. Merge `origin/main` into the branch only for a conflict or when it says so.
+- Exit status 1: not merged, and it says why. Switch back to your branch, fix that, push, get the full checks green, and run it again. Merge `origin/main` into the branch only for a conflict or when it says so, as when your branch lacks the workflows of `main`.
 - Exit status 4: merged, but `main` differs from what was tested. Stop merging and tell whoever coordinates, else the user.
 
 The checks of a draft never count, and neither does a run that was started by hand. `.claude/settings.json` allows the command without a prompt, but only on its own, so don't chain it with others. Don't merge in another way.
