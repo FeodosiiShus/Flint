@@ -765,4 +765,4 @@ impl Default for Shape {
 }
 
 #[cfg(test)]
-mod extra_tests;
+mod tests;
