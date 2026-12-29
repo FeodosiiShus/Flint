@@ -726,14 +726,15 @@ mod tests {
 
     #[test]
     fn filter_matches_titles_and_ids() {
-        for case @ (input, expected) in [
+        for (input, expected) in [
             ("Fix The Build", 0),
             ("2222", 1),
             ("BBBB", 1),
             ("SESSION", 2),
+            ("  build  ", 0),
         ] {
             let picker = picker(three_sessions(), input);
-            assert_eq!(picker.rows, [SessionRow::Past(expected)], "{case:?}");
+            assert_eq!(picker.rows, [SessionRow::Past(expected)], "{input:?}");
         }
     }
 
@@ -833,15 +834,18 @@ mod tests {
 
     #[test]
     fn filter_blank_query_keeps_all_past_rows_in_order() {
-        assert_eq!(
-            picker(three_sessions(), "   ").rows,
-            [
-                SessionRow::NewConversation,
-                SessionRow::Past(0),
-                SessionRow::Past(1),
-                SessionRow::Past(2),
-            ]
-        );
+        for query in ["", "   "] {
+            assert_eq!(
+                picker(three_sessions(), query).rows,
+                [
+                    SessionRow::NewConversation,
+                    SessionRow::Past(0),
+                    SessionRow::Past(1),
+                    SessionRow::Past(2),
+                ],
+                "{query:?}"
+            );
+        }
     }
 
     #[test]

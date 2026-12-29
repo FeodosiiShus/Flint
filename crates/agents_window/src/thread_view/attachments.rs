@@ -759,11 +759,14 @@ mod tests {
 
     #[test]
     fn pictures_are_dropped_without_their_exact_marker() {
-        for case @ (input, expected) in
-            [(1, "[Image #10]"), (12, "[Image #123]"), (1, "[Image #1 ]")]
-        {
-            let images = vec![pasted(input)];
-            assert!(images_still_marked(images, expected).is_empty(), "{case:?}");
+        for (number, text) in [
+            (1, "[Image #10]"),
+            (12, "[Image #123]"),
+            (1, "[Image # 1]"),
+            (1, "[Image #1 ]"),
+        ] {
+            let images = vec![pasted(number)];
+            assert!(images_still_marked(images, text).is_empty(), "{text:?}");
         }
     }
 
