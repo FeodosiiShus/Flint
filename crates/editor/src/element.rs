@@ -2601,15 +2601,12 @@ impl EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Arc<HashMap<MultiBufferRow, LineNumberLayout>> {
-        let include_line_numbers = gutter
-            .snapshot
-            .show_line_numbers
-            .unwrap_or_else(|| EditorSettings::get_global(cx).gutter.line_numbers);
-        if !include_line_numbers {
+        if !gutter.shows_line_numbers(cx) {
             return Arc::default();
         }
 
         let relative = self.editor.read(cx).relative_line_numbers(cx);
+        let expand_buttons = !self.editor.read(cx).disable_expand_excerpt_buttons;
 
         let relative_line_numbers_enabled = relative.enabled();
         let relative_rows = if relative_line_numbers_enabled
@@ -2638,11 +2635,12 @@ impl EditorElement {
                     row_info.buffer_row? + 1
                 };
                 let relative_number = relative_rows.get(&display_row);
-                if !(relative_line_numbers_enabled && relative_number.is_some())
+                if (!(relative_line_numbers_enabled && relative_number.is_some())
                     && !gutter.snapshot.number_deleted_lines
                     && row_info
                         .diff_status
-                        .is_some_and(|status| status.is_deleted())
+                        .is_some_and(|status| status.is_deleted()))
+                    || gutter.hides_line_number(display_row, expand_buttons)
                 {
                     return None;
                 }

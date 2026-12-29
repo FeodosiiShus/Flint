@@ -4,6 +4,7 @@
 )]
 mod diff_baseline;
 mod fetching;
+mod new_tag_dialog;
 mod replaced_edits;
 mod toolbar;
 mod undo_commit;

@@ -870,6 +870,7 @@ impl Render for ProjectDiffToolbar {
 
 #[cfg(test)]
 mod tests {
+    mod uncommitted_scroll_after_merge;
     use buffer_diff::DiffHunkSecondaryStatus;
     use db::indoc;
     use editor::test::editor_test_context::{EditorTestContext, assert_state_with_diff};
@@ -881,7 +882,6 @@ mod tests {
     use std::path::Path;
     use unindent::Unindent as _;
     use util::{path, rel_path::rel_path};
-
     use workspace::MultiWorkspace;
 
     use super::*;

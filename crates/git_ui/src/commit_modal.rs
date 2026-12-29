@@ -1,3 +1,5 @@
+mod commit_contents;
+
 use crate::git_panel::commit_editor::configure_commit_message_editor;
 use crate::git_panel::{GitPanel, commit_title_exceeds_limit};
 use crate::git_panel_settings::GitPanelSettings;
@@ -892,6 +894,10 @@ impl Render for CommitModal {
                     .gap(px(12.))
                     .child(self.render_branch_row(window, cx))
                     .child(self.message_field.clone())
+                    .when_some(
+                        commit_contents::render(&self.git_panel, self.batch_commit, cx),
+                        |this, contents| this.child(contents),
+                    )
                     .when_some(self.commit_error.clone(), |this, error| {
                         let workspace = self.git_panel.read(cx).workspace.clone();
                         let output = self

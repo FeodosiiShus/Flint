@@ -47,7 +47,7 @@ Click the branch name at the right end of the title bar. From this popup you can
 
 ## Commit and push
 
-`⌘K` opens the commit window. If you staged nothing, Flint commits all changes to tracked files. The menu behind the gear has Amend, Signoff and Skip Hooks. **Commit and Push…** does both.
+`⌘K` opens the commit window. It lists the files the commit will contain: staged changes when you staged something, otherwise all changes to tracked files, with untracked files left out and counted. The menu behind the gear has Amend, Signoff and Skip Hooks. **Commit and Push…** does both.
 
 If a commit fails, for example because of a hook, Flint keeps your message and shows the output. What was staged stays as it was.
 

@@ -35,6 +35,7 @@ use zed_actions::search_everywhere::Tab;
 
 use crate::{
     SearchEverywhere, actions, files,
+    results::Results,
     symbols::{self, SymbolScope},
     text,
 };
@@ -224,17 +225,6 @@ pub(crate) struct FileRow {
     pub(crate) directory: SharedString,
     pub(crate) directory_positions: Vec<usize>,
     pub(crate) icon: Option<SharedString>,
-}
-
-#[derive(Default)]
-pub(crate) struct Results {
-    pub(crate) files: Vec<PathMatch>,
-    pub(crate) file_rows: Vec<FileRow>,
-    pub(crate) symbols: Vec<Symbol>,
-    pub(crate) classes: Vec<fuzzy::StringMatch>,
-    pub(crate) other_symbols: Vec<fuzzy::StringMatch>,
-    pub(crate) actions: Vec<fuzzy_nucleo::StringMatch>,
-    pub(crate) text: Vec<SearchMatch>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -479,6 +469,7 @@ impl SearchEverywhereDelegate {
         }
         self.apply_held_updates(cx);
         self.apply_update(source, Box::new(update));
+        self.results.sync_text_buffer_observers(cx);
         if source == Source::Files {
             self.rebuild_file_rows(cx);
         }
@@ -513,6 +504,7 @@ impl SearchEverywhereDelegate {
         self.sync_loading(cx);
         self.watch_project_scan(cx);
         self.apply_held_updates(cx);
+        self.results.sync_text_buffer_observers(cx);
         self.latest_search_has_results = true;
         self.rebuild_entries();
         cx.notify();
@@ -874,10 +866,8 @@ impl SearchEverywhereDelegate {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
-        let point = Point::new(
-            search_match.line_number.saturating_sub(1),
-            search_match.match_start_byte_column,
-        );
+        let current = search_match.current_position(cx).1;
+        let point = Point::new(current.row, current.column);
         let path = search_match.path.clone();
         let open_task = workspace.update(cx, |workspace, cx| {
             if secondary {
@@ -1014,6 +1004,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
         self.searching = !self.query.is_empty();
         self.sync_loading(cx);
         self.clear_inactive_results();
+        self.results.sync_text_buffer_observers(cx);
 
         if self.query.is_empty() {
             self.results = Results::default();

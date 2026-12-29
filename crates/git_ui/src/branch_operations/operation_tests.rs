@@ -1829,13 +1829,10 @@ async fn a_push_notice_auto_dismisses_after_five_seconds(cx: &mut TestAppContext
                 .is_some_and(|title| title.starts_with("Pushed "))
         })
         .unwrap_or_else(|| panic!("no push notice: {:?}", fixture.notice_texts()));
-    assert_eq!(
-        notice
-            .actions
-            .iter()
-            .map(|action| action.label.to_string())
-            .collect::<Vec<_>>(),
-        vec!["Create Pull Request".to_string()]
+    assert!(
+        notice.actions.is_empty(),
+        "an unknown remote offered {} actions",
+        notice.actions.len()
     );
     let title = notice.title.unwrap_or_default().to_string();
 
@@ -2359,7 +2356,7 @@ async fn restoring_a_deleted_annotated_tag_brings_back_the_tag_object(cx: &mut T
 #[gpui::test]
 async fn a_notice_action_runs_on_the_repository_the_notice_is_about(cx: &mut TestAppContext) {
     let mut fixture = Fixture::open(cx, |fs, dot_git| {
-        fs.insert_branches(dot_git, &["feature", "origin/feature"]);
+        fs.insert_tags(dot_git, &[("v1", "aaa111")]);
     })
     .await;
     fixture
@@ -2398,21 +2395,13 @@ async fn a_notice_action_runs_on_the_repository_the_notice_is_about(cx: &mut Tes
     });
     fixture.cx.run_until_parked();
 
-    fixture.run(|context, window, cx| {
-        manage::push_branch(context, RefTarget::local("feature"), window, cx)
-    });
-    let dialog = fixture
-        .modal::<PushDialog>()
-        .expect("the push dialog is open");
-    dialog.update_in(&mut fixture.cx, |dialog, window, cx| {
-        dialog.submit(window, cx)
-    });
-    fixture.cx.run_until_parked();
+    fixture
+        .run(|context, window, cx| manage::delete_ref(context, RefTarget::tag("v1"), window, cx));
     let notification = fixture
         .notifications()
         .into_iter()
         .next()
-        .expect("the push is reported");
+        .expect("the deletion is reported");
     notification.update_in(&mut fixture.cx, |notification, window, cx| {
         notification.invoke_action(0, window, cx)
     });

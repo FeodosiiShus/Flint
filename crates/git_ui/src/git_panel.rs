@@ -309,7 +309,7 @@ pub struct GitStatusEntry {
 pub struct GitPanel {
     pub(crate) active_repository: Option<Entity<Repository>>,
     pub(crate) commit_editor: Entity<Editor>,
-    status_entries: Vec<GitStatusEntry>,
+    pub(crate) status_entries: Vec<GitStatusEntry>,
     single_staged_entry: Option<GitStatusEntry>,
     single_tracked_entry: Option<GitStatusEntry>,
     conflicted_staged_count: usize,
@@ -678,7 +678,7 @@ impl GitPanel {
         }
     }
 
-    fn stage_status_for_entry(entry: &GitStatusEntry, repo: &Repository) -> StageStatus {
+    pub(crate) fn stage_status_for_entry(entry: &GitStatusEntry, repo: &Repository) -> StageStatus {
         // Checking for current staged/unstaged file status is a chained operation:
         // 1. first, we check for any pending operation recorded in repository
         // 2. if there are no pending ops either running or finished, we then ask the repository
@@ -1083,7 +1083,7 @@ impl GitPanel {
     /// The repository's files with edits that aren't saved yet. A file that changed on disk
     /// after it was loaded is left alone, as IntelliJ never saves a document over a file
     /// that changed externally; so are git-ignored files and files of other repositories.
-    fn edited_files_in_repository(
+    pub(crate) fn edited_files_in_repository(
         &self,
         repository: &Entity<Repository>,
         cx: &App,

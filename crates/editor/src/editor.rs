@@ -47,6 +47,9 @@ mod lsp_ext;
 mod mouse_context_menu;
 pub mod movement;
 mod persistence;
+mod project_transaction_save;
+mod project_transaction_tab;
+mod project_transaction_undo;
 mod prompt_editor;
 mod rust_analyzer_ext;
 pub mod scroll;
@@ -1819,7 +1822,7 @@ impl Editor {
         if let Some(bookmarks_tab_state) = self.bookmarks_tab_state.clone() {
             clone.set_bookmarks_tab_state(bookmarks_tab_state, cx);
         }
-        clone
+        crate::scroll::split_state::finish_clone(clone, &clone_snapshot, cx)
     }
 
     pub fn refresh_sticky_headers(
@@ -2099,6 +2102,7 @@ impl Editor {
 
                             Self::open_transaction_for_hidden_buffers(
                                 workspace,
+                                editor.buffer.clone(),
                                 transaction.clone(),
                                 "Rename".to_string(),
                                 window,
@@ -2119,6 +2123,7 @@ impl Editor {
                         if active_editor.entity_id() == cx.entity_id() {
                             Self::open_transaction_for_hidden_buffers(
                                 workspace,
+                                editor.buffer.clone(),
                                 transaction.clone(),
                                 "LSP Edit".to_string(),
                                 window,
@@ -3504,11 +3509,14 @@ impl Editor {
 
     fn open_transaction_for_hidden_buffers(
         workspace: Entity<Workspace>,
+        source_buffer: Entity<MultiBuffer>,
         transaction: ProjectTransaction,
         title: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let project = workspace.read(cx).project().clone();
+        crate::project_transaction_undo::register(&transaction, &project, Some(&source_buffer), cx);
         if transaction.0.is_empty() {
             return;
         }
@@ -3555,90 +3563,8 @@ impl Editor {
         title: String,
         cx: &mut AsyncWindowContext,
     ) -> Result<()> {
-        let mut entries = transaction.0.into_iter().collect::<Vec<_>>();
-        cx.update(|_, cx| {
-            entries.sort_unstable_by_key(|(buffer, _)| {
-                buffer.read(cx).file().map(|f| f.path().clone())
-            });
-        })?;
-        if entries.is_empty() {
-            return Ok(());
-        }
-
-        // If the project transaction's edits are all contained within this editor, then
-        // avoid opening a new editor to display them.
-
-        if let [(buffer, transaction)] = &*entries {
-            let cursor_excerpt = editor.update(cx, |editor, cx| {
-                let snapshot = editor.buffer().read(cx).snapshot(cx);
-                let head = editor.selections.newest_anchor().head();
-                let (buffer_snapshot, excerpt_range) = snapshot.excerpt_containing(head..head)?;
-                if buffer_snapshot.remote_id() != buffer.read(cx).remote_id() {
-                    return None;
-                }
-                Some(excerpt_range)
-            })?;
-
-            if let Some(excerpt_range) = cursor_excerpt {
-                let all_edits_within_excerpt = buffer.read_with(cx, |buffer, _| {
-                    let excerpt_range = excerpt_range.context.to_offset(buffer);
-                    buffer
-                        .edited_ranges_for_transaction::<usize>(transaction)
-                        .all(|range| {
-                            excerpt_range.start <= range.start && excerpt_range.end >= range.end
-                        })
-                });
-
-                if all_edits_within_excerpt {
-                    return Ok(());
-                }
-            }
-        }
-
-        let mut ranges_to_highlight = Vec::new();
-        let excerpt_buffer = cx.new(|cx| {
-            let mut multibuffer = MultiBuffer::new(Capability::ReadWrite).with_title(title);
-            for (buffer_handle, transaction) in &entries {
-                let edited_ranges = buffer_handle
-                    .read(cx)
-                    .edited_ranges_for_transaction::<Point>(transaction)
-                    .collect::<Vec<_>>();
-                multibuffer.set_excerpts_for_path(
-                    PathKey::for_buffer(buffer_handle, cx),
-                    buffer_handle.clone(),
-                    edited_ranges.clone(),
-                    multibuffer_context_lines(cx),
-                    cx,
-                );
-                let snapshot = multibuffer.snapshot(cx);
-                let buffer_snapshot = buffer_handle.read(cx).snapshot();
-                ranges_to_highlight.extend(edited_ranges.into_iter().filter_map(|range| {
-                    let text_range = buffer_snapshot.anchor_range_inside(range);
-                    let start = snapshot.anchor_in_buffer(text_range.start)?;
-                    let end = snapshot.anchor_in_buffer(text_range.end)?;
-                    Some(start..end)
-                }));
-            }
-            multibuffer.push_transaction(entries.iter().map(|(b, t)| (b, t)), cx);
-            multibuffer
-        });
-
-        workspace.update_in(cx, |workspace, window, cx| {
-            let project = workspace.project().clone();
-            let editor =
-                cx.new(|cx| Editor::for_multibuffer(excerpt_buffer, Some(project), window, cx));
-            workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
-            editor.update(cx, |editor, cx| {
-                editor.highlight_background(
-                    HighlightKey::Editor,
-                    &ranges_to_highlight,
-                    |_, theme| theme.colors().editor_highlighted_line_background,
-                    cx,
-                );
-            });
-        })?;
-
-        Ok(())
+        project_transaction_tab::open_project_transaction(editor, workspace, transaction, title, cx)
+            .await
     }
 
     pub fn has_mouse_context_menu(&self) -> bool {
@@ -7781,7 +7707,15 @@ impl Editor {
             return;
         }
 
-        if let Some(transaction_id) = self.buffer.update(cx, |buffer, cx| buffer.undo(cx)) {
+        let workspace = self.workspace();
+        let transaction_id = crate::project_transaction_undo::undo(
+            &self.buffer,
+            self.project(),
+            workspace.as_ref(),
+            window,
+            cx,
+        );
+        if let Some(transaction_id) = transaction_id {
             let transaction = self.selection_history.transaction(transaction_id);
             if transaction.is_none() {
                 log::error!("No selection history for undone transaction; selection unchanged");
@@ -7805,7 +7739,15 @@ impl Editor {
             return;
         }
 
-        if let Some(transaction_id) = self.buffer.update(cx, |buffer, cx| buffer.redo(cx)) {
+        let workspace = self.workspace();
+        let transaction_id = crate::project_transaction_undo::redo(
+            &self.buffer,
+            self.project(),
+            workspace.as_ref(),
+            window,
+            cx,
+        );
+        if let Some(transaction_id) = transaction_id {
             let selections =
                 self.selection_history
                     .transaction(transaction_id)

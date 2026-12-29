@@ -4,6 +4,7 @@ use super::*;
 use std::sync::Arc;
 
 mod disk_banner_tests;
+mod split_right_state_tests;
 
 const PATH: &str = path!("/dir/file.txt");
 

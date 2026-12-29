@@ -27,6 +27,8 @@ use crate::merge_tool::conflict_resolution::dialog_texts::{
 use crate::merge_tool::conflict_resolution::rich_text::RichText;
 use crate::merge_tool::dialog_window::DialogWindowShell;
 
+mod south_buttons;
+
 const MERGE_MESSAGE: &str = "Merge branch 'feature'\n";
 const AUTO_BASE: &str = "a\nb\nc\n";
 const AUTO_OURS: &str = "A\nb\nc\n";

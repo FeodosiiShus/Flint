@@ -1,6 +1,9 @@
 use std::time::{Duration, Instant};
 
-use gpui::{Anchor, DismissEvent, EventEmitter, FocusHandle, Focusable, Task};
+use gpui::{
+    Anchor, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task,
+};
+use project::git_store::{Repository, RepositoryEvent};
 use ui::{
     BALLOON_MAX_VISIBLE_ACTIONS, Balloon, Button, ButtonSize, ButtonStyle, ContextMenu,
     ContextMenuEntry, PopoverMenu, prelude::*,
@@ -34,6 +37,14 @@ pub struct BranchNotification {
     focus_handle: FocusHandle,
     notice: BranchNotice,
     auto_dismiss: Option<AutoDismiss>,
+    conflict_watch: Option<ConflictWatch>,
+}
+
+struct ConflictWatch {
+    repository: Entity<Repository>,
+    _subscription: Subscription,
+    checking: bool,
+    dismissed: bool,
 }
 
 struct AutoDismiss {
@@ -56,9 +67,66 @@ impl BranchNotification {
             focus_handle: cx.focus_handle(),
             notice,
             auto_dismiss,
+            conflict_watch: None,
         };
         notification.resume_countdown(cx);
         notification
+    }
+
+    pub(crate) fn watch_conflicts(
+        &mut self,
+        repository: Entity<Repository>,
+        cx: &mut Context<Self>,
+    ) {
+        let subscription =
+            cx.subscribe(
+                &repository,
+                |this, _, event: &RepositoryEvent, cx| match event {
+                    RepositoryEvent::GraphEvent(..) => {}
+                    RepositoryEvent::StatusesChanged
+                    | RepositoryEvent::HeadChanged
+                    | RepositoryEvent::BranchListChanged
+                    | RepositoryEvent::StashEntriesChanged
+                    | RepositoryEvent::GitWorktreeListChanged
+                    | RepositoryEvent::PendingOpsChanged { .. }
+                    | RepositoryEvent::ScanCompleted
+                    | RepositoryEvent::ScanError(_) => this.refresh_conflict_watch(cx),
+                },
+            );
+        self.conflict_watch = Some(ConflictWatch {
+            repository,
+            _subscription: subscription,
+            checking: false,
+            dismissed: false,
+        });
+        self.refresh_conflict_watch(cx);
+    }
+
+    fn refresh_conflict_watch(&mut self, cx: &mut Context<Self>) {
+        let Some(watch) = self.conflict_watch.as_mut() else {
+            return;
+        };
+        if watch.checking || watch.dismissed {
+            return;
+        }
+        watch.checking = true;
+        let repository = watch.repository.clone();
+        cx.spawn(async move |this, cx| {
+            let check = repository.update(cx, |repository, cx| repository.has_unmerged_paths(cx));
+            let has_unmerged = check.await.ok();
+            this.update(cx, |this, cx| {
+                let Some(watch) = this.conflict_watch.as_mut() else {
+                    return;
+                };
+                watch.checking = false;
+                if has_unmerged == Some(false) {
+                    watch.dismissed = true;
+                    cx.emit(DismissEvent);
+                }
+            })
+            .log_err();
+        })
+        .detach();
     }
 
     #[cfg(test)]

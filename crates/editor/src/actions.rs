@@ -3,6 +3,10 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1017 lines")
 )]
+mod show_usages;
+
+pub use show_usages::ShowUsages;
+
 use super::*;
 use gpui::{Action, actions};
 use project::project_settings::GoToDiagnosticSeverityFilter;
@@ -1006,12 +1010,4 @@ impl Default for FindAllReferences {
             open_results_in: None,
         }
     }
-}
-
-#[derive(PartialEq, Clone, Default, Deserialize, JsonSchema, Action)]
-#[action(namespace = editor)]
-#[serde(deny_unknown_fields)]
-pub struct ShowUsages {
-    #[serde(skip)]
-    pub at_mouse_position: bool,
 }

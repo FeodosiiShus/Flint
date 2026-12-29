@@ -46,6 +46,7 @@ use util::rel_path::RelPath;
 use util::{ResultExt, paths};
 use uuid::Uuid;
 
+mod default_branch;
 mod fast_forward;
 mod forced_checkout;
 mod line_stats;
@@ -3559,6 +3560,11 @@ pub trait GitRepository: ForcedCheckout {
         include_remote_name: bool,
     ) -> BoxFuture<'_, Result<Option<SharedString>>>;
 
+    fn default_branch_for_remote(
+        &self,
+        remote: &str,
+    ) -> BoxFuture<'_, Result<Option<SharedString>>>;
+
     /// Runs `git rev-list --parents` to get the commit graph structure.
     /// Returns commit SHAs and their parent SHAs for building the graph visualization.
     fn initial_graph_data(
@@ -6698,73 +6704,18 @@ impl GitRepository for RealGitRepository {
     ) -> BoxFuture<'_, Result<Option<SharedString>>> {
         let git = self.git_binary();
         self.executor
-            .spawn(async move {
-                let configured_branch = git
-                    .run(&["config", "init.defaultBranch"])
-                    .await
-                    .ok()
-                    .filter(|branch| !branch.is_empty());
-                let branch_names = configured_branch
-                    .as_deref()
-                    .into_iter()
-                    .chain(["main", "master"])
-                    .collect::<Vec<_>>();
-                let head_refs = DEFAULT_BRANCH_REMOTES
-                    .map(|remote| (remote, format!("refs/remotes/{remote}/HEAD")));
-                let remote_refs = DEFAULT_BRANCH_REMOTES
-                    .iter()
-                    .flat_map(|remote| {
-                        branch_names
-                            .iter()
-                            .map(move |branch| (*remote, format!("refs/remotes/{remote}/{branch}")))
-                    })
-                    .collect::<Vec<_>>();
-                let local_refs = branch_names
-                    .iter()
-                    .map(|branch| format!("refs/heads/{branch}"))
-                    .collect::<Vec<_>>();
-                let mut args = vec!["for-each-ref", "--format=%(refname)\t%(symref)"];
-                args.extend(
-                    head_refs
-                        .iter()
-                        .chain(&remote_refs)
-                        .map(|(_, ref_name)| ref_name.as_str()),
-                );
-                args.extend(local_refs.iter().map(String::as_str));
-                let output = git.run(&args).await.unwrap_or_default();
-                let refs: HashMap<&str, &str> = output
-                    .lines()
-                    .filter_map(|line| line.split_once('\t'))
-                    .collect();
-                let short_name = |remote: &str, ref_name: &str| -> Option<SharedString> {
-                    let name = ref_name.strip_prefix("refs/remotes/")?;
-                    let name = if include_remote_name {
-                        name
-                    } else {
-                        name.strip_prefix(remote)?.strip_prefix('/')?
-                    };
-                    Some(name.to_string().into())
-                };
+            .spawn(default_branch::default_branch(git, include_remote_name))
+            .boxed()
+    }
 
-                let head_target = head_refs.iter().find_map(|(remote, head_ref)| {
-                    short_name(remote, refs.get(head_ref.as_str())?)
-                });
-                let remote_branch = || {
-                    remote_refs
-                        .iter()
-                        .filter(|(_, ref_name)| refs.contains_key(ref_name.as_str()))
-                        .find_map(|(remote, ref_name)| short_name(remote, ref_name))
-                };
-                let local_branch = || {
-                    local_refs
-                        .iter()
-                        .zip(&branch_names)
-                        .find(|(ref_name, _)| refs.contains_key(ref_name.as_str()))
-                        .map(|(_, branch)| SharedString::from(branch.to_string()))
-                };
-
-                Ok(head_target.or_else(remote_branch).or_else(local_branch))
-            })
+    fn default_branch_for_remote(
+        &self,
+        remote: &str,
+    ) -> BoxFuture<'_, Result<Option<SharedString>>> {
+        let git = self.git_binary();
+        let remote = remote.to_string();
+        self.executor
+            .spawn(async move { default_branch::default_branch_for_remote(git, &remote).await })
             .boxed()
     }
 
