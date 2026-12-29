@@ -467,7 +467,7 @@ impl PickerDelegate for OutlineViewDelegate {
 }
 
 #[cfg(test)]
-mod outline_extra_tests;
+mod query_tests;
 
 #[cfg(test)]
 mod tests {

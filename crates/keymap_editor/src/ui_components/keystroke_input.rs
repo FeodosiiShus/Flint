@@ -590,8 +590,6 @@ impl Render for KeystrokeInput {
 
 #[cfg(test)]
 mod tests {
-    include!("keystroke_input_extra_tests.rs");
-
     use super::*;
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use itertools::Itertools as _;

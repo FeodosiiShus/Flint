@@ -114,4 +114,34 @@ mod tests {
             false
         );
     }
+
+    #[test]
+    fn test_allows_only_the_listed_path() {
+        let cases: [(&str, &[&str], &str, bool); 6] = [
+            ("example.com", &["a", "b"], "https://example.com/a/b", true),
+            ("example.com", &["a", "b"], "https://example.com/a", false),
+            ("example.com", &["a"], "https://example.com/a/", false),
+            (
+                "example.com",
+                &["files", "**"],
+                "https://example.com/files",
+                true,
+            ),
+            (
+                "example.com",
+                &["files", "**"],
+                "https://example.com/other/a",
+                false,
+            ),
+            ("*", &["**"], "file:///tmp/file", false),
+        ];
+        for (host, path, url, allowed) in cases {
+            let capability = DownloadFileCapability {
+                host: host.to_string(),
+                path: path.iter().map(|segment| segment.to_string()).collect(),
+            };
+            let url = url.parse().unwrap();
+            assert_eq!(capability.allows(&url), allowed, "{path:?} {url}");
+        }
+    }
 }
