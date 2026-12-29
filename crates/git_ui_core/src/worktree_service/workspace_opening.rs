@@ -1,10 +1,12 @@
 use std::path::PathBuf;
 
-use anyhow::{Context as _, anyhow};
+use anyhow::anyhow;
 use collections::HashSet;
-use gpui::{AsyncWindowContext, Entity, TaskExt, WeakEntity};
+use fs::Fs;
+use gpui::{AsyncWindowContext, Context, Entity, TaskExt, WeakEntity};
 use project::project_settings::ProjectSettings;
 use project::trusted_worktrees::{PathTrust, TrustedWorktrees};
+use settings::Settings;
 use util::ResultExt as _;
 use workspace::{MultiWorkspace, OpenMode, PreviousWorkspaceState, Workspace};
 
@@ -68,6 +70,93 @@ fn maybe_propagate_worktree_trust(
         });
     })
     .ok();
+}
+
+async fn remap_worktree_paths(
+    fs: &dyn Fs,
+    path_remapping: &[(PathBuf, PathBuf)],
+    unchanged_paths: &[PathBuf],
+    open_file_paths: Vec<PathBuf>,
+    active_file_path: Option<PathBuf>,
+) -> (Vec<PathBuf>, Vec<String>) {
+    // Remap every previously-open file path into the new worktree.
+    let remap_path = |original_path: PathBuf| -> Option<PathBuf> {
+        let best_match = path_remapping
+            .iter()
+            .filter_map(|(old_root, new_root)| {
+                original_path
+                    .strip_prefix(old_root)
+                    .ok()
+                    .map(|relative| (old_root.components().count(), new_root.join(relative)))
+            })
+            .max_by_key(|(depth, _)| *depth);
+
+        if let Some((_, remapped_path)) = best_match {
+            return Some(remapped_path);
+        }
+
+        for unchanged_path in unchanged_paths {
+            if original_path.starts_with(unchanged_path) {
+                return Some(original_path);
+            }
+        }
+        None
+    };
+
+    let remapped_active_path = active_file_path.and_then(|p| remap_path(p));
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let mut seen = HashSet::default();
+    for path in open_file_paths {
+        if let Some(remapped) = remap_path(path) {
+            if remapped_active_path.as_ref() != Some(&remapped) && seen.insert(remapped.clone()) {
+                candidates.push(remapped);
+            }
+        }
+    }
+
+    if let Some(active) = &remapped_active_path {
+        if seen.insert(active.clone()) {
+            candidates.push(active.clone());
+        }
+    }
+
+    let mut paths_to_open = Vec::new();
+    let mut missing_names = Vec::new();
+    for path in candidates {
+        match fs.metadata(&path).await {
+            Ok(Some(_)) => paths_to_open.push(path),
+            Ok(None) => missing_names.push(
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string()),
+            ),
+            Err(_) => paths_to_open.push(path),
+        }
+    }
+    (paths_to_open, missing_names)
+}
+
+fn show_missing_worktree_files_notice(
+    workspace: &mut Workspace,
+    missing_names: &[String],
+    cx: &mut Context<Workspace>,
+) {
+    if missing_names.is_empty() {
+        return;
+    }
+    struct WorktreeMissingFilesToast;
+    let toast_id = workspace::notifications::NotificationId::unique::<WorktreeMissingFilesToast>();
+    workspace.show_toast(
+        workspace::Toast::new(
+            toast_id,
+            format!(
+                "Not reopened, no longer on disk: {}",
+                missing_names.join(", ")
+            ),
+        ),
+        cx,
+    );
 }
 
 /// Core workspace opening logic shared by both create and switch flows.
@@ -182,69 +271,14 @@ pub(super) async fn open_worktree_workspace(
         let fs = new_workspace.read_with(cx, |workspace, cx| {
             workspace.project().read(cx).fs().clone()
         });
-
-        // Remap every previously-open file path into the new worktree.
-        let remap_path = |original_path: PathBuf| -> Option<PathBuf> {
-            let best_match = path_remapping
-                .iter()
-                .filter_map(|(old_root, new_root)| {
-                    original_path
-                        .strip_prefix(old_root)
-                        .ok()
-                        .map(|relative| (old_root.components().count(), new_root.join(relative)))
-                })
-                .max_by_key(|(depth, _)| *depth);
-
-            if let Some((_, remapped_path)) = best_match {
-                return Some(remapped_path);
-            }
-
-            for unchanged_path in &unchanged_paths {
-                if original_path.starts_with(unchanged_path) {
-                    return Some(original_path);
-                }
-            }
-            None
-        };
-
-        let remapped_active_path = previous_state.active_file_path.and_then(|p| remap_path(p));
-
-        let mut candidates: Vec<PathBuf> = Vec::new();
-        let mut seen = HashSet::default();
-        for path in previous_state.open_file_paths {
-            if let Some(remapped) = remap_path(path) {
-                if remapped_active_path.as_ref() != Some(&remapped) && seen.insert(remapped.clone())
-                {
-                    candidates.push(remapped);
-                }
-            }
-        }
-
-        if let Some(active) = &remapped_active_path {
-            if seen.insert(active.clone()) {
-                candidates.push(active.clone());
-            }
-        }
-
-        let mut existing_paths = Vec::new();
-        let mut missing_names = Vec::new();
-        for path in candidates {
-            match fs.metadata(&path).await {
-                Ok(Some(_)) => existing_paths.push(path),
-                Ok(None) => missing_names.push(
-                    path.file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.display().to_string()),
-                ),
-                Err(error) => {
-                    return Err(error.context(format!(
-                        "checking whether {} is in the new worktree",
-                        path.display()
-                    )));
-                }
-            }
-        }
-        (existing_paths, missing_names)
+        remap_worktree_paths(
+            fs.as_ref(),
+            &path_remapping,
+            &unchanged_paths,
+            previous_state.open_file_paths,
+            previous_state.active_file_path,
+        )
+        .await
     } else {
         (Vec::new(), Vec::new())
     };
@@ -266,22 +300,7 @@ pub(super) async fn open_worktree_workspace(
                     );
                 }
 
-                if !missing_names.is_empty() {
-                    struct WorktreeMissingFilesToast;
-                    let toast_id = workspace::notifications::NotificationId::unique::<
-                        WorktreeMissingFilesToast,
-                    >();
-                    workspace.show_toast(
-                        workspace::Toast::new(
-                            toast_id,
-                            format!(
-                                "Not reopened, no longer on disk: {}",
-                                missing_names.join(", ")
-                            ),
-                        ),
-                        cx,
-                    );
-                }
+                show_missing_worktree_files_notice(workspace, &missing_names, cx);
 
                 if !paths_to_open.is_empty() {
                     let should_focus_center = focused_dock.is_none();

@@ -417,12 +417,34 @@ async fn a_one_line_child_thought_is_not_repeated_above_its_own_body(cx: &mut Te
         json!({"sessionUpdate": "agent_thought_chunk",
             "content": {"type": "text", "text": "**Checking the result**\n\nIt matches the spec."}}),
     );
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "Continuing."}}),
+    );
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "agent_thought_chunk",
+            "content": {"type": "text", "text": "The configuration lists every module, every test target, and the exact formatting rules the scanner reads when it opens the repository, checks each window, and writes a summary for the parent session."}}),
+    );
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "Checked."}}),
+    );
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "agent_thought_chunk",
+            "content": {"type": "text", "text": "2**10"}}),
+    );
     cx.run_until_parked();
     open_subagent("child-1", cx);
     draw(cx);
 
     let short = assert_bounds(cx, "thread-child-said-child-1-Thought(0)");
     let long = assert_bounds(cx, "thread-child-said-child-1-Thought(2)");
+    let wrapped = assert_bounds(cx, "thread-child-said-child-1-Thought(4)");
+    let math = assert_bounds(cx, "thread-child-said-child-1-Thought(6)");
     assert!(
         short.size.height < px(45.),
         "a one-line thought repeats its preview in its body: {short:?}"
@@ -430,6 +452,14 @@ async fn a_one_line_child_thought_is_not_repeated_above_its_own_body(cx: &mut Te
     assert!(
         long.size.height > short.size.height + px(10.),
         "a thought with more lines keeps its body: {long:?} against {short:?}"
+    );
+    assert!(
+        wrapped.size.height > short.size.height,
+        "a long one-line thought wraps its preview instead of truncating: {wrapped:?} against {short:?}"
+    );
+    assert!(
+        math.size.height > short.size.height + px(10.),
+        "a thought whose preview strips ** inside text keeps its body: {math:?} against {short:?}"
     );
 }
 

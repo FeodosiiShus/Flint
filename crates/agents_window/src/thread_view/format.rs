@@ -179,37 +179,57 @@ pub(super) fn same_text(left: &str, right: &str) -> bool {
     compared_lines(left).eq(compared_lines(right))
 }
 
-pub(super) fn thought_body_repeats_preview(text: &str) -> bool {
+pub(super) fn thought_body_repeats_preview(text: &str, preview: &str) -> bool {
     let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
     let Some(line) = lines.next() else {
         return false;
     };
-    if lines.next().is_some() || line.starts_with("```") || line.contains("](") {
+    if lines.next().is_some()
+        || line.starts_with("```")
+        || line.contains("](")
+        || line.chars().count() > MAX_THOUGHT_PREVIEW_CHARS
+    {
         return false;
     }
     let heading = line.trim_start_matches('#');
     let line = if heading.is_empty() || heading.starts_with(' ') {
-        heading
+        heading.trim_start()
     } else {
         line
     };
-    if line.chars().count() > MAX_THOUGHT_PREVIEW_CHARS {
-        return false;
-    }
-    let mut characters = line.chars().peekable();
-    let mut visible = false;
-    while let Some(character) = characters.next() {
-        if character == '*' {
-            if characters.peek() == Some(&'*') {
-                characters.next();
-            } else {
-                return false;
+    let mut visible = line.chars().peekable();
+    let mut expected = preview.chars();
+    let mut previous = None;
+    let mut bold = false;
+    let mut code = false;
+    loop {
+        match visible.next() {
+            None => return !bold && !code && expected.next().is_none(),
+            Some('`') => code = !code,
+            Some('*') if code => return false,
+            Some('*') if visible.peek() == Some(&'*') => {
+                visible.next();
+                if bold {
+                    if previous.is_none_or(char::is_whitespace) {
+                        return false;
+                    }
+                    bold = false;
+                } else {
+                    if visible.peek().is_none_or(|next| next.is_whitespace()) {
+                        return false;
+                    }
+                    bold = true;
+                }
             }
-        } else if character != '`' {
-            visible |= !character.is_whitespace();
+            Some('*') => return false,
+            Some(character) => {
+                if expected.next() != Some(character) {
+                    return false;
+                }
+                previous = Some(character);
+            }
         }
     }
-    visible
 }
 
 /// Reads like Grok Build's activity lines: a past-tense verb once the step is
