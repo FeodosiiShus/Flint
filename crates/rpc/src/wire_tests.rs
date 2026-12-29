@@ -125,6 +125,29 @@ fn a_stream_reads_what_was_written_and_reports_a_broken_connection() {
 }
 
 #[test]
+fn pings_and_pongs_cross_the_stream_as_their_own_frames() {
+    for (message, expected) in [
+        (Message::Ping, Frame::Ping(Default::default())),
+        (Message::Pong, Frame::Pong(Default::default())),
+    ] {
+        let (sender, mut receiver) = futures::channel::mpsc::unbounded::<Frame>();
+        let mut writer = MessageStream::new(sender.sink_map_err(|_| anyhow!("closed")));
+        assert!(block_on(writer.write(message)).is_ok(), "{expected:?}");
+        let frame = block_on(receiver.next());
+        assert_eq!(frame.as_ref(), Some(&expected));
+
+        let frames = futures::stream::iter(frame.map(anyhow::Ok));
+        let read = block_on(MessageStream::new(frames).read()).map(|(message, _)| message);
+        let matches_frame = match &read {
+            Ok(Message::Ping) => expected.is_ping(),
+            Ok(Message::Pong) => expected.is_pong(),
+            Ok(Message::Envelope(_)) | Err(_) => false,
+        };
+        assert!(matches_frame, "{expected:?}: {read:?}");
+    }
+}
+
+#[test]
 fn using_a_connection_that_is_gone_is_an_error() {
     let peer = Peer::new(0);
     let gone = ConnectionId { owner_id: 0, id: 3 };

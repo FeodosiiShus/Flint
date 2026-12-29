@@ -4273,6 +4273,12 @@ mod tests {
             let handle = TerminalScrollHandle::new(terminal);
             let line_height = terminal.last_content().terminal_bounds.line_height;
             let history = terminal.total_lines() - terminal.viewport_lines();
+            let lines_above = history - terminal.last_content().display_offset;
+            assert_eq!(handle.offset().y, -(lines_above as f32 * line_height));
+            assert_eq!(
+                handle.viewport().size.height,
+                terminal.viewport_lines() as f32 * line_height
+            );
             for (offset, lines_from_bottom) in [
                 (gpui::px(0.), history),
                 (-line_height, history - 1),
