@@ -384,8 +384,8 @@ mod tests {
     fn test_parse_non_existing_path() {
         let _lock = CWD_LOCK.lock();
         // Absolute path
-        let result = parse_path_with_position(path!("/non/existing/path.txt")).unwrap();
-        assert_path_eq!(result, path!("/non/existing/path.txt"));
+        let result = parse_path_with_position(path!("/non/existing/path.txt:3:4")).unwrap();
+        assert_path_eq!(result, path!("/non/existing/path.txt:3:4"));
 
         // Absolute path in cwd
         let path = cwd().join(path!("non/existing/path.txt"));

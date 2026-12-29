@@ -976,3 +976,6 @@ impl Addon for ChangesAddon {
         extend_inspector_path_menu(menu, &path, &self.inspector, false, cx)
     }
 }
+
+#[cfg(test)]
+mod tests;

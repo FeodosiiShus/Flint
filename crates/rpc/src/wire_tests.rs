@@ -160,3 +160,37 @@ fn using_a_connection_that_is_gone_is_an_error() {
         assert_eq!(error.as_deref(), Some("no such connection: 0/3"));
     }
 }
+
+#[gpui::test]
+async fn a_request_nobody_handles_fails_for_the_sender(cx: &mut gpui::TestAppContext) {
+    let server = Peer::new(0);
+    let client = Peer::new(0);
+    let (client_side, server_side, _kill) = crate::Connection::in_memory(cx.executor());
+    let (connection, client_io, mut client_incoming) =
+        client.add_test_connection(client_side, cx.executor());
+    let (sender, server_io, mut server_incoming) =
+        server.add_test_connection(server_side, cx.executor());
+    cx.executor().spawn(client_io).detach();
+    cx.executor().spawn(server_io).detach();
+    cx.executor()
+        .spawn(async move { while client_incoming.next().await.is_some() {} })
+        .detach();
+
+    let reply = cx
+        .executor()
+        .spawn(client.request(connection, proto::Ping {}));
+    let request = server_incoming.next().await.expect("the request arrives");
+    let answered = server.respond_with_unhandled_message(
+        sender,
+        request.message_id(),
+        request.payload_type_name(),
+    );
+    assert!(answered.is_ok(), "{answered:?}");
+    let error = reply.await.err().map(|error| error.to_string());
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|error| error.contains("message Ping was not handled")),
+        "{error:?}"
+    );
+}

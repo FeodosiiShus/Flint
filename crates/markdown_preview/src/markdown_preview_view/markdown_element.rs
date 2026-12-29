@@ -77,3 +77,6 @@ impl MarkdownPreview {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

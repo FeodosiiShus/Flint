@@ -786,4 +786,32 @@ mod tests {
         }
         assert!(receiver.try_recv().is_err());
     }
+
+    #[test]
+    fn long_output_keeps_its_start_and_end_and_their_kinds() {
+        let chunk = |letter: &str, content_type| GitConsoleChunk {
+            text: letter.repeat(SHORTENED_CHUNKS_THRESHOLD).into(),
+            content_type,
+        };
+        let shortened = shorten_chunks(vec![
+            chunk("a", GitConsoleContentType::CommandOutput),
+            chunk("b", GitConsoleContentType::ErrorOutput),
+        ]);
+        let [start, end] = shortened.as_slice() else {
+            panic!(
+                "expected a start and an end, got {} chunks",
+                shortened.len()
+            );
+        };
+        assert_eq!(
+            start.text.as_ref(),
+            "a".repeat(SHORTENED_CHUNKS_PREFIX_LENGTH) + ELLIPSIS
+        );
+        assert_eq!(start.content_type, GitConsoleContentType::CommandOutput);
+        assert_eq!(
+            end.text.as_ref(),
+            "b".repeat(SHORTENED_CHUNKS_SUFFIX_LENGTH)
+        );
+        assert_eq!(end.content_type, GitConsoleContentType::ErrorOutput);
+    }
 }

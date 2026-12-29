@@ -321,3 +321,47 @@ async fn handle_entity_message_without_subscription_returns_none(cx: &mut TestAp
 }
 
 struct TestView;
+
+#[gpui::test]
+async fn an_lsp_answer_reaches_the_request_that_waits_for_it(cx: &mut TestAppContext) {
+    let inner = RecordingClient::new();
+    let client = AnyProtoClient::new(inner.clone());
+    let answer = client.request_lsp(
+        1,
+        None,
+        std::time::Duration::from_secs(5),
+        cx.executor(),
+        proto::GetHover::default(),
+    );
+    let lsp_request_id = match inner.sent_messages()[0].0.payload.as_ref() {
+        Some(proto::envelope::Payload::LspQuery(query)) => query.lsp_request_id,
+        payload => panic!("expected an LSP query, got {payload:?}"),
+    };
+    client.handle_lsp_response(TypedEnvelope {
+        sender_id: proto::PeerId::from_u64(1),
+        original_sender_id: None,
+        message_id: 2,
+        received_at: Instant::now(),
+        payload: proto::LspQueryResponse {
+            project_id: 1,
+            peer_id: None,
+            lsp_request_id,
+            responses: vec![proto::LspResponse {
+                server_id: 7,
+                response: Some(proto::lsp_response::Response::GetHoverResponse(
+                    proto::GetHoverResponse::default(),
+                )),
+            }],
+        },
+    });
+    let answer = answer
+        .await
+        .expect("the request succeeds")
+        .expect("the answer arrives in time");
+    let servers: Vec<_> = answer
+        .payload
+        .iter()
+        .map(|answer| answer.server_id)
+        .collect();
+    assert_eq!(servers, [7]);
+}
