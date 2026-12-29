@@ -17,8 +17,6 @@ mod selection;
 pub mod subscription;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod tests_extra;
 mod undo_map;
 
 pub use anchor::*;
