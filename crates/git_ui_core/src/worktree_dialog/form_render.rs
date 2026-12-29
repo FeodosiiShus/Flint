@@ -134,6 +134,7 @@ impl NewWorktreeForm {
             .flatten();
             return Some(
                 h_flex()
+                    .debug_selector(|| "worktree-branch-problem".into())
                     .w_full()
                     .gap(px(12.))
                     .items_center()

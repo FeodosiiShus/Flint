@@ -161,7 +161,10 @@ fn suggested_files(checkout: &Checkout, id: ThreadId) -> Vec<String> {
                     .iter()
                     .filter_map(|item| match item {
                         Suggestion::File { path, .. } => Some(path.to_string()),
-                        Suggestion::Command(_) | Suggestion::Model { .. } => None,
+                        Suggestion::Command(_)
+                        | Suggestion::CommandOption(_)
+                        | Suggestion::CommandHint(_)
+                        | Suggestion::Model { .. } => None,
                     })
                     .collect()
             })

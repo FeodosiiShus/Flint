@@ -336,6 +336,40 @@ async fn a_zoomed_picture_stays_visible_when_dragged_far(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+async fn a_picture_zoomed_from_beside_it_stays_in_the_view(cx: &mut TestAppContext) {
+    let mut cx = open_tall_picture_viewer(cx, 1);
+    let cx = &mut cx;
+    let gestures: [(&str, fn(&mut VisualTestContext, Point<Pixels>)); 2] = [
+        ("a pinch", |cx, beside| zoom_pinch(cx, beside, 2.)),
+        ("a command scroll", |cx, beside| {
+            zoom_command_scroll(cx, beside, 400.)
+        }),
+    ];
+    for (gesture, zoom) in gestures {
+        let viewport = zoom_viewport(cx);
+        let fitted = preview(cx);
+        let beside = point(viewport.left() + px(20.), viewport.center().y);
+        assert!(
+            !fitted.contains(&beside),
+            "the pointer is beside the picture: {beside:?} and {fitted:?}"
+        );
+
+        zoom(cx, beside);
+        let zoomed = preview(cx);
+        assert!(
+            zoomed.size.width > fitted.size.width,
+            "{gesture} beside the picture zooms in: {fitted:?} -> {zoomed:?}"
+        );
+        assert!(
+            zoomed.left() >= viewport.left() && zoomed.right() <= viewport.right(),
+            "the picture stays in the view after {gesture}: {zoomed:?} in {viewport:?}"
+        );
+        click_painted("picture-viewer-fit", cx);
+        draw(cx);
+    }
+}
+
+#[gpui::test]
 async fn zoom_shortcuts_anchor_at_the_pointer_over_the_picture(cx: &mut TestAppContext) {
     let mut cx = open_tall_picture_viewer(cx, 1);
     let cx = &mut cx;

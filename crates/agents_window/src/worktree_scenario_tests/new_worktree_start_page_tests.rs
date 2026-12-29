@@ -108,6 +108,10 @@ async fn starting_without_a_branch_name_marks_the_field_and_focuses_it(cx: &mut 
         "the problem is not repeated at the bottom of the page"
     );
     assert!(
+        test.bounds("worktree-branch-problem").is_none(),
+        "the problem is not repeated below the branch list"
+    );
+    assert!(
         branch_name_field_is_focused(&mut test, &form),
         "the empty branch name field takes the focus"
     );

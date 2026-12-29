@@ -178,3 +178,24 @@ async fn a_plain_worktree_rename_is_one_entry_with_only_its_changed_lines(cx: &m
     assert!(shown.contains(CHANGED_LINE), "{shown}");
     assert!(!shown.contains(FIRST_LINE), "{shown}");
 }
+
+#[gpui::test]
+async fn a_file_moved_to_another_folder_names_both_folders(cx: &mut TestAppContext) {
+    let fixture = checkout(&lines(None));
+    let api = fixture.app.join("packages/api");
+    std::fs::create_dir_all(&api).expect("the new folder is created");
+    git(&fixture.app, &["mv", OLD_NAME, "packages/api/old.txt"]);
+    git(
+        &fixture.app,
+        &["mv", "packages/web/index.ts", "packages/api/main.ts"],
+    );
+    let mut test = session_showing_changes(&fixture.app, cx).await;
+    wait_for_change(&mut test, &api.join(OLD_NAME)).await;
+    wait_for_change(&mut test, &api.join("main.ts")).await;
+
+    let shown = visible_text(&mut test);
+    assert!(shown.contains("2 files changed"), "{shown}");
+    assert!(shown.contains(". → packages/api"), "{shown}");
+    assert!(shown.contains("packages/web → packages/api"), "{shown}");
+    assert!(shown.contains("index.ts → main.ts"), "{shown}");
+}

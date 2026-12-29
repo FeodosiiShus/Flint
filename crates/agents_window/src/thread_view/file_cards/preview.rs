@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// A larger picture is not read for its thumbnail.
-const MAX_THUMBNAIL_BYTES: u64 = 32 * 1024 * 1024;
+pub(super) const MAX_THUMBNAIL_BYTES: u64 = 32 * 1024 * 1024;
 /// The largest first frame that is kept, twice the largest size it is shown in.
 const POSTER_WIDTH: u32 = 960;
 const POSTER_HEIGHT: u32 = 720;

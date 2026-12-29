@@ -9,7 +9,19 @@ async fn open_diff_with_message_field(
     gpui::Entity<Inspector>,
     gpui::Entity<ThreadView>,
 ) {
+    open_diff_in_style_with_message_field(DiffViewStyle::Unified, cx).await
+}
+
+async fn open_diff_in_style_with_message_field(
+    style: DiffViewStyle,
+    cx: &mut gpui::TestAppContext,
+) -> (
+    TestWindow,
+    gpui::Entity<Inspector>,
+    gpui::Entity<ThreadView>,
+) {
     open_diff_with_message_field_files(
+        style,
         cx,
         serde_json::json!({"src": {"main.rs": "alpha\nBETA\ngamma\ndelta\n"}}),
         &[(
@@ -22,6 +34,7 @@ async fn open_diff_with_message_field(
 }
 
 async fn open_diff_with_message_field_files(
+    style: DiffViewStyle,
     cx: &mut gpui::TestAppContext,
     tree: serde_json::Value,
     changes: &[(&str, Option<&str>, &str)],
@@ -33,7 +46,7 @@ async fn open_diff_with_message_field_files(
     let mut window = TestWindow::new(cx);
     window.cx.update(|_, cx| {
         let mut settings = editor::EditorSettings::get_global(cx).clone();
-        settings.diff_view_style = editor::DiffViewStyle::Unified;
+        settings.diff_view_style = style;
         settings.minimum_split_diff_width = 100.;
         editor::EditorSettings::override_global(settings, cx);
     });
@@ -208,6 +221,17 @@ async fn add_to_message_marks_a_removed_line(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+async fn add_to_message_marks_a_line_of_the_old_version_beside_the_new_one(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut window, inspector, view) =
+        open_diff_in_style_with_message_field(DiffViewStyle::Split, cx).await;
+    let position = lhs_position_of_line(&inspector, "beta", &mut window.cx);
+    let text = add_comment_at(&mut window, &view, position);
+    assert_eq!(text, "src/main.rs:2 (old version)\nbeta");
+}
+
+#[gpui::test]
 async fn add_to_message_sends_a_selection_with_removed_and_new_lines(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -225,6 +249,7 @@ async fn add_to_message_sends_a_selection_with_removed_and_new_lines(
 #[gpui::test]
 async fn add_to_message_sends_a_selection_across_files(cx: &mut gpui::TestAppContext) {
     let (mut window, inspector, view) = open_diff_with_message_field_files(
+        DiffViewStyle::Unified,
         cx,
         serde_json::json!({
             "src": {"main.rs": "alpha\nBETA\ngamma\ndelta\n"},

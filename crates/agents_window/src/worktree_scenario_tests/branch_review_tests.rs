@@ -421,3 +421,21 @@ async fn branch_review_omits_files_with_no_net_change(cx: &mut TestAppContext) {
     wait_for_empty_changes(&mut test).await;
     assert_eq!(changed_file_rows(&mut test), 0);
 }
+
+#[gpui::test]
+async fn branch_review_drops_its_last_file_when_that_file_is_restored(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (mut test, worktree) = start_on_feature_branch(&fixture, cx).await;
+    let index = worktree.join("packages/web/index.ts");
+    test.edit(&index, "export {}\n", "export {}\nexport const a = 1\n")
+        .await;
+    git(&worktree, &["add", "packages/web/index.ts"]);
+    git(&worktree, &["commit", "-m", "change the entry"]);
+    refresh_branch_changes(&mut test);
+    test.click(BRANCH_SCOPE);
+    wait_for_changed_rows(&mut test, 1, "the committed file is on the branch").await;
+
+    std::fs::write(&index, "export {}\n").expect("the file is restored");
+    refresh_branch_changes(&mut test);
+    wait_for_empty_changes(&mut test).await;
+}
