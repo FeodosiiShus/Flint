@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+use agent_client_protocol_schema::v1 as schema;
 use gpui::SharedString;
 use serde_json::Value;
 
@@ -437,8 +438,15 @@ impl super::AgentThread {
         self.cancel_permission(permission.request_id);
     }
 
-    pub(super) fn turn_down_permission_request(&mut self, tool_call_id: &str, request_id: Value) {
-        self.note_tool_failure(tool_call_id, ToolFailure::StoppedBeforeAllowed);
+    pub(super) fn turn_down_permission_request(
+        &mut self,
+        request: &schema::RequestPermissionRequest,
+        request_id: Value,
+    ) {
+        self.note_tool_failure(
+            &request.tool_call.tool_call_id.0,
+            ToolFailure::StoppedBeforeAllowed,
+        );
         self.cancel_permission(request_id);
     }
 }

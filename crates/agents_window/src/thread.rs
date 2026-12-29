@@ -3510,10 +3510,7 @@ impl AgentThread {
                 mut request,
             } => {
                 if self.is_stopping() {
-                    self.turn_down_permission_request(
-                        &request.tool_call.tool_call_id.0,
-                        request_id,
-                    );
+                    self.turn_down_permission_request(&request, request_id);
                     return;
                 }
                 self.prepare_kiro_permission(&mut request);
