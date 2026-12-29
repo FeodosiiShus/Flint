@@ -11,6 +11,7 @@ mod column_edges;
 mod harness_panel;
 pub(crate) mod keyword_paint;
 mod markdown_field;
+mod opening_command;
 mod option_triggers;
 #[cfg(test)]
 use keyword_paint::keyword_highlight_key;
@@ -351,14 +352,16 @@ impl ComposerArea {
                 }
                 this.streaming_refresh = None;
                 this.choose_usage_source(cx);
+                this.run_opening_view_command(window, cx);
                 cx.notify();
             }),
             cx.subscribe(&thread, |this, _, event, cx| this.follow_thread(event, cx)),
             cx.subscribe_in(
                 &composer,
                 window,
-                |this, _, event: &EditorEvent, window, cx| match event {
+                |this, editor, event: &EditorEvent, window, cx| match event {
                     EditorEvent::BufferEdited => {
+                        editor.update(cx, |editor, cx| editor.strip_typed_fence_indent(window, cx));
                         if this.prefill_draft.is_some()
                             && this.composer.read(cx).text(cx).is_empty()
                         {
@@ -888,15 +891,14 @@ impl ComposerArea {
         let thread = self.thread.read(cx);
         let permission_tool = thread.permission_tool(permission);
         let running = permission_tool.is_some_and(tool_running);
+        let look = match thread.harness {
+            Harness::Omp => ToolLook::Omp,
+            Harness::ClaudeCode | Harness::Codex | Harness::KiroCli => ToolLook::Plain,
+        };
         let sections = permission_tool
             .and_then(|tool| {
                 self.permission_tools
-                    .prepare(
-                        permission.child_session.as_ref(),
-                        ToolLook::Plain,
-                        tool,
-                        true,
-                    )
+                    .prepare(permission.child_session.as_ref(), look, tool, true)
                     .sections
             })
             .filter(|sections| !sections.is_empty())?;
@@ -2035,6 +2037,8 @@ impl Render for ComposerArea {
         {
             self.renders += 1;
         }
+        let harness = self.thread.read(cx).harness;
+        keyword_paint::editor_rendered(&self.composer, harness, cx);
         let elicitations = self
             .elicitation_cards
             .iter()
@@ -2080,7 +2084,11 @@ impl Render for ComposerArea {
         self.completion
             .suggestions_loading
             .set_loading(is_searching, cx);
-        let suggestions = self.render_suggestions(window, cx);
+        let suggestions = if has_shown_panel {
+            None
+        } else {
+            self.render_suggestions(window, cx)
+        };
         let model_hub = self.render_model_hub(cx);
         self.fit_placeholder(window, cx);
         let composer = self.render_composer(window, cx);

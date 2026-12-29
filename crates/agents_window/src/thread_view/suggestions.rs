@@ -535,6 +535,9 @@ pub(crate) trait Completes: Sized + 'static {
         let Some(suggestions) = completion.suggestions.as_mut() else {
             return false;
         };
+        if matches!(suggestions.items.as_slice(), [Suggestion::CommandHint(_)]) {
+            return false;
+        }
         suggestions.selected =
             stepped_selection(suggestions.selected, step, suggestions.items.len());
         suggestions.moved = true;
@@ -560,8 +563,9 @@ pub(crate) trait Completes: Sized + 'static {
             }
             Some(Suggestion::CommandOption(value)) => {
                 let option = value.to_lowercase();
-                option != suggestions.query
-                    && (suggestions.moved || option.starts_with(&suggestions.query))
+                let typed =
+                    !suggestions.query.is_empty() && option.contains(suggestions.query.as_str());
+                option != suggestions.query && (suggestions.moved || typed)
             }
             Some(Suggestion::CommandHint(_)) => false,
             Some(Suggestion::File { .. } | Suggestion::Model { .. }) => true,

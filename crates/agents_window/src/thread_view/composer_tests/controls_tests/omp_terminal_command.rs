@@ -74,22 +74,21 @@ async fn a_later_continuation_does_not_copy_the_command_of_an_earlier_one(cx: &m
     press_composer_menu(cx, "Continue in omp's terminal…");
     assert_eq!(copied(cx).as_deref(), Some("later clipboard"));
     assert_eq!(cli.terminals.lock().len(), 2);
-    let clipboard_notes = view.read_with(cx, |view, cx| {
-        view.thread
-            .read(cx)
-            .entries
-            .iter()
-            .filter(|entry| {
-                matches!(
-                    *entry,
-                    ThreadEntry::Notice { text, kind }
-                        if !kind.is_error() && text.contains("clipboard")
-                )
-            })
-            .count()
+    let continuation_notice = view.read_with(cx, |view, cx| {
+        view.thread.read(cx).entries.iter().rev().find_map(|entry| {
+            if let ThreadEntry::Notice { text, kind } = entry
+                && !kind.is_error()
+                && text.starts_with("Continued in omp's terminal.")
+            {
+                Some(text.to_string())
+            } else {
+                None
+            }
+        })
     });
-    assert_eq!(
-        clipboard_notes, 1,
-        "only the continuation of the typed goal names the clipboard"
+    let continuation_notice = continuation_notice.expect("the continuation says so");
+    assert!(
+        !continuation_notice.contains("clipboard"),
+        "{continuation_notice}"
     );
 }

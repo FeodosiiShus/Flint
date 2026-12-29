@@ -149,9 +149,9 @@ impl ComposerArea {
         let (body, foot) = match tab {
             KiroTab::Context => self.render_kiro_context(cx),
             KiroTab::Mcp => self.render_kiro_mcp(cx),
-            KiroTab::Tools => self.render_kiro_tools(cx),
-            KiroTab::Hooks => self.render_kiro_hooks(cx),
-            KiroTab::Steering => self.render_kiro_steering(cx),
+            KiroTab::Tools => (self.render_kiro_tools(cx), None),
+            KiroTab::Hooks => (self.render_kiro_hooks(cx), None),
+            KiroTab::Steering => (self.render_kiro_steering(cx), None),
             KiroTab::Knowledge => self.render_kiro_knowledge(cx),
             KiroTab::Rewind => self.render_kiro_rewind(cx),
         };
@@ -207,7 +207,7 @@ impl ComposerArea {
                             .track_scroll(&self.harness_panel_scroll)
                             .px(px(5.))
                             .when(foot.is_none(), |body| body.pb(px(5.)))
-                            .child(body),
+                            .children(body),
                     )
                     .children(foot)
                     .into_any_element(),
@@ -216,14 +216,13 @@ impl ComposerArea {
         )
     }
 
-    fn render_kiro_tools(&self, cx: &Context<Self>) -> (AnyElement, Option<AnyElement>) {
+    fn render_kiro_tools(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let thread = self.thread.read(cx);
         let Some(kiro) = thread.kiro() else {
-            return (div().into_any_element(), None);
+            return Vec::new();
         };
-        let fills = ui::window_fills(cx);
         let action_thread = self.thread.downgrade();
-        let trust_selected = self.panel_action(move |_, _, cx| {
+        let trust_selected = self.panel_action_at(0, move |_, _, cx| {
             action_thread
                 .update(cx, |thread, cx| {
                     let trust = !thread.approves_all_tools();
@@ -241,7 +240,7 @@ impl ComposerArea {
                     .px(px(8.))
                     .gap(px(8.))
                     .rounded(GLASS_RADIUS_SMALL)
-                    .when(trust_selected, |row| row.bg(fills.open))
+                    .when(trust_selected, |row| self.panel_selected_row(row, cx))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.thread.update(cx, |thread, cx| {
@@ -307,7 +306,8 @@ impl ComposerArea {
             let action_thread = self.thread.downgrade();
             let action_option = option_id.clone();
             let action_value = other.clone();
-            let selected = self.panel_action(move |_, _, cx| {
+            let row_index = rows.len();
+            let selected = self.panel_action_at(row_index, move |_, _, cx| {
                 action_thread
                     .update(cx, |thread, cx| {
                         thread.set_option(&action_option, action_value.clone(), cx)
@@ -324,7 +324,7 @@ impl ComposerArea {
                         .px(px(8.))
                         .gap(px(8.))
                         .rounded(GLASS_RADIUS_SMALL)
-                        .when(selected, |row| row.bg(fills.open))
+                        .when(selected, |row| self.panel_selected_row(row, cx))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let option_id = option_id.clone();
@@ -348,12 +348,12 @@ impl ComposerArea {
                 .into_any_element(),
             );
         }
-        (v_flex().w_full().children(rows).into_any_element(), None)
+        rows
     }
 
-    fn render_kiro_steering(&self, cx: &Context<Self>) -> (AnyElement, Option<AnyElement>) {
+    fn render_kiro_steering(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let Some(kiro) = self.thread.read(cx).kiro() else {
-            return (div().into_any_element(), None);
+            return Vec::new();
         };
         let mut rows: Vec<AnyElement> = Vec::new();
         rows.push(heading("Steering"));
@@ -381,7 +381,8 @@ impl ComposerArea {
         for (index, prompt) in kiro.prompts.iter().enumerate() {
             let invocation = format!("{} ", prompt.invocation());
             let action_invocation = invocation.clone();
-            let selected = self.panel_action(move |this, window, cx| {
+            let row_index = rows.len();
+            let selected = self.panel_action_at(row_index, move |this, window, cx| {
                 this.prefill_composer(&action_invocation, window, cx)
             });
             rows.push(
@@ -397,7 +398,7 @@ impl ComposerArea {
                         .rounded(GLASS_RADIUS_SMALL)
                         .cursor_pointer()
                         .hover(move |style| style.bg(fills.hover))
-                        .when(selected, |row| row.bg(fills.open))
+                        .when(selected, |row| self.panel_selected_row(row, cx))
                         .child(Label::new(prompt.invocation()))
                         .child(
                             div().flex_1().min_w_0().child(
@@ -423,7 +424,7 @@ impl ComposerArea {
                 .into_any_element(),
             );
         }
-        (v_flex().w_full().children(rows).into_any_element(), None)
+        rows
     }
 }
 

@@ -93,6 +93,21 @@ async fn a_root_cargo_manifest_in_backticks_opens_the_editor(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn a_root_makefile_in_backticks_opens_the_editor(cx: &mut TestAppContext) {
+    open_root_file_from_answer(json!({"Makefile": "all:\n"}), "Makefile", cx).await;
+}
+
+#[gpui::test]
+async fn a_root_license_in_backticks_opens_the_editor(cx: &mut TestAppContext) {
+    open_root_file_from_answer(json!({"LICENSE": "MIT\n"}), "LICENSE", cx).await;
+}
+
+#[gpui::test]
+async fn a_root_dockerfile_in_backticks_opens_the_editor(cx: &mut TestAppContext) {
+    open_root_file_from_answer(json!({"Dockerfile": "FROM scratch\n"}), "Dockerfile", cx).await;
+}
+
+#[gpui::test]
 async fn a_heading_link_scrolls_the_answer_to_that_heading(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));

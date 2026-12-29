@@ -253,3 +253,36 @@ async fn one_command_names_it_while_several_steps_keep_the_summary(cx: &mut Test
         "the single command names itself: {labels:?}"
     );
 }
+
+#[gpui::test]
+async fn a_rejected_single_command_names_it_as_requested(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent_that_keeps_working();
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    cx.run_until_parked();
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    launcher.agent().update(
+        "session-1",
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "push",
+            "title": "git push",
+            "kind": "execute",
+            "status": "failed",
+            "rawInput": {"command": "git push"},
+            "_meta": {"claudeCode": {"nonExecutionKind": "user-rejected"}},
+        }),
+    );
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "thread-tool-header-1");
+    let labels = single_step_labels(cx);
+    assert!(
+        labels.iter().any(|label| label == "Requested `git push`"),
+        "the rejected command names it: {labels:?}"
+    );
+}

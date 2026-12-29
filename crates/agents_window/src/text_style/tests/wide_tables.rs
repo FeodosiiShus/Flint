@@ -143,3 +143,17 @@ fn wide_table_keeps_whole_words_and_scrolls_sideways(cx: &mut TestAppContext) {
 fn narrow_table_keeps_whole_words_and_scrolls_sideways(cx: &mut TestAppContext) {
     check_ten_column_table(cx, NARROW_ANSWER_WIDTH);
 }
+
+#[gpui::test]
+fn short_columns_follow_their_content(cx: &mut TestAppContext) {
+    let source = "| File | Description |\n| --- | --- |\n| main.rs | A longer description of what the file does |\n";
+    let markdown = answer(cx, source);
+    let view = show_table_answer(markdown, WIDE_ANSWER_WIDTH);
+
+    let first = selector_bounds(view, "markdown_table_header_cell_0");
+    let second = selector_bounds(view, "markdown_table_header_cell_1");
+    assert!(
+        second.size.width > first.size.width + px(1.),
+        "the description column follows its content and is wider than the short file column: {first:?} vs {second:?}"
+    );
+}

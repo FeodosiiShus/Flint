@@ -127,7 +127,10 @@ fn arguments(harness: Harness, request: &str) -> Result<Vec<String>> {
 
 pub(crate) fn clean_title(output: &str) -> Option<SharedString> {
     let output = strip_model_markup(output);
-    let line = output.lines().rev().find(|line| !line.trim().is_empty())?;
+    let line = output
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty() && !is_only_markup_tags(line))?;
     let mut title = line.trim();
     loop {
         let before = title;
@@ -147,6 +150,7 @@ pub(crate) fn clean_title(output: &str) -> Option<SharedString> {
         || !title
             .chars()
             .any(|character| character.is_ascii_alphabetic())
+        || is_only_markup_tags(&title)
     {
         return None;
     }
@@ -210,6 +214,39 @@ fn model_markup_tag(text: &str, start: usize) -> Option<(bool, usize)> {
     }
     let prefix = tag.len() - body.len();
     Some((closing, start + prefix + close + 1))
+}
+
+fn is_only_markup_tags(line: &str) -> bool {
+    let mut rest = line.trim();
+    if rest.is_empty() {
+        return false;
+    }
+    while !rest.is_empty() {
+        let Some(tag) = rest.strip_prefix('<') else {
+            return false;
+        };
+        let Some(close) = tag.find('>') else {
+            return false;
+        };
+        let inner = tag[..close].trim_matches(is_zero_width_markup_character);
+        let name = inner.strip_prefix('/').unwrap_or(inner);
+        let name = name.trim_matches(is_zero_width_markup_character);
+        if name.contains('<') {
+            return false;
+        }
+        let Some(first) = name.chars().next() else {
+            return false;
+        };
+        if !first.is_ascii_alphabetic() {
+            return false;
+        }
+        rest = tag[close + 1..].trim_start();
+    }
+    true
+}
+
+fn is_zero_width_markup_character(character: char) -> bool {
+    matches!(character, '\u{200B}'..='\u{200D}' | '\u{FEFF}')
 }
 
 fn strip_title_label(text: &str) -> &str {

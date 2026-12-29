@@ -7,13 +7,10 @@ impl ComposerArea {
     pub(super) fn render_kiro_context(
         &self,
         cx: &Context<Self>,
-    ) -> (AnyElement, Option<AnyElement>) {
+    ) -> (Vec<AnyElement>, Option<AnyElement>) {
         let rows = self.render_kiro_context_rows(cx);
         let footer = self.render_kiro_context_foot(cx);
-        (
-            v_flex().w_full().children(rows).into_any_element(),
-            Some(footer),
-        )
+        (rows, Some(footer))
     }
 
     fn render_kiro_context_rows(&self, cx: &Context<Self>) -> Vec<AnyElement> {
@@ -98,11 +95,11 @@ impl ComposerArea {
         }
         if !kiro.context_rules.is_empty() {
             rows.push(heading("Added with /context add"));
-            let fills = ui::window_fills(cx);
             for (index, rule) in kiro.context_rules.iter().enumerate() {
                 let path = rule.path.clone();
                 let action_path = path.to_string();
-                let selected = self.panel_action(move |this, _, cx| {
+                let row_index = rows.len();
+                let selected = self.panel_action_at(row_index, move |this, _, cx| {
                     let path = action_path.clone();
                     this.thread.update(cx, |thread, cx| {
                         thread
@@ -117,7 +114,7 @@ impl ComposerArea {
                         .px(px(8.))
                         .gap(px(8.))
                         .rounded(GLASS_RADIUS_SMALL)
-                        .when(selected, |row| row.bg(fills.open))
+                        .when(selected, |row| self.panel_selected_row(row, cx))
                         .child(Label::new(rule.path.clone()))
                         .child(div().flex_1())
                         .when(!rule.matched, |row| {
@@ -158,7 +155,6 @@ impl ComposerArea {
         let running = thread.status.is_running();
         let compacting = kiro.compacting;
         let compact_enabled = !(running || compacting);
-        let fills = ui::window_fills(cx);
         let add_selected = self
             .panel_action(|this, window, cx| this.prefill_composer("/context add ", window, cx));
         let clear_selected = self.panel_action(|this, _, cx| {
@@ -189,7 +185,7 @@ impl ComposerArea {
                         this.prefill_composer("/context add ", window, cx)
                     })),
             )
-            .when(add_selected, |row| row.bg(fills.open))
+            .when(add_selected, |row| self.panel_selected_row(row, cx))
             .into_any_element(),
             named(
                 "kiro-context-clear",
@@ -202,7 +198,7 @@ impl ComposerArea {
                         });
                     })),
             )
-            .when(clear_selected, |row| row.bg(fills.open))
+            .when(clear_selected, |row| self.panel_selected_row(row, cx))
             .into_any_element(),
             div().flex_1().min_w_0().into_any_element(),
             named(
@@ -215,7 +211,9 @@ impl ComposerArea {
                         this.prefill_composer("/compact ", window, cx)
                     })),
             )
-            .when(compact_with_selected, |row| row.bg(fills.open))
+            .when(compact_with_selected, |row| {
+                self.panel_selected_row(row, cx)
+            })
             .into_any_element(),
             named(
                 "kiro-context-compact",
@@ -231,7 +229,7 @@ impl ComposerArea {
                             .update(cx, |thread, cx| thread.compact_kiro(None, cx))
                     })),
             )
-            .when(compact_selected, |row| row.bg(fills.open))
+            .when(compact_selected, |row| self.panel_selected_row(row, cx))
             .into_any_element(),
         ])
     }

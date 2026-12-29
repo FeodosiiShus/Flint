@@ -27,7 +27,7 @@ pub struct EditorStyle {
     /// How far right of the caret an empty editor's placeholder starts, so that the caret doesn't
     /// cover its first letter.
     pub placeholder_inset: Pixels,
-    pub row_text_styles: Vec<Option<TextStyleRefinement>>,
+    pub row_text_styles: (usize, Vec<Option<TextStyleRefinement>>),
 }
 
 impl Default for EditorStyle {
@@ -52,7 +52,7 @@ impl Default for EditorStyle {
             unnecessary_code_fade: Default::default(),
             show_underlines: true,
             placeholder_inset: Pixels::ZERO,
-            row_text_styles: Vec::new(),
+            row_text_styles: (0, Vec::new()),
         }
     }
 }
@@ -63,7 +63,7 @@ impl EditorStyle {
         snapshot: &EditorSnapshot,
         rows: Range<DisplayRow>,
     ) -> Vec<Option<TextStyleRefinement>> {
-        if self.row_text_styles.is_empty() {
+        if self.row_text_styles.1.is_empty() {
             return Vec::new();
         }
         snapshot
@@ -72,7 +72,7 @@ impl EditorStyle {
             .take((rows.end.0 - rows.start.0) as usize)
             .map(|info| {
                 let row = info.buffer_row.or(info.wrapped_buffer_row)? as usize;
-                self.row_text_styles.get(row).cloned().flatten()
+                self.row_text_styles.1.get(row).cloned().flatten()
             })
             .collect()
     }
@@ -115,45 +115,64 @@ fn row_text(buffer: &MultiBufferSnapshot, row: u32) -> String {
     buffer.text_for_range(Point::new(row, 0)..end).collect()
 }
 
-fn is_closing_fence_line(buffer: &MultiBufferSnapshot, row: u32) -> bool {
-    let mut open_fence: Option<(u8, usize)> = None;
-    for line_number in 0..=row {
+fn fence_of_line(line: &str) -> Option<(u8, usize, &str)> {
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    if indent > 3 {
+        return None;
+    }
+    let line = &line[indent..];
+    let bytes = line.as_bytes();
+    let marker = *bytes.first()?;
+    if marker != b'`' && marker != b'~' {
+        return None;
+    }
+    let run = bytes.iter().take_while(|&&byte| byte == marker).count();
+    (run >= 3).then_some((marker, run, &line[run..]))
+}
+
+fn open_fence_before(buffer: &MultiBufferSnapshot, row: u32) -> Option<(u8, usize)> {
+    let mut open_fence = None;
+    for line_number in 0..row {
         let line = row_text(buffer, line_number);
         let line = line.trim_end_matches([' ', '\t']);
-        let indent = line.len() - line.trim_start_matches(' ').len();
-        if indent > 3 {
-            continue;
-        }
-        let line = &line[indent..];
-        let bytes = line.as_bytes();
-        let Some(&marker) = bytes.first() else {
+        let Some((marker, run, rest)) = fence_of_line(&line) else {
             continue;
         };
-        if marker != b'`' && marker != b'~' {
-            continue;
-        }
-        let fence_len = bytes.iter().take_while(|&&byte| byte == marker).count();
-        if fence_len < 3 {
-            continue;
-        }
-        let rest = &line[fence_len..];
         match open_fence {
             Some((open_marker, open_len)) => {
-                if marker == open_marker && fence_len >= open_len && rest.trim().is_empty() {
+                if marker == open_marker && run >= open_len && rest.trim().is_empty() {
                     open_fence = None;
-                    if line_number == row {
-                        return true;
-                    }
                 }
             }
             None => {
                 if marker == b'~' || !rest.contains('`') {
-                    open_fence = Some((marker, fence_len));
+                    open_fence = Some((marker, run));
                 }
             }
         }
     }
-    false
+    open_fence
+}
+
+fn closes_open_fence(line: &str, (open_marker, open_len): (u8, usize)) -> bool {
+    let line = line.trim_end_matches([' ', '\t']);
+    let bytes = line.as_bytes();
+    let Some(&marker) = bytes.first() else {
+        return false;
+    };
+    if marker != open_marker {
+        return false;
+    }
+    let run = bytes.iter().take_while(|&&byte| byte == marker).count();
+    run >= open_len && line[run..].trim().is_empty()
+}
+
+fn closing_fence_line(buffer: &MultiBufferSnapshot, row: u32) -> bool {
+    let Some(open) = open_fence_before(buffer, row) else {
+        return false;
+    };
+    let line = row_text(buffer, row);
+    closes_open_fence(line.trim_start_matches([' ', '\t']), open)
 }
 
 impl Editor {
@@ -173,7 +192,14 @@ impl Editor {
             for selection in selections {
                 let cursor = selection.head().to_point(&buffer);
                 let mut new_cursor = cursor;
-                if cursor.row > 0 && is_closing_fence_line(&buffer, cursor.row - 1) {
+                if cursor.row > 0 && closing_fence_line(&buffer, cursor.row - 1) {
+                    let fence_row = cursor.row - 1;
+                    let fence_indent = buffer.indent_size_for_line(MultiBufferRow(fence_row)).len;
+                    if fence_indent > 0 {
+                        let start = buffer.point_to_offset(Point::new(fence_row, 0));
+                        let end = buffer.point_to_offset(Point::new(fence_row, fence_indent));
+                        edits.push((start..end, ""));
+                    }
                     let indent = buffer.indent_size_for_line(MultiBufferRow(cursor.row));
                     if indent.len > 0 && cursor.column == indent.len {
                         let start = buffer.point_to_offset(Point::new(cursor.row, 0));
@@ -184,6 +210,64 @@ impl Editor {
                 }
                 new_selections.push(selection.map(|_| new_cursor));
             }
+            (edits, new_selections)
+        };
+        if edits.is_empty() {
+            return;
+        }
+        self.transact(window, cx, |editor, window, cx| {
+            editor.edit(edits, cx);
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select(new_selections);
+            });
+        });
+    }
+
+    pub fn strip_typed_fence_indent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (edits, new_selections) = {
+            let selections = self
+                .selections
+                .all::<MultiBufferOffset>(&self.display_snapshot(cx));
+            let multi_buffer = self.buffer.read(cx);
+            let buffer = multi_buffer.snapshot(cx);
+            let mut rows = Vec::new();
+            for selection in &selections {
+                let cursor = selection.head().to_point(&buffer);
+                if rows.iter().any(|(row, _)| *row == cursor.row) {
+                    continue;
+                }
+                if !closing_fence_line(&buffer, cursor.row) {
+                    continue;
+                }
+                let indent = buffer.indent_size_for_line(MultiBufferRow(cursor.row)).len;
+                if indent == 0 || cursor.column < indent {
+                    continue;
+                }
+                rows.push((cursor.row, indent));
+            }
+            let mut edits = Vec::new();
+            for (row, indent) in &rows {
+                let start = buffer.point_to_offset(Point::new(*row, 0));
+                let end = buffer.point_to_offset(Point::new(*row, *indent));
+                edits.push((start..end, ""));
+            }
+            let new_selections = selections
+                .into_iter()
+                .map(|selection| {
+                    selection.map(|offset| {
+                        let point = offset.to_point(&buffer);
+                        let removed = rows
+                            .iter()
+                            .find(|(row, _)| *row == point.row)
+                            .map_or(0, |(_, indent)| *indent);
+                        if point.column >= removed {
+                            Point::new(point.row, point.column - removed)
+                        } else {
+                            point
+                        }
+                    })
+                })
+                .collect();
             (edits, new_selections)
         };
         if edits.is_empty() {

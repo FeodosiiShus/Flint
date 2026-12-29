@@ -1,10 +1,11 @@
 //! The words of a message that are painted in colors.
 
-use std::time::Instant;
+use std::{collections::hash_map::Entry, time::Instant};
 
 use gpui::{Rgba, hsla, rgb};
 
 use super::*;
+use crate::AgentsWindow;
 
 const KEYWORD_PERIOD: Duration = Duration::from_secs(4);
 const KEYWORD_FRAME: Duration = Duration::from_millis(33);
@@ -14,18 +15,34 @@ const KEYWORD_SENT_DURATION: Duration = Duration::from_secs(2);
 struct EditorKeywords {
     epoch: Instant,
     previous_stops: Vec<usize>,
+    harness: Harness,
+    generation: u64,
     running: bool,
+    rendered: bool,
 }
 
 thread_local! {
     static EDITOR_KEYWORDS: RefCell<HashMap<EntityId, EditorKeywords>> =
         RefCell::new(HashMap::new());
+    static NEXT_EDITOR_GENERATION: Cell<u64> = Cell::new(0);
+}
+
+fn next_editor_generation() -> u64 {
+    NEXT_EDITOR_GENERATION.with(|generation| {
+        let next = generation.get().wrapping_add(1);
+        generation.set(next);
+        next
+    })
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct KeywordShimmer {
     phase: Rc<Cell<f32>>,
     generation: Rc<Cell<u64>>,
+    running: Rc<Cell<bool>>,
+    rendered: Rc<Cell<bool>>,
+    pending: Rc<Cell<bool>>,
+    expired: Rc<Cell<bool>>,
 }
 
 impl KeywordShimmer {
@@ -33,10 +50,34 @@ impl KeywordShimmer {
         self.phase.get()
     }
 
-    pub(crate) fn start<V: 'static>(&self, id: EntityId, weak: WeakEntity<V>, cx: &mut Context<V>) {
-        let generation = self.generation.get().wrapping_add(1);
-        self.generation.set(generation);
+    #[cfg(test)]
+    pub(crate) fn is_running(&self) -> bool {
+        self.running.get()
+    }
+
+    pub(crate) fn request(&self) {
+        self.generation.set(self.generation.get().wrapping_add(1));
         self.phase.set(0.);
+        self.running.set(false);
+        self.rendered.set(false);
+        self.pending.set(true);
+        self.expired.set(false);
+    }
+
+    pub(crate) fn frame_begun(&self) {
+        self.rendered.set(false);
+    }
+
+    pub(crate) fn show<V: 'static>(&self, id: EntityId, weak: WeakEntity<V>, cx: &mut Context<V>) {
+        self.rendered.set(true);
+        if self.running.replace(true) {
+            return;
+        }
+        if !self.pending.get() || self.expired.get() {
+            self.running.set(false);
+            return;
+        }
+        let generation = self.generation.get();
         let shimmer = self.clone();
         cx.spawn(async move |_, cx| {
             let started = cx.background_executor().now();
@@ -51,20 +92,28 @@ impl KeywordShimmer {
                     .now()
                     .saturating_duration_since(started);
                 if elapsed >= KEYWORD_SENT_DURATION {
+                    shimmer.running.set(false);
+                    shimmer.pending.set(false);
+                    shimmer.expired.set(true);
                     break;
                 }
                 let active = cx.update(|app| keywords_move(app, id));
-                if active {
-                    shimmer
-                        .phase
-                        .set((elapsed.as_secs_f32() / KEYWORD_PERIOD.as_secs_f32()).fract());
-                    if weak.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
-                    }
-                    wait = KEYWORD_FRAME;
-                } else {
+                if !active {
                     wait = KEYWORD_IDLE;
+                    continue;
                 }
+                if !shimmer.rendered.replace(false) {
+                    shimmer.running.set(false);
+                    break;
+                }
+                shimmer
+                    .phase
+                    .set((elapsed.as_secs_f32() / KEYWORD_PERIOD.as_secs_f32()).fract());
+                if weak.update(cx, |_, cx| cx.notify()).is_err() {
+                    shimmer.running.set(false);
+                    break;
+                }
+                wait = KEYWORD_FRAME;
             }
         })
         .detach();
@@ -161,7 +210,13 @@ pub(crate) fn paint_keywords(
     let id = editor.entity_id();
     let now = cx.background_executor().now();
     let epoch = EDITOR_KEYWORDS
-        .with(|states| states.borrow().get(&id).map(|state| state.epoch))
+        .with(|states| {
+            states
+                .borrow()
+                .get(&id)
+                .filter(|state| state.running)
+                .map(|state| state.epoch)
+        })
         .unwrap_or(now);
     let phase = if cx.reduce_motion() {
         0.
@@ -171,40 +226,91 @@ pub(crate) fn paint_keywords(
     let painted = editor.update(cx, |editor, cx| {
         paint_editor_keywords(editor, harness, phase, previous_stops, cx)
     });
-    let start = EDITOR_KEYWORDS.with(|states| {
+    let mut start = None;
+    EDITOR_KEYWORDS.with(|states| {
         let mut states = states.borrow_mut();
-        if painted.is_empty() {
-            if let Some(state) = states.get_mut(&id) {
-                state.previous_stops.clear();
+        match states.entry(id) {
+            Entry::Vacant(entry) => {
+                if !painted.is_empty() {
+                    let generation = next_editor_generation();
+                    entry.insert(EditorKeywords {
+                        epoch: now,
+                        previous_stops: painted.clone(),
+                        harness,
+                        generation,
+                        running: true,
+                        rendered: true,
+                    });
+                    start = Some(generation);
+                }
             }
-            false
-        } else if let Some(state) = states.get_mut(&id) {
-            state.previous_stops = painted.clone();
-            if state.running {
-                false
-            } else {
-                state.running = true;
-                true
+            Entry::Occupied(mut entry) => {
+                if painted.is_empty() {
+                    entry.remove();
+                } else {
+                    let restart = !entry.get().running;
+                    let generation = if restart {
+                        let generation = next_editor_generation();
+                        Some(generation)
+                    } else {
+                        None
+                    };
+                    let state = entry.get_mut();
+                    state.harness = harness;
+                    state.previous_stops = painted.clone();
+                    state.rendered = true;
+                    if let Some(generation) = generation {
+                        state.epoch = now;
+                        state.generation = generation;
+                        state.running = true;
+                        start = Some(generation);
+                    }
+                }
             }
-        } else {
-            states.insert(
-                id,
-                EditorKeywords {
-                    epoch: now,
-                    previous_stops: painted.clone(),
-                    running: true,
-                },
-            );
-            true
         }
     });
-    if start {
-        spawn_editor_keywords(editor.downgrade(), id, harness, cx);
+    if let Some(generation) = start {
+        spawn_editor_keywords(editor.downgrade(), id, generation, cx);
     }
     painted
 }
 
-fn spawn_editor_keywords(weak: WeakEntity<Editor>, id: EntityId, harness: Harness, cx: &mut App) {
+pub(crate) fn editor_rendered(editor: &Entity<Editor>, harness: Harness, cx: &mut App) {
+    let id = editor.entity_id();
+    let now = cx.background_executor().now();
+    let mut start = None;
+    EDITOR_KEYWORDS.with(|states| {
+        let mut states = states.borrow_mut();
+        let Some(state) = states.get_mut(&id) else {
+            return;
+        };
+        state.rendered = true;
+        state.harness = harness;
+        if state.running {
+            return;
+        }
+        let generation = next_editor_generation();
+        state.epoch = now;
+        state.generation = generation;
+        state.running = true;
+        start = Some(generation);
+    });
+    if let Some(generation) = start {
+        spawn_editor_keywords(editor.downgrade(), id, generation, cx);
+    }
+}
+
+pub(crate) fn paint_prompt_keywords(view: &mut AgentsWindow, cx: &mut Context<AgentsWindow>) {
+    let previous_stops = std::mem::take(&mut view.prompt_keyword_stops);
+    view.prompt_keyword_stops = paint_keywords(
+        &view.prompt_editor,
+        view.selected_harness,
+        previous_stops,
+        cx,
+    );
+}
+
+fn spawn_editor_keywords(weak: WeakEntity<Editor>, id: EntityId, generation: u64, cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut wait = KEYWORD_FRAME;
         loop {
@@ -212,7 +318,16 @@ fn spawn_editor_keywords(weak: WeakEntity<Editor>, id: EntityId, harness: Harnes
             let active = cx.update(|app| keywords_move(app, id));
             if !active {
                 if weak.upgrade().is_none() {
-                    EDITOR_KEYWORDS.with(|states| states.borrow_mut().remove(&id));
+                    remove_editor_keywords(id, generation);
+                    break;
+                }
+                let running = EDITOR_KEYWORDS.with(|states| {
+                    states
+                        .borrow()
+                        .get(&id)
+                        .is_some_and(|state| state.generation == generation && state.running)
+                });
+                if !running {
                     break;
                 }
                 wait = KEYWORD_IDLE;
@@ -222,11 +337,18 @@ fn spawn_editor_keywords(weak: WeakEntity<Editor>, id: EntityId, harness: Harnes
             let next = EDITOR_KEYWORDS.with(|states| {
                 let mut states = states.borrow_mut();
                 let state = states.get_mut(&id)?;
-                let phase = keyword_phase(now, state.epoch);
+                if state.generation != generation || !state.running {
+                    return None;
+                }
+                if !state.rendered {
+                    state.running = false;
+                    return None;
+                }
+                state.rendered = false;
                 let previous = std::mem::take(&mut state.previous_stops);
-                Some((phase, previous))
+                Some((state.harness, keyword_phase(now, state.epoch), previous))
             });
-            let Some((phase, previous)) = next else {
+            let Some((harness, phase, previous)) = next else {
                 break;
             };
             let painted = weak.update(cx, |editor, cx| {
@@ -235,20 +357,34 @@ fn spawn_editor_keywords(weak: WeakEntity<Editor>, id: EntityId, harness: Harnes
             match painted {
                 Ok(painted) if !painted.is_empty() => {
                     EDITOR_KEYWORDS.with(|states| {
-                        if let Some(state) = states.borrow_mut().get_mut(&id) {
+                        let mut states = states.borrow_mut();
+                        if let Some(state) = states.get_mut(&id)
+                            && state.generation == generation
+                        {
                             state.previous_stops = painted;
                         }
                     });
                     wait = KEYWORD_FRAME;
                 }
                 Ok(_) | Err(_) => {
-                    EDITOR_KEYWORDS.with(|states| states.borrow_mut().remove(&id));
+                    remove_editor_keywords(id, generation);
                     break;
                 }
             }
         }
     })
     .detach();
+}
+
+fn remove_editor_keywords(id: EntityId, generation: u64) {
+    EDITOR_KEYWORDS.with(|states| {
+        let mut states = states.borrow_mut();
+        if let Entry::Occupied(entry) = states.entry(id) {
+            if entry.get().generation == generation {
+                entry.remove();
+            }
+        }
+    });
 }
 
 fn paint_editor_keywords(
@@ -290,6 +426,17 @@ fn paint_editor_keywords(
         }
     }
     painted_stops
+}
+
+#[cfg(test)]
+pub(crate) fn editor_keyword_animations_running() -> usize {
+    EDITOR_KEYWORDS.with(|states| {
+        states
+            .borrow()
+            .values()
+            .filter(|state| state.running)
+            .count()
+    })
 }
 
 /// The composer never shows a console, so the console's numbered highlight

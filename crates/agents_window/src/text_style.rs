@@ -182,18 +182,36 @@ impl<E: Styled> StyledAgentText for E {}
 
 /// `editor` without a background of its own, for the fields and boxes text is typed in.
 pub(crate) fn text_field(editor: &Entity<Editor>, text: AgentText, cx: &App) -> EditorElement {
-    let row_text_styles = match text {
-        AgentText::Message => field_code::row_text_styles(&editor.read(cx).text(cx), cx),
-        AgentText::Body | AgentText::Caption | AgentText::Code | AgentText::Output => Vec::new(),
+    let (edit_count, row_text_styles) = match text {
+        AgentText::Message => {
+            let editor = editor.read(cx);
+            let edit_count = editor.buffer().read(cx).read(cx).edit_count();
+            let styles = match editor.cached_row_text_styles() {
+                Some((cached, styles)) if *cached == edit_count => styles.clone(),
+                _ => field_code::row_text_styles(&editor.text(cx), cx),
+            };
+            (edit_count, styles)
+        }
+        AgentText::Body | AgentText::Caption | AgentText::Code | AgentText::Output => {
+            (0, Vec::new())
+        }
     };
+    let mut text_style = text.text_style(cx.theme().colors().text, cx);
+    if row_text_styles.iter().any(Option::is_some) {
+        let code = AgentText::Code.font(cx);
+        text_style.font_family = code.family;
+        text_style.font_features = code.features;
+        text_style.font_fallbacks = code.fallbacks;
+        text_style.font_weight = code.weight;
+    }
     EditorElement::new(
         editor,
         EditorStyle {
             background: gpui::transparent_black(),
             local_player: cx.theme().players().local(),
-            text: text.text_style(cx.theme().colors().text, cx),
+            text: text_style,
             placeholder_inset: crate::design::placeholder_inset(cx),
-            row_text_styles,
+            row_text_styles: (edit_count, row_text_styles),
             ..Default::default()
         },
     )

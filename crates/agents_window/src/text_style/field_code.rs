@@ -7,7 +7,9 @@ pub(super) fn row_text_styles(text: &str, cx: &App) -> Vec<Option<TextStyleRefin
         return Vec::new();
     }
     let code_style = AgentText::Code.refinement(cx);
-    let mut styles = Vec::new();
+    let message_style = AgentText::Message.refinement(cx);
+    let mut code_rows = Vec::new();
+    let mut has_code = false;
     let mut open_fence: Option<(u8, usize)> = None;
     for line in text.split('\n') {
         let trimmed = line.trim_end_matches([' ', '\t']);
@@ -26,9 +28,22 @@ pub(super) fn row_text_styles(text: &str, cx: &App) -> Vec<Option<TextStyleRefin
             }
             _ => {}
         }
-        styles.push(is_code.then(|| code_style.clone()));
+        has_code |= is_code;
+        code_rows.push(is_code);
     }
-    styles
+    if !has_code {
+        return Vec::new();
+    }
+    code_rows
+        .into_iter()
+        .map(|is_code| {
+            Some(if is_code {
+                code_style.clone()
+            } else {
+                message_style.clone()
+            })
+        })
+        .collect()
 }
 
 fn fence_marker(line: &str) -> Option<(u8, usize, &str)> {

@@ -1,4 +1,4 @@
-use gpui::{AnyElement, App, IntoElement, RenderOnce, ScrollHandle, SharedString, Window};
+use gpui::{AnyElement, App, Entity, IntoElement, RenderOnce, ScrollHandle, SharedString, Window};
 use ui::{ScrollAxes, Scrollbars, WithScrollbar as _, prelude::*};
 
 use super::super::scroll_wheel;
@@ -8,6 +8,21 @@ use crate::text_style::AgentText;
 struct OutputScrollState {
     handle: ScrollHandle,
     version: usize,
+}
+
+fn scroll_state(id: &str, window: &mut Window, cx: &mut App) -> Entity<OutputScrollState> {
+    window.use_keyed_state(
+        SharedString::from(format!("output-scroll-state-{id}")),
+        cx,
+        |_, _| OutputScrollState {
+            handle: ScrollHandle::new(),
+            version: 0,
+        },
+    )
+}
+
+pub(super) fn scroll_handle(id: &str, window: &mut Window, cx: &mut App) -> ScrollHandle {
+    scroll_state(id, window, cx).read(cx).handle.clone()
 }
 
 #[derive(IntoElement)]
@@ -26,14 +41,7 @@ impl RenderOnce for OutputScrollArea {
             running,
             content,
         } = self;
-        let state = window.use_keyed_state(
-            SharedString::from(format!("output-scroll-state-{id}")),
-            cx,
-            |_, _| OutputScrollState {
-                handle: ScrollHandle::new(),
-                version: 0,
-            },
-        );
+        let state = scroll_state(id.as_ref(), window, cx);
         state.update(cx, |state, _| {
             if state.version != version {
                 let at_end = state.handle.offset().y <= -state.handle.max_offset().y + px(1.);

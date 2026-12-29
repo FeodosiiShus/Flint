@@ -46,6 +46,34 @@ fn send_shell_tool_call(launcher: &FakeLauncher, command: &str, id: &str) {
     );
 }
 
+fn send_kiro_edit(launcher: &FakeLauncher, path: &str, id: &str) {
+    let input = json!({
+        "path": path,
+        "oldStr": "one\n",
+        "newStr": "two\n",
+    });
+    launcher.agent().update(
+        COMMAND_SESSION,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": id,
+            "title": "Edit File",
+            "kind": "edit",
+            "status": "in_progress",
+            "rawInput": input.clone(),
+        }),
+    );
+    launcher.agent().update(
+        COMMAND_SESSION,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": id,
+            "status": "completed",
+            "rawInput": input,
+        }),
+    );
+}
+
 fn send_command_prompt(cx: &mut VisualTestContext, text: &str) {
     cx.simulate_input(text);
     cx.simulate_keystrokes("enter");
@@ -253,5 +281,73 @@ async fn a_failed_kiro_hook_stays_visible_without_unfolding_its_commands(cx: &mu
     assert!(
         visible.contains("pwd") && visible.contains("whoami"),
         "opening the group shows both commands: {visible}"
+    );
+}
+
+#[gpui::test]
+async fn hooks_between_kiro_edits_leave_one_edit_group(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent_that_keeps_working();
+    let (_view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    cx.run_until_parked();
+
+    send_command_prompt(cx, "edit two files");
+    send_shell_hook_status(&launcher, SHELL_HOOK, "check-shell-0", "completed");
+    send_kiro_edit(&launcher, "/code/app/first.rs", "edit-0");
+    send_shell_hook_status(&launcher, GUARD_HOOK, "guard-policy-1", "failed");
+    send_kiro_edit(&launcher, "/code/app/second.rs", "edit-1");
+    cx.run_until_parked();
+    finish_command_turn(&launcher, 0, "Done.", cx);
+
+    let folds = command_fold_selectors(cx);
+    assert_eq!(
+        folds.len(),
+        1,
+        "the edits stay one Edit group across hooks: {folds:?}"
+    );
+    let (values, labels) = command_accessibility(cx);
+    let visible = command_screen_text(cx);
+    let visible_lower = visible.to_lowercase();
+    assert!(
+        labels
+            .iter()
+            .any(|label| label.starts_with("Edited 2 files")),
+        "the group line counts both edits: labels={labels:?}"
+    );
+    assert!(
+        !labels.iter().any(|label| label == "Edited 1 file"),
+        "the edits are not split into one line each: labels={labels:?}"
+    );
+    assert!(
+        visible_lower.contains("guard policy"),
+        "the failed hook is named on the edit line: {visible}"
+    );
+    assert!(
+        visible_lower.contains("failed"),
+        "the failed hook says it failed: {visible}"
+    );
+    assert!(
+        !values
+            .iter()
+            .chain(labels.iter())
+            .any(|text| text.contains(SHELL_HOOK)),
+        "successful hooks stay inside the edit group: values={values:?} labels={labels:?}"
+    );
+
+    click_at(cx, &folds[0]);
+    draw(cx);
+    let (values, _) = command_accessibility(cx);
+    assert!(
+        values.iter().any(|text| text.contains("first.rs")),
+        "opening the group shows first.rs: {values:?}"
+    );
+    assert!(
+        values.iter().any(|text| text.contains("second.rs")),
+        "opening the group shows second.rs: {values:?}"
+    );
+    assert!(
+        values.iter().any(|text| text.contains(SHELL_HOOK)),
+        "opening the group shows the successful hook: {values:?}"
     );
 }

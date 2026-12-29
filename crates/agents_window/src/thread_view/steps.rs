@@ -100,7 +100,7 @@ pub(super) fn step_kind(
 pub(super) fn runs_of(entries: &[ThreadEntry], waited_tools: &HashSet<SharedString>) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     for (row, entry) in entries.iter().enumerate() {
-        let Some(kind) = step_kind(entry, waited_tools) else {
+        let Some(kind) = kiro_hooks::run_kind(entries, row, entry, waited_tools) else {
             continue;
         };
         match runs.last_mut() {
@@ -422,13 +422,15 @@ fn single_quiet_tool_text(entries: &[ThreadEntry], rows: Range<usize>) -> Option
 }
 
 fn single_tool_text(tool: &ToolEntry) -> Option<String> {
-    if is_denied(tool) {
+    let denied = is_denied(tool);
+    if denied && tool.kind != ToolKind::Execute {
         return None;
     }
     match tool.kind {
         ToolKind::Execute => {
             let command = raw_command_text(tool).or_else(|| title_text(tool))?;
-            Some(format!("Ran `{command}`"))
+            let verb = if denied { "Requested" } else { "Ran" };
+            Some(format!("{verb} `{command}`"))
         }
         ToolKind::Search => {
             let words = raw_text(tool, &["pattern", "query"]).or_else(|| title_text(tool))?;

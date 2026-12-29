@@ -1465,7 +1465,11 @@ impl AgentThread {
     }
 
     pub(crate) fn has_agent_title(&self) -> bool {
-        !matches!(self.title_source, TitleSource::FirstMessage)
+        match self.title_source {
+            TitleSource::FirstMessage => false,
+            TitleSource::Agent => !self.title.trim().starts_with('/'),
+            TitleSource::Generated | TitleSource::User => true,
+        }
     }
 
     pub(crate) fn mark_agent_title(&mut self) {
@@ -1492,13 +1496,7 @@ impl AgentThread {
     }
 
     pub(crate) fn title_request_message(&self) -> Option<String> {
-        if !self.session_is_new || self.title_asked {
-            return None;
-        }
-        if matches!(
-            self.title_source,
-            TitleSource::User | TitleSource::Generated
-        ) {
+        if self.title_asked || self.has_agent_title() {
             return None;
         }
         session_titles::first_title_message(&self.entries)

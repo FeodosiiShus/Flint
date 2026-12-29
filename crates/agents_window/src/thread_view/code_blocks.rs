@@ -617,6 +617,7 @@ struct SelectableText {
     text: SharedString,
     color: Hsla,
     markdown: Option<Entity<Markdown>>,
+    scroll: Option<SharedString>,
 }
 
 impl SelectableText {
@@ -626,11 +627,17 @@ impl SelectableText {
             text: text.into(),
             color,
             markdown: None,
+            scroll: None,
         }
     }
 
     fn with_markdown(mut self, markdown: Option<Entity<Markdown>>) -> Self {
         self.markdown = markdown;
+        self
+    }
+
+    fn with_scroll(mut self, scroll: Option<SharedString>) -> Self {
+        self.scroll = scroll;
         self
     }
 }
@@ -658,11 +665,11 @@ impl RenderOnce for SelectableText {
         style.paragraph_line_height = AgentText::Code.line_height(cx);
         style.selection_background_color = cx.theme().colors().element_selection_background;
         style.syntax = cx.theme().syntax().clone();
-        div()
-            .w_full()
-            .min_w_0()
-            .child(MarkdownElement::new(markdown, style))
-            .into_any_element()
+        let mut element = MarkdownElement::new(markdown, style);
+        if let Some(scroll) = self.scroll {
+            element = element.scroll_handle(output::scroll_handle(scroll.as_ref(), window, cx));
+        }
+        div().w_full().min_w_0().child(element).into_any_element()
     }
 }
 
@@ -670,6 +677,7 @@ fn output_lines(
     id: &SharedString,
     output: &PreparedOutput,
     markdown: Option<Entity<Markdown>>,
+    scroll: Option<SharedString>,
     cx: &App,
 ) -> Vec<AnyElement> {
     let colors = cx.theme().colors();
@@ -687,7 +695,8 @@ fn output_lines(
                 output.shown.clone(),
                 colors.text_muted,
             )
-            .with_markdown(markdown),
+            .with_markdown(markdown)
+            .with_scroll(scroll),
         )
         .into_any_element();
     skipped.into_iter().chain([shown]).collect()
@@ -703,10 +712,11 @@ pub(super) fn render_output(
 ) -> AnyElement {
     let id = id.into();
     let scroll_id = id.clone();
+    let scroll_for_text = scroll.then(|| id.clone());
     let full = output.full.clone();
     let version = output.full.len() + output.skipped;
     let content = output_body(cx)
-        .children(output_lines(&id, output, markdown, cx))
+        .children(output_lines(&id, output, markdown, scroll_for_text, cx))
         .into_any_element();
     copyable(
         id,
@@ -773,7 +783,7 @@ pub(super) fn render_command(
         })
         .children(
             output
-                .map(|output| output_lines(&id, output, None, cx))
+                .map(|output| output_lines(&id, output, None, None, cx))
                 .unwrap_or_default(),
         )
         .into_any_element();

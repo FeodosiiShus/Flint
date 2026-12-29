@@ -7,9 +7,12 @@ use super::*;
 use crate::thread::kiro::McpState;
 
 impl ComposerArea {
-    pub(super) fn render_kiro_mcp(&self, cx: &Context<Self>) -> (AnyElement, Option<AnyElement>) {
+    pub(super) fn render_kiro_mcp(
+        &self,
+        cx: &Context<Self>,
+    ) -> (Vec<AnyElement>, Option<AnyElement>) {
         let Some(kiro) = self.thread.read(cx).kiro() else {
-            return (div().into_any_element(), None);
+            return (Vec::new(), None);
         };
         let mut rows: Vec<AnyElement> = Vec::new();
         if kiro.mcp_servers.is_empty() {
@@ -71,7 +74,6 @@ impl ComposerArea {
                     .into_any_element(),
             );
         }
-        let fills = ui::window_fills(cx);
         for (index, request) in kiro.external_urls.iter().enumerate() {
             let url = request.url.clone();
             let dismissed = request.url.clone();
@@ -82,21 +84,24 @@ impl ComposerArea {
             let dismiss_click_active = active.clone();
             let open_thread = self.thread.downgrade();
             let action_url = url.clone();
-            let open_selected = self.panel_action_shared(active.clone(), move |_, _, cx| {
-                open_active.set(false);
-                cx.open_url(&action_url);
-                open_thread
-                    .update(cx, |thread, cx| thread.dismiss_kiro_url(&action_url, cx))
-                    .ok();
-            });
+            let row_index = rows.len();
+            let open_selected =
+                self.panel_action_shared_at(row_index, active.clone(), move |_, _, cx| {
+                    open_active.set(false);
+                    cx.open_url(&action_url);
+                    open_thread
+                        .update(cx, |thread, cx| thread.dismiss_kiro_url(&action_url, cx))
+                        .ok();
+                });
             let dismiss_thread = self.thread.downgrade();
             let dismiss_url = dismissed.clone();
-            let dismiss_selected = self.panel_action_shared(active, move |_, _, cx| {
-                dismiss_active.set(false);
-                dismiss_thread
-                    .update(cx, |thread, cx| thread.dismiss_kiro_url(&dismiss_url, cx))
-                    .ok();
-            });
+            let dismiss_selected =
+                self.panel_action_shared_at(row_index, active, move |_, _, cx| {
+                    dismiss_active.set(false);
+                    dismiss_thread
+                        .update(cx, |thread, cx| thread.dismiss_kiro_url(&dismiss_url, cx))
+                        .ok();
+                });
             rows.push(
                 h_flex()
                     .w_full()
@@ -105,7 +110,9 @@ impl ComposerArea {
                     .px(px(8.))
                     .gap(px(8.))
                     .rounded(GLASS_RADIUS_SMALL)
-                    .when(open_selected || dismiss_selected, |row| row.bg(fills.open))
+                    .when(open_selected || dismiss_selected, |row| {
+                        self.panel_selected_row(row, cx)
+                    })
                     .child(
                         Icon::new(IconName::Link)
                             .size(IconSize::Medium)
@@ -148,6 +155,6 @@ impl ComposerArea {
                     .into_any_element(),
             );
         }
-        (v_flex().w_full().children(rows).into_any_element(), None)
+        (rows, None)
     }
 }

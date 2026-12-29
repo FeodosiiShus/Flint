@@ -1,9 +1,9 @@
 use super::*;
 
 impl ComposerArea {
-    pub(super) fn render_kiro_hooks(&self, cx: &Context<Self>) -> (AnyElement, Option<AnyElement>) {
+    pub(super) fn render_kiro_hooks(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let Some(kiro) = self.thread.read(cx).kiro() else {
-            return (div().into_any_element(), None);
+            return Vec::new();
         };
         let mut rows: Vec<AnyElement> = Vec::new();
         if kiro.hooks.is_empty() {
@@ -27,6 +27,6 @@ impl ComposerArea {
             }
             rows.push(value_row(hook.name.clone(), detail.join(" · ").into()));
         }
-        (v_flex().w_full().children(rows).into_any_element(), None)
+        rows
     }
 }

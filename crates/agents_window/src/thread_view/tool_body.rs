@@ -290,8 +290,8 @@ pub(super) fn tool_sections(look: ToolLook, tool: &ToolEntry) -> Vec<ToolSection
         None => diff_sections(tool).chain(output_section(tool)).collect(),
     });
     let mut sections = without_redundant_edit_output(sections, tool);
-    let planned = tool.reading(omp_tools::planned_subagents);
-    if !planned.is_empty() {
+    let planned = (look == ToolLook::Omp).then(|| tool.reading(omp_tools::planned_subagents));
+    if let Some(planned) = planned.filter(|planned| !planned.is_empty()) {
         sections.push(ToolSection::Subagents(planned));
     }
     if !tool.images.is_empty() {

@@ -173,3 +173,359 @@ async fn omp_goal_as_the_first_message_offers_the_terminal(cx: &mut TestAppConte
         );
     });
 }
+
+fn opening_view_options() -> Value {
+    json!([
+        {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "opus",
+         "options": [{"value": "opus", "name": "Opus"}, {"value": "sonnet", "name": "Sonnet"}]},
+        {"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "vibe",
+         "options": [{"value": "vibe", "name": "Default"}, {"value": "plan", "name": "Plan"}]},
+        {"id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": "low",
+         "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]},
+    ])
+}
+
+fn update_config_options(options: Value, message: &Value) -> Value {
+    let mut changed = options;
+    if let Some(option) = changed.as_array_mut().and_then(|options| {
+        options
+            .iter_mut()
+            .find(|option| option["id"] == message["params"]["configId"])
+    }) {
+        option["currentValue"] = message["params"]["value"].clone();
+    }
+    changed
+}
+
+fn opening_view_agent() -> Arc<FakeLauncher> {
+    let options = opening_view_options();
+    Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(
+                id,
+                json!({"sessionId": "session-1", "configOptions": options.clone()}),
+            ),
+            Some("session/set_config_option") => agent.respond(
+                id,
+                json!({"configOptions": update_config_options(options.clone(), message)}),
+            ),
+            Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+            Some("_omp/extensions") => agent.respond(
+                id,
+                json!({"extensions": [{"id": "rule-1", "kind": "rule", "name": "Style",
+                    "source": {"provider": "cursor", "providerName": "Cursor"}}]}),
+            ),
+            _ => {}
+        }
+    }))
+}
+
+fn holding_session_agent() -> Arc<FakeLauncher> {
+    let options = opening_view_options();
+    Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/set_config_option") => agent.respond(
+                id,
+                json!({"configOptions": update_config_options(options.clone(), message)}),
+            ),
+            Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+            Some("_omp/extensions") => agent.respond(
+                id,
+                json!({"extensions": [{"id": "rule-1", "kind": "rule", "name": "Style",
+                    "source": {"provider": "cursor", "providerName": "Cursor"}}]}),
+            ),
+            _ => {}
+        }
+    }))
+}
+
+fn answer_session_new(launcher: &Arc<FakeLauncher>, config_options: Value) {
+    let agent = launcher.agent();
+    let id = agent
+        .received
+        .lock()
+        .iter()
+        .find(|message| method(message) == Some("session/new"))
+        .map(|message| message["id"].clone())
+        .expect("session/new was requested");
+    agent.respond(
+        &id,
+        json!({"sessionId": "session-1", "configOptions": config_options}),
+    );
+}
+
+fn send_follow_up(view: &Entity<AgentsWindow>, cx: &mut VisualTestContext, text: &str) {
+    let session_view = view.read_with(cx, |view, _| {
+        view.active_session()
+            .expect("a session is shown")
+            .view
+            .clone()
+    });
+    session_view.update_in(cx, |thread_view, window, cx| {
+        thread_view
+            .composer()
+            .update(cx, |editor, cx| editor.set_text(text, window, cx));
+        thread_view.composer_area.update(cx, |composer_area, cx| {
+            composer_area.send_or_accept_suggestion(window, cx);
+        });
+    });
+    cx.run_until_parked();
+}
+
+fn settle_opening_view(cx: &mut VisualTestContext) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    cx.run_until_parked();
+    for _ in 0..2 {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+    }
+    draw(cx);
+}
+
+#[gpui::test]
+async fn a_message_queued_behind_an_opening_command_is_sent_after_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = holding_session_agent();
+    let (view, mut cx) = start_with_opening_message(
+        Harness::KiroCli,
+        launcher.clone(),
+        "/session-id",
+        app_state,
+        cx,
+    )
+    .await;
+
+    send_follow_up(&view, &mut cx, "follow up");
+    assert!(
+        sent_prompts(&launcher).is_empty(),
+        "the follow-up waits for the opening command"
+    );
+
+    answer_session_new(&launcher, json!([]));
+    cx.run_until_parked();
+    assert_eq!(
+        sent_prompts(&launcher),
+        [json!([{"type": "text", "text": "follow up"}])]
+    );
+    let (notice_index, notice) = info_notice_containing(&view, &mut cx, "Session id: session-1");
+    assert_eq!(notice, "Session id: session-1");
+    assert!(painted(&mut cx, &format!("notice-text-{notice_index}")));
+}
+
+#[gpui::test]
+async fn a_message_queued_behind_an_opening_view_command_is_sent_after_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = holding_session_agent();
+    let (view, mut cx) = start_with_opening_message(
+        Harness::ClaudeCode,
+        launcher.clone(),
+        "/model",
+        app_state,
+        cx,
+    )
+    .await;
+
+    send_follow_up(&view, &mut cx, "follow up");
+    assert!(
+        sent_prompts(&launcher).is_empty(),
+        "the follow-up waits for the opening view command"
+    );
+
+    answer_session_new(&launcher, opening_view_options());
+    cx.run_until_parked();
+    cx.run_until_parked();
+    assert_eq!(
+        sent_prompts(&launcher),
+        [json!([{"type": "text", "text": "follow up"}])]
+    );
+    settle_opening_view(&mut cx);
+    assert!(
+        painted(&mut cx, "model-choice-opus"),
+        "the model menu opens before the follow-up is sent"
+    );
+}
+
+#[gpui::test]
+async fn omp_view_commands_from_the_start_page_open_their_views(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    for (command, shown, hidden) in [
+        ("/model", "model-hub", Some("MENU_ITEM-Low")),
+        ("/effort", "MENU_ITEM-Low", Some("model-hub")),
+        ("/agents", "omp-panel-body", Some("omp-provider-0")),
+        ("/extensions", "omp-provider-0", None),
+    ] {
+        let launcher = holding_session_agent();
+        let (view, mut cx) = start_with_opening_message(
+            Harness::Omp,
+            launcher.clone(),
+            command,
+            app_state.clone(),
+            cx,
+        )
+        .await;
+        let thread = view.read_with(&cx, |view, _| {
+            view.active_session()
+                .expect("a session is shown")
+                .thread
+                .clone()
+        });
+        thread.update(&mut cx, |thread, _| thread.omp.cli = None);
+        answer_session_new(&launcher, opening_view_options());
+        cx.run_until_parked();
+        cx.run_until_parked();
+
+        assert!(
+            sent_prompts(&launcher).is_empty(),
+            "{command} was sent to the model"
+        );
+        settle_opening_view(&mut cx);
+        assert!(painted(&mut cx, shown), "{command} shows {shown}");
+        if let Some(hidden) = hidden {
+            assert!(!painted(&mut cx, hidden), "{command} shows {hidden}");
+        }
+        view.read_with(&cx, |view, cx| {
+            let thread = view
+                .active_session()
+                .expect("a session is started")
+                .thread
+                .read(cx);
+            assert!(
+                thread.omp.wants_terminal.is_none(),
+                "{command} goes to the terminal"
+            );
+        });
+    }
+}
+
+#[gpui::test]
+async fn claude_view_commands_from_the_start_page_open_their_menus(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    for (command, shown, hidden) in [
+        ("/model", "model-choice-opus", "MENU_ITEM-Low"),
+        ("/effort", "MENU_ITEM-Low", "model-choice-opus"),
+    ] {
+        let launcher = opening_view_agent();
+        let (view, mut cx) = start_with_opening_message(
+            Harness::ClaudeCode,
+            launcher.clone(),
+            command,
+            app_state.clone(),
+            cx,
+        )
+        .await;
+
+        assert!(
+            sent_prompts(&launcher).is_empty(),
+            "{command} was sent to the model"
+        );
+        settle_opening_view(&mut cx);
+        assert!(painted(&mut cx, shown), "{command} shows {shown}");
+        assert!(!painted(&mut cx, hidden), "{command} shows {hidden}");
+        view.read_with(&cx, |view, cx| {
+            let thread = view
+                .active_session()
+                .expect("a session is started")
+                .thread
+                .read(cx);
+            assert!(
+                !thread
+                    .entries
+                    .iter()
+                    .any(|entry| matches!(entry, ThreadEntry::Assistant { .. })),
+                "{command} was answered by the model"
+            );
+        });
+    }
+}
+
+#[gpui::test]
+async fn claude_clear_from_the_start_page_starts_a_new_conversation(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = opening_view_agent();
+    let (view, mut cx) = start_with_opening_message(
+        Harness::ClaudeCode,
+        launcher.clone(),
+        "/clear",
+        app_state,
+        cx,
+    )
+    .await;
+    cx.run_until_parked();
+
+    assert!(
+        sent_prompts(&launcher).is_empty(),
+        "/clear was sent to the model"
+    );
+    let sessions = launcher
+        .agent()
+        .received
+        .lock()
+        .iter()
+        .filter(|message| method(message) == Some("session/new"))
+        .count();
+    assert_eq!(sessions, 2, "the command starts a new conversation");
+    view.read_with(&cx, |view, cx| {
+        let thread = view
+            .active_session()
+            .expect("a session is started")
+            .thread
+            .read(cx);
+        assert!(
+            !thread
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, ThreadEntry::User { .. })),
+            "the command is not shown as a message"
+        );
+    });
+}
+
+#[gpui::test]
+async fn kiro_plan_as_the_first_message_keeps_an_attached_picture(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = opening_view_agent();
+    let (view, mut cx) =
+        open_start_page(Harness::KiroCli, launcher.clone(), &[], app_state, cx).await;
+    click("start-session-card", &mut cx);
+    cx.simulate_input("/plan fix this");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+        gpui::ImageFormat::Png,
+        b"png".to_vec(),
+    )));
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+    click("start-agent-session", &mut cx);
+    cx.run_until_parked();
+    cx.run_until_parked();
+
+    let prompts = sent_prompts(&launcher);
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    let blocks = prompts[0].as_array().expect("prompt blocks");
+    assert!(
+        blocks.iter().any(|block| block["type"] == "image"),
+        "the picture goes with /plan: {blocks:?}"
+    );
+    view.read_with(&cx, |view, cx| {
+        let thread = view
+            .active_session()
+            .expect("a session is started")
+            .thread
+            .read(cx);
+        assert!(
+            !thread.entries.iter().any(|entry| matches!(
+                entry,
+                ThreadEntry::Notice { text, .. }
+                    if text.contains("Images do not go with this command")
+            )),
+            "the picture is not left out"
+        );
+    });
+}

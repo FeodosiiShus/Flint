@@ -25,30 +25,30 @@ fn planned_subagent_text(value: &Value, key: &str) -> Option<SharedString> {
 }
 
 pub(super) fn planned_subagents(tool: &ToolEntry) -> Vec<PlannedSubagent> {
-    let Some(tasks) = tool
-        .raw_input
-        .as_ref()
-        .and_then(|input| input.get("tasks"))
-        .and_then(Value::as_array)
-    else {
+    if tool.tool_name.as_deref() != Some("task") {
+        return Vec::new();
+    }
+    let Some(input) = tool.raw_input.as_ref() else {
         return Vec::new();
     };
-    tasks
-        .iter()
-        .filter_map(|task| {
-            let name = planned_subagent_text(task, "name")
-                .or_else(|| planned_subagent_text(task, "agent"))
-                .unwrap_or_default();
-            let description = planned_subagent_text(task, "assignment")
-                .or_else(|| planned_subagent_text(task, "description"))
-                .or_else(|| planned_subagent_text(task, "task"))
-                .unwrap_or_default();
-            (!name.is_empty() || !description.is_empty()).then_some(PlannedSubagent {
-                name,
-                task: description,
-            })
-        })
-        .collect()
+    match input.get("tasks").and_then(Value::as_array) {
+        Some(tasks) => tasks.iter().filter_map(planned_subagent).collect(),
+        None => planned_subagent(input).into_iter().collect(),
+    }
+}
+
+fn planned_subagent(task: &Value) -> Option<PlannedSubagent> {
+    let name = planned_subagent_text(task, "name")
+        .or_else(|| planned_subagent_text(task, "agent"))
+        .unwrap_or_default();
+    let description = planned_subagent_text(task, "assignment")
+        .or_else(|| planned_subagent_text(task, "description"))
+        .or_else(|| planned_subagent_text(task, "task"))
+        .unwrap_or_default();
+    (!name.is_empty() || !description.is_empty()).then_some(PlannedSubagent {
+        name,
+        task: description,
+    })
 }
 
 pub(super) fn render_todo(phases: &[TodoPhase], cx: &App) -> AnyElement {

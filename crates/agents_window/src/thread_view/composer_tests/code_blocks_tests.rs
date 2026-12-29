@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use gpui::{
     Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, LineLayout, NoopTextSystem,
-    Pixels, PlatformTextSystem, RenderGlyphParams, Result, Size, TestDispatcher, TextRenderingMode,
-    UpdateGlobal as _,
+    Pixels, PlatformTextSystem, RenderGlyphParams, Result, ShapedGlyph, ShapedRun, Size,
+    TestDispatcher, TextRenderingMode, UpdateGlobal as _,
 };
 use parking_lot::Mutex;
 use settings::{FontFamilyName, SettingsStore};
@@ -101,23 +101,65 @@ impl PlatformTextSystem for CodeMessageTextSystem {
     }
 
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
-        let recorded_runs = {
+        let (recorded_runs, advances) = {
             let fonts = self.fonts.lock();
-            runs.iter()
-                .map(|run| CodeMessageRun {
-                    family: fonts
-                        .get(run.font_id.0)
-                        .map(|font| font.family.to_string())
-                        .unwrap_or_default(),
+            let mut recorded_runs = Vec::with_capacity(runs.len());
+            let mut advances = Vec::with_capacity(runs.len());
+            for run in runs {
+                let family = fonts
+                    .get(run.font_id.0)
+                    .map(|font| font.family.to_string())
+                    .unwrap_or_default();
+                let advance = font_size
+                    * if family == CODE_MESSAGE_CODE_FONT {
+                        0.8_f32
+                    } else {
+                        0.5_f32
+                    };
+                recorded_runs.push(CodeMessageRun {
+                    family,
                     len: run.len,
-                })
-                .collect()
+                });
+                advances.push(advance);
+            }
+            (recorded_runs, advances)
         };
         self.shaped.lock().push(CodeMessageShapedLine {
             text: text.to_string(),
             runs: recorded_runs,
         });
-        NoopTextSystem.layout_line(text, font_size, runs)
+        let mut width = px(0.);
+        let mut start = 0;
+        let mut shaped_runs = Vec::new();
+        for (run, advance) in runs.iter().zip(&advances) {
+            let end = (start + run.len).min(text.len());
+            let mut glyphs = Vec::new();
+            for (index, character) in text.get(start..end).unwrap_or_default().char_indices() {
+                glyphs.push(ShapedGlyph {
+                    id: GlyphId(character as u32),
+                    position: gpui::point(width, px(0.)),
+                    index: start + index,
+                    is_emoji: false,
+                });
+                width += *advance;
+            }
+            start = end;
+            if !glyphs.is_empty() {
+                shaped_runs.push(ShapedRun {
+                    font_id: run.font_id,
+                    glyphs,
+                });
+            }
+        }
+        let metrics = NoopTextSystem.font_metrics(FontId(0));
+        LineLayout {
+            font_size,
+            width,
+            ascent: font_size * (metrics.ascent / metrics.units_per_em as f32),
+            descent: font_size * (metrics.descent / metrics.units_per_em as f32),
+            runs: shaped_runs,
+            len: text.len(),
+        }
     }
 
     fn recommended_rendering_mode(&self, font_id: FontId, font_size: Pixels) -> TextRenderingMode {
@@ -335,4 +377,83 @@ async fn a_new_line_after_a_closing_fence_starts_at_the_left_edge(cx: &mut TestA
         Some("After the code."),
         "the line after the closing fence is sent at the left edge: {sent_text:?}"
     );
+}
+
+async fn long_code_line_wrap_case(
+    cx: &mut TestAppContext,
+    shaped: Arc<Mutex<Vec<CodeMessageShapedLine>>>,
+) {
+    let app_state = init(cx);
+    set_code_message_fonts(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+    cx.run_until_parked();
+    let long = "abcdefghij".repeat(7);
+    let code_line = format!("const long = {long};");
+    type_code_message_lines(cx, &["```", code_line.as_str(), "```"]);
+    let field_text = composer_text(&view, cx);
+    assert!(
+        field_text.contains(&code_line),
+        "the long code line is typed into the field: {field_text:?}"
+    );
+    shaped.lock().clear();
+    draw(cx);
+    draw(cx);
+    let lines = shaped.lock().clone();
+    assert_code_message_fonts(&lines, "abcdefghij", CODE_MESSAGE_CODE_FONT, 2);
+}
+
+#[test]
+fn a_long_line_in_a_fenced_block_wraps_in_the_field() {
+    let dispatcher = TestDispatcher::new(0);
+    let text_system = CodeMessageTextSystem::default();
+    let shaped = text_system.shaped.clone();
+    let mut cx = TestAppContext::build_with_text_system(
+        dispatcher.clone(),
+        Some("a_long_line_in_a_fenced_block_wraps_in_the_field"),
+        Arc::new(text_system),
+    );
+    let executor = cx.foreground_executor().clone();
+    executor.block_test(long_code_line_wrap_case(&mut cx, shaped));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        cx.background_executor().forbid_parking();
+        cx.quit();
+    });
+    cx.run_until_parked();
+    drop(cx);
+    dispatcher.drain_tasks();
+}
+
+#[gpui::test]
+async fn typing_a_closing_fence_inside_an_open_block_strips_auto_indent(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+    cx.run_until_parked();
+    for code_line in ["  let value = 1;", "    let value = 1;"] {
+        type_code_message_lines(cx, &["```", code_line, "```"]);
+        let field_text = composer_text(&view, cx);
+        let lines: Vec<_> = field_text.lines().collect();
+        assert_eq!(lines.len(), 3, "{field_text:?}");
+        assert_eq!(
+            lines[2], "```",
+            "closing fence stays at the margin: {field_text:?}"
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let sent = prompts(&launcher);
+        let sent_text = sent
+            .last()
+            .and_then(|prompt| prompt.pointer("/0/text"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert_eq!(
+            sent_text.lines().last(),
+            Some("```"),
+            "sent closing fence stays at the margin: {sent_text:?}"
+        );
+    }
 }

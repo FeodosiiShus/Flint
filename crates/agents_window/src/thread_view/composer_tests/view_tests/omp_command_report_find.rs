@@ -29,6 +29,9 @@ fn omp_report_launcher() -> Arc<FakeLauncher> {
                     "/session info" => {
                         "Session session-1\n  directory: /code/app\n  model: opencode-go/fake"
                     }
+                    "/usage" => {
+                        "line 01\nline 02\nline 03\nline 04\nline 05\nline 06\nline 07\nline 08\nline 09\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18 needle below the fold\nline 19\nline 20"
+                    }
                     _ => "An answer",
                 };
                 agent.update(
@@ -66,6 +69,27 @@ fn report_find_colours(cx: &mut TestAppContext) {
             });
         });
     });
+}
+
+fn report_scroll_area(cx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+    let Some((_, bounds)) = cx
+        .debug_bounds_with_prefix("output-scroll-report-")
+        .into_iter()
+        .next()
+    else {
+        panic!("the command report has a scroll area");
+    };
+    bounds
+}
+
+fn report_outer_scroll_top(
+    view: &Entity<ThreadView>,
+    cx: &mut VisualTestContext,
+) -> (usize, gpui::Pixels) {
+    view.read_with(cx, |view, cx| {
+        let offset = view.timeline.read(cx).list.logical_scroll_top();
+        (offset.item_ix, offset.offset_in_item)
+    })
 }
 
 fn report_find_count(cx: &mut VisualTestContext) -> Option<String> {
@@ -172,6 +196,40 @@ async fn cmd_f_finds_text_in_each_kind_of_omp_command_report(cx: &mut TestAppCon
         assert_eq!(report_find_count(cx).as_deref(), Some(count), "{query}");
         assert_report_match_in_sight(cx, query);
     }
+}
+
+#[gpui::test]
+async fn cmd_f_reveals_a_match_below_the_report_scroll_window(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    report_find_colours(cx);
+    let launcher = omp_report_launcher();
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    send_omp_report(cx, "/usage");
+    draw(cx);
+    let outer_before = report_outer_scroll_top(&view, cx);
+
+    cx.simulate_keystrokes("cmd-f");
+    draw(cx);
+    cx.simulate_input("needle below the fold");
+    assert_eq!(
+        report_find_count(cx).as_deref(),
+        Some("1/1"),
+        "the line below the report's twelve visible lines is found"
+    );
+    let (_matches, active) = report_painted_matches(cx);
+    let [found] = active.as_slice() else {
+        panic!("one match is the active one: {active:?}");
+    };
+    let area = report_scroll_area(cx);
+    assert!(
+        found.top() >= area.top() && found.bottom() <= area.bottom(),
+        "{found:?} inside the report scroll box {area:?}"
+    );
+    assert_eq!(
+        report_outer_scroll_top(&view, cx),
+        outer_before,
+        "the conversation stays where it was"
+    );
 }
 
 #[gpui::test]

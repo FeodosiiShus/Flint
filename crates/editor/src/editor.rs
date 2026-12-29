@@ -11251,7 +11251,7 @@ impl Editor {
             unnecessary_code_fade: settings.unnecessary_code_fade,
             show_underlines: self.diagnostics_enabled(),
             placeholder_inset: Pixels::ZERO,
-            row_text_styles: Vec::new(),
+            row_text_styles: (0, Vec::new()),
         }
     }
 

@@ -794,9 +794,7 @@ impl Timeline {
                 }
                 let harness = self.thread.read(cx).harness;
                 if !keywords::keyword_letters(harness, shown.as_ref()).is_empty() {
-                    let id = cx.entity_id();
-                    let weak = cx.weak_entity();
-                    self.keyword_shimmer.start(id, weak, cx);
+                    self.keyword_shimmer.request();
                 }
                 return;
             }
@@ -1292,6 +1290,34 @@ impl Timeline {
             .is_some_and(|key| self.is_expanded(&key, false))
     }
 
+    fn show_keyword_animation(&self, index: usize, cx: &mut Context<Self>) {
+        let (harness, shown) = {
+            let thread = self.thread.read(cx);
+            let Some(ThreadEntry::User { text }) = thread.shown_entries().get(index) else {
+                return;
+            };
+            let image_count = thread.shown_images(index).map_or(0, |images| images.len());
+            (thread.harness, shown_text(text.as_ref(), image_count))
+        };
+        if keywords::keyword_letters(harness, shown.as_ref()).is_empty() {
+            return;
+        }
+        let Some(message) = self.messages.get(index).and_then(Option::as_ref) else {
+            return;
+        };
+        if message.is_long && !message.is_open {
+            return;
+        }
+        if self.list.item_is_above_viewport(index) == Some(true)
+            || self.list.item_is_below_viewport(index) == Some(true)
+        {
+            return;
+        }
+        let id = cx.entity_id();
+        let weak = cx.weak_entity();
+        self.keyword_shimmer.show(id, weak, cx);
+    }
+
     fn render_timeline_row(
         &self,
         index: usize,
@@ -1304,6 +1330,7 @@ impl Timeline {
         {
             return div().into_any_element();
         }
+        self.show_keyword_animation(index, cx);
         for markdown in self.unparsed_texts_of(index, cx) {
             markdown.update(cx, |markdown, cx| markdown.parse_before_first_draw(cx));
         }
@@ -1627,6 +1654,11 @@ impl Timeline {
         keyword_paint::animated_keyword_highlights(harness, letters, self.keyword_shimmer.phase())
     }
 
+    #[cfg(test)]
+    pub(crate) fn keyword_shimmer_running(&self) -> bool {
+        self.keyword_shimmer.is_running()
+    }
+
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_entry(
         &self,
@@ -1885,6 +1917,7 @@ impl Render for Timeline {
         {
             self.renders += 1;
         }
+        self.keyword_shimmer.frame_begun();
         self.pulses.clear();
         self.permission_prompts.read(cx).forget_places();
         let text_metrics = TextMetrics::current(window, cx);

@@ -8,7 +8,7 @@ use workspace::AppState;
 
 use crate::{
     AgentsServices, AgentsWindow,
-    acp::tests::method,
+    acp::tests::{FakeLauncher, method},
     harness::Harness,
     saved_sessions_tests::{agent, app, open as open_saved_window, restart, row, say},
     sidebar::tests::TestWindow,
@@ -49,15 +49,14 @@ impl CommandRunner for SessionNameCommands {
     }
 }
 
-fn open_command_title_window(
+fn open_with_command_services(
     app_state: Arc<AppState>,
-    output: &str,
+    launcher: Arc<FakeLauncher>,
+    commands: Arc<SessionNameCommands>,
     cx: &mut TestAppContext,
-) -> (TestWindow, Arc<SessionNameCommands>) {
-    let launcher = agent(Harness::Omp, |_, _| false);
-    let commands = SessionNameCommands::new(output);
+) -> TestWindow {
     let services = AgentsServices {
-        commands: commands.clone(),
+        commands,
         launcher: launcher.clone(),
         usage_environment: UsageEnvironment {
             home: PathBuf::from("/home/nobody"),
@@ -92,7 +91,49 @@ fn open_command_title_window(
     window.cx.simulate_resize(size(px(1200.), px(800.)));
     window.draw();
     install_every_harness(&mut window);
+    window
+}
+
+fn open_command_title_window(
+    app_state: Arc<AppState>,
+    output: &str,
+    cx: &mut TestAppContext,
+) -> (TestWindow, Arc<SessionNameCommands>) {
+    let launcher = agent(Harness::Omp, |_, _| false);
+    let commands = SessionNameCommands::new(output);
+    let window = open_with_command_services(app_state, launcher, commands.clone(), cx);
     (window, commands)
+}
+
+fn restart_command_title_window(
+    window: TestWindow,
+    launcher: Arc<FakeLauncher>,
+    commands: Arc<SessionNameCommands>,
+    cx: &mut TestAppContext,
+) -> TestWindow {
+    let TestWindow {
+        app_state,
+        view,
+        mut cx,
+        ..
+    } = window;
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    crate::thread_store::tests::restart(&mut cx);
+    open_with_command_services(app_state, launcher, commands, &mut cx)
+}
+
+fn command_session_agent() -> Arc<FakeLauncher> {
+    agent(Harness::Omp, |message, agent| {
+        if method(message) != Some("session/load") {
+            return false;
+        }
+        let session_id = message["params"]["sessionId"].as_str().unwrap_or_default();
+        say(agent, session_id, "user_message_chunk", "/memory stats");
+        say(agent, session_id, "agent_message_chunk", "It builds again.");
+        agent.respond(&message["id"], json!({}));
+        true
+    })
 }
 
 fn start_command_first_session(window: &mut TestWindow, message: &str) {
@@ -192,6 +233,7 @@ async fn a_stored_session_without_a_title_skips_commands_when_it_loads(cx: &mut 
         }
         let session_id = message["params"]["sessionId"].as_str().unwrap_or_default();
         say(agent, session_id, "user_message_chunk", "/memory stats");
+        say(agent, session_id, "agent_message_chunk", "It builds again.");
         say(
             agent,
             session_id,
@@ -207,6 +249,45 @@ async fn a_stored_session_without_a_title_skips_commands_when_it_loads(cx: &mut 
     window.cx.run_until_parked();
     window.draw();
 
+    assert_eq!(window.rows(), ["app", "  fix the memory leak"]);
+    assert_eq!(shown_session_title(&window), "fix the memory leak");
+}
+
+#[gpui::test]
+async fn a_restored_command_first_session_is_named_after_its_first_ordinary_message(
+    cx: &mut TestAppContext,
+) {
+    let app_state = app(cx).await;
+    let (mut window, commands) = open_command_title_window(app_state, "Memory leak fixed", cx);
+    start_command_first_session(&mut window, "/memory stats");
+    let id = window.active().expect("the session started");
+    let mut window =
+        restart_command_title_window(window, command_session_agent(), commands.clone(), cx);
+    window.click(&row(id));
+    window.cx.run_until_parked();
+    window.draw();
+
+    send_composer_message(&mut window, "fix the memory leak");
+    let requests = commands.title_requests();
+    assert_eq!(requests, ["Request:\nfix the memory leak"]);
+    assert_eq!(window.rows(), ["app", "  Memory leak fixed"]);
+    assert_eq!(shown_session_title(&window), "Memory leak fixed");
+}
+
+#[gpui::test]
+async fn a_restored_command_first_session_falls_back_to_the_first_ordinary_message(
+    cx: &mut TestAppContext,
+) {
+    let app_state = app(cx).await;
+    let mut window = open_saved_window(app_state, agent(Harness::Omp, |_, _| false), cx);
+    start_command_first_session(&mut window, "/memory stats");
+    let id = window.active().expect("the session started");
+    let mut window = restart(window, command_session_agent());
+    window.click(&row(id));
+    window.cx.run_until_parked();
+    window.draw();
+
+    send_composer_message(&mut window, "fix the memory leak");
     assert_eq!(window.rows(), ["app", "  fix the memory leak"]);
     assert_eq!(shown_session_title(&window), "fix the memory leak");
 }

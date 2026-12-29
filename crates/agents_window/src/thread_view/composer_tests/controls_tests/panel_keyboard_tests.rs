@@ -240,6 +240,8 @@ async fn omps_extension_entries_activate_with_enter(cx: &mut TestAppContext) {
     draw(cx);
     assert_eq!(omp_tab(&view, cx), Some(OmpTab::Extensions));
     assert_bounds(cx, "omp-provider-0");
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(
@@ -261,11 +263,13 @@ async fn kiros_tools_entries_move_and_activate_with_arrows_and_enter(cx: &mut Te
         view.read_with(cx, |view, cx| view.thread.read(cx).approves_all_tools())
     };
     assert!(!trusts(&view, cx));
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(
         trusts(&view, cx),
-        "the first entry is selected and Enter switches it"
+        "down selects the first entry and Enter switches it"
     );
 
     cx.simulate_keystrokes("up");
@@ -298,6 +302,8 @@ async fn kiros_mcp_entries_activate_with_enter(cx: &mut TestAppContext) {
     draw(cx);
     assert_eq!(kiro_tab(&view, cx), Some(KiroTab::Mcp));
     assert_bounds(cx, "kiro-open-url-0");
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/one"));
@@ -323,6 +329,8 @@ async fn omps_tree_entries_move_and_activate_with_the_keyboard(cx: &mut TestAppC
 
     cx.simulate_keystrokes("down");
     cx.run_until_parked();
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     draw(cx);
@@ -343,6 +351,173 @@ async fn omps_tree_entries_move_and_activate_with_the_keyboard(cx: &mut TestAppC
     assert_eq!(composer_text(&view, cx), "x");
 }
 
+fn tall_tree_panel_agent() -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => {
+                agent.respond(id, json!({"sessionId": "session-1"}));
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+                        {"name": "flint-tree", "description": "tree"}
+                    ]}),
+                );
+            }
+            Some("session/prompt") => {
+                let text = message["params"]["prompt"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default();
+                if text.starts_with("/flint-tree ") {
+                    let entries: Vec<Value> = (0..20)
+                        .map(|index| {
+                            json!({
+                                "id": format!("e{index}"),
+                                "depth": 0,
+                                "kind": "user",
+                                "text": format!("Entry {index}"),
+                                "onPath": true
+                            })
+                        })
+                        .collect();
+                    write_panel_answer(message, &json!({"leafId": "e0", "entries": entries}));
+                }
+                agent.respond(id, json!({"stopReason": "end_turn"}));
+            }
+            Some(name) if name.starts_with("_omp/") => agent.respond(id, json!({})),
+            _ => {}
+        }
+    }))
+}
+
+#[gpui::test]
+async fn panels_wait_for_an_arrow_before_running_an_entry(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    {
+        let launcher = kiro();
+        let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+        type_and_send(cx, &["/tools"]);
+        cx.run_until_parked();
+        draw(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            !view.read_with(cx, |view, cx| view.thread.read(cx).approves_all_tools()),
+            "Enter before an arrow runs nothing"
+        );
+        assert_eq!(kiro_tab(&view, cx), Some(KiroTab::Tools));
+    }
+    {
+        let launcher = kiro();
+        let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+        type_and_send(cx, &["/context"]);
+        cx.run_until_parked();
+        draw(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            requests(&launcher, "_kiro/session/context")
+                .iter()
+                .all(|params| params["subcommand"] != "remove"),
+            "Enter before an arrow removes no path"
+        );
+        assert_eq!(kiro_tab(&view, cx), Some(KiroTab::Context));
+    }
+    {
+        let launcher = kiro();
+        let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+        type_and_send(cx, &["/knowledge"]);
+        cx.run_until_parked();
+        draw(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            requests(&launcher, "_kiro/knowledge")
+                .iter()
+                .all(|params| params["subcommand"] != "remove"),
+            "Enter before an arrow removes no knowledge base"
+        );
+        assert_eq!(kiro_tab(&view, cx), Some(KiroTab::Knowledge));
+    }
+}
+
+#[gpui::test]
+async fn omps_tree_selected_entry_scrolls_into_view(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = tall_tree_panel_agent();
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    type_and_send(cx, &["/tree"]);
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(omp_tab(&view, cx), Some(OmpTab::Tree));
+    for _ in 0..18 {
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+    }
+    draw(cx);
+    draw(cx);
+    let body = assert_bounds(cx, "omp-panel-body");
+    let selected = assert_bounds(cx, "omp-tree-entry-17");
+    assert!(
+        selected.top() >= body.top() - px(1.),
+        "the selected entry is at or below the top of the list: {selected:?} in {body:?}"
+    );
+    assert!(
+        selected.bottom() <= body.bottom() + px(1.),
+        "the selected entry is at or above the bottom of the list: {selected:?} in {body:?}"
+    );
+}
+
+#[gpui::test]
+async fn omps_tree_selected_entry_stands_out_from_the_current_entry(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = tree_panel_agent();
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    type_and_send(cx, &["/tree"]);
+    cx.run_until_parked();
+    draw(cx);
+    let before = cx.update(|window, _| window.painted_shadows().len());
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    draw(cx);
+    let after = cx.update(|window, _| window.painted_shadows().len());
+    assert_eq!(omp_tab(&view, cx), Some(OmpTab::Tree));
+    let selected = assert_bounds(cx, "omp-tree-entry-0");
+    let current = assert_bounds(cx, "omp-tree-entry-1");
+    assert!(
+        selected.top() < current.top(),
+        "the selected entry is not the current one"
+    );
+    assert!(
+        after > before,
+        "the selected entry gets a focus ring the current entry does not: {before} then {after}"
+    );
+}
+
+#[gpui::test]
+async fn omps_tree_restored_message_gets_the_keyboard(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = tree_panel_agent();
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    type_and_send(cx, &["/tree"]);
+    cx.run_until_parked();
+    draw(cx);
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(composer_text(&view, cx), "First question restored");
+    assert_eq!(
+        omp_tab(&view, cx),
+        None,
+        "choosing a tree entry closes the panel"
+    );
+    cx.simulate_input("!");
+    assert_eq!(composer_text(&view, cx), "First question restored!");
+}
+
 #[gpui::test]
 async fn more_panel_rows_work_from_the_keyboard(cx: &mut TestAppContext) {
     let app_state = init(cx);
@@ -351,6 +526,8 @@ async fn more_panel_rows_work_from_the_keyboard(cx: &mut TestAppContext) {
         type_and_send(cx, &["/agents"]);
         cx.run_until_parked();
         draw(cx);
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(
@@ -365,6 +542,8 @@ async fn more_panel_rows_work_from_the_keyboard(cx: &mut TestAppContext) {
         type_and_send(cx, &["/context"]);
         cx.run_until_parked();
         draw(cx);
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         let sent = requests(&launcher, "_kiro/session/context");
@@ -382,6 +561,8 @@ async fn more_panel_rows_work_from_the_keyboard(cx: &mut TestAppContext) {
         type_and_send(cx, &["/prompts"]);
         cx.run_until_parked();
         draw(cx);
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(composer_text(&view, cx), "/release-notes ");
@@ -392,6 +573,8 @@ async fn more_panel_rows_work_from_the_keyboard(cx: &mut TestAppContext) {
         type_and_send(cx, &["/knowledge"]);
         cx.run_until_parked();
         draw(cx);
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         let sent = requests(&launcher, "_kiro/knowledge");

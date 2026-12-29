@@ -189,10 +189,9 @@ fn without_last_line(link: &str) -> &str {
 /// The file that code in an answer may name, such as `src/main.rs` or `main.rs:12`. A single word
 /// is more often a command or a name in the code.
 fn named_file(code: &str, directory: &Path) -> Option<PathBuf> {
-    let names_a_file = code.contains('/') || code.contains('.');
     match link_target(code, directory)? {
-        LinkTarget::File(file) if file.row.is_some() || names_a_file => Some(file.path),
-        LinkTarget::File(_) | LinkTarget::Web(_) => None,
+        LinkTarget::File(file) => Some(file.path),
+        LinkTarget::Web(_) => None,
     }
 }
 

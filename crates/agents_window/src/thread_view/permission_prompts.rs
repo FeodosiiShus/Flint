@@ -18,6 +18,7 @@ use ui::{ButtonCommon as _, GLASS_RADIUS_MEDIUM, KeyBinding, Tooltip, prelude::*
 use super::{named, omp_tools::planned_subagents};
 use crate::{
     design,
+    harness::Harness,
     text_style::{AgentText, StyledAgentText as _},
     thread::{AgentThread, PendingPermission, kiro::ConsentScope},
 };
@@ -461,7 +462,10 @@ pub(super) fn question_title(thread: &AgentThread, permission: &PendingPermissio
         ),
     };
     let tool = thread.permission_tool(permission);
-    let planned = tool.map_or(0, |tool| tool.reading(planned_subagents).len());
+    let planned = match thread.harness {
+        Harness::Omp => tool.map_or(0, |tool| tool.reading(planned_subagents).len()),
+        Harness::ClaudeCode | Harness::Codex | Harness::KiroCli => 0,
+    };
     if planned > 0 {
         return starts_subagents(&asker, planned);
     }

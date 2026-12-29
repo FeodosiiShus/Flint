@@ -152,6 +152,19 @@ async fn a_title_before_a_tool_call_block_still_names_the_session(cx: &mut TestA
     assert_eq!(shown_title(&window), "Fix the build");
 }
 
+#[gpui::test]
+async fn a_tag_only_model_answer_keeps_the_first_message_as_the_session_name(
+    cx: &mut TestAppContext,
+) {
+    let app_state = app(cx).await;
+    let (mut window, commands) = open_markup_window(app_state, "</tool_call>".to_string(), cx);
+    add_session(&window.view, Harness::Omp, FIRST_PROMPT, &mut window.cx);
+    window.draw();
+    assert_title_was_asked(&commands);
+    assert_eq!(window.rows(), ["app", "  fix the build"]);
+    assert_eq!(shown_title(&window), "fix the build");
+}
+
 #[test]
 fn model_markup_is_dropped_from_titles() {
     assert_eq!(clean_title(CLOSING_CALLS).as_deref(), None);
@@ -172,4 +185,17 @@ fn model_markup_is_dropped_from_titles() {
         clean_title("Fix the <Button> props").as_deref(),
         Some("Fix the <Button> props")
     );
+}
+
+#[test]
+fn only_tag_titles_are_rejected() {
+    assert_eq!(clean_title("</tool_call>").as_deref(), None);
+    assert_eq!(clean_title("</tool_call> ").as_deref(), None);
+    assert_eq!(clean_title("<\u{200B}thinking>").as_deref(), None);
+    assert_eq!(clean_title("<\u{200B}/think>").as_deref(), None);
+    assert_eq!(
+        clean_title("Fix the build\n</tool_call>").as_deref(),
+        Some("Fix the build")
+    );
+    assert_eq!(clean_title("\"</tool_call>\"").as_deref(), None);
 }

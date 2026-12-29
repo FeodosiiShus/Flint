@@ -21,7 +21,7 @@ use util::ResultExt as _;
 
 use super::{
     AgentThread, OptionCategory, SessionChange, SessionCost, ThreadEntry, ThreadEvent,
-    ThreadOption, ThreadStatus, TitleSource, ToolCallStatus, TranscriptState, UNTITLED,
+    ThreadOption, ThreadStatus, TitleSource, ToolCallStatus, TranscriptState,
     claude::{self, ReplayedText, WorkSign},
     elicitation::{Elicitation, ElicitationResponse},
     keywords, live_token_rate,
@@ -599,12 +599,16 @@ impl AgentThread {
     }
 
     fn name_after_first_message(&mut self, cx: &mut Context<Self>) {
-        if self.has_agent_title() || self.title != UNTITLED {
+        if self.has_agent_title() {
             return;
         }
         if let Some(first_message) = crate::session_titles::first_title_message(&self.entries) {
-            self.title = crate::harness::session_title(Some(first_message.as_str()));
-            cx.emit(ThreadEvent::TitleChanged);
+            let title = crate::harness::session_title(Some(first_message.as_str()));
+            if self.title != title {
+                self.title = title;
+                self.title_source = TitleSource::FirstMessage;
+                cx.emit(ThreadEvent::TitleChanged);
+            }
         }
     }
 
@@ -616,6 +620,7 @@ impl AgentThread {
             let title = crate::harness::session_title(Some(text.as_str()));
             if self.title != title {
                 self.title = title;
+                self.title_source = TitleSource::FirstMessage;
                 cx.emit(ThreadEvent::TitleChanged);
             }
         }

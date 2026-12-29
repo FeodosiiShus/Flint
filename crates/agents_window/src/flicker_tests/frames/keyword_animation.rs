@@ -4,11 +4,10 @@ use gpui::{TestAppContext, TestDispatcher};
 
 use crate::{
     harness::Harness,
-    saved_sessions_tests::app,
-    sidebar::tests::{
-        TestWindow, bring_window_to_front, keep_caret_still, let_time_pass, silent_agent,
-    },
+    saved_sessions_tests::{app, row as session_row},
+    sidebar::tests::{TestWindow, bring_window_to_front, keep_caret_still, silent_agent},
     tests::window::add_session,
+    thread_view::composer::keyword_paint::editor_keyword_animations_running,
 };
 
 use super::{Frame, ReadableTextSystem, SceneReader, SquareIcons};
@@ -280,16 +279,42 @@ fn assert_composer_words_shimmer(window: &mut TestWindow, selector: &str) {
     assert_keyword_motion_controls(window, selector, "ultrathink", true);
 }
 
-fn keyword_draw_counts(window: &TestWindow) -> [usize; 3] {
+fn timeline_keyword_animation_running(window: &TestWindow) -> bool {
     window.view.read_with(&window.cx, |this, cx| {
         let session = this.active_session().expect("a session is shown");
-        let view = session.view.read(cx);
-        [
-            this.content.read(cx).render_count,
-            view.timeline.read(cx).renders,
-            view.composer_area.read(cx).renders,
-        ]
+        session
+            .view
+            .read(cx)
+            .timeline
+            .read(cx)
+            .keyword_shimmer_running()
     })
+}
+
+fn step_keyword_clock(window: &mut TestWindow, duration: Duration) {
+    window.cx.executor().advance_clock(duration);
+    window.cx.run_until_parked();
+}
+
+fn assert_chillax_is_not_omp_palette(frame: &Frame, selector: &str) {
+    let colours = require_word_colours(frame, selector, "chillax");
+    let matches_omp = colours.iter().all(|&(_, [hue, saturation, _, _])| {
+        (46..=70).contains(&hue) && (85..=95).contains(&saturation)
+    });
+    assert!(
+        !matches_omp,
+        "chillax does not keep omp's palette: {colours:?}"
+    );
+}
+
+fn assert_word_has_one_colour(frame: &Frame, selector: &str, word: &str) {
+    let colours = require_word_colours(frame, selector, word);
+    let distinct: BTreeSet<[i32; 4]> = colours.iter().map(|(_, colour)| *colour).collect();
+    assert_eq!(
+        distinct.len(),
+        1,
+        "{word} has no keyword colours in {selector}: {colours:?}"
+    );
 }
 
 #[test]
@@ -361,7 +386,8 @@ fn hidden_sent_keywords_do_not_keep_the_window_drawing() {
         let prompt = format!("{plain}{hidden}");
         let mut window = open_keyword_conversation(Harness::Omp, &prompt, cx).await;
         keep_caret_still(&mut window);
-        let_time_pass(&mut window, 5);
+        window.draw();
+        window.cx.run_until_parked();
         window.draw();
         let frame = Frame::take(&mut window.cx);
         assert!(
@@ -373,12 +399,144 @@ fn hidden_sent_keywords_do_not_keep_the_window_drawing() {
             keyword_word_colours(&frame, "message-text-0", "ultrathink").is_none(),
             "the folded words are out of sight"
         );
-        let before = keyword_draw_counts(&window);
-        let_time_pass(&mut window, 3);
+        for _ in 0..5 {
+            step_keyword_clock(&mut window, Duration::from_millis(100));
+            assert!(
+                !timeline_keyword_animation_running(&window),
+                "hidden words animate"
+            );
+        }
+    });
+}
+
+#[test]
+fn switching_harness_updates_keyword_animation_rules() {
+    run_keyword_animation(0..1, async |cx| {
+        let mut window = open_keyword_start_page(cx).await;
+        window.type_text_in_prompt("ultrathink chillax about");
+        let selector = "start-session-card";
+        let omp = capture_keyword_frame(&mut window);
+        assert_omp_keyword_palette("chillax", &require_word_colours(&omp, selector, "chillax"));
+        let omp_early = [
+            advance_keyword_clock(&mut window, Duration::from_millis(350)),
+            advance_keyword_clock(&mut window, Duration::from_millis(350)),
+        ];
+        assert_keyword_moves(&omp, &omp_early, selector, "ultrathink");
+
+        window.click("harness-pill-claude");
+        let claude = capture_keyword_frame(&mut window);
+        assert_chillax_is_not_omp_palette(&claude, selector);
+        let claude_early = [
+            advance_keyword_clock(&mut window, Duration::from_millis(350)),
+            advance_keyword_clock(&mut window, Duration::from_millis(350)),
+        ];
+        assert_keyword_moves(&claude, &claude_early, selector, "ultrathink");
+        assert_chillax_is_not_omp_palette(&claude_early[1], selector);
+
+        window.click("harness-pill-codex");
+        let codex = capture_keyword_frame(&mut window);
         assert_eq!(
-            keyword_draw_counts(&window),
-            before,
-            "hidden words keep the conversation drawing"
+            editor_keyword_animations_running(),
+            0,
+            "a harness without keywords drops the animation"
         );
+        assert_word_has_one_colour(&codex, selector, "ultrathink");
+        let codex_later = [
+            advance_keyword_clock(&mut window, Duration::from_millis(350)),
+            advance_keyword_clock(&mut window, Duration::from_millis(350)),
+        ];
+        assert_keyword_still(
+            &codex,
+            &codex_later,
+            selector,
+            "ultrathink",
+            "the harness has no keywords",
+        );
+    });
+}
+
+#[test]
+fn hidden_start_page_draft_stops_animating_and_resumes() {
+    run_keyword_animation(0..1, async |cx| {
+        let mut window = open_keyword_start_page(cx).await;
+        window.type_text_in_prompt("ultrathink about");
+        let selector = "start-session-card";
+        let baseline = capture_keyword_frame(&mut window);
+        let early = [
+            advance_keyword_clock(&mut window, Duration::from_millis(350)),
+            advance_keyword_clock(&mut window, Duration::from_millis(350)),
+        ];
+        assert_keyword_moves(&baseline, &early, selector, "ultrathink");
+        assert_eq!(editor_keyword_animations_running(), 1);
+
+        add_session(&window.view, Harness::Omp, "work", &mut window.cx);
+        window.finish_turn(0);
+        window.draw();
+        step_keyword_clock(&mut window, Duration::from_millis(100));
+        step_keyword_clock(&mut window, Duration::from_millis(100));
+        assert_eq!(
+            editor_keyword_animations_running(),
+            0,
+            "the hidden start page stops animating"
+        );
+
+        window.view.update(&mut window.cx, |this, cx| {
+            this.active_session = None;
+            cx.notify();
+        });
+        window.draw();
+        assert_eq!(
+            editor_keyword_animations_running(),
+            1,
+            "the start page restarts when it is drawn again"
+        );
+        let restarted = capture_keyword_frame(&mut window);
+        let later = [
+            advance_keyword_clock(&mut window, Duration::from_millis(350)),
+            advance_keyword_clock(&mut window, Duration::from_millis(350)),
+        ];
+        assert_keyword_moves(&restarted, &later, selector, "ultrathink");
+    });
+}
+
+#[test]
+fn retained_session_keywords_stop_animating_and_resume() {
+    run_keyword_animation(0..1, async |cx| {
+        let mut window = open_keyword_conversation(Harness::Omp, "first", cx).await;
+        window.type_text("ultrathink about");
+        let selector = "thread-composer";
+        let baseline = capture_keyword_frame(&mut window);
+        let early = [
+            advance_keyword_clock(&mut window, Duration::from_millis(350)),
+            advance_keyword_clock(&mut window, Duration::from_millis(350)),
+        ];
+        assert_keyword_moves(&baseline, &early, selector, "ultrathink");
+        assert_eq!(editor_keyword_animations_running(), 1);
+        let first = window.active().expect("the first session is active");
+
+        add_session(&window.view, Harness::KiroCli, "second", &mut window.cx);
+        window.draw();
+        step_keyword_clock(&mut window, Duration::from_millis(100));
+        step_keyword_clock(&mut window, Duration::from_millis(100));
+        assert_eq!(
+            editor_keyword_animations_running(),
+            0,
+            "the retained session stops animating"
+        );
+
+        window.click(&session_row(first));
+        window.draw();
+        assert_eq!(window.active(), Some(first));
+        assert_eq!(
+            editor_keyword_animations_running(),
+            1,
+            "the session restarts when it is drawn again"
+        );
+        let restarted = capture_keyword_frame(&mut window);
+        let later = [
+            advance_keyword_clock(&mut window, Duration::from_millis(350)),
+            advance_keyword_clock(&mut window, Duration::from_millis(350)),
+        ];
+        assert_keyword_moves(&restarted, &later, selector, "ultrathink");
     });
 }

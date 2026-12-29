@@ -21,7 +21,6 @@ use super::{
     named,
 };
 mod sections;
-use sections::role_row;
 
 use crate::{
     harness::Harness,
@@ -200,7 +199,9 @@ impl ComposerArea {
                 let mut draft = this.draft(cx);
                 draft.append(ComposerDraft::new(text, Vec::new()));
                 this.restore_draft(draft, window, cx);
-                if this.omp_tab.is_none() && this.kiro_tab.is_none() {
+                if this.omp_tab.is_some() || this.kiro_tab.is_some() {
+                    this.close_panel(window, cx);
+                } else {
                     window.focus(&this.composer.focus_handle(cx), cx);
                 }
             }
@@ -310,6 +311,7 @@ impl ComposerArea {
                     .into_any_element()
             })
         };
+        self.panel_scroll_base(if notice.is_some() { 1 } else { 0 });
         let model_option = thread.option(OptionCategory::Model).cloned();
         let body = match tab {
             OmpTab::Roles => self.render_roles(model_option, cx),
@@ -368,7 +370,7 @@ impl ComposerArea {
                             .px(px(5.))
                             .pb(px(5.))
                             .children(notice)
-                            .child(body),
+                            .children(body),
                     )
                     .into_any_element(),
                 cx,
@@ -376,13 +378,34 @@ impl ComposerArea {
         )
     }
 
-    fn render_roles(&self, model_option: Option<ThreadOption>, cx: &Context<Self>) -> AnyElement {
+    fn render_roles(
+        &self,
+        model_option: Option<ThreadOption>,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
         let thread = self.thread.read(cx);
         let Some(config) = thread.omp.config.clone() else {
-            return div().into_any_element();
+            return Vec::new();
         };
         let weak_thread = self.thread.downgrade();
-        let rows = ROLES.iter().map(|role| {
+        let mut rows: Vec<AnyElement> = vec![
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .h(px(28.))
+                .px(px(8.))
+                .child(
+                    Label::new(
+                        "Saved to omp's settings. Subagents pick a change up when they start; the default role also switches this session.",
+                    )
+                    .size(LabelSize::Small)
+                    .color(Color::Placeholder)
+                    .truncate(),
+                )
+                .into_any_element(),
+        ];
+        for (role_index, role) in ROLES.iter().enumerate() {
+            let row_index = role_index + 1;
             let value = config.role(role.id).map(ToOwned::to_owned);
             let (model, level) = value
                 .as_deref()
@@ -393,6 +416,7 @@ impl ComposerArea {
             // Image, speech and search models are not in the session's
             // list; omp's terminal or `omp config` sets them.
             let (picker, follows_main, picker_selected) = self.role_picker(
+                row_index,
                 role.id,
                 role.chat,
                 model_option.as_ref(),
@@ -455,13 +479,16 @@ impl ComposerArea {
             });
             let thinking = thinking.map(|thinking| thinking.into_any_element());
             let thinking_selected = if thinking.is_some() {
-                self.panel_action(move |_, window, cx| thinking_handle.show(window, cx))
+                self.panel_action_at(row_index, move |_, window, cx| {
+                    thinking_handle.show(window, cx)
+                })
             } else {
                 false
             };
-            let (clear, clear_selected) = self.role_clear(role.id, value.is_some(), &weak_thread);
+            let (clear, clear_selected) =
+                self.role_clear(row_index, role.id, value.is_some(), &weak_thread);
             let selected = picker_selected || thinking_selected || clear_selected;
-            role_row(
+            rows.push(self.role_row(
                 role.id,
                 role.name,
                 picker,
@@ -470,59 +497,43 @@ impl ComposerArea {
                 clear,
                 selected,
                 cx,
-            )
-        });
-        v_flex()
-            .w_full()
-            .child(
+            ));
+        }
+        rows
+    }
+}
+
+impl ComposerArea {
+    fn render_extensions(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let Some(extensions) = self.thread.read(cx).omp.extensions.clone() else {
+            return vec![
                 h_flex()
                     .w_full()
                     .min_w_0()
                     .h(px(28.))
                     .px(px(8.))
+                    .gap(px(8.))
                     .child(
-                        Label::new(
-                            "Saved to omp's settings. Subagents pick a change up when they start; the default role also switches this session.",
-                        )
-                        .size(LabelSize::Small)
-                        .color(Color::Placeholder)
-                        .truncate(),
-                    ),
-            )
-            .children(rows)
-            .into_any_element()
-    }
-}
-
-impl ComposerArea {
-    fn render_extensions(&self, cx: &Context<Self>) -> AnyElement {
-        let Some(extensions) = self.thread.read(cx).omp.extensions.clone() else {
-            return h_flex()
-                .w_full()
-                .min_w_0()
-                .h(px(28.))
-                .px(px(8.))
-                .gap(px(8.))
-                .child(
-                    div()
-                        .size(px(16.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            Spinner::new("omp-extensions-spinner")
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
-                        ),
-                )
-                .child(
-                    Label::new("Listing omp's extensions…")
-                        .size(LabelSize::Small)
-                        .color(Color::Placeholder)
-                        .truncate(),
-                )
-                .into_any_element();
+                        div()
+                            .size(px(16.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Spinner::new("omp-extensions-spinner")
+                                    .size(IconSize::Small)
+                                    .color(Color::Muted),
+                            ),
+                    )
+                    .child(
+                        Label::new("Listing omp's extensions…")
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder)
+                            .truncate(),
+                    )
+                    .into_any_element(),
+            ];
         };
         let mut providers: Vec<(SharedString, SharedString)> = Vec::new();
         for extension in &extensions {
@@ -534,7 +545,6 @@ impl ComposerArea {
             }
         }
         let weak_thread = self.thread.downgrade();
-        let fills = ui::window_fills(cx);
         let groups = providers
             .into_iter()
             .enumerate()
@@ -546,7 +556,7 @@ impl ComposerArea {
                 let enabled = items.iter().any(|extension| extension.state != "disabled");
                 let action_thread = weak_thread.clone();
                 let action_provider = provider.to_string();
-                let selected = self.panel_action(move |_, _, cx| {
+                let selected = self.panel_action_at(index, move |_, _, cx| {
                     action_thread
                         .update(cx, |thread, cx| {
                             thread.toggle_omp_provider(&action_provider, !enabled, cx)
@@ -587,7 +597,7 @@ impl ComposerArea {
                             .px(px(8.))
                             .gap(px(8.))
                             .rounded(GLASS_RADIUS_SMALL)
-                            .when(selected, |row| row.bg(fills.open))
+                            .when(selected, |row| self.panel_selected_row(row, cx))
                             .child(toggle)
                             .child(Label::new(name))
                             .child(div().flex_1())
@@ -636,8 +646,9 @@ impl ComposerArea {
                                 )
                             })
                     }))
+                    .into_any_element()
             });
-        v_flex().w_full().children(groups).into_any_element()
+        groups.collect()
     }
 }
 

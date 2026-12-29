@@ -1335,7 +1335,7 @@ async fn code_that_names_no_file_is_not_a_link(cx: &mut TestAppContext) {
     app_state
         .fs
         .as_fake()
-        .insert_tree("/code/app", json!({"src": {"main.rs": ""}, "build": ""}))
+        .insert_tree("/code/app", json!({"src": {"main.rs": ""}}))
         .await;
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);

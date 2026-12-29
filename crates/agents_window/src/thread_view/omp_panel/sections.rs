@@ -5,10 +5,12 @@ use crate::thread::omp::{AgentSource, OmpConfig, extension::TreeEntryKind};
 use crate::thread_view::model_picker::model_button_label;
 
 impl ComposerArea {
-    pub(super) fn render_tree(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn render_tree(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let thread = self.thread.read(cx);
         if !thread.has_flint_extension() {
-            return muted("The session tree needs Flint's omp extension, which omp did not load.");
+            return vec![muted(
+                "The session tree needs Flint's omp extension, which omp did not load.",
+            )];
         }
         let extension = &thread.omp.extension;
         let fills = ui::window_fills(cx);
@@ -90,7 +92,8 @@ impl ComposerArea {
                 let is_current = tree.leaf_id.as_ref() == Some(&entry.id);
                 let action_thread = weak_thread.clone();
                 let action_id = id.clone();
-                let selected = self.panel_action(move |_, _, cx| {
+                let row_index = rows.len();
+                let selected = self.panel_action_at(row_index, move |_, _, cx| {
                     action_thread
                         .update(cx, |thread, cx| {
                             thread.navigate_omp_tree(action_id.clone(), false, cx)
@@ -111,7 +114,8 @@ impl ComposerArea {
                         .rounded(GLASS_RADIUS_SMALL)
                         .cursor_pointer()
                         .hover(move |style| style.bg(fills.hover))
-                        .when(is_current || selected, |row| row.bg(fills.open))
+                        .when(is_current, |row| row.bg(fills.open))
+                        .when(selected, |row| self.panel_selected_row(row, cx))
                         .child(Icon::new(icon).size(IconSize::Medium).color(icon_color))
                         .child(
                             Label::new(label)
@@ -143,13 +147,14 @@ impl ComposerArea {
         } else if !extension.tree_loading {
             rows.push(muted("No session tree yet."));
         }
-        v_flex().w_full().children(rows).into_any_element()
+        rows
     }
 }
 
 impl ComposerArea {
     pub(super) fn role_picker(
         &self,
+        row_index: usize,
         role: &'static str,
         chat: bool,
         model_option: Option<&ThreadOption>,
@@ -203,7 +208,8 @@ impl ComposerArea {
                         }
                     }),
                 );
-                let selected = self.panel_action(move |_, window, cx| handle.show(window, cx));
+                let selected =
+                    self.panel_action_at(row_index, move |_, window, cx| handle.show(window, cx));
                 (picker, follows_main, selected)
             }
             _ => (
@@ -218,6 +224,7 @@ impl ComposerArea {
 
     pub(super) fn role_clear(
         &self,
+        row_index: usize,
         role: &'static str,
         has_value: bool,
         weak_thread: &WeakEntity<AgentThread>,
@@ -226,7 +233,7 @@ impl ComposerArea {
             return (None, false);
         }
         let action_thread = weak_thread.clone();
-        let selected = self.panel_action(move |_, _, cx| {
+        let selected = self.panel_action_at(row_index, move |_, _, cx| {
             action_thread
                 .update(cx, |thread, cx| thread.set_model_role(role, None, cx))
                 .ok();
@@ -254,26 +261,30 @@ impl ComposerArea {
         &self,
         model_option: Option<ThreadOption>,
         cx: &Context<Self>,
-    ) -> AnyElement {
+    ) -> Vec<AnyElement> {
         let thread = self.thread.read(cx);
         let Some(config) = thread.omp.config.clone() else {
-            return div().into_any_element();
+            return Vec::new();
         };
         let weak_thread = self.thread.downgrade();
         if config.agents.is_empty() {
-            return muted("omp lists no task agents.");
+            return vec![muted("omp lists no task agents.")];
         }
-        let rows = config.agents.iter().enumerate().map(|(index, agent)| {
-            self.render_agent_row(
-                index,
-                &config,
-                agent,
-                model_option.as_ref(),
-                &weak_thread,
-                cx,
-            )
-        });
-        v_flex().w_full().children(rows).into_any_element()
+        config
+            .agents
+            .iter()
+            .enumerate()
+            .map(|(index, agent)| {
+                self.render_agent_row(
+                    index,
+                    &config,
+                    agent,
+                    model_option.as_ref(),
+                    &weak_thread,
+                    cx,
+                )
+            })
+            .collect()
     }
 
     fn render_agent_row(
@@ -316,7 +327,6 @@ impl ComposerArea {
         let (clear, clear_selected) =
             self.agent_clear(index, name.as_ref(), override_value.is_some(), weak_thread);
         let selected = toggle_selected || picker_selected || clear_selected;
-        let fills = ui::window_fills(cx);
         h_flex()
             .w_full()
             .min_w_0()
@@ -324,7 +334,7 @@ impl ComposerArea {
             .px(px(8.))
             .py(px(6.))
             .gap(px(8.))
-            .when(selected, |row| row.bg(fills.open))
+            .when(selected, |row| self.panel_selected_row(row, cx))
             .child(toggle)
             .child(
                 v_flex()
@@ -376,7 +386,7 @@ impl ComposerArea {
     ) -> (AnyElement, bool) {
         let action_thread = weak_thread.clone();
         let action_name = agent_name.to_string();
-        let selected = self.panel_action(move |_, _, cx| {
+        let selected = self.panel_action_at(index, move |_, _, cx| {
             action_thread
                 .update(cx, |thread, cx| {
                     thread.set_agent_enabled(&action_name, !enabled, cx)
@@ -444,7 +454,7 @@ impl ComposerArea {
                     .ok();
             }),
         );
-        let selected = self.panel_action(move |_, window, cx| handle.show(window, cx));
+        let selected = self.panel_action_at(index, move |_, window, cx| handle.show(window, cx));
         (Some(picker), selected)
     }
 
@@ -460,7 +470,7 @@ impl ComposerArea {
         }
         let action_thread = weak_thread.clone();
         let action_name = agent_name.to_string();
-        let selected = self.panel_action(move |_, _, cx| {
+        let selected = self.panel_action_at(index, move |_, _, cx| {
             action_thread
                 .update(cx, |thread, cx| {
                     thread.set_agent_model(&action_name, None, cx)
@@ -490,55 +500,58 @@ impl ComposerArea {
     }
 }
 
-pub(super) fn role_row(
-    role: &'static str,
-    name: &'static str,
-    picker: AnyElement,
-    follows_main: bool,
-    thinking: Option<AnyElement>,
-    clear: Option<AnyElement>,
-    selected: bool,
-    cx: &Context<ComposerArea>,
-) -> AnyElement {
-    let fills = ui::window_fills(cx);
-    h_flex()
-        .w_full()
-        .min_w_0()
-        .min_h(px(28.))
-        .px(px(8.))
-        .gap(px(8.))
-        .rounded(GLASS_RADIUS_SMALL)
-        .hover(move |style| style.bg(fills.hover))
-        .when(selected, |row| row.bg(fills.open))
-        .child(
-            h_flex()
-                .w(px(200.))
-                .flex_none()
-                .gap(px(6.))
-                .child(Label::new(name))
-                .child(
-                    Label::new(format!("@{role}"))
-                        .size(LabelSize::Small)
-                        .color(Color::Placeholder),
-                ),
-        )
-        .child(
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .child(picker)
-                .when(follows_main, |this| {
-                    let id = role;
-                    this.debug_selector(move || format!("omp-role-{id}-follows-main"))
-                }),
-        )
-        .children(thinking.map(|thinking| {
-            h_flex()
-                .w(px(92.))
-                .flex_none()
-                .justify_end()
-                .child(thinking)
-        }))
-        .child(eraser_slot(clear))
-        .into_any_element()
+impl ComposerArea {
+    pub(super) fn role_row(
+        &self,
+        role: &'static str,
+        name: &'static str,
+        picker: AnyElement,
+        follows_main: bool,
+        thinking: Option<AnyElement>,
+        clear: Option<AnyElement>,
+        selected: bool,
+        cx: &Context<ComposerArea>,
+    ) -> AnyElement {
+        let fills = ui::window_fills(cx);
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .min_h(px(28.))
+            .px(px(8.))
+            .gap(px(8.))
+            .rounded(GLASS_RADIUS_SMALL)
+            .hover(move |style| style.bg(fills.hover))
+            .when(selected, |row| self.panel_selected_row(row, cx))
+            .child(
+                h_flex()
+                    .w(px(200.))
+                    .flex_none()
+                    .gap(px(6.))
+                    .child(Label::new(name))
+                    .child(
+                        Label::new(format!("@{role}"))
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(picker)
+                    .when(follows_main, |this| {
+                        let id = role;
+                        this.debug_selector(move || format!("omp-role-{id}-follows-main"))
+                    }),
+            )
+            .children(thinking.map(|thinking| {
+                h_flex()
+                    .w(px(92.))
+                    .flex_none()
+                    .justify_end()
+                    .child(thinking)
+            }))
+            .child(eraser_slot(clear))
+            .into_any_element()
+    }
 }

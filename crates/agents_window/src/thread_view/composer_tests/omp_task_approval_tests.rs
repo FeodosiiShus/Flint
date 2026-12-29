@@ -103,6 +103,43 @@ fn omp_task_assert_card_text(cx: &mut VisualTestContext, title: &str, entries: &
     }
 }
 
+fn task_approval_launcher(tool_name: &str, title: &str, raw_input: Value) -> Arc<FakeLauncher> {
+    let tool_call = json!({
+        "toolCallId": "call_tool",
+        "name": tool_name,
+        "title": title,
+        "kind": "other",
+        "status": "pending",
+        "rawInput": raw_input
+    });
+    Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => {
+                let mut update = tool_call.clone();
+                update["sessionUpdate"] = "tool_call".into();
+                agent.update("session-1", update);
+                agent.ask(
+                    "ask-1",
+                    "session/request_permission",
+                    json!({
+                        "sessionId": "session-1",
+                        "toolCall": tool_call.clone(),
+                        "options": [
+                            {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
+                            {"optionId": "always", "name": "Always allow in this session", "kind": "allow_always"},
+                            {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+                        ]
+                    }),
+                );
+            }
+            _ => {}
+        }
+    }))
+}
+
 #[gpui::test]
 async fn omp_task_approval_shows_subagent_count_names_and_tasks(cx: &mut TestAppContext) {
     let app_state = init(cx);
@@ -189,5 +226,75 @@ async fn omp_task_approval_above_the_composer_lists_subagents_when_out_of_sight(
         cx,
         "omp wants to start 2 subagents",
         &["Scanner", "List the files", "Reader", "Read the readme"],
+    );
+}
+
+#[gpui::test]
+async fn omp_task_approval_leaves_other_tools_alone(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let raw_input = json!({"tasks": [
+        {"name": "Scanner", "task": "List the files"},
+        {"name": "Reader", "task": "Read the readme"},
+    ]});
+    for (harness, tool_name) in [
+        (Harness::ClaudeCode, "task"),
+        (Harness::ClaudeCode, "add_tasks"),
+        (Harness::Omp, "add_tasks"),
+    ] {
+        let launcher = task_approval_launcher(tool_name, tool_name, raw_input.clone());
+        let (view, cx) = open(harness, &launcher, &app_state, cx);
+        cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+        cx.run_until_parked();
+        if harness == Harness::Omp {
+            omp_task_ask_before_commands(&view, cx);
+        }
+        cx.simulate_input("go");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        draw(cx);
+        draw(cx);
+
+        assert_bounds(cx, "question-title");
+        assert_bounds(cx, "permission-option-0-0");
+        let text = omp_task_screen_text(cx);
+        let generic = format!("{} wants to use a tool", harness.name());
+        assert!(text.contains(&generic), "{harness:?} {tool_name}: {text}");
+        assert!(
+            !text.contains("wants to start"),
+            "{harness:?} {tool_name}: {text}"
+        );
+        assert!(!text.contains("Scanner"), "{harness:?} {tool_name}: {text}");
+        assert!(
+            !text.contains("List the files"),
+            "{harness:?} {tool_name}: {text}"
+        );
+        assert!(text.contains(tool_name), "{harness:?} {tool_name}: {text}");
+    }
+}
+
+#[gpui::test]
+async fn omp_task_approval_shows_a_single_flat_task(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = task_approval_launcher(
+        "task",
+        "Delegate",
+        json!({"agent": "explorer", "task": "Map the repository", "i": "Explore"}),
+    );
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    cx.run_until_parked();
+    omp_task_ask_before_commands(&view, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+
+    assert_bounds(cx, "question-title");
+    assert_bounds(cx, "permission-option-0-0");
+    omp_task_assert_card_text(
+        cx,
+        "omp wants to start 1 subagent",
+        &["explorer", "Map the repository"],
     );
 }

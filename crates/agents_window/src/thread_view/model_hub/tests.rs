@@ -898,9 +898,13 @@ async fn other_choosers_open_from_their_commands(cx: &mut TestAppContext) {
 
     run_command("/agents", cx);
     assert_eq!(tab(&view, cx), Some(OmpTab::Agents));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
     run_command("/extensions", cx);
     assert_eq!(tab(&view, cx), Some(OmpTab::Extensions));
     assert!(prompt_texts(&launcher).is_empty());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
 
     run_command("/effort", cx);
     draw_next_frames(cx);

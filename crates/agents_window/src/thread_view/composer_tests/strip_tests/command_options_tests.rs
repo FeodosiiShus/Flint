@@ -43,6 +43,11 @@ fn command_options_omp_launcher() -> Arc<FakeLauncher> {
                 "name": "review",
                 "description": "Review changes",
                 "input": {"hint": "focus"}
+            },
+            {
+                "name": "goal",
+                "description": "Work toward a goal",
+                "input": {"hint": "[<objective>|clear|pause|resume]"}
             }
         ]),
         json!([]),
@@ -78,7 +83,7 @@ fn command_options_visible_list(cx: &mut VisualTestContext) -> Vec<String> {
             let x1 = (bounds.x1 / scale) as f32;
             let y0 = (bounds.y0 / scale) as f32;
             let y1 = (bounds.y1 / scale) as f32;
-            if x0 < left || x1 > right || y0 < top || y1 > bottom {
+            if x1 < left || x0 > right || y1 < top || y0 > bottom {
                 continue;
             }
             if let Some(value) = node.value() {
@@ -285,5 +290,76 @@ async fn command_options_omp_memory_and_mcp_name_their_real_subcommands(cx: &mut
     assert!(
         !command_options_list_mentions_subcommand(&words),
         "the mcp options replace <subcommand>: {words:?}"
+    );
+}
+
+#[gpui::test]
+async fn command_options_enter_without_a_typed_option_sends_the_command(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = command_options_omp_launcher();
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+
+    cx.simulate_input("/extend");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "/extended-context ");
+    let words = command_options_visible_list(cx);
+    command_options_assert_tokens(&words, &["on", "off", "status"]);
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        prompts(&launcher),
+        [json!([{"type": "text", "text": "/extended-context"}])],
+        "with no option typed, enter sends the command"
+    );
+    assert_eq!(composer_text(&view, cx), "");
+
+    cx.simulate_input("/extend");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx).trim_end(), "/extended-context off");
+    assert_eq!(prompts(&launcher).len(), 1, "moving takes the option");
+
+    clear(&view, cx);
+    cx.simulate_input("/extend");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx).trim_end(), "/extended-context on");
+    assert_eq!(prompts(&launcher).len(), 1, "tab takes the option");
+}
+
+#[gpui::test]
+async fn command_options_hint_only_keeps_up_arrow_for_the_cursor(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = command_options_omp_launcher();
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+
+    cx.simulate_input("/goal first");
+    cx.simulate_keystrokes("shift-enter");
+    cx.simulate_input("second line");
+    cx.run_until_parked();
+    let words = command_options_visible_list(cx);
+    command_options_assert_tokens(&words, &["objective", "clear", "resume"]);
+
+    cx.simulate_keystrokes("up");
+    cx.simulate_input("X");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "/goal firstX\nsecond line");
+
+    cx.simulate_keystrokes("down");
+    cx.simulate_input("Y");
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "/goal firstX\nsecond lineY");
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        prompts(&launcher),
+        [json!([{"type": "text", "text": "/goal firstX\nsecond lineY"}])]
     );
 }

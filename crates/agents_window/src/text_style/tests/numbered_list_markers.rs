@@ -69,3 +69,43 @@ fn numbered_list_markers_stand_on_one_line_with_a_gap(cx: &mut TestAppContext) {
         );
     }
 }
+
+#[gpui::test]
+fn numbered_list_text_shares_one_column_across_digit_counts(cx: &mut TestAppContext) {
+    let lists = [
+        (1u64, 10u64, "First"),
+        (98u64, 110u64, "Second"),
+        (111u64, 188u64, "Third"),
+    ];
+    let mut source = String::new();
+    for (start, end, name) in lists {
+        for index in start..=end {
+            source.push_str(&format!("{index}. {name} {index}\n"));
+        }
+        source.push_str("\nA paragraph between the lists.\n\n");
+    }
+    let markdown = answer(cx, &source);
+    let cx = show_answer(markdown, cx);
+    cx.simulate_resize(size(px(900.), px(4000.)));
+    cx.run_until_parked();
+
+    let boxes = numbered_marker_text_boxes(cx);
+    for (start, end, name) in lists {
+        let first_label = format!("{name} {start}");
+        let first = boxes
+            .get(&first_label)
+            .unwrap_or_else(|| panic!("the text {first_label} is readable"));
+        for index in start + 1..=end {
+            let label = format!("{name} {index}");
+            let bounds = boxes
+                .get(&label)
+                .unwrap_or_else(|| panic!("the text {label} is readable"));
+            assert!(
+                (bounds.0 - first.0).abs() <= 0.5,
+                "{label} starts at {:.1} px instead of {:.1} px",
+                bounds.0,
+                first.0
+            );
+        }
+    }
+}

@@ -1,8 +1,9 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, Context, FocusHandle, Window};
+use gpui::{AnyElement, App, Context, FocusHandle, Styled, Window};
 use menu::{Cancel, Confirm, SelectChild, SelectNext, SelectParent, SelectPrevious};
+use theme::ActiveTheme as _;
 
 use super::super::suggestions::stepped_selection;
 use super::*;
@@ -12,14 +13,16 @@ type PanelAction = Rc<dyn Fn(&mut ComposerArea, &mut Window, &mut Context<Compos
 struct PanelEntry {
     action: PanelAction,
     active: Rc<Cell<bool>>,
+    scroll_index: Option<usize>,
 }
 
 pub(super) struct PanelState {
     focus: FocusHandle,
     focus_pending: bool,
-    selected: usize,
+    selected: Option<usize>,
     entries: RefCell<Vec<PanelEntry>>,
     cursor: Cell<usize>,
+    scroll_base: Cell<usize>,
 }
 
 impl PanelState {
@@ -27,9 +30,10 @@ impl PanelState {
         Self {
             focus: cx.focus_handle(),
             focus_pending: false,
-            selected: 0,
+            selected: None,
             entries: RefCell::new(Vec::new()),
             cursor: Cell::new(0),
+            scroll_base: Cell::new(0),
         }
     }
 }
@@ -52,13 +56,22 @@ impl ComposerArea {
     pub(super) fn panel_render_start(&self) {
         self.panel.entries.borrow_mut().clear();
         self.panel.cursor.set(0);
+        self.panel.scroll_base.set(0);
     }
 
     pub(super) fn panel_render_end(&mut self) {
         let count = self.panel.entries.borrow().len();
-        if self.panel.selected >= count {
-            self.panel.selected = 0;
+        if self
+            .panel
+            .selected
+            .is_some_and(|selected| selected >= count)
+        {
+            self.panel.selected = None;
         }
+    }
+
+    pub(crate) fn panel_scroll_base(&self, base: usize) {
+        self.panel.scroll_base.set(base);
     }
 
     pub(super) fn panel_focus_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -81,33 +94,62 @@ impl ComposerArea {
         if self.kiro_tab.is_none() && self.omp_tab.is_none() {
             self.panel.focus_pending = true;
         }
-        self.panel.selected = 0;
+        self.panel.selected = None;
     }
 
     pub(crate) fn panel_action(
         &self,
         action: impl Fn(&mut ComposerArea, &mut Window, &mut Context<ComposerArea>) + 'static,
     ) -> bool {
-        self.panel_action_shared(Rc::new(Cell::new(true)), action)
+        self.panel_push(None, Rc::new(Cell::new(true)), action)
     }
 
-    pub(crate) fn panel_action_shared(
+    pub(crate) fn panel_action_at(
         &self,
+        row: usize,
+        action: impl Fn(&mut ComposerArea, &mut Window, &mut Context<ComposerArea>) + 'static,
+    ) -> bool {
+        let scroll_index = Some(row + self.panel.scroll_base.get());
+        self.panel_push(scroll_index, Rc::new(Cell::new(true)), action)
+    }
+
+    pub(crate) fn panel_action_shared_at(
+        &self,
+        row: usize,
+        active: Rc<Cell<bool>>,
+        action: impl Fn(&mut ComposerArea, &mut Window, &mut Context<ComposerArea>) + 'static,
+    ) -> bool {
+        let scroll_index = Some(row + self.panel.scroll_base.get());
+        self.panel_push(scroll_index, active, action)
+    }
+
+    fn panel_push(
+        &self,
+        scroll_index: Option<usize>,
         active: Rc<Cell<bool>>,
         action: impl Fn(&mut ComposerArea, &mut Window, &mut Context<ComposerArea>) + 'static,
     ) -> bool {
         let index = self.panel.cursor.get();
         self.panel.cursor.set(index + 1);
         let action: PanelAction = Rc::new(action);
-        self.panel
-            .entries
-            .borrow_mut()
-            .push(PanelEntry { action, active });
-        index == self.panel.selected
+        self.panel.entries.borrow_mut().push(PanelEntry {
+            action,
+            active,
+            scroll_index,
+        });
+        self.panel.selected == Some(index)
+    }
+
+    pub(crate) fn panel_selected_row<E: Styled>(&self, row: E, cx: &App) -> E {
+        let colors = cx.theme().colors();
+        row.bg(colors.text_accent.opacity(0.14))
+            .shadow(vec![ui::keyboard_focus_ring(colors.border_focused)])
     }
 
     pub(crate) fn panel_keys(&self, panel: impl IntoElement, cx: &Context<Self>) -> AnyElement {
         div()
+            .w_full()
+            .min_h_0()
             .track_focus(&self.panel.focus)
             .key_context("menu")
             .on_action(cx.listener(Self::panel_cancel))
@@ -124,7 +166,7 @@ impl ComposerArea {
         self.kiro_tab = None;
         self.omp_tab = None;
         self.panel.focus_pending = false;
-        self.panel.selected = 0;
+        self.panel.selected = None;
         window.focus(&self.composer.focus_handle(cx), cx);
         cx.notify();
     }
@@ -135,21 +177,21 @@ impl ComposerArea {
 
     fn panel_confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         let entries = self.panel.entries.borrow();
-        let count = entries.len();
-        if count == 0 {
+        let Some(selected) = self.panel.selected else {
+            return;
+        };
+        let Some(entry) = entries.get(selected) else {
+            return;
+        };
+        if !entry.active.get() {
             return;
         }
-        let start = self.panel.selected.min(count - 1);
-        let action = (0..count).find_map(|offset| {
-            let index = (start + offset) % count;
-            entries[index]
-                .active
-                .get()
-                .then(|| entries[index].action.clone())
-        });
+        let action = entry.action.clone();
+        let active = entry.active.clone();
         drop(entries);
-        if let Some(action) = action {
-            action(self, window, cx);
+        action(self, window, cx);
+        if !active.get() {
+            self.panel.selected = None;
         }
     }
 
@@ -161,13 +203,24 @@ impl ComposerArea {
             self.panel_scroll(step, cx);
             return;
         }
-        let current = self.panel.selected.min(count - 1);
-        let next = (1..=count)
-            .map(|offset| stepped_selection(current, step * offset as isize, count))
-            .find(|index| entries[*index].active.get());
+        let next = match self.panel.selected {
+            Some(current) => {
+                let current = current.min(count - 1);
+                (1..=count)
+                    .map(|offset| stepped_selection(current, step * offset as isize, count))
+                    .find(|index| entries[*index].active.get())
+            }
+            None => (0..count)
+                .map(|offset| if step > 0 { offset } else { count - 1 - offset })
+                .find(|index| entries[*index].active.get()),
+        };
+        let scroll = next.and_then(|index| entries[index].scroll_index);
         drop(entries);
         if let Some(index) = next {
-            self.panel.selected = index;
+            self.panel.selected = Some(index);
+            if let Some(row) = scroll {
+                self.harness_panel_scroll.scroll_to_item(row);
+            }
             cx.notify();
         } else {
             self.panel_scroll(step, cx);

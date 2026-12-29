@@ -11,6 +11,7 @@ use crate::{
     thread::{
         AgentThread, NoticeKind, ThreadEntry,
         elicitation::{Elicitation, ElicitationKind, ElicitationResponse, FieldInput},
+        notice::COMPACTING_NOTICE,
     },
 };
 
@@ -35,7 +36,9 @@ fn marks(tail: &[ThreadEntry]) -> Vec<Mark> {
     for (index, entry) in tail.iter().enumerate() {
         match entry {
             ThreadEntry::User { text } => turn = Some((index, text)),
-            ThreadEntry::Notice { text, kind } => {
+            ThreadEntry::Notice { text, kind }
+                if *kind != NoticeKind::Compacting && text.as_ref() != COMPACTING_NOTICE =>
+            {
                 let known_mark = text == STOPPED || text.starts_with(QUESTION_PREFIX);
                 if let Some((start, prompt)) = turn {
                     marks.push(Mark {
@@ -57,7 +60,8 @@ fn marks(tail: &[ThreadEntry]) -> Vec<Mark> {
                     });
                 }
             }
-            ThreadEntry::Assistant { .. }
+            ThreadEntry::Notice { .. }
+            | ThreadEntry::Assistant { .. }
             | ThreadEntry::Thought { .. }
             | ThreadEntry::Tool(_)
             | ThreadEntry::TurnEnd(_)
