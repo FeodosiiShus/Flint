@@ -1,0 +1,124 @@
+# Temporary: measures variants of the test build. Removed before this pull request is merged.
+name: Measure build
+
+on:
+  pull_request:
+    types: [opened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  measure:
+    name: ${{ matrix.variant }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [base, debug0, opt0, unpacked]
+    env:
+      FEATURES: fs/test-support,project/test-support,worktree/test-support
+      PACKAGES: -p zed -p editor -p agents_window
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: setup
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-tests
+          test-environment: "true"
+      - id: main
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ steps.setup.outputs.build-paths }}
+          key: ${{ steps.setup.outputs.build-key }}
+          restore-keys: build-linux-tests-ARM64-
+      - run: script/ci-source-times restore
+      - name: Apply the variant
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          case "$VARIANT" in
+            debug0) echo "CARGO_PROFILE_DEV_DEBUG=0" >> "$GITHUB_ENV" ;;
+            unpacked) echo "CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=unpacked" >> "$GITHUB_ENV" ;;
+            opt0) sed -i '/^[a-z_]* = { opt-level = 1 }$/d' ~/.cargo/config.toml ;;
+          esac
+          cat ~/.cargo/config.toml
+          git config --global user.name "Flint CI"
+          git config --global user.email "flint-ci@users.noreply.github.com"
+      - name: Build the dependencies
+        run: cargo test --no-run --locked $PACKAGES --features "$FEATURES"
+      - name: Time a build of every workspace crate
+        run: |
+          git ls-files 'crates/*.rs' 'tooling/*.rs' | xargs touch
+          start=$SECONDS
+          cargo test --no-run --locked --timings $PACKAGES --features "$FEATURES"
+          echo "RESULT build_seconds=$((SECONDS - start))"
+          du -sh target/debug
+          ls -l target/debug/deps | awk '$5 > 100000000 {print "RESULT size", $5, $9}'
+      - name: Time the tests
+        run: |
+          start=$SECONDS
+          cargo nextest run --locked --profile ci --no-fail-fast --tests $PACKAGES --features "$FEATURES" 2>&1 | tail -40 || true
+          echo "RESULT test_seconds=$((SECONDS - start))"
+      - name: Time the linkers
+        if: matrix.variant == 'base'
+        run: |
+          sudo apt-get install -y lld mold >/dev/null
+          mkdir -p "$RUNNER_TEMP/wild" "$RUNNER_TEMP/wrapper"
+          curl --fail --location --retry 3 \
+            https://github.com/wild-linker/wild/releases/download/0.11.0/wild-linker-aarch64-unknown-linux-gnu.tar.gz |
+            tar -xz -C "$RUNNER_TEMP/wild" --strip-components=1
+          ln -s wild "$RUNNER_TEMP/wild/ld"
+          rust_lld="$("$RUSTC" --print sysroot)/lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld"
+          cat > "$RUNNER_TEMP/wrapper/cc" <<WRAPPER
+          #!/usr/bin/env bash
+          output= previous=
+          for argument in "\$@"; do
+            [[ \$previous == -o ]] && output=\$argument
+            previous=\$argument
+          done
+          if [[ \$(basename "\$output") =~ ^(flint|zed|editor|agents_window)-[0-9a-f]+$ ]]; then
+            for linker in bfd lld rust-lld mold wild; do
+              case \$linker in
+                bfd) extra=() ;;
+                lld) extra=(-fuse-ld=lld) ;;
+                rust-lld) extra=(-B$rust_lld -fuse-ld=lld) ;;
+                mold) extra=(-fuse-ld=mold) ;;
+                wild) extra=(-B$RUNNER_TEMP/wild) ;;
+              esac
+              arguments=()
+              for argument in "\$@"; do
+                [[ \$argument == "\$output" ]] && argument=$RUNNER_TEMP/linked
+                arguments+=("\$argument")
+              done
+              for run in 1 2 3; do
+                rm -f $RUNNER_TEMP/linked
+                if /usr/bin/time -f "%e %M" -o $RUNNER_TEMP/time /usr/bin/cc "\${arguments[@]}" "\${extra[@]}" >$RUNNER_TEMP/link.log 2>&1; then
+                  echo "RESULT link \$(basename "\${output%-*}") \$linker \$(cat $RUNNER_TEMP/time) \$(stat -c %s $RUNNER_TEMP/linked)" >> $RUNNER_TEMP/links
+                else
+                  echo "RESULT link \$(basename "\${output%-*}") \$linker failed: \$(tail -3 $RUNNER_TEMP/link.log)" >> $RUNNER_TEMP/links
+                  break
+                fi
+              done
+              $RUNNER_TEMP/linked --list >/dev/null 2>&1 || echo "RESULT \$linker: program does not run" >> $RUNNER_TEMP/links
+            done
+          fi
+          exec /usr/bin/cc "\$@"
+          WRAPPER
+          chmod +x "$RUNNER_TEMP/wrapper/cc"
+          touch crates/zed/src/main.rs crates/editor/src/editor.rs crates/agents_window/src/agents_window.rs
+          PATH="$RUNNER_TEMP/wrapper:$PATH" cargo test --no-run --locked -j1 $PACKAGES --features "$FEATURES"
+          cat "$RUNNER_TEMP/links"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: timings-${{ matrix.variant }}
+          path: target/cargo-timings
+          retention-days: 3
