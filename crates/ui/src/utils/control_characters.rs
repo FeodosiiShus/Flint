@@ -206,11 +206,11 @@ mod tests {
 
     #[test]
     fn test_remaps_offsets_across_several_replacements() {
-        let mut offsets = vec![0, 2, 4];
+        let mut offsets = vec![0, 2, 2, 4];
         let replaced =
             replace_control_characters_remapping_offsets("a\tb\tc", &mut offsets).unwrap();
         assert_eq!(replaced, "a␉b␉c");
-        assert_eq!(offsets, vec![0, 4, 8]);
+        assert_eq!(offsets, vec![0, 4, 4, 8]);
     }
 
     #[test]
@@ -264,8 +264,17 @@ mod tests {
             }
         }
     }
-}
 
-#[cfg(test)]
-#[path = "control_characters_deep_tests.rs"]
-mod control_characters_deep_tests;
+    #[test]
+    fn test_every_c0_control_character_has_a_picture() {
+        for code in 0x00..=0x1F {
+            let character = char::from_u32(code).unwrap();
+            let expected = if character == '\n' {
+                Some('⏎')
+            } else {
+                char::from_u32(0x2400 + code)
+            };
+            assert_eq!(printable_substitute(character), expected, "code {code:#x}");
+        }
+    }
+}

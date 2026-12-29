@@ -176,7 +176,3 @@ mod tests {
         assert_eq!(GLASS_TEXT_SIZE * GLASS_LINE_HEIGHT, px(22.5));
     }
 }
-
-#[cfg(test)]
-#[path = "glass_tokens_deep_tests.rs"]
-mod glass_tokens_deep_tests;

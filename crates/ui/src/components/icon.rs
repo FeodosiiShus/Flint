@@ -1,6 +1,4 @@
 mod decorated_icon;
-#[cfg(test)]
-mod icon_coverage_tests;
 mod icon_decoration;
 
 use std::path::{Path, PathBuf};
@@ -448,5 +446,51 @@ mod tests {
             Icon::from_path("/extensions/icon-theme/icons/json.svg").source,
             IconSource::External(_)
         ));
+    }
+
+    #[test]
+    fn a_hosting_provider_without_an_icon_of_its_own_gets_a_link() {
+        for (provider, expected) in [
+            ("Bitbucket", IconName::Bitbucket),
+            ("Chromium", IconName::Gerrit),
+            ("Codeberg", IconName::Codeberg),
+            ("Forgejo Self-Hosted", IconName::Forgejo),
+            ("GitHub", IconName::Github),
+            ("GitLab", IconName::Gitlab),
+            ("Gitea", IconName::Gitea),
+            ("SourceHut", IconName::Sourcehut),
+            ("Unknown", IconName::Link),
+            ("github", IconName::Link),
+        ] {
+            assert_eq!(git_hosting_provider_icon(provider), expected, "{provider}");
+        }
+    }
+
+    #[test]
+    fn only_a_dark_theme_takes_the_dark_variant_of_an_svg() {
+        for (path, is_light, expected) in [
+            ("images/a.svg", true, "images/a.svg"),
+            ("images/a.svg", false, "images/a_dark.svg"),
+            ("images/a.png", false, "images/a.png"),
+            ("images/a.SVG", false, "images/a.SVG"),
+            ("images/a.svg.svg", false, "images/a.svg_dark.svg"),
+        ] {
+            let path = SharedString::from(path);
+            assert_eq!(
+                themed_embedded_image_path(&path, is_light),
+                expected,
+                "{path}, light: {is_light}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_outside_the_bundled_folders_is_an_external_icon() {
+        let source = |path: &'static str| Icon::from_path(path).source;
+        assert!(matches!(source("icons/a.svg"), IconSource::Embedded(_)));
+        assert!(matches!(source("images/a.svg"), IconSource::EmbeddedImage(_)));
+        for path in ["/extensions/a.svg", "assets/icons/a.svg", "icons", "images"] {
+            assert!(matches!(source(path), IconSource::External(_)), "{path}");
+        }
     }
 }

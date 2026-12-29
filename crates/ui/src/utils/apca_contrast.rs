@@ -476,4 +476,25 @@ mod tests {
             new_contrast
         );
     }
+
+    #[test]
+    fn a_minimum_contrast_is_reached_without_changing_hue_or_alpha() {
+        for (foreground, background) in [
+            (hsla(0.6, 0.8, 0.6, 0.5), hsla(0.0, 0.0, 0.95, 1.0)),
+            (hsla(0.1, 0.7, 0.4, 0.8), hsla(0.0, 0.0, 0.05, 1.0)),
+        ] {
+            let adjusted = ensure_minimum_contrast(foreground, background, 60.0);
+            assert!(
+                apca_contrast(adjusted, background).abs() >= 60.0,
+                "{adjusted:?} on {background:?}"
+            );
+            assert_eq!((adjusted.h, adjusted.a), (foreground.h, foreground.a));
+            for off in [0.0, -5.0] {
+                assert_eq!(
+                    ensure_minimum_contrast(foreground, background, off),
+                    foreground
+                );
+            }
+        }
+    }
 }

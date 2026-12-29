@@ -393,4 +393,50 @@ mod tests {
         );
         assert_eq!(distance_string(61, true, false, false), "1 minute");
     }
+
+    #[test]
+    fn test_format_distance_string_at_the_limits_of_each_unit() {
+        // (seconds in the past, include seconds, hide prefix, text)
+        for (distance, include_seconds, hide_prefix, expected) in [
+            (29, false, false, "less than a minute"),
+            (30, false, false, "1 minute"),
+            (29, false, true, "a minute"),
+            (120, false, false, "2 minutes"),
+            (2_699, false, false, "44 minutes"),
+            (2_700, false, false, "about 1 hour"),
+            (2_700, false, true, "1 hour"),
+            (7_200, false, true, "2 hours"),
+            (86_399, false, false, "about 23 hours"),
+            (86_400, false, false, "1 day"),
+            (172_800, false, false, "2 days"),
+            (2_591_999, false, false, "29 days"),
+            (2_592_000, false, true, "1 month"),
+            (5_184_000, false, true, "2 months"),
+            (7_776_000, false, false, "3 months"),
+            (31_539_999, false, false, "12 months"),
+            (31_540_000, false, true, "1 year"),
+            (39_425_000, false, true, "1 year"),
+            (55_195_000, false, true, "2 years"),
+            (63_080_000, false, false, "about 2 years"),
+            (63_080_000, false, true, "2 years"),
+            (100_000_000, false, false, "about 3 years"),
+            (4, true, false, "less than 5 seconds"),
+            (5, true, false, "less than 10 seconds"),
+            (3, true, true, "5 seconds"),
+            (7, true, true, "10 seconds"),
+            (15, true, true, "20 seconds"),
+            (20, true, false, "half a minute"),
+            (40, true, false, "less than a minute"),
+            (50, true, true, "a minute"),
+            (89, true, false, "1 minute"),
+        ] {
+            assert_eq!(
+                distance_string(distance, include_seconds, false, hide_prefix),
+                expected,
+                "{distance} s, seconds: {include_seconds}, hide prefix: {hide_prefix}"
+            );
+        }
+        assert_eq!(distance_string(86_400, false, true, false), "1 day ago");
+        assert_eq!(distance_string(-86_400, false, true, false), "1 day from now");
+    }
 }

@@ -67,4 +67,14 @@ mod tests {
         let red = hsla(0.0, 1.0, 0.5, 1.0);
         assert!((calculate_contrast_ratio(red, red) - 1.0).abs() < 0.01);
     }
+
+    #[test]
+    fn each_color_channel_has_its_own_weight_and_alpha_is_ignored() {
+        for (hex, expected) in [(0xff0000, 3.998), (0x00ff00, 1.372), (0x0000ff, 8.592)] {
+            let color = gpui::Hsla::from(gpui::rgb(hex));
+            let white = hsla(0.0, 0.0, 1.0, 0.2);
+            let ratio = calculate_contrast_ratio(white, color);
+            assert!((ratio - expected).abs() < 0.05, "white on {hex:06x}: {ratio}");
+        }
+    }
 }

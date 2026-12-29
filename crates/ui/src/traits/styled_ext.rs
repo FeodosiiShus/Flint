@@ -201,8 +201,8 @@ pub trait StyledSurface: Styled + InteractiveElement + Sized {
 }
 
 #[cfg(test)]
-#[path = "styled_ext_deep_tests.rs"]
-mod styled_ext_deep_tests;
+#[path = "styled_ext_tests.rs"]
+mod styled_ext_tests;
 
 impl<E: Styled + InteractiveElement> StyledSurface for E {}
 
