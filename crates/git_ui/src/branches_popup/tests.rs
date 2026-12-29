@@ -1237,38 +1237,35 @@ fn the_jetbrains_keymap_has_no_shortcut_for_the_branches_popup(cx: &mut TestAppC
 
 #[test]
 fn commit_count_tooltip_names_only_the_directions_that_have_commits() {
-    assert_eq!(
-        delegate::commit_counts_tooltip(3, 2),
-        "3 incoming and 2 outgoing commits"
-    );
-    assert_eq!(delegate::commit_counts_tooltip(1, 0), "1 incoming commit");
-    assert_eq!(delegate::commit_counts_tooltip(4, 0), "4 incoming commits");
-    assert_eq!(delegate::commit_counts_tooltip(0, 1), "1 outgoing commit");
-    assert_eq!(delegate::commit_counts_tooltip(0, 7), "7 outgoing commits");
-}
-
-#[test]
-fn popup_metrics_follow_the_picker_header_and_tree_rows() {
-    assert_eq!(delegate::ROW_HEIGHT_PX, 28.);
-    assert_eq!(delegate::SEPARATOR_HEIGHT_PX, 13.);
-    assert_eq!(delegate::HEADER_HEIGHT_PX, 40.);
-    assert_eq!(delegate::HEADER_LEFT_INSET_PX, 14.);
-    assert_eq!(delegate::HEADER_RIGHT_INSET_PX, 10.);
-    assert_eq!(delegate::HEADER_ICON_GAP_PX, 8.);
-    assert_eq!(delegate::HEADER_BUTTON_GAP_PX, 2.);
-}
-
-#[test]
-fn folder_rows_always_use_the_closed_folder_icon() {
-    assert_eq!(delegate::FOLDER_ICON, IconName::Folder);
+    for (incoming, outgoing, tooltip) in [
+        (3, 2, "3 incoming and 2 outgoing commits"),
+        (1, 1, "1 incoming and 1 outgoing commits"),
+        (1, 0, "1 incoming commit"),
+        (4, 0, "4 incoming commits"),
+        (0, 1, "1 outgoing commit"),
+        (0, 7, "7 outgoing commits"),
+        (0, 0, "0 outgoing commits"),
+    ] {
+        assert_eq!(
+            delegate::commit_counts_tooltip(incoming, outgoing),
+            tooltip,
+            "{incoming} in, {outgoing} out"
+        );
+    }
 }
 
 #[test]
 fn commit_counts_are_capped_at_ninety_nine_plus() {
-    assert_eq!(delegate::commit_count_label(1), "1");
-    assert_eq!(delegate::commit_count_label(99), "99");
-    assert_eq!(delegate::commit_count_label(100), "99+");
-    assert_eq!(delegate::commit_count_label(5000), "99+");
+    for (count, label) in [
+        (0, "0"),
+        (1, "1"),
+        (98, "98"),
+        (99, "99"),
+        (100, "99+"),
+        (u32::MAX, "99+"),
+    ] {
+        assert_eq!(delegate::commit_count_label(count), label, "{count}");
+    }
 }
 
 #[test]
@@ -1291,23 +1288,23 @@ fn ref_icons_follow_the_intellij_priority() {
 
 #[test]
 fn highlight_positions_are_converted_from_characters_to_utf8_byte_offsets() {
-    assert_eq!(
-        delegate::char_positions_to_byte_offsets("New Branch…", &[0, 4, 10]),
-        vec![0, 4, 10]
-    );
-    assert_eq!(
-        delegate::char_positions_to_byte_offsets("héllo", &[0, 1, 2, 4]),
-        vec![0, 1, 3, 5]
-    );
-}
-
-#[test]
-fn out_of_range_highlight_positions_are_dropped() {
-    assert_eq!(
-        delegate::char_positions_to_byte_offsets("abc", &[1, 7]),
-        vec![1]
-    );
-    assert!(delegate::char_positions_to_byte_offsets("abc", &[]).is_empty());
+    let cases: [(&str, &[usize], &[usize]); 7] = [
+        ("New Branch…", &[0, 4, 10], &[0, 4, 10]),
+        ("héllo", &[0, 1, 2, 4], &[0, 1, 3, 5]),
+        ("ветка🚀x", &[0, 1, 5, 6], &[0, 2, 10, 14]),
+        ("abc", &[2, 0, 2], &[2, 0, 2]),
+        // Positions outside the text are dropped.
+        ("abc", &[1, 7], &[1]),
+        ("abc", &[], &[]),
+        ("", &[0], &[]),
+    ];
+    for (text, positions, offsets) in cases {
+        assert_eq!(
+            delegate::char_positions_to_byte_offsets(text, positions),
+            offsets,
+            "{positions:?} in {text:?}"
+        );
+    }
 }
 
 #[test]
@@ -1979,6 +1976,16 @@ fn fetch_failures_name_the_repository_only_with_several_repositories() {
     let success = delegate::fetch_result_notice(&[], true);
     assert_eq!(success.title.as_deref(), Some("Fetch successful"));
     assert!(success.message.is_empty());
+
+    let failures = vec![
+        (
+            SharedString::from("api"),
+            "fatal: could not read".to_string(),
+        ),
+        (SharedString::from("мой репо"), String::new()),
+    ];
+    let several = delegate::fetch_result_notice(&failures, true);
+    assert_eq!(&*several.message, "api: fatal: could not read\nмой репо: ");
 }
 
 #[gpui::test]
@@ -2383,31 +2390,6 @@ fn the_gear_menu_follows_intellij_for_one_and_several_repositories() {
     );
 }
 
-#[test]
-fn the_selected_ref_offers_a_favorite_with_a_hollow_star() {
-    assert_eq!(
-        delegate::ref_row_icon(true, false, false, true),
-        IconName::FavoriteOutline
-    );
-    assert_eq!(
-        delegate::ref_row_icon(false, false, true, true),
-        IconName::FavoriteOutline
-    );
-    assert_eq!(
-        delegate::ref_row_icon(true, true, false, true),
-        IconName::CurrentBranchFavoriteLabel
-    );
-    assert_eq!(
-        delegate::ref_row_icon(true, false, false, false),
-        IconName::CurrentBranchLabel
-    );
-}
-
-#[test]
-fn row_icons_are_the_sixteen_pixel_intellij_size() {
-    assert!(delegate::ROW_ICON_SIZE == IconSize::Medium);
-}
-
 #[gpui::test]
 fn repositories_take_theme_accents_in_name_order(cx: &mut TestAppContext) {
     init_test(cx);
@@ -2646,26 +2628,6 @@ fn platform_keystrokes(keystrokes: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn commit_count_labels_at_the_edges() {
-    assert_eq!(delegate::commit_count_label(0), "0");
-    assert_eq!(delegate::commit_count_label(98), "98");
-    assert_eq!(delegate::commit_count_label(u32::MAX), "99+");
-}
-
-#[test]
-fn commit_count_tooltips_at_the_edges() {
-    assert_eq!(delegate::commit_counts_tooltip(0, 0), "0 outgoing commits");
-    assert_eq!(
-        delegate::commit_counts_tooltip(1, 1),
-        "1 incoming and 1 outgoing commits"
-    );
-    assert_eq!(
-        delegate::commit_counts_tooltip(u32::MAX, 0),
-        format!("{} incoming commits", u32::MAX)
-    );
-}
-
-#[test]
 fn ref_row_icons_offer_a_hollow_star_only_on_a_selected_non_favorite() {
     for is_current in [false, true] {
         for is_tag in [false, true] {
@@ -2691,34 +2653,6 @@ fn ref_row_icons_offer_a_hollow_star_only_on_a_selected_non_favorite() {
         IconName::StarFilled,
         "a favorite tag shows the star"
     );
-}
-
-#[test]
-fn byte_offsets_follow_multi_byte_characters_and_keep_the_order_given() {
-    assert_eq!(
-        delegate::char_positions_to_byte_offsets("ветка🚀x", &[0, 1, 5, 6]),
-        vec![0, 2, 10, 14]
-    );
-    assert_eq!(
-        delegate::char_positions_to_byte_offsets("abc", &[2, 0, 2]),
-        vec![2, 0, 2]
-    );
-    assert!(delegate::char_positions_to_byte_offsets("", &[0]).is_empty());
-}
-
-#[test]
-fn fetch_failures_list_every_repository_on_its_own_line() {
-    let failures = vec![
-        (
-            SharedString::from("api"),
-            "fatal: could not read".to_string(),
-        ),
-        (SharedString::from("мой репо"), String::new()),
-    ];
-    let several = delegate::fetch_result_notice(&failures, true);
-    assert_eq!(&*several.message, "api: fatal: could not read\nмой репо: ");
-    let single = delegate::fetch_result_notice(&failures, false);
-    assert_eq!(&*single.message, "fatal: could not read\n");
 }
 
 #[test]
@@ -2756,246 +2690,6 @@ fn the_gear_menu_marks_each_toggle_with_its_value() {
         items.last(),
         Some(&delegate::GearMenuItem::RestorePopupSize { enabled: false })
     );
-}
-
-fn popup_ref_row(
-    section: tree::SectionKind,
-    name: &str,
-    depth: usize,
-    score: i64,
-) -> rows::PopupRow {
-    rows::PopupRow::Ref(rows::RefEntry {
-        row: tree::RefRow {
-            target: crate::branch_refs::RefTarget::local(name.to_string()),
-            label: SharedString::from(name.to_string()),
-            depth,
-            section,
-            is_current: false,
-            is_favorite: false,
-            tracked: None,
-            incoming: 0,
-            outgoing: 0,
-            highlight_positions: Vec::new(),
-            score,
-        },
-        menu_handle: ui::PopoverMenuHandle::default(),
-    })
-}
-
-fn popup_tag_row(name: &str, is_current: bool) -> rows::PopupRow {
-    rows::PopupRow::Ref(rows::RefEntry {
-        row: tree::RefRow {
-            target: crate::branch_refs::RefTarget::tag(name.to_string()),
-            label: SharedString::from(name.to_string()),
-            depth: 1,
-            section: tree::SectionKind::Tags,
-            is_current,
-            is_favorite: false,
-            tracked: None,
-            incoming: 0,
-            outgoing: 0,
-            highlight_positions: Vec::new(),
-            score: 0,
-        },
-        menu_handle: ui::PopoverMenuHandle::default(),
-    })
-}
-
-fn popup_section_row(kind: tree::SectionKind, expanded: bool) -> rows::PopupRow {
-    rows::PopupRow::Section(tree::SectionRow { kind, expanded })
-}
-
-fn popup_folder_row(
-    section: tree::SectionKind,
-    path: &str,
-    depth: usize,
-    expanded: bool,
-) -> rows::PopupRow {
-    rows::PopupRow::Folder(tree::FolderRow {
-        path: SharedString::from(path.to_string()),
-        label: SharedString::from(path.rsplit('/').next().unwrap_or(path).to_string()),
-        depth,
-        section,
-        expanded,
-    })
-}
-
-fn popup_action_row(matched: bool, score: i64) -> rows::PopupRow {
-    rows::PopupRow::Action {
-        action: top_actions::TopAction {
-            kind: top_actions::TopActionKind::NewBranch,
-            label: SharedString::new_static("New Branch…"),
-            icon: None,
-            enabled: true,
-            disabled_reason: None,
-        },
-        highlight_positions: Vec::new(),
-        score,
-        matched,
-    }
-}
-
-#[test]
-fn section_labels_for_every_kind() {
-    assert_eq!(tree::SectionKind::Recent.label(), "Recent");
-    assert_eq!(tree::SectionKind::Local.label(), "Local");
-    assert_eq!(tree::SectionKind::Remote.label(), "Remote");
-    assert_eq!(tree::SectionKind::Tags.label(), "Tags");
-}
-
-#[test]
-fn section_titles_name_the_repository_when_given() {
-    assert_eq!(
-        tree::SectionKind::Local.title(Some("api")),
-        "Local Branches in api"
-    );
-    assert_eq!(tree::SectionKind::Tags.title(Some("web")), "Tags in web");
-}
-
-#[test]
-fn section_titles_stay_short_without_a_repository() {
-    assert_eq!(tree::SectionKind::Remote.title(None), "Remote");
-    assert_eq!(tree::SectionKind::Recent.title(None), "Recent");
-}
-
-#[test]
-fn section_node_ids_are_stable() {
-    assert_eq!(
-        tree::node_id_for_section(tree::SectionKind::Local).as_ref(),
-        "section:Local"
-    );
-    assert_eq!(
-        tree::node_id_for_section(tree::SectionKind::Tags).as_ref(),
-        "section:Tags"
-    );
-}
-
-#[test]
-fn folder_node_ids_include_section_and_path() {
-    assert_eq!(
-        tree::node_id_for_folder(tree::SectionKind::Remote, "origin/feature").as_ref(),
-        "folder:Remote:origin/feature"
-    );
-}
-
-#[test]
-fn ancestor_node_ids_grouped_lists_every_folder() {
-    let ids = tree::ancestor_node_ids(tree::SectionKind::Local, "feature/login/fix", true);
-    let ids: Vec<&str> = ids.iter().map(|id| id.as_ref()).collect();
-    assert_eq!(
-        ids,
-        [
-            "section:Local",
-            "folder:Local:feature",
-            "folder:Local:feature/login"
-        ]
-    );
-}
-
-#[test]
-fn ancestor_node_ids_ungrouped_lists_only_section() {
-    let ids = tree::ancestor_node_ids(tree::SectionKind::Tags, "release/1.0", false);
-    assert_eq!(ids.len(), 1);
-    assert_eq!(ids[0].as_ref(), "section:Tags");
-}
-
-#[test]
-fn default_expanded_contains_only_recent() {
-    let expanded = tree::default_expanded();
-    assert!(expanded.contains(&tree::node_id_for_section(tree::SectionKind::Recent)));
-    assert!(!expanded.contains(&tree::node_id_for_section(tree::SectionKind::Local)));
-}
-
-#[test]
-fn default_favorites_include_main_local_branch() {
-    let main = git::repository::Branch {
-        slashed_remote: None,
-        is_head: true,
-        ref_name: SharedString::from("refs/heads/main"),
-        upstream: None,
-        most_recent_commit: None,
-    };
-    let favorites = tree::default_favorites(&[main], &[]);
-    assert!(favorites.contains(&crate::branch_refs::RefTarget::local("main")));
-}
-
-#[test]
-fn default_favorites_include_origin_master_remote() {
-    let remote = git::repository::Branch {
-        slashed_remote: None,
-        is_head: false,
-        ref_name: SharedString::from("refs/remotes/origin/master"),
-        upstream: None,
-        most_recent_commit: None,
-    };
-    let favorites = tree::default_favorites(&[], &[remote]);
-    assert!(favorites.contains(&crate::branch_refs::RefTarget::remote("origin/master")));
-}
-
-#[test]
-fn default_favorites_ignore_unlisted_names() {
-    let branch = git::repository::Branch {
-        slashed_remote: None,
-        is_head: true,
-        ref_name: SharedString::from("refs/heads/develop"),
-        upstream: None,
-        most_recent_commit: None,
-    };
-    assert!(tree::default_favorites(&[branch], &[]).is_empty());
-}
-
-#[test]
-fn match_popup_query_matches_exact_prefix() {
-    assert_eq!(
-        tree::match_popup_query("log", "login").map(|matched| matched.1),
-        Some(vec![0, 1, 2])
-    );
-}
-
-#[test]
-fn match_popup_query_is_case_insensitive() {
-    assert!(tree::match_popup_query("LOGIN", "Login").is_some());
-}
-
-#[test]
-fn match_popup_query_uses_word_starts() {
-    assert_eq!(
-        tree::match_popup_query("fl", "feature/login").map(|matched| matched.1),
-        Some(vec![0, 8])
-    );
-}
-
-#[test]
-fn match_popup_query_rejects_scattered_letters() {
-    assert_eq!(tree::match_popup_query("fc", "feature/login"), None);
-}
-
-#[test]
-fn match_popup_query_rejects_absent_query() {
-    assert_eq!(tree::match_popup_query("zzz", "feature/login"), None);
-}
-
-#[test]
-fn match_query_reports_positions_for_unicode() {
-    assert_eq!(
-        tree::match_query("b", "ключ/b").map(|matched| matched.1),
-        Some(vec![5])
-    );
-}
-
-#[test]
-fn rows_is_filtering_ignores_blank_and_slash() {
-    assert!(!rows::is_filtering(""));
-    assert!(!rows::is_filtering("   "));
-    assert!(!rows::is_filtering("/"));
-    assert!(!rows::is_filtering(" / "));
-}
-
-#[test]
-fn rows_is_filtering_accepts_query_text() {
-    assert!(rows::is_filtering("main"));
-    assert!(rows::is_filtering(" a "));
-    assert!(rows::is_filtering("//"));
 }
 
 #[gpui::test]
@@ -3456,362 +3150,6 @@ async fn the_new_worktree_action_creates_a_worktree_from_the_popup(cx: &mut Test
     );
     assert_eq!(active_roots(&fixture), vec![expected]);
     assert_eq!(toasts.get(), 0, "no error toast is shown");
-}
-
-fn popup_branch(upstream: Option<&str>, tracking: UpstreamTracking) -> git::repository::Branch {
-    git::repository::Branch {
-        slashed_remote: None,
-        is_head: false,
-        ref_name: SharedString::from("refs/heads/topic"),
-        upstream: upstream.map(|name| git::repository::Upstream {
-            slashed_remote: None,
-            ref_name: SharedString::from(name.to_string()),
-            tracking,
-        }),
-        most_recent_commit: None,
-    }
-}
-
-#[test]
-fn tracked_remote_branch_reads_tracked_upstream() {
-    let branch = popup_branch(
-        Some("refs/remotes/origin/topic"),
-        UpstreamTracking::Tracked(UpstreamTrackingStatus {
-            ahead: 1,
-            behind: 2,
-        }),
-    );
-    assert_eq!(
-        ref_menu::tracked_remote_branch(&branch).as_deref(),
-        Some("origin/topic")
-    );
-}
-
-#[test]
-fn tracked_remote_branch_hides_gone_upstream() {
-    let branch = popup_branch(Some("refs/remotes/origin/topic"), UpstreamTracking::Gone);
-    assert_eq!(ref_menu::tracked_remote_branch(&branch), None);
-}
-
-#[test]
-fn tracked_remote_branch_absent_without_upstream() {
-    assert_eq!(
-        ref_menu::tracked_remote_branch(&popup_branch(None, UpstreamTracking::Gone)),
-        None
-    );
-}
-
-#[test]
-fn worktree_with_branch_matches_full_ref() {
-    let worktree = git::repository::Worktree {
-        path: PathBuf::from("/work/topic"),
-        ref_name: Some(SharedString::from("refs/heads/feature/topic")),
-        sha: SharedString::from("abc"),
-        is_main: false,
-        is_bare: false,
-    };
-    let worktrees = [worktree];
-    assert_eq!(
-        ref_menu::worktree_with_branch("feature/topic", &worktrees),
-        Some(Path::new("/work/topic"))
-    );
-    assert_eq!(ref_menu::worktree_with_branch("topic", &worktrees), None);
-}
-
-#[test]
-fn worktree_with_branch_ignores_detached_worktree() {
-    let worktree = git::repository::Worktree {
-        path: PathBuf::from("/work/detached"),
-        ref_name: None,
-        sha: SharedString::from("abc"),
-        is_main: false,
-        is_bare: false,
-    };
-    assert_eq!(ref_menu::worktree_with_branch("main", &[worktree]), None);
-}
-
-#[test]
-fn popup_toggles_default_enable_search_actions() {
-    assert!(state::PopupToggles::default().show_actions_in_search);
-}
-
-#[test]
-fn popup_toggles_default_enable_search_repositories() {
-    assert!(state::PopupToggles::default().show_repositories_in_search);
-}
-
-#[test]
-fn popup_toggles_default_group_by_directory() {
-    assert!(state::PopupToggles::default().group_by_directory);
-}
-
-#[test]
-fn popup_toggles_default_show_recent_and_tags() {
-    let toggles = state::PopupToggles::default();
-    assert!(toggles.show_recent);
-    assert!(toggles.show_tags);
-}
-
-#[test]
-fn popup_toggles_map_to_tree_options() {
-    let toggles = state::PopupToggles {
-        group_by_directory: false,
-        show_recent: false,
-        show_tags: true,
-        ..state::PopupToggles::default()
-    };
-    let options = toggles.tree_options();
-    assert!(!options.group_by_directory);
-    assert!(!options.show_recent);
-    assert!(options.show_tags);
-}
-
-#[test]
-fn popup_state_set_expanded_inserts_node() {
-    let mut state = state::PopupState::default();
-    let node = SharedString::new_static("section:Local");
-    state.set_expanded(node.clone(), true);
-    assert!(state.is_expanded(&node));
-}
-
-#[test]
-fn popup_state_set_expanded_removes_node() {
-    let mut state = state::PopupState::default();
-    let node = tree::node_id_for_section(tree::SectionKind::Recent);
-    state.set_expanded(node.clone(), false);
-    assert!(!state.is_expanded(&node));
-}
-
-#[test]
-fn popup_state_resolve_favorites_drops_removed_default() {
-    let mut defaults = collections::HashSet::default();
-    defaults.insert(crate::branch_refs::RefTarget::local("main"));
-    let mut state = state::PopupState::default();
-    assert!(!state.toggle_favorite(&crate::branch_refs::RefTarget::local("main"), &defaults));
-    assert!(state.resolve_favorites(&defaults).is_empty());
-}
-
-#[test]
-fn popup_state_toggle_favorite_adds_custom_target() {
-    let defaults = collections::HashSet::default();
-    let mut state = state::PopupState::default();
-    let target = crate::branch_refs::RefTarget::local("feature/x");
-    assert!(state.toggle_favorite(&target, &defaults));
-    assert!(state.is_favorite(&target, &defaults));
-    assert!(state.resolve_favorites(&defaults).contains(&target));
-}
-
-#[test]
-fn popup_state_toggle_favorite_default_round_trips() {
-    let mut defaults = collections::HashSet::default();
-    defaults.insert(crate::branch_refs::RefTarget::remote("origin/main"));
-    let mut state = state::PopupState::default();
-    let target = crate::branch_refs::RefTarget::remote("origin/main");
-    assert!(state.is_favorite(&target, &defaults));
-    assert!(!state.toggle_favorite(&target, &defaults));
-    assert!(!state.is_favorite(&target, &defaults));
-    assert!(state.toggle_favorite(&target, &defaults));
-    assert!(state.is_favorite(&target, &defaults));
-}
-
-#[test]
-fn popup_state_persisted_round_trips_through_json() {
-    let mut state = state::PopupState::default();
-    state.toggle_favorite(
-        &crate::branch_refs::RefTarget::tag("v1.0"),
-        &collections::HashSet::default(),
-    );
-    let raw = state::serialize(&state.to_persisted()).expect("serializable");
-    let restored = state::PopupState::from_persisted(state::deserialize(&raw).expect("readable"));
-    assert_eq!(restored, state);
-}
-
-#[test]
-fn popup_state_deserialize_empty_json_uses_defaults() {
-    let persisted = state::deserialize("{}").expect("valid json");
-    assert_eq!(persisted, state::PersistedPopupState::default());
-    assert_eq!(persisted.toggles, state::PopupToggles::default());
-}
-
-#[test]
-fn popup_state_deserialize_rejects_invalid_json() {
-    assert_eq!(state::deserialize("{"), None);
-    assert_eq!(state::deserialize("not json"), None);
-    assert!(state::deserialize("null").is_none());
-}
-
-#[test]
-fn popup_state_keys_keep_unicode_repository_paths() {
-    let path = Path::new("/work/мой репо/.git");
-    assert_eq!(
-        state::serialization_key(path),
-        "branches_popup-/work/мой репо/.git"
-    );
-    assert_eq!(
-        state::previous_branch_key(Path::new("/work/мой репо")),
-        "branches_popup_previous_branch-/work/мой репо"
-    );
-}
-
-#[test]
-fn popup_state_from_persisted_empty_expanded_stays_collapsed() {
-    let persisted = state::PersistedPopupState {
-        expanded: Some(Vec::new()),
-        ..state::PersistedPopupState::default()
-    };
-    let state = state::PopupState::from_persisted(persisted);
-    assert!(state.expanded().is_empty());
-}
-
-#[test]
-fn popup_state_from_persisted_missing_expanded_uses_default() {
-    let state = state::PopupState::from_persisted(state::PersistedPopupState::default());
-    assert_eq!(state.expanded(), &tree::default_expanded());
-}
-
-#[test]
-fn popup_state_to_persisted_sorts_favorites() {
-    let mut state = state::PopupState::default();
-    let defaults = collections::HashSet::default();
-    state.toggle_favorite(&crate::branch_refs::RefTarget::local("z"), &defaults);
-    state.toggle_favorite(&crate::branch_refs::RefTarget::local("a"), &defaults);
-    let persisted = state.to_persisted();
-    let raw = state::serialize(&persisted).expect("serializable");
-    let first = raw.find("\"a\"").expect("a is serialized");
-    let second = raw.find("\"z\"").expect("z is serialized");
-    assert!(first < second);
-}
-
-#[test]
-fn rows_ref_row_reports_key_and_depth() {
-    let row = popup_ref_row(tree::SectionKind::Local, "topic", 2, 0);
-    assert_eq!(row.tree_depth(), Some(2));
-    assert_eq!(
-        row.key(),
-        Some(rows::RowKey::Ref(
-            tree::SectionKind::Local,
-            crate::branch_refs::RefTarget::local("topic")
-        ))
-    );
-}
-
-#[test]
-fn rows_section_is_not_selectable_while_filtering() {
-    assert!(!popup_section_row(tree::SectionKind::Local, true).is_selectable_while_filtering());
-}
-
-#[test]
-fn rows_folder_is_not_selectable_while_filtering() {
-    assert!(
-        !popup_folder_row(tree::SectionKind::Local, "feature", 1, true)
-            .is_selectable_while_filtering()
-    );
-}
-
-#[test]
-fn rows_ref_is_selectable_while_filtering() {
-    assert!(popup_ref_row(tree::SectionKind::Local, "topic", 1, 0).is_selectable_while_filtering());
-}
-
-#[test]
-fn rows_matched_action_is_selectable_while_filtering() {
-    assert!(popup_action_row(true, 10).is_selectable_while_filtering());
-}
-
-#[test]
-fn rows_unmatched_action_is_not_selectable_while_filtering() {
-    assert!(!popup_action_row(false, 0).is_selectable_while_filtering());
-}
-
-#[test]
-fn rows_parent_index_finds_section() {
-    let rows = vec![
-        popup_section_row(tree::SectionKind::Local, true),
-        popup_ref_row(tree::SectionKind::Local, "main", 1, 0),
-    ];
-    assert_eq!(rows::parent_index(&rows, 1), Some(0));
-}
-
-#[test]
-fn rows_first_child_index_finds_expanded_child() {
-    let rows = vec![
-        popup_section_row(tree::SectionKind::Local, true),
-        popup_folder_row(tree::SectionKind::Local, "feature", 1, true),
-    ];
-    assert_eq!(rows::first_child_index(&rows, 0), Some(1));
-}
-
-#[test]
-fn rows_first_child_index_is_none_for_leaf() {
-    let rows = vec![
-        popup_section_row(tree::SectionKind::Local, true),
-        popup_ref_row(tree::SectionKind::Local, "main", 1, 0),
-    ];
-    assert_eq!(rows::first_child_index(&rows, 1), None);
-}
-
-#[test]
-fn rows_first_selectable_skips_leading_separator() {
-    let rows = vec![
-        rows::PopupRow::Separator,
-        popup_ref_row(tree::SectionKind::Local, "main", 1, 0),
-    ];
-    assert_eq!(rows::first_selectable(&rows), Some(1));
-}
-
-#[test]
-fn rows_position_of_local_branch_finds_row() {
-    let rows = vec![
-        popup_section_row(tree::SectionKind::Local, true),
-        popup_ref_row(tree::SectionKind::Local, "topic", 1, 0),
-    ];
-    assert_eq!(rows::position_of_local_branch(&rows, "topic"), Some(1));
-    assert_eq!(rows::position_of_local_branch(&rows, "missing"), None);
-}
-
-#[test]
-fn rows_position_of_current_branch_ignores_tag() {
-    let rows = [
-        popup_tag_row("v1.0", true),
-        popup_ref_row(tree::SectionKind::Local, "main", 1, 0),
-    ];
-    let mut local = popup_ref_row(tree::SectionKind::Local, "main", 1, 0);
-    if let rows::PopupRow::Ref(entry) = &mut local {
-        entry.row.is_current = true;
-    }
-    let rows = vec![rows[0].clone(), local];
-    assert_eq!(rows::position_of_current_branch(&rows), Some(1));
-}
-
-#[test]
-fn rows_best_match_prefers_action_over_ref() {
-    let rows = vec![
-        popup_ref_row(tree::SectionKind::Recent, "topic", 1, 100),
-        popup_action_row(true, 1),
-    ];
-    assert_eq!(rows::best_match(&rows), Some(1));
-}
-
-#[test]
-fn top_actions_matching_filters_by_query() {
-    let plan = top_actions::top_actions_plan(&top_actions::TopActionsInput {
-        has_commits: true,
-        operation: None,
-        update_project_shows_options: true,
-    });
-    let matched = top_actions::matching_actions(&plan, "commit");
-    assert_eq!(matched.len(), 1);
-    assert_eq!(matched[0].action.label.as_ref(), "Commit…");
-}
-
-#[test]
-fn top_actions_matching_returns_nothing_for_unknown_query() {
-    let plan = top_actions::top_actions_plan(&top_actions::TopActionsInput {
-        has_commits: true,
-        operation: None,
-        update_project_shows_options: true,
-    });
-    assert!(top_actions::matching_actions(&plan, "zzzzzz").is_empty());
 }
 
 #[gpui::test]

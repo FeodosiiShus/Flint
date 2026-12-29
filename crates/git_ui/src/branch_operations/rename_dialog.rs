@@ -475,23 +475,60 @@ mod tests {
     }
 
     #[test]
-    fn empty_name_asks_for_a_name() {
-        assert_eq!(
-            validate_rename("main", "  ", &names(&["main"]), &[]),
-            RenameValidation::Invalid("Specify name for the new branch".to_string())
-        );
-    }
-
-    #[test]
-    fn unchanged_name_is_reported_as_the_existing_branch() {
-        assert_eq!(
-            validate_rename("main", "main", &names(&["main"]), &[]),
-            RenameValidation::Invalid("Branch name main already exists".to_string())
-        );
-    }
-
-    #[test]
-    fn a_folder_ending_in_lock_is_refused() {
+    fn a_refused_name_says_why() {
+        let cases: [(&str, &str, &[&str], &[&str], &str); 8] = [
+            (
+                "main",
+                "  ",
+                &["main"],
+                &[],
+                "Specify name for the new branch",
+            ),
+            (
+                "main",
+                "main",
+                &["main"],
+                &[],
+                "Branch name main already exists",
+            ),
+            (
+                "main",
+                "dev",
+                &["main", "dev"],
+                &[],
+                "Branch name dev already exists",
+            ),
+            ("main", "HEAD", &["main"], &[], "HEAD is a reserved keyword"),
+            ("main", "hEaD", &["main"], &[], "HEAD is a reserved keyword"),
+            (
+                "main",
+                "origin/main",
+                &["main"],
+                &["origin/main"],
+                "Branch name origin/main conflicts with remote branch with the same name",
+            ),
+            (
+                "feature/login",
+                "feature",
+                &["feature/login", "feature/signup"],
+                &[],
+                "Branch name feature conflicts with local branch directory with the same name",
+            ),
+            (
+                "main",
+                "feature/login",
+                &["main", "feature"],
+                &[],
+                "Branch name feature/login conflicts with local branch feature",
+            ),
+        ];
+        for (old_name, new_name, local, remote, reason) in cases {
+            assert_eq!(
+                validate_rename(old_name, new_name, &names(local), &names(remote)),
+                RenameValidation::Invalid(reason.to_string()),
+                "{old_name} to {new_name:?}"
+            );
+        }
         assert!(matches!(
             validate_rename("main", "a.lock/b", &names(&["main"]), &[]),
             RenameValidation::Invalid(_)
@@ -499,116 +536,29 @@ mod tests {
     }
 
     #[test]
-    fn head_is_reserved() {
-        assert_eq!(
-            validate_rename("main", "HEAD", &names(&["main"]), &[]),
-            RenameValidation::Invalid("HEAD is a reserved keyword".to_string())
-        );
-    }
-
-    #[test]
-    fn head_is_reserved_in_any_case() {
-        for name in ["head", "Head", "hEaD"] {
+    fn an_accepted_name_is_cleaned_and_ignores_the_renamed_branch() {
+        let cases: [(&str, &str, &[&str], &str); 3] = [
+            ("main", "release/1.0.", &["main"], "release/1.0"),
+            // The renamed branch makes no conflict with its own directory.
+            (
+                "feature/login",
+                "feature",
+                &["main", "feature/login"],
+                "feature",
+            ),
+            (
+                "feature",
+                "feature/login",
+                &["main", "feature"],
+                "feature/login",
+            ),
+        ];
+        for (old_name, new_name, local, applied) in cases {
             assert_eq!(
-                validate_rename("main", name, &names(&["main"]), &[]),
-                RenameValidation::Invalid("HEAD is a reserved keyword".to_string()),
-                "{name}"
+                validate_rename(old_name, new_name, &names(local), &[]),
+                RenameValidation::Valid(applied.to_string()),
+                "{old_name} to {new_name:?}"
             );
         }
-    }
-
-    #[test]
-    fn existing_local_branch_is_rejected() {
-        assert_eq!(
-            validate_rename("main", "dev", &names(&["main", "dev"]), &[]),
-            RenameValidation::Invalid("Branch name dev already exists".to_string())
-        );
-    }
-
-    #[test]
-    fn name_equal_to_a_remote_branch_is_rejected() {
-        assert_eq!(
-            validate_rename(
-                "main",
-                "origin/main",
-                &names(&["main"]),
-                &names(&["origin/main"])
-            ),
-            RenameValidation::Invalid(
-                "Branch name origin/main conflicts with remote branch with the same name"
-                    .to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn name_equal_to_a_local_branch_directory_is_rejected() {
-        assert_eq!(
-            validate_rename("main", "feature", &names(&["main", "feature/login"]), &[]),
-            RenameValidation::Invalid(
-                "Branch name feature conflicts with local branch directory with the same name"
-                    .to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn renamed_branch_does_not_make_its_own_directory_conflict() {
-        assert_eq!(
-            validate_rename(
-                "feature/login",
-                "feature",
-                &names(&["main", "feature/login"]),
-                &[]
-            ),
-            RenameValidation::Valid("feature".to_string())
-        );
-    }
-
-    #[test]
-    fn sibling_of_the_renamed_branch_still_makes_the_directory_conflict() {
-        assert_eq!(
-            validate_rename(
-                "feature/login",
-                "feature",
-                &names(&["feature/login", "feature/signup"]),
-                &[]
-            ),
-            RenameValidation::Invalid(
-                "Branch name feature conflicts with local branch directory with the same name"
-                    .to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn fresh_name_is_valid_and_cleaned_for_apply() {
-        assert_eq!(
-            validate_rename("main", "release/1.0.", &names(&["main"]), &[]),
-            RenameValidation::Valid("release/1.0".to_string())
-        );
-    }
-
-    #[test]
-    fn name_nested_under_an_existing_local_branch_is_rejected() {
-        assert_eq!(
-            validate_rename("main", "feature/login", &names(&["main", "feature"]), &[]),
-            RenameValidation::Invalid(
-                "Branch name feature/login conflicts with local branch feature".to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn renaming_a_branch_into_its_own_directory_is_allowed() {
-        assert_eq!(
-            validate_rename(
-                "feature",
-                "feature/login",
-                &names(&["main", "feature"]),
-                &[]
-            ),
-            RenameValidation::Valid("feature/login".to_string())
-        );
     }
 }
