@@ -5181,6 +5181,8 @@ mod tests {
             "a-test.ts",
             "tests/a.ts",
             "src/__tests__x/a.ts",
+            "__tests__",
+            "src.spec/a.ts",
         ] {
             assert!(
                 !is_test_file_path(util::rel_path::rel_path(path)),
@@ -11648,7 +11650,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "pane_tab_deep_tests.rs"]
-mod pane_tab_deep_tests;

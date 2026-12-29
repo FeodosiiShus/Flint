@@ -29,7 +29,7 @@ use git_store::{Repository, RepositoryId};
 #[cfg(all(test, feature = "test-support"))]
 mod git_store_tests;
 #[cfg(test)]
-mod project_model_tests;
+mod project_path_tests;
 #[cfg(all(test, feature = "test-support"))]
 mod project_runtime_tests;
 pub mod search_history;
