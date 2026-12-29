@@ -14,14 +14,17 @@
       and whether they belong to its latest commit.
 
   script/ci-watch merge PULL_REQUEST
-      Merge a pull request into main if the full checks passed for its latest commit merged with the
-      current main. Refuses otherwise, also when only the checks of a draft passed, or when the
-      performance workflow of that commit failed. When main has moved, script/ci-plan says which
-      checks have other inputs now and have to be repeated.
+      Merge a pull request into main if the full checks passed for its latest commit. Refuses
+      otherwise, also when only the checks of a draft passed, or when the performance workflow of
+      that commit failed. It merges at once when nothing that its checks read differs in the current
+      main and nothing else waits. Otherwise it joins the merge queue (script/merge_train.py) and
+      waits: everything in the queue is merged on one branch, checked once, and then merged into
+      main. Every waiting command drives the queue.
+
 
 The last lines name the commit, the run and its attempt, and what to do next.
-Exit status: 0 passed or merged, 1 failed or not merged, 3 cancelled or replaced by a newer commit,
-4 merged, but into another main than the one that was compared.
+Exit status: 0 passed or merged, 1 failed, not merged or taken out of the queue, 3 cancelled or
+replaced by a newer commit, 4 merged, but main differs from what was tested.
 "status" exits with 0.
 """
 
@@ -35,6 +38,10 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+# Also when a test loads this file from elsewhere.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import merge_train
 
 DEFAULT_REPOSITORY = "FeodosiiShus/Flint"
 CHECKS_WORKFLOW = "checks.yml"
@@ -61,13 +68,6 @@ ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1
 ALLOW_ESCAPES = "--allow-escape-sequences"
 PASSED_TEST = re.compile(r"^\s*PASS \[")
 ERROR_LINE = re.compile(r"^\s*error(\[|:)|^\s*FAIL \[|^Diff in |\bFAILED\b|panicked at|^##\[error\]")
-
-
-UPDATE_BRANCH = (
-    "If this pull request is the next one to be merged, merge origin/main into the branch, push, and "
-    "wait for script/ci-watch checks. Otherwise wait for your turn: every merge before yours would "
-    "make you repeat it"
-)
 
 
 class State(enum.Enum):
@@ -263,10 +263,25 @@ def github_json(*arguments):
 
 class Repository:
     def __init__(self, name):
+        self.name = name
+        self.root = f"repos/{name}"
         self.actions = f"repos/{name}/actions"
         self.git = f"repos/{name}/git"
         self.pulls = f"repos/{name}/pulls"
         self.commits = f"repos/{name}/commits"
+
+    def read(self, path):
+        return github_json(f"{self.root}/{path}")
+
+    def write(self, method, path, **fields):
+        arguments = ["--method", method]
+        for key, value in fields.items():
+            # "--field" turns "true" into a boolean.
+            option = "--field" if isinstance(value, bool) else "--raw-field"
+            value = json.dumps(value) if isinstance(value, bool) else value
+            arguments += [option, f"{key}={value}"]
+        answer = github(*arguments, f"{self.root}/{path}")
+        return json.loads(answer) if answer.strip() else None
 
     def latest_run(self, workflow, query):
         path = f"{self.actions}/workflows/{workflow}/runs?per_page=1&{query}"
@@ -315,14 +330,20 @@ class Repository:
     def jobs(self, run_id):
         return github_json(f"{self.actions}/runs/{run_id}/jobs?filter=latest&per_page=100")["jobs"]
 
-    def show_failures(self, jobs):
+    def failure_report(self, jobs):
+        report = []
         failed = failed_jobs(jobs)
         for job in [job for job in failed if job["name"] not in RESULT_JOBS] or failed:
-            say(f"\nFailed: {job['name']}\n{job['html_url']}")
+            report.append(f"\nFailed: {job['name']}\n{job['html_url']}")
             try:
-                say(failure_excerpt(github(f"{self.actions}/jobs/{job['id']}/logs")))
+                report.append(failure_excerpt(github(f"{self.actions}/jobs/{job['id']}/logs")))
             except RuntimeError as error:
-                say(f"Its log can't be read yet: {error}")
+                report.append(f"Its log can't be read yet: {error}")
+        return "\n".join(report)
+
+    def show_failures(self, jobs):
+        if report := self.failure_report(jobs):
+            say(report)
 
     def finish(self, workflow, state, run, jobs):
         """Report a run that needs no more waiting."""
@@ -475,35 +496,41 @@ class Repository:
             say(f"\n{name}: {result}, {describe(run, head)}\n{run['html_url']}")
             say(summarize_jobs(jobs, datetime.now(timezone.utc)))
 
-    def merge_obstacle(self, pull, commit):
-        """Why the pull request can't be merged, or None and the main that it was compared with."""
+    def pull_obstacle(self, pull, commit):
+        """Why the pull request can't be merged at all, or None."""
         run = self.latest_checks(commit)
-        if pull["state"] != "open" or pull["draft"]:
-            return "it is closed or a draft", None
+        if pull.get("state", "open") != "open" or pull["draft"]:
+            return "it is closed or a draft"
         if pull["base"]["ref"] != "main":
-            return f"it goes into {pull['base']['ref']}, not into main", None
+            return f"it goes into {pull['base']['ref']}, not into main"
         if not run:
-            return f"no checks ran for its latest commit {commit[:7]}", None
+            return f"no checks ran for its latest commit {commit[:7]}"
         if run["status"] != "completed" or run["conclusion"] != "success":
             result = run["conclusion"] or run["status"]
-            return f"the checks of its latest commit {commit[:7]} are not green: {result}", None
-        jobs = self.jobs(run["id"])
-        if not full_checks_passed(run, jobs):
-            return f"only the draft checks ran for its latest commit {commit[:7]}", None
-        if not (tested := self.tested_base(jobs, commit)):
-            return f"its checks don't say which main they tested. {UPDATE_BRANCH}", None
-        obstacle, main = self.outdated_checks(tested, commit)
-        if obstacle:
-            return obstacle, None
+            return f"the checks of its latest commit {commit[:7]} are not green: {result}"
+        if not full_checks_passed(run, self.jobs(run["id"])):
+            return f"only the draft checks ran for its latest commit {commit[:7]}"
+        if url := self.performance_is_red(commit):
+            return (
+                f"the performance check of its latest commit {commit[:7]} failed: {url}. Fix the "
+                "slowdown, or say in the pull request why it is slower on purpose and what the user "
+                "decided"
+            )
+        return None
+
+    def performance_is_red(self, commit):
+        """The address of the failed performance run of a commit, or None."""
         performance = self.latest_performance(commit)
         if performance and self.performance_failed(performance):
-            return (
-                f"the performance check of its latest commit {commit[:7]} failed: "
-                f"{performance['html_url']}. Fix the slowdown, or say in the pull request why it "
-                "is slower on purpose and what the user decided",
-                None,
-            )
-        return None, main
+            return performance["html_url"]
+        return None
+
+    def staleness(self, commit):
+        """Why it can't be merged at once, or None and the main that it was compared with."""
+        run = self.latest_checks(commit)
+        if not (tested := self.tested_base(self.jobs(run["id"]), commit)):
+            return "its checks don't say which main they tested", None
+        return self.outdated_checks(tested, commit)
 
     def outdated_checks(self, tested, commit):
         for _ in range(MERGE_ATTEMPTS):
@@ -519,13 +546,13 @@ class Repository:
             if repeat:
                 return (
                     f"main is at {main[:7]}, and its checks ran with {tested[:7]}. To repeat: "
-                    f"{', '.join(repeat)}. {UPDATE_BRANCH}",
+                    f"{', '.join(repeat)}",
                     None,
                 )
             # Comparing takes a while, and what was compared has to be what gets merged.
             if self.branch_head("main") == main:
                 return None, main
-        return "main keeps moving. Try again", None
+        return "main keeps moving", None
 
     def warn_about_another_main(self, merge, main):
         """GitHub takes no commit of main for a merge, so main can move right before it. Says
@@ -542,20 +569,42 @@ class Repository:
             )
         return onto != main
 
+    def refused(self, number, reason):
+        say(f"Result: not merged #{number}, {reason}")
+        return Merge.REFUSED
+
+    def merged(self, commit):
+        if notice := self.performance_notice(commit):
+            say(notice)
+        return Merge.DONE
+
+    def another_main(self, number):
+        say(
+            f"\nWARNING: main differs from what was tested after the merge of #{number}.\n"
+            "Next: stop merging, tell whoever coordinates the merges, and test main."
+        )
+        return Merge.INTO_ANOTHER_MAIN
+
     def merge(self, number):
         pull = github_json(f"{self.pulls}/{number}")
         commit = pull["head"]["sha"]
-        obstacle, main = self.merge_obstacle(pull, commit)
-        if obstacle:
-            say(f"Result: not merged #{number}, {obstacle}")
-            return Merge.REFUSED
+        if pull.get("merged"):
+            say(f"Result: #{number} is merged already")
+            return Merge.DONE
+        if not merge_train.is_queued({"labels": [], **pull}):
+            if obstacle := self.pull_obstacle(pull, commit):
+                return self.refused(number, obstacle)
+            obstacle, main = self.staleness(commit)
+            if not obstacle and not merge_train.queued_pulls(self):
+                return self.merge_at_once(number, commit, main)
+            reason = obstacle or "others wait in the queue"
+            say(f"#{number} joins the merge queue: {reason}")
+            self.write("POST", f"issues/{number}/labels", **{"labels[]": merge_train.QUEUE_LABEL})
+        return merge_train.wait(self, number, commit)
+
+    def merge_at_once(self, number, commit, main):
         # With "sha" GitHub refuses if the branch has moved since.
-        merged = json.loads(
-            github(
-                "--method", "PUT", f"{self.pulls}/{number}/merge",
-                "--raw-field", "merge_method=merge", "--raw-field", f"sha={commit}",
-            )
-        )  # fmt: skip
+        merged = self.write("PUT", f"pulls/{number}/merge", merge_method="merge", sha=commit)
         say(f"Result: merged #{number}, commit {commit[:7]}, into main as {merged['sha'][:7]}")
         into_another_main = self.warn_about_another_main(merged["sha"], main)
         if notice := self.performance_notice(commit):
@@ -588,6 +637,7 @@ def main():
     repository = Repository(os.environ.get("GH_REPO", DEFAULT_REPOSITORY))
     if arguments.command == "status":
         repository.show_status(arguments.ref or git("branch", "--show-current"))
+        merge_train.status(repository)
         return
     if arguments.command == "merge":
         sys.exit(repository.merge(arguments.pull_request).value)
