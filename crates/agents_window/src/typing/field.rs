@@ -627,7 +627,9 @@ fn cursor_origin(
             }
             let range_start = fold.range.start.to_offset(buffer_snapshot).0;
             let range_end = fold.range.end.to_offset(buffer_snapshot).0;
-            if range_end > cursor_offset
+            // The fold of a deleted marker stays behind empty and shows no placeholder.
+            if range_start >= range_end
+                || range_end > cursor_offset
                 || text
                     .get(range_start..range_end)
                     .is_some_and(|folded| folded.contains('\n'))
