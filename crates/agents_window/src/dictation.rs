@@ -16,6 +16,7 @@ use voice_input::{Status, VoiceInput};
 
 use crate::thread_view::composer::{CONTROL_GAP, TEXT_INSET};
 use crate::thread_view::named;
+use crate::typing::DismissPrediction;
 use crate::{SendMessage, StartSession, StopTurn, composer_card};
 
 #[cfg(test)]
@@ -272,6 +273,8 @@ pub(crate) fn card(editor: &Entity<Editor>, cx: &App) -> Div {
             }
         })
         .capture_action(move |_: &StopTurn, _, cx| drop_on(cx))
+        // `Esc` belongs to the microphone before it hides what predictive typing offers.
+        .capture_action(move |_: &DismissPrediction, _, cx| drop_on(cx))
         .capture_action(move |_: &editor::actions::Cancel, _, cx| drop_on(cx))
         .capture_action(move |_: &menu::Cancel, _, cx| drop_on(cx))
         .capture_action({
