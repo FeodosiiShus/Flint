@@ -1,6 +1,6 @@
 name: Agent task
 
-# Gives an issue or a task to OpenCode on a cheap model: a failing test, the code, a review, see
+# Gives an issue or a task to Claude Code on a cheap model of OpenCode Go: a failing test, the code, a review, see
 # script/agent-task. The agent that hands out the task takes the result, a patch, into its own
 # branch: see the skill `delegate`. Nothing here can write to the repository, because the model
 # runs commands in this job.
@@ -26,19 +26,19 @@ on:
         default: main
         type: string
       model:
-        description: OpenCode model
-        default: opencode-go/muse-ember-1.1
+        description: OpenCode Go model
+        default: muse-ember-1.1
         type: string
       effort:
         description: How long the model thinks while it writes
         default: high
         type: choice
-        options: [minimal, low, medium, high, xhigh, max]
+        options: [low, medium, high, xhigh, max]
       review_effort:
         description: How long the model thinks while it reviews
         default: max
         type: choice
-        options: [minimal, low, medium, high, xhigh, max]
+        options: [low, medium, high, xhigh, max]
 
 run-name: "Agent task: ${{ inputs.label }}"
 
@@ -72,8 +72,8 @@ jobs:
           cache-key: linux-tests
           test-environment: "true"
 
-      - name: Install OpenCode
-        run: npm install --global opencode-ai@1.19.6
+      - name: Install Claude Code
+        run: npm install --global @anthropic-ai/claude-code@2.1.358
 
       - name: Write down the task
         env:
@@ -90,18 +90,26 @@ jobs:
 
       - name: Test, code and review
         env:
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          # Claude Code sends its requests to OpenCode Go, not to Anthropic:
+          # https://opencode.ai/docs/console/harnesses/claude-code/
+          ANTHROPIC_BASE_URL: https://opencode.ai/inference/go/anthropic
+          ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENCODE_API_KEY }}
+          # Subagents and background work ask for these names, so they use the chosen model too.
+          ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ inputs.model }}
+          ANTHROPIC_DEFAULT_SONNET_MODEL: ${{ inputs.model }}
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: ${{ inputs.model }}
+          CLAUDE_CODE_SUBAGENT_MODEL: ${{ inputs.model }}
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+          # A session ends with its answer and takes background commands with it, and a build
+          # of Flint can take longer than the default limit of a command.
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
+          BASH_DEFAULT_TIMEOUT_MS: "1800000"
+          BASH_MAX_TIMEOUT_MS: "3600000"
           MODEL: ${{ inputs.model }}
           TEST_FIRST: ${{ inputs.test_first }}
           EFFORT: ${{ inputs.effort }}
           REVIEW_EFFORT: ${{ inputs.review_effort }}
         run: script/agent-task "${RUNNER_TEMP}/task.md" "${RUNNER_TEMP}/agent-task"
-
-      # The error that OpenCode prints doesn't say what went wrong, its log does. The job log
-      # masks the key, an artifact would not.
-      - name: Show the log of OpenCode
-        if: ${{ failure() }}
-        run: tail -n 100 "${HOME}/.local/share/opencode/log/opencode.log"
 
       - name: Upload the patch
         # A change that the reviews rejected is still worth a look.
