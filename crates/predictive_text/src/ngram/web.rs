@@ -17,6 +17,7 @@ use anyhow::{Context, bail, ensure};
 const ARTIFACT: &[u8] = include_bytes!("../../data/web-prior.bin.zst");
 const UKRAINIAN_WORDS: &[u8] = include_bytes!("../../data/words-uk.txt.zst");
 const RU_WORDS: &[u8] = include_bytes!("../../data/words-ru.txt.zst");
+const SHARED_WORDS: &[u8] = include_bytes!("../../data/words-shared.txt.zst");
 const MAGIC: &[u8; 4] = b"PIWP";
 const VERSION: u32 = 1;
 /// Share of real sentence starts that Norvig's `<S> w` rows cover (the
@@ -28,6 +29,7 @@ pub const TRUSTED_WEB_COUNT: f32 = 200_000.0;
 
 const IN_UKRAINIAN_LIST: u8 = 1;
 const IN_RUSSIAN_LIST: u8 = 2;
+const IN_BOTH_ORIGINAL_LISTS: u8 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineLanguage {
@@ -332,6 +334,19 @@ impl WebPrior {
                 entry.1 |= list_flag;
             }
         }
+        let shared_blob =
+            zstd::decode_all(SHARED_WORDS).context("shared word list: zstd decode")?;
+        let shared_text =
+            std::str::from_utf8(&shared_blob).context("shared word list: not UTF-8")?;
+        let shared: std::collections::BTreeSet<&str> = shared_text
+            .lines()
+            .filter(|word| !word.is_empty())
+            .collect();
+        for (word, entry) in &mut extra {
+            if shared.contains(word.as_str()) {
+                entry.1 |= IN_BOTH_ORIGINAL_LISTS;
+            }
+        }
         prior.append(&extra)?;
         Ok(prior)
     }
@@ -365,10 +380,16 @@ impl WebPrior {
         for id in english..self.len() {
             let flags = self.language[id];
             let share = f64::from(self.p0[id]);
-            if flags & IN_UKRAINIAN_LIST != 0 && flags & IN_RUSSIAN_LIST == 0 {
+            if flags & IN_UKRAINIAN_LIST != 0
+                && flags & IN_RUSSIAN_LIST == 0
+                && flags & IN_BOTH_ORIGINAL_LISTS == 0
+            {
                 ukrainian_total += share;
             }
-            if flags & IN_RUSSIAN_LIST != 0 && flags & IN_UKRAINIAN_LIST == 0 {
+            if flags & IN_RUSSIAN_LIST != 0
+                && flags & IN_UKRAINIAN_LIST == 0
+                && flags & IN_BOTH_ORIGINAL_LISTS == 0
+            {
                 russian_total += share;
             }
             ukrainian_blocked.push(ukrainian_total);
@@ -425,13 +446,17 @@ impl WebPrior {
     #[inline]
     pub fn is_ukrainian_only(&self, id: usize) -> bool {
         let flags = self.language[id];
-        flags & IN_UKRAINIAN_LIST != 0 && flags & IN_RUSSIAN_LIST == 0
+        flags & IN_UKRAINIAN_LIST != 0
+            && flags & IN_RUSSIAN_LIST == 0
+            && flags & IN_BOTH_ORIGINAL_LISTS == 0
     }
 
     #[inline]
     pub fn is_russian_only(&self, id: usize) -> bool {
         let flags = self.language[id];
-        flags & IN_RUSSIAN_LIST != 0 && flags & IN_UKRAINIAN_LIST == 0
+        flags & IN_RUSSIAN_LIST != 0
+            && flags & IN_UKRAINIAN_LIST == 0
+            && flags & IN_BOTH_ORIGINAL_LISTS == 0
     }
 
     pub fn blocked_p0(&self, lo: usize, hi: usize, language: LineLanguage) -> f64 {

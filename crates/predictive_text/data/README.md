@@ -33,3 +33,29 @@ Changes made:
 - Counts scaled so that each list adds up to the total of the English unigram
   counts.
 - Sorted by bytes and compressed with zstd, level 19.
+
+## `words-shared.txt.zst`
+
+Words valid in both Ukrainian and Russian, one per line, derived from the
+same two original FrequencyWords files under the same licence. The cleaned
+Ukrainian list above removed most such words (they are not twice as frequent
+in Ukrainian as in Russian), so the set is computed from the originals,
+before that cleaning:
+
+- Normalize both originals as above (lowercase, `’`/`ʼ` written as `'`,
+  counts of equal words added up).
+- Keep a word that occurs in both originals, at least 10 times in the
+  Ukrainian original, contains no letter found in only one language's
+  alphabet (`і`, `ї`, `є`, `ґ` or `э`, `ы`, `ё`, `ъ`), and whose relative
+  frequency in the Ukrainian original (its share of that list's total
+  count) is at least 0.65 times and less than twice its relative frequency
+  in the Russian original. The lower cut separates words used in Ukrainian
+  text as often as in Russian text from Russian words that occur in the
+  Ukrainian source only through mistagged Russian subtitles (at roughly
+  0.4 times); the upper cut is the same one as for the cleaned list above.
+- Keep only words present in the shipped lists above, sort by bytes and
+  compress with `zstd -19`: 4,248 words, 13,912 bytes.
+
+Reproduce it with a short script over the two original files: normalize
+both, intersect them, apply the letter, count and ratio conditions above,
+intersect with the shipped lists, sort, then `zstd -19`.

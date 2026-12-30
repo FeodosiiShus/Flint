@@ -394,61 +394,45 @@ impl QueryState {
         } else {
             0.0
         };
-        let mut session_mass = 0.0f64;
-        if p.session_weight > 0.0 {
-            for &(id, count) in model.session.range(key, &model.vocab) {
-                session_mass += f64::from(count);
-                let known = self.stamp[id as usize] == self.epoch;
-                if known || (model.eligible(id) && model.vocab.word(id) != key) {
-                    let at = self.candidate(model, &ctx, id, None, None);
-                    self.cands[at].session = f64::from(count);
-                }
-            }
-        }
-
         let active_language = if blocked_p0 > 0.0 {
             self.language
         } else {
             None
         };
-        if active_language.is_some() {
-            for cand in &self.cands {
-                if blocked_by_language(model, cand, active_language) {
-                    sum_c1 -= f64::from(model.count[cand.id as usize]);
-                    disc2 -= (f64::from(cand.c2) - p.d2).max(0.0);
-                    disc3 -= (f64::from(cand.c3) - p.d3).max(0.0);
-                    sum_pw -= f64::from(cand.pw);
-                }
-            }
-            sum_c1 = sum_c1.max(0.0);
-            disc2 = disc2.max(0.0);
-            disc3 = disc3.max(0.0);
-            sum_pw = sum_pw.max(0.0);
-        }
+        let prefer_listed_word = active_language == Some(LineLanguage::Ukrainian)
+            && preferred_word_present(model, &self.cands, exact_id);
+        let session_mass = self.scan_session(
+            model,
+            &ctx,
+            key,
+            exact_id,
+            active_language,
+            prefer_listed_word,
+        );
+        subtract_blocked_mass(
+            model,
+            &self.cands,
+            active_language,
+            exact_id,
+            prefer_listed_word,
+            &mut sum_c1,
+            &mut disc2,
+            &mut disc3,
+            &mut sum_pw,
+        );
         let sum_p0 = (model.web.p0_cum[whi] - model.web.p0_cum[wlo] - blocked_p0).max(0.0);
         let mass = interp(model, &ctx, sum_c1, sum_p0, sum_pw, disc2, disc3);
 
-        // Score with the case channel; adjust the mass for it.
-        case_tail_into(typed, &mut self.tail);
-        let plain = self.tail == key;
-        let prior = if plain {
-            p.case_prior
-        } else {
-            1.0 - p.case_prior
-        };
-        let mut case_mass = prior * mass;
-        let mut score_sum = 0.0f64;
-        for cand in &mut self.cands {
-            if cand.id == NONE || blocked_by_language(model, cand, active_language) {
-                continue;
-            }
-            let raw = chain_score(model, &ctx, cand);
-            let case_p = model.case_prob(cand.id, &self.tail, plain, prior);
-            case_mass += raw * (case_p - prior);
-            cand.score = raw * case_p;
-            score_sum += cand.score;
-        }
-        let case_mass = case_mass.max(score_sum);
+        let case_mass = self.score_candidates(
+            model,
+            &ctx,
+            key,
+            typed,
+            mass,
+            active_language,
+            exact_id,
+            prefer_listed_word,
+        );
         let norm = 1.0 + p.cache_weight * cache_mass + p.session_weight * session_mass;
         let mut ranked = Vec::new();
         let mut exact_value = 0.0;
@@ -468,6 +452,9 @@ impl QueryState {
                 if exact_id == Some(cand.id) {
                     exact_value = value;
                 }
+                continue;
+            }
+            if blocked_by_language(model, cand, active_language, exact_id, prefer_listed_word) {
                 continue;
             }
             if value <= 0.0 || model.forgotten.contains(word) {
@@ -569,6 +556,72 @@ impl QueryState {
             sum_pw,
             disc3,
         }
+    }
+
+    fn score_candidates(
+        &mut self,
+        model: &Model,
+        ctx: &Ctx<'_>,
+        key: &str,
+        typed: &str,
+        mass: f64,
+        active_language: Option<LineLanguage>,
+        exact_id: Option<u32>,
+        prefer_listed_word: bool,
+    ) -> f64 {
+        case_tail_into(typed, &mut self.tail);
+        let plain = self.tail == key;
+        let prior = if plain {
+            model.params.case_prior
+        } else {
+            1.0 - model.params.case_prior
+        };
+        let mut case_mass = prior * mass;
+        let mut score_sum = 0.0f64;
+        for cand in &mut self.cands {
+            if cand.id == NONE
+                || blocked_by_language(model, cand, active_language, exact_id, prefer_listed_word)
+            {
+                continue;
+            }
+            let raw = chain_score(model, ctx, cand);
+            let case_p = model.case_prob(cand.id, &self.tail, plain, prior);
+            case_mass += raw * (case_p - prior);
+            cand.score = raw * case_p;
+            score_sum += cand.score;
+        }
+        case_mass.max(score_sum)
+    }
+
+    fn scan_session(
+        &mut self,
+        model: &Model,
+        ctx: &Ctx<'_>,
+        key: &str,
+        exact_id: Option<u32>,
+        language: Option<LineLanguage>,
+        prefer_listed_word: bool,
+    ) -> f64 {
+        let mut session_mass = 0.0f64;
+        if model.params.session_weight > 0.0 {
+            for &(id, count) in model.session.range(key, &model.vocab) {
+                let known = self.stamp[id as usize] == self.epoch;
+                let cache = if known {
+                    self.cands[self.slot[id as usize] as usize].cache
+                } else {
+                    0.0
+                };
+                if blocked_word(model, id, cache, exact_id, language, prefer_listed_word) {
+                    continue;
+                }
+                session_mass += f64::from(count);
+                if known || (model.eligible(id) && model.vocab.word(id) != key) {
+                    let at = self.candidate(model, ctx, id, None, None);
+                    self.cands[at].session = f64::from(count);
+                }
+            }
+        }
+        session_mass
     }
 
     /// Prompt-local cache: words in the window that extend `key` (or equal
@@ -717,30 +770,104 @@ fn detect_language(model: &Model, line: &str, token: &mut String) -> Option<Line
             }
         }
     }
-    if russian >= ukrainian + 2 {
+    if russian > ukrainian {
         Some(LineLanguage::Russian)
-    } else if ukrainian >= russian + 2 {
+    } else if ukrainian > russian {
         Some(LineLanguage::Ukrainian)
     } else {
         None
     }
 }
 
-fn blocked_by_language(model: &Model, cand: &Candidate, language: Option<LineLanguage>) -> bool {
+fn blocked_word(
+    model: &Model,
+    id: u32,
+    cache: f64,
+    exact_id: Option<u32>,
+    language: Option<LineLanguage>,
+    prefer_listed_word: bool,
+) -> bool {
     let Some(language) = language else {
         return false;
     };
-    if cand.id == NONE || cand.cache > 0.0 {
+    if id == NONE || cache > 0.0 || Some(id) == exact_id {
         return false;
     }
-    let web_id = model.web_id[cand.id as usize];
-    if web_id == NONE {
-        return false;
+    let web_id = model.web_id[id as usize];
+    if web_id != NONE {
+        return match language {
+            LineLanguage::Russian => model.web.is_ukrainian_only(web_id as usize),
+            LineLanguage::Ukrainian => model.web.is_russian_only(web_id as usize),
+        };
     }
+    let word = model.vocab.word(id);
     match language {
-        LineLanguage::Russian => model.web.is_ukrainian_only(web_id as usize),
-        LineLanguage::Ukrainian => model.web.is_russian_only(web_id as usize),
+        LineLanguage::Russian => word.chars().any(is_ukrainian_only_letter),
+        LineLanguage::Ukrainian => word.chars().any(is_russian_only_letter) || prefer_listed_word,
     }
+}
+
+fn blocked_by_language(
+    model: &Model,
+    cand: &Candidate,
+    language: Option<LineLanguage>,
+    exact_id: Option<u32>,
+    prefer_listed_word: bool,
+) -> bool {
+    blocked_word(
+        model,
+        cand.id,
+        cand.cache,
+        exact_id,
+        language,
+        prefer_listed_word,
+    )
+}
+
+fn preferred_word_present(model: &Model, cands: &[Candidate], exact_id: Option<u32>) -> bool {
+    cands.iter().any(|cand| {
+        if cand.id == NONE || Some(cand.id) == exact_id {
+            return false;
+        }
+        let word = model.vocab.word(cand.id);
+        if model.forgotten.contains(word) {
+            return false;
+        }
+        let web_id = model.web_id[cand.id as usize];
+        if web_id != NONE {
+            !model.web.is_russian_only(web_id as usize)
+        } else {
+            word.chars().any(is_ukrainian_only_letter)
+        }
+    })
+}
+
+fn subtract_blocked_mass(
+    model: &Model,
+    cands: &[Candidate],
+    language: Option<LineLanguage>,
+    exact_id: Option<u32>,
+    prefer_listed_word: bool,
+    sum_c1: &mut f64,
+    disc2: &mut f64,
+    disc3: &mut f64,
+    sum_pw: &mut f64,
+) {
+    if language.is_none() {
+        return;
+    }
+    for cand in cands {
+        if blocked_by_language(model, cand, language, exact_id, prefer_listed_word) {
+            *sum_c1 -= f64::from(model.count[cand.id as usize]);
+            *disc2 -= (f64::from(cand.c2) - model.params.d2).max(0.0);
+            *disc3 -= (f64::from(cand.c3) - model.params.d3).max(0.0);
+            *sum_pw -= f64::from(cand.pw);
+        }
+    }
+    *sum_c1 = sum_c1.max(0.0);
+    *disc2 = disc2.max(0.0);
+    *disc3 = disc3.max(0.0);
+    *sum_pw = sum_pw.max(0.0);
 }
 
 fn chain_score(model: &Model, ctx: &Ctx<'_>, cand: &Candidate) -> f64 {

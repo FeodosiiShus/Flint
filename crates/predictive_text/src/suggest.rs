@@ -172,7 +172,7 @@ fn dictionary_completions(predictor: &Predictor, line: &str, word: &str) -> Vec<
     if exact_score.is_none() && (predictor.model.knows(&typed) || word_itself_returned) {
         return Vec::new();
     }
-    let mut found: Vec<(Suggestion, bool)> = Vec::new();
+    let mut found: Vec<(Suggestion, Option<u32>, bool)> = Vec::new();
     for candidate in candidates {
         let lower = apostrophes::normalize(&candidate).to_lowercase();
         let extends = lower.starts_with(&typed)
@@ -193,13 +193,30 @@ fn dictionary_completions(predictor: &Predictor, line: &str, word: &str) -> Vec<
         }
         let opposite = opposite_dictionary_word(&predictor.model, &lower, candidate_id, language);
         let rest: String = candidate.chars().skip(length).collect();
-        found.push((completion(plain_suffix(&rest, word, length)), opposite));
+        found.push((
+            completion(plain_suffix(&rest, word, length)),
+            candidate_id,
+            opposite,
+        ));
     }
-    let has_preferred = found.iter().any(|(_, opposite)| !opposite);
+    let has_listed = language == Some(LineLanguage::Ukrainian)
+        && found.iter().any(|(_, candidate_id, _)| {
+            candidate_id.is_some_and(|id| {
+                let web_id = predictor.model.web_id[id as usize];
+                web_id != NONE && !predictor.model.web.is_russian_only(web_id as usize)
+            })
+        });
+    let has_preferred = found.iter().any(|(_, candidate_id, opposite)| {
+        let unknown = candidate_id.is_none_or(|id| predictor.model.web_id[id as usize] == NONE);
+        !opposite && !(has_listed && unknown)
+    });
     found
         .into_iter()
-        .filter(|(_, opposite)| !opposite || !has_preferred)
-        .map(|(suggestion, _)| suggestion)
+        .filter(|(_, candidate_id, opposite)| {
+            let unknown = candidate_id.is_none_or(|id| predictor.model.web_id[id as usize] == NONE);
+            (!opposite && !(has_listed && unknown)) || !has_preferred
+        })
+        .map(|(suggestion, _, _)| suggestion)
         .take(MAX_SUGGESTIONS)
         .collect()
 }
