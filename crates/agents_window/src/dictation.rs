@@ -130,11 +130,12 @@ fn begin_live(editor: &WeakEntity<Editor>, cx: &mut App) {
         } else {
             snapshot.anchor_after(selection.start)
         };
-        (
-            anchor,
-            snapshot.anchor_after(selection.start),
-            snapshot.anchor_before(selection.end),
-        )
+        let replace_end = if selection.start == selection.end {
+            snapshot.anchor_after(selection.end)
+        } else {
+            snapshot.anchor_before(selection.end)
+        };
+        (anchor, snapshot.anchor_after(selection.start), replace_end)
     });
     let live = cx.default_global::<LiveState>();
     live.next_session += 1;
@@ -390,7 +391,7 @@ fn insert_at_range(
 ) {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let start = replace_start.to_offset(&snapshot);
-    let end = replace_end.to_offset(&snapshot);
+    let end = replace_end.to_offset(&snapshot).max(start);
     let at = anchor.to_offset(&snapshot);
     let display = editor.display_snapshot(cx);
     let selection = editor.selections.newest::<MultiBufferOffset>(&display);
