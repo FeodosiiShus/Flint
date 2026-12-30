@@ -2,6 +2,9 @@ name: Checks
 
 on:
   pull_request:
+    # "Agent task" opens drafts with the token of its workflow, which starts no checks. Marking
+    # one ready does.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:

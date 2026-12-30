@@ -5,7 +5,7 @@ description: Give a coding task to a cheap OpenCode Go model on GitHub Actions a
 
 # Delegate a task
 
-You give out the task and check the result. The workflow "Agent task" does the rest on a runner with Claude Code and a model of OpenCode Go: it writes a test that fails, then the code, then has a fresh run review it, and fixes what the review found, for up to three reviews (`script/agent-task`). Shipping stays with you: the `ship-change` skill applies.
+You give out the task and check the result. The workflow "Agent task" does the rest on a runner with Claude Code and a model of OpenCode Go: it writes a test that fails, then the code, then has a fresh run review it, and fixes what the review found, for up to three reviews (`script/agent-task`). The run ends in a draft pull request, which you check and mark ready.
 
 ## Hand out the task
 
@@ -35,23 +35,24 @@ gh run list --workflow agent-task.yml --limit 5
 gh run watch <run id> --exit-status
 ```
 
-A red run can still hold a change that the reviews rejected.
+## Check the pull request
 
-## Take the result
+A green run has opened a draft pull request from the branch `agent/<label>-<run id>`. Don't copy the change into another branch. Skim its diff (`gh api repos/FeodosiiShus/Flint/pulls/<number> -H 'Accept: application/vnd.github.diff'`): does it solve the task, does the test prove it, do the limits for code and the docs of `AGENTS.md` hold? The review in its description is a claim, not proof.
+
+If it is right, mark it ready, which starts the checks, and turn on auto-merge:
 
 ```sh
-folder="$(mktemp -d)"
-id="$(gh api repos/FeodosiiShus/Flint/actions/runs/<run id>/artifacts --jq '.artifacts[0].id')"
-gh api "repos/FeodosiiShus/Flint/actions/artifacts/$id/zip" > "$folder/result.zip"
-unzip -q "$folder/result.zip" -d "$folder"
-git am --3way "$folder/agent-task.patch"
+gh api -X PUT repos/FeodosiiShus/Flint/pulls/<number>/ccr/ready_for_review
+gh api -X PUT repos/FeodosiiShus/Flint/pulls/<number>/ccr/auto_merge -f merge_method=merge
 ```
 
-The patch has the test as a commit of its own, before the code. `review.md` is the last review and `test.log` the last run of the test. They are claims, not proof: read the diff, and check the test, the limits for code and the docs from `AGENTS.md` yourself. Then push and open the pull request as `ship-change` says.
+A red run opened nothing. When the reviews rejected the change, the run's artifact `agent-task-result` holds the patch, the review and the output of the test: hand out a better task, or take the patch with `git am` and finish it.
 
-## When CI fails
+## When the change or CI is wrong
 
-Hand out a follow-up with `-f 'inputs[ref]=<branch of the pull request>' -f 'inputs[test_first]=false'` and the failing lines of the log as the task.
+Turn the pull request back into a draft (`.../pulls/<number>/ccr/convert_to_draft`) and hand out a follow-up with `-f 'inputs[ref]=<branch of the pull request>' -f 'inputs[test_first]=false'` and what is wrong as the task, with the failing lines of the log. The run adds its commit to the branch. Mark the pull request ready again, which starts the checks for it: a push of the workflow starts none.
+
+A patch that changes a workflow can't be pushed by the run. Take it from the artifact and push it yourself.
 
 ## Limits
 

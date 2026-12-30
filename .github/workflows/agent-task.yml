@@ -1,9 +1,10 @@
 name: Agent task
 
 # Gives an issue or a task to Claude Code on a cheap model of OpenCode Go: a failing test, the code, a review, see
-# script/agent-task. The agent that hands out the task takes the result, a patch, into its own
-# branch: see the skill `delegate`. Nothing here can write to the repository, because the model
-# runs commands in this job.
+# script/agent-task. The job of the model can't write to the repository, because the model runs
+# commands in it. A second job, which runs nothing that the model wrote, opens a draft pull
+# request with the result. The agent that gave out the task checks it and marks it ready, which
+# starts the checks: see the skill `delegate`.
 on:
   workflow_dispatch:
     inputs:
@@ -22,7 +23,7 @@ on:
         required: true
         type: string
       ref:
-        description: Branch or commit to start from
+        description: main for a new pull request, or the branch of one to add to
         default: main
         type: string
       model:
@@ -53,6 +54,8 @@ defaults:
 jobs:
   work:
     name: Write the code
+    outputs:
+      base: ${{ steps.base.outputs.sha }}
     # Only the owner spends the model's limits. A Claude session runs under the owner's name,
     # and a re-run counts as its author's, not as the first one's.
     if: github.triggering_actor == github.repository_owner
@@ -65,6 +68,10 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+
+      - name: Remember where the work starts
+        id: base
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Rust
         uses: ./.github/actions/setup-rust
@@ -119,3 +126,53 @@ jobs:
           name: agent-task-result
           path: ${{ runner.temp }}/agent-task
           retention-days: 3
+
+  publish:
+    name: Open a draft pull request
+    needs: work
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check out where the work started
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.work.outputs.base }}
+
+      - name: Fetch the patch
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: agent-task-result
+          path: ${{ runner.temp }}/agent-task
+
+      - name: Open a draft pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ inputs.issue }}
+          LABEL: ${{ inputs.label }}
+          REF: ${{ inputs.ref }}
+        run: |
+          patch="${RUNNER_TEMP}/agent-task/agent-task.patch"
+          if [ ! -s "$patch" ]; then
+            echo "The task changed nothing."
+            exit 0
+          fi
+          git config user.name "agent task"
+          git config user.email "agent@localhost"
+          git am --3way "$patch"
+          if [ "$REF" != "main" ]; then
+            git push origin "HEAD:refs/heads/${REF}"
+            exit 0
+          fi
+          branch="agent/$(printf '%s' "$LABEL" | tr -c 'A-Za-z0-9._-' '-')-${GITHUB_RUN_ID}"
+          git push origin "HEAD:refs/heads/${branch}"
+          {
+            if [ -n "$ISSUE" ]; then printf 'Closes #%s\n\n' "$ISSUE"; fi
+            printf 'Written by "Agent task": %s/%s/actions/runs/%s\n\nIts own review:\n\n' \
+              "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+            cat "${RUNNER_TEMP}/agent-task/review.md"
+          } > "${RUNNER_TEMP}/body.md"
+          gh pr create --draft --base main --head "$branch" \
+            --title "$(git log -1 --format=%s)" --body-file "${RUNNER_TEMP}/body.md"

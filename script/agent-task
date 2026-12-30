@@ -17,6 +17,8 @@ command="${AGENT_TASK_WORK}/test-command"
 log="${AGENT_TASK_WORK}/test.log"
 review="${AGENT_TASK_WORK}/review.md"
 base="$(git rev-parse HEAD)"
+# The commits are named after the task: they end up in main.
+title="$(grep -m 1 '[^[:space:]]' "$task" | sed 's/^#* *//' | cut -c 1-100)"
 
 # What the job log shows of a session: what the model says, the tools it calls, the start of
 # what they answer, and at the end how long it took and how many tokens.
@@ -60,7 +62,7 @@ commit() {
 }
 
 save() {
-    commit "Change"
+    commit "$title"
     git format-patch --binary --stdout "$base" > "${AGENT_TASK_WORK}/agent-task.patch"
 }
 
@@ -77,7 +79,7 @@ if [ "${TEST_FIRST:-true}" = "true" ]; then
         cat "$log" >&2
         exit 1
     fi
-    commit "Test"
+    commit "Test: $title"
     ask code "Make the change that solves the task. The last commit is a test that fails now; its command is in ${command} and its output in ${log}. The test has to pass unchanged."
 else
     ask code "Make the change that solves the task."
