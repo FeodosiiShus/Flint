@@ -32,9 +32,15 @@ if [ "${output:-} ${verbose:-} ${unattended:-}" != "stream-json yes yes" ] ||
   echo "Claude Code can't work with this call" >&2
   exit 1
 fi
+# The nightly has no formatter, and the linters that run when a session ends start it.
+if [ -n "${RUSTUP_TOOLCHAIN:-}" ]; then
+  echo "'rustfmt' is not installed for the toolchain" >&2
+  exit 1
+fi
 if [ "$stage" = "${FAKE_FAILING_STAGE:-}" ]; then
   if [ "$(grep -c "^$stage$" "$FAKE_STAGES")" -le "$FAKE_FAILURES" ]; then exit 1; fi
 fi
+if [ "$stage" = "${FAKE_HANGING_STAGE:-}" ]; then sleep 300; fi
 case "$stage" in
   test)
     echo "a test" > new_test
@@ -161,9 +167,17 @@ class AgentTaskTest(unittest.TestCase):
         ]
         for name, failures, passes, expected in cases:
             with self.subTest(name):
-                result, stages, _ = self.run_task(FAKE_FAILING_STAGE="code", FAKE_FAILURES=failures)
+                result, stages, patch = self.run_task(FAKE_FAILING_STAGE="code", FAKE_FAILURES=failures)
                 self.assertEqual(stages, expected.split(), result.stderr)
                 self.assertEqual(result.returncode == 0, passes, result.stderr)
+                # What was done before the service failed isn't lost.
+                self.assertIn("\n+a test\n", patch)
+
+    def test_work_that_runs_out_of_time_is_saved(self):
+        result, stages, patch = self.run_task(FAKE_HANGING_STAGE="review", TIME_LIMIT="5")
+        self.assertEqual(stages, "test code review".split(), result.stderr)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("\n+fixed\n", patch)
 
     def test_every_stage_runs_at_the_effort_chosen_for_it(self):
         cases = [

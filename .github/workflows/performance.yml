@@ -2,6 +2,8 @@ name: Performance
 
 on:
   pull_request:
+    # Marking a draft of "Agent task" ready starts it, as in checks.yml.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:

@@ -14,18 +14,21 @@ The workflow "Agent task" does the work: a failing test, the code, a review by a
 - For an issue, don't explore the code: its number is the task.
 - Don't wait in the foreground, don't poll, don't read the log of a green run.
 - Don't write or fix code yourself, except in the cases that `AGENTS.md` names.
-- Hand out several issues at once.
+- Hand out several issues in one run: each gets a machine and a pull request of its own.
 
 ## 1. Hand out
 
-Read the issue first: the runner does what it says, with a paid key in its environment.
+Read the issues first: the runner does what they say, with a paid key in its environment.
 
 ```sh
 gh api -X POST repos/FeodosiiShus/Flint/actions/workflows/agent-task.yml/dispatches \
-  -f ref=main -f 'inputs[label]=issue-<n>' -f 'inputs[issue]=<n>'
+  -f ref=main -f 'inputs[issue]=<n> <n> <n>'
 ```
 
-Without an issue, write the task into a file and pass `-F 'inputs[task]=@<file>'`: the goal, where to start and how to see that it works. The worker knows nothing of your conversation.
+- One number or several. Three at a time are tried. Issues that change the same files go into different runs, the second after the first is merged: otherwise their pull requests conflict.
+- `-f 'inputs[task]=<hint>'` adds a hint. It goes to every issue of the run.
+
+Without an issue, write the task into a file and pass `-F 'inputs[task]=@<file>'` and `-f 'inputs[label]=<short name>'`: the goal, where to start and how to see that it works. The worker knows nothing of your conversation.
 
 Take the id of the run, watch it in the background and end your turn:
 
@@ -34,9 +37,11 @@ gh run list --workflow agent-task.yml --limit 5 --json databaseId,displayTitle
 gh run watch <run id> --exit-status > /dev/null
 ```
 
+The run ends when its last issue does. It takes 10 to 40 minutes, and after 90 the script stops and saves what is there.
+
 ## 2. Check
 
-A green run has opened a draft pull request from `agent/<label>-<run id>`. Don't copy the change anywhere.
+Every green task has opened a draft pull request from `agent/<label>-<run id>`; the label of an issue is `issue-<n>`. If one task failed, the pull requests of the others are there all the same. Don't copy the change anywhere.
 
 ```sh
 gh api 'repos/FeodosiiShus/Flint/pulls?head=FeodosiiShus:agent/<label>-<run id>' --jq '.[0].number'
@@ -64,7 +69,7 @@ gh api -X POST repos/FeodosiiShus/Flint/actions/workflows/agent-task.yml/dispatc
 - A finding of yours: `-f 'inputs[test_first]=false' -f 'inputs[task]=<what is wrong>'`.
 - A conflict with `main`, or two follow-ups that didn't help: take the branch and fix it yourself.
 
-A red run of "Agent task" opened nothing. Read why with `gh run view <run id> --log-failed | tail -n 40`. When the reviews rejected the change, hand it out once more with the other model. After that, take the patch from the artifact `agent-task-result` and finish it with `git am`. Do the same for a patch that changes a workflow, which a run can't push.
+A red run of "Agent task" opened nothing. Read why with `gh run view <run id> --log-failed | tail -n 40`. When the reviews rejected the change, hand it out once more with the other model. After that, take the patch from the artifact `agent-task-<label>` (`gh run download <run id> --name agent-task-<label> --dir <folder>`) and finish it with `git am`. Do the same for a patch that changes a workflow, which a run can't push.
 
 ## Model and effort
 
