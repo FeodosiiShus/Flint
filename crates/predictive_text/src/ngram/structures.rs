@@ -183,9 +183,9 @@ pub struct Fenwick {
     tree: Vec<f64>,
 }
 
-/// The lowest set bit, the step of a Fenwick tree.
+/// The lowest set bit, the step of a Fenwick tree, of an `index` above zero.
 const fn lowest_bit(index: usize) -> usize {
-    index & index.wrapping_neg()
+    1 << index.trailing_zeros()
 }
 
 impl Fenwick {
