@@ -1,0 +1,499 @@
+//! Static web prior embedded in the binary: Norvig web unigram and bigram
+//! counts plus `/usr/share/dict/words` membership, and the Ukrainian and `ru`
+//! frequency lists (see `data/README.md`).
+//!
+//! `data/web-prior.bin.zst` is omp's artifact: the 150k most frequent lowercase
+//! word forms of Norvig's `count_1w` in UTF-8 byte order, their bigrams from
+//! `count_2w` (plus the `<S>` sentence-start rows), and dictionary membership.
+//! The Cyrillic lists have no bigrams; their words sort after every English
+//! one, so the English web ids of the artifact stay valid. It is decoded once
+//! per process.
+
+use std::sync::LazyLock;
+
+use anyhow::{Context, bail, ensure};
+
+/// The compressed artifact.
+const ARTIFACT: &[u8] = include_bytes!("../../data/web-prior.bin.zst");
+const UKRAINIAN_WORDS: &[u8] = include_bytes!("../../data/words-uk.txt.zst");
+const RU_WORDS: &[u8] = include_bytes!("../../data/words-ru.txt.zst");
+const MAGIC: &[u8; 4] = b"PIWP";
+const VERSION: u32 = 1;
+/// Share of real sentence starts that Norvig's `<S> w` rows cover (the
+/// research tuning: 0.3 → no change).
+const SENTENCE_COVERAGE: f64 = 0.6;
+/// Web count from which a word is trusted as a real spelling even outside
+/// the dictionary.
+pub const TRUSTED_WEB_COUNT: f32 = 200_000.0;
+
+/// Sorted word list as one string plus end offsets.
+pub struct SortedWords {
+    text: String,
+    ends: Vec<u32>,
+}
+
+impl SortedWords {
+    fn parse(blob: &[u8], count: usize) -> anyhow::Result<Self> {
+        let text = std::str::from_utf8(blob).context("web prior: words are not UTF-8")?;
+        let mut ends = Vec::with_capacity(count);
+        let mut joined = String::with_capacity(text.len());
+        for full in text.split_inclusive('\n') {
+            let word = full.strip_suffix('\n').unwrap_or(full);
+            joined.push_str(word);
+            ends.push(joined.len() as u32);
+        }
+        ensure!(
+            ends.len() == count,
+            "web prior: expected {count} words, found {}",
+            ends.len()
+        );
+        Ok(Self { text: joined, ends })
+    }
+
+    /// Number of words.
+    pub const fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    fn push(&mut self, word: &str) {
+        self.text.push_str(word);
+        self.ends.push(self.text.len() as u32);
+    }
+
+    fn shrink_to_fit(&mut self) {
+        self.text.shrink_to_fit();
+        self.ends.shrink_to_fit();
+    }
+
+    /// Word `i`.
+    #[inline]
+    pub fn get(&self, i: usize) -> &str {
+        let start = if i == 0 { 0 } else { self.ends[i - 1] as usize };
+        &self.text[start..self.ends[i] as usize]
+    }
+
+    /// Index range of the words starting with `prefix`.
+    pub fn range(&self, prefix: &str) -> (usize, usize) {
+        let lo = self.lower_bound(prefix);
+        // Words starting with `prefix` are contiguous from `lo`.
+        let (mut a, mut b) = (lo, self.len());
+        while a < b {
+            let mid = usize::midpoint(a, b);
+            if self.get(mid).starts_with(prefix) {
+                a = mid + 1;
+            } else {
+                b = mid;
+            }
+        }
+        (lo, a)
+    }
+
+    /// First index whose word is `>= key`.
+    #[inline]
+    pub fn lower_bound(&self, key: &str) -> usize {
+        let (mut lo, mut hi) = (0, self.len());
+        while lo < hi {
+            let mid = usize::midpoint(lo, hi);
+            if self.get(mid) < key {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+
+    /// Index of `word`.
+    pub fn find(&self, word: &str) -> Option<usize> {
+        let at = self.lower_bound(word);
+        (at < self.len() && self.get(at) == word).then_some(at)
+    }
+
+    /// Heap bytes held by the list.
+    #[cfg(test)]
+    pub const fn heap_bytes(&self) -> usize {
+        self.text.capacity() + self.ends.capacity() * 4
+    }
+}
+
+/// Web unigram and bigram statistics indexed by web id (lexicographic rank).
+pub struct WebPrior {
+    /// Vocabulary in byte order.
+    pub words: SortedWords,
+    /// Norvig count per word.
+    pub count: Vec<f32>,
+    /// Unigram share `p0` per word.
+    pub p0: Vec<f32>,
+    /// Cumulative `p0` (`p0_cum[i]` = sum over words `< i`).
+    pub p0_cum: Vec<f64>,
+    in_dict: Vec<u64>,
+    /// Number of words of the English prior; the Cyrillic lists follow them.
+    english: usize,
+    /// Dictionary words outside the vocabulary.
+    dict_only: SortedWords,
+    /// Bigram slot per context word (index `len()` = sentence start).
+    slot: Vec<u32>,
+    /// Follower rows per slot: `start[slot]..start[slot + 1]`.
+    start: Vec<u32>,
+    /// Follower web ids, ascending within a slot.
+    pub follower: Vec<u32>,
+    /// `P_web(w | v)` per row.
+    pub prob: Vec<f32>,
+    /// Covered mass `S(v) = Σ_w P_web(w | v)` per slot (capped at 1).
+    pub covered: Vec<f32>,
+}
+
+/// No bigram slot.
+pub const NO_SLOT: u32 = u32::MAX;
+
+struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, len: usize) -> anyhow::Result<&'a [u8]> {
+        let end = self
+            .at
+            .checked_add(len)
+            .filter(|&end| end <= self.bytes.len());
+        let Some(end) = end else {
+            bail!("web prior: truncated")
+        };
+        let out = &self.bytes[self.at..end];
+        self.at = end;
+        Ok(out)
+    }
+
+    fn u32(&mut self) -> anyhow::Result<u32> {
+        Ok(u32::from_le_bytes(
+            *self.take(4)?.as_array().expect("take yields 4 bytes"),
+        ))
+    }
+
+    fn f64(&mut self) -> anyhow::Result<f64> {
+        Ok(f64::from_le_bytes(
+            *self.take(8)?.as_array().expect("take yields 8 bytes"),
+        ))
+    }
+
+    fn u32s(&mut self, n: usize) -> anyhow::Result<Vec<u32>> {
+        Ok(self
+            .take(n * 4)?
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
+            .collect())
+    }
+
+    fn f32s(&mut self, n: usize) -> anyhow::Result<Vec<f32>> {
+        Ok(self
+            .take(n * 4)?
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
+            .collect())
+    }
+
+    fn blob(&mut self, count: usize) -> anyhow::Result<&'a [u8]> {
+        let rest = &self.bytes[self.at..];
+        let mut seen = 0;
+        let mut len = 0;
+        for (i, &b) in rest.iter().enumerate() {
+            if seen == count {
+                break;
+            }
+            if b == b'\n' {
+                seen += 1;
+                len = i + 1;
+            }
+        }
+        ensure!(seen == count, "web prior: word list truncated");
+        self.take(len)
+    }
+}
+
+impl WebPrior {
+    fn decode(artifact: &[u8]) -> anyhow::Result<Self> {
+        let raw = zstd::decode_all(artifact).context("web prior: zstd decode")?;
+        let mut r = Reader { bytes: &raw, at: 0 };
+        ensure!(r.take(4)? == MAGIC, "web prior: bad magic");
+        let version = r.u32()?;
+        ensure!(
+            version == VERSION,
+            "web prior: unsupported version {version}"
+        );
+        let n = r.u32()? as usize;
+        let n_dict = r.u32()? as usize;
+        let n_ctx = r.u32()? as usize;
+        let n_rows = r.u32()? as usize;
+        let sentence_total = r.f64()?;
+        let count = r.f32s(n)?;
+        let dict_bits = r.take(n.div_ceil(8))?;
+        let contexts = r.u32s(n_ctx)?;
+        let lengths = r.u32s(n_ctx)?;
+        let deltas = r.u32s(n_rows)?;
+        let counts = r.f32s(n_rows)?;
+        let words = SortedWords::parse(r.blob(n)?, n)?;
+        let dict_only = SortedWords::parse(r.blob(n_dict)?, n_dict)?;
+
+        let total: f64 = count.iter().map(|&c| f64::from(c)).sum();
+        let p0: Vec<f32> = count
+            .iter()
+            .map(|&c| (f64::from(c) / total) as f32)
+            .collect();
+        let mut p0_cum = Vec::with_capacity(n + 1);
+        let mut acc = 0.0f64;
+        p0_cum.push(0.0);
+        for &p in &p0 {
+            acc += f64::from(p);
+            p0_cum.push(acc);
+        }
+        let mut in_dict = vec![0u64; n.div_ceil(64)];
+        for (i, word) in in_dict.iter_mut().enumerate() {
+            for byte in 0..8 {
+                if let Some(&b) = dict_bits.get(i * 8 + byte) {
+                    *word |= u64::from(b) << (byte * 8);
+                }
+            }
+        }
+
+        let Bigrams {
+            slot,
+            start,
+            follower,
+            prob,
+            covered,
+        } = Bigrams::build(&BigramRows {
+            contexts: &contexts,
+            lengths: &lengths,
+            deltas: &deltas,
+            counts: &counts,
+            unigrams: &count,
+            sentence_total,
+        })?;
+        Ok(Self {
+            english: words.len(),
+            words,
+            count,
+            p0,
+            p0_cum,
+            in_dict,
+            dict_only,
+            slot,
+            start,
+            follower,
+            prob,
+            covered,
+        })
+    }
+
+    fn decode_all() -> anyhow::Result<Self> {
+        let mut prior = Self::decode(ARTIFACT)?;
+        let mut extra = std::collections::BTreeMap::<String, f64>::new();
+        for list in [UKRAINIAN_WORDS, RU_WORDS] {
+            let text = zstd::decode_all(list).context("word list: zstd decode")?;
+            let text = std::str::from_utf8(&text).context("word list: not UTF-8")?;
+            for line in text.lines() {
+                let (word, count) = line
+                    .split_once(' ')
+                    .context("word list: line without a count")?;
+                let count: u64 = count.parse().context("word list: bad count")?;
+                *extra.entry(word.to_owned()).or_default() += count as f64;
+            }
+        }
+        prior.append(&extra)?;
+        Ok(prior)
+    }
+
+    /// Append words without bigrams. They have to sort after every word
+    /// already there, so that no id moves. Their unigram shares are relative to
+    /// each other, which keeps the English shares as omp tuned them.
+    fn append(&mut self, extra: &std::collections::BTreeMap<String, f64>) -> anyhow::Result<()> {
+        let english = self.len();
+        let total: f64 = extra.values().sum();
+        let mut cumulative = self.p0_cum.last().copied().unwrap_or(0.0);
+        for (word, &count) in extra {
+            ensure!(
+                self.len() == 0 || self.words.get(self.len() - 1) < word.as_str(),
+                "word list: {word:?} does not sort after the English prior"
+            );
+            self.words.push(word);
+            self.count.push(count as f32);
+            let share = (count / total) as f32;
+            self.p0.push(share);
+            cumulative += f64::from(share);
+            self.p0_cum.push(cumulative);
+        }
+        self.in_dict.resize(self.len().div_ceil(64), 0);
+        // The sentence-start slot stays at index `len()`.
+        let sentence_start = self.slot.get(english).copied().unwrap_or(NO_SLOT);
+        self.slot.truncate(english);
+        self.slot.resize(self.len(), NO_SLOT);
+        self.slot.push(sentence_start);
+        self.words.shrink_to_fit();
+        self.count.shrink_to_fit();
+        self.p0.shrink_to_fit();
+        self.p0_cum.shrink_to_fit();
+        self.slot.shrink_to_fit();
+        Ok(())
+    }
+
+    /// Number of vocabulary words.
+    pub const fn len(&self) -> usize {
+        self.words.len()
+    }
+
+    /// Whether web word `id` is a dictionary word.
+    #[inline]
+    pub fn in_dict(&self, id: usize) -> bool {
+        self.in_dict[id / 64] >> (id % 64) & 1 == 1
+    }
+
+    /// Whether `word` (lowercase) is a real spelling: in the dictionary, or
+    /// at least [`TRUSTED_WEB_COUNT`] on the web. `web_id` is its web id.
+    pub fn trusted(&self, word: &str, web_id: Option<usize>) -> bool {
+        match web_id {
+            Some(id) => self.in_dict(id) || self.count[id] >= TRUSTED_WEB_COUNT,
+            None => self.dict_only.find(word).is_some(),
+        }
+    }
+
+    /// Whether `word` (lowercase) is in the English dictionary or one of the
+    /// Cyrillic lists.
+    pub fn is_dictionary(&self, word: &str) -> bool {
+        match self.words.find(word) {
+            Some(id) => id >= self.english || self.in_dict(id),
+            None => self.dict_only.find(word).is_some(),
+        }
+    }
+
+    /// Bigram slot of context web id `id` (`len()` = sentence start).
+    #[inline]
+    pub fn slot(&self, id: usize) -> u32 {
+        self.slot[id]
+    }
+
+    /// Row range of `slot`.
+    #[inline]
+    pub fn rows(&self, slot: u32) -> (usize, usize) {
+        (
+            self.start[slot as usize] as usize,
+            self.start[slot as usize + 1] as usize,
+        )
+    }
+
+    /// First row of `slot` whose follower id is `>= id`.
+    #[inline]
+    pub fn lower_row(&self, slot: u32, id: u32) -> usize {
+        let (lo, hi) = self.rows(slot);
+        lo + self.follower[lo..hi].partition_point(|&x| x < id)
+    }
+
+    /// `P_web(id | slot)`, 0 when absent.
+    #[inline]
+    pub fn prob_of(&self, slot: u32, id: u32) -> f32 {
+        let at = self.lower_row(slot, id);
+        if at < self.rows(slot).1 && self.follower[at] == id {
+            self.prob[at]
+        } else {
+            0.0
+        }
+    }
+
+    /// Heap bytes held by the prior.
+    #[cfg(test)]
+    pub const fn heap_bytes(&self) -> usize {
+        self.words.heap_bytes()
+            + self.dict_only.heap_bytes()
+            + self.count.capacity() * 4
+            + self.p0.capacity() * 4
+            + self.p0_cum.capacity() * 8
+            + self.in_dict.capacity() * 8
+            + self.slot.capacity() * 4
+            + self.start.capacity() * 4
+            + self.follower.capacity() * 4
+            + self.prob.capacity() * 4
+            + self.covered.capacity() * 4
+    }
+}
+
+/// The bigram rows as they are stored.
+struct BigramRows<'a> {
+    contexts: &'a [u32],
+    lengths: &'a [u32],
+    deltas: &'a [u32],
+    counts: &'a [f32],
+    unigrams: &'a [f32],
+    sentence_total: f64,
+}
+
+struct Bigrams {
+    slot: Vec<u32>,
+    start: Vec<u32>,
+    follower: Vec<u32>,
+    prob: Vec<f32>,
+    covered: Vec<f32>,
+}
+
+impl Bigrams {
+    fn build(rows: &BigramRows<'_>) -> anyhow::Result<Self> {
+        let n = rows.unigrams.len();
+        let n_ctx = rows.contexts.len();
+        let n_rows = rows.counts.len();
+        let mut slot = vec![NO_SLOT; n + 1];
+        let mut start = Vec::with_capacity(n_ctx + 1);
+        let mut follower = Vec::with_capacity(n_rows);
+        let mut prob = Vec::with_capacity(n_rows);
+        let mut covered = Vec::with_capacity(n_ctx);
+        let mut row = 0usize;
+        for (s, (&ctx, &len)) in rows.contexts.iter().zip(rows.lengths).enumerate() {
+            let ctx = ctx as usize;
+            ensure!(ctx <= n, "web prior: context id out of range");
+            slot[ctx] = s as u32;
+            start.push(row as u32);
+            let denominator = if ctx == n {
+                rows.sentence_total / SENTENCE_COVERAGE
+            } else {
+                f64::from(rows.unigrams[ctx])
+            };
+            let mut id = 0u32;
+            let mut mass = 0.0f64;
+            for i in 0..len as usize {
+                let delta = *rows
+                    .deltas
+                    .get(row + i)
+                    .context("web prior: bigram rows truncated")?;
+                id = if i == 0 { delta } else { id + delta };
+                ensure!((id as usize) < n, "web prior: follower id out of range");
+                let p = f64::from(rows.counts[row + i]) / denominator;
+                follower.push(id);
+                prob.push(p as f32);
+                mass += p;
+            }
+            covered.push(mass.min(1.0) as f32);
+            row += len as usize;
+        }
+        ensure!(row == n_rows, "web prior: bigram row count mismatch");
+        start.push(row as u32);
+        Ok(Self {
+            slot,
+            start,
+            follower,
+            prob,
+            covered,
+        })
+    }
+}
+
+/// The process-wide web prior, decoded on first use.
+///
+/// # Errors
+/// Returns an error when the embedded artifact is corrupt (a build defect).
+pub fn web_prior() -> anyhow::Result<&'static WebPrior> {
+    static PRIOR: LazyLock<Result<WebPrior, String>> =
+        LazyLock::new(|| WebPrior::decode_all().map_err(|error| format!("{error:#}")));
+    PRIOR.as_ref().map_err(|error| anyhow::anyhow!("{error}"))
+}

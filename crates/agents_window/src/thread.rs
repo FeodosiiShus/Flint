@@ -2269,6 +2269,7 @@ impl AgentThread {
         if self.hibernated {
             self.wake(cx);
         }
+        crate::typing::learn(&text, cx);
         let refused = self.refuse_message_request(&text, cx);
         if self.harness == Harness::Omp {
             self.after_omp_message(&text);

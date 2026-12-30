@@ -71,4 +71,18 @@
       "cmd-l": "pane::SplitRight",
     },
   },
+  {
+    // Only while something is offered behind the cursor of a prompt field. Here so that it wins
+    // over what the base keymap binds these keys to in every editor.
+    "context": "Editor && has_prediction",
+    "use_key_equivalents": true,
+    "bindings": {
+      "tab": "predictive_typing::AcceptPrediction",
+      "alt-right": "predictive_typing::AcceptNextWord",
+      "alt-]": "predictive_typing::NextPrediction",
+      "alt-[": "predictive_typing::PreviousPrediction",
+      "escape": "predictive_typing::DismissPrediction",
+      "ctrl-alt-backspace": "predictive_typing::ForgetWord"
+    }
+  }
 ]

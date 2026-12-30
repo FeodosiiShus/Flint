@@ -79,7 +79,7 @@ use crate::{
     SendMessage, StopTurn, composer_card, design,
     harness::Harness,
     shell_environment,
-    text_style::{AgentText, text_field},
+    text_style::AgentText,
     thread::working_folder::WorkingFolder,
     thread::{
         AgentThread, OptionCategory, PendingPermission, PlanItem, ThreadEvent, ThreadOption,
@@ -1354,7 +1354,7 @@ impl ComposerArea {
                         }
                     }))
                     .capture_action(cx.listener(Self::newline_in_message_field))
-                    .child(text_field(&self.composer, AgentText::Message, cx)),
+                    .child(crate::typing::field(&self.composer, &self.completion, cx)),
             )
             .child(div().pt(px(8.)).px(CONTROL_INSET).pb(px(7.)).child(toolbar));
         accept_file_drops(

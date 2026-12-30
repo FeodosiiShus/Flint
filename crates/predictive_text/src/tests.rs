@@ -1,0 +1,371 @@
+use std::sync::Arc;
+
+use crate::{Predictor, SpellChecker, Suggestion, SuggestionKind};
+
+/// Knows a few typos and dictionary words.
+struct FakeSpellChecker;
+
+impl SpellChecker for FakeSpellChecker {
+    fn correction(&self, line: &str, word: &str) -> Option<String> {
+        assert!(line.ends_with(word), "{word:?} does not end {line:?}");
+        let corrected = match word {
+            "recieve" => "receive",
+            "Teh" => "The",
+            "привіьт" => "привіт",
+            "zorblequux" => "zorble",
+            _ => return None,
+        };
+        Some(corrected.to_owned())
+    }
+
+    fn completions(&self, line: &str, prefix: &str) -> Vec<String> {
+        assert!(line.ends_with(prefix), "{prefix:?} does not end {line:?}");
+        ["Xylographic", "xylophagous", "unrelated"]
+            .map(str::to_owned)
+            .to_vec()
+    }
+}
+
+fn predictor() -> Predictor {
+    Predictor::open(None, Some(Arc::new(FakeSpellChecker))).expect("the built-in data decodes")
+}
+
+fn learned(prompts: &[&str]) -> Predictor {
+    let mut predictor = predictor();
+    for prompt in prompts {
+        predictor.learn(prompt);
+        predictor.learn(prompt);
+    }
+    predictor
+}
+
+fn inserts(predictor: &mut Predictor, before: &str) -> Vec<String> {
+    predictor
+        .suggest(before, "")
+        .into_iter()
+        .map(|suggestion| suggestion.insert)
+        .collect()
+}
+
+fn first(predictor: &mut Predictor, before: &str) -> Option<String> {
+    inserts(predictor, before).into_iter().next()
+}
+
+#[test]
+fn completes_and_continues_what_was_learned_in_three_languages() {
+    let mut predictor = learned(&[
+        "please refactor the parser. Будь ласка перевірте модуль. Пожалуйста проверьте кнопку.",
+    ]);
+    for (before, expected) in [
+        ("please refa", "ctor"),
+        ("please refactor", " the parser"),
+        ("please ", "refactor the parser"),
+        ("Будь ласка переві", "рте"),
+        ("Будь ласка ", "перевірте модуль"),
+        ("будь ласка перевірте", " модуль"),
+        ("Пожалуйста прове", "рьте"),
+        ("Пожалуйста ", "проверьте кнопку"),
+        ("please REFA", "CTOR"),
+    ] {
+        assert_eq!(
+            first(&mut predictor, before).as_deref(),
+            Some(expected),
+            "{before:?}"
+        );
+    }
+}
+
+#[test]
+fn accepting_word_by_word_and_kinds() {
+    let mut predictor = learned(&["please refactor the parser"]);
+    for (before, kind, first_word) in [
+        ("please refa", SuggestionKind::Completion, "ctor"),
+        ("please refactor", SuggestionKind::NextWords, " the"),
+        ("please ", SuggestionKind::NextWords, "refactor"),
+        ("please,", SuggestionKind::NextWords, " refactor"),
+    ] {
+        let suggestion = predictor.suggest(before, "").remove(0);
+        assert_eq!(suggestion.kind, kind, "{before:?}");
+        assert_eq!(suggestion.first_word(), first_word, "{before:?}");
+        assert_eq!(suggestion.replace, 0, "{before:?}");
+    }
+    // Nothing is guessed at the start of a sentence, a line or the text.
+    for before in ["", "Done. ", "please refactor\n"] {
+        assert_eq!(predictor.suggest(before, ""), [], "{before:?}");
+    }
+}
+
+#[test]
+fn common_words_complete_before_anything_was_learned() {
+    let mut predictor = predictor();
+    assert!(predictor.is_empty());
+    for (before, expected) in [
+        ("I did it becau", "se"),
+        ("будь лас", "ка"),
+        ("большое спаси", "бо"),
+    ] {
+        assert_eq!(
+            first(&mut predictor, before).as_deref(),
+            Some(expected),
+            "{before:?}"
+        );
+    }
+}
+
+#[test]
+fn secrets_paths_code_and_logs_are_never_stored() {
+    for prompt in [
+        "my password is zorblequux so keep it",
+        "the API key: zorblequux works for me",
+        "мій пароль zorblequux для входу",
+        "please use sk-zorblequux for the request",
+        "please look into /home/zorblequux/notes for me",
+        "call `zorblequux` twice in the code please",
+        "look at this\n```\nzorblequux\n```\nthanks a lot",
+        "2026-01-02 12:00:00 zorblequux failed to start",
+        "ERROR zorblequux is broken in this build",
+        "    at zorblequux (main.js:10:5)",
+        "open zorblequux.config in the editor please",
+        "set the value NAME=zorblequux before running",
+        "the value of user.zorblequux is wrong here",
+    ] {
+        let predictor = learned(&[prompt]);
+        assert_eq!(predictor.model.vocab.find("zorblequux"), None, "{prompt:?}");
+    }
+    let mut predictor = learned(&["please check the zorblequux value"]);
+    assert_eq!(
+        first(&mut predictor, "check the zorbl").as_deref(),
+        Some("equux")
+    );
+}
+
+#[test]
+fn one_off_typos_are_never_offered() {
+    let mut predictor = predictor();
+    predictor.learn("please check the iterastion count and the zqorbit value");
+    for before in ["check the iterast", "the zq"] {
+        let offered = inserts(&mut predictor, before);
+        assert!(
+            !offered.iter().any(|insert| insert.starts_with("ion")),
+            "{offered:?}"
+        );
+        assert!(!offered.contains(&"orbit".to_owned()), "{offered:?}");
+    }
+}
+
+#[test]
+fn forgotten_words_stay_away_until_cleared() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("model");
+    let mut predictor = Predictor::open(Some(path.clone()), None)?;
+    for _ in 0..3 {
+        predictor.learn("please check the zorblequux value");
+    }
+    predictor.forget("Zorblequux");
+    predictor.forget("because");
+    predictor.save()?;
+    predictor.learn("please check the zorblequux value");
+    predictor.save()?;
+    let mut predictor = Predictor::open(Some(path.clone()), None)?;
+    for before in [
+        "check the zorbl",
+        "check the ",
+        "I did it becau",
+        "zorblequux and then zorbl",
+    ] {
+        let offered = inserts(&mut predictor, before);
+        assert!(
+            !offered
+                .iter()
+                .any(|insert| insert.contains("zorble") || insert == "equux" || insert == "se"),
+            "{before:?}: {offered:?}"
+        );
+    }
+    predictor.clear()?;
+    assert!(!path.exists());
+    assert!(predictor.is_empty());
+    assert_eq!(
+        first(&mut predictor, "I did it becau").as_deref(),
+        Some("se")
+    );
+    Ok(())
+}
+
+#[test]
+fn saved_model_suggests_the_same_after_reopening() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("nested").join("model");
+    let mut predictor = Predictor::open(Some(path.clone()), None)?;
+    predictor.save()?;
+    assert!(!path.exists(), "nothing changed, nothing to write");
+    for _ in 0..3 {
+        predictor.learn("please refactor the parser. Будь ласка перевірте модуль.");
+    }
+    let queries = ["please refa", "please ", "Будь ласка ", "the pars"];
+    let before_saving = queries.map(|before| inserts(&mut predictor, before));
+    predictor.save()?;
+    let mut reopened = Predictor::open(Some(path.clone()), None)?;
+    assert!(!reopened.is_empty());
+    assert_eq!(
+        queries.map(|before| inserts(&mut reopened, before)),
+        before_saving
+    );
+
+    let bytes = std::fs::read(&path)?;
+    for corrupt in [
+        b"not a model".to_vec(),
+        bytes[..bytes.len() - 7].to_vec(),
+        Vec::new(),
+    ] {
+        std::fs::write(&path, corrupt)?;
+        assert!(Predictor::open(Some(path.clone()), None)?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn misspelled_words_get_a_correction() {
+    let mut predictor = predictor();
+    for (before, replace, insert) in [
+        ("I will recieve ", "recieve ".len(), "receive "),
+        ("I will recieve, ", "recieve, ".len(), "receive, "),
+        ("Teh.", "Teh.".len(), "The."),
+        ("ну привіьт ", "привіьт ".len(), "привіт "),
+    ] {
+        assert_eq!(
+            predictor.suggest(before, "").first(),
+            Some(&Suggestion {
+                replace,
+                insert: insert.to_owned(),
+                kind: SuggestionKind::Correction
+            }),
+            "{before:?}"
+        );
+    }
+    for before in ["I will recieve\n", "I will receive ", "`recieve` "] {
+        let corrections = predictor.suggest(before, "");
+        assert!(
+            corrections
+                .iter()
+                .all(|found| found.kind != SuggestionKind::Correction),
+            "{before:?}"
+        );
+    }
+    // A word the user keeps typing is theirs, not a typo.
+    predictor.learn("please check the zorblequux value");
+    predictor.learn("please check the zorblequux value");
+    assert_eq!(predictor.suggest("the zorblequux ", "").len(), 1);
+    assert_eq!(
+        predictor.suggest("the zorblequux ", "")[0].kind,
+        SuggestionKind::NextWords
+    );
+}
+
+#[test]
+fn the_dictionary_completes_what_the_model_cannot() {
+    let mut predictor = predictor();
+    assert_eq!(
+        inserts(&mut predictor, "a xylogra"),
+        ["phic"],
+        "a candidate with another beginning is dropped"
+    );
+    assert!(!inserts(&mut predictor, "a xy").contains(&"lographic".to_owned()));
+}
+
+#[test]
+fn typographic_apostrophes_are_part_of_the_word() {
+    let mut predictor = learned(&["мій комп’ютер не працює"]);
+    assert_eq!(first(&mut predictor, "мій комп’ю").as_deref(), Some("тер"));
+    assert_eq!(
+        first(&mut predictor, "це мій ’ ні, мій ").as_deref(),
+        Some("комп’ютер не працює")
+    );
+}
+
+#[test]
+fn nothing_is_suggested_in_code_paths_commands_or_inside_words() {
+    let mut predictor = learned(&["please refactor the parser"]);
+    assert!(!predictor.suggest("please refa", " now").is_empty());
+    for (before, after) in [
+        ("please refa", "ctor"),
+        ("please refa", "2"),
+        ("call `please refa", ""),
+        ("call `please refa", "` now"),
+        ("```\nplease refa", ""),
+        ("```\nplease refa", "\n```"),
+        ("<code>please refa", "</code>"),
+        ("/please refa", ""),
+        ("see src/refa", ""),
+        ("see user.refa", ""),
+        ("see user@refa", ""),
+        ("see my_refa", ""),
+        ("see NAME=refa", ""),
+        ("see $refa", ""),
+        ("see a,refa", ""),
+        ("see v2refa", ""),
+        ("see theRefa", ""),
+        ("see theRefa ", ""),
+        ("see src/refactor ", ""),
+    ] {
+        assert_eq!(predictor.suggest(before, after), [], "{before:?} {after:?}");
+    }
+}
+
+/// `cargo test --release -p predictive_text measures -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measures_latency_and_heap() {
+    let words: Vec<&str> = "please refactor the parser module and check why that build fails \
+        then add a test for every function which reads the file before we write it again \
+        будь ласка перевірте модуль який читає файл перед записом пожалуйста проверьте кнопку \
+        и добавьте тест для каждой функции"
+        .split_whitespace()
+        .collect();
+    let mut state = 1_u64;
+    let mut random = move |limit: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (state >> 33) as usize % limit
+    };
+    let mut sentence = |length: usize| {
+        let mut sentence = String::new();
+        for _ in 0..length {
+            // Squaring skews towards the first words, like real text.
+            let at = random(words.len()) * random(words.len()) / words.len();
+            sentence.push_str(words[at]);
+            sentence.push(' ');
+        }
+        sentence
+    };
+    let started = std::time::Instant::now();
+    let mut predictor = predictor();
+    println!("open: {:?}", started.elapsed());
+    let started = std::time::Instant::now();
+    for _ in 0..5_000 {
+        predictor.learn(&sentence(12));
+    }
+    println!("learned 5000 sentences: {:?}", started.elapsed());
+    let mut times = Vec::new();
+    for round in 0..2_000 {
+        let text = sentence(20);
+        let mut at = text.len() * (round % 10 + 1) / 11;
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        let started = std::time::Instant::now();
+        std::hint::black_box(predictor.suggest(&text[..at], ""));
+        times.push(started.elapsed());
+    }
+    times.sort_unstable();
+    println!(
+        "suggest p50 {:?} p99 {:?} max {:?}",
+        times[times.len() / 2],
+        times[times.len() * 99 / 100],
+        times[times.len() - 1]
+    );
+    let heap = predictor.model.heap_bytes()
+        + predictor.query.heap_bytes()
+        + predictor.model.web.heap_bytes();
+    println!("heap: {:.1} MB", heap as f64 / 1e6);
+}

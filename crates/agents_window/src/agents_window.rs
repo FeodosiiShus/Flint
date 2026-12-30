@@ -29,11 +29,11 @@ mod thread;
 mod thread_store;
 mod thread_view;
 mod title_row;
+mod typing;
 mod usage;
 mod workspace_folders;
 mod worktree;
 mod worktree_cleanup;
-
 use crate::thread::working_folder::{self, WorkingFolder};
 use std::{
     cell::Cell,
@@ -197,7 +197,6 @@ const LAST_MODEL_LABEL_KEY_PREFIX: &str = "agents_window_last_model_label_";
 const LAST_EFFORT_KEY_PREFIX: &str = "agents_window_last_effort_";
 const SIDEBAR_WIDTH_KEY: &str = "agents_window_sidebar_width";
 const SIDEBAR_HIDDEN_KEY: &str = "agents_window_sidebar_hidden";
-
 pub fn init(cx: &mut App) {
     let agent_processes = AgentProcesses::default();
     agent_processes.kill_on_quit(cx);
@@ -205,6 +204,7 @@ pub fn init(cx: &mut App) {
     // Reads what the window shows ahead of it.
     opening::prepare(cx);
     notifications::init(cx);
+    typing::init(cx);
     // Deferred because an action dispatched in the agents window runs while
     // that window is taken out for the update, so it could not be reused.
     cx.on_action(|_: &OpenAgentsWindow, cx| {
