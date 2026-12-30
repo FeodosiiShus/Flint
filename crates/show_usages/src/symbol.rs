@@ -273,6 +273,9 @@ fn node_text(snapshot: &BufferSnapshot, range: Range<usize>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use editor::test::editor_lsp_test_context::EditorLspTestContext;
+    use gpui::{AppContext as _, TestAppContext};
+    use language::{Buffer, rust_lang};
     use pretty_assertions::assert_eq;
 
     fn syntax<'a>(kind: &'a str, name: &'a str) -> DeclarationSyntax<'a> {
@@ -452,6 +455,111 @@ mod tests {
 
         assert_eq!(title.emphasized, "qaseCode");
         assert_eq!(title.text(), "qaseCode (config, src/config.ts)");
+    }
+
+    #[gpui::test]
+    async fn has_symbol_at_is_true_only_on_a_symbol(cx: &mut TestAppContext) {
+        fn offset_in(text: &str, needle: &str, char_index: usize) -> usize {
+            let start = text.find(needle).expect("needle is in the sample text");
+            match needle.char_indices().nth(char_index) {
+                Some((byte_index, _)) => start + byte_index,
+                None => start + needle.len(),
+            }
+        }
+
+        let mut typescript =
+            EditorLspTestContext::new_typescript(lsp::ServerCapabilities::default(), cx).await;
+        let typescript_text = "function run() {\n    const value = 1;\n    const café = 2;\n    const змінна = 3;\n\n    if (value) { return café + змінна; }\n}\nclass A { m() { return this.x; } }\nclass B extends A { m() { return super.m(); } }\nconst text = \"hello world\";\n// commentword here\n";
+        typescript.set_state(&format!("ˇ{typescript_text}"));
+        typescript.run_until_parked();
+        let typescript_snapshot = typescript.buffer_snapshot();
+        let typescript_cases = [
+            ("identifier", offset_in(typescript_text, "value", 1), true),
+            ("function name", offset_in(typescript_text, "run", 1), true),
+            (
+                "identifier starting with a multi-byte character",
+                offset_in(typescript_text, "змінна", 1),
+                true,
+            ),
+            (
+                "identifier with a multi-byte character inside",
+                offset_in(typescript_text, "café", 3),
+                true,
+            ),
+            ("this", offset_in(typescript_text, "this", 1), true),
+            ("super", offset_in(typescript_text, "super", 1), true),
+            (
+                "empty line",
+                offset_in(typescript_text, "\n\n    if", 1),
+                false,
+            ),
+            ("keyword if", offset_in(typescript_text, "if", 1), false),
+            (
+                "keyword return",
+                offset_in(typescript_text, "return", 1),
+                false,
+            ),
+            (
+                "keyword function",
+                offset_in(typescript_text, "function", 1),
+                false,
+            ),
+            (
+                "keyword const",
+                offset_in(typescript_text, "const", 1),
+                false,
+            ),
+            (
+                "word in a string",
+                offset_in(typescript_text, "hello", 1),
+                false,
+            ),
+            (
+                "word in a comment",
+                offset_in(typescript_text, "commentword", 1),
+                false,
+            ),
+        ];
+        for (place, offset, expected) in typescript_cases {
+            assert_eq!(
+                has_symbol_at(&typescript_snapshot, offset),
+                expected,
+                "TypeScript: {place}"
+            );
+        }
+
+        let rust_text = "struct S;\nimpl S {\n    fn m(&self) {\n        let café = 1;\n        let змінна = 2;\n        let mut value = 3;\n\n        if true { println!(\"{}\", café + змінна + value); }\n        crate::foo();\n        super::bar();\n        let _ = self;\n    }\n}\n";
+        let rust_buffer = cx.new(|cx| Buffer::local(rust_text, cx).with_language(rust_lang(), cx));
+        let rust_snapshot = rust_buffer.update(cx, |buffer, _| buffer.snapshot());
+        let rust_cases = [
+            ("identifier", offset_in(rust_text, "value", 1), true),
+            (
+                "identifier starting with a multi-byte character",
+                offset_in(rust_text, "змінна", 1),
+                true,
+            ),
+            (
+                "identifier with a multi-byte character inside",
+                offset_in(rust_text, "café", 3),
+                true,
+            ),
+            ("self", offset_in(rust_text, "self", 1), true),
+            ("super", offset_in(rust_text, "super", 1), true),
+            (
+                "empty line",
+                offset_in(rust_text, "\n\n        if", 1),
+                false,
+            ),
+            ("keyword if", offset_in(rust_text, "if", 1), false),
+            ("true", offset_in(rust_text, "true", 1), false),
+        ];
+        for (place, offset, expected) in rust_cases {
+            assert_eq!(
+                has_symbol_at(&rust_snapshot, offset),
+                expected,
+                "Rust: {place}"
+            );
+        }
     }
 
     #[test]
