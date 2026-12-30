@@ -489,3 +489,46 @@ async fn test_undo_restores_every_text_typed_and_completed(
     }
     assert_eq!(cx.buffer_text(), final_text);
 }
+
+#[gpui::test]
+async fn test_newline_in_git_commit_message_does_not_extend_hash_lines(cx: &mut TestAppContext) {
+    init_test(cx, |settings| {
+        settings.defaults.tab_size = NonZeroU32::new(4)
+    });
+    // The shipped defaults carry the per-language Git Commit settings; the test
+    // store above strips the `languages` section, so restore the real defaults
+    // the way the app loads them.
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store
+                .set_default_settings(&settings::default_settings(), cx)
+                .expect("the shipped settings parse");
+        });
+    });
+
+    // The languages the commit editor gets, for a message of its own and for
+    // one from a template or Git: name and line comment from
+    // crates/grammars/src/gitcommit/config.toml and
+    // crates/grammars/src/gitcommit-message/config.toml.
+    let mut cx = EditorTestContext::new(cx).await;
+    for name in ["Git Commit", "Git Commit Message"] {
+        let language = Arc::new(Language::new(
+            LanguageConfig {
+                name: name.into(),
+                line_comments: vec!["# ".into()],
+                ..LanguageConfig::default()
+            },
+            None,
+        ));
+        cx.update_buffer(|buffer, cx| buffer.set_language(Some(language), cx));
+        cx.set_state(indoc! {"
+            # this line starts with a hashˇ
+        "});
+
+        cx.update_editor(|e, window, cx| e.newline(&Newline, window, cx));
+        cx.assert_editor_state(indoc! {"
+            # this line starts with a hash
+            ˇ
+        "});
+    }
+}

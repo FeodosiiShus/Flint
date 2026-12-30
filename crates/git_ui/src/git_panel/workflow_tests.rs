@@ -29,6 +29,7 @@ use crate::stash_picker::{DropStashItem, ShowStashItem, StashList};
 mod changes_panel;
 mod clone;
 mod commit_dialog;
+mod commit_message;
 mod commit_view;
 mod partial_staging;
 
@@ -276,15 +277,7 @@ impl Harness {
             .await;
         trust_all_worktrees(&project, cx);
         cx.run_until_parked();
-        project.read_with(cx, |project, _| {
-            project.languages().add(Arc::new(language::Language::new(
-                language::LanguageConfig {
-                    name: "Git Commit".into(),
-                    ..Default::default()
-                },
-                None,
-            )));
-        });
+        commit_message::register_commit_languages(&project, cx);
         cx.run_until_parked();
         let first_root = paths.first().expect("there is a root").clone();
         let repository = project.read_with(cx, |project, cx| {
@@ -444,7 +437,6 @@ impl Harness {
             panel.commit_message_buffer(cx).read(cx).text()
         })
     }
-
     async fn open_commit_modal(&mut self) {
         self.run(git::Commit);
         self.wait_for_button(COMMIT_BUTTON).await;

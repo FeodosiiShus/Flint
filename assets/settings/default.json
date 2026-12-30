@@ -1988,6 +1988,13 @@
       "allow_rewrap": "anywhere",
       "soft_wrap": "editor_width",
       "preferred_line_length": 72,
+      "extend_comment_on_newline": false,
+    },
+    "Git Commit Message": {
+      "allow_rewrap": "anywhere",
+      "soft_wrap": "editor_width",
+      "preferred_line_length": 72,
+      "extend_comment_on_newline": false,
     },
     "Go": {
       "format_on_save": "on",
