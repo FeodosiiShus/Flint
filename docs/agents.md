@@ -156,7 +156,7 @@ While you write a prompt, Flint offers the rest of the word, the next word or a 
 
 On macOS, a misspelled word is offered with its correction, taken with `tab`. The languages installed in macOS are used.
 
-It learns from the prompts you send, with any agent, and the first time from the sessions Flint has stored. English, Ukrainian and Russian have words built in, so they work from the start, also mixed in one prompt. It does not learn code, paths, pasted logs or anything that looks like a password or a token. What it learned stays on this computer.
+It learns from the prompts you send, with any agent, and the first time from the sessions Flint has stored. English, Ukrainian and Russian have words built in, so they work from the start, also mixed in one prompt. A completion follows the language of its line: a Russian line is not completed with a Ukrainian ending, and the other way round. Once a word is finished, Flint offers its ending only when that longer word is clearly the one you mean; otherwise it offers the next word or nothing. It does not learn code, paths, pasted logs or anything that looks like a password or a token. What it learned stays on this computer.
 
 On the start page, where `tab` otherwise moves on to the buttons, press `escape` first when something is offered.
 

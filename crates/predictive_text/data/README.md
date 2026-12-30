@@ -33,3 +33,44 @@ Changes made:
 - Counts scaled so that each list adds up to the total of the English unigram
   counts.
 - Sorted by bytes and compressed with zstd, level 19.
+
+## `words-shared.txt.zst`
+
+Words valid in both Ukrainian and Russian, one per line, derived from the
+same two original FrequencyWords files under the same licence, with some
+memberships confirmed against the VESUM Ukrainian dictionary (GPL-3.0, see
+below). The cleaned Ukrainian list above removed most such words (they are
+not twice as frequent in Ukrainian as in Russian), so the set is computed
+from the originals, before that cleaning:
+
+- Normalize both originals as above (lowercase, `’`/`ʼ` written as `'`,
+  counts of equal words added up).
+- Keep a word that occurs in both originals, at least 10 times in the
+  Ukrainian original, contains no letter found in only one language's
+  alphabet (`і`, `ї`, `є`, `ґ` or `э`, `ы`, `ё`, `ъ`), and whose relative
+  frequency in the Ukrainian original (its share of that list's total
+  count) is at least 0.65 times and less than twice its relative frequency
+  in the Russian original. The upper cut is the same one as for the
+  cleaned list above.
+- Also keep a word from the shipped Russian list that is not in the
+  shipped Ukrainian list, occurs at least 1,000,000 times in that shipped
+  list (every word in it does; the smallest shipped count is 1,114,866),
+  occurs in both originals at a relative-frequency ratio of at least
+  0.55, and is a lemma in the hunspell dictionary `uk_UA.dic` from the
+  VESUM project (release v6.8.6 of
+  [brown-uk/dict_uk](https://github.com/brown-uk/dict_uk), GPL-3.0;
+  entries taken before the `/`, a leading `+cs=` dropped, lowercased,
+  `’`/`ʼ` written as `'`). The 0.65 cut on its own misses valid Ukrainian
+  words that are less frequent in Ukrainian subtitles than in Russian
+  ones (for example `агент` at 0.58 and `доктор` at 0.62); the dictionary
+  confirms those, while the 0.55 floor keeps out Russian words that occur
+  in the Ukrainian source only through mistagged Russian subtitles (at
+  roughly 0.4 times, for example `потому` at 0.41).
+- Keep only words present in the shipped lists above, sort by bytes and
+  compress with `zstd -19`: 4,627 words, 15,002 bytes.
+
+Reproduce it with a short script over the two original files and
+`uk_UA.dic`: normalize both originals and the dictionary entries,
+intersect the originals, apply the letter, count and ratio conditions
+above, add the dictionary-confirmed words, intersect with the shipped
+lists, sort, then `zstd -19`.

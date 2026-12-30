@@ -4,9 +4,11 @@
 use crate::{
     Predictor, Suggestion, SuggestionKind, apostrophes,
     ngram::{
-        model::{Model, plain_suffix},
+        model::{Model, NONE, plain_suffix},
         next_words,
+        query::{FINISHED_WORD_FACTOR, opposite_exclusive_word},
         text::{Slot, context_before},
+        web::{LineLanguage, is_russian_only_letter, is_ukrainian_only_letter},
     },
     profanity, prose,
 };
@@ -149,28 +151,97 @@ fn dictionary_completions(predictor: &Predictor, line: &str, word: &str) -> Vec<
         return Vec::new();
     };
     let length = word.chars().count();
-    if length < DICTIONARY_PREFIX {
+    if length < DICTIONARY_PREFIX || predictor.query.finished() {
         return Vec::new();
     }
     let typed = word.to_lowercase();
-    spell
-        .completions(line, word)
-        .into_iter()
-        .filter_map(|candidate| {
-            let lower = apostrophes::normalize(&candidate).to_lowercase();
-            let extends = lower.starts_with(&typed)
-                && lower.chars().count() > length
-                && lower.chars().all(prose::is_word_char);
-            let unwanted =
-                predictor.model.forgotten.contains(&lower) || profanity::is_profane(&lower);
-            if !extends || unwanted {
-                return None;
+    let language = predictor.query.language();
+    let found_id = predictor.model.vocab.find(&typed);
+    let exact_opposite = found_id.map_or_else(
+        || match language {
+            Some(LineLanguage::Russian) => typed.chars().any(is_ukrainian_only_letter),
+            Some(LineLanguage::Ukrainian) => typed.chars().any(is_russian_only_letter),
+            None => false,
+        },
+        |id| opposite_exclusive_word(&predictor.model, id, language),
+    );
+    let exact_score = found_id
+        .filter(|&id| predictor.model.eligible(id) && !exact_opposite)
+        .map(|id| word_score(&predictor.model, id));
+    let candidates = spell.completions(line, word);
+    let word_itself_returned = candidates.iter().any(|candidate| {
+        apostrophes::normalize(candidate)
+            .chars()
+            .flat_map(char::to_lowercase)
+            .eq(word.chars().flat_map(char::to_lowercase))
+    });
+    if exact_score.is_none()
+        && !exact_opposite
+        && (predictor.model.knows(&typed) || word_itself_returned)
+    {
+        return Vec::new();
+    }
+    let mut found: Vec<(Suggestion, bool)> = Vec::new();
+    for candidate in candidates {
+        let lower = apostrophes::normalize(&candidate).to_lowercase();
+        let extends = lower.starts_with(&typed)
+            && lower.chars().count() > length
+            && lower.chars().all(prose::is_word_char);
+        let unwanted = predictor.model.forgotten.contains(&lower) || profanity::is_profane(&lower);
+        if !extends || unwanted {
+            continue;
+        }
+        let candidate_id = predictor.model.vocab.find(&lower);
+        if let Some(exact_score) = exact_score {
+            let Some(candidate_id) = candidate_id else {
+                continue;
+            };
+            if word_score(&predictor.model, candidate_id) <= exact_score * FINISHED_WORD_FACTOR {
+                continue;
             }
-            let rest: String = candidate.chars().skip(length).collect();
-            Some(completion(plain_suffix(&rest, word, length)))
-        })
+        }
+        let opposite = opposite_dictionary_word(&predictor.model, &lower, candidate_id, language);
+        let rest: String = candidate.chars().skip(length).collect();
+        found.push((completion(plain_suffix(&rest, word, length)), opposite));
+    }
+    let has_preferred = found.iter().any(|(_, opposite)| !opposite);
+    found
+        .into_iter()
+        .filter(|(_, opposite)| !opposite || !has_preferred)
+        .map(|(suggestion, _)| suggestion)
         .take(MAX_SUGGESTIONS)
         .collect()
+}
+
+fn word_score(model: &Model, id: u32) -> f64 {
+    f64::from(model.count[id as usize]) + model.params.mu1 * model.p0(id)
+}
+
+fn opposite_dictionary_word(
+    model: &Model,
+    lower: &str,
+    candidate_id: Option<u32>,
+    language: Option<LineLanguage>,
+) -> bool {
+    let Some(language) = language else {
+        return false;
+    };
+    match language {
+        LineLanguage::Russian => {
+            lower.chars().any(is_ukrainian_only_letter)
+                || candidate_id.is_some_and(|id| {
+                    let web_id = model.web_id[id as usize];
+                    web_id != NONE && model.web.is_ukrainian_only(web_id as usize)
+                })
+        }
+        LineLanguage::Ukrainian => {
+            lower.chars().any(is_russian_only_letter)
+                || candidate_id.is_some_and(|id| {
+                    let web_id = model.web_id[id as usize];
+                    web_id != NONE && model.web.is_russian_only(web_id as usize)
+                })
+        }
+    }
 }
 
 /// The words following the last word of `before`, written after `lead`.

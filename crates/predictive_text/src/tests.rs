@@ -20,9 +20,22 @@ impl SpellChecker for FakeSpellChecker {
 
     fn completions(&self, line: &str, prefix: &str) -> Vec<String> {
         assert!(line.ends_with(prefix), "{prefix:?} does not end {line:?}");
-        ["Xylographic", "xylophagous", "unrelated"]
+        let mut candidates = ["Xylographic", "xylophagous", "unrelated"]
             .map(str::to_owned)
-            .to_vec()
+            .to_vec();
+        match prefix {
+            "function" => candidates.push("functions".to_owned()),
+            "end" => candidates.push("ends".to_owned()),
+            "words" => candidates.push("wordsmith".to_owned()),
+            "code" => candidates.push("codex".to_owned()),
+            "base" => candidates.extend(["base".to_owned(), "based".to_owned()]),
+            "advance" => candidates.extend(["advance".to_owned(), "advanced".to_owned()]),
+            "commit" => candidates.extend(["commit".to_owned(), "committee".to_owned()]),
+            "linter" => candidates.extend(["linter".to_owned(), "linters".to_owned()]),
+            "popover" => candidates.extend(["popover".to_owned(), "popovers".to_owned()]),
+            _ => {}
+        }
+        candidates
     }
 }
 
@@ -110,6 +123,174 @@ fn common_words_complete_before_anything_was_learned() {
             "{before:?}"
         );
     }
+}
+
+#[test]
+fn completions_respect_the_language_of_the_line() {
+    let mut predictor = predictor();
+    for (before, expected) in [
+        ("эта функц", "ии"),
+        ("добавь новую функц", "ии"),
+        ("не работает кнопк", "у"),
+        ("пожалуй", "ста"),
+        ("цій функц", "ії"),
+        ("ця функц", "ії"),
+        ("будь ласка функц", "ії"),
+        ("функц", "ії"),
+        ("будь функц", "ії"),
+    ] {
+        assert_eq!(
+            first(&mut predictor, before).as_deref(),
+            Some(expected),
+            "{before:?}"
+        );
+    }
+    let mut predictor = learned(&["эта функция не работает"]);
+    assert_eq!(
+        first(&mut predictor, "эта функц").as_deref(),
+        Some("ия"),
+        "a taught Russian word"
+    );
+    let mut predictor = learned(&["ця функції не працюють"]);
+    assert_eq!(
+        first(&mut predictor, "ця функц").as_deref(),
+        Some("ії"),
+        "a taught Ukrainian word"
+    );
+}
+
+#[test]
+fn finished_words_do_not_gain_an_ending_unless_it_is_much_more_likely() {
+    let mut predictor = predictor();
+    for before in [
+        "please check the function",
+        "function",
+        "end",
+        "the end",
+        "words",
+        "code",
+    ] {
+        assert_eq!(
+            inserts(&mut predictor, before),
+            Vec::<String>::new(),
+            "{before:?}"
+        );
+    }
+    for (before, expected) in [
+        ("please check the functi", "on"),
+        ("functi", "on"),
+        ("impleme", "ntation"),
+        ("funct", "ion"),
+    ] {
+        assert_eq!(
+            first(&mut predictor, before).as_deref(),
+            Some(expected),
+            "{before:?}"
+        );
+    }
+    let mut predictor = learned(&["please check the function works"]);
+    assert_eq!(
+        inserts(&mut predictor, "please check the function"),
+        [" works"],
+        "the next taught word, not an ending"
+    );
+}
+
+#[test]
+fn reviewed_lines_offer_a_line_language_ending_or_nothing() {
+    let mut fresh = predictor();
+    for (before, expected) in [
+        ("я не бачу функц", Some("ії")),
+        ("я не працю", Some("є")),
+        ("не потр", Some("ібно")),
+        ("я не потр", Some("ібно")),
+        ("я не мож", Some("е")),
+        ("мені каж", Some("у")),
+        ("мені пот", Some("рібно")),
+        ("ці настро", Some("ї")),
+        (
+            "переведи слово привіт на русский и добавь функц",
+            Some("ии"),
+        ),
+        ("для нас функц", Some("ії")),
+        ("просто так функц", Some("ії")),
+        ("агент не потр", Some("ібно")),
+        ("агент не мож", Some("е")),
+        ("цей аге", Some("нт")),
+        ("доктор не мож", Some("е")),
+        ("він през", Some("идент")),
+        ("він гене", Some("рал")),
+        ("цей жур", Some("нал")),
+        ("о так функц", Some("ії")),
+        ("це просто", None),
+        ("він там", None),
+        ("він один", None),
+        ("цей план", None),
+        ("цей код", None),
+        ("это буде", Some("т")),
+        ("мне каже", Some("тся")),
+        ("мій доктор", None),
+        ("knowledge base", None),
+        ("cash advance", None),
+        ("cvs commit", None),
+        ("run the linter", None),
+        ("add a popover", None),
+    ] {
+        match expected {
+            Some(suffix) => assert_eq!(
+                first(&mut fresh, before).as_deref(),
+                Some(suffix),
+                "{before:?}"
+            ),
+            None => assert_eq!(
+                inserts(&mut fresh, before),
+                Vec::<String>::new(),
+                "{before:?}"
+            ),
+        }
+    }
+    let mut taught = predictor();
+    taught.learn("функції не працюють");
+    assert_eq!(
+        first(&mut taught, "эта функц").as_deref(),
+        Some("ии"),
+        "a Ukrainian word taught in an earlier prompt does not win in a Russian line"
+    );
+    let mut taught = predictor();
+    taught.learn("функции не работает");
+    assert_eq!(
+        first(&mut taught, "ця функц").as_deref(),
+        Some("ії"),
+        "a Russian word taught in an earlier prompt does not win in a Ukrainian line"
+    );
+    let mut taught = predictor();
+    for _ in 0..20 {
+        taught.learn("файл");
+    }
+    assert_eq!(
+        first(&mut taught, "цей фай").as_deref(),
+        Some("л"),
+        "a shared word learned often still completes"
+    );
+    let mut taught = predictor();
+    taught.learn("функціонал не працює");
+    taught.learn("функціонал не працює");
+    assert_eq!(
+        first(&mut taught, "эта функц").as_deref(),
+        Some("ии"),
+        "a learned Ukrainian-spelled word does not win in a Russian line"
+    );
+    let mut taught = learned(&["деплой реліз"]);
+    assert_eq!(
+        first(&mut taught, "це деп").as_deref(),
+        Some("лой"),
+        "a learned Ukrainian word outside the lists completes in a Ukrainian line"
+    );
+    assert_eq!(
+        first(&mut taught, "це рел").as_deref(),
+        Some("із"),
+        "a learned Ukrainian word outside the lists completes in a Ukrainian line"
+    );
 }
 
 #[test]
