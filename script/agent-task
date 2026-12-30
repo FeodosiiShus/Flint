@@ -45,6 +45,7 @@ how_to_work='You are one stage of a task that another agent gave out. Do only yo
 - A build of main is restored here, but only for tests. Compile and test with nothing but `bash script/local-ci-tests -p <crate> <test>`, which takes about a minute after a change. `cargo check`, `cargo clippy` and `cargo build` start from nothing and take five minutes or more: the checks of the pull request run them, so do not.
 - Only one build can run at a time. Do not start one in a subagent.
 - Tokens are cheap: use several subagents at the same time to explore and to check, but never two that edit files.
+- A task often asks for several things. List them all first, also what stands only under "Expected", "Actual" or "Tests", and leave none of them out.
 - Before you write or debug a GPUI test, read the skill `gpui-test`.
 - The formatter and the fast linters check the changed files when you finish. Fix what they report.'
 
@@ -112,7 +113,7 @@ $(tail -n 40 "$log")"
         exit 1
     fi
     commit "Test: $title"
-    ask code "Make the change that solves the task. The last commit is a test that fails now; its command is in ${command} and its output in ${log}. The test has to pass unchanged."
+    ask code "Make the change that solves the task. The last commit is a test that fails now; its command is in ${command} and its output in ${log}. The test has to pass unchanged. Add tests for what the task asks for and that test does not cover."
 else
     ask code "Make the change that solves the task."
 fi
