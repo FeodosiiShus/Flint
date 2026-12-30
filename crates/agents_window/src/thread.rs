@@ -2007,6 +2007,7 @@ impl AgentThread {
             _kiro_models_wait: Task::ready(()),
         };
         if let Some(prompt) = prompt {
+            crate::typing::learn(&prompt.text, cx);
             this.push_user_message(&prompt);
             this.opening_prompt = Some(prompt);
         }

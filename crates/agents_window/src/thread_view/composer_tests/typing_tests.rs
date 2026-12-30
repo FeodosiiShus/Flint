@@ -195,10 +195,17 @@ async fn the_start_page_offers_words_and_starts_without_the_offer(cx: &mut TestA
     let launcher = crate::tests::window::echo_agent();
     let (window, mut cx) = crate::tests::window::open(app_state, Vec::new(), launcher, cx);
     let cx = &mut cx;
-    cx.update(|_, cx| {
-        crate::typing::learn("please refactor the parser", cx);
-        crate::typing::learn("please refactor the parser", cx);
-    });
+    // The prompts that start sessions are learned as well as those sent in them.
+    for _ in 0..2 {
+        crate::tests::window::add_session(
+            &window,
+            Harness::ClaudeCode,
+            "please refactor the parser",
+            cx,
+        );
+    }
+    cx.dispatch_action(crate::NewSession);
+    cx.run_until_parked();
     window.update_in(cx, |this, window, cx| {
         window.focus(&this.prompt_editor.focus_handle(cx), cx)
     });
@@ -212,4 +219,7 @@ async fn the_start_page_offers_words_and_starts_without_the_offer(cx: &mut TestA
     assert_eq!(offer.as_deref(), Some("ctor"));
     press("tab", cx);
     assert_eq!(text(cx), "please refactor");
+    type_text(" ", cx);
+    let offer = window.read_with(cx, |this, cx| painted(&this.prompt_editor, cx));
+    assert_eq!(offer.as_deref(), Some("the parser"));
 }
