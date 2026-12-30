@@ -114,4 +114,39 @@ impl Timeline {
             })
             .child(inner)
     }
+
+    fn live_line(&self, rows: &Range<usize>, cx: &App) -> Option<(SharedString, Duration)> {
+        let thread = self.thread.read(cx);
+        if !matches!(
+            thread.status,
+            ThreadStatus::Working { .. } | ThreadStatus::NeedsApproval
+        ) {
+            return None;
+        }
+        let entries = thread.shown_entries();
+        // A step that ends before an earlier one does not finish the line.
+        let last = entries
+            .get(rows.clone())?
+            .iter()
+            .rev()
+            .find(|entry| steps::is_running(entry))?;
+        // What an earlier turn left open does not run any more.
+        if entries
+            .get(rows.end..)?
+            .iter()
+            .any(|entry| matches!(entry, ThreadEntry::User { .. }))
+        {
+            return None;
+        }
+        let words = steps::live_words(last)?;
+        let now = cx.background_executor().now();
+        let elapsed = match last {
+            ThreadEntry::Tool(tool) => self
+                .clocks
+                .running_for(&EntryKey::Tool(tool.id.clone()), now),
+            ThreadEntry::Thought { started, .. } => now.saturating_duration_since(*started),
+            _ => return None,
+        };
+        Some((words, elapsed))
+    }
 }

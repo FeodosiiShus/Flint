@@ -120,14 +120,9 @@ pub(super) fn runs_of(entries: &[ThreadEntry], waited_tools: &HashSet<SharedStri
     runs
 }
 
-pub(super) fn is_unfinished(entry: &ThreadEntry) -> bool {
+pub(super) fn is_running(entry: &ThreadEntry) -> bool {
     match entry {
-        ThreadEntry::Tool(tool) => {
-            matches!(
-                tool.status,
-                ToolCallStatus::Pending | ToolCallStatus::InProgress
-            ) && !tool.background
-        }
+        ThreadEntry::Tool(tool) => tool.status == ToolCallStatus::InProgress && !tool.background,
         ThreadEntry::Thought { duration: None, .. } => true,
         ThreadEntry::Thought { .. }
         | ThreadEntry::User { .. }
@@ -136,6 +131,13 @@ pub(super) fn is_unfinished(entry: &ThreadEntry) -> bool {
         | ThreadEntry::TurnEnd(_)
         | ThreadEntry::Subagent(_) => false,
     }
+}
+
+// Not run yet: its change exists only as a proposal, so it has no counts and is not done.
+// A tool running in the background has started, so it is not waiting.
+fn has_not_run(tool: &ToolEntry) -> bool {
+    tool.status == ToolCallStatus::Pending
+        || (tool.status == ToolCallStatus::InProgress && !tool.background)
 }
 
 pub(super) fn live_words(entry: &ThreadEntry) -> Option<SharedString> {
@@ -238,8 +240,20 @@ fn edit_text(
         .collect::<Vec<_>>();
     // Calls the user denied changed nothing. They are named only when there is nothing else.
     let all_not_allowed = tools.iter().all(|tool| is_not_allowed(tool));
-    if !all_not_allowed {
-        tools.retain(|tool| !is_not_allowed(tool));
+    let mut all_not_run = !tools.is_empty() && tools.iter().all(|tool| has_not_run(tool));
+    if !all_not_allowed && !all_not_run {
+        let ran = tools
+            .iter()
+            .filter(|tool| !is_not_allowed(tool) && !has_not_run(tool))
+            .count();
+        if ran > 0 {
+            tools.retain(|tool| !is_not_allowed(tool) && !has_not_run(tool));
+        } else {
+            // Nothing has run: the denied calls stay only in the ", N denied" note,
+            // and the line waits for the calls that are still to come.
+            all_not_run = true;
+            tools.retain(|tool| has_not_run(tool));
+        }
     }
     let mut files: Vec<PathBuf> = Vec::new();
     for tool in &tools {
@@ -254,7 +268,7 @@ fn edit_text(
             }
         }
     }
-    let counts = (!all_not_allowed)
+    let counts = (!all_not_allowed && !all_not_run)
         .then(|| {
             sum_of_counts(
                 tools
@@ -266,15 +280,19 @@ fn edit_text(
     let all_delete = !tools.is_empty() && tools.iter().all(|tool| tool.kind == ToolKind::Delete);
     let all_move = !tools.is_empty() && tools.iter().all(|tool| tool.kind == ToolKind::Move);
     let all_edit = !tools.is_empty() && tools.iter().all(|tool| tool.kind == ToolKind::Edit);
-    let verb = match (all_not_allowed, all_delete, all_move, all_edit) {
-        (false, true, _, _) => "Deleted",
-        (false, false, true, _) => "Moved",
-        (false, false, false, true) => "Edited",
-        (false, false, false, false) => "Changed",
-        (true, true, _, _) => "Requested deletion of",
-        (true, false, true, _) => "Requested move of",
-        (true, false, false, true) => "Requested edit of",
-        (true, false, false, false) => "Requested change of",
+    let verb = match (all_not_allowed, all_not_run, all_delete, all_move, all_edit) {
+        (_, true, true, _, _) => "Waiting to delete",
+        (_, true, false, true, _) => "Waiting to move",
+        (_, true, false, false, true) => "Waiting to edit",
+        (_, true, false, false, false) => "Waiting to change",
+        (false, false, true, _, _) => "Deleted",
+        (false, false, false, true, _) => "Moved",
+        (false, false, false, false, true) => "Edited",
+        (false, false, false, false, false) => "Changed",
+        (true, false, true, _, _) => "Requested deletion of",
+        (true, false, false, true, _) => "Requested move of",
+        (true, false, false, false, true) => "Requested edit of",
+        (true, false, false, false, false) => "Requested change of",
     };
     let text = match files.as_slice() {
         [path] => format!("{verb} {}", file_label(path, directory)),
@@ -305,7 +323,7 @@ fn quiet_text(entries: &[ThreadEntry], rows: Range<usize>) -> String {
     if let Some(text) = single_quiet_tool_text(entries, rows.clone()) {
         return text;
     }
-    let mut categories: Vec<((QuietCategory, bool), usize)> = Vec::new();
+    let mut categories: Vec<((QuietCategory, ToolWords), usize)> = Vec::new();
     let mut read_paths: HashSet<PathBuf> = HashSet::new();
     let mut pathless_reads = 0usize;
     let mut duration = Duration::ZERO;
@@ -322,9 +340,9 @@ fn quiet_text(entries: &[ThreadEntry], rows: Range<usize>) -> String {
                     ToolKind::Fetch => QuietCategory::Fetch,
                     _ => QuietCategory::Other,
                 };
-                let denied = is_not_allowed(tool);
-                note(&mut categories, (category, denied));
-                if category == QuietCategory::Read && !denied {
+                let state = tool_words(tool);
+                note(&mut categories, (category, state));
+                if category == QuietCategory::Read && state == ToolWords::Finished {
                     let mut has_path = false;
                     for path in tool
                         .paths
@@ -357,9 +375,9 @@ fn quiet_text(entries: &[ThreadEntry], rows: Range<usize>) -> String {
     }
     let parts = categories
         .into_iter()
-        .map(|((category, denied), count)| {
+        .map(|((category, state), count)| {
             let files = read_paths.len() + pathless_reads;
-            category_words(category, denied, count, files)
+            category_words(category, state, count, files)
         })
         .collect::<Vec<_>>();
     if parts.is_empty() {
@@ -383,27 +401,51 @@ fn quiet_text(entries: &[ThreadEntry], rows: Range<usize>) -> String {
     }
 }
 
-fn category_words(category: QuietCategory, denied: bool, count: usize, files: usize) -> String {
-    let number = if category == QuietCategory::Read && !denied {
+fn category_words(category: QuietCategory, state: ToolWords, count: usize, files: usize) -> String {
+    let number = if category == QuietCategory::Read && state == ToolWords::Finished {
         files
     } else {
         count
     };
-    let (verb, one, many) = match category {
-        QuietCategory::Execute => ("ran", "command", "commands"),
-        QuietCategory::Read => ("read", "file", "files"),
-        QuietCategory::Search if !denied => return "searched code".to_string(),
-        QuietCategory::Search => return "requested a code search".to_string(),
-        QuietCategory::Fetch => ("opened", "page", "pages"),
-        QuietCategory::Other => ("used", "tool", "tools"),
+    let (done, waiting, one, many) = match category {
+        QuietCategory::Execute => ("ran", "waiting to run", "command", "commands"),
+        QuietCategory::Read => ("read", "waiting to read", "file", "files"),
+        // A search has no count.
+        QuietCategory::Search => {
+            return match state {
+                ToolWords::Finished => "searched code".into(),
+                ToolWords::Waiting => "waiting to run a code search".into(),
+                ToolWords::Denied => "requested a code search".into(),
+            };
+        }
+        QuietCategory::Fetch => ("opened", "waiting to open", "page", "pages"),
+        QuietCategory::Other => ("used", "waiting to use", "tool", "tools"),
     };
-    let verb = match (denied, category) {
-        (false, _) => verb,
-        (true, QuietCategory::Read) => "requested to read",
-        (true, _) => "requested",
+    let verb = match state {
+        ToolWords::Finished => done,
+        ToolWords::Waiting => waiting,
+        ToolWords::Denied if category == QuietCategory::Read => "requested to read",
+        ToolWords::Denied => "requested",
     };
     let noun = if number == 1 { one } else { many };
     format!("{verb} {number} {noun}")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolWords {
+    Finished,
+    Waiting,
+    Denied,
+}
+
+fn tool_words(tool: &ToolEntry) -> ToolWords {
+    if is_not_allowed(tool) {
+        ToolWords::Denied
+    } else if has_not_run(tool) {
+        ToolWords::Waiting
+    } else {
+        ToolWords::Finished
+    }
 }
 
 fn single_quiet_tool_text(entries: &[ThreadEntry], rows: Range<usize>) -> Option<String> {
@@ -427,23 +469,37 @@ fn single_quiet_tool_text(entries: &[ThreadEntry], rows: Range<usize>) -> Option
 }
 
 fn single_tool_text(tool: &ToolEntry) -> Option<String> {
-    let denied = is_not_allowed(tool);
-    if denied && tool.kind != ToolKind::Execute {
+    let state = tool_words(tool);
+    if state == ToolWords::Denied && tool.kind != ToolKind::Execute {
         return None;
     }
     match tool.kind {
         ToolKind::Execute => {
             let command = raw_command_text(tool).or_else(|| title_text(tool))?;
-            let verb = if denied { "Requested" } else { "Ran" };
+            let verb = match state {
+                ToolWords::Finished => "Ran",
+                ToolWords::Waiting => "Waiting to run",
+                ToolWords::Denied => "Requested",
+            };
             Some(format!("{verb} `{command}`"))
         }
         ToolKind::Search => {
             let words = raw_text(tool, &["pattern", "query"]).or_else(|| title_text(tool))?;
-            Some(format!("Searched for “{words}”"))
+            let verb = match state {
+                ToolWords::Finished => "Searched for",
+                ToolWords::Waiting => "Waiting to search for",
+                ToolWords::Denied => "Requested a search for",
+            };
+            Some(format!("{verb} “{words}”"))
         }
         ToolKind::Fetch => {
             let address = raw_text(tool, &["url"]).or_else(|| title_text(tool))?;
-            Some(format!("Opened {address}"))
+            let verb = match state {
+                ToolWords::Finished => "Opened",
+                ToolWords::Waiting => "Waiting to open",
+                ToolWords::Denied => "Requested",
+            };
+            Some(format!("{verb} {address}"))
         }
         ToolKind::Read => None,
         _ => {
@@ -454,7 +510,12 @@ fn single_tool_text(tool: &ToolEntry) -> Option<String> {
                 .filter(|name| !name.is_empty())
                 .map(str::to_string)
                 .or_else(|| title_text(tool))?;
-            Some(format!("Used {name}"))
+            let verb = match state {
+                ToolWords::Finished => "Used",
+                ToolWords::Waiting => "Waiting to use",
+                ToolWords::Denied => "Requested",
+            };
+            Some(format!("{verb} {name}"))
         }
     }
 }
@@ -479,7 +540,10 @@ fn title_text(tool: &ToolEntry) -> Option<String> {
     (!line.is_empty()).then(|| line.to_string())
 }
 
-fn note(categories: &mut Vec<((QuietCategory, bool), usize)>, category: (QuietCategory, bool)) {
+fn note(
+    categories: &mut Vec<((QuietCategory, ToolWords), usize)>,
+    category: (QuietCategory, ToolWords),
+) {
     match categories.iter_mut().find(|(known, _)| *known == category) {
         Some((_, count)) => *count += 1,
         None => categories.push((category, 1)),
@@ -495,502 +559,4 @@ fn capitalize_first(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use agent_client_protocol_schema::v1::ToolCallStatus;
-
-    use super::*;
-    use crate::thread::{ComputedDiff, FileDiff};
-
-    fn tool(
-        id: &str,
-        kind: ToolKind,
-        status: ToolCallStatus,
-        paths: &[&str],
-        diffs: &[(&str, usize)],
-        failure: Option<ToolFailure>,
-    ) -> ThreadEntry {
-        let diffs = diffs
-            .iter()
-            .map(|(path, lines)| {
-                ComputedDiff::new(FileDiff {
-                    path: PathBuf::from(path),
-                    old_text: None,
-                    new_text: (0..*lines).map(|line| format!("line {line}\n")).collect(),
-                })
-            })
-            .collect::<Vec<_>>();
-        ThreadEntry::Tool(ToolEntry {
-            id: id.to_string().into(),
-            title: id.to_string().into(),
-            kind,
-            status,
-            paths: paths.iter().map(PathBuf::from).collect(),
-            diffs,
-            output: None,
-            raw_output: None,
-            raw_input: None,
-            tool_name: None,
-            failure,
-            background: false,
-            line: None,
-            images: Vec::new(),
-            files: Vec::new(),
-            readings: Default::default(),
-        })
-    }
-
-    fn command(id: &str) -> ThreadEntry {
-        tool(
-            id,
-            ToolKind::Execute,
-            ToolCallStatus::Completed,
-            &[],
-            &[],
-            None,
-        )
-    }
-
-    fn read(id: &str, path: Option<&str>) -> ThreadEntry {
-        let paths = path.into_iter().collect::<Vec<_>>();
-        tool(
-            id,
-            ToolKind::Read,
-            ToolCallStatus::Completed,
-            &paths,
-            &[],
-            None,
-        )
-    }
-
-    fn thought(seconds: u64) -> ThreadEntry {
-        ThreadEntry::Thought {
-            text: "thinking".into(),
-            started: std::time::Instant::now(),
-            duration: Some(Duration::from_secs(seconds)),
-        }
-    }
-
-    fn background_notice() -> ThreadEntry {
-        ThreadEntry::Notice {
-            text: "Background job x finished".into(),
-            kind: NoticeKind::Info,
-        }
-    }
-
-    fn lines(entries: &[ThreadEntry], rows: Range<usize>) -> LineText {
-        line_text(entries, rows, Path::new("/code/app"))
-    }
-
-    #[test]
-    fn runs_split_at_non_steps_and_between_kinds() {
-        let waited = HashSet::from(["waited".into()]);
-        let entries = vec![
-            command("one"),
-            read("two", Some("/code/app/a.rs")),
-            tool(
-                "waited",
-                ToolKind::Execute,
-                ToolCallStatus::Pending,
-                &[],
-                &[],
-                None,
-            ),
-            tool(
-                "edit",
-                ToolKind::Edit,
-                ToolCallStatus::Completed,
-                &["/code/app/a.rs"],
-                &[("/code/app/a.rs", 1)],
-                None,
-            ),
-            background_notice(),
-            thread_entry_thought(),
-            ThreadEntry::Notice {
-                text: "Problem".into(),
-                kind: NoticeKind::Error,
-            },
-            command("three"),
-            ThreadEntry::User { text: "hi".into() },
-            command("four"),
-            tool(
-                "switch",
-                ToolKind::SwitchMode,
-                ToolCallStatus::Completed,
-                &[],
-                &[],
-                None,
-            ),
-        ];
-        let runs = runs_of(&entries, &waited);
-        assert_eq!(
-            runs,
-            [
-                Run {
-                    kind: StepKind::Quiet,
-                    rows: 0..2
-                },
-                Run {
-                    kind: StepKind::Edit,
-                    rows: 3..4
-                },
-                Run {
-                    kind: StepKind::Quiet,
-                    rows: 4..6
-                },
-                Run {
-                    kind: StepKind::Quiet,
-                    rows: 7..8
-                },
-                Run {
-                    kind: StepKind::Quiet,
-                    rows: 9..10
-                }
-            ]
-        );
-        assert_eq!(step_kind(&entries[2], &waited), None);
-        assert_eq!(step_kind(&entries[10], &waited), None);
-    }
-
-    fn thread_entry_thought() -> ThreadEntry {
-        ThreadEntry::Thought {
-            text: "thinking".into(),
-            started: std::time::Instant::now(),
-            duration: None,
-        }
-    }
-
-    #[test]
-    fn quiet_words_follow_first_appearance_and_count_each_kind() {
-        let entries = vec![
-            read("r1", Some("/code/app/a.rs")),
-            command("c1"),
-            tool(
-                "s",
-                ToolKind::Search,
-                ToolCallStatus::Completed,
-                &[],
-                &[],
-                None,
-            ),
-            tool(
-                "f",
-                ToolKind::Fetch,
-                ToolCallStatus::Completed,
-                &[],
-                &[],
-                None,
-            ),
-            read("r2", Some("/code/app/b.rs")),
-            command("c2"),
-            tool(
-                "o",
-                ToolKind::Other,
-                ToolCallStatus::Completed,
-                &[],
-                &[],
-                None,
-            ),
-            command("c3"),
-            tool(
-                "f2",
-                ToolKind::Fetch,
-                ToolCallStatus::Completed,
-                &[],
-                &[],
-                None,
-            ),
-            read("r3", Some("/code/app/c.rs")),
-            read("r4", Some("/code/app/d.rs")),
-            tool(
-                "o2",
-                ToolKind::Other,
-                ToolCallStatus::Completed,
-                &[],
-                &[],
-                None,
-            ),
-            tool(
-                "o3",
-                ToolKind::Other,
-                ToolCallStatus::Completed,
-                &[],
-                &[],
-                None,
-            ),
-        ];
-        let line = lines(&entries, 0..entries.len());
-        assert_eq!(
-            line.text.as_ref(),
-            "Read 4 files, ran 3 commands, searched code, opened 2 pages, used 3 tools"
-        );
-        assert_eq!(line.failed_range, None);
-        assert_eq!(line.counts, None);
-    }
-
-    #[test]
-    fn quiet_words_use_singular_and_count_distinct_read_paths() {
-        let entries = vec![
-            command("c"),
-            tool(
-                "s",
-                ToolKind::Search,
-                ToolCallStatus::Completed,
-                &[],
-                &[],
-                None,
-            ),
-            tool(
-                "f",
-                ToolKind::Fetch,
-                ToolCallStatus::Completed,
-                &[],
-                &[],
-                None,
-            ),
-            tool(
-                "o",
-                ToolKind::Other,
-                ToolCallStatus::Completed,
-                &[],
-                &[],
-                None,
-            ),
-            read("r1", Some("/code/app/a.rs")),
-            read("r2", Some("/code/app/a.rs")),
-        ];
-        let line = lines(&entries, 0..entries.len());
-        assert_eq!(
-            line.text.as_ref(),
-            "Ran 1 command, searched code, opened 1 page, used 1 tool, read 1 file"
-        );
-    }
-
-    #[test]
-    fn read_calls_without_a_path_count_separately() {
-        let entries = vec![
-            read("r1", None),
-            read("r2", None),
-            read("r3", Some("/code/app/a.rs")),
-        ];
-        assert_eq!(
-            lines(&entries, 0..entries.len()).text.as_ref(),
-            "Read 3 files"
-        );
-    }
-
-    #[test]
-    fn thoughts_and_background_reports_are_counted_only_when_alone() {
-        let mixed = vec![background_notice(), thought(7), read("r", None), thought(5)];
-        assert_eq!(lines(&mixed, 0..mixed.len()).text.as_ref(), "Read 1 file");
-        let thoughts = vec![thought(7), background_notice(), thought(5)];
-        assert_eq!(
-            lines(&thoughts, 0..thoughts.len()).text.as_ref(),
-            "Thought for 12s"
-        );
-        let short = vec![ThreadEntry::Thought {
-            text: "tf".into(),
-            started: std::time::Instant::now(),
-            duration: Some(Duration::from_millis(500)),
-        }];
-        assert_eq!(lines(&short, 0..short.len()).text.as_ref(), "Thought");
-        let notice = vec![background_notice()];
-        assert_eq!(
-            lines(&notice, 0..notice.len()).text.as_ref(),
-            "Background job finished"
-        );
-        let notices = vec![
-            background_notice(),
-            ThreadEntry::Notice {
-                text: "Background job y finished".into(),
-                kind: NoticeKind::Info,
-            },
-            ThreadEntry::Notice {
-                text: "Background job z finished".into(),
-                kind: NoticeKind::Info,
-            },
-        ];
-        assert_eq!(
-            lines(&notices, 0..notices.len()).text.as_ref(),
-            "3 background jobs finished"
-        );
-    }
-
-    #[test]
-    fn failed_steps_are_added_after_the_words() {
-        let entries = vec![
-            command("one"),
-            tool(
-                "failed",
-                ToolKind::Execute,
-                ToolCallStatus::Failed,
-                &[],
-                &[],
-                None,
-            ),
-            tool(
-                "stopped",
-                ToolKind::Execute,
-                ToolCallStatus::Failed,
-                &[],
-                &[],
-                Some(ToolFailure::Cancelled),
-            ),
-        ];
-        let line = lines(&entries, 0..entries.len());
-        assert_eq!(line.text.as_ref(), "Ran 3 commands, 1 stopped, 1 failed");
-        let failed = line.failed_range.expect("the failed count");
-        assert_eq!(&line.text[failed], "1 failed");
-    }
-
-    #[test]
-    fn edit_words_name_one_file_or_count_the_rest() {
-        let one = vec![tool(
-            "edit",
-            ToolKind::Edit,
-            ToolCallStatus::Completed,
-            &["/code/app/Cargo.toml"],
-            &[("/code/app/Cargo.toml", 3)],
-            None,
-        )];
-        let line = lines(&one, 0..one.len());
-        assert_eq!(line.text.as_ref(), "Edited Cargo.toml");
-        assert_eq!(line.counts, Some((3, 0)));
-
-        let many = vec![
-            tool(
-                "edit-1",
-                ToolKind::Edit,
-                ToolCallStatus::Completed,
-                &[],
-                &[("/code/app/a.rs", 2), ("/code/app/b.rs", 1)],
-                None,
-            ),
-            tool(
-                "edit-2",
-                ToolKind::Edit,
-                ToolCallStatus::Completed,
-                &[],
-                &[("/code/app/b.rs", 4), ("/code/app/c.rs", 1)],
-                None,
-            ),
-        ];
-        let line = lines(&many, 0..many.len());
-        assert_eq!(line.text.as_ref(), "Edited 3 files");
-        assert_eq!(line.counts, Some((8, 0)));
-    }
-
-    #[test]
-    fn one_file_named_by_a_relative_and_an_absolute_path_is_one_file() {
-        let entries = vec![tool(
-            "edit",
-            ToolKind::Edit,
-            ToolCallStatus::Completed,
-            &["src/sum.rs"],
-            &[("/code/app/src/sum.rs", 1)],
-            None,
-        )];
-        assert_eq!(lines(&entries, 0..1).text.as_ref(), "Edited src/sum.rs");
-        let unnamed = vec![tool(
-            "edit",
-            ToolKind::Edit,
-            ToolCallStatus::Completed,
-            &[],
-            &[],
-            None,
-        )];
-        assert_eq!(lines(&unnamed, 0..1).text.as_ref(), "Edited 1 file");
-    }
-
-    #[test]
-    fn edit_verbs_follow_the_kinds_of_all_steps() {
-        let deleted = vec![tool(
-            "delete",
-            ToolKind::Delete,
-            ToolCallStatus::Completed,
-            &["/code/app/Cargo.toml"],
-            &[],
-            None,
-        )];
-        assert_eq!(
-            lines(&deleted, 0..deleted.len()).text.as_ref(),
-            "Deleted Cargo.toml"
-        );
-        let moved = vec![
-            tool(
-                "move-1",
-                ToolKind::Move,
-                ToolCallStatus::Completed,
-                &["/code/app/a.rs"],
-                &[],
-                None,
-            ),
-            tool(
-                "move-2",
-                ToolKind::Move,
-                ToolCallStatus::Completed,
-                &["/code/app/b.rs"],
-                &[],
-                None,
-            ),
-        ];
-        assert_eq!(lines(&moved, 0..moved.len()).text.as_ref(), "Moved 2 files");
-        let mixed = vec![
-            tool(
-                "edit",
-                ToolKind::Edit,
-                ToolCallStatus::Completed,
-                &["/code/app/a.rs"],
-                &[("/code/app/a.rs", 1)],
-                None,
-            ),
-            tool(
-                "delete",
-                ToolKind::Delete,
-                ToolCallStatus::Completed,
-                &["/code/app/b.rs"],
-                &[],
-                None,
-            ),
-        ];
-        assert_eq!(
-            lines(&mixed, 0..mixed.len()).text.as_ref(),
-            "Changed 2 files"
-        );
-    }
-
-    #[test]
-    fn the_live_step_is_the_last_unfinished_tool_or_thought() {
-        let pending = tool(
-            "pending",
-            ToolKind::Execute,
-            ToolCallStatus::Pending,
-            &[],
-            &[],
-            None,
-        );
-        assert!(is_unfinished(&pending));
-        assert_eq!(live_words(&pending).as_deref(), Some("pending"));
-        let command = tool(
-            "$ cargo check",
-            ToolKind::Execute,
-            ToolCallStatus::InProgress,
-            &[],
-            &[],
-            None,
-        );
-        assert_eq!(live_words(&command).as_deref(), Some("Running cargo check"));
-        let mut background = pending;
-        if let ThreadEntry::Tool(tool) = &mut background {
-            tool.background = true;
-        }
-        assert!(!is_unfinished(&background));
-        let running = ThreadEntry::Thought {
-            text: "wait".into(),
-            started: std::time::Instant::now(),
-            duration: None,
-        };
-        assert!(is_unfinished(&running));
-        assert_eq!(live_words(&running).as_deref(), Some("Thinking"));
-        assert!(!is_unfinished(&thought(1)));
-    }
-}
+mod tests;

@@ -1157,14 +1157,17 @@ impl Timeline {
                 .shown_entries()
                 .iter()
                 .any(|entry| matches!(entry, ThreadEntry::Thought { duration: None, .. }))
-            || (matches!(thread.status, ThreadStatus::Working { .. })
+            || (matches!(
+                thread.status,
+                ThreadStatus::Working { .. } | ThreadStatus::NeedsApproval
+            )
                 // The same steps as `live_line` shows as running.
                 && thread
                     .shown_entries()
                     .iter()
                     .rev()
                     .take_while(|entry| !matches!(entry, ThreadEntry::User { .. }))
-                    .any(steps::is_unfinished))
+                    .any(steps::is_running))
             || self.opened_subagent_is_running(cx);
         if has_clock {
             cx.notify();
@@ -1353,38 +1356,6 @@ impl Timeline {
     fn in_open_run(&self, index: usize) -> bool {
         self.folded_run_at(index)
             .is_some_and(|(run, key)| run.rows.start != index && self.is_expanded(&key, false))
-    }
-
-    fn live_line(&self, rows: &Range<usize>, cx: &App) -> Option<(SharedString, Duration)> {
-        let thread = self.thread.read(cx);
-        if !matches!(thread.status, ThreadStatus::Working { .. }) {
-            return None;
-        }
-        let entries = thread.shown_entries();
-        // A step that ends before an earlier one does not finish the line.
-        let last = entries
-            .get(rows.clone())?
-            .iter()
-            .rev()
-            .find(|entry| steps::is_unfinished(entry))?;
-        // What an earlier turn left open does not run any more.
-        if entries
-            .get(rows.end..)?
-            .iter()
-            .any(|entry| matches!(entry, ThreadEntry::User { .. }))
-        {
-            return None;
-        }
-        let words = steps::live_words(last)?;
-        let now = cx.background_executor().now();
-        let elapsed = match last {
-            ThreadEntry::Tool(tool) => self
-                .clocks
-                .running_for(&EntryKey::Tool(tool.id.clone()), now),
-            ThreadEntry::Thought { started, .. } => now.saturating_duration_since(*started),
-            _ => return None,
-        };
-        Some((words, elapsed))
     }
 
     fn render_step_words(
