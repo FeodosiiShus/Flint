@@ -132,6 +132,14 @@ async fn shift_enter_writes_indented_lines_and_code_completes_nothing(cx: &mut T
 }
 
 #[gpui::test]
+async fn a_typed_closing_fence_takes_the_place_of_the_added_one(cx: &mut TestAppContext) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_field(&launcher, cx);
+    write(&["```", "shift-enter", "a", "shift-enter", "```"], cx);
+    assert_eq!(composer_text(&view, cx), "```\na\n```");
+}
+
+#[gpui::test]
 async fn down_in_the_last_line_leaves_the_block(cx: &mut TestAppContext) {
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open_field(&launcher, cx);

@@ -325,6 +325,29 @@ pub(super) fn open_at(text: &str, selection: Range<usize>) -> Option<Change> {
     Some(open_block(&lines, row, &fence, Some(behind)))
 }
 
+/// The closing fence that was added below, when the user has just typed one above it: the line
+/// to remove, with the break before it.
+pub(super) fn typed_over(text: &str, cursor: usize) -> Option<Range<usize>> {
+    let lines = Lines::new(text);
+    let row = lines.row_at(cursor);
+    let range = lines.range(row);
+    if cursor != range.end || !lines.is_last(row + 1) || lines.is_last(row) {
+        return None;
+    }
+    // The typed fence may still have the indentation of the code above it.
+    let typed = lines.line(row).trim_start();
+    let unindented = format!(
+        "{}{typed}{}",
+        text.get(..range.start)?,
+        text.get(range.end..)?
+    );
+    let block = block_at(&Lines::new(&unindented), row)?;
+    let added = Fence::parse(lines.line(row + 1))?;
+    let is_same =
+        added.marker == block.fence.marker && added.run == block.fence.run && added.info.is_empty();
+    (block.closing == Some(row) && is_same).then(|| range.end..lines.range(row + 1).end)
+}
+
 /// What Down does in the last line of a block with nothing under it.
 pub(super) fn leave_downwards(text: &str, cursor: usize) -> Option<Change> {
     let lines = Lines::new(text);
