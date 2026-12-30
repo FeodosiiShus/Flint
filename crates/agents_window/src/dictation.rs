@@ -285,9 +285,16 @@ fn sync_live(field: EntityId, window: &mut Window, cx: &mut App) {
             if selection.start == selection.end && selection.head() == at {
                 let start = display.anchor_to_inlay_offset(anchor);
                 let row_at = |len: usize| {
-                    display.inlay_offset_to_display_point(editor::display_map::InlayOffset(
-                        start.0 + MultiBufferOffset(len),
-                    ))
+                    let inlay_point =
+                        display
+                            .inlay_snapshot()
+                            .to_point(editor::display_map::InlayOffset(
+                                start.0 + MultiBufferOffset(len),
+                            ));
+                    let fold_point = display
+                        .fold_snapshot()
+                        .to_fold_point(inlay_point, Bias::Right);
+                    display.fold_point_to_display_point(fold_point)
                 };
                 let end_row = row_at(shown.len()).row();
                 let previous_end_row = row_at(shown_so_far.len()).row();
