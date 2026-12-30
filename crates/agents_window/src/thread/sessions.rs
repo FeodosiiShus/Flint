@@ -1213,6 +1213,10 @@ impl AgentThread {
         matches!(self.loading, Some(Loading::Restored)) && !self.reattaching
     }
 
+    pub(crate) fn shown_options(&self) -> &[ThreadOption] {
+        &self.options
+    }
+
     /// How the session asks for approval, for one that takes its place.
     pub fn chosen_approval(&self) -> Vec<ChosenOption> {
         self.chosen(|choice| {

@@ -236,3 +236,176 @@ async fn retrying_a_restored_session_keeps_the_chosen_model_for_its_queued_messa
         "the default model never replaces the chosen one"
     );
 }
+
+fn model_sets(launcher: &Arc<FakeLauncher>, value: &str) -> usize {
+    requests(launcher, "session/set_config_option")
+        .into_iter()
+        .filter(|params| params["configId"] == "model" && params["value"] == value)
+        .count()
+}
+
+fn refusal(
+    refused: Arc<Mutex<bool>>,
+    holds_load: Option<Arc<Mutex<bool>>>,
+) -> impl Fn(&Value, &FakeAgentHandle) -> bool + Send + Sync + 'static {
+    move |message, agent| {
+        if holds_load
+            .as_ref()
+            .is_some_and(|holds_load| *holds_load.lock())
+            && method(message) == Some("session/load")
+        {
+            return true;
+        }
+        if method(message) == Some("session/set_config_option")
+            && message["params"]["configId"] == "model"
+            && message["params"]["value"] == "opus"
+            && *refused.lock()
+        {
+            agent.fail(&message["id"], "opus is overloaded");
+            return true;
+        }
+        if method(message) == Some("session/set_config_option")
+            && message["params"]["configId"] == "model"
+            && *refused.lock()
+            && holds_load.is_some()
+        {
+            agent.fail(&message["id"], "the model service is unreachable");
+            return true;
+        }
+        false
+    }
+}
+
+#[gpui::test]
+async fn picking_a_model_while_offline_then_retrying_goes_on_with_that_model(
+    cx: &mut TestAppContext,
+) {
+    let refused = Arc::new(Mutex::new(true));
+    let holds_load = Arc::new(Mutex::new(false));
+    let launcher = agent(
+        Harness::ClaudeCode,
+        refusal(refused.clone(), Some(holds_load.clone())),
+    );
+    let mut window = window_with_stored_models(launcher.clone(), cx).await;
+    window.type_text("fix the build");
+    window.press("enter");
+    window.cx.run_until_parked();
+    let id = window.active().expect("the refused session is active");
+    assert!(requests(&launcher, "session/prompt").is_empty());
+    assert_eq!(
+        session_status(&window, id),
+        Some(ThreadStatus::Failed(
+            "The model could not be set, so the message was not sent.".into()
+        ))
+    );
+
+    session_thread(&window, id).update(&mut window.cx, |thread, cx| {
+        thread.set_option("model", "sonnet".into(), cx);
+    });
+    window.cx.run_until_parked();
+    assert!(
+        requests(&launcher, "session/prompt").is_empty(),
+        "the refused pick does not send the message"
+    );
+
+    *refused.lock() = false;
+    window.cx.dispatch_action(crate::RetrySession);
+    window.cx.run_until_parked();
+    assert_eq!(
+        requests(&launcher, "session/prompt").len(),
+        1,
+        "the kept message is sent after the retry"
+    );
+    assert_eq!(
+        session_thread(&window, id).read_with(&window.cx, |thread, _| {
+            thread
+                .option(OptionCategory::Model)
+                .map(|model| model.current.clone())
+        }),
+        Some("sonnet".into()),
+        "the model picked while offline is the one in use"
+    );
+    assert_eq!(
+        model_sets(&launcher, "sonnet"),
+        2,
+        "picked once, retried once"
+    );
+    assert_eq!(model_sets(&launcher, "opus"), 1);
+}
+
+#[gpui::test]
+async fn an_interrupted_retry_does_not_bring_back_the_default_model(cx: &mut TestAppContext) {
+    let refused = Arc::new(Mutex::new(false));
+    let holds_load = Arc::new(Mutex::new(false));
+    let launcher = agent(
+        Harness::ClaudeCode,
+        refusal(refused.clone(), Some(holds_load.clone())),
+    );
+    let app_state = app(cx).await;
+    let mut window = open(app_state, launcher.clone(), cx);
+    let id = add_session(
+        &window.view,
+        Harness::ClaudeCode,
+        "fix the build",
+        &mut window.cx,
+    );
+    session_thread(&window, id).update(&mut window.cx, |thread, cx| {
+        thread.set_option("model", "opus".into(), cx);
+    });
+    window.cx.run_until_parked();
+    assert_eq!(session_status(&window, id), Some(ThreadStatus::Idle));
+
+    launcher.agent().exit();
+    window.cx.run_until_parked();
+    session_thread(&window, id).update(&mut window.cx, |thread, cx| {
+        thread.send("go on".into(), cx);
+    });
+    window.cx.run_until_parked();
+    *refused.lock() = true;
+    window.cx.dispatch_action(crate::RetrySession);
+    window.cx.run_until_parked();
+    assert_eq!(
+        session_status(&window, id),
+        Some(ThreadStatus::Failed(
+            "The model could not be set, so the message was not sent.".into()
+        ))
+    );
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+
+    *holds_load.lock() = true;
+    window.cx.dispatch_action(crate::RetrySession);
+    window.cx.run_until_parked();
+    launcher.agent().exit();
+    window.cx.run_until_parked();
+    assert!(
+        matches!(session_status(&window, id), Some(ThreadStatus::Closed(_))),
+        "{:?}",
+        session_status(&window, id)
+    );
+
+    *holds_load.lock() = false;
+    *refused.lock() = false;
+    window.cx.dispatch_action(crate::RetrySession);
+    window.cx.run_until_parked();
+    let prompts = requests(&launcher, "session/prompt");
+    assert_eq!(
+        prompts.len(),
+        2,
+        "the queued message is sent after the third retry"
+    );
+    assert_eq!(prompts[1]["prompt"][0]["text"], json!("go on"));
+    assert_eq!(
+        session_thread(&window, id).read_with(&window.cx, |thread, _| {
+            thread
+                .option(OptionCategory::Model)
+                .map(|model| model.current.clone())
+        }),
+        Some("opus".into()),
+        "the chosen model is still the one in use"
+    );
+    assert_eq!(
+        model_sets(&launcher, "default"),
+        0,
+        "the default model never replaces the chosen one"
+    );
+}

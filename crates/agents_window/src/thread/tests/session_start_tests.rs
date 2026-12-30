@@ -179,6 +179,84 @@ async fn a_start_model_the_agent_is_already_on_is_not_unapplied(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn two_refused_models_in_a_row_still_hold_the_first_prompt(cx: &mut TestAppContext) {
+    let held_haiku = Arc::new(Mutex::new(None::<Value>));
+    let options = json!([
+        {"id": "model", "name": "Model", "category": "model", "type": "select",
+            "currentValue": "opus", "options": [
+                {"value": "opus", "name": "Opus"}, {"value": "haiku", "name": "Haiku"},
+                {"value": "sonnet", "name": "Sonnet"}]},
+        {"id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
+            "currentValue": "low", "options": [{"value": "low", "name": "Low"}]},
+    ]);
+    let launcher = {
+        let held_haiku = held_haiku.clone();
+        scripted_agent(
+            json!({"protocolVersion": 1}),
+            json!({"sessionId": "session-1", "configOptions": options}),
+            move |message, agent| {
+                let id = &message["id"];
+                match method(message) {
+                    Some("session/set_config_option") if message["params"]["value"] == "haiku" => {
+                        *held_haiku.lock() = Some(id.clone());
+                    }
+                    Some("session/set_config_option") => agent.fail(id, "sonnet is unavailable"),
+                    Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+                    _ => {}
+                }
+            },
+        )
+    };
+    let thread = start(&launcher, Some("hi"), Some("haiku"), cx);
+    cx.run_until_parked();
+    assert!(held_haiku.lock().is_some(), "the chosen model is being set");
+
+    thread.update(cx, |thread, cx| {
+        thread.set_option("model", "sonnet".into(), cx);
+    });
+    cx.run_until_parked();
+    let haiku = held_haiku.lock().clone().expect("the held request");
+    launcher.agent().fail(&haiku, "haiku is overloaded");
+    cx.run_until_parked();
+    assert!(
+        requests(&launcher, "session/prompt").is_empty(),
+        "the prompt is not sent to the model the session is on"
+    );
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.status,
+            ThreadStatus::Failed("The model could not be set, so the message was not sent.".into())
+        );
+        assert_eq!(thread.unapplied_model(), Some("sonnet".into()));
+    });
+}
+
+#[gpui::test]
+async fn a_refused_start_model_without_a_message_does_not_say_so(cx: &mut TestAppContext) {
+    let launcher = scripted_agent(
+        json!({"protocolVersion": 1}),
+        json!({"sessionId": "session-1", "configOptions": options_with_thinking("sonnet")}),
+        |message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("session/set_config_option") => agent.fail(id, "opus is overloaded"),
+                Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+                _ => {}
+            }
+        },
+    );
+    let thread = start(&launcher, None, Some("opus"), cx);
+    cx.run_until_parked();
+    assert!(requests(&launcher, "session/prompt").is_empty());
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.status,
+            ThreadStatus::Failed("The model could not be set.".into())
+        );
+    });
+}
+
+#[gpui::test]
 async fn an_unconfirmed_start_model_holds_the_first_prompt(cx: &mut TestAppContext) {
     let launcher = scripted_agent(
         json!({"protocolVersion": 1}),

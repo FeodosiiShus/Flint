@@ -410,7 +410,6 @@ async fn a_restored_codex_session_never_shows_the_agents_default_mode(cx: &mut T
 
 #[gpui::test]
 async fn a_waking_session_keeps_showing_its_known_controls(cx: &mut TestAppContext) {
-    let held_load = Arc::new(Mutex::new(None::<Value>));
     let base = json!([
         {"id": "model", "name": "Model", "category": "model", "type": "select",
             "currentValue": "opus", "options": [
@@ -423,8 +422,13 @@ async fn a_waking_session_keeps_showing_its_known_controls(cx: &mut TestAppConte
             "currentValue": "low", "options": [
                 {"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]},
     ]);
+    let held_model = Arc::new(Mutex::new(None::<Value>));
+    let hold_model = Arc::new(Mutex::new(false));
+    let state = Arc::new(Mutex::new(base.clone()));
     let launcher = {
-        let held_load = held_load.clone();
+        let held_model = held_model.clone();
+        let hold_model = hold_model.clone();
+        let state = state.clone();
         let base = base.clone();
         Arc::new(FakeLauncher::new(move |message, agent| {
             let id = &message["id"];
@@ -436,9 +440,17 @@ async fn a_waking_session_keeps_showing_its_known_controls(cx: &mut TestAppConte
                 Some("session/new") => {
                     agent.respond(id, json!({"sessionId": "session-1", "configOptions": base}))
                 }
-                Some("session/load") => *held_load.lock() = Some(id.clone()),
+                Some("session/load") => {
+                    *state.lock() = base.clone();
+                    agent.respond(id, json!({"configOptions": base}));
+                }
+                Some("session/set_config_option")
+                    if *hold_model.lock() && message["params"]["configId"] == "model" =>
+                {
+                    *held_model.lock() = Some(id.clone());
+                }
                 Some("session/set_config_option") => {
-                    let mut options = base.clone();
+                    let mut options = state.lock();
                     if let Some(option) = options.as_array_mut().and_then(|options| {
                         options
                             .iter_mut()
@@ -446,7 +458,7 @@ async fn a_waking_session_keeps_showing_its_known_controls(cx: &mut TestAppConte
                     }) {
                         option["currentValue"] = message["params"]["value"].clone();
                     }
-                    agent.respond(id, json!({"configOptions": options}));
+                    agent.respond(id, json!({"configOptions": options.clone()}));
                 }
                 Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
                 _ => {}
@@ -463,6 +475,7 @@ async fn a_waking_session_keeps_showing_its_known_controls(cx: &mut TestAppConte
     view.update(cx, |view, cx| {
         view.thread.update(cx, |thread, cx| {
             thread.set_option("model", "haiku".into(), cx);
+            thread.set_option("mode", "bypassPermissions".into(), cx);
         });
     });
     cx.run_until_parked();
@@ -480,6 +493,7 @@ async fn a_waking_session_keeps_showing_its_known_controls(cx: &mut TestAppConte
             "the session hibernates"
         );
     });
+    *hold_model.lock() = true;
     view.update(cx, |view, cx| {
         view.thread.update(cx, |thread, cx| {
             thread.wake(cx);
@@ -493,20 +507,39 @@ async fn a_waking_session_keeps_showing_its_known_controls(cx: &mut TestAppConte
     );
     assert!(has_bounds(cx, "thread-model-picker"));
     assert!(!has_bounds(cx, "stored-model"));
+    view.read_with(cx, |view, cx| {
+        let thread = view.thread.read(cx);
+        let shown = thread.shown_options();
+        assert_eq!(
+            shown
+                .iter()
+                .find(|option| option.category == OptionCategory::Mode)
+                .map(|option| option.current.to_string()),
+            Some("bypassPermissions".to_string()),
+            "the session's own mode shows while it wakes"
+        );
+        assert_eq!(
+            shown
+                .iter()
+                .find(|option| option.category == OptionCategory::Model)
+                .map(|option| option.current.to_string()),
+            Some("haiku".to_string())
+        );
+    });
 
-    for _ in 0..16 {
-        if held_load.lock().is_some() {
-            break;
+    let held = held_model.lock().clone().expect("the model is being set");
+    *hold_model.lock() = false;
+    let response = {
+        let mut options = state.lock();
+        if let Some(option) = options
+            .as_array_mut()
+            .and_then(|options| options.iter_mut().find(|option| option["id"] == "model"))
+        {
+            option["currentValue"] = json!("haiku");
         }
-        draw(cx);
-    }
-    let load = held_load
-        .lock()
-        .clone()
-        .expect("the woken session is being loaded");
-    launcher
-        .agent()
-        .respond(&load, json!({"configOptions": base}));
+        json!({"configOptions": options.clone()})
+    };
+    launcher.agent().respond(&held, response);
     cx.run_until_parked();
     draw(cx);
     assert!(has_bounds(cx, "thread-option-mode"));
