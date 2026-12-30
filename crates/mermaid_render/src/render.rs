@@ -49,7 +49,23 @@ pub fn render_to_svg(
         }))
     })
     .map_err(|_| RenderError::Panicked)?
+    .map(without_canvas)
     .map_err(RenderError::Failed)
+}
+
+/// merman paints the background of the theme below the diagram, which would be a card where the
+/// diagram stands on something else.
+fn without_canvas(mut svg: String) -> String {
+    let canvas = svg
+        .find(r#"<g class="merman-theme-canvas""#)
+        .and_then(|start| {
+            let length = svg.get(start..)?.find("</g>")? + "</g>".len();
+            Some(start..start + length)
+        });
+    if let Some(canvas) = canvas {
+        svg.replace_range(canvas, "");
+    }
+    svg
 }
 
 fn render_within_limits(

@@ -54,7 +54,7 @@ fn every_common_diagram_is_drawn_with_its_labels() {
         ),
         ("mindmap\n root((Project))\n  Тести", ["Project", "Тести"]),
         (
-            "gitGraph\n commit id: \"first\"\n branch гілка\n commit id: \"другий\"",
+            "gitGraph\n commit id: \"first\"\n branch \"гілка\"\n commit id: \"другий\"",
             ["first", "другий"],
         ),
     ];
@@ -111,4 +111,18 @@ fn the_large_picture_has_the_background_and_the_scale() {
     let tree = renderer().parse_svg(svg.as_bytes()).expect("it is an SVG");
     assert_eq!(tree.size(), gpui::size(200., 100.));
     assert!(svg.contains("#102030"));
+}
+
+#[test]
+fn a_diagram_has_no_background_of_its_own() {
+    let theme = MermaidTheme {
+        background: rgb(0x123456).into(),
+        ..theme()
+    };
+    let renderer = renderer();
+    let svg = render_to_svg("flowchart LR\n A", &theme, &renderer).expect("the diagram is drawn");
+    let tree = renderer.parse_svg(svg.as_bytes()).expect("it is an SVG");
+    let picture = renderer.render_parsed(&tree, 1.).expect("it is drawn");
+    let corner = picture.as_bytes(0).map(|pixels| pixels[3]);
+    assert_eq!(corner, Some(0), "{svg}");
 }
