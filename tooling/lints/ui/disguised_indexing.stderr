@@ -31,8 +31,8 @@ LL | |         .expect("computed from the same text");
 error: this panics when the element is missing, like indexing does
   --> $DIR/disguised_indexing.rs:82:5
    |
-LL |     arc.get(range).expect("computed from the same text");
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL |     arc.get(range).unwrap();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
    |
    = help: handle the missing text with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or use `char_indices`, `strip_prefix` or `split_once` instead of cutting at a computed index
 
@@ -340,8 +340,8 @@ LL |         unreachable!("empty")
 error: this panics when the element is missing, like indexing does
   --> $DIR/disguised_indexing.rs:146:5
    |
-LL |     items.get(0).map_or_else(|| unimplemented!(), |item| *item);
-   |     ^^^^^^^^^^^^                ^^^^^^^^^^^^^^^^
+LL |     items.get(0).map_or_else(|| todo!(), |item| *item);
+   |     ^^^^^^^^^^^^                ^^^^^^^
    |
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
@@ -457,8 +457,8 @@ error: this panics when the element is missing, like indexing does
    |
 LL |     if items.get(2).is_none() {
    |        ^^^^^^^^^^^^
-LL |         panic!("only two items");
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^
+LL |         todo!("only two items");
+   |         ^^^^^^^^^^^^^^^^^^^^^^^
    |
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
@@ -977,8 +977,8 @@ LL |         missing("three items");
 error: this panics when the element is missing, like indexing does
   --> $DIR/disguised_indexing.rs:378:5
    |
-LL |     items.get(1).context("two items").expect("two items");
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL |     items.get(1).context("two items").unwrap();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 

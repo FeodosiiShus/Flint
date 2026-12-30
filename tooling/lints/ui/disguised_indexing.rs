@@ -79,7 +79,7 @@ fn text(text: &str, owned: String, shared: SharedText, arc: Arc<str>, range: Ran
     shared
         .get(range.clone())
         .expect("computed from the same text");
-    arc.get(range).expect("computed from the same text");
+    arc.get(range).unwrap();
     text.split_at_checked(3).expect("ascii");
     text.as_bytes().first().expect("not empty");
 }
@@ -143,7 +143,7 @@ fn closures(items: &[u32]) {
         println!("no items");
         unreachable!("empty")
     });
-    items.get(0).map_or_else(|| unimplemented!(), |item| *item);
+    items.get(0).map_or_else(|| todo!(), |item| *item);
     items
         .get(0)
         .ok_or("empty")
@@ -199,7 +199,7 @@ fn if_let(items: &[u32], strict: bool) {
         None.expect("only one item")
     };
     if items.get(2).is_none() {
-        panic!("only two items");
+        todo!("only two items");
     }
     if items.get(3).is_some() && strict {
         println!("four items");
@@ -375,7 +375,7 @@ fn helper_that_panics(items: &[u32]) {
 }
 
 fn context_of_anyhow(items: &[u32]) {
-    items.get(1).context("two items").expect("two items");
+    items.get(1).context("two items").unwrap();
     items
         .get(2)
         .with_context(|| "three items")
@@ -539,7 +539,7 @@ fn not_a_lookup(text: &str, items: &mut Vec<u32>, mutex: &Mutex<u32>) {
     text.lines().last().expect("not empty");
     items.iter().max().expect("not empty");
     items.pop().expect("not empty");
-    mutex.lock().expect("not poisoned");
+    mutex.lock().unwrap();
     mutex.lock().unwrap_or_else(|error| panic!("{error}"));
     let Some(position) = text.find('b') else {
         panic!("contains a b");
