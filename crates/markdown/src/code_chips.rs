@@ -1,4 +1,5 @@
 use gpui::{BorderStyle, Bounds, Edges, Hsla, Pixels, Window, point, px, quad, size};
+use smallvec::SmallVec;
 use ui::GLASS_RADIUS_XSMALL;
 
 use crate::RenderedLine;
@@ -8,12 +9,26 @@ impl RenderedLine {
     pub(super) fn paint_code_chips(&self, window: &mut Window) {
         const CHIP_CORNER_RADIUS: Pixels = GLASS_RADIUS_XSMALL;
 
+        for (chip_bounds, color) in &self.code_chip_bounds() {
+            window.paint_quad(quad(
+                *chip_bounds,
+                CHIP_CORNER_RADIUS,
+                *color,
+                Edges::default(),
+                Hsla::transparent_black(),
+                BorderStyle::default(),
+            ));
+        }
+    }
+
+    pub(super) fn code_chip_bounds(&self) -> SmallVec<[(Bounds<Pixels>, Hsla); 2]> {
+        let mut chip_bounds = SmallVec::new();
         if self.code_chips.is_empty() {
-            return;
+            return chip_bounds;
         }
         let wrapped_line_segments = self.wrapped_line_segments();
         if wrapped_line_segments.is_empty() {
-            return;
+            return chip_bounds;
         }
 
         for (rendered_range, color) in &self.code_chips {
@@ -28,26 +43,22 @@ impl RenderedLine {
                         Some(height) => ((bounds.size.height - height) * 0.5).max(px(0.)),
                         None => bounds.size.height * 0.1,
                     };
-                    let chip_bounds = Bounds {
-                        origin: point(
-                            bounds.origin.x - horizontal_outset,
-                            bounds.origin.y + vertical_inset,
-                        ),
-                        size: size(
-                            bounds.size.width + horizontal_outset * 2.,
-                            bounds.size.height - vertical_inset * 2.,
-                        ),
-                    };
-                    window.paint_quad(quad(
-                        chip_bounds,
-                        CHIP_CORNER_RADIUS,
+                    chip_bounds.push((
+                        Bounds {
+                            origin: point(
+                                bounds.origin.x - horizontal_outset,
+                                bounds.origin.y + vertical_inset,
+                            ),
+                            size: size(
+                                bounds.size.width + horizontal_outset * 2.,
+                                bounds.size.height - vertical_inset * 2.,
+                            ),
+                        },
                         *color,
-                        Edges::default(),
-                        Hsla::transparent_black(),
-                        BorderStyle::default(),
                     ));
                 },
             );
         }
+        chip_bounds
     }
 }

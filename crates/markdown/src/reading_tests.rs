@@ -4,7 +4,8 @@ use std::rc::Rc;
 
 use gpui::{
     App, Bounds, Element, ElementId, GlobalElementId, Hitbox, IntoElement, Modifiers, Pixels,
-    Point, Render, SharedString, TestAppContext, VisualTestContext, Window, point, px, size,
+    Point, Render, SharedString, TestAppContext, VisualTestContext, WhiteSpace, Window, point, px,
+    size,
 };
 
 use super::*;
@@ -202,6 +203,69 @@ fn render_in_window<'a>(
     cx.simulate_resize(size(width, px(600.)));
     cx.run_until_parked();
     (markdown, rendered, cx)
+}
+
+fn render_conversation<'a>(
+    source: &str,
+    padding: &str,
+    width: Pixels,
+    sent: bool,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Markdown>, RenderedText, &'a mut VisualTestContext) {
+    ensure_theme_initialized(cx);
+    let markdown = cx.new(|cx| {
+        if sent {
+            Markdown::new_sent(source.to_string().into(), None, cx)
+        } else {
+            Markdown::new_answer(source.to_string().into(), None, cx)
+        }
+    });
+    cx.run_until_parked();
+    let rendered = Rc::new(RefCell::new(None));
+    let mut style = reading_style();
+    style.inline_code.background_color = Some(gpui::red());
+    style.inline_code_outset = px(5.);
+    style.container_style.text.white_space = Some(WhiteSpace::KeepTokens);
+    let padding: SharedString = padding.to_string().into();
+    let (_, cx) = cx.add_window_view({
+        let rendered = rendered.clone();
+        let markdown = markdown.clone();
+        move |_, _| ReadingTestView {
+            markdown,
+            style,
+            padding,
+            rendered,
+        }
+    });
+    cx.simulate_resize(size(width, px(600.)));
+    cx.run_until_parked();
+    let rendered_text = rendered
+        .borrow_mut()
+        .take()
+        .expect("markdown should be rendered");
+    (markdown, rendered_text, cx)
+}
+
+fn all_chip_bounds(rendered: &RenderedText) -> Vec<Bounds<Pixels>> {
+    rendered
+        .lines
+        .iter()
+        .flat_map(|line| {
+            line.code_chip_bounds()
+                .into_iter()
+                .map(|(bounds, _)| bounds)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn rendered_lines_text(rendered: &RenderedText) -> String {
+    rendered
+        .lines
+        .iter()
+        .map(|line| line.layout.text())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn rendered_text_string(rendered: &Rc<RefCell<Option<RenderedText>>>) -> String {
@@ -505,4 +569,290 @@ fn footnote_with_a_word_as_its_label_stays_on_one_line(cx: &mut TestAppContext) 
         label.size.height < px(30.),
         "the label of the note is broken: {label:?}"
     );
+}
+
+#[gpui::test]
+fn punctuation_after_inline_code_touches_the_chip(cx: &mut TestAppContext) {
+    for suffix in [",", "."] {
+        let source = format!("Run `git diff`{suffix} now");
+        let (markdown, rendered, cx) = render_conversation(&source, "\u{2009}", px(600.), true, cx);
+        let line = &rendered.lines[0];
+        let text = line.layout.text();
+        let punctuation = text.find(suffix).expect("the punctuation is rendered");
+        let punctuation_x = line
+            .layout
+            .position_for_index(punctuation)
+            .expect("the punctuation has a position")
+            .x;
+        let bounds = line
+            .code_chip_bounds()
+            .into_iter()
+            .map(|(bounds, _)| bounds)
+            .collect::<Vec<_>>();
+        assert_eq!(bounds.len(), 1, "source {source:?}");
+        let gap = f32::from(punctuation_x - bounds[0].right());
+        assert!(
+            gap.abs() < 0.5,
+            "gap before {suffix:?} in {source:?} is {gap}: {bounds:?}"
+        );
+
+        let copied_source = source.replace('`', "");
+        cx.update(|window, cx| {
+            markdown.update(cx, |markdown, cx| {
+                markdown.selection.start = 0;
+                markdown.selection.end = source.len();
+                markdown.copy(&rendered, window, cx);
+            });
+        });
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .expect("the selection is copied to the clipboard");
+        assert_eq!(copied, copied_source, "copy for {source:?}");
+    }
+}
+
+#[gpui::test]
+fn wrapped_inline_code_in_a_paragraph_starts_every_line_at_the_same_edge(cx: &mut TestAppContext) {
+    let source = "`sum += item.price * quantity` done with the rest of the sentence";
+    let (_, rendered, _) = render_conversation(source, "\u{2009}", px(160.), false, cx);
+    let bounds = all_chip_bounds(&rendered);
+    assert!(bounds.len() >= 2, "the chip did not wrap: {bounds:?}");
+    let first_left = bounds[0].left();
+    for bounds in &bounds {
+        let drift = f32::from(bounds.left() - first_left);
+        assert!(
+            drift.abs() < 0.5,
+            "wrapped chip lines do not line up: {bounds:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn wrapped_inline_code_in_a_table_cell_starts_every_line_at_the_same_edge(cx: &mut TestAppContext) {
+    let source = "| A | B |\n| --- | --- |\n| `sum += item.price * quantity` | x |\n";
+    let (_, rendered, _) = render_conversation(source, "\u{2009}", px(280.), false, cx);
+    let bounds = all_chip_bounds(&rendered);
+    assert!(bounds.len() >= 2, "the chip did not wrap: {bounds:?}");
+    let first_left = bounds[0].left();
+    for bounds in &bounds {
+        let drift = f32::from(bounds.left() - first_left);
+        assert!(
+            drift.abs() < 0.5,
+            "wrapped chip lines do not line up: {bounds:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn short_inline_code_that_fits_a_line_is_not_broken_in_two(cx: &mut TestAppContext) {
+    let source = (0..40)
+        .map(|count| format!("{} `git diff` tail", "a ".repeat(count)))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let (_, rendered, _) = render_conversation(&source, "\u{2009}", px(200.), false, cx);
+    let bounds = all_chip_bounds(&rendered);
+    assert_eq!(
+        bounds.len(),
+        40,
+        "a short chip was broken in two or left a stub: {bounds:?}"
+    );
+}
+
+#[gpui::test]
+fn long_inline_code_breaks_at_its_spaces_not_in_words(cx: &mut TestAppContext) {
+    let words = ["cargo", "build", "release", "candidate", "quietly"];
+    let source = format!("`{}` done", words.join(" "));
+    let (_, rendered, _) = render_conversation(&source, "\u{2009}", px(170.), false, cx);
+    let wrapped = rendered
+        .lines
+        .iter()
+        .map(|line| line.layout.wrapped_text())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(wrapped.contains('\n'), "the code did not wrap: {wrapped:?}");
+    for token in wrapped.split_whitespace() {
+        assert!(
+            words.contains(&token) || token == "done",
+            "the code broke inside a word: {token:?} in {wrapped:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn sent_message_is_shown_and_copied_as_typed(cx: &mut TestAppContext) {
+    for source in [
+        "npm run build -- --watch --port 80 and echo 'a'...",
+        "node -e \"console.log(1+1)\" > out.txt",
+    ] {
+        let (markdown, rendered, cx) = render_conversation(source, "\u{2009}", px(600.), true, cx);
+        assert_eq!(rendered_lines_text(&rendered), source, "shown: {source:?}");
+        assert_eq!(
+            rendered.text_for_range(0..source.len()),
+            source,
+            "selected text: {source:?}"
+        );
+
+        cx.update(|window, cx| {
+            markdown.update(cx, |markdown, cx| {
+                markdown.selection.start = 0;
+                markdown.selection.end = source.len();
+                markdown.copy(&rendered, window, cx);
+            });
+        });
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .expect("the selection is copied to the clipboard");
+        assert_eq!(copied, source, "copied: {source:?}");
+    }
+}
+
+fn chip_left_room(line: &RenderedLine, chip_ix: usize) -> Pixels {
+    let chip = &line.code_chips[chip_ix].0;
+    let bounds = line
+        .code_chip_bounds()
+        .into_iter()
+        .map(|(bounds, _)| bounds)
+        .collect::<Vec<_>>();
+    let first_code = (chip.start..chip.end)
+        .find(|index| {
+            !line
+                .code_padding
+                .iter()
+                .any(|padding| padding.rendered.contains(index))
+        })
+        .expect("the chip has code");
+    let first_code_x = line
+        .layout
+        .position_for_index(first_code)
+        .expect("the code has a position")
+        .x;
+    first_code_x - bounds[chip_ix].left()
+}
+
+#[gpui::test]
+fn narrow_no_break_space_in_prose_before_code_stays_together(cx: &mut TestAppContext) {
+    for count in 0..16 {
+        let source = format!(
+            "{}Le prix est de 10\u{202f}000 euros et `git diff` sort proprement",
+            "a ".repeat(count)
+        );
+        let (_, rendered, _) = render_conversation(&source, "\u{2009}", px(170.), false, cx);
+        let wrapped = rendered
+            .lines
+            .iter()
+            .map(|line| line.layout.wrapped_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            wrapped.contains("10\u{202f}000"),
+            "the number was broken: {wrapped:?}"
+        );
+        assert_eq!(
+            all_chip_bounds(&rendered).len(),
+            1,
+            "the chip after the number was broken or left a stub: {wrapped:?}"
+        );
+    }
+    let source = "Bonjour\u{202f}! Voici `git status` ici";
+    let (_, rendered, _) = render_conversation(source, "\u{2009}", px(170.), false, cx);
+    let wrapped = rendered
+        .lines
+        .iter()
+        .map(|line| line.layout.wrapped_text())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        wrapped.contains("Bonjour\u{202f}!"),
+        "the greeting was broken: {wrapped:?}"
+    );
+    assert_eq!(all_chip_bounds(&rendered).len(), 1, "wrapped: {wrapped:?}");
+}
+
+#[gpui::test]
+fn code_with_spaces_has_the_same_inner_room_as_code_without(cx: &mut TestAppContext) {
+    let source = "x `a b` y `ab` z";
+    let (_, rendered, _) = render_conversation(source, "\u{2009}", px(600.), false, cx);
+    let line = &rendered.lines[0];
+    assert_eq!(line.code_chips.len(), 2, "text: {}", line.layout.text());
+    let spaced = chip_left_room(line, 0);
+    let plain = chip_left_room(line, 1);
+    assert!(
+        (f32::from(spaced - plain)).abs() < 0.5,
+        "inner room differs: spaced {spaced:?}, plain {plain:?}"
+    );
+}
+
+#[gpui::test]
+fn long_code_keeps_fitting_flags_and_paths_whole(cx: &mut TestAppContext) {
+    let source = "`cargo build --release` done";
+    let (_, rendered, _) = render_conversation(source, "\u{2009}", px(170.), false, cx);
+    let wrapped = rendered
+        .lines
+        .iter()
+        .map(|line| line.layout.wrapped_text())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for token in wrapped.split_whitespace() {
+        assert!(
+            ["cargo", "build", "--release", "done"].contains(&token),
+            "the flag was broken: {token:?} in {wrapped:?}"
+        );
+    }
+    assert!(
+        wrapped.split_whitespace().any(|token| token == "--release"),
+        "the flag is not whole anywhere: {wrapped:?}"
+    );
+
+    let path = "crates/agents_window/src/thread_view/timeline.rs";
+    let source = format!("word word word `{path}` done");
+    let (_, rendered, _) = render_conversation(&source, "\u{2009}", px(400.), false, cx);
+    let wrapped = rendered
+        .lines
+        .iter()
+        .map(|line| line.layout.wrapped_text())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        wrapped.contains(path),
+        "the path that fits a line was broken: {wrapped:?}"
+    );
+}
+
+#[gpui::test]
+fn wrapped_one_word_code_keeps_its_left_room(cx: &mut TestAppContext) {
+    let control_source = "x `Usage`, y";
+    let (_, control, _) = render_conversation(control_source, "\u{2009}", px(600.), false, cx);
+    let control_room = chip_left_room(&control.lines[0], 0);
+
+    let source = "| A | B |\n| --- | --- |\n| word word word word `Usage`, next | x |\n";
+    let (_, rendered, _) = render_conversation(source, "\u{2009}", px(280.), false, cx);
+    let bounds = all_chip_bounds(&rendered);
+    assert_eq!(
+        bounds.len(),
+        1,
+        "the chip was broken or left a stub: {bounds:?}"
+    );
+    let line = rendered
+        .lines
+        .iter()
+        .find(|line| line.layout.text().contains("Usage"))
+        .expect("the Usage line is rendered");
+    let room = chip_left_room(line, 0);
+    assert!(
+        (f32::from(room - control_room)).abs() < 0.5,
+        "left room after wrapping differs: wrapped {room:?}, unwrapped {control_room:?}"
+    );
+}
+
+#[gpui::test]
+fn agent_answer_keeps_smart_punctuation(cx: &mut TestAppContext) {
+    let source = "Run npm run build -- --watch and echo 'a'...";
+    let (_, rendered, _) = render_conversation(source, "", px(600.), false, cx);
+    let shown = rendered_lines_text(&rendered);
+    assert!(shown.contains('\u{2013}'), "shown: {shown:?}");
+    assert!(shown.contains('\u{2018}'), "shown: {shown:?}");
+    assert!(shown.contains('\u{2026}'), "shown: {shown:?}");
+    assert!(!shown.contains("--"), "shown: {shown:?}");
 }
