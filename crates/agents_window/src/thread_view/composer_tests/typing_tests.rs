@@ -279,22 +279,17 @@ fn lines_of(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<PaintedS
     cx.update(|_, cx| painted_lines(editor, cx))
 }
 
-fn fill_until_offer_crosses(
+fn fill_until_offer_is_shortened(
     editor: &Entity<Editor>,
     cx: &mut VisualTestContext,
 ) -> Vec<PaintedSegment> {
     for _ in 0..60 {
         type_text("cart ", cx);
         let lines = lines_of(editor, cx);
-        if lines.is_empty() {
+        let Some(full) = painted(editor, cx) else {
             continue;
-        }
-        let total = lines
-            .iter()
-            .map(|line| line.width)
-            .fold(gpui::Pixels::ZERO, |sum, width| sum + width);
-        let remaining = lines[0].bounds.right() - lines[0].origin.x;
-        if total > remaining {
+        };
+        if lines.len() == 1 && lines[0].text.len() < full.len() {
             return lines;
         }
     }
@@ -310,35 +305,26 @@ fn learn_carts(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-fn assert_offer_fits(lines: &[PaintedSegment], card: gpui::Bounds<gpui::Pixels>) {
-    let shown = lines
-        .iter()
-        .map(|line| line.text.as_str())
-        .collect::<String>();
-    assert!(!shown.is_empty(), "no offer is painted");
+fn assert_shortened_offer(lines: &[PaintedSegment], full: &str) {
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let line = &lines[0];
+    assert!(line.text.ends_with('…'), "no ellipsis: {line:?}");
     assert!(
-        lines.len() > 1,
-        "the offer is painted on one line: {lines:?}"
+        full.starts_with(line.text.trim_end_matches('…')),
+        "the shown part is not the start of the offer: {line:?} in {full:?}"
     );
-    for line in lines {
-        assert!(
-            line.origin.x + line.width <= line.bounds.right() + px(1.),
-            "past the right edge: {line:?}"
-        );
-        assert!(
-            line.origin.y + line.line_height <= card.bottom() + px(1.),
-            "past the bottom of the card: {line:?}"
-        );
-    }
     assert!(
-        lines[1].origin.x < lines[0].origin.x,
-        "the rest wraps to the left edge: {lines:?}"
+        line.origin.x + line.width <= line.bounds.right() + px(1.),
+        "past the right edge: {line:?}"
     );
-    assert!(lines[1].origin.y > lines[0].origin.y, "{lines:?}");
+    assert!(
+        line.origin.y + line.line_height <= line.bounds.bottom() + px(1.),
+        "drawn below the field: {line:?}"
+    );
 }
 
 #[gpui::test]
-async fn an_offer_that_reaches_the_right_edge_is_painted_in_full_inside_the_field(
+async fn an_offer_that_reaches_the_right_edge_is_shortened_with_an_ellipsis_in_the_message_field(
     cx: &mut TestAppContext,
 ) {
     let launcher = agent(json!([]), json!([]));
@@ -351,26 +337,21 @@ async fn an_offer_that_reaches_the_right_edge_is_painted_in_full_inside_the_fiel
         .size
         .height;
     let editor = view.read_with(cx, |view, _| view.composer.clone());
-    let crossed = fill_until_offer_crosses(&editor, cx);
+    let lines = fill_until_offer_is_shortened(&editor, cx);
     assert!(
-        !crossed.is_empty(),
-        "the offer never reached the right edge"
+        !lines.is_empty(),
+        "the offer was never shortened at the right edge"
     );
     draw(cx);
-    draw(cx);
     let lines = lines_of(&editor, cx);
+    let full = painted(&editor, cx).expect("an offer is shown");
+    assert_shortened_offer(&lines, &full);
     let card = cx
         .debug_bounds("thread-composer")
         .expect("the composer is drawn");
-    let shown = lines
-        .iter()
-        .map(|line| line.text.as_str())
-        .collect::<String>();
-    assert_eq!(Some(shown.as_str()), offered(&view, cx).as_deref());
-    assert_offer_fits(&lines, card);
     assert!(
-        card.size.height > before + lines[0].line_height - px(2.),
-        "the wrapped rows are not reserved: {before:?} then {:?}",
+        card.size.height <= before + px(1.),
+        "the card grew for an offer: {before:?} then {:?}",
         card.size.height
     );
 
@@ -384,7 +365,7 @@ async fn an_offer_that_reaches_the_right_edge_is_painted_in_full_inside_the_fiel
 }
 
 #[gpui::test]
-async fn an_offer_that_reaches_the_right_edge_is_painted_in_full_on_the_start_page(
+async fn an_offer_that_reaches_the_right_edge_is_shortened_with_an_ellipsis_on_the_start_page(
     cx: &mut TestAppContext,
 ) {
     let app_state = crate::tests::window::init(cx);
@@ -403,21 +384,21 @@ async fn an_offer_that_reaches_the_right_edge_is_painted_in_full_on_the_start_pa
         .size
         .height;
     let editor = window.read_with(cx, |this, _| this.prompt_editor.clone());
-    let crossed = fill_until_offer_crosses(&editor, cx);
+    let lines = fill_until_offer_is_shortened(&editor, cx);
     assert!(
-        !crossed.is_empty(),
-        "the offer never reached the right edge"
+        !lines.is_empty(),
+        "the offer was never shortened at the right edge"
     );
     draw(cx);
-    draw(cx);
     let lines = lines_of(&editor, cx);
+    let full = painted(&editor, cx).expect("an offer is shown");
+    assert_shortened_offer(&lines, &full);
     let card = cx
         .debug_bounds("start-session-card")
         .expect("the card is drawn");
-    assert_offer_fits(&lines, card);
     assert!(
-        card.size.height > before + lines[0].line_height - px(2.),
-        "the wrapped rows are not reserved: {before:?} then {:?}",
+        card.size.height <= before + px(1.),
+        "the card grew for an offer: {before:?} then {:?}",
         card.size.height
     );
 
@@ -431,7 +412,7 @@ async fn an_offer_that_reaches_the_right_edge_is_painted_in_full_on_the_start_pa
 }
 
 #[gpui::test]
-async fn an_offer_that_reaches_the_right_edge_is_painted_in_full_in_a_waiting_message(
+async fn an_offer_that_reaches_the_right_edge_is_shortened_with_an_ellipsis_in_a_waiting_message(
     cx: &mut TestAppContext,
 ) {
     let launcher = busy_agent();
@@ -456,21 +437,21 @@ async fn an_offer_that_reaches_the_right_edge_is_painted_in_full_in_a_waiting_me
                 .map(|(editor, _)| editor.clone())
         })
         .expect("the waiting message is being edited");
-    let crossed = fill_until_offer_crosses(&editor, cx);
+    let lines = fill_until_offer_is_shortened(&editor, cx);
     assert!(
-        !crossed.is_empty(),
-        "the offer never reached the right edge"
+        !lines.is_empty(),
+        "the offer was never shortened at the right edge"
     );
     draw(cx);
-    draw(cx);
     let lines = lines_of(&editor, cx);
+    let full = painted(&editor, cx).expect("an offer is shown");
+    assert_shortened_offer(&lines, &full);
     let card = cx
         .debug_bounds("thread-composer")
         .expect("the composer is drawn");
-    assert_offer_fits(&lines, card);
     assert!(
-        card.size.height > before + lines[0].line_height - px(2.),
-        "the wrapped rows are not reserved: {before:?} then {:?}",
+        card.size.height <= before + px(1.),
+        "the card grew for an offer: {before:?} then {:?}",
         card.size.height
     );
 }
@@ -592,20 +573,28 @@ async fn selecting_all_with_a_picture_in_the_middle_and_typing_keeps_it_once(
     paste_picture(cx, b"one");
     type_text("and fix it", cx);
     let original = composer_text(&view, cx);
-    assert_eq!(original, "look at this [Image #1] and fix it");
+    assert_eq!(original, "look at this[Image #1] and fix it");
 
     press("cmd-a", cx);
     type_text("new", cx);
-    assert_eq!(composer_text(&view, cx), "new[Image #1] ");
+    assert_eq!(composer_text(&view, cx), "[Image #1] new");
     draw(cx);
     assert_bounds(cx, "attached-image-1");
+    let displayed = view.read_with(cx, |view, cx| view.composer.read(cx).display_text(cx));
+    assert!(
+        !displayed.contains("[Image #1]"),
+        "the marker is shown in the field: {displayed:?}"
+    );
 
     press("cmd-z", cx);
     assert_eq!(composer_text(&view, cx), original);
+
+    press("cmd-shift-z", cx);
+    assert_eq!(composer_text(&view, cx), "[Image #1] new");
 }
 
 #[gpui::test]
-async fn selecting_all_with_only_pictures_and_typing_keeps_them(cx: &mut TestAppContext) {
+async fn selecting_all_with_only_pictures_and_typing_drops_them(cx: &mut TestAppContext) {
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open_chat(&launcher, cx);
     paste_picture(cx, b"one");
@@ -614,10 +603,30 @@ async fn selecting_all_with_only_pictures_and_typing_keeps_them(cx: &mut TestApp
 
     press("cmd-a", cx);
     type_text("new", cx);
-    assert_eq!(composer_text(&view, cx), "new[Image #1] [Image #2] ");
+    assert_eq!(composer_text(&view, cx), "new");
     draw(cx);
-    assert_bounds(cx, "attached-image-1");
-    assert_bounds(cx, "attached-image-2");
+    assert!(!has_bounds(cx, "attached-image-1"));
+    assert!(!has_bounds(cx, "attached-image-2"));
+}
+
+#[gpui::test]
+async fn removing_a_picture_with_its_cross_then_typing_over_all_text_keeps_it_gone(
+    cx: &mut TestAppContext,
+) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_chat(&launcher, cx);
+    paste_picture(cx, b"one");
+    type_text("hello world", cx);
+
+    draw(cx);
+    click_at(cx, "remove-attached-image-1");
+    assert_eq!(composer_text(&view, cx), "hello world");
+
+    press("cmd-a", cx);
+    type_text("new", cx);
+    assert_eq!(composer_text(&view, cx), "new");
+    draw(cx);
+    assert!(!has_bounds(cx, "attached-image-1"));
 }
 
 #[gpui::test]
@@ -642,12 +651,12 @@ async fn shift_left_across_a_picture_and_typing_keeps_it(cx: &mut TestAppContext
     type_text("and fix it", cx);
     assert_eq!(
         composer_text(&view, cx),
-        "look at this [Image #1] and fix it"
+        "look at this[Image #1] and fix it"
     );
 
     press(&["shift-left"; 30].join(" "), cx);
     type_text("new", cx);
-    assert_eq!(composer_text(&view, cx), "looknew[Image #1] ");
+    assert_eq!(composer_text(&view, cx), "[Image #1] loonew");
     draw(cx);
     assert_bounds(cx, "attached-image-1");
 }
@@ -661,7 +670,7 @@ async fn dragging_across_a_picture_and_typing_keeps_it(cx: &mut TestAppContext) 
     type_text("and fix it", cx);
     assert_eq!(
         composer_text(&view, cx),
-        "look at this [Image #1] and fix it"
+        "look at this[Image #1] and fix it"
     );
 
     draw(cx);
@@ -680,7 +689,7 @@ async fn dragging_across_a_picture_and_typing_keeps_it(cx: &mut TestAppContext) 
     cx.run_until_parked();
 
     type_text("new", cx);
-    assert_eq!(composer_text(&view, cx), "new[Image #1] ");
+    assert_eq!(composer_text(&view, cx), "[Image #1] new");
     draw(cx);
     assert_bounds(cx, "attached-image-1");
 }
