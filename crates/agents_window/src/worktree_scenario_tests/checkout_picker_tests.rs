@@ -567,13 +567,16 @@ async fn searching_for_the_exact_branch_name_puts_it_first(cx: &mut TestAppConte
 
     open_checkout_menu(&mut test);
     test.cx.simulate_input("main");
-    test.wait("the search has replaced the first five branches", |this, cx| {
-        this.checkout_picker.as_ref().is_some_and(|picker| {
-            picker
-                .read_with(cx, |picker, _| picker.delegate.selected_index())
-                .is_ok_and(|selected| selected == 2)
-        })
-    })
+    test.wait(
+        "the search has replaced the first five branches",
+        |this, cx| {
+            this.checkout_picker.as_ref().is_some_and(|picker| {
+                picker
+                    .read_with(cx, |picker, _| picker.delegate.selected_index())
+                    .is_ok_and(|selected| selected == 2)
+            })
+        },
+    )
     .await;
     test.draw();
     let exact = test.expect_bounds("checkout-branch-main");
