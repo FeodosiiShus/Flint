@@ -160,3 +160,49 @@ async fn a_heading_link_scrolls_the_answer_to_that_heading(cx: &mut TestAppConte
         "the heading is in sight: {heading_after:?} in {timeline:?}"
     );
 }
+
+#[gpui::test]
+async fn a_bare_path_in_a_sent_message_opens_the_editor(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    cx.update(|cx| workspace::init(app_state.clone(), cx));
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/code/app", json!({ "package.json": "{}\n" }))
+        .await;
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    push_entries(&view, cx, vec![view_tests::user("package.json, then the rest")]);
+    draw(cx);
+    draw(cx);
+    let text = assert_bounds(cx, "message-text-0");
+    let windows = cx.windows().len();
+    let position = gpui::point(text.left() + px(24.), text.center().y);
+    cx.simulate_mouse_move(position, None::<gpui::MouseButton>, gpui::Modifiers::none());
+    cx.simulate_click(position, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), windows + 1, "the file opens in the editor");
+    assert_eq!(opened_editor(cx), ("package.json".to_string(), 0));
+}
+
+#[gpui::test]
+async fn a_fence_after_text_in_a_sent_message_is_a_code_block(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    push_entries(
+        &view,
+        cx,
+        vec![view_tests::user("look at this ```\nlet a = 1;\n```")],
+    );
+    draw(cx);
+    draw(cx);
+    let text = assert_bounds(cx, "message-text-0");
+    let block = cx.debug_bounds_with_prefix("markdown-code-block-");
+    let block = block.first().expect("a code block is painted").1;
+    assert!(
+        block.size.height >= px(20.) && block.bottom() <= text.bottom(),
+        "the code is in the block, with no empty one below: {block:?} {text:?}"
+    );
+    assert!(text.size.height < px(100.), "{text:?}");
+}
