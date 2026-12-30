@@ -101,13 +101,11 @@ fn field_with(
     cx: &App,
 ) -> AnyElement {
     let field_text = text_field(editor, text, cx);
-    let reserved = reserved_height(editor, cx);
     let menu = links::menu(editor, cx);
     let clicked = editor.clone();
     let editor = editor.clone();
     div()
         .relative()
-        .pb(reserved)
         .capture_any_mouse_down(move |event, window, cx| links::click(&clicked, event, window, cx))
         .child(field_text)
         .children(menu)
@@ -127,21 +125,6 @@ fn field_with(
             .size_full(),
         )
         .into_any_element()
-}
-
-fn reserved_height(editor: &Entity<Editor>, cx: &App) -> Pixels {
-    let Some(addon) = editor.read(cx).addon::<PredictionAddon>() else {
-        return px(0.);
-    };
-    addon
-        .0
-        .read(cx)
-        .painted_lines
-        .iter()
-        .map(|segment| {
-            (segment.origin.y + segment.line_height - segment.bounds.bottom()).max(px(0.))
-        })
-        .fold(px(0.), |most, height| most.max(height))
 }
 
 fn attach(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) -> Entity<Prediction> {
@@ -424,7 +407,7 @@ fn paint(
     let origin = shown
         .as_ref()
         .and_then(|_| cursor_origin(editor, window, cx, &font, font_size));
-    let Some((text, (origin, continuation_x, line_height, bounds))) = shown.zip(origin) else {
+    let Some((text, (origin, line_height, bounds))) = shown.zip(origin) else {
         prediction.update(cx, |prediction, _| {
             prediction.painted = None;
             prediction.painted_lines.clear();
@@ -446,107 +429,56 @@ fn paint(
             .width
     };
     let first_width = (bounds.right() - origin.x).max(px(0.));
-    let rest_width = (bounds.right() - continuation_x).max(px(0.));
-    let segments = wrapped_segments(&text, first_width, rest_width, &measure);
-    let painted = segments
-        .iter()
-        .enumerate()
-        .map(|(index, (segment, width))| PaintedSegment {
-            text: segment.clone(),
-            origin: point(
-                if index == 0 { origin.x } else { continuation_x },
-                origin.y + line_height * (index as f32),
-            ),
-            width: *width,
-            line_height,
-            bounds,
-        })
-        .collect::<Vec<_>>();
+    let (shown, width) = ellipsized(&text, first_width, &measure);
     prediction.update(cx, |prediction, _| {
         prediction.painted = Some(text.clone());
-        prediction.painted_lines = painted;
+        prediction.painted_lines = if shown.is_empty() {
+            Vec::new()
+        } else {
+            vec![PaintedSegment {
+                text: shown.clone(),
+                origin,
+                width,
+                line_height,
+                bounds,
+            }]
+        };
     });
-    let bottom = (origin.y + line_height * (segments.len() as f32)).max(bounds.bottom());
-    let mask = Bounds::new(
-        bounds.origin,
-        gpui::size(bounds.size.width, bottom - bounds.top()),
-    );
+    if shown.is_empty() {
+        return;
+    }
+    let run = TextRun {
+        len: shown.len(),
+        font: font.clone(),
+        color: style.color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(shown.into(), font_size, &[run], None);
     window.with_content_mask(
         Some(ContentMask {
-            bounds: mask,
+            bounds,
             ..Default::default()
         }),
         |window| {
-            for (index, (segment, _)) in segments.iter().enumerate() {
-                if segment.is_empty() {
-                    continue;
-                }
-                let run = TextRun {
-                    len: segment.len(),
-                    font: font.clone(),
-                    color: style.color,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let line = window.text_system().shape_line(
-                    segment.clone().into(),
-                    font_size,
-                    &[run],
-                    None,
-                );
-                let at = point(
-                    if index == 0 { origin.x } else { continuation_x },
-                    origin.y + line_height * (index as f32),
-                );
-                line.paint(at, line_height, TextAlign::Left, None, window, cx)
-                    .log_err();
-            }
+            line.paint(origin, line_height, TextAlign::Left, None, window, cx)
+                .log_err();
         },
     );
 }
 
-fn wrapped_segments(
-    text: &str,
-    first_width: Pixels,
-    rest_width: Pixels,
-    measure: &dyn Fn(&str) -> Pixels,
-) -> Vec<(String, Pixels)> {
-    let mut segments = Vec::new();
-    let mut remaining = text;
-    let mut width = first_width;
-    while !remaining.is_empty() {
-        let total = measure(remaining);
-        if total <= width {
-            segments.push((remaining.to_owned(), total));
-            break;
-        }
-        let fit = fit_prefix(remaining, width, measure);
-        if fit == 0 {
-            if width < rest_width {
-                segments.push((String::new(), px(0.)));
-                width = rest_width;
-                continue;
-            }
-            let fit = remaining.chars().next().map_or(0, char::len_utf8);
-            let piece = &remaining[..fit];
-            segments.push((piece.to_owned(), measure(piece)));
-            remaining = &remaining[fit..];
-            width = rest_width;
-            continue;
-        }
-        let cut = match remaining[..fit].rfind(' ') {
-            Some(space) if space > 0 => space + 1,
-            _ => fit,
-        };
-        segments.push((remaining[..cut].to_owned(), measure(&remaining[..cut])));
-        remaining = &remaining[cut..];
-        width = rest_width;
+fn ellipsized(text: &str, width: Pixels, measure: &dyn Fn(&str) -> Pixels) -> (String, Pixels) {
+    let total = measure(text);
+    if total <= width {
+        return (text.to_owned(), total);
     }
-    segments
-}
-
-fn fit_prefix(text: &str, width: Pixels, measure: &dyn Fn(&str) -> Pixels) -> usize {
+    let ellipsis = "…";
+    if measure(ellipsis) > width {
+        return (String::new(), px(0.));
+    }
     let boundaries = text
         .char_indices()
         .map(|(index, _)| index)
@@ -556,13 +488,16 @@ fn fit_prefix(text: &str, width: Pixels, measure: &dyn Fn(&str) -> Pixels) -> us
     let mut high = boundaries.len() - 1;
     while low < high {
         let mid = (low + high + 1) / 2;
-        if measure(&text[..boundaries[mid]]) <= width {
+        if measure(&format!("{}…", &text[..boundaries[mid]])) <= width {
             low = mid;
         } else {
             high = mid - 1;
         }
     }
-    boundaries[low]
+    let mut shown = text[..boundaries[low]].to_owned();
+    shown.push_str(ellipsis);
+    let shown_width = measure(&shown);
+    (shown, shown_width)
 }
 
 fn shown_text(
@@ -598,7 +533,7 @@ fn cursor_origin(
     cx: &mut App,
     font: &Font,
     font_size: Pixels,
-) -> Option<(gpui::Point<Pixels>, Pixels, Pixels, Bounds<Pixels>)> {
+) -> Option<(gpui::Point<Pixels>, Pixels, Bounds<Pixels>)> {
     editor.update(cx, |editor, cx| {
         let metrics = editor.last_text_metrics()?;
         let bounds = *editor.last_bounds()?;
@@ -644,9 +579,10 @@ fn cursor_origin(
                 .shape_line(placeholder.to_owned().into(), font_size, &[run], None)
                 .width;
         }
-        let start = metrics.content_origin - point(metrics.scroll_x, px(0.));
-        let origin = start + offset - point(hidden, px(0.));
-        Some((origin, start.x, metrics.line_height, bounds))
+        let origin = metrics.content_origin + offset
+            - point(metrics.scroll_x, px(0.))
+            - point(hidden, px(0.));
+        Some((origin, metrics.line_height, bounds))
     })
 }
 

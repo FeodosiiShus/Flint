@@ -144,7 +144,7 @@ Voice input needs macOS 13.3 or newer and permission to use the microphone, whic
 
 ## Predictive typing
 
-While you write a prompt, Flint offers the rest of the word, the next word or a phrase you often write, in grey behind the cursor. Nothing is offered while text follows the cursor on its line, and nothing is inserted until you take it. If the offer reaches the end of the line, its rest continues on the next line, so all of it can be read before it is taken. The same offers appear in the box where a waiting message is edited, and `tab` taken there works as here. `tab` when nothing is offered inserts nothing into a prompt; inside a code block it still indents:
+While you write a prompt, Flint offers the rest of the word, the next word or a phrase you often write, in grey behind the cursor. Nothing is offered while text follows the cursor on its line, and nothing is inserted until you take it. If the offer reaches the end of the line, it is shortened there with …; `tab` still takes all of it. The same offers appear in the box where a waiting message is edited, and `tab` taken there works as here. `tab` when nothing is offered inserts nothing into a prompt; inside a code block it still indents:
 
 | Key                  | What it does                                                      |
 | -------------------- | ----------------------------------------------------------------- |
