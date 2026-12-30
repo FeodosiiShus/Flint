@@ -819,6 +819,41 @@ async fn typing_after_stop_stays_put_when_the_final_text_arrives(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn the_newest_words_scroll_into_view_in_a_long_dictation(cx: &mut TestAppContext) {
+    let (dictation, mut cx) = start(true, cx);
+    let long = "word ".repeat(240).trim().to_string();
+    dictation.recognizer.hears(&long);
+    dictation.microphone.records(vec![0.5; 16_000]);
+    click("voice-input", &mut cx);
+    advance(&mut cx, Duration::from_millis(900));
+    cx.run_until_parked();
+    draw(&mut cx);
+    cx.run_until_parked();
+    let editor = active_editor(&dictation, &mut cx);
+    let (top, visible, last) = cx.update(|_, cx| {
+        editor.update(cx, |editor, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            (
+                editor.scroll_top_display_point(&snapshot, cx).row().0,
+                editor.visible_line_count().unwrap_or(0.),
+                snapshot.max_point().row().0,
+            )
+        })
+    });
+    assert!(
+        last as f64 >= visible,
+        "the words are taller than the field"
+    );
+    assert!(
+        last as f64 >= top as f64 && (last as f64) < top as f64 + visible,
+        "the last row {last} is visible between {top} and {}",
+        top as f64 + visible
+    );
+    click("voice-input", &mut cx);
+    assert_eq!(text(&dictation, &mut cx), long);
+}
+
+#[gpui::test]
 async fn dictating_over_a_selection_replaces_it(cx: &mut TestAppContext) {
     let (dictation, mut cx) = start(true, cx);
     cx.simulate_input("please ok");

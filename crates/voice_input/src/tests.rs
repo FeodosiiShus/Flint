@@ -316,6 +316,29 @@ async fn a_long_silent_start_is_dropped_once_speech_begins(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn quiet_room_noise_before_speech_does_not_stop_live_words(cx: &mut TestAppContext) {
+    let (_folder, model) = ready_model();
+    let microphone = FakeMicrophone::default();
+    microphone.records(vec![0.001; 16_000]);
+    let recognizer = FakeRecognizer::default();
+    recognizer.hears("word");
+    let voice = install(&recognizer, &microphone, model, cx);
+    let field = voice.entity_id();
+    voice.update(cx, |voice, cx| voice.start(field, cx));
+    advance(cx, Duration::from_millis(700));
+    assert_eq!(live_words(&voice, field, cx).1, "", "only noise so far");
+    microphone.append(&[0.5; 16_000]);
+    advance(cx, Duration::from_millis(1_200));
+    assert_eq!(
+        live_words(&voice, field, cx).1,
+        "word",
+        "live turns continued after the quiet turn recognized nothing"
+    );
+    assert!(recognizer.heard().len() >= 2);
+    assert_eq!(finish_text(&voice, field, cx).as_deref(), Some("word"));
+}
+
+#[gpui::test]
 async fn a_failed_live_recognition_is_shown_and_stops_live_turns(cx: &mut TestAppContext) {
     let (_folder, model) = ready_model();
     let recognizer = FakeRecognizer::default();

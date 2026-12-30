@@ -259,7 +259,9 @@ impl Recognizer for FakeRecognizer {
 
 impl LoadedModel for FakeLoadedModel {
     fn transcribe(&self, samples: Vec<f32>) -> BoxFuture<'static, Result<String>> {
-        let text = if samples.iter().all(|sample| *sample == 0.) {
+        let mean_square =
+            samples.iter().map(|sample| sample * sample).sum::<f32>() / samples.len().max(1) as f32;
+        let text = if mean_square < 0.0001 {
             String::new()
         } else {
             self.recognizer.text_for(samples.len())
