@@ -111,7 +111,6 @@ async fn a_long_recording_is_recognized_in_pieces_cut_at_pauses(cx: &mut TestApp
     });
     let field = voice.entity_id();
     voice.update(cx, |voice, cx| voice.start(field, cx));
-    cx.run_until_parked();
     let mut text = voice
         .update(cx, |voice, cx| voice.finish(field, cx))
         .expect("it was recording");
