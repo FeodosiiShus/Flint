@@ -704,6 +704,57 @@ async fn composing_with_an_input_method_over_all_text_keeps_the_attached_picture
 }
 
 #[gpui::test]
+async fn backspace_over_all_text_then_behind_the_picture_removes_it(cx: &mut TestAppContext) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_chat(&launcher, cx);
+    paste_picture(cx, b"one");
+    type_text("hello", cx);
+
+    press("cmd-a", cx);
+    press("backspace", cx);
+    assert_eq!(composer_text(&view, cx), "[Image #1] ");
+    draw(cx);
+    assert_bounds(cx, "attached-image-1");
+
+    press("backspace", cx);
+    assert_eq!(composer_text(&view, cx), "");
+    draw(cx);
+    assert!(!has_bounds(cx, "attached-image-1"));
+}
+
+#[gpui::test]
+async fn backspace_over_all_text_then_behind_the_picture_removes_it_on_the_start_page(
+    cx: &mut TestAppContext,
+) {
+    let app_state = crate::tests::window::init(cx);
+    let launcher = crate::tests::window::echo_agent();
+    let (window, mut cx) = crate::tests::window::open(app_state, Vec::new(), launcher, cx);
+    let cx = &mut cx;
+    window.update_in(cx, |this, window, cx| {
+        window.focus(&this.prompt_editor.focus_handle(cx), cx)
+    });
+    cx.run_until_parked();
+    let text = |cx: &mut VisualTestContext| {
+        window.read_with(cx, |this, cx| this.prompt_editor.read(cx).text(cx))
+    };
+
+    paste_picture(cx, b"one");
+    type_text("hello", cx);
+    assert_eq!(text(cx), "[Image #1] hello");
+
+    press("cmd-a", cx);
+    press("backspace", cx);
+    assert_eq!(text(cx), "[Image #1] ");
+    draw(cx);
+    assert_bounds(cx, "attached-image-1");
+
+    press("backspace", cx);
+    assert_eq!(text(cx), "");
+    draw(cx);
+    assert!(!has_bounds(cx, "attached-image-1"));
+}
+
+#[gpui::test]
 async fn one_undo_with_app_grouping_takes_back_typing_over_all_text(cx: &mut TestAppContext) {
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open_chat(&launcher, cx);

@@ -21,6 +21,7 @@ struct LastText {
     begun: Cell<bool>,
     selection_restores: Cell<bool>,
     restored_last: Cell<bool>,
+    marked: Cell<bool>,
     snapshot: RefCell<Option<MultiBufferSnapshot>>,
 }
 
@@ -59,12 +60,15 @@ pub(crate) fn note_begun(editor: &Entity<Editor>, event: &EditorEvent, cx: &mut 
         None => (None, String::new()),
     };
     let restores = editor.update(cx, |editor, cx| {
+        let marked = editor
+            .text_highlights(editor::display_map::HighlightKey::InputComposition, cx)
+            .is_some();
         let mut before = None;
         editor.modify_transaction_selection_history(transaction_id, |selections| {
             before = Some(selections.undo.clone());
         });
         let Some(selections) = before else {
-            return false;
+            return (false, marked);
         };
         let has_stored = stored_snapshot.is_some();
         let buffer_snapshot = stored_snapshot
@@ -74,26 +78,32 @@ pub(crate) fn note_begun(editor: &Entity<Editor>, event: &EditorEvent, cx: &mut 
         } else {
             editor.text(cx)
         };
-        selections.iter().any(|selection| {
-            let start = selection.start.to_offset(&buffer_snapshot).0;
-            let end = selection.end.to_offset(&buffer_snapshot).0;
-            let Some(selected) = text.get(start..end) else {
-                return false;
-            };
-            numbers
-                .iter()
-                .any(|number| selected.contains(&image_marker(*number)))
-                && {
-                    let mut cleaned = selected.to_owned();
-                    for number in &numbers {
-                        cleaned = cleaned.replace(&image_marker(*number), "");
+        (
+            selections.iter().any(|selection| {
+                let start = selection.start.to_offset(&buffer_snapshot).0;
+                let end = selection.end.to_offset(&buffer_snapshot).0;
+                let Some(selected) = text.get(start..end) else {
+                    return false;
+                };
+                numbers
+                    .iter()
+                    .any(|number| selected.contains(&image_marker(*number)))
+                    && {
+                        let mut cleaned = selected.to_owned();
+                        for number in &numbers {
+                            cleaned = cleaned.replace(&image_marker(*number), "");
+                        }
+                        cleaned.chars().any(|character| !character.is_whitespace())
                     }
-                    cleaned.chars().any(|character| !character.is_whitespace())
-                }
-        })
+            }),
+            marked,
+        )
     });
     if let Some(addon) = editor.read(cx).addon::<LastText>() {
-        addon.selection_restores.set(restores);
+        addon.selection_restores.set(restores.0);
+        if restores.1 {
+            addon.marked.set(true);
+        }
     }
 }
 
@@ -113,27 +123,52 @@ pub(crate) fn restore_missing_markers(
     let (missing, only_markers) = missing_markers(&last, &current, images);
     set_tracked(editor, cx, &current, images);
     let restored_last = take_restored_last(editor, cx);
-    if images.is_empty()
-        || !user_edit
-        || missing.is_empty()
-        || (only_markers && !selection_restores && !restored_last)
-    {
-        return;
+    let marked_before = marked_of(editor, cx);
+    let marked_now = marked_now(editor, cx);
+    let should_restore = !images.is_empty()
+        && user_edit
+        && !missing.is_empty()
+        && (!only_markers || selection_restores || (restored_last && marked_before));
+    if should_restore {
+        let restored: String = missing.concat();
+        editor.update(cx, |editor, cx| {
+            editor.edit(
+                vec![(
+                    MultiBufferOffset(0)..MultiBufferOffset(0),
+                    restored.as_str(),
+                )],
+                cx,
+            );
+        });
+        let after = editor.update(cx, |editor, cx| editor.text(cx));
+        set_tracked(editor, cx, &after, images);
+        if marked_now {
+            set_restored_last(editor, cx);
+        }
+        super::fold_image_markers(editor, images, cx);
     }
-    let restored: String = missing.concat();
+    set_marked(editor, cx, marked_now);
+}
+
+fn marked_of(editor: &Entity<Editor>, cx: &mut App) -> bool {
+    editor
+        .read(cx)
+        .addon::<LastText>()
+        .is_some_and(|addon| addon.marked.get())
+}
+
+fn marked_now(editor: &Entity<Editor>, cx: &mut App) -> bool {
     editor.update(cx, |editor, cx| {
-        editor.edit(
-            vec![(
-                MultiBufferOffset(0)..MultiBufferOffset(0),
-                restored.as_str(),
-            )],
-            cx,
-        );
-    });
-    let after = editor.update(cx, |editor, cx| editor.text(cx));
-    set_tracked(editor, cx, &after, images);
-    set_restored_last(editor, cx);
-    super::fold_image_markers(editor, images, cx);
+        editor
+            .text_highlights(editor::display_map::HighlightKey::InputComposition, cx)
+            .is_some()
+    })
+}
+
+fn set_marked(editor: &Entity<Editor>, cx: &mut App, marked: bool) {
+    if let Some(addon) = editor.read(cx).addon::<LastText>() {
+        addon.marked.set(marked);
+    }
 }
 
 fn take_restored_last(editor: &Entity<Editor>, cx: &mut App) -> bool {
@@ -181,6 +216,7 @@ fn tracked_text(
             begun: Cell::new(false),
             selection_restores: Cell::new(false),
             restored_last: Cell::new(false),
+            marked: Cell::new(false),
             snapshot: RefCell::new(snapshot),
         });
     });
