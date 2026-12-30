@@ -2,12 +2,12 @@
 //! ([`crate::MarkdownOptions::parse_math`]). A formula within a line stands on its baseline, one on
 //! lines of its own scrolls sideways. What can't be drawn stays as typed.
 
-use std::{ops::Range, sync::Arc};
+use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use collections::HashMap;
 use gpui::{
-    App, AppContext as _, Bounds, Context, Corners, Div, Entity, Hsla, Pixels, RenderImage,
-    SharedString, Size, Subscription, TextStyle, Window, img, point,
+    App, AppContext as _, Bounds, Context, Corners, DevicePixels, Div, Entity, Hsla, ParsedSvg,
+    Pixels, RenderImage, SharedString, Size, Subscription, SvgSize, TextStyle, Window, img, point,
 };
 use math_render::{FormulaStyle, render};
 use settings::Settings as _;
@@ -47,9 +47,52 @@ struct FormulaKey {
 
 #[derive(Clone)]
 struct Drawn {
-    picture: Arc<RenderImage>,
+    svg: Rc<ParsedSvg>,
     size: Size<Pixels>,
     baseline: Pixels,
+    /// The picture of the SVG as it was last painted.
+    raster: Rc<RefCell<Option<Raster>>>,
+}
+
+/// A picture with exactly the pixels it is painted with: resampled, a thin stroke can vanish,
+/// and a plus then reads as a minus.
+#[derive(Clone)]
+struct Raster {
+    picture: Arc<RenderImage>,
+    painted: Size<Pixels>,
+}
+
+impl Drawn {
+    /// Its picture at `scale` times its size on the display of `window`.
+    fn raster(&self, scale: f32, window: &Window, cx: &mut App) -> Option<Raster> {
+        let device_scale = window.scale_factor();
+        let pixels = self.size.map(|length| {
+            DevicePixels((f32::from(length) * scale * device_scale).round().max(1.) as i32)
+        });
+        if let Some(raster) = self.raster.borrow().as_ref()
+            && raster.picture.size(0) == pixels
+        {
+            return Some(raster.clone());
+        }
+        let picture = cx
+            .svg_renderer()
+            .render_parsed(&self.svg, SvgSize::ExactSize(pixels))
+            .log_err()?;
+        let raster = Raster {
+            picture,
+            painted: pixels.map(|length| px(length.0 as f32 / device_scale)),
+        };
+        if let Some(old) = self.raster.replace(Some(raster.clone())) {
+            cx.drop_image(old.picture, None);
+        }
+        Some(raster)
+    }
+
+    fn drop_picture(&self, cx: &mut App) {
+        if let Some(raster) = self.raster.take() {
+            cx.drop_image(raster.picture, None);
+        }
+    }
 }
 
 /// A formula painted over the room that was left for it in a line.
@@ -79,7 +122,7 @@ impl FormulaCache {
             kept_area: 0.,
             _release: cx.on_release(|this, cx| {
                 for drawn in this.drawn.drain().filter_map(|(_, drawn)| drawn) {
-                    cx.drop_image(drawn.picture, None);
+                    drawn.drop_picture(cx);
                 }
             }),
         }
@@ -98,9 +141,9 @@ fn draw(tex: &str, is_display: bool, font_size: Pixels, color: Hsla, cx: &App) -
     };
     let formula = render(tex, style, &svg_renderer).log_err()?;
     let tree = svg_renderer.parse_svg(formula.svg.as_bytes()).log_err()?;
-    let picture = svg_renderer.render_parsed(&tree, 1.).log_err()?;
     Some(Drawn {
-        picture,
+        svg: Rc::new(tree),
+        raster: Rc::default(),
         size: gpui::size(px(formula.width), px(formula.height)),
         baseline: px(formula.baseline),
     })
@@ -109,7 +152,7 @@ fn draw(tex: &str, is_display: bool, font_size: Pixels, color: Hsla, cx: &App) -
 #[cfg(test)]
 impl Markdown {
     /// Each drawn formula: the pixels of its picture and the size it is painted in.
-    fn formula_pictures(&self, cx: &App) -> Vec<(Size<gpui::DevicePixels>, Size<Pixels>)> {
+    fn formula_pictures(&self, cx: &App) -> Vec<(Size<DevicePixels>, Size<Pixels>)> {
         let Some(cache) = &self.formulas.0 else {
             return Vec::new();
         };
@@ -118,7 +161,8 @@ impl Markdown {
             .drawn
             .values()
             .flatten()
-            .map(|drawn| (drawn.picture.size(0), drawn.size))
+            .filter_map(|drawn| drawn.raster.borrow().clone())
+            .map(|raster| (raster.picture.size(0), raster.painted))
             .collect()
     }
 }
@@ -151,13 +195,12 @@ impl MarkdownElement {
             return drawn.clone();
         }
         let drawn = draw(tex, is_display, font_size, color, cx);
-        cache.update(cx, |cache, cx| {
+        cache.update(cx, |cache, _| {
             // What is beyond the room of the message stays as typed.
             let drawn = drawn.and_then(|drawn| {
                 if has_room(&mut cache.kept_area, drawn.size) {
                     return Some(drawn);
                 }
-                cx.drop_image(drawn.picture, None);
                 None
             });
             cache.drawn.insert(key, drawn.clone());
@@ -191,14 +234,20 @@ impl MarkdownElement {
         let drawn = (!self.is_found(range, cx))
             .then(|| self.formula(tex, is_display, &text, window, cx))
             .flatten();
-        match drawn {
-            Some(drawn) if is_display => {
-                builder.push_div(display_block(range.start, &drawn), range, markdown_end);
+        let raster = drawn
+            .as_ref()
+            .filter(|_| is_display)
+            .and_then(|drawn| drawn.raster(1., window, cx));
+        match (drawn, raster) {
+            (Some(_), Some(raster)) => {
+                builder.push_div(display_block(range.start, &raster), range, markdown_end);
                 builder.pop_div();
                 builder.current_source_index = range.end;
             }
-            Some(drawn) => builder.push_inline_formula(drawn, typed, range, &text, window),
-            None => builder.push_text(typed, range.clone()),
+            (Some(drawn), None) if !is_display => {
+                builder.push_inline_formula(drawn, typed, range, &text, window)
+            }
+            _ => builder.push_text(typed, range.clone()),
         }
     }
 
@@ -225,13 +274,13 @@ impl MarkdownElement {
         let source = markdown.parsed_markdown.source.clone();
         let tex = source.get(metadata.content_range.clone())?.trim();
         let drawn = self.formula(tex, true, &self.style.base_text_style, window, cx)?;
-        let mut block = display_block(range.start, &drawn);
+        let mut block = display_block(range.start, &drawn.raster(1., window, cx)?);
         block.style().margin = self.style.code_block.margin.clone();
         Some(block)
     }
 }
 
-fn display_block(start: usize, drawn: &Drawn) -> Div {
+fn display_block(start: usize, raster: &Raster) -> Div {
     div().w_full().min_w_0().my(px(8.)).child(
         div()
             .id(("markdown-formula", start))
@@ -242,9 +291,9 @@ fn display_block(start: usize, drawn: &Drawn) -> Div {
             .restrict_scroll_to_axis()
             .child(
                 div().flex_none().mx_auto().child(
-                    img(drawn.picture.clone())
-                        .w(drawn.size.width)
-                        .h(drawn.size.height),
+                    img(raster.picture.clone())
+                        .w(raster.painted.width)
+                        .h(raster.painted.height),
                 ),
             ),
     )
@@ -300,7 +349,7 @@ impl MarkdownElementBuilder {
 }
 
 impl RenderedLine {
-    pub(crate) fn paint_formulas(&self, window: &mut Window) {
+    pub(crate) fn paint_formulas(&self, window: &mut Window, cx: &mut App) {
         if self.formulas.is_empty() {
             return;
         }
@@ -313,17 +362,29 @@ impl RenderedLine {
             let Some(room) = room else {
                 continue;
             };
-            let size = formula.drawn.size.map(|length| length * formula.scale);
+            let Some(Raster { picture, painted }) = formula.drawn.raster(formula.scale, window, cx)
+            else {
+                continue;
+            };
+            let device_scale = window.scale_factor();
+            let on_pixel =
+                |length: Pixels| px((f32::from(length) * device_scale).round() / device_scale);
             let origin = point(
-                room.origin.x + (room.size.width - size.width).max(px(0.)) / 2.,
-                room.origin.y + formula.baseline - formula.drawn.baseline * formula.scale,
+                on_pixel(room.origin.x + (room.size.width - painted.width).max(px(0.)) / 2.),
+                on_pixel(room.origin.y + formula.baseline - formula.drawn.baseline * formula.scale),
             );
             window
                 .paint_image(
-                    Bounds { origin, size },
-                    Bounds { origin, size },
+                    Bounds {
+                        origin,
+                        size: painted,
+                    },
+                    Bounds {
+                        origin,
+                        size: painted,
+                    },
                     Corners::default(),
-                    formula.drawn.picture.clone(),
+                    picture,
                     0,
                     false,
                 )
