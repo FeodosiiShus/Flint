@@ -1257,10 +1257,14 @@ pub enum AutoscrollBehavior {
     Controlled(ScrollHandle),
 }
 
+/// A button of the view's own for a code block, given where the block starts and its Markdown.
+type CodeBlockButton = Box<dyn Fn(usize, &str, &App) -> Option<AnyElement>>;
+
 pub struct MarkdownElement {
     markdown: Entity<Markdown>,
     style: MarkdownStyle,
     code_block_renderer: CodeBlockRenderer,
+    code_block_button: Option<CodeBlockButton>,
     text_highlights: Vec<(Range<usize>, HighlightStyle)>,
     input_focus_handle: Option<FocusHandle>,
     on_url_click: Option<Rc<dyn Fn(SharedString, &mut Window, &mut App)>>,
@@ -1284,6 +1288,7 @@ impl MarkdownElement {
                 wrap_button_visibility: WrapButtonVisibility::Hidden,
                 border: false,
             },
+            code_block_button: None,
             text_highlights: Vec::new(),
             input_focus_handle: None,
             on_url_click: None,
@@ -1321,6 +1326,15 @@ impl MarkdownElement {
 
     pub fn code_block_renderer(mut self, variant: CodeBlockRenderer) -> Self {
         self.code_block_renderer = variant;
+        self
+    }
+
+    /// Puts what `button` makes beside the copy button of each code block.
+    pub fn code_block_button(
+        mut self,
+        button: impl Fn(usize, &str, &App) -> Option<AnyElement> + 'static,
+    ) -> Self {
+        self.code_block_button = Some(Box::new(button));
         self
     }
 
@@ -2763,6 +2777,9 @@ impl Element for MarkdownElement {
                                     || wrap_button_visibility
                                         == WrapButtonVisibility::AlwaysVisible;
                                 let use_hover = any_hover && !any_always;
+                                let own_button = self.code_block_button.as_ref().and_then(|own| {
+                                    own(range.start, &parsed_markdown.source()[range.clone()], cx)
+                                });
 
                                 let button_row = h_flex()
                                     .gap(px(2.))
@@ -2793,6 +2810,7 @@ impl Element for MarkdownElement {
                                             ))
                                         },
                                     )
+                                    .children(own_button)
                                     .when(
                                         copy_button_visibility != CopyButtonVisibility::Hidden,
                                         |this| {

@@ -8,6 +8,13 @@
 )]
 #![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 
+mod block;
+#[cfg(target_os = "macos")]
+pub mod mac;
+#[cfg(target_os = "macos")]
+mod mac_viewer;
+pub mod sandbox;
+
 use std::{path::Path, rc::Rc};
 
 use anyhow::Result;
@@ -36,14 +43,25 @@ pub fn viewer(cx: &App) -> Option<Rc<dyn PageViewer>> {
     cx.try_global::<Viewer>().map(|viewer| viewer.0.clone())
 }
 
-/// The page a fenced code block holds, if it is finished and a page or picture of its own.
-pub fn page_in_block(_block: &str) -> Option<Page> {
-    None
+pub use block::page_in_block;
+
+pub fn is_page_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
+        })
 }
 
-pub fn is_page_file(_path: &Path) -> bool {
-    false
+/// Makes the pages of this process open in windows of their own.
+#[cfg(target_os = "macos")]
+pub fn init(cx: &mut App) {
+    set_viewer(Rc::new(mac_viewer::MacViewer), cx);
 }
+
+/// Flint cannot cut a page off from everything else here, so nothing offers to open one.
+#[cfg(not(target_os = "macos"))]
+pub fn init(_cx: &mut App) {}
 
 #[cfg(test)]
 mod tests;

@@ -54,7 +54,10 @@ async fn a_page_in_an_answer_has_a_button_that_opens_it(cx: &mut TestAppContext)
     cx.run_until_parked();
     let pages = viewer.0.borrow();
     assert_eq!(pages.len(), 1);
-    assert_eq!(pages[0].source.as_ref(), "<!doctype html><title>Chart</title>");
+    assert_eq!(
+        pages[0].source.as_ref(),
+        "<!doctype html><title>Chart</title>"
+    );
     assert_eq!(pages[0].title.as_ref(), "Chart");
 }
 

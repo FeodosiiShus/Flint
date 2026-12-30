@@ -38,6 +38,7 @@ use super::{
     composer::keyword_paint::{self, KeywordShimmer},
     file_cards,
     format::format_duration,
+    html_pages,
     links::{self, LinkMenu, NamedFiles},
     named,
     permission_prompts::{PermissionPrompts, is_in_transcript},
@@ -936,7 +937,7 @@ impl Timeline {
         let named_files = self.named_files.clone();
         let named_from = directory.clone();
         let clicked_markdown = markdown.clone();
-        MarkdownElement::new(markdown.clone(), style.clone())
+        html_pages::with_page_buttons(MarkdownElement::new(markdown.clone(), style.clone()))
             .on_url_click(move |url, window, cx| {
                 if let Some(slug) = links::heading_slug(&url) {
                     let markdown = clicked_markdown.clone();
