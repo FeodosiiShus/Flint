@@ -8,6 +8,9 @@ function config(overrides = "") {
   return `${baseConfig}${overrides}`;
 }
 
+const UNWRAP_MESSAGE =
+  '.unwrap() can close the app; handle the missing value with ?, let else or unwrap_or. .expect("why") is only for what the code around it guarantees. Do not add allow or expect';
+
 async function check(files, configText) {
   const repo = createRepo();
   try {
@@ -29,8 +32,8 @@ test("reports unwrap and unwrap_err with actionable messages", async () => {
 `;
   const violations = await check({ "src/lib.rs": source }, config("allow-unwrap-in-tests = true\n"));
   expect(violations.map((violation) => [violation.line, violation.rule, violation.message])).toEqual([
-    [2, "unwrap_used", 'use ? or .expect("why") instead of .unwrap(); do not add allow or expect'],
-    [3, "unwrap_used", 'use ? or .expect("why") instead of .unwrap_err(); do not add allow or expect'],
+    [2, "unwrap_used", UNWRAP_MESSAGE],
+    [3, "unwrap_used", UNWRAP_MESSAGE.replace("unwrap()", "unwrap_err()")],
   ]);
 });
 
@@ -81,27 +84,4 @@ fn f(a: Option<u8>) {
   expect(allowed.map((violation) => [violation.line, violation.rule])).toEqual([[6, "unwrap_used"]]);
   const disallowed = await check({ "src/lib.rs": source }, config("allow-unwrap-in-consts = false\n"));
   expect(disallowed.map((violation) => violation.line)).toEqual([1, 2, 4, 5, 6]);
-});
-
-test("honors allow, expect, cfg_attr, and statement exemptions", async () => {
-  const source = `#[allow(clippy::unwrap_used)]
-fn allowed(a: Option<u8>) -> u8 {
-    a.unwrap()
-}
-#[expect(clippy::unwrap_used)]
-fn expected(a: Option<u8>) -> u8 {
-    a.unwrap()
-}
-#[cfg_attr(test, allow(clippy::unwrap_used))]
-fn cfg_attr_allowed(a: Option<u8>) -> u8 {
-    a.unwrap()
-}
-fn statement(a: Option<u8>) -> u8 {
-    #[allow(clippy::unwrap_used)]
-    let b = a.unwrap();
-    a.unwrap()
-}
-`;
-  const violations = await check({ "src/lib.rs": source }, baseConfig);
-  expect(violations.map((violation) => [violation.line, violation.rule])).toEqual([[16, "unwrap_used"]]);
 });

@@ -9,8 +9,8 @@ import { createRepo } from "./support/repo.js";
 
 const SCRIPT = fileURLToPath(new URL("../bin/check.js", import.meta.url));
 
-function runCheck(cwd, script = join(cwd, "tooling/fast-lints/bin/check.js"), env = process.env) {
-  const result = spawnSync(process.execPath, ["--no-install", script], {
+function runCheck(cwd, script = join(cwd, "tooling/fast-lints/bin/check.js"), env = process.env, args = []) {
+  const result = spawnSync(process.execPath, ["--no-install", script, ...args], {
     cwd,
     env,
     encoding: "utf8",
@@ -106,6 +106,56 @@ test("unwrap on an unchanged committed line is ignored", () => {
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("crates/lib.rs:6");
     expect(result.stderr).not.toContain("crates/lib.rs:2");
+  } finally {
+    repo.remove();
+  }
+});
+
+test("an old attribute doesn't hide a new unwrap", () => {
+  const repo = createRepo();
+  try {
+    const attribute = '#[expect(clippy::unwrap_used, reason = "Has to return an error")]\n';
+    repo.write("crates/lib.rs", `${attribute}fn old(a: Option<u8>) -> u8 {\n    a.unwrap()\n}\n`);
+    repo.commit();
+    repo.write("crates/lib.rs", `${attribute}fn old(a: Option<u8>) -> u8 {\n    a.unwrap();\n    a.unwrap()\n}\n`);
+    const result = runCheck(repo.root);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("crates/lib.rs:3");
+    expect(result.stderr).not.toContain("crates/lib.rs:4");
+  } finally {
+    repo.remove();
+  }
+});
+
+test("an attribute for a limit may move, but no new one may appear", () => {
+  const attribute = '#[expect(clippy::too_many_lines, reason = "Older than the limit")]\n';
+  const repo = createRepo();
+  try {
+    repo.write("crates/lib.rs", `${attribute}fn old() {}\n`);
+    repo.commit();
+    repo.write("crates/lib.rs", "mod old;\n");
+    repo.write("crates/old.rs", `${attribute}fn old() {}\n`);
+    expect(runCheck(repo.root)).toEqual({ status: 0, stdout: "", stderr: "" });
+    repo.write("crates/old.rs", `${attribute}fn old() {}\n\n${attribute}fn fresh() {}\n`);
+    const result = runCheck(repo.root);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("new_exemption");
+  } finally {
+    repo.remove();
+  }
+});
+
+test("compares with the given commit, and then no linter may be missing", () => {
+  const repo = createRepo();
+  try {
+    repo.write("crates/lib.rs", "fn old(a: Option<u8>) -> u8 {\n    a.unwrap()\n}\n");
+    repo.commit();
+    expect(runCheck(repo.root).status).toBe(0);
+    const result = runCheck(repo.root, undefined, undefined, ["HEAD^1"]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("crates/lib.rs:2");
+    withOnlyGit((env) => expect(runCheck(repo.root, undefined, env, ["HEAD^1"]).status).toBe(2));
+    expect(runCheck(repo.root, undefined, undefined, ["no-such-commit"]).stderr).toContain("no-such-commit");
   } finally {
     repo.remove();
   }
