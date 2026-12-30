@@ -62,8 +62,9 @@ fn is_handed_over(path: &Path) -> bool {
 
 /// The file a link of an answer names, if it is one the user is meant to get.
 fn linked_file(link: &str, directory: &Path, is_picture: bool) -> Option<AgentFile> {
+    // A `data:` picture is drawn where the answer has it, or its alt text is.
     if is_picture && link.starts_with("data:") {
-        return Some(AgentFile::of_uri(link, None));
+        return None;
     }
     match links::link_target(link, directory)? {
         LinkTarget::File(file) if is_picture || is_handed_over(&file.path) => {
