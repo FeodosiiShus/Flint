@@ -23,7 +23,7 @@ use gpui::{
     Point, SharedString, StyledText, Subscription, Task, WeakEntity, Window, list, point, px,
     relative,
 };
-use markdown::{Markdown, MarkdownElement, MarkdownStyle};
+use markdown::{Markdown, MarkdownStyle};
 use theme::ActiveTheme as _;
 use ui::{
     GLASS_RADIUS_LARGE, GLASS_RADIUS_XSMALL, ScrollableHandle, WithScrollbar as _, prelude::*,
@@ -39,7 +39,7 @@ use super::{
     composer::keyword_paint::{self, KeywordShimmer},
     file_cards,
     format::format_duration,
-    links::{self, LinkMenu, NamedFiles},
+    links::{LinkMenu, NamedFiles},
     named,
     permission_prompts::{PermissionPrompts, is_in_transcript},
     pictures::render_pictures,
