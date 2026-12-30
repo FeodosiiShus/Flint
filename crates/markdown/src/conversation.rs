@@ -13,6 +13,7 @@ use crate::{
     answer_html::{read_html, without_partial_tag},
     html::html_parser::ParsedHtmlBlock,
     parser::{MarkdownEvent, MarkdownTag, MarkdownTagEnd},
+    scripts::draw_scripts,
 };
 
 const FENCE: &str = "```";
@@ -159,7 +160,10 @@ pub(crate) fn read_events(
         return (events, html_blocks);
     }
     let events = if options.answer_html {
-        read_html(events, &mut html_blocks, source, is_streaming)
+        draw_scripts(
+            read_html(events, &mut html_blocks, source, is_streaming),
+            source,
+        )
     } else {
         events
     };

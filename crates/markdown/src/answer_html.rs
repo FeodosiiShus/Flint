@@ -10,6 +10,7 @@ use pulldown_cmark::LinkType;
 use crate::{
     html::html_parser::{ParsedHtmlBlock, parse_html_block},
     parser::{MarkdownEvent, MarkdownTag, MarkdownTagEnd},
+    scripts::in_html,
 };
 
 /// Tags read inside a line of text.
@@ -178,8 +179,10 @@ fn read_blocks(
         match &event {
             MarkdownEvent::Start(MarkdownTag::HtmlBlock) => {
                 if is_readable_block(&source[range.clone()])
-                    && let Some(block) =
-                        parse_html_block(&as_paragraph(&source[range.clone()]), range.clone())
+                    && let Some(block) = parse_html_block(
+                        &in_html(&as_paragraph(&source[range.clone()])),
+                        range.clone(),
+                    )
                 {
                     html_blocks.insert(range.start, block);
                     skipping = true;
