@@ -1,8 +1,11 @@
 use super::tests::{init_globals, init_multibuffer_test, init_test};
 use super::*;
+use editor::{MultiBuffer, SelectionEffects, display_map::DisplayRow};
 use gpui::{InteractiveElement as _, Modifiers, Render, TestAppContext, VisualTestContext};
 use language::Buffer;
+use project::{FakeFs, Project};
 use unindent::Unindent as _;
+use workspace::{MultiWorkspace, Workspace};
 
 struct HostedSearchBar {
     search_bar: Entity<BufferSearchBar>,
@@ -75,6 +78,10 @@ fn init_hosted_test(
     (editor.unwrap(), search_bar, cx)
 }
 
+fn replace_row_is_open(search_bar: &Entity<BufferSearchBar>, cx: &mut VisualTestContext) -> bool {
+    search_bar.read_with(cx, |search_bar, _| search_bar.replace_enabled)
+}
+
 fn draw_until_layout_settles(cx: &mut VisualTestContext) {
     for _ in 0..6 {
         cx.update(|window, cx| {
@@ -88,6 +95,132 @@ fn draw_until_layout_settles(cx: &mut VisualTestContext) {
     }
 }
 
+#[gpui::test]
+async fn cmd_r_in_the_find_field_opens_replace_and_keeps_the_query(cx: &mut TestAppContext) {
+    init_globals(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    let project = Project::test(fs, [], cx).await;
+    let buffer = cx.new(|cx| Buffer::local("alpha\nbeta\ngamma\nalpha\nbeta\n", cx));
+    let multibuffer = cx.update(|cx| MultiBuffer::build_from_buffer(buffer, cx));
+    let mut editor = None;
+    let mut search_bar = None;
+    let mut workspace = None;
+    let window = cx.add_window(|window, cx| {
+        for asset_path in [
+            "keymaps/default-macos.json",
+            "keymaps/macos/jetbrains.json",
+            "keymaps/specific-overrides-macos.json",
+        ] {
+            let bindings =
+                settings::KeymapFile::load_asset_allow_partial_failure(asset_path, cx).unwrap();
+            cx.bind_keys(bindings);
+        }
+        let workspace_handle = cx.new(|cx| Workspace::test_new(project.clone(), window, cx));
+        let multi_workspace = MultiWorkspace::new(workspace_handle.clone(), window, cx);
+        let search_bar_handle = cx.new(|cx| BufferSearchBar::new(None, window, cx));
+        workspace_handle.update(cx, |workspace, cx| {
+            workspace.active_pane().update(cx, |pane, cx| {
+                pane.toolbar().update(cx, |toolbar, cx| {
+                    toolbar.add_item(search_bar_handle.clone(), window, cx);
+                });
+            });
+        });
+        let editor_handle = cx.new(|cx| {
+            Editor::new(
+                editor::EditorMode::full(),
+                multibuffer.clone(),
+                Some(project.clone()),
+                window,
+                cx,
+            )
+        });
+        workspace_handle.update(cx, |workspace, cx| {
+            workspace.add_item_to_center(Box::new(editor_handle.clone()), window, cx);
+        });
+        window.focus(&editor_handle.focus_handle(cx), cx);
+        editor = Some(editor_handle);
+        search_bar = Some(search_bar_handle);
+        workspace = Some(workspace_handle);
+        multi_workspace
+    });
+    let cx = VisualTestContext::from_window(*window, cx).into_mut();
+    let editor = editor.expect("editor");
+    let search_bar = search_bar.expect("search bar");
+    let workspace = workspace.expect("workspace");
+
+    let find_field_has_focus = |cx: &mut VisualTestContext| {
+        search_bar.update_in(cx, |search_bar, window, cx| {
+            search_bar.query_editor.focus_handle(cx).is_focused(window)
+        })
+    };
+    let right_dock_is_open = |cx: &mut VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.right_dock().read(cx).is_open()
+        })
+    };
+
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("alpha");
+    cx.run_until_parked();
+    assert!(
+        find_field_has_focus(cx),
+        "cmd-f puts the focus in the find field"
+    );
+    assert_eq!(search_bar.read_with(cx, |bar, cx| bar.query(cx)), "alpha");
+    assert!(
+        !replace_row_is_open(&search_bar, cx),
+        "replace row starts closed"
+    );
+    assert!(!right_dock_is_open(cx), "right dock starts closed");
+
+    // Another word is selected in the text now; the typed query must survive ⌘R.
+    editor.update_in(cx, |editor, window, cx| {
+        editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+            selections.select_display_ranges([editor::DisplayPoint::new(DisplayRow(1), 0)
+                ..editor::DisplayPoint::new(DisplayRow(1), 4)]);
+        });
+    });
+
+    cx.simulate_keystrokes("cmd-r");
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert!(
+        replace_row_is_open(&search_bar, cx),
+        "cmd-r in the find field opens the replace row"
+    );
+    assert!(
+        cx.debug_bounds("INPUT_FIELD").is_some(),
+        "the replace field is drawn"
+    );
+    assert_eq!(
+        search_bar.read_with(cx, |bar, cx| bar.query(cx)),
+        "alpha",
+        "cmd-r keeps the typed query, not the word selected in the editor"
+    );
+    assert!(
+        !right_dock_is_open(cx),
+        "cmd-r does not toggle the right dock"
+    );
+
+    cx.simulate_keystrokes("cmd-r");
+    assert!(
+        replace_row_is_open(&search_bar, cx),
+        "cmd-r again keeps the replace row open"
+    );
+    assert_eq!(search_bar.read_with(cx, |bar, cx| bar.query(cx)), "alpha");
+
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+    search_bar.update_in(cx, |bar, window, cx| {
+        bar.dismiss(&Dismiss, window, cx);
+    });
+    cx.simulate_keystrokes("cmd-r");
+    assert!(
+        replace_row_is_open(&search_bar, cx),
+        "cmd-r from the text still opens the replace row"
+    );
+}
 #[gpui::test]
 async fn the_find_bar_uses_two_rows_below_560_px(cx: &mut TestAppContext) {
     let (_, search_bar, cx) = init_test(cx);
