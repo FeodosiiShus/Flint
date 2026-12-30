@@ -627,7 +627,7 @@ fn cursor_origin(
                     .len()
             });
         }
-        let row_text: String = snapshot.text_chunks(display_point.row()).copied().collect();
+        let row_text: String = snapshot.text_chunks(display_point.row()).collect();
         let column = display_point.column() as usize;
         let prefix = row_text.get(..column).unwrap_or(&row_text);
         let mut visible = String::new();

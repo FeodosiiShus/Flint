@@ -66,8 +66,8 @@ pub(crate) fn note_begun(editor: &Entity<Editor>, event: &EditorEvent, cx: &mut 
             return false;
         };
         let has_stored = stored_snapshot.is_some();
-        let buffer_snapshot =
-            stored_snapshot.unwrap_or_else(|| editor.display_snapshot(cx).buffer_snapshot());
+        let buffer_snapshot = stored_snapshot
+            .unwrap_or_else(|| editor.display_snapshot(cx).buffer_snapshot().clone());
         let text = if has_stored {
             last_text
         } else {
@@ -156,7 +156,7 @@ fn tracked_text(
         return addon.text.borrow().clone();
     }
     editor.update(cx, |editor, cx| {
-        let snapshot = Some(editor.display_snapshot(cx).buffer_snapshot());
+        let snapshot = Some(editor.display_snapshot(cx).buffer_snapshot().clone());
         editor.register_addon(LastText {
             text: RefCell::new(current.to_owned()),
             numbers: RefCell::new(images.iter().map(|image| image.number).collect()),
@@ -170,7 +170,7 @@ fn tracked_text(
 
 fn set_tracked(editor: &Entity<Editor>, cx: &mut App, text: &str, images: &[PastedImage]) {
     let snapshot = editor.update(cx, |editor, cx| {
-        Some(editor.display_snapshot(cx).buffer_snapshot())
+        Some(editor.display_snapshot(cx).buffer_snapshot().clone())
     });
     if let Some(addon) = editor.read(cx).addon::<LastText>() {
         *addon.text.borrow_mut() = text.to_owned();
