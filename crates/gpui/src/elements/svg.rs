@@ -7,7 +7,7 @@ use std::{
 
 use crate::{
     App, Asset, Bounds, Element, GlobalElementId, Hitbox, InspectorElementId, InteractiveElement,
-    Interactivity, IntoElement, LayoutId, Pixels, Point, Radians, SharedString, Size,
+    Interactivity, IntoElement, IsZero, LayoutId, Pixels, Point, Radians, SharedString, Size,
     StyleRefinement, Styled, TransformationMatrix, Window, point, px, radians, size,
 };
 use gpui_util::ResultExt;
@@ -138,6 +138,9 @@ impl Element for Svg {
             window,
             cx,
             |style, window, cx| {
+                if bounds.size.is_zero() {
+                    return;
+                }
                 let transformation = self
                     .transformation
                     .as_ref()

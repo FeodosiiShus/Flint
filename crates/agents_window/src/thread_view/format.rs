@@ -7,7 +7,7 @@ use ui::prelude::*;
 
 use crate::thread::{
     ComputedDiff, DiffLine, DiffState, Subagent, ToolEntry, TurnStats,
-    command_summary::{command_label, first_line, untitled_command},
+    command_summary::{command_label, first_line, named_title, untitled_command},
 };
 
 const MAX_THOUGHT_PREVIEW_CHARS: usize = 200;
@@ -270,7 +270,7 @@ pub(crate) fn tool_label(tool: &ToolEntry) -> SharedString {
         ToolCallStatus::Pending | ToolCallStatus::InProgress
     );
     if let Some(command) = untitled_command(tool) {
-        return command_label(command, !running).into();
+        return command_label(&command, !running).into();
     }
     let files = tool
         .paths
@@ -295,10 +295,15 @@ pub(crate) fn tool_label(tool: &ToolEntry) -> SharedString {
         ToolKind::Move if running => Some("Moving"),
         _ => None,
     };
+    let title: SharedString = if tool.kind == ToolKind::Execute {
+        named_title(&tool.title).into()
+    } else {
+        tool.title.clone()
+    };
     one_line(match verb {
         Some(verb) if !files.is_empty() => format!("{verb} {}", files.join(", ")).into(),
-        _ if done && tool.kind == ToolKind::Execute => format!("Ran {}", tool.title).into(),
-        _ => tool.title.clone(),
+        _ if done && tool.kind == ToolKind::Execute => format!("Ran {title}").into(),
+        _ => title,
     })
 }
 

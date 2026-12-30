@@ -167,6 +167,92 @@ fn suggestion_text_bounds(
 }
 
 #[gpui::test]
+async fn a_short_hint_is_not_clipped_and_the_row_does_not_move_while_typing_its_argument(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = agent(
+        json!([{"name": "review", "description": "Review changes", "input": {"hint": "focus"}}]),
+        json!([]),
+    );
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    cx.simulate_input("/review ");
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(suggested(&view, cx), ["/review"]);
+
+    let row = assert_bounds(cx, "suggestion-0");
+    let list = assert_bounds(cx, "composer-suggestion-list");
+    let hint = suggestion_text_bounds(cx, "focus", row).expect("the hint is drawn");
+    assert!(
+        hint.bottom() <= list.bottom() + px(2.) && row.bottom() <= list.bottom() + px(2.),
+        "the hint is clipped: {hint:?} and {row:?} in {list:?}"
+    );
+
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    draw(cx);
+    let row_after = assert_bounds(cx, "suggestion-0");
+    assert_eq!(
+        row_after.top(),
+        row.top(),
+        "the row moved while typing its argument: {row:?} then {row_after:?}"
+    );
+}
+
+#[gpui::test]
+async fn moving_the_selection_to_a_command_with_a_hint_keeps_visible_rows_still(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = agent(
+        json!([
+            {"name": "alpha", "description": "Alpha description"},
+            {"name": "beta", "description": "Beta description", "input": {"hint": "[policies [ask-for-approval|approve-for-me] | add <preset> | remove <preset>]"}},
+            {"name": "gamma", "description": "Gamma description"},
+        ]),
+        json!([]),
+    );
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(520.), px(800.)));
+    cx.simulate_input("/");
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(
+        suggested(&view, cx).iter().take(3).collect::<Vec<_>>(),
+        ["/alpha", "/beta", "/gamma"],
+        "the agent's commands come first, before the built-in ones"
+    );
+
+    let first = assert_bounds(cx, "suggestion-0");
+    let second = assert_bounds(cx, "suggestion-1");
+    let description = suggestion_text_bounds(cx, "Beta description", second)
+        .expect("the description of an unselected command is drawn");
+    assert!(
+        description.size.width >= px(28.) && description.right() <= second.right() + px(2.),
+        "the description is squeezed out by the hint: {description:?} in {second:?}"
+    );
+
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(
+        assert_bounds(cx, "suggestion-0").top(),
+        first.top(),
+        "the first row moved when a hint appeared above the field"
+    );
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(
+        assert_bounds(cx, "suggestion-0").top(),
+        first.top(),
+        "the first row moved when the hint went away above the field"
+    );
+}
+
+#[gpui::test]
 async fn a_kiro_command_with_a_long_hint_keeps_its_description_in_a_narrow_window(
     cx: &mut TestAppContext,
 ) {

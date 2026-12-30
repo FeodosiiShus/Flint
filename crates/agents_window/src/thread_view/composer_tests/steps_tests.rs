@@ -254,6 +254,41 @@ async fn a_permission_call_stays_outside_the_fold_and_folds_after_answering(
 }
 
 #[gpui::test]
+async fn an_approval_card_shows_the_whole_wrapped_multi_line_command(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let raw = "bash -c 'echo \"a\"\nrm -rf \"build dir\"'";
+    let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.ask(
+                "ask-1",
+                "session/request_permission",
+                json!({
+                    "sessionId": "session-1",
+                    "toolCall": {"toolCallId": "danger", "title": raw,
+                        "kind": "execute", "status": "pending",
+                        "rawInput": {"command": raw}},
+                    "options": [
+                        {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "no", "name": "Reject", "kind": "reject_once"}
+                    ],
+                }),
+            ),
+            _ => {}
+        }
+    }));
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+
+    assert_bounds(cx, "tool-command");
+}
+
+#[gpui::test]
 async fn a_failed_command_reports_one_failure(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));
@@ -753,6 +788,41 @@ async fn an_opened_command_is_not_said_again_above_its_output(cx: &mut TestAppCo
 
     assert_bounds(cx, "tool-command");
     assert!(!has_bounds(cx, "command-text"));
+}
+
+#[gpui::test]
+async fn a_wrapped_multi_line_command_keeps_its_command_section_when_opened(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    cx.run_until_parked();
+    let raw = "bash -c 'echo \"a\"\nrm -rf \"build dir\"'";
+    let mut command = tool_entry(
+        "cmd",
+        raw,
+        ToolKind::Execute,
+        ToolCallStatus::Completed,
+        None,
+        Some(json!({"command": raw})),
+        None,
+    );
+    command.output = Some("done".into());
+    push_entries(
+        &view,
+        cx,
+        vec![
+            ThreadEntry::Tool(command),
+            read_tool(0, ToolCallStatus::Completed),
+        ],
+    );
+    click_at(cx, "thread-steps-0");
+    click_at(cx, "thread-tool-header-0");
+    draw(cx);
+
+    assert_bounds(cx, "tool-command");
 }
 
 #[gpui::test]

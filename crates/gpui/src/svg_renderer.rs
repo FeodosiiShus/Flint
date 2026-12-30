@@ -331,7 +331,9 @@ impl SvgRenderer {
         params: &RenderSvgParams,
         bytes: Option<&[u8]>,
     ) -> Result<Option<(Size<DevicePixels>, Vec<u8>)>> {
-        anyhow::ensure!(!params.size.is_zero(), "can't render at a zero size");
+        if params.size.is_zero() {
+            return Ok(None);
+        }
 
         let render_pixmap = |bytes| {
             let pixmap = self.render_pixmap(bytes, SvgSize::Size(params.size))?;
@@ -472,6 +474,28 @@ mod tests {
 
         assert_eq!(image.size(0), requested_size);
         Ok(())
+    }
+
+    #[test]
+    fn a_zero_size_is_not_an_error_but_a_broken_svg_is() {
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let zero = RenderSvgParams {
+            path: "icon.svg".into(),
+            size: Size::new(DevicePixels(0), DevicePixels(0)),
+        };
+        let mask = renderer.render_alpha_mask(&zero, Some(b"not an svg"));
+        assert!(mask.is_ok(), "a zero size is not an error: {mask:?}");
+        assert_eq!(mask.unwrap(), None);
+
+        let broken = RenderSvgParams {
+            path: "icon.svg".into(),
+            size: Size::new(DevicePixels(24), DevicePixels(24)),
+        };
+        assert!(
+            renderer
+                .render_alpha_mask(&broken, Some(b"not an svg"))
+                .is_err()
+        );
     }
 
     #[test]

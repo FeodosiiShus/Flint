@@ -70,6 +70,38 @@ fn commands_agent() -> Arc<FakeLauncher> {
     ))
 }
 
+fn hinted_commands_agent() -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(
+        |message: &Value, agent: &FakeAgentHandle| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                Some("session/new") => {
+                    agent.respond(id, json!({"sessionId": "session-1"}));
+                    let commands: Vec<Value> = (0..10)
+                        .map(|index| {
+                            json!({
+                                "name": format!("command-{index:02}"),
+                                "description": "Run the command",
+                                "input": {"hint": "an optional argument that is described here at some length"}
+                            })
+                        })
+                        .collect();
+                    agent.update(
+                        "session-1",
+                        json!({
+                            "sessionUpdate": "available_commands_update",
+                            "availableCommands": commands
+                        }),
+                    );
+                }
+                Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+                _ => {}
+            }
+        },
+    ))
+}
+
 fn open_worktree_window(
     app_state: Arc<AppState>,
     launcher: Arc<FakeLauncher>,
@@ -165,6 +197,36 @@ async fn the_slash_list_stays_inside_the_window_with_the_new_worktree_form_open(
         "the command list fills the visible height"
     );
     assert_list_stays_in_window(&mut window, "command");
+}
+
+#[gpui::test]
+async fn the_slash_list_with_hints_stays_inside_the_window_with_the_new_worktree_form_open(
+    cx: &mut TestAppContext,
+) {
+    let app_state = worktree_repository(cx).await;
+    let mut window = open_worktree_window(app_state, hinted_commands_agent(), cx);
+
+    window.type_text_in_prompt("remember the commands");
+    window.press("enter");
+    window.cx.run_until_parked();
+    assert_eq!(
+        window
+            .view
+            .read_with(&window.cx, |this, _| this.sessions.len()),
+        1,
+        "the agent announced its commands in a session"
+    );
+    window.cx.dispatch_action(NewSession);
+    window.cx.run_until_parked();
+
+    open_new_worktree_form(&mut window);
+    window.type_text_in_prompt("/");
+    window.draw();
+    assert!(
+        suggested(&window.view, &mut window.cx).len() >= 8,
+        "the command list fills the visible height"
+    );
+    assert_list_stays_in_window(&mut window, "command with hints");
 }
 
 #[gpui::test]

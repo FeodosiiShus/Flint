@@ -1,20 +1,20 @@
-use gpui::{AnyElement, Context, Pixels, SharedString, px};
-use ui::{
-    HighlightedLabel, LIST_ROW_HEIGHT, Label, LabelCommon, LabelSize, ListItem, TALL_ROW_HEIGHT,
-    prelude::*,
-};
+use gpui::{AnyElement, Context, SharedString, px};
+use ui::{HighlightedLabel, LIST_ROW_HEIGHT, Label, LabelCommon, LabelSize, ListItem, prelude::*};
 
 use super::{Completes, Suggestion};
 
-fn hint_label(hint: SharedString, tall: bool) -> Label {
-    let label = Label::new(hint)
-        .size(LabelSize::Small)
-        .color(Color::Placeholder);
-    if tall {
-        label.line_clamp(2)
-    } else {
-        label.truncate()
-    }
+fn hint_label(hint: SharedString) -> AnyElement {
+    div()
+        .max_w(px(160.))
+        .min_w_0()
+        .flex_none()
+        .child(
+            Label::new(hint)
+                .size(LabelSize::Small)
+                .color(Color::Placeholder)
+                .truncate(),
+        )
+        .into_any_element()
 }
 
 fn detail_label(detail: SharedString) -> Div {
@@ -30,7 +30,7 @@ pub(super) fn render_suggestion<T: Completes>(
     index: usize,
     item: &Suggestion,
     selected: bool,
-    row_height: Pixels,
+    hint_inside_row: bool,
     cx: &mut Context<T>,
 ) -> AnyElement {
     let (icon, label, detail, hint): (
@@ -73,45 +73,61 @@ pub(super) fn render_suggestion<T: Completes>(
             None,
         ),
     };
-    let tall = row_height == TALL_ROW_HEIGHT;
+    let hint_on_line = if selected && hint_inside_row {
+        None
+    } else {
+        hint.clone()
+    };
     let line = h_flex()
+        .h(LIST_ROW_HEIGHT)
         .w_full()
         .min_w_0()
         .gap(px(8.))
         .child(label)
-        .when_some(hint.clone().filter(|_| !tall), |this, hint| {
-            this.child(hint_label(hint, tall))
+        .when_some(hint_on_line.clone(), |this, hint| {
+            this.child(hint_label(hint))
         })
         .when_some(detail, |this, detail| this.child(detail_label(detail)));
-    let content: AnyElement = if tall {
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .child(line)
-            .when_some(hint.clone(), |this, hint| {
-                this.child(hint_label(hint, tall))
-            })
-            .into_any_element()
-    } else {
-        line.h(LIST_ROW_HEIGHT).into_any_element()
-    };
     let mut row = ListItem::new(("composer-suggestion", index))
-        .height(row_height)
+        .height(LIST_ROW_HEIGHT)
         .horizontal_padding(px(8.), px(8.))
         .rounded()
         .toggle_state(selected)
         .start_slot(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
-        .child(content)
+        .child(line)
         .on_click(
             cx.listener(move |this, _, window, cx| this.choose_suggestion(index, window, cx)),
         );
-    if let Some(hint) = &hint {
+    if let Some(hint) = &hint_on_line {
         let hint = hint.clone();
         row = row.tooltip(move |_, cx| cx.new(|_| ui::Tooltip::new(hint.clone())).into());
     }
+    let content: AnyElement = if selected && hint_inside_row {
+        match &hint {
+            Some(hint) => v_flex()
+                .w_full()
+                .min_w_0()
+                .child(row)
+                .child(
+                    div()
+                        .debug_selector(|| "suggestion-hint".into())
+                        .px(px(8.))
+                        .pb(px(8.))
+                        .child(
+                            Label::new(hint.clone())
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder),
+                        ),
+                )
+                .into_any_element(),
+            None => row.into_any_element(),
+        }
+    } else {
+        row.into_any_element()
+    };
     div()
         .debug_selector(move || format!("suggestion-{index}"))
         .w_full()
-        .child(row)
+        .child(content)
         .into_any_element()
 }

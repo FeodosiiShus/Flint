@@ -17,8 +17,7 @@ use gpui::{
     SharedString, Task, UniformListScrollHandle, Window, px, uniform_list,
 };
 use ui::{
-    LIST_ROW_HEIGHT, LoadingGate, ScrollAxes, Scrollbars, Spinner, TALL_ROW_HEIGHT,
-    WithScrollbar as _, prelude::*,
+    LIST_ROW_HEIGHT, LoadingGate, ScrollAxes, Scrollbars, Spinner, WithScrollbar as _, prelude::*,
 };
 use workspace::AppState;
 
@@ -43,31 +42,13 @@ const MAX_FILE_SUGGESTIONS: usize = 50;
 const MAX_MODEL_SUGGESTIONS: usize = 50;
 const MAX_VISIBLE_SUGGESTIONS: usize = 8;
 const SUGGESTION_LIST_PADDING: Pixels = px(5.);
-const LONG_HINT_CHARACTERS: usize = 40;
 
-fn suggestion_rows_height(count: usize, row_height: Pixels) -> Pixels {
-    (row_height * count as f32).min(LIST_ROW_HEIGHT * MAX_VISIBLE_SUGGESTIONS as f32)
+fn suggestion_rows_height(count: usize) -> Pixels {
+    LIST_ROW_HEIGHT * count.min(MAX_VISIBLE_SUGGESTIONS) as f32
 }
 
-fn suggestion_surface_height(count: usize, row_height: Pixels) -> Pixels {
-    suggestion_rows_height(count, row_height) + SUGGESTION_LIST_PADDING * 2.
-}
-
-fn suggestion_row_height(items: &[Suggestion]) -> Pixels {
-    let any_long_hint = items.iter().any(|item| {
-        let (Suggestion::Command(command) | Suggestion::CommandHint(command)) = item else {
-            return false;
-        };
-        command
-            .hint
-            .as_ref()
-            .is_some_and(|hint| hint.chars().count() > LONG_HINT_CHARACTERS)
-    });
-    if any_long_hint {
-        TALL_ROW_HEIGHT
-    } else {
-        LIST_ROW_HEIGHT
-    }
+fn suggestion_surface_height(count: usize) -> Pixels {
+    suggestion_rows_height(count) + SUGGESTION_LIST_PADDING * 2.
 }
 
 /// What the composer can complete at the cursor.
@@ -257,8 +238,7 @@ pub(crate) trait Completes: Sized + 'static {
     fn suggestion_list_height(&self) -> Pixels {
         let suggestions = self.completion().suggestions.as_ref();
         let count = suggestions.map_or(1, |suggestions| suggestions.items.len().max(1));
-        let row_height = suggestions.map_or(LIST_ROW_HEIGHT, |s| suggestion_row_height(&s.items));
-        suggestion_surface_height(count, row_height)
+        suggestion_surface_height(count)
     }
     fn suggestion_list_max_height(&self, _: &Window, _: &App) -> Option<Pixels> {
         None
@@ -785,13 +765,31 @@ pub(crate) trait Completes: Sized + 'static {
         let items = suggestions.items.clone();
         let selected = suggestions.selected;
         let count = items.len();
-        let row_height = suggestion_row_height(&items);
-        let desired_height = suggestion_rows_height(count, row_height);
-        let height =
-            self.suggestion_list_max_height(window, cx)
-                .map_or(desired_height, |max_height| {
-                    desired_height.min((max_height - SUGGESTION_LIST_PADDING * 2.).max(px(0.)))
-                });
+        let max_height = self.suggestion_list_max_height(window, cx);
+        if count == 1 {
+            if let Some(item) = items.first().cloned() {
+                return Some(
+                    v_flex()
+                        .id("composer-suggestions")
+                        .popup_surface(cx)
+                        .px(SUGGESTION_LIST_PADDING)
+                        .py(SUGGESTION_LIST_PADDING)
+                        .min_h_0()
+                        .child(
+                            div()
+                                .debug_selector(|| "composer-suggestion-list".into())
+                                .w_full()
+                                .min_w_0()
+                                .child(row::render_suggestion(0, &item, true, true, cx)),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+        let desired_height = suggestion_rows_height(count);
+        let height = max_height.map_or(desired_height, |max_height| {
+            desired_height.min((max_height - SUGGESTION_LIST_PADDING * 2.).max(px(0.)))
+        });
         let list = uniform_list(
             "composer-suggestion-list",
             count,
@@ -803,7 +801,7 @@ pub(crate) trait Completes: Sized + 'static {
                             index,
                             item,
                             index == selected,
-                            row_height,
+                            false,
                             cx,
                         ))
                     })

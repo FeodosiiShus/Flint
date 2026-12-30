@@ -2,22 +2,28 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1160 lines")
 )]
-use agent_client_protocol_schema::v1::ToolKind;
-use serde_json::Value;
-
 use super::{ToolEntry, omp::file_name};
+use agent_client_protocol_schema::v1::ToolKind;
 
 const MAX_NAMED: usize = 3;
 const MAX_PATTERN_CHARS: usize = 60;
 const MAX_STATEMENT_CHARS: usize = 96;
 const COMPOUND_OPENERS: [&str; 8] = ["for", "while", "until", "if", "case", "select", "{", "[["];
-const GENERIC_TITLES: [&str; 5] = ["terminal", "bash", "shell", "run command", "execute_bash"];
+
+mod wrapper;
+
+pub(crate) use wrapper::{named_command, named_title, unwrapped_script};
 
 pub(crate) fn command_label(command: &str, is_done: bool) -> String {
+    let unwrapped = unwrapped_script(command);
+    let command = unwrapped.as_deref().unwrap_or(command);
     command_summary(command, is_done).unwrap_or_else(|| command_line(command))
 }
 
 pub(crate) fn command_summary(command: &str, is_done: bool) -> Option<String> {
+    if let Some(script) = unwrapped_script(command) {
+        return command_summary(&script, is_done);
+    }
     let mut steps: Vec<Step> = Vec::new();
     for statement in Splitter::new(command).split()? {
         match role(&statement) {
@@ -35,12 +41,14 @@ pub(crate) fn command_summary(command: &str, is_done: bool) -> Option<String> {
     })
 }
 
-pub(crate) fn untitled_command(tool: &ToolEntry) -> Option<&str> {
+pub(crate) fn untitled_command(tool: &ToolEntry) -> Option<String> {
     if tool.kind != ToolKind::Execute {
         return None;
     }
-    let command = script_of(tool.raw_input.as_ref()?)?;
-    title_repeats_command(&tool.title, command).then_some(command)
+    let raw_value = tool.raw_input.as_ref()?.get("command")?;
+    let command = wrapper::named_command(raw_value)?;
+    let raw = raw_value.as_str().unwrap_or(&command);
+    wrapper::title_repeats_command(&tool.title, raw, &command).then_some(command)
 }
 
 pub(crate) fn first_line(text: &str) -> &str {
@@ -68,44 +76,6 @@ pub(crate) fn name_list(names: &[String]) -> String {
         0 => named,
         more => format!("{named} and {more} more"),
     }
-}
-
-fn script_of(raw_input: &Value) -> Option<&str> {
-    let script = match raw_input.get("command")? {
-        Value::String(command) => command.as_str(),
-        Value::Array(words) => match words.as_slice() {
-            [.., flag, script] if matches!(flag.as_str(), Some("-lc" | "-c")) => script.as_str()?,
-            _ => return None,
-        },
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => return None,
-    };
-    Some(script.trim()).filter(|script| !script.is_empty())
-}
-
-fn title_repeats_command(title: &str, command: &str) -> bool {
-    let plain = |text: &str| collapse(&text.replace("\\`", "`").replace('`', ""));
-    let title = plain(title);
-    let title = title.strip_prefix("$ ").unwrap_or(&title);
-    if title.is_empty()
-        || GENERIC_TITLES
-            .iter()
-            .any(|generic| title.eq_ignore_ascii_case(generic))
-    {
-        return true;
-    }
-    let opening = plain(first_line(command));
-    let command = plain(command);
-    title == command
-        || title == opening
-        || title
-            .strip_suffix('…')
-            .or_else(|| title.strip_suffix("..."))
-            .is_some_and(|start| command.starts_with(start.trim_end()))
-        || ["-lc ", "-c "].iter().any(|flag| {
-            title.split_once(flag).is_some_and(|(shell, script)| {
-                shell.trim_end().ends_with("sh") && script.trim_matches(['\'', '"']) == command
-            })
-        })
 }
 
 fn collapse(text: &str) -> String {
