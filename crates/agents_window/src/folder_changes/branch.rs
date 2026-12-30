@@ -122,9 +122,19 @@ async fn stored_base_ref(snapshot: &RepositorySnapshot, fs: &dyn Fs) -> Option<S
 }
 
 fn stored_base(result: Result<String>) -> Result<Option<SharedString>> {
-    let base = result?;
+    let base = match result {
+        Ok(base) => base,
+        Err(error) if is_not_found(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
     let base = base.trim();
     Ok((!base.is_empty()).then(|| SharedString::from(base.to_string())))
+}
+
+fn is_not_found(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
 async fn default_branch_ref(backend: &dyn GitRepository) -> Option<SharedString> {
