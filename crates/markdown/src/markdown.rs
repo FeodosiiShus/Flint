@@ -24,6 +24,7 @@ pub mod parser;
 mod path_range;
 mod reading;
 mod reading_layout;
+mod scripts;
 mod selection;
 mod streaming;
 mod style;
