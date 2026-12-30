@@ -952,7 +952,10 @@ mod tests {
     use util::path;
     use util::rel_path::rel_path;
     use util::test::TempTree;
-    use workspace::{AppState, MultiWorkspace, SaveIntent, open_paths};
+    use workspace::{
+        AppState, MultiWorkspace, SaveIntent,
+        notifications::simple_message_notification::MessageNotification, open_paths,
+    };
 
     #[gpui::test]
     async fn attaches_preview_only_to_markdown_editors(cx: &mut TestAppContext) {
@@ -1532,6 +1535,68 @@ mod tests {
 
         open_link("tel:123", None, cx);
         assert_eq!(cx.opened_url().as_deref(), Some("tel:123"));
+    }
+
+    #[gpui::test]
+    async fn clicking_a_link_to_a_missing_file_shows_a_message_instead_of_opening_a_url(
+        cx: &mut TestAppContext,
+    ) {
+        let previews = capture_previews(cx);
+        let (project, workspace, multi_workspace) = markdown_workspace(
+            cx,
+            json!({
+                "docs": {
+                    "links.md": "[missing](./nope.md)\n\n[missing at heading](./nope.md#usage)\n",
+                },
+            }),
+        )
+        .await;
+        open_project_editor(cx, &project, &multi_workspace, "docs/links.md").await;
+        let preview = single_preview(&previews);
+
+        for url in ["./nope.md", "./nope.md#usage"] {
+            workspace.update(cx, |workspace, cx| {
+                workspace.clear_all_notifications(cx);
+            });
+            cx.run_until_parked();
+            let notifications_before =
+                workspace.read_with(cx, |workspace, _| workspace.notification_ids().len());
+            multi_workspace
+                .update(cx, |_, window, cx| {
+                    handle_url_click(SharedString::from(url), &preview.downgrade(), window, cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+
+            assert_eq!(
+                cx.opened_url(),
+                None,
+                "clicking {url} must not hand a relative path to the OS"
+            );
+            let (notification_count, message) = workspace.read_with(cx, |workspace, cx| {
+                let message = workspace
+                    .notification_views()
+                    .into_iter()
+                    .filter_map(|view| view.downcast::<MessageNotification>().ok())
+                    .find_map(|notification| {
+                        notification
+                            .read(cx)
+                            .plain_message()
+                            .map(|message| message.to_string())
+                    });
+                (workspace.notification_ids().len(), message)
+            });
+            assert!(
+                notification_count > notifications_before,
+                "clicking {url} must show a message in Flint"
+            );
+            assert!(
+                message
+                    .as_deref()
+                    .is_some_and(|message| message.contains("nope.md")),
+                "the message for {url} must name the missing file, got {message:?}"
+            );
+        }
     }
 
     #[gpui::test]
