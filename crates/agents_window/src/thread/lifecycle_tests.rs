@@ -11,43 +11,8 @@ use gpui::TestAppContext;
 use parking_lot::Mutex;
 use serde_json::json;
 
-fn option(id: &str, category: &str, current: &str, values: &[&str]) -> Value {
-    json!({
-        "id": id,
-        "name": id,
-        "category": category,
-        "type": "select",
-        "currentValue": current,
-        "options": values
-            .iter()
-            .map(|value| json!({"value": value, "name": value}))
-            .collect::<Vec<_>>(),
-    })
-}
-
-fn default_options() -> Value {
-    json!([
-        option("model", "model", "auto", &["auto", "opus", "haiku"]),
-        option(
-            "mode",
-            "mode",
-            "default",
-            &[
-                "default",
-                "plan",
-                "acceptEdits",
-                "bypassPermissions",
-                "agent"
-            ],
-        ),
-        option(
-            "effort",
-            "thought_level",
-            "default",
-            &["default", "high", "xhigh"]
-        ),
-    ])
-}
+mod agent_options;
+use agent_options::{default_options, option};
 
 /// An agent that numbers its sessions, keeps each session's options, and
 /// leaves whatever `hook` takes to it. Prompts stay open.
@@ -1045,7 +1010,9 @@ async fn the_thread_is_not_ready_before_its_options_are_set(cx: &mut TestAppCont
         let Some(id) = held.lock().pop() else {
             break;
         };
-        launcher.agent().fail(&id, "not now");
+        launcher
+            .agent()
+            .respond(&id, json!({"configOptions": default_options()}));
         cx.run_until_parked();
     }
     assert_eq!(prompts(&launcher), [("session-1".into(), "hi".into())]);
@@ -1053,7 +1020,7 @@ async fn the_thread_is_not_ready_before_its_options_are_set(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-async fn a_hung_option_request_does_not_hold_the_first_prompt(cx: &mut TestAppContext) {
+async fn a_hung_start_model_request_holds_the_first_prompt(cx: &mut TestAppContext) {
     let held = Arc::new(Mutex::new(Vec::new()));
     let launcher = agent({
         let held = held.clone();
@@ -1068,12 +1035,33 @@ async fn a_hung_option_request_does_not_hold_the_first_prompt(cx: &mut TestAppCo
     });
     let thread = start_with(Harness::ClaudeCode, Some("opus"), Some("hi"), &launcher, cx);
     cx.run_until_parked();
-    cx.executor().advance_clock(Duration::from_secs(20));
+    cx.executor().advance_clock(Duration::from_secs(21));
     cx.run_until_parked();
-    assert_eq!(prompts(&launcher), [("session-1".into(), "hi".into())]);
+    assert!(
+        prompts(&launcher).is_empty(),
+        "the prompt is not sent while the chosen model is unconfirmed"
+    );
     thread.read_with(cx, |thread, _| {
-        assert!(matches!(thread.status, ThreadStatus::Working { .. }));
-        assert_eq!(notices(thread).len(), 2, "{:?}", notices(thread));
+        assert_eq!(
+            thread.status,
+            ThreadStatus::Failed("The model could not be set, so the message was not sent.".into())
+        );
+        assert_eq!(
+            thread
+                .unanswered_messages()
+                .iter()
+                .map(|message| message.text.to_string())
+                .collect::<Vec<_>>(),
+            ["hi"],
+            "the message is kept"
+        );
+        assert!(
+            notices(thread)
+                .iter()
+                .any(|text| text.contains("choosing the model")),
+            "{:?}",
+            notices(thread)
+        );
     });
     for id in held.lock().clone() {
         launcher.agent().fail(&id, "not now");

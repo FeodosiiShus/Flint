@@ -39,6 +39,9 @@ use crate::{
     thread_store::{self, ThreadId, ThreadMetadata},
 };
 
+mod session_start_tests;
+use session_start_tests::window_with_stored_models;
+
 fn json(text: &str) -> Value {
     serde_json::from_str(text).expect("the fixture is JSON")
 }
@@ -4309,34 +4312,6 @@ fn wait(window: &mut TestWindow, time: Duration) {
     window.cx.executor().advance_clock(time);
     window.cx.run_until_parked();
     window.draw();
-}
-
-/// A window that starts Claude Code, whose stored models are `default` and `opus`, and whose
-/// agent is now `launcher`.
-async fn window_with_stored_models(
-    launcher: Arc<FakeLauncher>,
-    cx: &mut TestAppContext,
-) -> TestWindow {
-    let app_state = app(cx).await;
-    let first = agent_with_models(Harness::ClaudeCode, &["default", "opus"]);
-    let mut window = open(app_state, first, cx);
-    window.click("harness-pill-claude");
-    window.click("start-page-model-picker");
-    let_menu_open(&mut window);
-    window.click("model-choice-opus");
-    window.click("start-page-effort-picker");
-    let_menu_open(&mut window);
-    let mut window = restart(window, launcher);
-    window.cx.update(|window, _| window.activate_window());
-    window.cx.run_until_parked();
-    // The activated window looks for the harnesses, of which this machine may have none.
-    install_every_harness(&mut window);
-    window.view.update(&mut window.cx, |this, _| {
-        this.installed
-            .retain(|(harness, _)| *harness == Harness::ClaudeCode);
-    });
-    window.click("harness-pill-claude");
-    window
 }
 
 fn start_label(window: &TestWindow) -> String {

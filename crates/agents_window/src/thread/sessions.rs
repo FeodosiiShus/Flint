@@ -1207,6 +1207,10 @@ impl AgentThread {
         self.chosen(|_| true)
     }
 
+    pub(crate) fn unapplied_model(&self) -> Option<SharedString> {
+        self.startup_model.clone()
+    }
+
     /// How the session asks for approval, for one that takes its place.
     pub fn chosen_approval(&self) -> Vec<ChosenOption> {
         self.chosen(|choice| {
