@@ -275,13 +275,17 @@ pub(crate) fn capture_keys<E: InteractiveElement>(prompt: &Entity<StartPrompt>, 
                 }
             })
         })
-        // Tab, which otherwise goes to the next control of the page.
         .capture_action(move |_: &menu::SelectNext, window, cx| {
             tab.update(cx, |prompt, cx| {
                 if prompt.wait_for_files(EarlyKey::Tab, window, cx) {
                     cx.stop_propagation();
                 } else if prompt.has_open_suggestions(cx) {
                     prompt.accept_open_suggestion(window, cx);
+                    cx.stop_propagation();
+                } else {
+                    if code_blocks::cursor_in_code(prompt.completion_editor(), cx) {
+                        window.dispatch_action(Box::new(editor::actions::Tab), cx);
+                    }
                     cx.stop_propagation();
                 }
             })

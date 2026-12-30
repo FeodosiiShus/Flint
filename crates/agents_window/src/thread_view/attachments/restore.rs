@@ -16,6 +16,7 @@ struct LastText {
     text: RefCell<String>,
     numbers: RefCell<Vec<usize>>,
     begun: Cell<bool>,
+    selection_restores: Cell<bool>,
 }
 
 impl Addon for LastText {
@@ -32,8 +33,43 @@ pub(crate) fn numbers_of(editor: &Entity<Editor>, cx: &App) -> Option<Vec<usize>
 }
 
 pub(crate) fn note_begun(editor: &Entity<Editor>, cx: &mut App) {
+    {
+        if let Some(addon) = editor.read(cx).addon::<LastText>() {
+            addon.begun.set(true);
+            addon.selection_restores.set(false);
+        }
+    }
+    let Some(numbers) = numbers_of(editor, cx) else {
+        return;
+    };
+    if numbers.is_empty() {
+        return;
+    }
+    let restores = editor.update(cx, |editor, cx| {
+        let snapshot = editor.display_snapshot(cx);
+        let text = editor.text(cx);
+        editor
+            .selections
+            .all::<MultiBufferOffset>(&snapshot)
+            .iter()
+            .any(|selection| {
+                let Some(selected) = text.get(selection.start.0..selection.end.0) else {
+                    return false;
+                };
+                numbers
+                    .iter()
+                    .any(|number| selected.contains(&image_marker(*number)))
+                    && {
+                        let mut cleaned = selected.to_owned();
+                        for number in &numbers {
+                            cleaned = cleaned.replace(&image_marker(*number), "");
+                        }
+                        cleaned.chars().any(|character| !character.is_whitespace())
+                    }
+            })
+    });
     if let Some(addon) = editor.read(cx).addon::<LastText>() {
-        addon.begun.set(true);
+        addon.selection_restores.set(restores);
     }
 }
 
@@ -47,13 +83,14 @@ pub(crate) fn restore_missing_markers(
     }
     let current = editor.update(cx, |editor, cx| editor.text(cx));
     let user_edit = take_begun(editor, cx);
+    let selection_restores = take_selection_restores(editor, cx);
     let last = tracked_text(editor, cx, &current, images);
     if last == current {
         return;
     }
     let (missing, only_markers) = missing_markers(&last, &current, images);
     set_tracked(editor, cx, &current, images);
-    if !user_edit || missing.is_empty() || only_markers {
+    if !user_edit || missing.is_empty() || (only_markers && !selection_restores) {
         return;
     }
     let restored: String = missing.concat();
@@ -78,6 +115,13 @@ fn take_begun(editor: &Entity<Editor>, cx: &mut App) -> bool {
         .is_some_and(|addon| addon.begun.take())
 }
 
+fn take_selection_restores(editor: &Entity<Editor>, cx: &mut App) -> bool {
+    editor
+        .read(cx)
+        .addon::<LastText>()
+        .is_some_and(|addon| addon.selection_restores.take())
+}
+
 fn tracked_text(
     editor: &Entity<Editor>,
     cx: &mut App,
@@ -93,6 +137,7 @@ fn tracked_text(
             text: RefCell::new(current.to_owned()),
             numbers: RefCell::new(images.iter().map(|image| image.number).collect()),
             begun: Cell::new(false),
+            selection_restores: Cell::new(false),
         });
     });
     current.to_owned()

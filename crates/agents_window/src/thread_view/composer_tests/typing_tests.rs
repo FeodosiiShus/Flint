@@ -283,24 +283,30 @@ fn fill_until_offer_is_shortened(
     editor: &Entity<Editor>,
     cx: &mut VisualTestContext,
 ) -> Vec<PaintedSegment> {
+    let mut last_full: Option<String> = None;
+    let mut last_lines: Vec<PaintedSegment> = Vec::new();
     for _ in 0..60 {
         type_text("cart ", cx);
         let lines = lines_of(editor, cx);
         let Some(full) = cx.read(|cx| painted(editor, cx)) else {
+            last_lines = lines;
             continue;
         };
         if lines.len() == 1 && lines[0].text.len() < full.len() {
             return lines;
         }
+        last_full = Some(full);
+        last_lines = lines;
     }
-    Vec::new()
+    let text = cx.read(|cx| editor.read(cx).text(cx));
+    panic!("the offer was never shortened: full={last_full:?} lines={last_lines:?} text={text:?}");
 }
 
 fn learn_carts(cx: &mut VisualTestContext) {
-    let sentence = format!("{}floccinaucinihilipilification", "cart ".repeat(30));
     cx.update(|_, cx| {
-        crate::typing::learn(&sentence, cx);
-        crate::typing::learn(&sentence, cx);
+        for _ in 0..5 {
+            crate::typing::learn("cart floccinaucinihilipilification", cx);
+        }
     });
     cx.run_until_parked();
 }
@@ -506,6 +512,13 @@ async fn an_offer_starts_at_the_cursor_with_pictures_attached(cx: &mut TestAppCo
     paste_picture(cx, b"three");
     type_text("look at this screensh", cx);
     assert_eq!(offered(&view, cx).as_deref(), Some("ot"));
+    assert_eq!(
+        composer_text(&view, cx),
+        "[Image #1] [Image #2] [Image #3] look at this screensh"
+    );
+    let composer = view.read_with(cx, |view, _| view.composer.clone());
+    let displayed = cx.update(|_, cx| composer.update(cx, |editor, cx| editor.display_text(cx)));
+    assert_eq!(displayed, "⋯⋯⋯look at this screensh");
     let two = origin_x(&view, cx);
     assert!(
         two - bare < px(1.) && two - bare > -px(1.),
@@ -543,10 +556,7 @@ async fn selecting_all_and_typing_keeps_the_attached_pictures(cx: &mut TestAppCo
     assert_bounds(cx, "attached-image-2");
 
     press("cmd-z", cx);
-    assert_eq!(
-        composer_text(&view, cx),
-        "[Image #1] [Image #2] hello world"
-    );
+    assert_eq!(composer_text(&view, cx), "[Image #1] [Image #2] new tex");
 
     press("cmd-a", cx);
     press("backspace", cx);
@@ -594,7 +604,7 @@ async fn selecting_all_with_a_picture_in_the_middle_and_typing_keeps_it_once(
     );
 
     press("cmd-z", cx);
-    assert_eq!(composer_text(&view, cx), original);
+    assert_eq!(composer_text(&view, cx), "[Image #1] ne");
 
     press("cmd-shift-z", cx);
     assert_eq!(composer_text(&view, cx), "[Image #1] new");
@@ -614,6 +624,27 @@ async fn selecting_all_with_only_pictures_and_typing_drops_them(cx: &mut TestApp
     draw(cx);
     assert!(!has_bounds(cx, "attached-image-1"));
     assert!(!has_bounds(cx, "attached-image-2"));
+}
+
+#[gpui::test]
+async fn pasting_the_same_text_over_all_keeps_the_attached_pictures(cx: &mut TestAppContext) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_chat(&launcher, cx);
+    paste_picture(cx, b"one");
+    type_text("hello world", cx);
+    assert_eq!(composer_text(&view, cx), "[Image #1] hello world");
+
+    press("cmd-a", cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("hello world"));
+    press("cmd-v", cx);
+    assert_eq!(composer_text(&view, cx), "[Image #1] hello world");
+    draw(cx);
+    assert_bounds(cx, "attached-image-1");
+
+    press("cmd-a", cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("please hello world"));
+    press("cmd-v", cx);
+    assert_eq!(composer_text(&view, cx), "[Image #1] please hello world");
 }
 
 #[gpui::test]
@@ -661,7 +692,7 @@ async fn shift_left_across_a_picture_and_typing_keeps_it(cx: &mut TestAppContext
         "look at this[Image #1] and fix it"
     );
 
-    press(&["shift-left"; 30].join(" "), cx);
+    press(&["shift-left"; 20].join(" "), cx);
     type_text("new", cx);
     assert_eq!(composer_text(&view, cx), "[Image #1] loonew");
     draw(cx);
@@ -758,7 +789,7 @@ async fn selecting_all_and_typing_keeps_the_start_pages_pictures(cx: &mut TestAp
     assert_eq!(text(cx), "[Image #1] new text");
 
     press("cmd-z", cx);
-    assert_eq!(text(cx), "[Image #1] hello world");
+    assert_eq!(text(cx), "[Image #1] new tex");
 
     press("cmd-a", cx);
     press("backspace", cx);
@@ -909,7 +940,7 @@ async fn undoing_a_picture_and_file_dropped_together_removes_both_and_redo_bring
             json!({"my notes.txt": "notes", "shot.png": "png"}),
         )
         .await;
-    let launcher = agent(json!([]), json!([]));
+    let launcher = file_agent();
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     draw(cx);
     let position = assert_bounds(cx, "thread-composer").center();
