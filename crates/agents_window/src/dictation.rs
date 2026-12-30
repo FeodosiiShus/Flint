@@ -283,16 +283,25 @@ fn sync_live(field: EntityId, window: &mut Window, cx: &mut App) {
             let display = editor.display_snapshot(cx);
             let selection = editor.selections.newest::<MultiBufferOffset>(&display);
             if selection.start == selection.end && selection.head() == at {
-                let end_row = display
-                    .point_to_display_point(
-                        display.buffer_snapshot().offset_to_point(at),
-                        Bias::Right,
-                    )
-                    .row();
-                let top_row = editor.scroll_top_display_point(&display, cx).row();
+                let start = display.anchor_to_inlay_offset(anchor);
+                let row_at = |len: usize| {
+                    display.inlay_offset_to_display_point(editor::display_map::InlayOffset(
+                        start.0 + MultiBufferOffset(len),
+                    ))
+                };
+                let end_row = row_at(shown.len()).row();
+                let previous_end_row = row_at(shown_so_far.len()).row();
+                let scroll = editor.scroll_position(cx);
                 let visible = editor.visible_line_count().unwrap_or_default();
-                if visible > 0. && end_row.0 as f64 >= top_row.0 as f64 + visible {
-                    editor.set_scroll_top_row(end_row, window, cx);
+                if visible > 0.
+                    && end_row > previous_end_row
+                    && end_row.0 as f64 >= scroll.y + visible
+                {
+                    editor.set_scroll_position(
+                        gpui::Point::new(scroll.x, end_row.0 as f64 + 1. - visible),
+                        window,
+                        cx,
+                    );
                 }
             }
         }
