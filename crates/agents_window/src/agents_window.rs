@@ -5711,7 +5711,7 @@ impl AgentsWindow {
         let shown = TranscriptTail::of(thread.shown_entries());
         let approval = thread.chosen_approval();
         let unapplied_mode = thread.unapplied_mode();
-        let mut choices = match thread.chosen_options() {
+        let choices = match thread.chosen_options() {
             choices if choices.is_empty() => self
                 .store
                 .read(cx)
@@ -5720,12 +5720,6 @@ impl AgentsWindow {
                 .unwrap_or_default(),
             choices => choices,
         };
-        if unapplied_model.is_some() {
-            let model_option = thread
-                .option(OptionCategory::Model)
-                .map(|option| option.id.clone());
-            choices.retain(|chosen| Some(&chosen.option) != model_option.as_ref());
-        }
         // A stored conversation is never given up for a new session, even by an agent that does
         // not say that it can load it.
         // Except one the agent was never told of, as it did not get into its mode: going on in

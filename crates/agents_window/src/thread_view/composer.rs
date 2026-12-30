@@ -999,7 +999,7 @@ impl ComposerArea {
         }
         let is_kiro = thread.harness == Harness::KiroCli;
         let mut options = thread
-            .options
+            .shown_options()
             .iter()
             .filter(|option| {
                 let runs_unoffered_model = thread.harness == Harness::Omp

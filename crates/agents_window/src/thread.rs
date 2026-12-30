@@ -1646,6 +1646,7 @@ pub struct AgentThread {
     stored_tail: Option<Rc<[ThreadEntry]>>,
     /// The model the stored session ran, to show until the agent tells its options.
     stored_model: Option<ThreadOption>,
+    waking_options: Option<Vec<ThreadOption>>,
     pub plan: Vec<PlanItem>,
     pub options: Vec<ThreadOption>,
     /// The commands the agent offers, its own and those it lists through an
@@ -1915,6 +1916,7 @@ impl AgentThread {
             entries: Transcript::default(),
             stored_tail: None,
             stored_model: None,
+            waking_options: None,
             plan: Vec::new(),
             options: Vec::new(),
             commands: Vec::new(),
@@ -2959,13 +2961,21 @@ impl AgentThread {
         {
             self.startup_mode = None;
         } else if self.is_model_option(&option_id) {
-            self.startup_model = None;
+            if self.loading.is_some() || matches!(self.status, ThreadStatus::Failed(_)) {
+                self.startup_model = Some(value.clone());
+            } else {
+                self.startup_model = None;
+            }
         }
         if let Some(change) = self.change_option(option_id, value.clone(), None, cx) {
             change.detach();
             self.auto_approve(cx);
             self.note_later_approval_mode();
             return;
+        }
+        if self.is_model_option(option_id) && self.startup_model.as_deref() == Some(value.as_ref())
+        {
+            self.startup_model = None;
         }
         if !self.is_model_option(option_id) {
             return;
@@ -3172,6 +3182,12 @@ impl AgentThread {
                 }
                 self.push_notice(format!("{error:#}"), true);
             }
+        }
+        if succeeded
+            && self.is_model_option(&choice.option_id)
+            && self.startup_model.as_deref() == Some(choice.value.as_ref())
+        {
+            self.startup_model = None;
         }
         cx.notify();
         succeeded
