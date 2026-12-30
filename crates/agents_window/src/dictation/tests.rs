@@ -386,3 +386,26 @@ fn right_click(selector: &'static str, cx: &mut VisualTestContext) {
     cx.run_until_parked();
     draw(cx);
 }
+
+/// Predictive typing takes `Esc` to hide its offer, which must not come before the microphone.
+#[gpui::test]
+async fn escape_drops_the_recording_at_once_while_words_are_offered(cx: &mut TestAppContext) {
+    let (dictation, mut cx) = start(true, cx);
+    cx.update(|_, cx| {
+        crate::typing::learn("deploy to zorblax", cx);
+        crate::typing::learn("deploy to zorblax", cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input("zorb");
+    cx.run_until_parked();
+    draw(&mut cx);
+    let offer = dictation.view.read_with(&cx, |this, cx| {
+        crate::typing::painted(&this.prompt_editor, cx)
+    });
+    assert_eq!(offer.as_deref(), Some("lax"));
+    click("voice-input", &mut cx);
+    assert!(dictation.microphone.is_recording());
+    press("escape", &mut cx);
+    assert!(!dictation.microphone.is_recording());
+    assert_eq!(text(&dictation, &mut cx), "zorb");
+}
