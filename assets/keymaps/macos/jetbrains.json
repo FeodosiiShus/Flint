@@ -82,6 +82,12 @@
     },
   },
   {
+    "context": "buffer_search_deployed > BufferSearchBar",
+    "bindings": {
+      "cmd-r": "buffer_search::DeployReplace",
+    },
+  },
+  {
     "context": "BufferSearchBar",
     "bindings": {
       "shift-enter": "search::SelectPreviousMatch",
