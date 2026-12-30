@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use serde_json::json;
@@ -52,15 +52,16 @@ async fn a_finished_mermaid_block_of_an_answer_is_a_diagram_that_opens_large(
     cx: &mut TestAppContext,
 ) {
     let (launcher, cx) = &mut answering_session(cx);
-    let write = |text: &str| write_answer(launcher, text);
-
-    write("```mermaid\nflowchart LR\n    Start --> Finish\n");
+    write_answer(launcher, "```mermaid\nflowchart LR\n    Start --> Finish\n");
     cx.run_until_parked();
     draw(cx);
     assert!(painted(cx, "markdown-code-block-0"));
     assert!(!painted(cx, "markdown-diagram-0"));
 
-    write("```\n\nThat is all.");
+    write_answer(launcher, "```\n\nThat is all.");
+    cx.run_until_parked();
+    // Text added to an answer that is being written shows a little at a time.
+    cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     draw(cx);
     assert!(painted(cx, "markdown-diagram-0"));
