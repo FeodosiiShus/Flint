@@ -41,7 +41,7 @@ on:
         options: [low, medium, high, xhigh, max]
       review_effort:
         description: How long the model thinks while it reviews
-        default: max
+        default: xhigh
         type: choice
         options: [low, medium, high, xhigh, max]
 
