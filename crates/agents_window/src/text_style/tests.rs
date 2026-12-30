@@ -9,6 +9,7 @@ use settings::SettingsStore;
 use std::path::{Path, PathBuf};
 
 mod fitted_tables;
+mod inline_code;
 mod numbered_list_markers;
 mod task_markers;
 mod wide_tables;

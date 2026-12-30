@@ -207,6 +207,8 @@ pub struct WrappedLineLayout {
 
     /// The same line wrapped for [`crate::WhiteSpace::KeepTokens`], once that was asked for.
     pub(crate) kept_tokens: OnceLock<Arc<WrappedLineLayout>>,
+
+    pub(crate) kept_ranges: Arc<[Range<usize>]>,
 }
 
 /// A boundary at which a line was wrapped
@@ -530,6 +532,7 @@ impl LineLayoutCache {
         runs: &[FontRun],
         wrap_width: Option<Pixels>,
         max_lines: Option<usize>,
+        kept_ranges: &[Range<usize>],
     ) -> Arc<WrappedLineLayout>
     where
         Text: AsRef<str>,
@@ -542,6 +545,7 @@ impl LineLayoutCache {
             runs,
             wrap_width,
             force_width: None,
+            kept_ranges,
         } as &dyn AsCacheKeyRef;
 
         let current_frame = self.current_frame.upgradable_read();
@@ -567,6 +571,7 @@ impl LineLayoutCache {
                     wrap_width,
                     max_lines,
                     false,
+                    &[],
                 )
             } else {
                 SmallVec::new()
@@ -576,6 +581,7 @@ impl LineLayoutCache {
                 wrap_boundaries,
                 wrap_width,
                 kept_tokens: OnceLock::new(),
+                kept_ranges: Arc::from(kept_ranges),
             });
             let key = Arc::new(CacheKey {
                 text,
@@ -583,6 +589,7 @@ impl LineLayoutCache {
                 runs: SmallVec::from(runs),
                 wrap_width,
                 force_width: None,
+                kept_ranges: kept_ranges.iter().cloned().collect(),
             });
 
             let mut current_frame = self.current_frame.write();
@@ -613,6 +620,7 @@ impl LineLayoutCache {
             runs,
             wrap_width: None,
             force_width,
+            kept_ranges: &[],
         } as &dyn AsCacheKeyRef;
 
         let current_frame = self.current_frame.upgradable_read();
@@ -632,7 +640,7 @@ impl LineLayoutCache {
                 .layout_line(&text, font_size, runs);
 
             if let Some(force_width) = force_width {
-                apply_force_width_to_layout(&mut layout, force_width);
+                wrap_tokens::apply_force_width_to_layout(&mut layout, force_width);
             }
 
             let key = Arc::new(CacheKey {
@@ -641,6 +649,7 @@ impl LineLayoutCache {
                 runs: SmallVec::from(runs),
                 wrap_width: None,
                 force_width,
+                kept_ranges: SmallVec::new(),
             });
             let layout = Arc::new(layout);
             current_frame.lines.insert(key.clone(), layout.clone());
@@ -783,7 +792,7 @@ impl LineLayoutCache {
             .layout_line(&text, font_size, runs);
 
         if let Some(force_width) = force_width {
-            apply_force_width_to_layout(&mut layout, force_width);
+            wrap_tokens::apply_force_width_to_layout(&mut layout, force_width);
         }
 
         let key = Arc::new(HashedCacheKey {
@@ -821,36 +830,6 @@ impl LineLayoutCache {
     }
 }
 
-// Combining marks (e.g. Thai vowel signs, Arabic diacritics) are shaped by
-// HarfBuzz at the same x position as their base character. The force-width
-// loop must not advance the cell counter for these zero-advance glyphs,
-// otherwise they get displaced into the next cell. We detect them by checking
-// whether shaped x has advanced by at least half a cell beyond the last base.
-fn apply_force_width_to_layout(layout: &mut LineLayout, force_width: Pixels) {
-    let mut glyph_pos: usize = 0;
-    // NEG_INFINITY ensures the first glyph is always classified as a base.
-    let mut last_base_shaped_x = px(f32::NEG_INFINITY);
-    let mut last_base_actual_x = px(0.);
-
-    for run in layout.runs.iter_mut() {
-        for glyph in run.glyphs.iter_mut() {
-            let shaped_x = glyph.position.x;
-
-            if shaped_x > last_base_shaped_x + force_width * 0.5 {
-                let forced_x = glyph_pos * force_width;
-                if (shaped_x - forced_x).abs() > px(1.) {
-                    glyph.position.x = forced_x;
-                }
-                last_base_shaped_x = shaped_x;
-                last_base_actual_x = glyph.position.x;
-                glyph_pos += 1;
-            } else {
-                glyph.position.x = last_base_actual_x + (shaped_x - last_base_shaped_x);
-            }
-        }
-    }
-}
-
 /// A run of text with a single font.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 #[expect(missing_docs)]
@@ -870,6 +849,7 @@ struct CacheKey {
     runs: SmallVec<[FontRun; 1]>,
     wrap_width: Option<Pixels>,
     force_width: Option<Pixels>,
+    kept_ranges: SmallVec<[Range<usize>; 1]>,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash)]
@@ -879,6 +859,7 @@ struct CacheKeyRef<'a> {
     runs: &'a [FontRun],
     wrap_width: Option<Pixels>,
     force_width: Option<Pixels>,
+    kept_ranges: &'a [Range<usize>],
 }
 
 #[derive(Clone, Debug)]
@@ -971,6 +952,7 @@ impl AsCacheKeyRef for CacheKey {
             runs: self.runs.as_slice(),
             wrap_width: self.wrap_width,
             force_width: self.force_width,
+            kept_ranges: self.kept_ranges.as_slice(),
         }
     }
 }
@@ -1003,6 +985,7 @@ mod wrap_tokens;
 
 #[cfg(test)]
 mod tests {
+    use super::wrap_tokens::apply_force_width_to_layout;
     use super::*;
     use crate::GlyphId;
 

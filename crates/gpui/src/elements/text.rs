@@ -9,6 +9,8 @@ use crate::{
     TextRun, TextStyle, TooltipId, TruncateFrom, WhiteSpace, Window, WrappedLine,
     WrappedLineLayout, register_tooltip_mouse_handlers, set_tooltip_on_window,
 };
+mod run_helpers;
+
 use anyhow::Context as _;
 use gpui_util::ResultExt;
 use itertools::Itertools;
@@ -268,7 +270,7 @@ impl Element for &'static str {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut state = TextLayout::default();
-        let layout_id = state.layout(SharedString::from(*self), None, window, cx);
+        let layout_id = state.layout(SharedString::from(*self), None, Vec::new(), window, cx);
         (layout_id, state)
     }
 
@@ -343,7 +345,7 @@ impl Element for SharedString {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut state = TextLayout::default();
-        let layout_id = state.layout(self.clone(), None, window, cx);
+        let layout_id = state.layout(self.clone(), None, Vec::new(), window, cx);
         (layout_id, state)
     }
 
@@ -392,6 +394,7 @@ pub struct StyledText {
     runs: Option<Vec<TextRun>>,
     delayed_highlights: Option<Vec<(Range<usize>, HighlightStyle)>>,
     delayed_font_family_overrides: Option<Vec<(Range<usize>, SharedString)>>,
+    kept_ranges: Vec<Range<usize>>,
     layout: TextLayout,
 }
 
@@ -403,6 +406,7 @@ impl StyledText {
             runs: None,
             delayed_highlights: None,
             delayed_font_family_overrides: None,
+            kept_ranges: Vec::new(),
             layout: TextLayout::default(),
         }
     }
@@ -449,33 +453,6 @@ impl StyledText {
         self
     }
 
-    fn compute_runs(
-        text: &str,
-        default_style: &TextStyle,
-        highlights: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
-    ) -> Vec<TextRun> {
-        let mut runs = Vec::new();
-        let mut ix = 0;
-        for (range, highlight) in highlights {
-            if ix < range.start {
-                debug_assert!(text.is_char_boundary(range.start));
-                runs.push(default_style.clone().to_run(range.start - ix));
-            }
-            debug_assert!(text.is_char_boundary(range.end));
-            runs.push(
-                default_style
-                    .clone()
-                    .highlight(highlight)
-                    .to_run(range.len()),
-            );
-            ix = range.end;
-        }
-        if ix < text.len() {
-            runs.push(default_style.to_run(text.len() - ix));
-        }
-        runs
-    }
-
     /// Override the font family for specific byte ranges of the text.
     ///
     /// This is resolved lazily at layout time, so the overrides are applied
@@ -500,25 +477,16 @@ impl StyledText {
         self
     }
 
-    fn apply_font_family_overrides(
-        runs: &mut [TextRun],
-        overrides: &[(Range<usize>, SharedString)],
-    ) {
-        let mut byte_offset = 0;
-        let mut override_idx = 0;
-        for run in runs.iter_mut() {
-            let run_end = byte_offset + run.len;
-            while override_idx < overrides.len() && overrides[override_idx].0.end <= byte_offset {
-                override_idx += 1;
-            }
-            if override_idx < overrides.len() {
-                let (ref range, ref family) = overrides[override_idx];
-                if byte_offset >= range.start && run_end <= range.end {
-                    run.font.family = family.clone();
-                }
-            }
-            byte_offset = run_end;
-        }
+    /// Ranges of text that wrap as a whole when tokens are kept whole.
+    pub fn with_kept_ranges(mut self, ranges: impl IntoIterator<Item = Range<usize>>) -> Self {
+        self.kept_ranges = ranges
+            .into_iter()
+            .inspect(|range| {
+                debug_assert!(self.text.is_char_boundary(range.start));
+                debug_assert!(self.text.is_char_boundary(range.end));
+            })
+            .collect();
+        self
     }
 
     /// Set the text runs for this piece of text.
@@ -570,7 +538,10 @@ impl Element for StyledText {
             Self::apply_font_family_overrides(runs, overrides);
         }
 
-        let layout_id = self.layout.layout(self.text.clone(), runs, window, cx);
+        let kept_ranges = std::mem::take(&mut self.kept_ranges);
+        let layout_id = self
+            .layout
+            .layout(self.text.clone(), runs, kept_ranges, window, cx);
         (layout_id, ())
     }
 
@@ -635,6 +606,7 @@ impl TextLayout {
         &self,
         text: SharedString,
         runs: Option<Vec<TextRun>>,
+        kept_ranges: Vec<Range<usize>>,
         window: &mut Window,
         _: &mut App,
     ) -> LayoutId {
@@ -743,12 +715,13 @@ impl TextLayout {
                 let len = text.len();
                 let Some(mut lines) = window
                     .text_system()
-                    .shape_text(
+                    .shape_text_with_kept_ranges(
                         text,
                         font_size,
                         &runs,
                         wrap_width,            // Wrap if we know the width.
                         text_style.line_clamp, // Limit the number of lines if line_clamp is set.
+                        &kept_ranges,
                     )
                     .log_err()
                 else {

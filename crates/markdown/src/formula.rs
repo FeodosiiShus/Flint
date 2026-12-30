@@ -359,9 +359,13 @@ impl RenderedLine {
         let segments = self.wrapped_line_segments();
         for formula in &self.formulas {
             let mut room: Option<Bounds<Pixels>> = None;
-            self.for_each_bounds_in_rendered_range(&segments, formula.rendered.clone(), |bounds| {
-                room.get_or_insert(bounds);
-            });
+            self.for_each_bounds_in_rendered_range(
+                &segments,
+                formula.rendered.clone(),
+                |bounds, _range| {
+                    room.get_or_insert(bounds);
+                },
+            );
             let Some(room) = room else {
                 continue;
             };

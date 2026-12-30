@@ -48,6 +48,7 @@ impl Markdown {
             conversation: true,
             parse_math: answer_html,
             answer_html,
+            disable_smart_punctuation: !answer_html,
             ..Default::default()
         };
         Self::new_with_options(source, language_registry, None, options, cx)
