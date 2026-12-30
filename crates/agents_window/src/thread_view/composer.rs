@@ -1354,7 +1354,7 @@ impl ComposerArea {
                         }
                     }))
                     .capture_action(cx.listener(Self::newline_in_message_field))
-                    .child(crate::typing::field(&self.composer, &self.completion, cx)),
+                    .child(crate::typing::field(self, cx)),
             )
             .child(div().pt(px(8.)).px(CONTROL_INSET).pb(px(7.)).child(toolbar));
         accept_file_drops(

@@ -11,6 +11,7 @@ mod block_quote;
 mod code_block_fold;
 mod code_buttons;
 mod code_chips;
+mod conversation;
 mod diagram;
 pub use diagram::OpenDiagram;
 mod heading;
@@ -70,10 +71,11 @@ use theme::SyntaxTheme;
 use ui::{Checkbox, ScrollAxes, Scrollbars, WithScrollbar, prelude::*};
 use util::ResultExt;
 
-use crate::code_buttons::render_code_block_fold_row;
+use crate::code_buttons::{CodeBlockButton, render_code_block_fold_row};
 use crate::diagram::{DiagramBlock, Diagrams};
 use crate::heading::{apply_heading_style, heading_level_index, heading_level_style};
 use crate::parser::CodeBlockKind;
+pub use code_buttons::{CopyButtonVisibility, WrapButtonVisibility};
 
 /// A callback function that can be used to customize the style of links based on the destination URL.
 /// If the callback returns `None`, the default link style will be used.
@@ -153,20 +155,8 @@ pub struct MarkdownOptions {
     pub parse_html: bool,
     pub parse_heading_slugs: bool,
     pub render_metadata_blocks: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum CopyButtonVisibility {
-    Hidden,
-    AlwaysVisible,
-    VisibleOnHover,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WrapButtonVisibility {
-    Hidden,
-    AlwaysVisible,
-    VisibleOnHover,
+    /// People's and agents' messages: a fence may follow text, bare paths are links.
+    pub conversation: bool,
 }
 
 pub enum CodeBlockRenderer {
@@ -709,9 +699,7 @@ impl Markdown {
         if self.selection.end <= self.selection.start {
             return;
         }
-        let text = self
-            .parsed_markdown
-            .rebalanced_markdown_for_selection(self.selection.start..self.selection.end);
+        let text = self.markdown_for_selection(self.selection.start..self.selection.end);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
@@ -723,8 +711,7 @@ impl Markdown {
         let range = self.selection.start..self.selection.end;
         if range.end > range.start {
             self.context_menu_selected_markdown = Some(SharedString::new(
-                self.parsed_markdown
-                    .rebalanced_markdown_for_selection(range.clone()),
+                self.markdown_for_selection(range.clone()),
             ));
             self.context_menu_selected_text = rendered_text
                 .map(|text| text.text_for_range(range))
@@ -823,9 +810,15 @@ impl Markdown {
         let should_parse_html = self.options.parse_html;
         let should_parse_heading_slugs = self.options.parse_heading_slugs;
         let should_parse_metadata_blocks = self.options.render_metadata_blocks;
+        let conversation = self.options.conversation;
         let fallback = self.fallback_code_block_language.clone();
 
         async move {
+            let source = if conversation {
+                conversation::source_as_parsed(source, is_streaming)
+            } else {
+                source
+            };
             let source = if is_streaming {
                 match streaming::complete(&source) {
                     completed if completed == source.as_ref() => source,
@@ -860,7 +853,11 @@ impl Markdown {
                 should_parse_heading_slugs,
                 should_parse_metadata_blocks,
             );
-            let events = parsed.events;
+            let events = if conversation {
+                conversation::split_bare_links(parsed.events, &source, is_streaming)
+            } else {
+                parsed.events
+            };
             let language_names = parsed.language_names;
             let paths = parsed.language_paths;
             let root_block_starts = parsed.root_block_starts;
@@ -1264,6 +1261,7 @@ pub struct MarkdownElement {
     markdown: Entity<Markdown>,
     style: MarkdownStyle,
     code_block_renderer: CodeBlockRenderer,
+    code_block_button: Option<CodeBlockButton>,
     text_highlights: Vec<(Range<usize>, HighlightStyle)>,
     input_focus_handle: Option<FocusHandle>,
     on_url_click: Option<Rc<dyn Fn(SharedString, &mut Window, &mut App)>>,
@@ -1288,6 +1286,7 @@ impl MarkdownElement {
                 wrap_button_visibility: WrapButtonVisibility::Hidden,
                 border: false,
             },
+            code_block_button: None,
             text_highlights: Vec::new(),
             input_focus_handle: None,
             on_url_click: None,
@@ -2824,10 +2823,10 @@ impl Element for MarkdownElement {
                     _ => log::debug!("unsupported markdown tag end: {:?}", tag),
                 },
                 MarkdownEvent::Text => {
-                    builder.push_folded_code_block_text(
-                        &parsed_markdown.source[range.clone()],
-                        range.clone(),
-                    );
+                    let text = &parsed_markdown.source[range.clone()];
+                    if !self.push_named_file(&mut builder, text, range.clone(), cx) {
+                        builder.push_folded_code_block_text(text, range.clone());
+                    }
                 }
                 MarkdownEvent::SubstitutedText(text) => {
                     builder.push_folded_code_block_text(text, range.clone());

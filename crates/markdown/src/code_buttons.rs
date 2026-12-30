@@ -2,14 +2,40 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{App, ClipboardItem, ElementId, Entity};
+use gpui::{AnyElement, App, ClipboardItem, ElementId, Entity};
 use ui::{CopyButton, IconButton, Tooltip, prelude::*};
 use util::ResultExt;
 
-use crate::{
-    CopyButtonVisibility, Markdown, MarkdownElement, MarkdownElementBuilder, ParsedMarkdown,
-    WrapButtonVisibility, parser,
-};
+use crate::{Markdown, MarkdownElement, MarkdownElementBuilder, ParsedMarkdown, parser};
+
+/// A button of the view's own for a code block, given where the block starts and the Markdown from
+/// the line it starts on.
+pub(crate) type CodeBlockButton = Box<dyn Fn(usize, &str, &App) -> Option<AnyElement>>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CopyButtonVisibility {
+    Hidden,
+    AlwaysVisible,
+    VisibleOnHover,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WrapButtonVisibility {
+    Hidden,
+    AlwaysVisible,
+    VisibleOnHover,
+}
+
+impl MarkdownElement {
+    /// Puts what `button` makes beside the copy button of each code block.
+    pub fn code_block_button(
+        mut self,
+        button: impl Fn(usize, &str, &App) -> Option<AnyElement> + 'static,
+    ) -> Self {
+        self.code_block_button = Some(Box::new(button));
+        self
+    }
+}
 
 impl MarkdownElement {
     /// What a code block has beside its code: the buttons at its top right, and the note that
@@ -31,8 +57,15 @@ impl MarkdownElement {
         let code = parsed_markdown.source()[content_range].to_string();
         let note = self.diagram_note(&code, range.start, cx);
 
+        let own_button = self.code_block_button.as_ref().and_then(|own| {
+            let source = parsed_markdown.source();
+            // From the start of its line, with what a quote puts there.
+            let line = source[..range.start].rfind('\n');
+            own(range.start, &source[line.map_or(0, |end| end + 1)..], cx)
+        });
         if copy_button_visibility != CopyButtonVisibility::Hidden
             || wrap_button_visibility != WrapButtonVisibility::Hidden
+            || own_button.is_some()
         {
             let any_hover = copy_button_visibility == CopyButtonVisibility::VisibleOnHover
                 || wrap_button_visibility == WrapButtonVisibility::VisibleOnHover;
@@ -62,6 +95,7 @@ impl MarkdownElement {
                             ))
                         },
                     )
+                    .children(own_button)
                     .when(
                         copy_button_visibility != CopyButtonVisibility::Hidden,
                         |this| {

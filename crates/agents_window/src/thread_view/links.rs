@@ -21,13 +21,13 @@ use super::timeline::Timeline;
 use crate::open_in_editor;
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum LinkTarget {
+pub(crate) enum LinkTarget {
     Web(String),
     File(PathWithPosition),
 }
 
 /// Follows a link the agent wrote, whose relative paths start in the session's folder.
-pub(super) fn open(link: &str, directory: &Path, window: &mut Window, cx: &mut App) {
+pub(crate) fn open(link: &str, directory: &Path, window: &mut Window, cx: &mut App) {
     match link_target(link, directory) {
         Some(LinkTarget::Web(url)) => workspace::system_open::open_link(&url, window, cx),
         Some(LinkTarget::File(file)) => open_file(file, Some(directory.to_path_buf()), window, cx),
@@ -53,7 +53,7 @@ pub(super) fn follow(
     }
 }
 
-pub(super) fn is_web_page(link: &str) -> bool {
+pub(crate) fn is_web_page(link: &str) -> bool {
     link.split_once(':').is_some_and(|(scheme, _)| {
         ["http", "https", "mailto", "tel"]
             .iter()
@@ -82,14 +82,14 @@ pub(super) fn link_entries(menu: ContextMenu, link: SharedString) -> ContextMenu
 }
 
 /// The menu a click on a web link opens beside the pointer.
-pub(super) struct LinkMenu {
+pub(crate) struct LinkMenu {
     menu: Entity<ContextMenu>,
     position: Point<Pixels>,
     _dismissed: Subscription,
 }
 
 impl LinkMenu {
-    pub(super) fn render(&self) -> AnyElement {
+    pub(crate) fn render(&self) -> AnyElement {
         deferred(
             anchored()
                 .position(self.position)
@@ -101,13 +101,15 @@ impl LinkMenu {
     }
 }
 
-impl Timeline {
-    pub(super) fn ask_about_link(
-        &mut self,
+impl LinkMenu {
+    /// The menu for `url` at the pointer. It takes the keyboard, and `close` takes it away from
+    /// its view once it is done with.
+    pub(crate) fn new<T: 'static>(
         url: String,
+        close: fn(&mut T),
         window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+        cx: &mut Context<T>,
+    ) -> Self {
         let previous_focus = window.focused(cx);
         let menu = ContextMenu::build(window, cx, |menu, _, _| link_entries(menu, url.into()));
         menu.update(cx, |menu, cx| {
@@ -122,21 +124,33 @@ impl Timeline {
                 {
                     window.focus(previous_focus, cx);
                 }
-                this.link_menu = None;
+                close(this);
                 cx.notify();
             },
         );
         window.focus(&menu.focus_handle(cx), cx);
-        self.link_menu = Some(LinkMenu {
+        Self {
             menu,
             position: window.mouse_position(),
             _dismissed: dismissed,
-        });
+        }
+    }
+}
+
+impl Timeline {
+    pub(super) fn ask_about_link(
+        &mut self,
+        url: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let close = |timeline: &mut Self| timeline.link_menu = None;
+        self.link_menu = Some(LinkMenu::new(url, close, window, cx));
         cx.notify();
     }
 }
 
-pub(super) fn link_target(link: &str, directory: &Path) -> Option<LinkTarget> {
+pub(crate) fn link_target(link: &str, directory: &Path) -> Option<LinkTarget> {
     let link = link.trim();
     if link.is_empty() || link.starts_with('#') {
         return None;

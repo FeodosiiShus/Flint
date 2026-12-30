@@ -133,17 +133,20 @@ fn block_at<'a>(lines: &Lines<'a>, row: usize) -> Option<Block<'a>> {
     open
 }
 
-/// Each block that names a language: its first word, and where its code is.
-pub(super) fn blocks_with_language(text: &str) -> Vec<(String, Range<usize>)> {
+/// Each block with code: the first word behind its fence, and where the code is.
+pub(super) fn blocks(text: &str) -> Vec<(String, Range<usize>)> {
     let lines = Lines::new(text);
     let mut blocks = Vec::new();
     let mut open: Option<Block> = None;
     let mut take = |block: &Block, end: usize| {
-        let language = block.fence.info.split_whitespace().next();
+        let language = block
+            .fence
+            .info
+            .split_whitespace()
+            .next()
+            .unwrap_or_default();
         let start = lines.range(block.opening + 1).start;
-        if let Some(language) = language
-            && start < end
-        {
+        if start < end {
             blocks.push((language.to_string(), start..end));
         }
     };
