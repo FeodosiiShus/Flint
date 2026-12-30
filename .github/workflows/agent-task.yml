@@ -41,7 +41,7 @@ on:
         options: [low, medium, high, xhigh, max]
       review_effort:
         description: How long the model thinks while it reviews
-        default: max
+        default: xhigh
         type: choice
         options: [low, medium, high, xhigh, max]
 
@@ -123,6 +123,10 @@ jobs:
           ANTHROPIC_DEFAULT_HAIKU_MODEL: ${{ inputs.model }}
           CLAUDE_CODE_SUBAGENT_MODEL: ${{ inputs.model }}
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+          # Both are for models that Claude Code doesn't know: always send the effort, and leave
+          # room for the reasoning, which counts as output.
+          CLAUDE_CODE_ALWAYS_ENABLE_EFFORT: "1"
+          CLAUDE_CODE_MAX_OUTPUT_TOKENS: "128000"
           # A session ends with its answer and takes background commands with it, and a build
           # of Flint can take longer than the default limit of a command.
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"

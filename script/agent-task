@@ -39,11 +39,11 @@ ask() {
     local prompt
     local effort="${EFFORT:-high}"
     if [ "$1" = "review" ]; then
-        effort="${REVIEW_EFFORT:-max}"
+        effort="${REVIEW_EFFORT:-xhigh}"
     fi
     prompt="$(printf 'Stage: %s\n\nYou are one stage of a task that another agent gave out. Do only your stage. Do not commit, push, open a pull request or publish. Follow AGENTS.md otherwise.\n\n%s\n\nThe task:\n%s' "$1" "$2" "$(cat "$task")")"
     local call=(claude -p "$prompt" --model "$model" --effort "$effort" --dangerously-skip-permissions --output-format stream-json --verbose)
-    echo "=== $1"
+    echo "=== $1 (effort $effort)"
     # The service fails now and then, and the same call works a moment later.
     "${call[@]}" < /dev/null | jq --raw-output --unbuffered "$show" && return
     sleep "${RETRY_SECONDS:-30}"
@@ -69,7 +69,14 @@ save() {
 rm -f "$command" "$review"
 
 if [ "${TEST_FIRST:-true}" = "true" ]; then
-    ask test "Write only a test that reproduces the task: it must fail now, for the reason the task gives. Don't write the change. Write the one shell command that runs only this test into ${command}."
+    write_test="Write only a test that reproduces the task: it must fail now, for the reason the task gives. Don't write the change. The checks run on Linux, so the test has to run on this machine: no \`cfg(target_os = \"macos\")\`, on the test or on what it uses. Write the one shell command that runs only this test into ${command}, run it and see the test fail."
+    ask test "$write_test"
+    if [ -s "$command" ] && test_passes; then
+        ask test "${write_test}
+
+There is a test already, but its command succeeds without the change: the test doesn't run here, or it doesn't reproduce the task. Correct it. The end of its output:
+$(tail -n 40 "$log")"
+    fi
     if [ ! -s "$command" ]; then
         echo "No command to run the test was written." >&2
         exit 1

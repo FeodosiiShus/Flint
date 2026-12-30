@@ -46,7 +46,7 @@ gh api repos/FeodosiiShus/Flint/pulls/<pr> -H 'Accept: application/vnd.github.di
 Skim the diff: does it solve the task, does the test prove it without being weakened, do the limits for code and the docs of `AGENTS.md` hold? The review in the description is a claim, not proof. If it is right, mark it ready, which starts the checks, turn on auto-merge, subscribe to the pull request and end your turn:
 
 ```sh
-gh api -X PUT repos/FeodosiiShus/Flint/pulls/<pr>/ccr/ready_for_review
+gh api -X POST repos/FeodosiiShus/Flint/pulls/<pr>/ccr/ready_for_review
 gh api -X PUT repos/FeodosiiShus/Flint/pulls/<pr>/ccr/auto_merge -f merge_method=merge
 ```
 
@@ -55,7 +55,7 @@ gh api -X PUT repos/FeodosiiShus/Flint/pulls/<pr>/ccr/auto_merge -f merge_method
 Turn the pull request into a draft, hand out a follow-up, check it and mark it ready again: a push of a run starts no checks.
 
 ```sh
-gh api -X PUT repos/FeodosiiShus/Flint/pulls/<pr>/ccr/convert_to_draft
+gh api -X POST repos/FeodosiiShus/Flint/pulls/<pr>/ccr/convert_to_draft
 gh api -X POST repos/FeodosiiShus/Flint/actions/workflows/agent-task.yml/dispatches \
   -f ref=main -f 'inputs[label]=fix-<pr>' -f 'inputs[ref]=<branch of the pull request>' <what to fix>
 ```
@@ -68,12 +68,12 @@ A red run of "Agent task" opened nothing. Read why with `gh run view <run id> --
 
 ## Model and effort
 
-The defaults are `muse-ember-1.1`, `inputs[effort]=high` for writing and `inputs[review_effort]=max` for the review.
+The defaults are `muse-ember-1.1`, `inputs[effort]=high` for writing and `inputs[review_effort]=xhigh` for the review. Muse doesn't think longer at `max` than at `xhigh`.
 
 | Task                                     | Add                                        |
 | ---------------------------------------- | ------------------------------------------ |
 | Mechanical, such as a rename or a doc    | `-f 'inputs[effort]=low'`                  |
-| Hard bug, or rejected by the reviews     | `-f 'inputs[effort]=max'`                  |
-| Muse didn't solve it at `max`            | `-f 'inputs[model]=deepseek-v4.1-flash'`   |
+| Hard bug, or rejected by the reviews     | `-f 'inputs[effort]=xhigh'`                |
+| Muse didn't solve it at `xhigh`          | `-f 'inputs[model]=deepseek-v4.1-flash'`   |
 
 The repository secret `OPENCODE_API_KEY` pays for the runs. Never ask for the key in the chat.
