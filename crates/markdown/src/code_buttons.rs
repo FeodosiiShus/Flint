@@ -1,11 +1,40 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{ClipboardItem, ElementId, Entity};
+use gpui::{AnyElement, ClipboardItem, ElementId, Entity};
 use ui::{CopyButton, IconButton, Tooltip, prelude::*};
 use util::ResultExt;
 
-use crate::Markdown;
+use crate::{Markdown, MarkdownElement};
+
+/// A button of the view's own for a code block, given where the block starts and the Markdown from
+/// the line it starts on.
+pub(crate) type CodeBlockButton = Box<dyn Fn(usize, &str, &App) -> Option<AnyElement>>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CopyButtonVisibility {
+    Hidden,
+    AlwaysVisible,
+    VisibleOnHover,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WrapButtonVisibility {
+    Hidden,
+    AlwaysVisible,
+    VisibleOnHover,
+}
+
+impl MarkdownElement {
+    /// Puts what `button` makes beside the copy button of each code block.
+    pub fn code_block_button(
+        mut self,
+        button: impl Fn(usize, &str, &App) -> Option<AnyElement> + 'static,
+    ) -> Self {
+        self.code_block_button = Some(Box::new(button));
+        self
+    }
+}
 
 pub(crate) fn render_wrap_code_block_button(
     id: usize,

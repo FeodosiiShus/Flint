@@ -70,10 +70,12 @@ use ui::{Checkbox, ScrollAxes, Scrollbars, WithScrollbar, prelude::*};
 use util::ResultExt;
 
 use crate::code_buttons::{
-    render_code_block_fold_row, render_copy_code_block_button, render_wrap_code_block_button,
+    CodeBlockButton, render_code_block_fold_row, render_copy_code_block_button,
+    render_wrap_code_block_button,
 };
 use crate::heading::{apply_heading_style, heading_level_index, heading_level_style};
 use crate::parser::CodeBlockKind;
+pub use code_buttons::{CopyButtonVisibility, WrapButtonVisibility};
 
 /// A callback function that can be used to customize the style of links based on the destination URL.
 /// If the callback returns `None`, the default link style will be used.
@@ -154,20 +156,6 @@ pub struct MarkdownOptions {
     pub render_metadata_blocks: bool,
     /// People's and agents' messages: a fence may follow text, bare paths are links.
     pub conversation: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum CopyButtonVisibility {
-    Hidden,
-    AlwaysVisible,
-    VisibleOnHover,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WrapButtonVisibility {
-    Hidden,
-    AlwaysVisible,
-    VisibleOnHover,
 }
 
 pub enum CodeBlockRenderer {
@@ -1271,6 +1259,7 @@ pub struct MarkdownElement {
     markdown: Entity<Markdown>,
     style: MarkdownStyle,
     code_block_renderer: CodeBlockRenderer,
+    code_block_button: Option<CodeBlockButton>,
     text_highlights: Vec<(Range<usize>, HighlightStyle)>,
     input_focus_handle: Option<FocusHandle>,
     on_url_click: Option<Rc<dyn Fn(SharedString, &mut Window, &mut App)>>,
@@ -1294,6 +1283,7 @@ impl MarkdownElement {
                 wrap_button_visibility: WrapButtonVisibility::Hidden,
                 border: false,
             },
+            code_block_button: None,
             text_highlights: Vec::new(),
             input_focus_handle: None,
             on_url_click: None,
@@ -2760,6 +2750,12 @@ impl Element for MarkdownElement {
                                     || wrap_button_visibility
                                         == WrapButtonVisibility::AlwaysVisible;
                                 let use_hover = any_hover && !any_always;
+                                let own_button = self.code_block_button.as_ref().and_then(|own| {
+                                    let source = parsed_markdown.source();
+                                    // From the start of its line, with what a quote puts there.
+                                    let line = source[..range.start].rfind('\n');
+                                    own(range.start, &source[line.map_or(0, |end| end + 1)..], cx)
+                                });
 
                                 let button_row = h_flex()
                                     .gap(px(2.))
@@ -2790,6 +2786,7 @@ impl Element for MarkdownElement {
                                             ))
                                         },
                                     )
+                                    .children(own_button)
                                     .when(
                                         copy_button_visibility != CopyButtonVisibility::Hidden,
                                         |this| {
