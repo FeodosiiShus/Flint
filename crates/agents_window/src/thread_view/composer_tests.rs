@@ -51,6 +51,8 @@ mod strip_tests;
 mod subagent_tests;
 mod typing_tests;
 mod view_tests;
+use code_blocks_tests::suggested;
+
 fn init(cx: &mut TestAppContext) -> Arc<AppState> {
     cx.update(|cx| {
         let app_state = AppState::test(cx);
@@ -192,30 +194,6 @@ fn open<'a>(
 
 fn composer_text(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> String {
     view.read_with(cx, |view, cx| view.composer.read(cx).text(cx))
-}
-
-fn suggested(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<String> {
-    view.read_with(cx, |view, cx| {
-        view.composer_area
-            .read(cx)
-            .completion
-            .suggestions
-            .as_ref()
-            .map(|suggestions| {
-                suggestions
-                    .items
-                    .iter()
-                    .map(|item| match item {
-                        Suggestion::Command(command) => command.invocation(),
-                        Suggestion::CommandOption(value) => value.to_string(),
-                        Suggestion::CommandHint(command) => command.invocation(),
-                        Suggestion::File { path, .. } => format!("@{path}"),
-                        Suggestion::Model { value, .. } => format!("^{value}"),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    })
 }
 
 fn selected(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Option<usize> {

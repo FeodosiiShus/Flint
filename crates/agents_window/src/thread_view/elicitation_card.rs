@@ -12,7 +12,7 @@ use gpui::{
     Action, Entity, FocusHandle, Focusable, FontWeight, ScrollHandle, Stateful, Subscription,
     WeakEntity,
 };
-use markdown::{Markdown, MarkdownElement};
+use markdown::Markdown;
 use serde_json::{Map, Value};
 use ui::{CloseButton, CloseButtonSize, GLASS_RADIUS_MEDIUM, Tooltip, prelude::*};
 use ui_input::InputField;
@@ -27,7 +27,7 @@ use super::{
 };
 use crate::{
     design,
-    text_style::{AgentText, StyledAgentText as _, markdown_style},
+    text_style::{AgentText, StyledAgentText as _, answer_element, markdown_style},
     thread::{
         AgentThread,
         elicitation::{
@@ -662,7 +662,7 @@ impl ElicitationCard {
         style.base_text_style.color = design::question_title_color(cx).color(cx);
         let thread = self.thread.clone();
         let message =
-            MarkdownElement::new(message.clone(), style).on_url_click(move |url, window, cx| {
+            answer_element(message.clone(), style).on_url_click(move |url, window, cx| {
                 if let Some(thread) = thread.upgrade() {
                     let directory = thread.read(cx).working_directory().to_path_buf();
                     links::open(&url, &directory, window, cx);

@@ -5,6 +5,8 @@ use std::{rc::Rc, sync::Arc};
 use gpui::{App, Entity, Image, Window};
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 
+use crate::text_style::answer_element;
+
 use super::{
     super::{links, links::NamedFiles, picture_viewer},
     Timeline,
@@ -35,7 +37,7 @@ impl Timeline {
         let named_files = self.named_files.clone();
         let named_from = directory.clone();
         let clicked_markdown = markdown.clone();
-        MarkdownElement::new(markdown.clone(), style.clone())
+        answer_element(markdown.clone(), style.clone())
             .on_url_click(move |url, window, cx| {
                 if let Some(slug) = links::heading_slug(&url) {
                     let markdown = clicked_markdown.clone();

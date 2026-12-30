@@ -12,6 +12,34 @@ use settings::{FontFamilyName, SettingsStore};
 use super::view_tests::{answer, user};
 use super::*;
 
+mod fence_tests;
+
+pub(super) fn suggested(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<String> {
+    view.read_with(cx, |view, cx| {
+        view.composer_area
+            .read(cx)
+            .completion
+            .suggestions
+            .as_ref()
+            .map(|suggestions| {
+                suggestions
+                    .items
+                    .iter()
+                    .map(|item| match item {
+                        Suggestion::Command(command) | Suggestion::CommandHint(command) => {
+                            command.invocation()
+                        }
+                        Suggestion::CommandOption(value) => value.to_string(),
+                        Suggestion::File { path, .. } => format!("@{path}"),
+                        Suggestion::Model { value, .. } => format!("^{value}"),
+                        Suggestion::Language(language) => language.name.to_string(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
 const CODE_MESSAGE_UI_FONT: &str = "Agent Message UI Test";
 const CODE_MESSAGE_CODE_FONT: &str = "Agent Message Code Test";
 const CODE_BLOCK_MESSAGE: &str = "This is my code:\n```ts\nexport function sum(a: number, b: number): number {\n  return a + b;\n}\n```\nAlso `inline code`, a list:\n- one\n- two";
@@ -471,4 +499,36 @@ async fn typing_a_closing_fence_inside_an_open_block_strips_auto_indent(cx: &mut
             "sent closing fence stays at the margin: {sent_text:?}"
         );
     }
+}
+
+fn code_height(cx: &mut VisualTestContext) -> gpui::Pixels {
+    cx.debug_bounds_with_prefix("markdown-code-block-")
+        .first()
+        .expect("a code block is painted")
+        .1
+        .size
+        .height
+}
+
+#[gpui::test]
+async fn code_wider_than_the_column_can_be_wrapped(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(
+        Harness::ClaudeCode,
+        &agent(json!([]), json!([])),
+        &app_state,
+        cx,
+    );
+    let code = format!("```text\n{}\n```", "a long line of code ".repeat(30));
+    let entry = answer(&code, cx);
+    push_entries(&view, cx, vec![entry]);
+    draw(cx);
+    let unwrapped = code_height(cx);
+
+    let row = assert_bounds(cx, "timeline-row-content-0");
+    cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::default());
+    draw(cx);
+    click_at(cx, "ICON-TextWrap");
+    draw(cx);
+    assert!(code_height(cx) > unwrapped, "the long line wraps");
 }

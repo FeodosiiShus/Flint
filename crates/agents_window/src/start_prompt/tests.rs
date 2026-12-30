@@ -47,6 +47,7 @@ fn suggested(view: &Entity<AgentsWindow>, cx: &mut VisualTestContext) -> Vec<Str
                 Suggestion::CommandOption(value) => value.to_string(),
                 Suggestion::CommandHint(command) => command.invocation(),
                 Suggestion::Model { value, .. } => value.to_string(),
+                Suggestion::Language(language) => language.name.to_string(),
             })
             .collect()
     })
@@ -229,4 +230,65 @@ async fn the_start_page_branch_follows_a_checkout_made_elsewhere(cx: &mut TestAp
         cx.run_until_parked();
         assert_eq!(shown(&view, &mut cx).as_deref(), Some(branch));
     }
+}
+
+#[gpui::test]
+async fn enter_starts_the_session_with_what_the_task_box_holds(cx: &mut TestAppContext) {
+    let app_state = folders(cx).await;
+    app_state.languages.add(language::rust_lang());
+    for (keys, task) in [
+        (&["Fix this ```"][..], "Fix this ```"),
+        (&["```rs"], "```rs"),
+        (&["```", "shift-enter", "a = 1"], "```\na = 1\n```"),
+    ] {
+        let launcher = attaching_agent();
+        let (view, mut cx) = open(
+            app_state.clone(),
+            vec![PathBuf::from("/code/app")],
+            launcher.clone(),
+            cx,
+        );
+        cx.run_until_parked();
+        choose_harness(&view, Harness::ClaudeCode, &mut cx);
+        for key in keys {
+            if *key == "shift-enter" {
+                cx.simulate_keystrokes(key);
+            } else {
+                cx.simulate_input(key);
+            }
+            cx.run_until_parked();
+        }
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let sent = sent_prompts(&launcher);
+        assert_eq!(sent.len(), 1, "{keys:?}");
+        assert_eq!(sent[0][0]["text"], task);
+    }
+}
+
+#[gpui::test]
+async fn shift_enter_in_the_task_box_opens_a_code_block(cx: &mut TestAppContext) {
+    let app_state = folders(cx).await;
+    let (view, mut cx) = open(
+        app_state,
+        vec![PathBuf::from("/code/app")],
+        echo_agent(),
+        cx,
+    );
+    cx.run_until_parked();
+    choose_harness(&view, Harness::ClaudeCode, &mut cx);
+
+    cx.simulate_input("Fix this ```");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("shift-enter");
+    cx.run_until_parked();
+    cx.simulate_input("a = 1");
+    cx.simulate_keystrokes("shift-enter");
+    cx.simulate_input("b = 2");
+    cx.run_until_parked();
+    assert_eq!(
+        prompt_text(&view, &mut cx),
+        "Fix this\n```\na = 1\nb = 2\n```"
+    );
+    assert_eq!(session_count(&view, &mut cx), 0);
 }

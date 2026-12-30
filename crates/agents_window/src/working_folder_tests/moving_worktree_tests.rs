@@ -164,7 +164,8 @@ fn suggested_files(checkout: &Checkout, id: ThreadId) -> Vec<String> {
                         Suggestion::Command(_)
                         | Suggestion::CommandOption(_)
                         | Suggestion::CommandHint(_)
-                        | Suggestion::Model { .. } => None,
+                        | Suggestion::Model { .. }
+                        | Suggestion::Language(_) => None,
                     })
                     .collect()
             })

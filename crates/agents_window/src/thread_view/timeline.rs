@@ -1732,7 +1732,7 @@ impl Timeline {
                         .id(SharedString::from(format!("message-toggle-{index}")))
                         .debug_selector(move || selector)
                         .w_full()
-                        .pt(px(4.))
+                        .pt(px(8.))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(key) = key.as_ref() {

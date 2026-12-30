@@ -29,6 +29,7 @@ use crate::{
         OptionCategory, SlashCommand, ThreadOption,
         mentions::{self, FileIndex},
     },
+    typing::code_blocks::{self, FenceLanguage},
 };
 
 mod command_options;
@@ -78,6 +79,8 @@ pub(crate) enum SuggestionKind {
     Files,
     /// omp's `^provider/id` model tags, which pick the model of subagents.
     Models,
+    /// The language after a code block's opening fence.
+    Languages,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -93,6 +96,7 @@ pub(crate) enum Suggestion {
         value: SharedString,
         name: SharedString,
     },
+    Language(FenceLanguage),
 }
 
 /// A key that takes a suggestion, pressed while the files are still searched for.
@@ -313,8 +317,25 @@ pub(crate) trait Completes: Sized + 'static {
         };
         // `None` stops a running search, as nothing to search is typed.
         let mut file_search: Option<Option<String>> = None;
+        let in_code = code_blocks::at_cursor(&text, cursor);
         self.completion_mut().suggestions = if self.shows_recalled_text(cx) {
             None
+        } else if let Some(written) = in_code {
+            // Code completes nothing but the language of its block.
+            written.and_then(|(range, query)| {
+                let languages: Vec<_> = code_blocks::matching_languages(query, cx)
+                    .into_iter()
+                    .map(Suggestion::Language)
+                    .collect();
+                (!languages.is_empty()).then(|| {
+                    found(
+                        SuggestionKind::Languages,
+                        range,
+                        query.to_string(),
+                        languages,
+                    )
+                })
+            })
         } else if text.starts_with(['/', '$']) && !text.contains(char::is_whitespace) {
             let commands = commands_matching(&text, &commands);
             (!commands.is_empty()).then(|| {
@@ -624,6 +645,8 @@ pub(crate) trait Completes: Sized + 'static {
             }
             Some(Suggestion::CommandHint(_)) => false,
             Some(Suggestion::File { .. } | Suggestion::Model { .. }) => true,
+            // Enter sends; Tab or a click takes a language.
+            Some(Suggestion::Language(_)) => false,
             None => false,
         }
     }
@@ -679,6 +702,14 @@ pub(crate) trait Completes: Sized + 'static {
         }
         let accepted_command = matches!(item, Suggestion::Command(_));
         let replacement = suggestion_text(item);
+        let language = match item {
+            Suggestion::Language(language) => Some(language.word.clone()),
+            Suggestion::Command(_)
+            | Suggestion::CommandOption(_)
+            | Suggestion::CommandHint(_)
+            | Suggestion::File { .. }
+            | Suggestion::Model { .. } => None,
+        };
         let range = suggestions.range;
         let cursor = MultiBufferOffset(range.start + replacement.len());
         self.completion_editor().update(cx, |editor, cx| {
@@ -693,8 +724,14 @@ pub(crate) trait Completes: Sized + 'static {
                 editor.change_selections(Default::default(), window, cx, |selections| {
                     selections.select_ranges([cursor..cursor])
                 });
+                if language.is_some() {
+                    code_blocks::new_line(editor, window, cx);
+                }
             });
         });
+        if let Some(word) = language {
+            code_blocks::remember_language(word, cx);
+        }
         // The edit opened no new list, and the one just used stays closed.
         self.completion_mut().suggestions = None;
         if accepted_command {
@@ -907,6 +944,7 @@ pub(crate) fn suggestion_text(item: &Suggestion) -> String {
         Suggestion::CommandHint(command) => command.invocation(),
         Suggestion::File { path, .. } => mentions::mention_text(path),
         Suggestion::Model { value, .. } => format!("^{value} "),
+        Suggestion::Language(language) => language.word.to_string(),
     }
 }
 
