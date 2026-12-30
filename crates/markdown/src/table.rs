@@ -233,6 +233,42 @@ pub(crate) fn push_table_head(element: &MarkdownElement, builder: &mut MarkdownE
     builder.push_text_style(style);
 }
 
+/// A short cell stays on one line, a long one may wrap.
+fn set_cell_width(style: &MarkdownStyle, content_div: Div, cell: &str, column_count: usize) -> Div {
+    let Some(min_width) = style
+        .reading
+        .as_ref()
+        .and_then(|reading| reading.table.min_wrap_width)
+        .or(style.table_min_wrap_width)
+    else {
+        return content_div;
+    };
+    let in_conversation = style.table_fit_columns > 0;
+    let fitted = in_conversation && column_count <= style.table_fit_columns;
+    // A short cell stays on one line; a long one may wrap down to the minimum.
+    // Characters, not bytes, of which a Cyrillic letter takes two. Stops at the limit.
+    let is_long = if style.reading.is_some() {
+        cell.chars().nth(SHORT_CELL_CHARS).is_some()
+    } else {
+        let (characters, wrappable) = cell_text(cell.trim(), in_conversation);
+        let short_chars = if fitted {
+            FITTED_SHORT_CELL_CHARS
+        } else {
+            SHORT_CELL_CHARS
+        };
+        characters > short_chars && wrappable
+    };
+    if !is_long {
+        content_div.whitespace_nowrap()
+    } else if fitted {
+        // Taffy takes an explicit minimum for the column's instead of the unwrapped
+        // text, so that the long columns shrink as far as the width needs.
+        content_div.min_w(fitted_start(cell, column_count, min_width))
+    } else {
+        content_div.min_w(min_width)
+    }
+}
+
 pub(crate) fn push_table_cell(
     element: &MarkdownElement,
     builder: &mut MarkdownElementBuilder,
@@ -282,12 +318,6 @@ pub(crate) fn push_table_cell(
             );
     }
 
-    let min_wrap_width = element
-        .style
-        .reading
-        .as_ref()
-        .and_then(|reading| reading.table.min_wrap_width)
-        .or(element.style.table_min_wrap_width);
     if let Some(reading) = element.style.reading.as_ref() {
         let table_style = &reading.table;
         cell_div = cell_div
@@ -361,32 +391,8 @@ pub(crate) fn push_table_cell(
             |this| this.justify_center(),
         )
         .text_align(text_align);
-    let fitted = in_conversation && column_count <= element.style.table_fit_columns;
-    if let Some(min_width) = min_wrap_width {
-        // A short cell stays on one line; a long one may wrap down to the minimum.
-        // Characters, not bytes, of which a Cyrillic letter takes two. Stops at the limit.
-        let cell = source.get(range.clone()).unwrap_or_default();
-        let is_long = if element.style.reading.is_some() {
-            cell.chars().nth(SHORT_CELL_CHARS).is_some()
-        } else {
-            let (characters, wrappable) = cell_text(cell.trim(), in_conversation);
-            let short_chars = if fitted {
-                FITTED_SHORT_CELL_CHARS
-            } else {
-                SHORT_CELL_CHARS
-            };
-            characters > short_chars && wrappable
-        };
-        content_div = if !is_long {
-            content_div.whitespace_nowrap()
-        } else if fitted {
-            // Taffy takes an explicit minimum for the column's instead of the unwrapped
-            // text, so that the long columns shrink as far as the width needs.
-            content_div.min_w(fitted_start(cell, column_count, min_width))
-        } else {
-            content_div.min_w(min_width)
-        };
-    }
+    let cell = source.get(range.clone()).unwrap_or_default();
+    content_div = set_cell_width(&element.style, content_div, cell, column_count);
     builder.push_div(content_div, range, markdown_end);
 }
 
