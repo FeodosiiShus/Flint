@@ -170,3 +170,23 @@ fn a_tone_keeps_its_pitch_and_loudness_at_the_rate_of_the_model() {
         }
     }
 }
+
+#[test]
+#[ignore = "temporary probe on a Mac runner"]
+fn temporary_exit_probe() {
+    let model = std::path::PathBuf::from(std::env::var("PROBE_MODEL").expect("a model"));
+    let options = transcribe_cpp::ModelOptions {
+        backend: transcribe_cpp::Backend::Metal,
+        ..Default::default()
+    };
+    let raw = transcribe_cpp::Model::load_with(&model, &options).expect("loads on Metal");
+    let mut session = raw.session().expect("a session");
+    session
+        .run(&vec![0.; 16_000], &transcribe_cpp::RunOptions::default())
+        .expect("runs");
+    println!("backend: {}", raw.backend());
+    if std::env::var("PROBE_EXIT").is_ok_and(|mode| mode == "released") {
+        drop((session, raw));
+    }
+    std::process::exit(0);
+}
