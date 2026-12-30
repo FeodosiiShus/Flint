@@ -636,21 +636,19 @@ impl PathWithPosition {
         static SUFFIX_RE: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(ROW_COL_CAPTURE_REGEX).unwrap());
         match SUFFIX_RE.captures(maybe_file_name_with_row_col) {
-            Some(caps) => {
-                let (_, [_, maybe_row, maybe_column]) = caps.extract();
-                let file_name_end = caps
-                    .iter()
-                    .flatten()
-                    .nth(1)
-                    .expect("extract() found the filename group")
-                    .end();
+            Some(captures) => {
+                let (_, [file_name, maybe_row, maybe_column]) = captures.extract();
+                // In "a (1) (2)" the match starts after the first parenthesis.
+                let match_start = captures.get(0).map_or(0, |found| found.start());
                 let row = maybe_row.parse::<u32>().ok();
                 let column = maybe_column.parse::<u32>().ok();
 
                 let file_name_start = trimmed
                     .rfind(maybe_file_name_with_row_col)
                     .unwrap_or_default();
-                let path_without_suffix = &trimmed[..file_name_start + file_name_end];
+                let path_without_suffix = trimmed
+                    .get(..file_name_start + match_start + file_name.len())
+                    .unwrap_or(trimmed);
 
                 Self {
                     path: Path::new(path_without_suffix).to_path_buf(),
@@ -2307,92 +2305,32 @@ mod tests {
             ]
         );
     }
+
     #[perf]
     fn path_with_position_parse_posix_path() {
         // Test POSIX filename edge cases
         // Read more at https://en.wikipedia.org/wiki/Filename
-        assert_eq!(
-            PathWithPosition::parse_str("test_file"),
-            PathWithPosition {
-                path: PathBuf::from("test_file"),
-                row: None,
-                column: None
-            }
-        );
-        assert_eq!(
-            PathWithPosition::parse_str("a:bc:.zip:1"),
-            PathWithPosition {
-                path: PathBuf::from("a:bc:.zip"),
-                row: Some(1),
-                column: None
-            }
-        );
-        assert_eq!(
-            PathWithPosition::parse_str("one.second.zip:1"),
-            PathWithPosition {
-                path: PathBuf::from("one.second.zip"),
-                row: Some(1),
-                column: None
-            }
-        );
-        // Trim off trailing `:`s for otherwise valid input.
-        assert_eq!(
-            PathWithPosition::parse_str("test_file:10:1:"),
-            PathWithPosition {
-                path: PathBuf::from("test_file"),
-                row: Some(10),
-                column: Some(1)
-            }
-        );
-        assert_eq!(
-            PathWithPosition::parse_str("test_file.rs:"),
-            PathWithPosition {
-                path: PathBuf::from("test_file.rs"),
-                row: None,
-                column: None
-            }
-        );
-        assert_eq!(
-            PathWithPosition::parse_str("test_file.rs:1:"),
-            PathWithPosition {
-                path: PathBuf::from("test_file.rs"),
-                row: Some(1),
-                column: None
-            }
-        );
-        assert_eq!(
-            PathWithPosition::parse_str("ab\ncd"),
-            PathWithPosition {
-                path: PathBuf::from("ab\ncd"),
-                row: None,
-                column: None
-            }
-        );
-        assert_eq!(
-            PathWithPosition::parse_str("👋\nab"),
-            PathWithPosition {
-                path: PathBuf::from("👋\nab"),
-                row: None,
-                column: None
-            }
-        );
-        assert_eq!(
-            PathWithPosition::parse_str("Types.hs:(617,9)-(670,28):"),
-            PathWithPosition {
-                path: PathBuf::from("Types.hs"),
-                row: Some(617),
-                column: Some(9),
-            }
-        );
-        assert_eq!(
-            PathWithPosition::parse_str("main (1).log"),
-            PathWithPosition {
-                path: PathBuf::from("main (1).log"),
-                row: None,
-                column: None
-            }
-        );
+        for (input, path, row, column) in [
+            ("test_file", "test_file", None, None),
+            ("a:bc:.zip:1", "a:bc:.zip", Some(1), None),
+            ("one.second.zip:1", "one.second.zip", Some(1), None),
+            // Trim off trailing `:`s for otherwise valid input.
+            ("test_file:10:1:", "test_file", Some(10), Some(1)),
+            ("test_file.rs:", "test_file.rs", None, None),
+            ("test_file.rs:1:", "test_file.rs", Some(1), None),
+            ("ab\ncd", "ab\ncd", None, None),
+            ("👋\nab", "👋\nab", None, None),
+            ("Types.hs:(617,9)-(670,28):", "Types.hs", Some(617), Some(9)),
+            ("main (1).log", "main (1).log", None, None),
+        ] {
+            let path = PathBuf::from(path);
+            assert_eq!(
+                PathWithPosition::parse_str(input),
+                PathWithPosition { path, row, column }
+            );
+        }
     }
+
     #[perf]
     fn path_with_position_parse_posix_path_with_suffix() {
         assert_eq!(
@@ -2411,6 +2349,7 @@ mod tests {
                 column: None
             }
         );
+
         assert_eq!(
             PathWithPosition::parse_str("app-editors:zed-0.143.6:20240710-201212.log:34:"),
             PathWithPosition {
@@ -2419,6 +2358,7 @@ mod tests {
                 column: None,
             }
         );
+
         assert_eq!(
             PathWithPosition::parse_str("crates/file_finder/src/file_finder.rs:1902:13:"),
             PathWithPosition {
@@ -2427,6 +2367,7 @@ mod tests {
                 column: Some(13),
             }
         );
+
         assert_eq!(
             PathWithPosition::parse_str("crate/utils/src/test:today.log:34"),
             PathWithPosition {
@@ -2444,6 +2385,7 @@ mod tests {
             }
         );
     }
+
     #[perf]
     fn path_with_position_parse_ignores_colons_in_directory_names() {
         assert_eq!(
@@ -2451,6 +2393,7 @@ mod tests {
             PathWithPosition::from_path(PathBuf::from("/logs/10:30:00/out.txt"))
         );
     }
+
     #[perf]
     fn path_with_position_parse_keeps_directories_containing_the_file_name() {
         assert_eq!(
@@ -2616,6 +2559,7 @@ mod tests {
         let mut b_iter = "456def".chars().peekable();
 
         compare_numeric_segments(&mut a_iter, &mut b_iter);
+
         assert_eq!(a_iter.collect::<String>(), "abc");
         assert_eq!(b_iter.collect::<String>(), "def");
     }
