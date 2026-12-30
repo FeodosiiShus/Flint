@@ -33,6 +33,8 @@ pub(crate) mod attachments;
 mod checkout;
 mod child_session_view;
 mod code_blocks;
+#[cfg(test)]
+mod diagram_tests;
 pub(crate) mod composer;
 mod elicitation_card;
 pub(crate) use elicitation_card::attachments::delete_answer_pictures;
