@@ -19,7 +19,7 @@ merman = { workspace = true, features = [
     "all-diagrams",
     "layout-cytoscape",
     "layout-dagre",
-    "svg",
+    "parity-svg",
 ] }
 serde_json.workspace = true
 stacker.workspace = true
