@@ -13,15 +13,16 @@ pub struct TitleBarSettings {
 }
 
 impl Settings for TitleBarSettings {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(s: &SettingsContent) -> Self {
-        let content = s.title_bar.clone().unwrap();
+        let content = s.title_bar.clone().expect("set in default.json");
         TitleBarSettings {
-            show_branch_status_icon: content.show_branch_status_icon.unwrap(),
-            show_branch_name: content.show_branch_name.unwrap(),
-            show_worktree_name: content.show_worktree_name.unwrap(),
-            show_menus: content.show_menus.unwrap(),
-            open_menus_on_hover: content.open_menus_on_hover.unwrap(),
+            show_branch_status_icon: content
+                .show_branch_status_icon
+                .expect("set in default.json"),
+            show_branch_name: content.show_branch_name.expect("set in default.json"),
+            show_worktree_name: content.show_worktree_name.expect("set in default.json"),
+            show_menus: content.show_menus.expect("set in default.json"),
+            open_menus_on_hover: content.open_menus_on_hover.expect("set in default.json"),
             button_layout: content.button_layout.unwrap_or_default().into_layout(),
             show_search_button: content.show_search_button.unwrap_or(true),
         }

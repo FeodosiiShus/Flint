@@ -1,8 +1,4 @@
 //! Provides `language`-related settings.
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1521 lines")
-)]
 
 use crate::{Buffer, BufferSnapshot, File, LanguageName, LanguageServerName, ModelineSettings};
 use collections::{FxHashMap, HashMap, HashSet};
@@ -582,96 +578,6 @@ impl settings::Settings for AllLanguageSettings {
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let all_languages = &content.project.all_languages;
 
-        #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-        fn load_from_content(settings: LanguageSettingsContent) -> LanguageSettings {
-            let inlay_hints = settings.inlay_hints.unwrap();
-            let completions = settings.completions.unwrap();
-            let prettier = settings.prettier.unwrap();
-            let indent_guides = settings.indent_guides.unwrap();
-            let whitespace_map = settings.whitespace_map.unwrap();
-
-            LanguageSettings {
-                tab_size: settings.tab_size.unwrap(),
-                hard_tabs: settings.hard_tabs.unwrap(),
-                soft_wrap: settings.soft_wrap.unwrap(),
-                soft_wrap_indent: settings.soft_wrap_indent.unwrap(),
-                preferred_line_length: settings.preferred_line_length.unwrap(),
-                show_wrap_guides: settings.show_wrap_guides.unwrap(),
-                wrap_guides: settings.wrap_guides.unwrap(),
-                indent_guides: IndentGuideSettings {
-                    enabled: indent_guides.enabled.unwrap(),
-                    line_width: indent_guides.line_width.unwrap(),
-                    active_line_width: indent_guides.active_line_width.unwrap(),
-                    coloring: indent_guides.coloring.unwrap(),
-                    background_coloring: indent_guides.background_coloring.unwrap(),
-                },
-                format_on_save: settings.format_on_save.unwrap(),
-                remove_trailing_whitespace_on_save: settings
-                    .remove_trailing_whitespace_on_save
-                    .unwrap(),
-                ensure_final_newline_on_save: settings.ensure_final_newline_on_save.unwrap(),
-                line_ending: settings.line_ending.unwrap(),
-                formatter: settings.formatter.unwrap(),
-                prettier: PrettierSettings {
-                    allowed: prettier.allowed.unwrap(),
-                    parser: prettier.parser.filter(|parser| !parser.is_empty()),
-                    plugins: prettier.plugins.unwrap_or_default(),
-                    options: prettier.options.unwrap_or_default(),
-                },
-                jsx_tag_auto_close: settings.jsx_tag_auto_close.unwrap().enabled.unwrap(),
-                enable_language_server: settings.enable_language_server.unwrap(),
-                language_servers: settings.language_servers.unwrap(),
-                semantic_tokens: settings.semantic_tokens.unwrap(),
-                document_folding_ranges: settings.document_folding_ranges.unwrap(),
-                fold_imports_by_default: settings.fold_imports_by_default.unwrap(),
-                document_symbols: settings.document_symbols.unwrap(),
-                allow_rewrap: settings.allow_rewrap.unwrap(),
-                show_whitespaces: settings.show_whitespaces.unwrap(),
-                whitespace_map: WhitespaceMap {
-                    space: SharedString::new(whitespace_map.space.unwrap().to_string()),
-                    tab: SharedString::new(whitespace_map.tab.unwrap().to_string()),
-                },
-                extend_comment_on_newline: settings.extend_comment_on_newline.unwrap(),
-                extend_list_on_newline: settings.extend_list_on_newline.unwrap(),
-                indent_list_on_tab: settings.indent_list_on_tab.unwrap(),
-                inlay_hints: InlayHintSettings {
-                    enabled: inlay_hints.enabled.unwrap(),
-                    show_value_hints: inlay_hints.show_value_hints.unwrap(),
-                    show_type_hints: inlay_hints.show_type_hints.unwrap(),
-                    show_parameter_hints: inlay_hints.show_parameter_hints.unwrap(),
-                    show_other_hints: inlay_hints.show_other_hints.unwrap(),
-                    show_background: inlay_hints.show_background.unwrap(),
-                    edit_debounce_ms: inlay_hints.edit_debounce_ms.unwrap(),
-                    scroll_debounce_ms: inlay_hints.scroll_debounce_ms.unwrap(),
-                    toggle_on_modifiers_press: inlay_hints
-                        .toggle_on_modifiers_press
-                        .map(|m| m.into_gpui()),
-                },
-                use_autoclose: settings.use_autoclose.unwrap(),
-                use_auto_surround: settings.use_auto_surround.unwrap(),
-                use_on_type_format: settings.use_on_type_format.unwrap(),
-                auto_indent: settings.auto_indent.unwrap(),
-                auto_indent_on_paste: settings.auto_indent_on_paste.unwrap(),
-                always_treat_brackets_as_autoclosed: settings
-                    .always_treat_brackets_as_autoclosed
-                    .unwrap(),
-                code_actions_on_format: settings.code_actions_on_format.unwrap(),
-                linked_edits: settings.linked_edits.unwrap(),
-                show_completions_on_input: settings.show_completions_on_input.unwrap(),
-                show_completion_documentation: settings.show_completion_documentation.unwrap(),
-                colorize_brackets: settings.colorize_brackets.unwrap(),
-                completions: CompletionSettings {
-                    words: completions.words.unwrap(),
-                    words_min_length: completions.words_min_length.unwrap() as usize,
-                    lsp: completions.lsp.unwrap(),
-                    lsp_fetch_timeout_ms: completions.lsp_fetch_timeout_ms.unwrap(),
-                    lsp_insert_mode: completions.lsp_insert_mode.unwrap(),
-                },
-                debuggers: settings.debuggers.unwrap(),
-                word_diff_enabled: settings.word_diff_enabled.unwrap(),
-            }
-        }
-
         let default_language_settings = Arc::new(load_from_content(all_languages.defaults.clone()));
 
         let mut languages = HashMap::default();
@@ -722,6 +628,129 @@ impl settings::Settings for AllLanguageSettings {
     }
 }
 
+/// The merged content sets every value, because `default.json` does.
+fn load_from_content(settings: LanguageSettingsContent) -> LanguageSettings {
+    let inlay_hints = settings.inlay_hints.expect("set in default.json");
+    let completions = settings.completions.expect("set in default.json");
+    let prettier = settings.prettier.expect("set in default.json");
+    let indent_guides = settings.indent_guides.expect("set in default.json");
+    let whitespace_map = settings.whitespace_map.expect("set in default.json");
+
+    LanguageSettings {
+        tab_size: settings.tab_size.expect("set in default.json"),
+        hard_tabs: settings.hard_tabs.expect("set in default.json"),
+        soft_wrap: settings.soft_wrap.expect("set in default.json"),
+        soft_wrap_indent: settings.soft_wrap_indent.expect("set in default.json"),
+        preferred_line_length: settings.preferred_line_length.expect("set in default.json"),
+        show_wrap_guides: settings.show_wrap_guides.expect("set in default.json"),
+        wrap_guides: settings.wrap_guides.expect("set in default.json"),
+        indent_guides: IndentGuideSettings {
+            enabled: indent_guides.enabled.expect("set in default.json"),
+            line_width: indent_guides.line_width.expect("set in default.json"),
+            active_line_width: indent_guides
+                .active_line_width
+                .expect("set in default.json"),
+            coloring: indent_guides.coloring.expect("set in default.json"),
+            background_coloring: indent_guides
+                .background_coloring
+                .expect("set in default.json"),
+        },
+        format_on_save: settings.format_on_save.expect("set in default.json"),
+        remove_trailing_whitespace_on_save: settings
+            .remove_trailing_whitespace_on_save
+            .expect("set in default.json"),
+        ensure_final_newline_on_save: settings
+            .ensure_final_newline_on_save
+            .expect("set in default.json"),
+        line_ending: settings.line_ending.expect("set in default.json"),
+        formatter: settings.formatter.expect("set in default.json"),
+        prettier: PrettierSettings {
+            allowed: prettier.allowed.expect("set in default.json"),
+            parser: prettier.parser.filter(|parser| !parser.is_empty()),
+            plugins: prettier.plugins.unwrap_or_default(),
+            options: prettier.options.unwrap_or_default(),
+        },
+        jsx_tag_auto_close: settings
+            .jsx_tag_auto_close
+            .expect("set in default.json")
+            .enabled
+            .expect("set in default.json"),
+        enable_language_server: settings
+            .enable_language_server
+            .expect("set in default.json"),
+        language_servers: settings.language_servers.expect("set in default.json"),
+        semantic_tokens: settings.semantic_tokens.expect("set in default.json"),
+        document_folding_ranges: settings
+            .document_folding_ranges
+            .expect("set in default.json"),
+        fold_imports_by_default: settings
+            .fold_imports_by_default
+            .expect("set in default.json"),
+        document_symbols: settings.document_symbols.expect("set in default.json"),
+        allow_rewrap: settings.allow_rewrap.expect("set in default.json"),
+        show_whitespaces: settings.show_whitespaces.expect("set in default.json"),
+        whitespace_map: WhitespaceMap {
+            space: SharedString::new(
+                whitespace_map
+                    .space
+                    .expect("set in default.json")
+                    .to_string(),
+            ),
+            tab: SharedString::new(whitespace_map.tab.expect("set in default.json").to_string()),
+        },
+        extend_comment_on_newline: settings
+            .extend_comment_on_newline
+            .expect("set in default.json"),
+        extend_list_on_newline: settings
+            .extend_list_on_newline
+            .expect("set in default.json"),
+        indent_list_on_tab: settings.indent_list_on_tab.expect("set in default.json"),
+        inlay_hints: InlayHintSettings {
+            enabled: inlay_hints.enabled.expect("set in default.json"),
+            show_value_hints: inlay_hints.show_value_hints.expect("set in default.json"),
+            show_type_hints: inlay_hints.show_type_hints.expect("set in default.json"),
+            show_parameter_hints: inlay_hints
+                .show_parameter_hints
+                .expect("set in default.json"),
+            show_other_hints: inlay_hints.show_other_hints.expect("set in default.json"),
+            show_background: inlay_hints.show_background.expect("set in default.json"),
+            edit_debounce_ms: inlay_hints.edit_debounce_ms.expect("set in default.json"),
+            scroll_debounce_ms: inlay_hints.scroll_debounce_ms.expect("set in default.json"),
+            toggle_on_modifiers_press: inlay_hints.toggle_on_modifiers_press.map(|m| m.into_gpui()),
+        },
+        use_autoclose: settings.use_autoclose.expect("set in default.json"),
+        use_auto_surround: settings.use_auto_surround.expect("set in default.json"),
+        use_on_type_format: settings.use_on_type_format.expect("set in default.json"),
+        auto_indent: settings.auto_indent.expect("set in default.json"),
+        auto_indent_on_paste: settings.auto_indent_on_paste.expect("set in default.json"),
+        always_treat_brackets_as_autoclosed: settings
+            .always_treat_brackets_as_autoclosed
+            .expect("set in default.json"),
+        code_actions_on_format: settings
+            .code_actions_on_format
+            .expect("set in default.json"),
+        linked_edits: settings.linked_edits.expect("set in default.json"),
+        show_completions_on_input: settings
+            .show_completions_on_input
+            .expect("set in default.json"),
+        show_completion_documentation: settings
+            .show_completion_documentation
+            .expect("set in default.json"),
+        colorize_brackets: settings.colorize_brackets.expect("set in default.json"),
+        completions: CompletionSettings {
+            words: completions.words.expect("set in default.json"),
+            words_min_length: completions.words_min_length.expect("set in default.json") as usize,
+            lsp: completions.lsp.expect("set in default.json"),
+            lsp_fetch_timeout_ms: completions
+                .lsp_fetch_timeout_ms
+                .expect("set in default.json"),
+            lsp_insert_mode: completions.lsp_insert_mode.expect("set in default.json"),
+        },
+        debuggers: settings.debuggers.expect("set in default.json"),
+        word_diff_enabled: settings.word_diff_enabled.expect("set in default.json"),
+    }
+}
+
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct JsxTagAutoCloseSettings {
     /// Enables or disables auto-closing of JSX tags.
@@ -729,793 +758,4 @@ pub struct JsxTagAutoCloseSettings {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::TestAppContext;
-    use settings::{LocalSettingsKind, LocalSettingsPath, WorktreeId};
-    use util::rel_path::rel_path;
-
-    #[gpui::test]
-    fn test_file_types_preserves_valid_patterns(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            let mut store = SettingsStore::new(cx, &settings::default_settings());
-            store.register_setting::<AllLanguageSettings>();
-
-            for patterns in [
-                vec!["*.rs", "[", "config.*"],
-                vec!["[", "{"],
-                vec![],
-                vec!["*.rs", "config.*"],
-            ] {
-                store
-                    .set_user_settings(
-                        &serde_json::json!({
-                            "file_types": {
-                                "Python": ["*.py"],
-                                "Rust": patterns,
-                            },
-                        })
-                        .to_string(),
-                        cx,
-                    )
-                    .unwrap();
-
-                let settings = store.get::<AllLanguageSettings>(None);
-                let (matcher, sources) = settings.file_types.get("Rust").unwrap();
-                assert_eq!(sources, &patterns);
-                assert_eq!(matcher.is_match("main.rs"), patterns.contains(&"*.rs"));
-                assert_eq!(
-                    matcher.is_match("config.custom"),
-                    patterns.contains(&"config.*")
-                );
-                assert!(!matcher.is_match("main.py"));
-                assert!(!matcher.is_match("unrelated.txt"));
-                assert!(!matcher.is_match("["));
-                assert!(!matcher.is_match("{"));
-                assert_eq!(matcher.is_empty(), !patterns.contains(&"*.rs"));
-
-                let (matcher, sources) = settings.file_types.get("Python").unwrap();
-                assert_eq!(sources, &["*.py"]);
-                assert!(matcher.is_match("main.py"));
-                assert!(!matcher.is_match("main.rs"));
-                assert!(!matcher.is_match("config.custom"));
-            }
-        });
-    }
-
-    #[test]
-    fn test_resolve_language_servers() {
-        fn language_server_names(names: &[&str]) -> Vec<LanguageServerName> {
-            names
-                .iter()
-                .copied()
-                .map(|name| LanguageServerName(name.to_string().into()))
-                .collect::<Vec<_>>()
-        }
-
-        let available_language_servers =
-            language_server_names(&["other-server", "biome", "deno", "eslint", "tailwind"]);
-
-        // A value of just `["..."]` is the same as taking all of the available language servers.
-        assert_eq!(
-            LanguageSettings::resolve_language_servers(
-                &[REST_OF_LANGUAGE_SERVERS.into()],
-                &available_language_servers,
-            ),
-            available_language_servers
-        );
-
-        // Referencing one of the available language servers will change its order.
-        assert_eq!(
-            LanguageSettings::resolve_language_servers(
-                &[
-                    "biome".into(),
-                    REST_OF_LANGUAGE_SERVERS.into(),
-                    "deno".into()
-                ],
-                &available_language_servers
-            ),
-            language_server_names(&["biome", "other-server", "eslint", "tailwind", "deno",])
-        );
-
-        // Negating an available language server removes it from the list.
-        assert_eq!(
-            LanguageSettings::resolve_language_servers(
-                &[
-                    "deno".into(),
-                    "!other-server".into(),
-                    "!biome".into(),
-                    REST_OF_LANGUAGE_SERVERS.into()
-                ],
-                &available_language_servers
-            ),
-            language_server_names(&["deno", "eslint", "tailwind"])
-        );
-
-        // Adding a language server not in the list of available language servers adds it to the list.
-        assert_eq!(
-            LanguageSettings::resolve_language_servers(
-                &[
-                    "my-cool-language-server".into(),
-                    REST_OF_LANGUAGE_SERVERS.into()
-                ],
-                &available_language_servers
-            ),
-            language_server_names(&[
-                "my-cool-language-server",
-                "other-server",
-                "biome",
-                "deno",
-                "eslint",
-                "tailwind",
-            ])
-        );
-    }
-
-    #[gpui::test]
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    fn test_language_servers_across_settings_files(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            let mut store = SettingsStore::new(cx, &settings::default_settings());
-            store.register_setting::<AllLanguageSettings>();
-
-            let worktree_id = WorktreeId::from_usize(1);
-            let root = LocalSettingsPath::InWorktree(rel_path("root").into());
-            let subdir = LocalSettingsPath::InWorktree(rel_path("root/subdir").into());
-            let root_location = Some(SettingsLocation {
-                worktree_id,
-                path: rel_path("root/a.ts"),
-            });
-            let subdir_location = Some(SettingsLocation {
-                worktree_id,
-                path: rel_path("root/subdir/b.ts"),
-            });
-
-            assert_eq!(
-                resolved_language_servers(&store, None, "Svelte"),
-                servers(&["svelte-language-server", "server-a", "server-b", "eslint"]),
-                "default settings should start Svelte with its language server ahead of the other servers"
-            );
-            assert_eq!(
-                resolved_language_servers(&store, None, "Rust"),
-                servers(&["server-a", "server-b", "eslint"]),
-            );
-
-            store
-                .set_user_settings(r#"{"language_servers": ["!server-b", "..."]}"#, cx)
-                .unwrap();
-            assert_eq!(
-                resolved_language_servers(&store, None, "Svelte"),
-                servers(&["svelte-language-server", "server-a", "server-b", "eslint"]),
-                "the per-language list should fully replace the user's global list"
-            );
-            assert_eq!(
-                resolved_language_servers(&store, None, "Rust"),
-                servers(&["server-a", "eslint"]),
-                "user's global disable should apply to languages without their own list"
-            );
-
-            store
-                .set_local_settings(
-                    worktree_id,
-                    root.clone(),
-                    LocalSettingsKind::Settings,
-                    Some(r#"{"language_servers": ["..."]}"#),
-                    cx,
-                )
-                .unwrap();
-            assert_eq!(
-                resolved_language_servers(&store, root_location, "Rust"),
-                servers(&["server-a", "server-b", "eslint"]),
-                "project settings enabling all servers should undo the user's global disable (#61524)"
-            );
-            assert_eq!(
-                resolved_language_servers(&store, None, "Rust"),
-                servers(&["server-a", "eslint"]),
-                "user's global disable should still apply outside of the project"
-            );
-
-            store
-                .set_local_settings(
-                    worktree_id,
-                    root.clone(),
-                    LocalSettingsKind::Settings,
-                    Some(r#"{"language_servers": ["!eslint", "..."]}"#),
-                    cx,
-                )
-                .unwrap();
-            assert_eq!(
-                resolved_language_servers(&store, root_location, "Rust"),
-                servers(&["server-a", "server-b"]),
-                "project's global list should replace the user's global list"
-            );
-            assert_eq!(
-                resolved_language_servers(&store, root_location, "Svelte"),
-                servers(&["svelte-language-server", "server-a", "server-b", "eslint"]),
-                "the per-language list should fully replace the project's global list"
-            );
-
-            store
-                .set_local_settings(
-                    worktree_id,
-                    subdir.clone(),
-                    LocalSettingsKind::Settings,
-                    Some(r#"{"language_servers": ["..."]}"#),
-                    cx,
-                )
-                .unwrap();
-            assert_eq!(
-                resolved_language_servers(&store, subdir_location, "Rust"),
-                servers(&["server-a", "server-b", "eslint"]),
-                "nested project settings should replace the outer global list"
-            );
-            assert_eq!(
-                resolved_language_servers(&store, root_location, "Rust"),
-                servers(&["server-a", "server-b"]),
-            );
-            store
-                .set_local_settings(worktree_id, subdir, LocalSettingsKind::Settings, None, cx)
-                .unwrap();
-
-            store
-                .set_local_settings(
-                    worktree_id,
-                    root.clone(),
-                    LocalSettingsKind::Settings,
-                    Some(
-                        r#"{"languages": {"Svelte": {"language_servers": ["server-b", "..."]}}}"#,
-                    ),
-                    cx,
-                )
-                .unwrap();
-            assert_eq!(
-                resolved_language_servers(&store, root_location, "Svelte"),
-                servers(&["server-b", "server-a", "eslint"]),
-                "project's per-language configuration should override the user's global disable"
-            );
-            assert_eq!(
-                resolved_language_servers(&store, root_location, "Rust"),
-                servers(&["server-a", "eslint"]),
-                "user's global disable should still apply to other languages"
-            );
-
-            store
-                .set_user_settings(
-                    r#"{
-                        "language_servers": ["!server-b", "..."],
-                        "languages": {"Svelte": {"language_servers": ["server-b", "..."]}}
-                    }"#,
-                    cx,
-                )
-                .unwrap();
-            assert_eq!(
-                resolved_language_servers(&store, None, "Svelte"),
-                servers(&["server-b", "server-a", "eslint"]),
-                "per-language configuration should win over a global disable from the same file"
-            );
-            assert_eq!(
-                resolved_language_servers(&store, None, "Rust"),
-                servers(&["server-a", "eslint"]),
-            );
-
-            store
-                .set_local_settings(
-                    worktree_id,
-                    root.clone(),
-                    LocalSettingsKind::Settings,
-                    Some(r#"{"language_servers": ["!server-b", "..."]}"#),
-                    cx,
-                )
-                .unwrap();
-            assert_eq!(
-                resolved_language_servers(&store, root_location, "Svelte"),
-                servers(&["server-b", "server-a", "eslint"]),
-                "user's per-language list should win over the project's global disable"
-            );
-            assert_eq!(
-                resolved_language_servers(&store, root_location, "Rust"),
-                servers(&["server-a", "eslint"]),
-                "project's global disable should still apply to languages without their own list"
-            );
-
-            store
-                .set_user_settings(
-                    r#"{"languages": {"JavaScript": {"language_servers": ["!server-b", "..."]}}}"#,
-                    cx,
-                )
-                .unwrap();
-            store
-                .set_local_settings(
-                    worktree_id,
-                    root,
-                    LocalSettingsKind::Settings,
-                    Some(r#"{"languages": {"JavaScript": {"language_servers": ["..."]}}}"#),
-                    cx,
-                )
-                .unwrap();
-            assert_eq!(
-                resolved_language_servers(&store, root_location, "JavaScript"),
-                servers(&["server-a", "server-b", "eslint"]),
-                "project's per-language list should re-enable a server disabled by the user (#61524)"
-            );
-            assert_eq!(
-                resolved_language_servers(&store, None, "JavaScript"),
-                servers(&["server-a", "eslint"]),
-                "user's per-language disable should still apply outside of the project"
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn test_language_servers_combined_restrictions(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            let mut store = SettingsStore::new(cx, &settings::default_settings());
-            store.register_setting::<AllLanguageSettings>();
-
-            let worktree_id = WorktreeId::from_usize(1);
-            let root = LocalSettingsPath::InWorktree(rel_path("root").into());
-            let root_location = Some(SettingsLocation {
-                worktree_id,
-                path: rel_path("root/a.ts"),
-            });
-
-            store
-                .set_user_settings(r#"{"language_servers": ["!server-b", "..."]}"#, cx)
-                .unwrap();
-            store
-                .set_local_settings(
-                    worktree_id,
-                    root,
-                    LocalSettingsKind::Settings,
-                    Some(r#"{"language_servers": ["!eslint", "..."]}"#),
-                    cx,
-                )
-                .unwrap();
-            assert_eq!(
-                resolved_language_servers(&store, root_location, "Rust"),
-                servers(&["server-a", "server-b"]),
-                "global lists replace wholesale: disables from different files must not accumulate"
-            );
-            assert_eq!(
-                resolved_language_servers(&store, None, "Rust"),
-                servers(&["server-a", "eslint"]),
-                "user's own disable should still apply outside of the project"
-            );
-            assert_eq!(
-                resolved_language_servers(&store, root_location, "Svelte"),
-                servers(&["svelte-language-server", "server-a", "server-b", "eslint"]),
-                "a language with its own list should ignore global lists from every file"
-            );
-
-            store
-                .set_user_settings(r#"{"language_servers": ["...", "!server-b"]}"#, cx)
-                .unwrap();
-            assert_eq!(
-                resolved_language_servers(&store, None, "Rust"),
-                servers(&["server-a", "eslint"]),
-                "the position of a disabled entry relative to '...' should not matter"
-            );
-
-            store
-                .set_user_settings(r#"{"language_servers": ["eslint", "..."]}"#, cx)
-                .unwrap();
-            assert_eq!(
-                resolved_language_servers(&store, None, "Rust"),
-                servers(&["eslint", "server-a", "server-b"]),
-                "the position of '...' should determine the priority order of enabled servers"
-            );
-
-            store
-                .set_user_settings(r#"{"language_servers": ["eslint"]}"#, cx)
-                .unwrap();
-            assert_eq!(
-                resolved_language_servers(&store, None, "Rust"),
-                servers(&["eslint"]),
-                "a global list without '...' should be exhaustive for languages without their own list"
-            );
-            assert_eq!(
-                resolved_language_servers(&store, None, "Svelte"),
-                servers(&["svelte-language-server", "server-a", "server-b", "eslint"]),
-                "a global list, exhaustive or not, never applies to languages with their own list"
-            );
-
-            store
-                .set_user_settings(
-                    r#"{
-                        "language_servers": ["!eslint", "..."],
-                        "languages": {"Svelte": {"language_servers": ["server-b", "..."]}}
-                    }"#,
-                    cx,
-                )
-                .unwrap();
-            assert_eq!(
-                resolved_language_servers(&store, None, "Svelte"),
-                servers(&["server-b", "server-a", "eslint"]),
-                "authoring a per-language list opts the language out of the global list entirely"
-            );
-            assert_eq!(
-                resolved_language_servers(&store, None, "Rust"),
-                servers(&["server-a", "server-b"]),
-            );
-
-            store
-                .set_user_settings(
-                    r#"{"languages": {"Svelte": {"language_servers": ["!svelte-language-server", "..."]}}}"#,
-                    cx,
-                )
-                .unwrap();
-            assert_eq!(
-                resolved_language_servers(&store, None, "Svelte"),
-                servers(&["server-a", "server-b", "eslint"]),
-                "a per-language disable should win over the shipped explicit enable"
-            );
-            store
-                .set_user_settings(
-                    r#"{"languages": {"Svelte": {"language_servers": ["!server-b", "..."]}}}"#,
-                    cx,
-                )
-                .unwrap();
-            assert_eq!(
-                resolved_language_servers(&store, None, "Svelte"),
-                servers(&["server-a", "eslint"]),
-                "a per-language list replaces the shipped one, dropping its explicit enable"
-            );
-
-            store
-                .set_user_settings(
-                    r#"{"languages": {"Svelte": {"language_servers": ["eslint"]}}}"#,
-                    cx,
-                )
-                .unwrap();
-            assert_eq!(
-                resolved_language_servers(&store, None, "Svelte"),
-                servers(&["eslint"]),
-                "an exhaustive per-language list should pin exactly the listed servers"
-            );
-        });
-    }
-
-    macro_rules! resolve_language_server_cases {
-        ($($name:ident: [$($configured:expr),*], $available:expr => $expected:expr;)*) => {
-            $(
-                #[test]
-                fn $name() {
-                    let configured: Vec<ConfiguredLanguageServer> =
-                        vec![$($configured.into()),*];
-                    assert_eq!(
-                        LanguageSettings::resolve_language_servers(
-                            &configured,
-                            &servers(&$available)
-                        ),
-                        servers(&$expected)
-                    );
-                }
-            )*
-        };
-    }
-
-    resolve_language_server_cases! {
-        resolve_no_configured_servers_yields_nothing:
-            [], ["a", "b"] => [];
-        resolve_ellipsis_with_no_available_servers_yields_nothing:
-            ["..."], [] => [];
-        resolve_ellipsis_alone_keeps_available_order:
-            ["..."], ["a", "b", "c"] => ["a", "b", "c"];
-        resolve_enabled_before_ellipsis_moves_to_front:
-            ["b", "..."], ["a", "b", "c"] => ["b", "a", "c"];
-        resolve_enabled_after_ellipsis_appends:
-            ["...", "b"], ["a", "b", "c"] => ["a", "c", "b"];
-        resolve_enabled_list_without_ellipsis_is_exhaustive:
-            ["b"], ["a", "b", "c"] => ["b"];
-        resolve_disabled_list_without_ellipsis_removes_matches:
-            ["!b"], ["a", "b", "c"] => [];
-        resolve_disabled_with_ellipsis_removes_server:
-            ["!b", "..."], ["a", "b", "c"] => ["a", "c"];
-        resolve_disabling_unknown_server_has_no_effect:
-            ["!missing", "..."], ["a", "b"] => ["a", "b"];
-        resolve_duplicate_enabled_servers_keep_both:
-            ["a", "a"], ["a", "b"] => ["a", "a"];
-        resolve_server_both_enabled_and_disabled_remains_enabled:
-            ["a", "!a"], ["a", "b"] => ["a"];
-        resolve_ellipsis_excludes_explicit_and_disabled_servers:
-            ["...", "a", "!b"], ["a", "b", "c"] => ["c", "a"];
-        resolve_disabled_then_enabled_preserves_enabled:
-            ["!a", "b"], ["a", "b", "c"] => ["b"];
-        resolve_both_enabled_and_disabled_with_ellipsis:
-            ["c", "!c", "..."], ["a", "b", "c"] => ["c", "a", "b"];
-        resolve_repeated_ellipsis_repeats_remaining_servers:
-            ["...", "..."], ["a", "b"] => ["a", "b", "a", "b"];
-        resolve_duplicate_available_servers_are_kept:
-            ["!c", "..."], ["a", "a"] => ["a", "a"];
-        resolve_configured_name_is_not_trimmed:
-            [" a "], ["a"] => [" a "];
-        resolve_literal_star_is_not_a_glob:
-            ["a*"], ["a", "ab"] => ["a*"];
-        resolve_empty_ellipsis_and_available:
-            ["..."], [] => [];
-        resolve_order_of_multiple_enabled_with_ellipsis_in_middle:
-            ["c", "a", "...", "b"], ["a", "b", "c", "d"] => ["c", "a", "d", "b"];
-    }
-
-    #[test]
-    fn inlay_hint_kinds_include_all_enabled_kinds() {
-        let settings = InlayHintSettings {
-            enabled: true,
-            show_value_hints: true,
-            show_type_hints: true,
-            show_parameter_hints: true,
-            show_other_hints: true,
-            show_background: false,
-            edit_debounce_ms: 0,
-            scroll_debounce_ms: 0,
-            toggle_on_modifiers_press: None,
-        };
-        let kinds = settings.enabled_inlay_hint_kinds();
-        assert_eq!(kinds.len(), 3);
-        assert!(kinds.contains(&Some(InlayHintKind::Type)));
-        assert!(kinds.contains(&Some(InlayHintKind::Parameter)));
-        assert!(kinds.contains(&None));
-    }
-
-    #[test]
-    fn inlay_hint_kinds_respect_each_visibility_switch() {
-        let base = InlayHintSettings {
-            enabled: true,
-            show_value_hints: true,
-            show_type_hints: false,
-            show_parameter_hints: false,
-            show_other_hints: false,
-            show_background: false,
-            edit_debounce_ms: 0,
-            scroll_debounce_ms: 0,
-            toggle_on_modifiers_press: None,
-        };
-        assert!(base.enabled_inlay_hint_kinds().is_empty());
-
-        let types = InlayHintSettings {
-            show_type_hints: true,
-            ..base
-        };
-        assert_eq!(
-            types.enabled_inlay_hint_kinds(),
-            HashSet::from_iter([Some(InlayHintKind::Type)])
-        );
-
-        let parameters = InlayHintSettings {
-            show_parameter_hints: true,
-            ..base
-        };
-        assert_eq!(
-            parameters.enabled_inlay_hint_kinds(),
-            HashSet::from_iter([Some(InlayHintKind::Parameter)])
-        );
-
-        let others = InlayHintSettings {
-            show_other_hints: true,
-            ..base
-        };
-        assert_eq!(
-            others.enabled_inlay_hint_kinds(),
-            HashSet::from_iter([None])
-        );
-    }
-
-    fn indent_guide_settings(
-        coloring: settings::IndentGuideColoring,
-        line: u32,
-        active: u32,
-    ) -> IndentGuideSettings {
-        IndentGuideSettings {
-            enabled: true,
-            line_width: line,
-            active_line_width: active,
-            coloring,
-            background_coloring: settings::IndentGuideBackgroundColoring::Disabled,
-        }
-    }
-
-    #[test]
-    fn indent_guide_visible_width_is_none_when_coloring_disabled() {
-        let settings = indent_guide_settings(settings::IndentGuideColoring::Disabled, 2, 5);
-        assert_eq!(settings.visible_line_width(false), None);
-        assert_eq!(settings.visible_line_width(true), None);
-    }
-
-    #[test]
-    fn indent_guide_visible_width_clamps_to_bounds() {
-        let settings = indent_guide_settings(settings::IndentGuideColoring::Fixed, 0, 99);
-        assert_eq!(settings.visible_line_width(false), Some(1));
-        assert_eq!(settings.visible_line_width(true), Some(10));
-    }
-
-    #[test]
-    fn indent_guide_visible_width_selects_active_and_inactive_widths() {
-        let settings = indent_guide_settings(settings::IndentGuideColoring::IndentAware, 3, 7);
-        assert_eq!(settings.visible_line_width(false), Some(3));
-        assert_eq!(settings.visible_line_width(true), Some(7));
-    }
-
-    fn default_language_settings(cx: &mut gpui::TestAppContext) -> LanguageSettings {
-        cx.update(|cx| {
-            let mut store = SettingsStore::new(cx, &settings::default_settings());
-            store.register_setting::<AllLanguageSettings>();
-            let mut settings = store
-                .get::<AllLanguageSettings>(None)
-                .defaults
-                .as_ref()
-                .clone();
-            settings.tab_size = NonZeroU32::new(4).unwrap();
-            settings.hard_tabs = false;
-            settings.preferred_line_length = 80;
-            settings.ensure_final_newline_on_save = true;
-            settings.show_whitespaces = ShowWhitespaceSetting::None;
-            settings.auto_indent = AutoIndentMode::SyntaxAware;
-            settings
-        })
-    }
-
-    macro_rules! modeline_merge_cases {
-        ($($name:ident: $settings:ident @ |($modeline:expr)| $check:block)*) => {
-            $(
-                #[gpui::test]
-                fn $name(cx: &mut TestAppContext) {
-                    let mut $settings = default_language_settings(cx);
-                    merge_with_modeline(&mut $settings, &$modeline);
-                    $check
-                }
-            )*
-        };
-    }
-
-    modeline_merge_cases! {
-        modeline_tab_size_overrides_default: settings @ |(crate::ModelineSettings {
-            tab_size: NonZeroU32::new(2),
-            ..Default::default()
-        })| {
-            assert_eq!(settings.tab_size, NonZeroU32::new(2).unwrap());
-        }
-        modeline_hard_tabs_true_overrides_default: settings @ |(crate::ModelineSettings {
-            hard_tabs: Some(true),
-            ..Default::default()
-        })| {
-            assert!(settings.hard_tabs);
-        }
-        modeline_hard_tabs_false_overrides_default: settings @ |(crate::ModelineSettings {
-            hard_tabs: Some(false),
-            ..Default::default()
-        })| {
-            assert!(!settings.hard_tabs);
-        }
-        modeline_preferred_line_length_overrides_default: settings @ |(crate::ModelineSettings {
-            preferred_line_length: NonZeroU32::new(120),
-            ..Default::default()
-        })| {
-            assert_eq!(settings.preferred_line_length, 120);
-        }
-        modeline_auto_indent_true_maps_to_syntax_aware: settings @ |(crate::ModelineSettings {
-            auto_indent: Some(true),
-            ..Default::default()
-        })| {
-            assert_eq!(settings.auto_indent, AutoIndentMode::SyntaxAware);
-        }
-        modeline_auto_indent_false_maps_to_none: settings @ |(crate::ModelineSettings {
-            auto_indent: Some(false),
-            ..Default::default()
-        })| {
-            assert_eq!(settings.auto_indent, AutoIndentMode::None);
-        }
-        modeline_trailing_whitespace_true_maps_to_trailing: settings @ |(crate::ModelineSettings {
-            show_trailing_whitespace: Some(true),
-            ..Default::default()
-        })| {
-            assert_eq!(settings.show_whitespaces, ShowWhitespaceSetting::Trailing);
-        }
-        modeline_trailing_whitespace_false_maps_to_none: settings @ |(crate::ModelineSettings {
-            show_trailing_whitespace: Some(false),
-            ..Default::default()
-        })| {
-            assert_eq!(settings.show_whitespaces, ShowWhitespaceSetting::None);
-        }
-        modeline_final_newline_true_overrides_default: settings @ |(crate::ModelineSettings {
-            ensure_final_newline: Some(true),
-            ..Default::default()
-        })| {
-            assert!(settings.ensure_final_newline_on_save);
-        }
-        modeline_final_newline_false_overrides_default: settings @ |(crate::ModelineSettings {
-            ensure_final_newline: Some(false),
-            ..Default::default()
-        })| {
-            assert!(!settings.ensure_final_newline_on_save);
-        }
-        modeline_multiple_fields_merge_together: settings @ |(crate::ModelineSettings {
-            tab_size: NonZeroU32::new(8),
-            hard_tabs: Some(true),
-            preferred_line_length: NonZeroU32::new(100),
-            auto_indent: Some(false),
-            show_trailing_whitespace: Some(true),
-            ensure_final_newline: Some(false),
-            ..Default::default()
-        })| {
-            assert_eq!(settings.tab_size, NonZeroU32::new(8).unwrap());
-            assert!(settings.hard_tabs);
-            assert_eq!(settings.preferred_line_length, 100);
-            assert_eq!(settings.auto_indent, AutoIndentMode::None);
-            assert_eq!(settings.show_whitespaces, ShowWhitespaceSetting::Trailing);
-            assert!(!settings.ensure_final_newline_on_save);
-        }
-        modeline_absent_fields_leave_settings_untouched: settings @ |(crate::ModelineSettings::default())| {
-            assert_eq!(settings.tab_size, NonZeroU32::new(4).unwrap());
-            assert!(!settings.hard_tabs);
-            assert_eq!(settings.preferred_line_length, 80);
-            assert_eq!(settings.auto_indent, AutoIndentMode::SyntaxAware);
-            assert_eq!(settings.show_whitespaces, ShowWhitespaceSetting::None);
-            assert!(settings.ensure_final_newline_on_save);
-        }
-    }
-
-    #[test]
-    fn resolve_language_servers_keeps_enabled_server_names_as_configured() {
-        let configured: Vec<ConfiguredLanguageServer> = vec!["  server  ".into()];
-        let resolved = LanguageSettings::resolve_language_servers(&configured, &[]);
-        assert_eq!(resolved, servers(&["  server  "]));
-    }
-
-    #[test]
-    fn resolve_language_servers_single_ellipsis_matches_available_list_exactly() {
-        let available = servers(&["z", "y", "x"]);
-        let configured: Vec<ConfiguredLanguageServer> = vec!["...".into()];
-        assert_eq!(
-            LanguageSettings::resolve_language_servers(&configured, &available),
-            available
-        );
-    }
-
-    #[test]
-    fn resolve_language_servers_disabled_only_matches_no_servers() {
-        let available = servers(&["a", "b"]);
-        let configured: Vec<ConfiguredLanguageServer> = vec!["!a".into(), "!b".into()];
-        assert!(LanguageSettings::resolve_language_servers(&configured, &available).is_empty());
-    }
-
-    #[test]
-    fn resolve_language_servers_moves_explicit_server_ahead_of_available() {
-        let available = servers(&["a", "b", "c"]);
-        let configured: Vec<ConfiguredLanguageServer> = vec!["c".into(), "...".into()];
-        assert_eq!(
-            LanguageSettings::resolve_language_servers(&configured, &available),
-            servers(&["c", "a", "b"])
-        );
-    }
-
-    #[test]
-    fn resolve_language_servers_exhaustive_explicit_list_ignores_rest() {
-        let available = servers(&["a", "b", "c"]);
-        let configured: Vec<ConfiguredLanguageServer> = vec!["c".into(), "a".into()];
-        assert_eq!(
-            LanguageSettings::resolve_language_servers(&configured, &available),
-            servers(&["c", "a"]),
-            "without an ellipsis the configured servers are the entire list"
-        );
-    }
-
-    fn servers(names: &[&str]) -> Vec<LanguageServerName> {
-        names
-            .iter()
-            .map(|name| LanguageServerName(name.to_string().into()))
-            .collect::<Vec<_>>()
-    }
-
-    fn resolved_language_servers(
-        store: &SettingsStore,
-        location: Option<SettingsLocation>,
-        language: &str,
-    ) -> Vec<LanguageServerName> {
-        let all_settings = store.get::<AllLanguageSettings>(location);
-        let language_settings = all_settings
-            .languages
-            .get(&LanguageName::new(language))
-            .unwrap_or(&all_settings.defaults);
-        language_settings.customized_language_servers(&servers(&["server-a", "server-b", "eslint"]))
-    }
-}
+mod tests;

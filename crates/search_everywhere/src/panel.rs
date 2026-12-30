@@ -40,14 +40,19 @@ pub struct SearchPanelSettings {
 }
 
 impl Settings for SearchPanelSettings {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
-        let search_panel = content.search_panel.clone().unwrap();
+        let search_panel = content.search_panel.clone().expect("set in default.json");
         Self {
-            button: search_panel.button.unwrap(),
-            dock: search_panel.dock.unwrap().into(),
-            default_width: search_panel.default_width.unwrap().into_gpui(),
-            default_height: search_panel.default_height.unwrap().into_gpui(),
+            button: search_panel.button.expect("set in default.json"),
+            dock: search_panel.dock.expect("set in default.json").into(),
+            default_width: search_panel
+                .default_width
+                .expect("set in default.json")
+                .into_gpui(),
+            default_height: search_panel
+                .default_height
+                .expect("set in default.json")
+                .into_gpui(),
         }
     }
 }

@@ -491,38 +491,39 @@ pub struct LspPullDiagnosticsSettings {
 }
 
 impl Settings for ProjectSettings {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let project = &content.project.clone();
-        let diagnostics = content.diagnostics.as_ref().unwrap();
-        let lsp_pull_diagnostics = diagnostics.lsp_pull_diagnostics.as_ref().unwrap();
-        let inline_diagnostics = diagnostics.inline.as_ref().unwrap();
+        let diagnostics = content.diagnostics.as_ref().expect("set in default.json");
+        let lsp_pull_diagnostics = diagnostics
+            .lsp_pull_diagnostics
+            .as_ref()
+            .expect("set in default.json");
+        let inline_diagnostics = diagnostics.inline.as_ref().expect("set in default.json");
 
-        let git = content.git.as_ref().unwrap();
-        let git_enabled = {
-            GitEnabledSettings {
-                status: git.enabled.as_ref().unwrap().is_git_status_enabled(),
-                diff: git.enabled.as_ref().unwrap().is_git_diff_enabled(),
-            }
+        let git = content.git.as_ref().expect("set in default.json");
+        let enabled = git.enabled.as_ref().expect("set in default.json");
+        let git_enabled = GitEnabledSettings {
+            status: enabled.is_git_status_enabled(),
+            diff: enabled.is_git_diff_enabled(),
         };
         let git_settings = GitSettings {
             enabled: git_enabled,
-            git_gutter: git.git_gutter.unwrap(),
+            git_gutter: git.git_gutter.expect("set in default.json"),
             gutter_debounce: git.gutter_debounce.unwrap_or_default(),
             inline_blame: {
-                let inline = git.inline_blame.unwrap();
+                let inline = git.inline_blame.expect("set in default.json");
                 InlineBlameSettings {
-                    enabled: inline.enabled.unwrap(),
-                    delay_ms: inline.delay_ms.unwrap(),
-                    padding: inline.padding.unwrap(),
-                    min_column: inline.min_column.unwrap(),
-                    show_commit_summary: inline.show_commit_summary.unwrap(),
+                    enabled: inline.enabled.expect("set in default.json"),
+                    delay_ms: inline.delay_ms.expect("set in default.json"),
+                    padding: inline.padding.expect("set in default.json"),
+                    min_column: inline.min_column.expect("set in default.json"),
+                    show_commit_summary: inline.show_commit_summary.expect("set in default.json"),
                 }
             },
             branch_picker: {
-                let branch_picker = git.branch_picker.unwrap();
+                let branch_picker = git.branch_picker.expect("set in default.json");
                 BranchPickerSettings {
-                    show_author_name: branch_picker.show_author_name.unwrap(),
+                    show_author_name: branch_picker.show_author_name.expect("set in default.json"),
                 }
             },
             merge_tool: MergeToolSettings {
@@ -531,9 +532,9 @@ impl Settings for ProjectSettings {
                     .and_then(|merge_tool| merge_tool.auto_apply_non_conflicting)
                     .unwrap_or_default(),
             },
-            hunk_style: git.hunk_style.unwrap(),
+            hunk_style: git.hunk_style.expect("set in default.json"),
             diff_base: git.diff_base.unwrap_or_default(),
-            path_style: git.path_style.unwrap().into(),
+            path_style: git.path_style.expect("set in default.json").into(),
             show_stage_restore_buttons: git.show_stage_restore_buttons.unwrap_or(true),
             worktree_directory: git
                 .worktree_directory
@@ -549,6 +550,11 @@ impl Settings for ProjectSettings {
                 .restore_workspace_on_branch_switch
                 .unwrap_or(true),
         };
+        let global_lsp_settings = content
+            .global_lsp_settings
+            .as_ref()
+            .expect("set in default.json");
+        let session = content.session.expect("set in default.json");
         Self {
             lsp: project
                 .lsp
@@ -557,47 +563,29 @@ impl Settings for ProjectSettings {
                 .map(|(key, value)| (LanguageServerName(key.into()), value))
                 .collect(),
             global_lsp_settings: GlobalLspSettings {
-                request_timeout: content
-                    .global_lsp_settings
-                    .as_ref()
-                    .unwrap()
+                request_timeout: global_lsp_settings
                     .request_timeout
-                    .unwrap(),
-                max_buffer_line_length: content
-                    .global_lsp_settings
-                    .as_ref()
-                    .unwrap()
+                    .expect("set in default.json"),
+                max_buffer_line_length: global_lsp_settings
                     .max_buffer_line_length
-                    .unwrap(),
-                stop_in_background_after_minutes: content
-                    .global_lsp_settings
-                    .as_ref()
-                    .unwrap()
+                    .expect("set in default.json"),
+                stop_in_background_after_minutes: global_lsp_settings
                     .stop_in_background_after_minutes
-                    .unwrap(),
-                max_slow_servers_in_background: content
-                    .global_lsp_settings
-                    .as_ref()
-                    .unwrap()
+                    .expect("set in default.json"),
+                max_slow_servers_in_background: global_lsp_settings
                     .max_slow_servers_in_background
-                    .unwrap(),
+                    .expect("set in default.json"),
                 notifications: LspNotificationSettings {
-                    dismiss_timeout_ms: content
-                        .global_lsp_settings
-                        .as_ref()
-                        .unwrap()
+                    dismiss_timeout_ms: global_lsp_settings
                         .notifications
                         .as_ref()
-                        .unwrap()
+                        .expect("set in default.json")
                         .dismiss_timeout_ms,
                 },
-                semantic_token_rules: content
-                    .global_lsp_settings
-                    .as_ref()
-                    .unwrap()
+                semantic_token_rules: global_lsp_settings
                     .semantic_token_rules
                     .as_ref()
-                    .unwrap()
+                    .expect("set in default.json")
                     .clone(),
             },
             dap: project
@@ -607,25 +595,33 @@ impl Settings for ProjectSettings {
                 .map(|(key, value)| (DebugAdapterName(key.into()), DapSettings::from(value)))
                 .collect(),
             diagnostics: DiagnosticsSettings {
-                include_warnings: diagnostics.include_warnings.unwrap(),
+                include_warnings: diagnostics.include_warnings.expect("set in default.json"),
                 lsp_pull_diagnostics: LspPullDiagnosticsSettings {
-                    enabled: lsp_pull_diagnostics.enabled.unwrap(),
-                    debounce_ms: lsp_pull_diagnostics.debounce_ms.unwrap().0,
+                    enabled: lsp_pull_diagnostics.enabled.expect("set in default.json"),
+                    debounce_ms: lsp_pull_diagnostics
+                        .debounce_ms
+                        .expect("set in default.json")
+                        .0,
                 },
                 inline: InlineDiagnosticsSettings {
-                    enabled: inline_diagnostics.enabled.unwrap(),
-                    update_debounce_ms: inline_diagnostics.update_debounce_ms.unwrap().0,
+                    enabled: inline_diagnostics.enabled.expect("set in default.json"),
+                    update_debounce_ms: inline_diagnostics
+                        .update_debounce_ms
+                        .expect("set in default.json")
+                        .0,
                     padding: inline_diagnostics.padding,
-                    min_column: inline_diagnostics.min_column.unwrap(),
+                    min_column: inline_diagnostics.min_column.expect("set in default.json"),
                     max_severity: inline_diagnostics.max_severity.map(Into::into),
                 },
             },
             git: git_settings,
-            node: content.node.clone().unwrap().into(),
-            load_direnv: project.load_direnv.clone().unwrap(),
+            node: content.node.clone().expect("set in default.json").into(),
+            load_direnv: project.load_direnv.clone().expect("set in default.json"),
             session: SessionSettings {
-                restore_unsaved_buffers: content.session.unwrap().restore_unsaved_buffers.unwrap(),
-                trust_all_worktrees: content.session.unwrap().trust_all_worktrees.unwrap(),
+                restore_unsaved_buffers: session
+                    .restore_unsaved_buffers
+                    .expect("set in default.json"),
+                trust_all_worktrees: session.trust_all_worktrees.expect("set in default.json"),
             },
         }
     }

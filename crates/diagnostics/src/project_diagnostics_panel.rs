@@ -38,16 +38,26 @@ pub struct ProjectDiagnosticsPanelSettings {
 }
 
 impl Settings for ProjectDiagnosticsPanelSettings {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
-        let project_diagnostics_panel = content.project_diagnostics_panel.clone().unwrap();
+        let project_diagnostics_panel = content
+            .project_diagnostics_panel
+            .clone()
+            .expect("set in default.json");
         Self {
-            button: project_diagnostics_panel.button.unwrap(),
-            dock: project_diagnostics_panel.dock.unwrap().into(),
-            default_width: project_diagnostics_panel.default_width.unwrap().into_gpui(),
+            button: project_diagnostics_panel
+                .button
+                .expect("set in default.json"),
+            dock: project_diagnostics_panel
+                .dock
+                .expect("set in default.json")
+                .into(),
+            default_width: project_diagnostics_panel
+                .default_width
+                .expect("set in default.json")
+                .into_gpui(),
             default_height: project_diagnostics_panel
                 .default_height
-                .unwrap()
+                .expect("set in default.json")
                 .into_gpui(),
         }
     }
