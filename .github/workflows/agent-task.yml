@@ -94,6 +94,12 @@ jobs:
           REVIEW_EFFORT: ${{ inputs.review_effort }}
         run: script/agent-task "${RUNNER_TEMP}/task.md" "${RUNNER_TEMP}/agent-task"
 
+      # The error that OpenCode prints doesn't say what went wrong, its log does. The job log
+      # masks the key, an artifact would not.
+      - name: Show the log of OpenCode
+        if: ${{ failure() }}
+        run: tail -n 100 "${HOME}/.local/share/opencode/log/opencode.log"
+
       - name: Upload the patch
         # A change that the reviews rejected is still worth a look.
         if: ${{ !cancelled() }}
