@@ -171,6 +171,10 @@ impl ElicitationCard {
         }
     }
 
+    pub(super) fn note_field_begun(&self, editor: &Entity<Editor>, cx: &mut App) {
+        crate::thread_view::attachments::restore::note_begun(editor, cx);
+    }
+
     pub(super) fn restore_field_markers(
         &mut self,
         field_index: usize,

@@ -880,7 +880,9 @@ impl ComposerArea {
         window.focus(&editor.focus_handle(cx), cx);
         // The composer's height is only measured again for changes this view tells of.
         let subscription = cx.subscribe(&editor, |this, editor, event: &EditorEvent, cx| {
-            if matches!(event, EditorEvent::BufferEdited) {
+            if matches!(event, EditorEvent::TransactionBegun { .. }) {
+                crate::thread_view::attachments::restore::note_begun(&editor, cx);
+            } else if matches!(event, EditorEvent::BufferEdited) {
                 crate::thread_view::attachments::restore::restore_missing_markers(
                     &editor,
                     &this.queued_edit_images,

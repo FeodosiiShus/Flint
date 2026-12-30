@@ -54,7 +54,8 @@ use super::{
     attachments::{
         Incoming, PastedImage, accept_file_drops, attached_images_strip, hide_image_markers,
         image_marker, images_still_marked, next_image_number, pick_files,
-        restore::restore_missing_markers, without_markers,
+        restore::{note_begun, restore_missing_markers},
+        without_markers,
     },
     child_session_view::SubagentClocks,
     elicitation_card::{ElicitationCard, request_inset},
@@ -365,6 +366,7 @@ impl ComposerArea {
                 &composer,
                 window,
                 |this, editor, event: &EditorEvent, window, cx| match event {
+                    EditorEvent::TransactionBegun { .. } => note_begun(&this.composer, cx),
                     EditorEvent::BufferEdited => {
                         restore_missing_markers(&this.composer, &this.pasted_images, cx);
                         editor.update(cx, |editor, cx| editor.strip_typed_fence_indent(window, cx));
