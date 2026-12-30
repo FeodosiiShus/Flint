@@ -477,6 +477,7 @@ impl StyledText {
         self
     }
 
+    /// Ranges of text that wrap as a whole when tokens are kept whole.
     pub fn with_kept_ranges(mut self, ranges: impl IntoIterator<Item = Range<usize>>) -> Self {
         self.kept_ranges = ranges
             .into_iter()

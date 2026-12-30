@@ -17,7 +17,7 @@ impl WindowTextSystem {
         self.shape_text_with_kept_ranges(text, font_size, runs, wrap_width, line_clamp, &[])
     }
 
-    pub fn shape_text_with_kept_ranges(
+    pub(crate) fn shape_text_with_kept_ranges(
         &self,
         text: SharedString,
         font_size: Pixels,

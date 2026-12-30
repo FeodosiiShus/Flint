@@ -135,7 +135,6 @@ impl LineLayout {
             let index = self.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index;
             while span_ix < kept_ranges.len() && kept_ranges[span_ix].end <= index {
                 span_ix += 1;
-                span_token = None;
             }
             if keep_tokens
                 && kept_ranges
@@ -152,6 +151,9 @@ impl LineLayout {
                 && !separates_tokens(ch)
                 && (index == 0 || follows_separator(text, index));
             if starts_token {
+                if span_token.as_ref().is_some_and(|span| index >= span.end) {
+                    span_token = None;
+                }
                 token = Some(Token {
                     boundary,
                     x,

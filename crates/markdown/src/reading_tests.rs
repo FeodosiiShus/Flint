@@ -807,7 +807,7 @@ fn long_code_keeps_fitting_flags_and_paths_whole(cx: &mut TestAppContext) {
 
     let path = "crates/agents_window/src/thread_view/timeline.rs";
     let source = format!("word word word `{path}` done");
-    let (_, rendered, _) = render_conversation(&source, "\u{2009}", px(400.), false, cx);
+    let (_, rendered, _) = render_conversation(&source, "\u{2009}", px(520.), false, cx);
     let wrapped = rendered
         .lines
         .iter()

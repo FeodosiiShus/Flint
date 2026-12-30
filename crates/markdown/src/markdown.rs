@@ -68,8 +68,11 @@ use language::{Bias, Language, LanguageRegistry, OffsetUtf16, ResolvedHighlights
 use parser::CodeBlockMetadata;
 use parser::{
     MarkdownEvent, MarkdownTag, MarkdownTagEnd, ParsedMetadataBlock, parse_links_only,
-    parse_markdown_with_options, parse_selected_markdown,
+    parse_selected_markdown,
 };
+
+#[cfg(test)]
+use parser::parse_markdown_with_options;
 use pulldown_cmark::Alignment;
 use sum_tree::TreeMap;
 use theme::SyntaxTheme;

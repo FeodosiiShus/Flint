@@ -985,6 +985,7 @@ mod wrap_tokens;
 
 #[cfg(test)]
 mod tests {
+    use super::wrap_tokens::apply_force_width_to_layout;
     use super::*;
     use crate::GlyphId;
 

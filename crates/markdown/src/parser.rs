@@ -10,9 +10,10 @@ pub use pulldown_cmark::TagEnd as MarkdownTagEnd;
 mod event_types;
 
 pub use event_types::{CodeBlockKind, CodeBlockMetadata, MarkdownEvent, MarkdownTag};
-use pulldown_cmark::{
-    Alignment, CowStr, HeadingLevel, LinkType, MetadataBlockKind, Options, Parser,
-};
+use pulldown_cmark::{CowStr, LinkType, Options, Parser};
+
+#[cfg(test)]
+use pulldown_cmark::{HeadingLevel, MetadataBlockKind};
 use std::{ops::Range, sync::Arc};
 use util::markdown::generate_heading_slug;
 
