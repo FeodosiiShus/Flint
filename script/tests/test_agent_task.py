@@ -67,7 +67,8 @@ class AgentTaskTest(unittest.TestCase):
         (tools / "claude").write_text(FAKE_CLAUDE)
         (tools / "claude").chmod(0o755)
         (repository / "code").write_text(code + "\n")
-        (root / "task.md").write_text("Fix the code.\n")
+        # As the workflow writes it for an issue, after an empty line for a task without one.
+        (root / "task.md").write_text("\n# Fix the code.\nMore about it.\n")
 
         def git(*arguments):
             identity = ["-c", "user.name=test", "-c", "user.email=test@localhost"]
@@ -174,8 +175,8 @@ class AgentTaskTest(unittest.TestCase):
         result, _, patch = self.run_task()
         self.assertEqual(result.returncode, 0, result.stderr)
         # The commits end up in main, so they are named after the task.
-        test = patch.index("[PATCH 1/2] Test: Fix the code.")
-        self.assertLess(test, patch.index("[PATCH 2/2] Fix the code."))
+        test = patch.index("Subject: [PATCH 1/2] Test: Fix the code.\n")
+        self.assertLess(test, patch.index("Subject: [PATCH 2/2] Fix the code.\n"))
 
     def test_a_test_that_passes_without_the_change_stops_the_run(self):
         result, stages, _ = self.run_task(code="fixed")
