@@ -9,8 +9,10 @@ use git_ui_core::worktree_dialog::WorktreeFormRepository;
 use gpui::{AppContext as _, Context, SharedString};
 use util::ResultExt as _;
 
+#[cfg(test)]
+use crate::AgentSession;
 use crate::{
-    AgentSession, AgentsWindow, checkout_watch::FolderCheckouts, sidebar::SessionSummary,
+    AgentsWindow, checkout_watch::FolderCheckouts, sidebar::SessionSummary,
     thread_store::ThreadMetadata, worktree,
 };
 

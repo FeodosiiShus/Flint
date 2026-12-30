@@ -9,7 +9,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::Rc,
     sync::Arc,
     time::Duration,
@@ -18,7 +18,6 @@ use std::{
 use agent_client_protocol_schema::v1::{self as schema, AGENT_METHOD_NAMES};
 use anyhow::{Context as _, Result, anyhow};
 use futures::{
-    FutureExt as _,
     channel::oneshot,
     future::{Either, LocalBoxFuture},
 };
@@ -37,7 +36,7 @@ use super::{
     offers_yolo, thread_options,
 };
 use crate::{
-    acp::{self, AcpConnection, RpcError},
+    acp::{self, AcpConnection},
     harness::Harness,
     session_titles,
     usage::CommandRunner,
@@ -935,11 +934,11 @@ impl AgentThread {
                                     })?;
                                     if current.as_deref() == Some(model.as_ref()) {
                                         set_up_this.update(cx, |this, cx| {
-                                            if this.session_id == session_id
-                                                && this.loading.is_some()
-                                            {
-                                                this.fail(model_not_set_text(this).into(), cx);
-                                            }
+                                            this.fail_if_start_model_unapplied(
+                                                cx,
+                                                &session_id,
+                                                model.as_ref(),
+                                            );
                                         })?;
                                     } else if current.is_some()
                                         && !Self::wait_for_picked_model(
@@ -950,11 +949,11 @@ impl AgentThread {
                                         .await
                                     {
                                         set_up_this.update(cx, |this, cx| {
-                                            if this.session_id == session_id
-                                                && this.loading.is_some()
-                                            {
-                                                this.fail(model_not_set_text(this).into(), cx);
-                                            }
+                                            this.fail_if_start_model_unapplied(
+                                                cx,
+                                                &session_id,
+                                                model.as_ref(),
+                                            );
                                         })?;
                                     }
                                     model_is_missing.set(false);
@@ -1074,6 +1073,20 @@ impl AgentThread {
         })
     }
 
+    fn fail_if_start_model_unapplied(
+        &mut self,
+        cx: &mut Context<Self>,
+        session_id: &Option<schema::SessionId>,
+        model: &str,
+    ) {
+        if self.session_id == *session_id
+            && self.loading.is_some()
+            && self.startup_model.as_deref() == Some(model)
+        {
+            self.fail(model_not_set_text(self).into(), cx);
+        }
+    }
+
     async fn wait_for_picked_model(
         this: &WeakEntity<AgentThread>,
         session_id: &Option<schema::SessionId>,
@@ -1082,7 +1095,7 @@ impl AgentThread {
         loop {
             let (arrived, arrival) = oneshot::channel();
             let mut arrived = Some(arrived);
-            let observation = this.update(cx, |this, cx| {
+            let observation = this.update(cx, |_this, cx| {
                 cx.observe_self(move |_, _| {
                     if let Some(arrived) = arrived.take()
                         && arrived.send(()).is_err()

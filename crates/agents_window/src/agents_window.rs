@@ -5706,7 +5706,7 @@ impl AgentsWindow {
             Vec::new()
         };
         let unapplied_model = thread.unapplied_model();
-        let model = unapplied_model.clone().or_else(|| session.model.clone());
+        let model = unapplied_model.or_else(|| session.model.clone());
         let effort = thread.lasting_effort();
         let shown = TranscriptTail::of(thread.shown_entries());
         let approval = thread.chosen_approval();
