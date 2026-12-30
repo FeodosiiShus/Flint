@@ -3,15 +3,16 @@ use clippy_utils::macros::{find_assert_args, is_panic, macro_backtrace, span_is_
 use clippy_utils::ty::deref_chain;
 use clippy_utils::visitors::for_each_value_source;
 use clippy_utils::{
-    expr_or_init, fn_def_id, is_from_proc_macro, is_in_test, is_inside_always_const_context,
-    is_none_expr, is_none_pattern, sym,
+    expr_or_init, fn_def_id, is_from_proc_macro, is_inside_always_const_context, is_none_expr,
+    is_none_pattern, sym,
 };
 use rustc_ast::ast::LitKind;
 use rustc_errors::MultiSpan;
+use rustc_hir::attrs::CfgEntry;
 use rustc_hir::def_id::DefId;
 use rustc_hir::{
-    Arm, BinOpKind, Block, Expr, ExprKind, LangItem, LetStmt, MatchSource, Pat, PatKind, StmtKind,
-    UnOp,
+    Arm, BinOpKind, Block, Expr, ExprKind, HirId, LangItem, LetStmt, MatchSource, Pat, PatKind,
+    StmtKind, UnOp, find_attr,
 };
 use rustc_lint::{LateContext, LateLintPass};
 use rustc_middle::ty::Ty;
@@ -41,8 +42,10 @@ rustc_session::declare_lint! {
     /// `map` and `ok_or`, and through immutable local bindings.
     ///
     /// An arm that ends in `return`, `continue`, `break` or an exit of the
-    /// process doesn't panic. Tests, constants and code from macros of other
-    /// crates are not checked.
+    /// process doesn't panic. Constants and code from macros of other crates
+    /// are not checked, and neither is what no build of the app contains: tests,
+    /// examples, benches, and code whose `cfg` needs `test` or the feature
+    /// `test-support` or `bench-support`.
     ///
     /// ### Why is this bad?
     ///
@@ -175,10 +178,7 @@ struct Finding {
 }
 
 fn report<'tcx>(cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>, finding: Finding) {
-    // A helper in an integration test has no attribute that `is_in_test` could see. The code of the
-    // app in the same build is checked when it is compiled without the tests.
-    if cx.tcx.sess.is_test_crate()
-        || is_in_test(cx.tcx, expr.hir_id)
+    if is_outside_the_app(cx, expr.hir_id)
         || is_inside_always_const_context(cx.tcx, expr.hir_id)
         || is_from_proc_macro(cx, expr)
     {
@@ -193,6 +193,58 @@ fn report<'tcx>(cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>, finding: Finding
             diagnostic.help(finding.help);
         },
     );
+}
+
+/// Features that only tests and benches turn on.
+const FEATURES_OUTSIDE_THE_APP: &[&str] = &["bench-support", "test-support"];
+
+/// Whether no build of the app contains the code at `id`. CI compiles the crates with the features
+/// for tests, so such code isn't only in the builds of the tests.
+fn is_outside_the_app(cx: &LateContext<'_>, id: HirId) -> bool {
+    // A build of the tests is skipped as a whole, because a helper in it can lack an attribute.
+    // The code of the app is in the build without the tests too, and is checked there.
+    cx.tcx.sess.is_test_crate()
+        || is_example_or_bench(cx)
+        || std::iter::once(id)
+            .chain(cx.tcx.hir_parent_id_iter(id))
+            .any(|id| has_condition_outside_the_app(cx, id))
+}
+
+/// Whether the root of the crate is `examples/name.rs` or `examples/name/main.rs`, or the same in
+/// `benches`.
+fn is_example_or_bench(cx: &LateContext<'_>) -> bool {
+    let root = cx.tcx.sess.local_crate_source_file();
+    root.as_ref()
+        .and_then(|root| root.local_path())
+        .is_some_and(|root| {
+            root.ancestors()
+                .skip(1)
+                .take(2)
+                .any(|folder| folder.ends_with("examples") || folder.ends_with("benches"))
+        })
+}
+
+fn has_condition_outside_the_app(cx: &LateContext<'_>, id: HirId) -> bool {
+    find_attr!(cx.tcx.hir_attrs(id), CfgTrace(conditions) => conditions).is_some_and(|conditions| {
+        conditions
+            .iter()
+            .any(|(condition, _)| is_never_in_the_app(condition))
+    })
+}
+
+/// Whether a condition is false in the app, whatever the settings are that don't belong to tests.
+fn is_never_in_the_app(condition: &CfgEntry) -> bool {
+    match condition {
+        CfgEntry::Any(parts, _) => parts.iter().all(is_never_in_the_app),
+        CfgEntry::All(parts, _) => parts.iter().any(is_never_in_the_app),
+        CfgEntry::NameValue { name, value, .. } => match value {
+            None => *name == sym::test,
+            Some(value) => {
+                name.as_str() == "feature" && FEATURES_OUTSIDE_THE_APP.contains(&value.as_str())
+            }
+        },
+        CfgEntry::Not(..) | CfgEntry::Bool(..) | CfgEntry::Version(..) => false,
+    }
 }
 
 /// A call of a function or a method. `first` is the receiver of a method.
