@@ -9,9 +9,11 @@ use util::path;
 use util::rel_path::rel_path;
 use util::test::TempTree;
 use workspace::AppState;
+use workspace::notifications::simple_message_notification::MessageNotification;
 
 use std::ops::Range;
 
+use super::tests::{capture_previews, markdown_workspace, open_project_editor, single_preview};
 use super::*;
 
 fn setup_app(cx: &mut TestAppContext) {
@@ -326,11 +328,18 @@ impl Render for EmptyView {
 #[gpui::test]
 fn without_a_workspace_a_familiar_link_opens_and_an_unfamiliar_one_asks(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| EmptyView);
+    // `opened_url` is only ever set, never cleared, so each case is checked
+    // against the value before it: `Some` is what this case opens, `None`
+    // means it opens nothing.
     for (address, opened) in [
         ("https://example.com/page", Some("https://example.com/page")),
-        ("docs/my%20file.md", Some("docs/my%20file.md")),
-        ("x-app://run", Some("docs/my%20file.md")),
+        // A path with no workspace to resolve it against is not handed to the
+        // OS as a bare URL.
+        ("docs/my%20file.md", None),
+        ("//example.com/page", Some("//example.com/page")),
+        ("x-app://run", None),
     ] {
+        let opened_before = cx.opened_url();
         cx.update(|window, cx| {
             open_preview_url(
                 SharedString::from(address),
@@ -343,9 +352,99 @@ fn without_a_workspace_a_familiar_link_opens_and_an_unfamiliar_one_asks(cx: &mut
             );
         });
         cx.run_until_parked();
-        assert_eq!(cx.opened_url().as_deref(), opened, "{address}");
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            opened.or(opened_before.as_deref()),
+            "{address}"
+        );
     }
     assert!(cx.has_pending_prompt(), "the user is asked");
+}
+
+#[gpui::test]
+async fn without_a_workspace_a_link_to_a_missing_file_shows_a_message(cx: &mut TestAppContext) {
+    // A workspace exists in the app, so the message can be seen, but the
+    // preview itself still gets none.
+    let (_, workspace, _) = markdown_workspace(cx, json!({})).await;
+    workspace.update(cx, |workspace, cx| {
+        workspace.clear_all_notifications(cx);
+    });
+    cx.run_until_parked();
+    let notifications_before =
+        workspace.read_with(cx, |workspace, _| workspace.notification_ids().len());
+
+    let (_, cx) = cx.add_window_view(|_, _| EmptyView);
+    cx.update(|window, cx| {
+        open_preview_url(
+            SharedString::from("./nope-nosuch.md"),
+            None,
+            Some(PathBuf::from("/project/docs")),
+            WeakEntity::new_invalid(),
+            None,
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        cx.opened_url(),
+        None,
+        "a relative path must not be handed to the OS"
+    );
+    assert!(cx.opened_with_system().is_empty());
+    let (notification_count, message) = workspace.read_with(cx, |workspace, cx| {
+        let message = workspace
+            .notification_views()
+            .into_iter()
+            .filter_map(|view| view.downcast::<MessageNotification>().ok())
+            .find_map(|notification| {
+                notification
+                    .read(cx)
+                    .plain_message()
+                    .map(|message| message.to_string())
+            });
+        (workspace.notification_ids().len(), message)
+    });
+    assert!(
+        notification_count > notifications_before,
+        "the missing file must be reported in Flint"
+    );
+    assert!(
+        message
+            .as_deref()
+            .is_some_and(|message| message.contains("./nope-nosuch.md")),
+        "the message must name the missing file, got {message:?}"
+    );
+}
+
+#[gpui::test]
+fn without_a_workspace_a_link_to_a_file_that_is_there_opens_it_with_the_system(
+    cx: &mut TestAppContext,
+) {
+    let tree = TempTree::new(json!({ "here.txt": "hello" }));
+    let document = tree.path().join("here.txt");
+
+    let (_, cx) = cx.add_window_view(|_, _| EmptyView);
+    cx.update(|window, cx| {
+        open_preview_url(
+            SharedString::from(document.to_string_lossy().into_owned()),
+            None,
+            None,
+            WeakEntity::new_invalid(),
+            None,
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        cx.opened_url(),
+        None,
+        "the file is opened by path, not as a URL"
+    );
+    assert_eq!(cx.opened_with_system(), [document]);
 }
 
 /// Draws the preview of a short document in a tab `width` wide, and returns where its page and
@@ -405,4 +504,137 @@ async fn an_empty_preview_shows_the_placeholder(cx: &mut TestAppContext) {
         .debug_bounds("markdown-preview-empty")
         .expect("the empty page says there is no text");
     assert_eq!(placeholder.size.width, px(408.), "it spans the page");
+}
+
+#[gpui::test]
+async fn clicking_a_link_to_a_missing_file_shows_a_message_instead_of_opening_a_url(
+    cx: &mut TestAppContext,
+) {
+    let previews = capture_previews(cx);
+    let (project, workspace, multi_workspace) = markdown_workspace(
+        cx,
+        json!({
+            "docs": {
+                "links.md": "[missing](./nope.md)\n\n[missing at heading](./nope.md#usage)\n",
+            },
+        }),
+    )
+    .await;
+    open_project_editor(cx, &project, &multi_workspace, "docs/links.md").await;
+    let preview = single_preview(&previews);
+
+    for url in [
+        "./nope.md",
+        "./nope.md#usage",
+        "/nope.md",
+        "file:///nope.md",
+    ] {
+        workspace.update(cx, |workspace, cx| {
+            workspace.clear_all_notifications(cx);
+        });
+        cx.run_until_parked();
+        let notifications_before =
+            workspace.read_with(cx, |workspace, _| workspace.notification_ids().len());
+        multi_workspace
+            .update(cx, |_, window, cx| {
+                handle_url_click(SharedString::from(url), &preview.downgrade(), window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        assert_eq!(
+            cx.opened_url(),
+            None,
+            "clicking {url} must not hand a relative path to the OS"
+        );
+        assert!(
+            cx.opened_with_system().is_empty(),
+            "clicking {url} must not hand the missing file to the OS"
+        );
+        let (notification_count, message) = workspace.read_with(cx, |workspace, cx| {
+            let message = workspace
+                .notification_views()
+                .into_iter()
+                .filter_map(|view| view.downcast::<MessageNotification>().ok())
+                .find_map(|notification| {
+                    notification
+                        .read(cx)
+                        .plain_message()
+                        .map(|message| message.to_string())
+                });
+            (workspace.notification_ids().len(), message)
+        });
+        assert!(
+            notification_count > notifications_before,
+            "clicking {url} must show a message in Flint"
+        );
+        assert!(
+            message
+                .as_deref()
+                .is_some_and(|message| message.contains("nope.md")),
+            "the message for {url} must name the missing file, got {message:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn opens_link_to_another_markdown_file_at_its_heading(cx: &mut TestAppContext) {
+    let previews = capture_previews(cx);
+    let guide = format!(
+        "# Guide\n\n{}## Target\n\nDetails\n",
+        (0..200)
+            .map(|index| format!("Paragraph {index}\n\n"))
+            .collect::<String>()
+    );
+    let (project, workspace, multi_workspace) = markdown_workspace(
+        cx,
+        json!({
+            "index.md": "[Guide](guide.md#target)\n",
+            "guide.md": guide,
+        }),
+    )
+    .await;
+    open_project_editor(cx, &project, &multi_workspace, "index.md").await;
+    let index_preview = single_preview(&previews);
+
+    multi_workspace
+        .update(cx, |_, window, cx| {
+            handle_url_click(
+                SharedString::from("guide.md#target"),
+                &index_preview.downgrade(),
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    let guide_editor = workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .active_item(cx)
+            .and_then(|item| item.downcast::<Editor>())
+            .expect("the linked Markdown file should open in an editor")
+    });
+    let guide_file = guide_editor.read_with(cx, |editor, cx| {
+        editor
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .and_then(|buffer| buffer.read(cx).file().map(|file| file.path().clone()))
+    });
+    assert_eq!(guide_file.as_deref(), Some(rel_path("guide.md")));
+    let guide_preview = guide_editor
+        .read_with(cx, |editor, _| editor.preview_view().cloned())
+        .and_then(|view| view.downcast::<MarkdownPreview>().ok())
+        .expect("the linked Markdown file should host a preview");
+
+    multi_workspace
+        .update(cx, |_, window, _| window.refresh())
+        .unwrap();
+    cx.run_until_parked();
+
+    assert!(
+        guide_preview.read_with(cx, |preview, _| preview.scroll_handle.offset().y) < px(0.),
+        "the linked file's preview should scroll down to the heading named by the fragment"
+    );
 }

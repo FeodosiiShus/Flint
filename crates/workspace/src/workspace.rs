@@ -1,8 +1,4 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 20908 lines")
-)]
 mod agent_activity;
 mod autosave;
 mod background_image;
@@ -160,7 +156,6 @@ pub use toolbar::{
 };
 pub use ui;
 use ui::{BackgroundImageArea, BackgroundImageTarget, Window, background_image_layer, prelude::*};
-use url::Url;
 use util::{
     ResultExt, TryFutureExt,
     paths::{PathStyle, SanitizedPath},
@@ -5027,148 +5022,6 @@ impl Workspace {
                 Some(pane.clone())
             }
         })
-    }
-
-    /// Opens a URL or file path, intelligently routing to the appropriate handler:
-    ///
-    /// - `http://` and `https://` URLs are opened in the system's default browser
-    /// - `file://` URIs are opened as files in the editor
-    /// - Paths without a URL scheme are treated as file paths:
-    ///   - Absolute paths are opened directly
-    ///   - Relative paths are first resolved against `base_path` (if provided),
-    ///     then against visible project worktrees
-    /// - Other URI schemes (e.g., `mailto:`, `vscode:`) are passed to the system handler
-    ///
-    /// # Arguments
-    /// * `url_or_path` - The URL or file path to open
-    /// * `base_path` - Optional base directory for resolving relative paths (e.g., the
-    ///   directory containing a markdown file). If not provided, relative paths are
-    ///   resolved against project worktrees.
-    ///
-    /// This method provides a unified way to handle links that may be either URLs
-    /// or file paths, such as those found in markdown documents, terminal output,
-    /// or LSP responses.
-    pub fn open_url_or_file(
-        &mut self,
-        url_or_path: &str,
-        base_path: Option<&Path>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(scheme) = system_open::scheme_of(url_or_path) {
-            match Url::parse(url_or_path) {
-                Ok(url) if scheme == "file" => self.open_abs_path_or_url(
-                    system_open::path_of_file_url(&url),
-                    url_or_path.to_owned(),
-                    window,
-                    cx,
-                ),
-                _ => system_open::open_link(url_or_path, window, cx),
-            }
-            return;
-        }
-
-        // Not a valid URL - treat as a file path
-        let project = self.project();
-        let path_style = project.read(cx).path_style(cx);
-        let project_is_local = project.read(cx).is_local();
-
-        // If it's an absolute path, open it directly
-        if path_style.is_absolute(url_or_path) {
-            self.open_abs_path_or_url(
-                PathBuf::from(url_or_path),
-                url_or_path.to_owned(),
-                window,
-                cx,
-            );
-            return;
-        }
-
-        // Try to resolve relative path against base_path first
-        let Some(resolved_path) = base_path.and_then(|base| {
-            path_style
-                .join(base, Path::new(url_or_path))
-                .map(PathBuf::from)
-        }) else {
-            self.open_project_path_or_url(None, url_or_path.to_owned(), window, cx);
-            return;
-        };
-        if !project_is_local {
-            self.open_project_path_or_url(Some(resolved_path), url_or_path.to_owned(), window, cx);
-            return;
-        }
-
-        // The existence check goes through `Fs` rather than `Path::exists` so it
-        // does not block the UI thread.
-        let fs = self.app_state.fs.clone();
-        let url_or_path = url_or_path.to_owned();
-        cx.spawn_in(window, async move |this, cx| {
-            let exists = matches!(fs.metadata(&resolved_path).await, Ok(Some(_)));
-            this.update_in(cx, |this, window, cx| {
-                if exists {
-                    this.open_abs_path_or_url(resolved_path, url_or_path, window, cx);
-                } else {
-                    this.open_project_path_or_url(None, url_or_path, window, cx);
-                }
-            })
-        })
-        .detach_and_log_err(cx);
-    }
-
-    fn open_abs_path_or_url(
-        &mut self,
-        abs_path: PathBuf,
-        url_or_path: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let task = self.open_abs_path(
-            abs_path.clone(),
-            OpenOptions {
-                visible: Some(OpenVisible::None),
-                ..Default::default()
-            },
-            window,
-            cx,
-        );
-        (**cx)
-            .spawn(async move |cx| {
-                if task.await.is_err() {
-                    cx.update(|cx| system_open::open_unshown(&url_or_path, &abs_path, cx));
-                }
-            })
-            .detach();
-    }
-
-    fn open_project_path_or_url(
-        &mut self,
-        path_from_base: Option<PathBuf>,
-        url_or_path: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // Try to resolve against project worktrees
-        let project_path = self.project().update(cx, |project, cx| {
-            path_from_base
-                .as_deref()
-                .and_then(|base_path| project.find_project_path(base_path, cx))
-                .or_else(|| project.find_project_path(Path::new(&url_or_path), cx))
-        });
-        if let Some(project_path) = project_path {
-            let task = self.open_path(project_path, None, true, window, cx);
-            (**cx)
-                .spawn(async move |cx| {
-                    if task.await.is_err() {
-                        cx.update(|cx| cx.open_url(&url_or_path));
-                    }
-                })
-                .detach();
-            return;
-        }
-
-        // Couldn't resolve as a file path - try opening as URL anyway
-        // (the OS might be able to handle it)
-        cx.open_url(&url_or_path);
     }
 
     pub fn split_path(
@@ -19323,8 +19176,15 @@ mod tests {
             fs.insert_tree(
                 "/root",
                 json!({
+                    ".git": {},
+                    ".gitignore": "target\n",
                     "docs": {
                         "diagram.png": "",
+                    },
+                    "target": {
+                        "build": {
+                            "output.png": "",
+                        },
                     },
                 }),
             )
@@ -19365,7 +19225,81 @@ mod tests {
                 );
             });
             cx.run_until_parked();
-            assert_eq!(cx.opened_url(), Some("missing.txt".to_string()));
+            assert_eq!(cx.opened_url(), None);
+            let message = workspace.read_with(cx, |workspace, cx| {
+                workspace
+                    .notification_views()
+                    .into_iter()
+                    .filter_map(|view| view.downcast::<MessageNotification>().ok())
+                    .find_map(|notification| {
+                        notification
+                            .read(cx)
+                            .plain_message()
+                            .map(|message| message.to_string())
+                    })
+            });
+            assert!(
+                message
+                    .as_deref()
+                    .is_some_and(|message| message.contains("missing.txt")),
+                "the message must name the missing file, got {message:?}"
+            );
+
+            // A path that starts with the worktree's name resolves in the
+            // project by name alone, even when the file is not there. It must
+            // get the message above, not a new empty buffer.
+            workspace.update(cx, |workspace, cx| {
+                workspace.clear_all_notifications(cx);
+            });
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.open_url_or_file("root/missing.txt", None, window, cx);
+            });
+            cx.run_until_parked();
+            let active_rel_path = workspace.read_with(cx, |workspace, cx| {
+                workspace.active_item(cx).and_then(|item| {
+                    item.project_path(cx)
+                        .map(|project_path| project_path.path.to_string())
+                })
+            });
+            assert_eq!(
+                active_rel_path.as_deref(),
+                Some("docs/diagram.png"),
+                "a missing file must not open as a new empty buffer"
+            );
+            let message = workspace.read_with(cx, |workspace, cx| {
+                workspace
+                    .notification_views()
+                    .into_iter()
+                    .filter_map(|view| view.downcast::<MessageNotification>().ok())
+                    .find_map(|notification| {
+                        notification
+                            .read(cx)
+                            .plain_message()
+                            .map(|message| message.to_string())
+                    })
+            });
+            assert!(
+                message
+                    .as_deref()
+                    .is_some_and(|message| message.contains("root/missing.txt")),
+                "the message must name the missing file, got {message:?}"
+            );
+
+            // The project has no entries for the files in an ignored folder,
+            // but the file is there.
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.open_url_or_file("root/target/build/output.png", None, window, cx);
+            });
+            cx.run_until_parked();
+            let active_project_path = workspace.read_with(cx, |workspace, cx| {
+                workspace
+                    .active_item(cx)
+                    .and_then(|item| item.project_path(cx))
+            });
+            assert_eq!(
+                active_project_path,
+                Some((worktree_id, rel_path("target/build/output.png")).into())
+            );
         }
 
         #[gpui::test]
@@ -20493,11 +20427,34 @@ mod tests {
         });
         assert_eq!(cx.opened_url(), Some("mailto:test@example.com".to_string()));
 
-        // Test opening a path that doesn't exist and doesn't match project - should fallback to open_url
+        // Test opening a path that doesn't exist and doesn't match project - Flint
+        // says so instead of handing a bare path to the OS.
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.open_url_or_file("nonexistent.txt", None, window, cx);
         });
-        assert_eq!(cx.opened_url(), Some("nonexistent.txt".to_string()));
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("mailto:test@example.com"),
+            "a missing path must not be handed to the OS as a URL"
+        );
+        let message = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .notification_views()
+                .into_iter()
+                .filter_map(|view| view.downcast::<MessageNotification>().ok())
+                .find_map(|notification| {
+                    notification
+                        .read(cx)
+                        .plain_message()
+                        .map(|message| message.to_string())
+                })
+        });
+        assert!(
+            message
+                .as_deref()
+                .is_some_and(|message| message.contains("nonexistent.txt")),
+            "the message must name the missing file, got {message:?}"
+        );
     }
 
     #[gpui::test]
