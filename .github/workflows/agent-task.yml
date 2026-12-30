@@ -18,6 +18,10 @@ on:
         description: Write a failing test first; turn off for a follow-up of a change
         default: true
         type: boolean
+      fix_checks:
+        description: Fix the failed checks of the branch in ref; the job reads their log itself
+        default: false
+        type: boolean
       label:
         description: Short name to find the run by
         required: true
@@ -46,6 +50,7 @@ run-name: "Agent task: ${{ inputs.label }}"
 permissions:
   contents: read
   issues: read
+  actions: read
 
 defaults:
   run:
@@ -87,10 +92,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ISSUE: ${{ inputs.issue }}
           TASK: ${{ inputs.task }}
+          FIX_CHECKS: ${{ inputs.fix_checks }}
+          REF: ${{ inputs.ref }}
         run: |
           mkdir "${RUNNER_TEMP}/agent-task"
           if [ -n "$ISSUE" ]; then
             gh api "repos/${GITHUB_REPOSITORY}/issues/${ISSUE}" --jq '"# \(.title)\n\n\(.body // "")"' > "${RUNNER_TEMP}/task.md"
+          fi
+          if [ "$FIX_CHECKS" = "true" ]; then
+            failed="$(gh run list --workflow checks.yml --commit "$(git rev-parse HEAD)" \
+              --status failure --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+            test -n "$failed"
+            {
+              printf '# Fix the failing checks of %s\n\nThe end of their log:\n\n' "$REF"
+              gh run view "$failed" --log-failed | tail -n 300
+            } >> "${RUNNER_TEMP}/task.md"
           fi
           printf '\n%s\n' "$TASK" >> "${RUNNER_TEMP}/task.md"
           grep -q '[^[:space:]]' "${RUNNER_TEMP}/task.md"
@@ -113,7 +129,7 @@ jobs:
           BASH_DEFAULT_TIMEOUT_MS: "1800000"
           BASH_MAX_TIMEOUT_MS: "3600000"
           MODEL: ${{ inputs.model }}
-          TEST_FIRST: ${{ inputs.test_first }}
+          TEST_FIRST: ${{ inputs.test_first && !inputs.fix_checks }}
           EFFORT: ${{ inputs.effort }}
           REVIEW_EFFORT: ${{ inputs.review_effort }}
         run: script/agent-task "${RUNNER_TEMP}/task.md" "${RUNNER_TEMP}/agent-task"
