@@ -3,10 +3,12 @@
 
 use std::time::{Duration, Instant};
 
-use editor::{Editor, Inlay, MultiBufferOffset, SelectionEffects, ToOffset as _};
+use editor::hover_links::InlayHighlight;
+use editor::scroll::Autoscroll;
+use editor::{Editor, HighlightKey, Inlay, MultiBufferOffset, SelectionEffects, ToOffset as _};
 use gpui::{
-    AnyElement, App, Div, Entity, EntityId, Focusable as _, Global, KeyUpEvent, Modifiers,
-    ModifiersChangedEvent, PromptLevel, WeakEntity, Window, actions,
+    AnyElement, App, Div, Entity, EntityId, Focusable as _, Global, HighlightStyle, KeyUpEvent,
+    Modifiers, ModifiersChangedEvent, PromptLevel, WeakEntity, Window, actions,
 };
 use multi_buffer::Anchor;
 use project::InlayId;
@@ -61,6 +63,8 @@ struct LiveDictation {
     field: EntityId,
     editor: WeakEntity<Editor>,
     anchor: Anchor,
+    replace_start: Anchor,
+    replace_end: Anchor,
     session: u64,
     shown: String,
 }
@@ -74,7 +78,7 @@ struct LiveState {
 impl Global for LiveState {}
 
 fn inlay_id() -> InlayId {
-    InlayId::Hint(PROVISIONAL_INLAY_ID)
+    InlayId::Color(PROVISIONAL_INLAY_ID)
 }
 
 fn joined(fixed: &str, provisional: &str) -> String {
@@ -85,6 +89,14 @@ fn joined(fixed: &str, provisional: &str) -> String {
     } else {
         format!("{fixed} {provisional}")
     }
+}
+
+pub(crate) fn finish_for_send(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) -> bool {
+    if !is_dictating(editor.entity_id(), cx) {
+        return false;
+    }
+    finish(&editor.downgrade(), window, cx);
+    true
 }
 
 pub(crate) fn is_dictating(field: EntityId, cx: &App) -> bool {
@@ -104,26 +116,34 @@ fn begin_live(editor: &WeakEntity<Editor>, cx: &mut App) {
     let Some(entity) = editor.upgrade() else {
         return;
     };
-    let anchor = entity
-        .update(cx, |editor, cx| {
-            let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let display = editor.display_snapshot(cx);
-            let head = editor
-                .selections
-                .newest::<MultiBufferOffset>(&display)
-                .head();
-            snapshot.anchor_after(head)
-        })
-        .ok();
-    let Some(anchor) = anchor else {
-        return;
-    };
+    let (anchor, replace_start, replace_end) = entity.update(cx, |editor, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let display = editor.display_snapshot(cx);
+        let selection = editor.selections.newest::<MultiBufferOffset>(&display);
+        let fold_at_start = display
+            .folds_in_range(
+                selection.start..(selection.start + MultiBufferOffset(1)).min(snapshot.len()),
+            )
+            .any(|fold| fold.range.start.to_offset(&snapshot) == selection.start);
+        let anchor = if fold_at_start {
+            snapshot.anchor_before(selection.start)
+        } else {
+            snapshot.anchor_after(selection.start)
+        };
+        (
+            anchor,
+            snapshot.anchor_after(selection.start),
+            snapshot.anchor_before(selection.end),
+        )
+    });
     let live = cx.default_global::<LiveState>();
     live.next_session += 1;
     live.dictation = Some(LiveDictation {
         field: editor.entity_id(),
         editor: editor.clone(),
         anchor,
+        replace_start,
+        replace_end,
         session: live.next_session,
         shown: String::new(),
     });
@@ -139,28 +159,37 @@ fn session_is_current(cx: &App, session: u64) -> bool {
     })
 }
 
-fn live_editor(field: EntityId, cx: &App) -> Option<(u64, WeakEntity<Editor>, Anchor)> {
+fn live_editor(
+    field: EntityId,
+    cx: &App,
+) -> Option<(u64, WeakEntity<Editor>, Anchor, Anchor, Anchor)> {
     let live = cx.try_global::<LiveState>()?;
     let dictation = live.dictation.as_ref().filter(|d| d.field == field)?;
     Some((
         dictation.session,
         dictation.editor.clone(),
         dictation.anchor,
+        dictation.replace_start,
+        dictation.replace_end,
     ))
 }
 
 fn remove_live_inlay(editor: &mut Editor, cx: &mut Context<Editor>) {
     editor.splice_inlays(&[inlay_id()], Vec::new(), cx);
+    editor.highlight_inlays(
+        HighlightKey::Editor,
+        Vec::new(),
+        HighlightStyle::default(),
+        cx,
+    );
 }
 
 fn clear_live(field: EntityId, cx: &mut App) {
-    let Some((_, weak, _)) = live_editor(field, cx) else {
+    let Some((_, weak, _, _, _)) = live_editor(field, cx) else {
         return;
     };
     if let Some(editor) = weak.upgrade() {
-        editor
-            .update(cx, |editor, cx| remove_live_inlay(editor, cx))
-            .ok();
+        editor.update(cx, |editor, cx| remove_live_inlay(editor, cx));
     }
     let live = cx.default_global::<LiveState>();
     if live
@@ -202,51 +231,67 @@ fn sync_live(field: EntityId, cx: &mut App) {
         _ => return,
     };
     let words = joined(&fixed, &provisional);
-    let Some((session, weak, anchor)) = live_editor(field, cx) else {
+    let Some((session, weak, anchor, _, _)) = live_editor(field, cx) else {
         return;
     };
     let Some(editor) = weak.upgrade() else {
         return;
     };
-    editor
-        .update(cx, |editor, cx| {
-            let shown_so_far = cx.try_global::<LiveState>().and_then(|live| {
-                live.dictation
-                    .as_ref()
-                    .filter(|dictation| dictation.session == session)
-                    .map(|dictation| dictation.shown.clone())
-            });
-            let Some(shown_so_far) = shown_so_far else {
-                return;
-            };
-            let shown = if words.is_empty() {
-                String::new()
-            } else {
-                let at = anchor.to_offset(&editor.buffer().read(cx).snapshot(cx));
-                spaced(editor, at, at, &words, cx)
-            };
-            if shown == shown_so_far {
-                return;
-            }
-            if shown.is_empty() {
-                remove_live_inlay(editor, cx);
-            } else {
-                editor.splice_inlays(
-                    &[inlay_id()],
-                    vec![Inlay::plain_text(inlay_id(), anchor, shown.clone())],
-                    cx,
-                );
-            }
-            let live = cx.default_global::<LiveState>();
-            if let Some(dictation) = live
-                .dictation
-                .as_mut()
+    editor.update(cx, |editor, cx| {
+        let shown_so_far = cx.try_global::<LiveState>().and_then(|live| {
+            live.dictation
+                .as_ref()
                 .filter(|dictation| dictation.session == session)
-            {
-                dictation.shown = shown;
+                .map(|dictation| dictation.shown.clone())
+        });
+        let Some(shown_so_far) = shown_so_far else {
+            return;
+        };
+        let at = anchor.to_offset(&editor.buffer().read(cx).snapshot(cx));
+        let shown = if words.is_empty() {
+            String::new()
+        } else {
+            spaced(editor, at, at, &words, cx)
+        };
+        if shown == shown_so_far {
+            return;
+        }
+        if shown.is_empty() {
+            remove_live_inlay(editor, cx);
+        } else {
+            editor.splice_inlays(
+                &[inlay_id()],
+                vec![Inlay::plain_text(inlay_id(), anchor, shown.clone())],
+                cx,
+            );
+            editor.highlight_inlays(
+                HighlightKey::Editor,
+                vec![InlayHighlight {
+                    inlay: inlay_id(),
+                    inlay_position: anchor,
+                    range: 0..shown.len(),
+                }],
+                HighlightStyle {
+                    color: Some(cx.theme().colors().text_placeholder),
+                    ..HighlightStyle::default()
+                },
+                cx,
+            );
+            let display = editor.display_snapshot(cx);
+            let selection = editor.selections.newest::<MultiBufferOffset>(&display);
+            if selection.start == selection.end && selection.head() == at {
+                editor.request_autoscroll(Autoscroll::fit().for_anchor(anchor), cx);
             }
-        })
-        .ok();
+        }
+        let live = cx.default_global::<LiveState>();
+        if let Some(dictation) = live
+            .dictation
+            .as_mut()
+            .filter(|dictation| dictation.session == session)
+        {
+            dictation.shown = shown;
+        }
+    });
 }
 
 fn status(field: EntityId, cx: &App) -> Status {
@@ -260,7 +305,9 @@ fn finish(editor: &WeakEntity<Editor>, window: &mut Window, cx: &mut App) {
     let Some(text) = voice.update(cx, |voice, cx| voice.finish(field, cx)) else {
         return;
     };
-    let live = live_editor(field, cx).map(|(session, _, anchor)| (session, anchor));
+    let live = live_editor(field, cx).map(|(session, _, anchor, replace_start, replace_end)| {
+        (session, anchor, replace_start, replace_end)
+    });
     let editor = editor.clone();
     window
         .spawn(cx, async move |cx| {
@@ -268,7 +315,7 @@ fn finish(editor: &WeakEntity<Editor>, window: &mut Window, cx: &mut App) {
             let text = match text.await {
                 Ok(text) => text,
                 Err(_) => {
-                    if let Some((session, _)) = live {
+                    if let Some((session, ..)) = live {
                         editor
                             .update_in(cx, |editor, _, cx| {
                                 remove_live_inlay(editor, cx);
@@ -289,9 +336,19 @@ fn finish(editor: &WeakEntity<Editor>, window: &mut Window, cx: &mut App) {
             editor
                 .update_in(cx, |editor, window, cx| {
                     let placed = match live {
-                        Some((session, anchor)) if session_is_current(cx, session) => {
+                        Some((session, anchor, replace_start, replace_end))
+                            if session_is_current(cx, session) =>
+                        {
                             remove_live_inlay(editor, cx);
-                            insert_at_anchor(editor, &anchor, &text, window, cx);
+                            insert_at_range(
+                                editor,
+                                &anchor,
+                                &replace_start,
+                                &replace_end,
+                                &text,
+                                window,
+                                cx,
+                            );
                             let state = cx.default_global::<LiveState>();
                             if state
                                 .dictation
@@ -322,20 +379,36 @@ fn insert(editor: &mut Editor, text: &str, window: &mut Window, cx: &mut Context
     editor.insert(&inserted, window, cx);
 }
 
-fn insert_at_anchor(
+fn insert_at_range(
     editor: &mut Editor,
     anchor: &Anchor,
+    replace_start: &Anchor,
+    replace_end: &Anchor,
     text: &str,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
-    let at = anchor.to_offset(&editor.buffer().read(cx).snapshot(cx));
-    let inserted = spaced(editor, at, at, text, cx);
-    editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
-        selections.select_ranges([at..at])
-    });
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let start = replace_start.to_offset(&snapshot);
+    let end = replace_end.to_offset(&snapshot);
+    let at = anchor.to_offset(&snapshot);
+    let display = editor.display_snapshot(cx);
+    let selection = editor.selections.newest::<MultiBufferOffset>(&display);
+    let at_cursor = selection.start == selection.end && selection.head() == at;
+    let saved = editor.selections.disjoint_anchors().to_vec();
+    let inserted = spaced(editor, start, end, text, cx);
     editor.finalize_last_transaction(cx);
-    editor.insert(&inserted, window, cx);
+    editor.transact(window, cx, |editor, window, cx| {
+        editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
+            selections.select_ranges([start..end])
+        });
+        editor.insert(&inserted, window, cx);
+        if !at_cursor {
+            editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
+                selections.select_anchors(saved)
+            });
+        }
+    });
 }
 
 fn cancel(field: EntityId, cx: &mut App) {
@@ -411,6 +484,7 @@ fn watch(field: EntityId, window: &mut Window, cx: &mut App) {
                             return false;
                         }
                     }
+                    sync_live(field, cx);
                     // A window in the back may not be drawn at all.
                     if !window.is_window_active() {
                         return true;
@@ -421,7 +495,6 @@ fn watch(field: EntityId, window: &mut Window, cx: &mut App) {
                         cancel(field, cx);
                         return false;
                     }
-                    sync_live(field, cx);
                     window.refresh();
                     true
                 });
