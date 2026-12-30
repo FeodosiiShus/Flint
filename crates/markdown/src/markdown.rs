@@ -3303,7 +3303,7 @@ impl MarkdownElementBuilder {
         if let Some(background) = chip_background
             && !chip.is_empty()
         {
-            let mut expanded = chip.clone();
+            let mut expanded = chip;
             for padding in &self.pending_line.code_padding[padding_start..] {
                 if padding.rendered.end == expanded.start {
                     expanded.start = padding.rendered.start;

@@ -44,7 +44,7 @@ impl RenderedLine {
                 &wrapped_line_segments,
                 rendered_range.clone(),
                 |bounds, segment| {
-                    let has_code = segment.clone().any(|index| {
+                    let has_code = segment.any(|index| {
                         !self
                             .code_padding
                             .iter()
