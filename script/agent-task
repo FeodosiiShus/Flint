@@ -43,7 +43,7 @@ ask() {
     fi
     prompt="$(printf 'Stage: %s\n\nYou are one stage of a task that another agent gave out. Do only your stage. Do not commit, push, open a pull request or publish. Follow AGENTS.md otherwise.\n\n%s\n\nThe task:\n%s' "$1" "$2" "$(cat "$task")")"
     local call=(claude -p "$prompt" --model "$model" --effort "$effort" --dangerously-skip-permissions --output-format stream-json --verbose)
-    echo "=== $1"
+    echo "=== $1 (effort $effort)"
     # The service fails now and then, and the same call works a moment later.
     "${call[@]}" < /dev/null | jq --raw-output --unbuffered "$show" && return
     sleep "${RETRY_SECONDS:-30}"
