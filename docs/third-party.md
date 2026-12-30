@@ -6,6 +6,12 @@ The licenses of Rust dependencies are collected by [`cargo-about`](https://githu
 
 [FFmpeg](https://ffmpeg.org) is linked into the app under LGPL-2.1-or-later, without its GPL parts. The `ffmpeg-sys-next` crate downloads its source from GitHub and compiles it.
 
+Voice input uses [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) through the `transcribe-cpp` crates, licensed under MIT, Copyright (c) 2026 The transcribe.cpp authors. It contains [ggml](https://github.com/ggml-org/ggml), MIT, Copyright (c) 2023-2026 The ggml authors; the licenses of the other code it contains, miniz and Silero VAD among it, are in [its list](https://github.com/handy-computer/transcribe.cpp/blob/main/THIRD-PARTY-LICENSES.md).
+
+The speech model is not part of Flint. When you agree, Flint downloads [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) by NVIDIA, licensed under [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/), as [converted to GGUF with 8-bit weights](https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf) by the authors of transcribe.cpp. The weights were not retrained.
+
+`assets/icons/mic.svg` is the `mic` icon of [Lucide](https://lucide.dev), licensed under ISC.
+
 These files in `crates/grammars/src` come from the grammars they highlight, all licensed under MIT:
 
 | In Flint                                                                                                       | Source                                                  |

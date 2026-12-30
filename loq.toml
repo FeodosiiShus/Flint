@@ -48,7 +48,7 @@ max_lines = 8294
 
 [[rules]]
 path = "crates/agents_window/src/thread.rs"
-max_lines = 4875
+max_lines = 4852
 
 [[rules]]
 path = "crates/agents_window/src/thread/activity.rs"
@@ -164,7 +164,7 @@ max_lines = 1127
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/model_hub.rs"
-max_lines = 1096
+max_lines = 1068
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/model_picker.rs"
@@ -172,7 +172,7 @@ max_lines = 1558
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/timeline.rs"
-max_lines = 2268
+max_lines = 2256
 
 [[rules]]
 path = "crates/agents_window/src/usage.rs"
@@ -532,7 +532,7 @@ max_lines = 2174
 
 [[rules]]
 path = "crates/git_ui/src/git_panel.rs"
-max_lines = 5234
+max_lines = 5231
 
 [[rules]]
 path = "crates/git_ui/src/git_panel/workflow_tests.rs"
@@ -1036,7 +1036,7 @@ max_lines = 1463
 
 [[rules]]
 path = "crates/settings_content/src/workspace.rs"
-max_lines = 1184
+max_lines = 1183
 
 [[rules]]
 path = "crates/settings_json/src/settings_json.rs"
@@ -1044,7 +1044,7 @@ max_lines = 2928
 
 [[rules]]
 path = "crates/settings_ui/src/page_data.rs"
-max_lines = 9360
+max_lines = 9338
 
 [[rules]]
 path = "crates/settings_ui/src/settings_ui.rs"
