@@ -1361,6 +1361,8 @@ fn a_session_that_moves_up_the_list_does_not_scroll_it() {
         });
         window.draw();
         settle(&mut window);
+        click(&mut window.cx, "agent-project-show-more-/code/app");
+        settle(&mut window);
         let sidebar = window.sidebar();
         window
             .cx
