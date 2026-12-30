@@ -106,6 +106,23 @@ fn draw(tex: &str, is_display: bool, font_size: Pixels, color: Hsla, cx: &App) -
     })
 }
 
+#[cfg(test)]
+impl Markdown {
+    /// Each drawn formula: the pixels of its picture and the size it is painted in.
+    fn formula_pictures(&self, cx: &App) -> Vec<(Size<gpui::DevicePixels>, Size<Pixels>)> {
+        let Some(cache) = &self.formulas.0 else {
+            return Vec::new();
+        };
+        cache
+            .read(cx)
+            .drawn
+            .values()
+            .flatten()
+            .map(|drawn| (drawn.picture.size(0), drawn.size))
+            .collect()
+    }
+}
+
 impl MarkdownElement {
     fn formula(
         &self,
@@ -353,5 +370,36 @@ mod tests {
         let kept = (0..20).filter(|_| has_room(&mut kept_area, large)).count();
         assert_eq!(kept, 16);
         assert!(has_room(&mut kept_area, gpui::size(px(0.), px(0.))));
+    }
+
+    struct Answer(Entity<Markdown>);
+
+    impl Render for Answer {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            MarkdownElement::new(self.0.clone(), MarkdownStyle::default())
+        }
+    }
+
+    #[gpui::test]
+    fn a_formula_is_drawn_with_the_pixels_it_is_painted_with(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            settings::init(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        for scale_factor in [1., 2.] {
+            let source = "A fraction $\\frac{a}{b}$ and\n\n$$a_1 + a_2 = c$$";
+            let markdown = cx.new(|cx| Markdown::new_answer(source.into(), None, cx));
+            let shown = markdown.clone();
+            let (_, cx) = cx.add_window_view(|_, _| Answer(shown));
+            cx.simulate_scale_factor_change(scale_factor);
+            cx.run_until_parked();
+            let pictures = markdown.read_with(cx, |markdown, cx| markdown.formula_pictures(cx));
+            assert_eq!(pictures.len(), 2);
+            for (pixels, painted) in pictures {
+                let expected = painted.map(|length| (f32::from(length) * scale_factor).round());
+                let pixels = pixels.map(|length| length.0 as f32);
+                assert_eq!(pixels, expected, "at scale {scale_factor}");
+            }
+        }
     }
 }
