@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Runs one task through OpenCode in the repository of the current folder: a test that fails, the
+# Runs one task through Claude Code in the repository of the current folder: a test that fails, the
 # code that makes it pass, and a review, until the review passes or three reviews rejected it.
 # Every stage is a run of its own, so the review doesn't know what the writer thought.
 #
 # Usage: script/agent-task <task file> <work folder outside the repository>
+# ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN say where Claude Code sends its requests.
 # MODEL picks the model; TEST_FIRST=false skips the new test, for a follow-up of a change.
 # EFFORT is how long the model thinks while it writes, REVIEW_EFFORT while it reviews: the
 # review is the gate, so it thinks longest.
@@ -11,11 +12,26 @@ set -euo pipefail
 
 task="$1"
 export AGENT_TASK_WORK="$2"
-model="${MODEL:-opencode-go/muse-ember-1.1}"
+model="${MODEL:-muse-ember-1.1}"
 command="${AGENT_TASK_WORK}/test-command"
 log="${AGENT_TASK_WORK}/test.log"
 review="${AGENT_TASK_WORK}/review.md"
 base="$(git rev-parse HEAD)"
+
+# What the job log shows of a session: what the model says, the tools it calls, the start of
+# what they answer, and at the end how long it took and how many tokens.
+show='
+  def cut: .[0:600];
+  if .type == "assistant" then
+    .message.content[] | if .type == "text" then .text
+      elif .type == "tool_use" then "→ \(.name) \(.input | tojson | cut)" else empty end
+  elif .type == "user" then
+    .message.content | arrays | .[] | select(.type == "tool_result")
+      | .content | if type == "string" then . else map(.text? // "") | join("\n") end | cut
+  elif .type == "result" then
+    "\(.subtype) after \((.duration_ms // 0) / 1000 | floor)s, \(.usage // {} | tojson)",
+    (select(.is_error) | .result // empty)
+  else empty end'
 
 ask() {
     local prompt
@@ -24,16 +40,17 @@ ask() {
         effort="${REVIEW_EFFORT:-max}"
     fi
     prompt="$(printf 'Stage: %s\n\nYou are one stage of a task that another agent gave out. Do only your stage. Do not commit, push, open a pull request or publish. Follow AGENTS.md otherwise.\n\n%s\n\nThe task:\n%s' "$1" "$2" "$(cat "$task")")"
-    local call=(opencode run --auto --model "$model" --variant "$effort" "$prompt")
+    local call=(claude -p "$prompt" --model "$model" --effort "$effort" --dangerously-skip-permissions --output-format stream-json --verbose)
+    echo "=== $1"
     # The service fails now and then, and the same call works a moment later.
-    "${call[@]}" && return
+    "${call[@]}" < /dev/null | jq --raw-output --unbuffered "$show" && return
     sleep "${RETRY_SECONDS:-30}"
-    "${call[@]}"
+    "${call[@]}" < /dev/null | jq --raw-output --unbuffered "$show"
 }
 
 test_passes() {
     # The command comes from the model, which gets no key outside its own runs.
-    env -u OPENCODE_API_KEY bash "$command" > "$log" 2>&1
+    env -u ANTHROPIC_AUTH_TOKEN bash "$command" > "$log" 2>&1
 }
 
 commit() {

@@ -1,11 +1,11 @@
 ---
 name: delegate
-description: Give a coding task to a cheap OpenCode model on GitHub Actions and only plan and review. Use in a cloud session for every task that changes code, and when the user asks to orchestrate, to delegate, to hand a task or an issue to Muse or DeepSeek, or to save Claude or ChatGPT limits.
+description: Give a coding task to a cheap OpenCode Go model on GitHub Actions and only plan and review. Use in a cloud session for every task that changes code, and when the user asks to orchestrate, to delegate, to hand a task or an issue to Muse or DeepSeek, or to save Claude or ChatGPT limits.
 ---
 
 # Delegate a task
 
-You give out the task and check the result. The workflow "Agent task" does the rest on a runner with OpenCode: it writes a test that fails, then the code, then has a fresh run review it, and fixes what the review found, for up to three reviews (`script/agent-task`). Shipping stays with you: the `ship-change` skill applies.
+You give out the task and check the result. The workflow "Agent task" does the rest on a runner with Claude Code and a model of OpenCode Go: it writes a test that fails, then the code, then has a fresh run review it, and fixes what the review found, for up to three reviews (`script/agent-task`). Shipping stays with you: the `ship-change` skill applies.
 
 ## Hand out the task
 
@@ -20,11 +20,11 @@ Without an issue, write the task into a file and pass `-F 'inputs[task]=@<file>'
 
 ## Model and effort
 
-The defaults are `opencode-go/muse-ember-1.1`, `inputs[effort]=high` for writing and `inputs[review_effort]=max` for the review.
+The defaults are `muse-ember-1.1`, `inputs[effort]=high` for writing and `inputs[review_effort]=max` for the review.
 
 - A mechanical task, such as a rename or a doc change: `-f 'inputs[effort]=low'`.
 - A hard bug, or one the worker didn't solve: `-f 'inputs[effort]=max'`.
-- Muse didn't solve it at `max`: add `-f 'inputs[model]=opencode-go/deepseek-v4.1-flash'`. DeepSeek knows only `low`, `high` and `max`.
+- Muse didn't solve it at `max`: add `-f 'inputs[model]=deepseek-v4.1-flash'`. DeepSeek knows only `low`, `high` and `max`.
 
 ## Wait without spending tokens
 
