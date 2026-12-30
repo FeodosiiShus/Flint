@@ -1,6 +1,7 @@
 use git_ui_core::worktree_dialog::{NewWorktreeRequest, WorktreeBranch};
 use git_ui_core::worktree_service::RemoteBranchName;
 use gpui::{Role, TestAppContext, Toggled};
+use picker::PickerDelegate as _;
 use settings::{KeymapFile, KeymapFileLoadResult};
 
 use super::{AgentsTest, Fixture, git};
@@ -547,4 +548,53 @@ async fn the_fixed_choices_are_reached_with_the_arrow_keys(cx: &mut TestAppConte
         test.bounds("agent-new-worktree").is_none(),
         "Up and Enter choose Work in the folder"
     );
+}
+
+#[gpui::test]
+async fn searching_for_the_exact_branch_name_puts_it_first(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.publish("claude/animations-inputs");
+    fixture.fetch();
+    git(&fixture.app, &["branch", "mainland"]);
+    git(&fixture.app, &["checkout", "-b", "folder-branch"]);
+    let main_tree = fixture.root.join("trees/main-tree");
+    git(
+        &fixture.app,
+        &["worktree", "add", &path_text(&main_tree), "main"],
+    );
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+    bind_shipped_keymaps(&mut test);
+
+    open_checkout_menu(&mut test);
+    test.cx.simulate_input("main");
+    test.wait(
+        "the search has replaced the first five branches",
+        |this, cx| {
+            this.checkout_picker.as_ref().is_some_and(|picker| {
+                picker
+                    .read_with(cx, |picker, _| picker.delegate.selected_index())
+                    .is_ok_and(|selected| selected == 2)
+            })
+        },
+    )
+    .await;
+    test.draw();
+    let exact = test.expect_bounds("checkout-branch-main");
+    let prefixed = test.expect_bounds("checkout-branch-mainland");
+    let other = test.expect_bounds("checkout-branch-origin/claude/animations-inputs");
+    assert!(
+        exact.top() < prefixed.top(),
+        "the exact branch comes before a name starting with it: {exact:?} vs {prefixed:?}"
+    );
+    assert!(
+        prefixed.top() < other.top(),
+        "a name starting with the search comes before the other matches: {prefixed:?} vs {other:?}"
+    );
+    test.cx.simulate_keystrokes("enter");
+    test.cx.run_until_parked();
+    test.start().await;
+
+    let session = test.session();
+    assert_eq!(session.directory, main_tree);
+    assert_eq!(session.branch.as_deref(), Some("main"));
 }
