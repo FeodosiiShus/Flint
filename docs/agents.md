@@ -134,9 +134,9 @@ The files and pictures also work on the page where you start a session. `@` work
 
 ## Voice input
 
-Press the microphone in the message field or on the start page, speak once it says Listening, and press it again. The text appears at the cursor, and nothing is sent until you send it. It works the same with every agent. With the cursor in the field, `⇧⌘D` does the same: press it to start and again to stop, or hold it while you speak and let go. You can bind another key to `agents_window::ToggleDictation`. `Esc` drops the recording and keeps your draft; `Enter` ends it without sending.
+Press the microphone in the message field or on the start page, speak once it says Listening, and press it again. The words appear at the cursor while you speak, in grey; the last words may still change until you stop. Nothing is sent until you send it, and the shown words are not in your text until you stop: pressing the microphone again, letting go of the shortcut, or `Enter` keeps the final text without sending, and one `⌘Z` then removes the whole dictation. `Esc` removes everything dictated and leaves your draft as it was. The text before and after the cursor stays. It works the same with every agent. With the cursor in the field, `⌘D` does the same: press it to start and again to stop, or hold it while you speak and let go. `⇧⌘D` also works, as before. You can bind another key to `agents_window::ToggleDictation`. While a recording runs, predictive typing offers nothing.
 
-Speech is recognized on your Mac, in the language you speak, without a setting. The model knows 25 European languages, English and Ukrainian among them; see [the model's list](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3). The text appears when you stop, not while you speak. In a sentence that mixes languages, a term from the other one may be written in the sentence's alphabet.
+Speech is recognized on your Mac, in the language you speak, without a setting. The model knows 25 European languages, English and Ukrainian among them; see [the model's list](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3). In a sentence that mixes languages, a term from the other one may be written in the sentence's alphabet.
 
 The first time, Flint asks before it downloads the speech model (740 MB). After that voice input needs no network. Audio never leaves your Mac and is not kept. To delete the model, right-click the microphone.
 
@@ -315,7 +315,7 @@ A file larger than 8 MB is not opened.
 | `⌥1`–`⌥9`         | Pick an option of the open question anywhere |
 | `Esc` in a question | Return to the message field          |
 | `Esc`, `⌘.`       | Stop the agent                          |
-| `⇧⌘D`             | Start or stop voice input, or hold to speak |
+| `⌘D`               | Start or stop voice input, or hold to speak (`⇧⌘D` also works) |
 | `⇧⌘R`             | Review the changes                      |
 
 ## Agents in the terminal
