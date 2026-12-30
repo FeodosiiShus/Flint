@@ -127,6 +127,7 @@ members = [
     "crates/ui_prompt",
     "crates/util",
     "crates/util_macros",
+    "crates/voice_input",
     "crates/vim_mode_setting",
     "crates/watch",
     "crates/which_key",
@@ -277,6 +278,7 @@ ui_macros = { path = "crates/ui_macros" }
 ui_prompt = { path = "crates/ui_prompt" }
 util = { path = "crates/util" }
 util_macros = { path = "crates/util_macros" }
+voice_input = { path = "crates/voice_input" }
 vim_mode_setting = { path = "crates/vim_mode_setting" }
 watch = { path = "crates/watch" }
 which_key = { path = "crates/which_key" }
@@ -641,6 +643,7 @@ time = { version = "0.3", features = [
     "local-offset",
 ] }
 tokio = { version = "1" }
+transcribe-cpp = "=0.6.0"
 toml = "0.8"
 tree-sitter = "0.27.1"
 tracing = "0.1.40"

@@ -8,6 +8,7 @@ mod acp;
 mod adapter_install;
 mod checkout_watch;
 mod design;
+mod dictation;
 mod folder_changes;
 mod harness;
 mod history;
@@ -107,7 +108,6 @@ use thread_view::composer::{ComposerDraft, keyword_paint};
 use thread_view::model_picker::{ModelPickerDelegate, ModelsProblem, OnPick, model_button_label};
 use usage::{CommandRunner, SystemCommandRunner, UsageEnvironment, UsageMonitor, UsageSources};
 use worktree::{CheckoutChoice, FolderWorktreeFormBackend};
-
 actions!(
     agents_window,
     [
