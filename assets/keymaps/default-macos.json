@@ -1886,7 +1886,7 @@
     "use_key_equivalents": true,
     "bindings": {
       "cmd-.": "agents_window::StopTurn",
-      "cmd-d": "agents_window::ToggleDictation", // Also in specific-overrides-macos.json, to win over base keymaps that bind it in editors.
+      "cmd-d": "agents_window::ToggleDictation",
       "cmd-shift-d": "agents_window::ToggleDictation",
       "f2": "agents_window::RenameSelectedSession"
     }
