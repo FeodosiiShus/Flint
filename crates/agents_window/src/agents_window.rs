@@ -201,8 +201,8 @@ pub fn init(cx: &mut App) {
     let agent_processes = AgentProcesses::default();
     agent_processes.kill_on_quit(cx);
     cx.set_global(agent_processes);
-    // Reads what the window shows ahead of it.
     opening::prepare(cx);
+    thread_view::links::preview::init(cx);
     notifications::init(cx);
     typing::init(cx);
     // Deferred because an action dispatched in the agents window runs while

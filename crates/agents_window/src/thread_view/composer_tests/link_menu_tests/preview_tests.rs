@@ -46,7 +46,7 @@ fn serve(cx: &mut TestAppContext) -> Arc<Mutex<Vec<String>>> {
             Ok(response?)
         }
     });
-    cx.update(|cx| cx.set_global(PreviewClient(client)));
+    cx.update(|cx| cx.set_global(PreviewClient(Some(client))));
     asked
 }
 
@@ -170,7 +170,7 @@ fn serve_picture(length: usize, cx: &mut TestAppContext) {
             Ok(response?)
         }
     });
-    cx.update(|cx| cx.set_global(PreviewClient(client)));
+    cx.update(|cx| cx.set_global(PreviewClient(Some(client))));
 }
 
 #[gpui::test]

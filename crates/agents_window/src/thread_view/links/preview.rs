@@ -20,8 +20,10 @@ use workspace::{AppState, WorkspaceSettings};
 
 use crate::design;
 
-/// The client previews are fetched with. Tests put a fake one here.
-pub(crate) struct PreviewClient(pub(crate) Arc<dyn HttpClient>);
+/// The client previews are fetched with, made for the first one. Without this global, as in the
+/// tests of everything else, nothing is fetched. Tests of previews put a fake client here.
+#[derive(Default)]
+pub(crate) struct PreviewClient(pub(crate) Option<Arc<dyn HttpClient>>);
 
 impl Global for PreviewClient {}
 
@@ -42,8 +44,8 @@ pub(crate) struct Preview {
 /// The guarded client, unless the user goes through a proxy: that would be gone around, and a
 /// proxy itself would resolve names unchecked.
 fn client(cx: &mut App) -> Option<Arc<dyn HttpClient>> {
-    if let Some(client) = cx.try_global::<PreviewClient>() {
-        return Some(client.0.clone());
+    if let Some(client) = &cx.try_global::<PreviewClient>()?.0 {
+        return Some(client.clone());
     }
     if AppState::try_global(cx)?
         .client
@@ -54,8 +56,12 @@ fn client(cx: &mut App) -> Option<Arc<dyn HttpClient>> {
         return None;
     }
     let client: Arc<dyn HttpClient> = Arc::new(PublicOnlyClient::new("Flint").log_err()?);
-    cx.set_global(PreviewClient(client.clone()));
+    cx.set_global(PreviewClient(Some(client.clone())));
     Some(client)
+}
+
+pub(crate) fn init(cx: &mut App) {
+    cx.set_global(PreviewClient::default());
 }
 
 impl Preview {
