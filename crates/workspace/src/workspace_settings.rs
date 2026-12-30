@@ -13,6 +13,7 @@ use settings::{CommandAliasTarget, SettingsStore};
 pub struct WorkspaceSettings {
     pub agents_window_notifications: bool,
     pub agents_window_predictive_typing: bool,
+    pub agents_window_link_preview: bool,
     pub active_pane_modifiers: ActivePanelModifiers,
     pub bottom_dock_layout: settings::BottomDockLayout,
     pub pane_split_direction_horizontal: settings::PaneSplitDirectionHorizontal,
@@ -197,6 +198,7 @@ impl Settings for WorkspaceSettings {
             use_system_prompts: workspace.use_system_prompts.unwrap(),
             agents_window_notifications: workspace.agents_window_notifications.unwrap(),
             agents_window_predictive_typing: workspace.agents_window_predictive_typing.unwrap(),
+            agents_window_link_preview: workspace.agents_window_link_preview.unwrap(),
             accessible_mode: workspace.accessible_mode.unwrap(),
             command_aliases: workspace.command_aliases.clone(),
             max_tabs: workspace.max_tabs,

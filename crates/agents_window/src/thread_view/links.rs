@@ -17,6 +17,10 @@ use url::Url;
 use util::{ResultExt as _, paths::PathWithPosition};
 use workspace::{AppState, OpenResult, system_open};
 
+pub(crate) mod preview;
+
+use preview::Preview;
+
 use super::timeline::Timeline;
 use crate::open_in_editor;
 
@@ -106,12 +110,13 @@ impl LinkMenu {
     /// its view once it is done with.
     pub(crate) fn new<T: 'static>(
         url: String,
+        preview: Option<Entity<Preview>>,
         close: fn(&mut T),
         window: &mut Window,
         cx: &mut Context<T>,
     ) -> Self {
         let previous_focus = window.focused(cx);
-        let menu = ContextMenu::build(window, cx, |menu, _, _| link_entries(menu, url.into()));
+        let menu = menu_with_preview(url.into(), preview.clone(), window, cx);
         menu.update(cx, |menu, cx| {
             menu.select_first(&menu::SelectFirst, window, cx)
         });
@@ -123,6 +128,9 @@ impl LinkMenu {
                     && let Some(previous_focus) = &previous_focus
                 {
                     window.focus(previous_focus, cx);
+                }
+                if let Some(preview) = &preview {
+                    preview.update(cx, |preview, cx| preview.forget(cx));
                 }
                 close(this);
                 cx.notify();
@@ -137,6 +145,36 @@ impl LinkMenu {
     }
 }
 
+/// The entries of a link, under what it leads to where that is known or being fetched.
+fn menu_with_preview(
+    url: SharedString,
+    preview: Option<Entity<Preview>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ContextMenu> {
+    let Some(preview) = preview else {
+        return ContextMenu::build(window, cx, |menu, _, _| link_entries(menu, url));
+    };
+    let shown = preview.clone();
+    let menu = ContextMenu::build_persistent(window, cx, move |menu, _, cx| {
+        let shown = shown.clone();
+        let menu = menu.when(!shown.read(cx).is_missing(), |menu| {
+            menu.fixed_width(px(250.).into())
+                .custom_row(move |_, cx| shown.read(cx).render())
+                .separator()
+        });
+        link_entries(menu, url.clone())
+    });
+    menu.update(cx, |_, cx| {
+        cx.observe_in(&preview, window, |menu, _, window, cx| {
+            menu.rebuild(window, cx);
+            menu.select_first(&menu::SelectFirst, window, cx);
+        })
+        .detach();
+    });
+    menu
+}
+
 impl Timeline {
     pub(super) fn ask_about_link(
         &mut self,
@@ -145,7 +183,8 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) {
         let close = |timeline: &mut Self| timeline.link_menu = None;
-        self.link_menu = Some(LinkMenu::new(url, close, window, cx));
+        let preview = Preview::start(&url, cx);
+        self.link_menu = Some(LinkMenu::new(url, preview, close, window, cx));
         cx.notify();
     }
 }

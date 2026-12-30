@@ -927,8 +927,6 @@ impl VsCodeSettings {
 
     fn workspace_settings_content(&self) -> WorkspaceSettingsContent {
         WorkspaceSettingsContent {
-            agents_window_notifications: None,
-            agents_window_predictive_typing: None,
             active_pane_modifiers: self.active_pane_modifiers(),
             accessible_mode: None,
             text_rendering_mode: None,
@@ -998,6 +996,7 @@ impl VsCodeSettings {
             focus_follows_mouse: None,
             tool_window_bars: None,
             tool_window_headers: None,
+            ..Default::default()
         }
     }
 

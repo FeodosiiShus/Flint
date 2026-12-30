@@ -6,6 +6,7 @@ use super::{view_tests::opened_editor, *};
 
 mod field_tests;
 mod html_page_tests;
+mod preview_tests;
 
 const DOCS: &str = "https://example.com/docs";
 

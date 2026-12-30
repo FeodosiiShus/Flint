@@ -202,6 +202,7 @@ pub fn init(cx: &mut App) {
     agent_processes.kill_on_quit(cx);
     cx.set_global(agent_processes);
     opening::prepare(cx);
+    thread_view::links::preview::init(cx);
     notifications::init(cx);
     typing::init(cx);
     html_view::init(cx);
@@ -211,9 +212,8 @@ pub fn init(cx: &mut App) {
         let code_window = active_code_window(cx);
         cx.defer(move |cx| open_agents_window(Vec::new(), code_window, cx))
     });
-    // Reached when no view on the focus path handles the toggle, as when
-    // nothing in the agents window has focus. Re-opening the agents window
-    // from there would leave the user stuck in it.
+    // Reached when no view on the focus path handles the toggle, as when nothing in the agents
+    // window has focus. Re-opening the agents window from there would leave the user stuck in it.
     cx.on_action(|_: &ToggleAgentsWindow, cx| {
         let active_window = cx.active_window();
         cx.defer(move |cx| toggle_agents_window(active_window, cx))

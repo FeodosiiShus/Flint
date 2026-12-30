@@ -174,7 +174,13 @@ impl FieldLinks {
         };
         match links::link_target(target, &root) {
             Some(LinkTarget::Web(url)) if links::is_web_page(&url) => {
-                self.menu = Some(LinkMenu::new(url, |links| links.menu = None, window, cx));
+                self.menu = Some(LinkMenu::new(
+                    url,
+                    None,
+                    |links| links.menu = None,
+                    window,
+                    cx,
+                ));
                 cx.notify();
             }
             Some(_) | None => links::open(target, &root, window, cx),
