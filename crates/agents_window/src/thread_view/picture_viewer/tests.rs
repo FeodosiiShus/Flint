@@ -1,3 +1,4 @@
+mod diagrams;
 mod picture_faults_tests;
 mod zoom;
 

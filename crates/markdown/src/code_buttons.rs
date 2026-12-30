@@ -1,11 +1,12 @@
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{AnyElement, ClipboardItem, ElementId, Entity};
+use gpui::{AnyElement, App, ClipboardItem, ElementId, Entity};
 use ui::{CopyButton, IconButton, Tooltip, prelude::*};
 use util::ResultExt;
 
-use crate::{Markdown, MarkdownElement};
+use crate::{Markdown, MarkdownElement, MarkdownElementBuilder, ParsedMarkdown, parser};
 
 /// A button of the view's own for a code block, given where the block starts and the Markdown from
 /// the line it starts on.
@@ -36,7 +37,85 @@ impl MarkdownElement {
     }
 }
 
-pub(crate) fn render_wrap_code_block_button(
+impl MarkdownElement {
+    /// What a code block has beside its code: the buttons at its top right, and the note that
+    /// says why a diagram is shown as code.
+    pub(crate) fn push_code_block_buttons(
+        &self,
+        builder: &mut MarkdownElementBuilder,
+        parsed_markdown: &ParsedMarkdown,
+        range: &Range<usize>,
+        (copy_button_visibility, wrap_button_visibility): (
+            CopyButtonVisibility,
+            WrapButtonVisibility,
+        ),
+        cx: &App,
+    ) {
+        let content_range =
+            parser::extract_code_block_content_range(&parsed_markdown.source()[range.clone()]);
+        let content_range = content_range.start + range.start..content_range.end + range.start;
+        let code = parsed_markdown.source()[content_range].to_string();
+        let note = self.diagram_note(&code, range.start, cx);
+
+        let own_button = self.code_block_button.as_ref().and_then(|own| {
+            let source = parsed_markdown.source();
+            // From the start of its line, with what a quote puts there.
+            let line = source[..range.start].rfind('\n');
+            own(range.start, &source[line.map_or(0, |end| end + 1)..], cx)
+        });
+        if copy_button_visibility != CopyButtonVisibility::Hidden
+            || wrap_button_visibility != WrapButtonVisibility::Hidden
+            || own_button.is_some()
+        {
+            let any_hover = copy_button_visibility == CopyButtonVisibility::VisibleOnHover
+                || wrap_button_visibility == WrapButtonVisibility::VisibleOnHover;
+            let any_always = copy_button_visibility == CopyButtonVisibility::AlwaysVisible
+                || wrap_button_visibility == WrapButtonVisibility::AlwaysVisible;
+            let use_hover = any_hover && !any_always;
+            let toggle = self.source_toggle(range.start, cx);
+            builder.modify_current_div(|element| {
+                let button_row = h_flex()
+                    .gap(px(2.))
+                    .absolute()
+                    .rounded(ui::GLASS_RADIUS_SMALL)
+                    .bg(cx.theme().colors().elevated_surface_background)
+                    .top(px(6.))
+                    .right(px(6.))
+                    .when(use_hover, |this| this.visible_on_hover("code_block"))
+                    .children(toggle)
+                    .when(
+                        wrap_button_visibility != WrapButtonVisibility::Hidden,
+                        |this| {
+                            let is_wrapped =
+                                self.markdown.read(cx).is_code_block_wrapped(range.start);
+                            this.child(render_wrap_code_block_button(
+                                range.start,
+                                is_wrapped,
+                                self.markdown.clone(),
+                            ))
+                        },
+                    )
+                    .children(own_button)
+                    .when(
+                        copy_button_visibility != CopyButtonVisibility::Hidden,
+                        |this| {
+                            this.child(render_copy_code_block_button(
+                                range.end,
+                                code,
+                                self.markdown.clone(),
+                            ))
+                        },
+                    );
+                element.child(button_row)
+            });
+        }
+        if let Some(note) = note {
+            builder.modify_current_div(|element| element.child(note));
+        }
+    }
+}
+
+fn render_wrap_code_block_button(
     id: usize,
     is_wrapped: bool,
     markdown: Entity<Markdown>,

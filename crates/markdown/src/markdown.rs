@@ -13,6 +13,8 @@ mod code_block_fold;
 mod code_buttons;
 mod code_chips;
 mod conversation;
+mod diagram;
+pub use diagram::OpenDiagram;
 mod heading;
 pub mod html;
 mod image_fallback;
@@ -70,10 +72,8 @@ use theme::SyntaxTheme;
 use ui::{Checkbox, ScrollAxes, Scrollbars, WithScrollbar, prelude::*};
 use util::ResultExt;
 
-use crate::code_buttons::{
-    CodeBlockButton, render_code_block_fold_row, render_copy_code_block_button,
-    render_wrap_code_block_button,
-};
+use crate::code_buttons::{CodeBlockButton, render_code_block_fold_row};
+use crate::diagram::{DiagramBlock, Diagrams};
 use crate::heading::{apply_heading_style, heading_level_index, heading_level_style};
 use crate::parser::CodeBlockKind;
 pub use code_buttons::{CopyButtonVisibility, WrapButtonVisibility};
@@ -138,6 +138,7 @@ pub struct Markdown {
     fallback_code_block_language: Option<LanguageName>,
     options: MarkdownOptions,
     copied_code_blocks: HashSet<ElementId>,
+    diagrams: Diagrams,
     wrapped_code_blocks: HashSet<usize>,
     expanded_code_blocks: HashSet<usize>,
     code_block_scroll_handles: BTreeMap<usize, ScrollHandle>,
@@ -352,6 +353,7 @@ impl Markdown {
             fallback_code_block_language,
             options,
             copied_code_blocks: HashSet::default(),
+            diagrams: Diagrams::default(),
             wrapped_code_blocks: HashSet::default(),
             expanded_code_blocks: HashSet::default(),
             code_block_scroll_handles: BTreeMap::default(),
@@ -1267,6 +1269,7 @@ pub struct MarkdownElement {
     on_source_click: Option<SourceClickCallback>,
     on_checkbox_toggle: Option<CheckboxToggleCallback>,
     image_resolver: Option<Box<dyn Fn(&str, &App) -> Option<ImageSource>>>,
+    open_diagram: Option<OpenDiagram>,
     autoscroll: AutoscrollBehavior,
     #[cfg(test)]
     reading_inline_code_padding_override: Option<SharedString>,
@@ -1291,6 +1294,7 @@ impl MarkdownElement {
             on_source_click: None,
             on_checkbox_toggle: None,
             image_resolver: None,
+            open_diagram: None,
             autoscroll: AutoscrollBehavior::Propagate,
             #[cfg(test)]
             reading_inline_code_padding_override: None,
@@ -2254,6 +2258,7 @@ impl Element for MarkdownElement {
         let mut current_img_block_range: Option<Range<usize>> = None;
         let mut handled_html_block = false;
         let mut rendered_metadata_block = false;
+        let mut drawn_diagram = false;
         for (index, (range, event)) in parsed_markdown.events.iter().enumerate() {
             // Skip alt text for images that rendered
             if let Some(current_img_block_range) = &current_img_block_range
@@ -2274,6 +2279,11 @@ impl Element for MarkdownElement {
                 if matches!(event, MarkdownEvent::End(MarkdownTagEnd::MetadataBlock(_))) {
                     rendered_metadata_block = false;
                 }
+                continue;
+            }
+
+            if drawn_diagram {
+                drawn_diagram = !matches!(event, MarkdownEvent::End(MarkdownTagEnd::CodeBlock));
                 continue;
             }
 
@@ -2352,6 +2362,14 @@ impl Element for MarkdownElement {
                         MarkdownTag::CodeBlock { kind, metadata } => {
                             builder.remaining_folded_code_block_lines = None;
                             builder.code_block_fold_state = None;
+                            if let DiagramBlock::Drawn(diagram) =
+                                self.diagram_block(range, kind, metadata, window, cx)
+                            {
+                                builder.push_div(diagram, range, markdown_end);
+                                builder.pop_div();
+                                drawn_diagram = true;
+                                continue;
+                            }
                             let language = parsed_markdown.code_block_language(kind);
 
                             let is_indented = matches!(kind, CodeBlockKind::Indented);
@@ -2726,79 +2744,14 @@ impl Element for MarkdownElement {
                             wrap_button_visibility,
                             ..
                         } = &self.code_block_renderer
-                            && (*copy_button_visibility != CopyButtonVisibility::Hidden
-                                || *wrap_button_visibility != WrapButtonVisibility::Hidden)
                         {
-                            let copy_button_visibility = *copy_button_visibility;
-                            let wrap_button_visibility = *wrap_button_visibility;
-                            builder.modify_current_div(|el| {
-                                let content_range = parser::extract_code_block_content_range(
-                                    &parsed_markdown.source()[range.clone()],
-                                );
-                                let content_range = content_range.start + range.start
-                                    ..content_range.end + range.start;
-
-                                let code = parsed_markdown.source()[content_range].to_string();
-
-                                let any_hover = copy_button_visibility
-                                    == CopyButtonVisibility::VisibleOnHover
-                                    || wrap_button_visibility
-                                        == WrapButtonVisibility::VisibleOnHover;
-                                let any_always = copy_button_visibility
-                                    == CopyButtonVisibility::AlwaysVisible
-                                    || wrap_button_visibility
-                                        == WrapButtonVisibility::AlwaysVisible;
-                                let use_hover = any_hover && !any_always;
-                                let own_button = self.code_block_button.as_ref().and_then(|own| {
-                                    let source = parsed_markdown.source();
-                                    // From the start of its line, with what a quote puts there.
-                                    let line = source[..range.start].rfind('\n');
-                                    own(range.start, &source[line.map_or(0, |end| end + 1)..], cx)
-                                });
-
-                                let button_row = h_flex()
-                                    .gap(px(2.))
-                                    .absolute()
-                                    .rounded(ui::GLASS_RADIUS_SMALL)
-                                    .bg(cx.theme().colors().elevated_surface_background)
-                                    .when_else(
-                                        use_hover,
-                                        |this| {
-                                            this.top(px(6.))
-                                                .right(px(6.))
-                                                .visible_on_hover("code_block")
-                                        },
-                                        |this| this.top(px(6.)).right(px(6.)),
-                                    )
-                                    .when(
-                                        wrap_button_visibility != WrapButtonVisibility::Hidden,
-                                        |this| {
-                                            let is_wrapped = self
-                                                .markdown
-                                                .read(cx)
-                                                .is_code_block_wrapped(range.start);
-
-                                            this.child(render_wrap_code_block_button(
-                                                range.start,
-                                                is_wrapped,
-                                                self.markdown.clone(),
-                                            ))
-                                        },
-                                    )
-                                    .children(own_button)
-                                    .when(
-                                        copy_button_visibility != CopyButtonVisibility::Hidden,
-                                        |this| {
-                                            this.child(render_copy_code_block_button(
-                                                range.end,
-                                                code,
-                                                self.markdown.clone(),
-                                            ))
-                                        },
-                                    );
-
-                                el.child(button_row)
-                            });
+                            self.push_code_block_buttons(
+                                &mut builder,
+                                &parsed_markdown,
+                                range,
+                                (*copy_button_visibility, *wrap_button_visibility),
+                                cx,
+                            );
                         }
 
                         builder.remaining_folded_code_block_lines = None;

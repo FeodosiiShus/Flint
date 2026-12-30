@@ -6,6 +6,7 @@
 )]
 
 mod activity;
+mod agent_text;
 pub(super) use activity::activity_line;
 use std::{
     cell::{Cell, RefCell},
@@ -22,7 +23,7 @@ use gpui::{
     Point, SharedString, StyledText, Subscription, Task, WeakEntity, Window, list, point, px,
     relative,
 };
-use markdown::{Markdown, MarkdownElement, MarkdownStyle};
+use markdown::{Markdown, MarkdownStyle};
 use theme::ActiveTheme as _;
 use ui::{
     GLASS_RADIUS_LARGE, GLASS_RADIUS_XSMALL, ScrollableHandle, WithScrollbar as _, prelude::*,
@@ -36,9 +37,9 @@ use super::{
     child_session_view::{OpenedSubagent, SubagentClocks},
     code_blocks::{copy_button, copyable},
     composer::keyword_paint::{self, KeywordShimmer},
-    file_cards::{self, html_pages},
+    file_cards,
     format::format_duration,
-    links::{self, LinkMenu, NamedFiles},
+    links::{LinkMenu, NamedFiles},
     named,
     permission_prompts::{PermissionPrompts, is_in_transcript},
     pictures::render_pictures,
@@ -51,7 +52,7 @@ use crate::{
     RetrySession, design,
     harness::Harness,
     shell_environment,
-    text_style::{AgentText, StyledAgentText as _, answer_element, markdown_style},
+    text_style::{AgentText, StyledAgentText as _, markdown_style},
     thread::{
         AgentFile, AgentThread, NoticeKind, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus,
         ToolEntry,
@@ -923,35 +924,6 @@ impl Timeline {
         };
         texts.retain(|markdown| markdown.read(cx).is_parsing());
         texts
-    }
-
-    fn agent_markdown(
-        &self,
-        markdown: &Entity<Markdown>,
-        style: &MarkdownStyle,
-        cx: &App,
-    ) -> MarkdownElement {
-        let timeline = self.this.clone();
-        let directory = self.thread.read(cx).working_directory().to_path_buf();
-        let named_files = self.named_files.clone();
-        let named_from = directory.clone();
-        let clicked_markdown = markdown.clone();
-        html_pages::with_page_buttons(answer_element(markdown.clone(), style.clone()))
-            .on_url_click(move |url, window, cx| {
-                if let Some(slug) = links::heading_slug(&url) {
-                    let markdown = clicked_markdown.clone();
-                    window.defer(cx, move |_, cx| {
-                        markdown.update(cx, |markdown, cx| {
-                            markdown.scroll_to_heading_when_parsed(slug, cx);
-                        });
-                    });
-                } else {
-                    links::follow(&url, &directory, &timeline, window, cx)
-                }
-            })
-            .on_code_span_link(move |code, cx| {
-                NamedFiles::link(&named_files, code, &named_from, cx)
-            })
     }
 
     pub(super) fn card_text(&self, card: EntryKey, part: CardPart, cx: &App) -> Option<AnyElement> {

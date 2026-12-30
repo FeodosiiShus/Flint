@@ -70,6 +70,7 @@ members = [
     "crates/markdown_preview",
     "crates/media_viewer",
     "crates/menu",
+    "crates/mermaid_render",
     "crates/merge_diff",
     "crates/migrator",
     "crates/multi_buffer",
@@ -224,6 +225,7 @@ markdown_preview = { path = "crates/markdown_preview" }
 media_viewer = { path = "crates/media_viewer" }
 menu = { path = "crates/menu" }
 merge_diff = { path = "crates/merge_diff" }
+mermaid_render = { path = "crates/mermaid_render" }
 migrator = { path = "crates/migrator" }
 multi_buffer = { path = "crates/multi_buffer" }
 net = { path = "crates/net" }
@@ -587,6 +589,7 @@ quote = "1.0.9"
 rand = "0.9"
 raw-window-handle = "0.6"
 rayon = "1.8"
+merman = { version = "=0.14.0", default-features = false }
 regex = "1.5"
 # WARNING: If you change this, you must also publish a new version of zed-reqwest to crates.io
 reqwest = { git = "https://github.com/zed-industries/reqwest.git", rev = "33bc764aa15ff7b200bf7c93bd96e24878d53e14", default-features = false, features = [
@@ -626,6 +629,7 @@ slotmap = "1.0.6"
 smallvec = { version = "1.6", features = ["union", "const_new"] }
 smol = "2.0"
 sqlformat = "0.2"
+stacker = "0.1"
 stacksafe = "1.0"
 streaming-iterator = "0.1"
 strsim = "0.11"
@@ -820,6 +824,35 @@ codegen-units = 1
 
 [profile.release.package]
 zed = { codegen-units = 16 }
+# Size before speed for Mermaid: a diagram still takes a few milliseconds.
+dugong = { opt-level = "z" }
+dugong-graphlib = { opt-level = "z" }
+manatee = { opt-level = "z" }
+merman = { opt-level = "z" }
+merman-analysis = { opt-level = "z" }
+merman-ascii = { opt-level = "z" }
+merman-ascii-core = { opt-level = "z" }
+merman-ascii-graph = { opt-level = "z" }
+merman-ascii-sequence = { opt-level = "z" }
+merman-ascii-structured = { opt-level = "z" }
+merman-core = { opt-level = "z" }
+merman-core-flow = { opt-level = "z" }
+merman-core-graph = { opt-level = "z" }
+merman-core-preprocess = { opt-level = "z" }
+merman-core-sequence = { opt-level = "z" }
+merman-core-structured = { opt-level = "z" }
+merman-editor-core = { opt-level = "z" }
+merman-markup = { opt-level = "z" }
+merman-model = { opt-level = "z" }
+merman-render = { opt-level = "z" }
+merman-render-charts = { opt-level = "z" }
+merman-render-core = { opt-level = "z" }
+merman-render-flow = { opt-level = "z" }
+merman-render-graph = { opt-level = "z" }
+merman-render-sequence = { opt-level = "z" }
+merman-render-structured = { opt-level = "z" }
+merman-theme-contract = { opt-level = "z" }
+merman-unicode-linebreak = { opt-level = "z" }
 
 [profile.release-fast]
 inherits = "release"

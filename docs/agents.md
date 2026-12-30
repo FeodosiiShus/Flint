@@ -246,6 +246,12 @@ Text in your messages, commands and output can be selected and copied with the m
 
 `⌘F` finds text where the keyboard is: in the conversation, or in the changes panel where it searches the changes you see. `Enter` or `⌘G` goes to the next match, `⇧Enter` or `⇧⌘G` to the previous one, and `Esc` closes the bar. Elsewhere `⌘F` still searches the sessions. What you type or paste after a click on the conversation goes to the message field.
 
+### Diagrams
+
+A ```` ```mermaid ```` block of the agent, in an answer, a thought, a plan or a subagent, is drawn as a diagram in the colours and the font of your theme. Flint draws flowcharts, sequence, class, state, ER, gantt, pie, mindmap, timeline, git graph, user journey, quadrant and XY charts; other kinds stay code. It is as wide as it needs and never wider than the conversation. While the agent is still writing the block you see its source, and the diagram takes its place once the block is closed. Point at a diagram to copy its source or to switch between the diagram and the source. Click it to see it large, with the same zoom and keys as a picture. Copying an answer as Markdown gives the source, and `⌘F` shows the source of a diagram that has a match. A closed block in your own message is drawn too.
+
+Limits: a source over 32 KB, a diagram that takes too long and one with a mistake stay code, with a short note. Diagrams are drawn on your Mac: nothing is loaded from the network or from files, links in them don't open, and pictures inside a diagram are left out. A diagram can't change its colours or font with an `init` directive. Not every feature of Mermaid looks exactly as on mermaid.live.
+
 ### Files from the agent
 
 A file that the agent hands over shows below its answer or step. A picture, including an SVG, shows as it is and a video as its first frame, several of them side by side; point at one for its name and size. Anything else is a line with an icon, its name and its size. This covers files the agent's tools send, such as Claude Code's file sending, and pictures, videos, sound, documents and archives that an answer links to or names by path. Links to source files stay plain links.
