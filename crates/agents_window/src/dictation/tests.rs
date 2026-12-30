@@ -833,7 +833,7 @@ fn marked_rows(
                         .line(editor::display_map::DisplayRow(*row))
                         .contains(marker)
                 })
-                .last();
+                .next_back();
             (
                 editor.scroll_position(cx).y,
                 editor.visible_line_count().unwrap_or_default(),
@@ -875,7 +875,7 @@ async fn the_newest_words_scroll_into_view_in_both_fields(cx: &mut TestAppContex
         cx.run_until_parked();
         draw(&mut cx);
         cx.run_until_parked();
-        let (top, _, last) = marked_rows(&dictation, &mut cx, "finish");
+        let (top, visible_grown, last) = marked_rows(&dictation, &mut cx, "finish");
         let last =
             last.unwrap_or_else(|| panic!("newest words drawn, conversation={conversation}"));
         assert!(
@@ -887,9 +887,9 @@ async fn the_newest_words_scroll_into_view_in_both_fields(cx: &mut TestAppContex
             "the field scrolled: top {top} was {top_before}, conversation={conversation}"
         );
         assert!(
-            last as f64 >= top && (last as f64) < top + visible,
+            last as f64 >= top && (last as f64) < top + visible_grown,
             "the last row {last} is visible between {top} and {}, conversation={conversation}",
-            top + visible
+            top + visible_grown
         );
         click("voice-input", &mut cx);
         let expected = if conversation {
@@ -902,13 +902,13 @@ async fn the_newest_words_scroll_into_view_in_both_fields(cx: &mut TestAppContex
             expected,
             "conversation={conversation}"
         );
-        let (top, _, last) = marked_rows(&dictation, &mut cx, "finish");
+        let (top, visible_after, last) = marked_rows(&dictation, &mut cx, "finish");
         let last =
             last.unwrap_or_else(|| panic!("inserted words drawn, conversation={conversation}"));
         assert!(
-            last as f64 >= top && (last as f64) < top + visible,
+            last as f64 >= top && (last as f64) < top + visible_after,
             "inserted last row {last} is in view between {top} and {}, conversation={conversation}",
-            top + visible
+            top + visible_after
         );
     }
 }
