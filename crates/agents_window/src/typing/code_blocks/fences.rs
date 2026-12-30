@@ -139,7 +139,12 @@ pub(super) fn blocks(text: &str) -> Vec<(String, Range<usize>)> {
     let mut blocks = Vec::new();
     let mut open: Option<Block> = None;
     let mut take = |block: &Block, end: usize| {
-        let language = block.fence.info.split_whitespace().next().unwrap_or_default();
+        let language = block
+            .fence
+            .info
+            .split_whitespace()
+            .next()
+            .unwrap_or_default();
         let start = lines.range(block.opening + 1).start;
         if start < end {
             blocks.push((language.to_string(), start..end));

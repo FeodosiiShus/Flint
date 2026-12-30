@@ -5,9 +5,9 @@
 //! grow the field, or end up in what is sent or copied.
 
 pub(crate) mod code_blocks;
-pub(crate) mod links;
 mod engine;
 mod field;
+pub(crate) mod links;
 mod spelling;
 
 pub(crate) use engine::{init, learn};
