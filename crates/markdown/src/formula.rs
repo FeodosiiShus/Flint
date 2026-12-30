@@ -59,6 +59,8 @@ struct Drawn {
 #[derive(Clone)]
 struct Raster {
     picture: Arc<RenderImage>,
+    /// The pixels asked for. A very wide picture is drawn with fewer.
+    asked: Size<DevicePixels>,
     painted: Size<Pixels>,
 }
 
@@ -70,7 +72,7 @@ impl Drawn {
             DevicePixels((f32::from(length) * scale * device_scale).round().max(1.) as i32)
         });
         if let Some(raster) = self.raster.borrow().as_ref()
-            && raster.picture.size(0) == pixels
+            && raster.asked == pixels
         {
             return Some(raster.clone());
         }
@@ -80,6 +82,7 @@ impl Drawn {
             .log_err()?;
         let raster = Raster {
             picture,
+            asked: pixels,
             painted: pixels.map(|length| px(length.0 as f32 / device_scale)),
         };
         if let Some(old) = self.raster.replace(Some(raster.clone())) {
@@ -462,5 +465,26 @@ mod tests {
                 assert_eq!(pixels, expected, "at scale {scale_factor}");
             }
         }
+
+        // Wider than gpui draws a picture, so it has fewer pixels than were asked for.
+        let source = "$$\\rule{400em}{10em}$$";
+        let markdown = cx.new(|cx| Markdown::new_answer(source.into(), None, cx));
+        cx.run_until_parked();
+        let shown = markdown.clone();
+        let (_, cx) = cx.add_window_view(|_, _| Answer(shown));
+        cx.simulate_scale_factor_change(2.);
+        cx.run_until_parked();
+        let picture = |cx: &mut gpui::VisualTestContext| {
+            markdown.read_with(cx, |markdown, cx| {
+                let cache = markdown.formulas.0.as_ref().expect("a formula was drawn");
+                let drawn = cache.read(cx).drawn.values().flatten().next();
+                let raster = drawn.and_then(|drawn| drawn.raster.borrow().clone());
+                raster.expect("it was painted").picture
+            })
+        };
+        let first = picture(cx);
+        markdown.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(Arc::ptr_eq(&first, &picture(cx)), "it was drawn again");
     }
 }
