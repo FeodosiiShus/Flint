@@ -84,7 +84,7 @@ markdown_preview.workspace = true
 media_viewer.workspace = true
 menu.workspace = true
 migrator.workspace = true
-mimalloc = { version = "0.1", optional = true }
+mimalloc = { version = "3.7", optional = true }
 node_runtime.workspace = true
 outline.workspace = true
 parking_lot.workspace = true
