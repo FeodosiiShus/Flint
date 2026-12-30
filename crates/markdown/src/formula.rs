@@ -365,7 +365,9 @@ impl RenderedLine {
             let Some(room) = room else {
                 continue;
             };
-            let Some(Raster { picture, painted }) = formula.drawn.raster(formula.scale, window, cx)
+            let Some(Raster {
+                picture, painted, ..
+            }) = formula.drawn.raster(formula.scale, window, cx)
             else {
                 continue;
             };
