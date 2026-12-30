@@ -444,6 +444,7 @@ mod refused;
 mod thumbnails;
 
 mod drops;
+pub(crate) mod markers;
 pub(crate) use drops::accept_file_drops;
 pub(in crate::thread_view) use thumbnails::sent_images;
 use thumbnails::thumbnail;

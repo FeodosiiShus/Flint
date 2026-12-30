@@ -1,13 +1,16 @@
 //! What one prompt field offers: asked for after every change, painted behind the cursor,
 //! taken or dismissed with actions.
 
-use std::cell::Cell;
+use std::{cell::Cell, path::PathBuf};
 
-use editor::{Addon, Editor, EditorEvent, MultiBufferOffset, SelectionEffects};
+use editor::{
+    Addon, Editor, EditorEvent, MultiBufferOffset, SelectionEffects, ToOffset as _,
+    display_map::ToDisplayPoint,
+};
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, ContentMask, Context, Entity,
-    EntityInputHandler as _, Focusable as _, KeyContext, Pixels, Subscription, Task, TextAlign,
-    TextRun, WeakEntity, Window, canvas, point,
+    EntityInputHandler as _, Focusable as _, Font, KeyContext, Pixels, Subscription, Task,
+    TextAlign, TextRun, WeakEntity, Window, canvas, point,
 };
 use predictive_text::{Suggestion, SuggestionKind};
 use ui::prelude::*;
@@ -72,17 +75,41 @@ impl Addon for PredictionAddon {
 /// `editor` as a prompt field that offers what is typed next. While a list of `completion` is
 /// open over it, the list gets the keys.
 pub(crate) fn field<T: Completes>(owner: &T, cx: &App) -> AnyElement {
-    let editor = owner.completion_editor();
-    let covered = owner.completion().suggestions.is_some();
-    let root = owner.completion_root(cx);
-    let text = text_field(editor, AgentText::Message, cx);
+    field_with(
+        owner.completion_editor(),
+        owner.completion().suggestions.is_some(),
+        owner.completion_root(cx),
+        AgentText::Message,
+        cx,
+    )
+}
+
+pub(crate) fn field_for_editor(
+    editor: &Entity<Editor>,
+    root: Option<PathBuf>,
+    text: AgentText,
+    cx: &App,
+) -> AnyElement {
+    field_with(editor, false, root, text, cx)
+}
+
+fn field_with(
+    editor: &Entity<Editor>,
+    covered: bool,
+    root: Option<PathBuf>,
+    text: AgentText,
+    cx: &App,
+) -> AnyElement {
+    let field_text = text_field(editor, text, cx);
+    let reserved = reserved_height(editor, cx);
     let menu = links::menu(editor, cx);
     let clicked = editor.clone();
     let editor = editor.clone();
     div()
         .relative()
+        .pb(reserved)
         .capture_any_mouse_down(move |event, window, cx| links::click(&clicked, event, window, cx))
-        .child(text)
+        .child(field_text)
         .children(menu)
         // Painted after the field, when the field knows where its cursor is.
         .child(
@@ -93,13 +120,28 @@ pub(crate) fn field<T: Completes>(owner: &T, cx: &App) -> AnyElement {
                     links::attach(&editor, root.clone(), window, cx);
                     let prediction = attach(&editor, window, cx);
                     prediction.read(cx).covered.set(covered);
-                    paint(&prediction, &editor, window, cx);
+                    paint(&prediction, &editor, window, cx, text);
                 },
             )
             .absolute()
             .size_full(),
         )
         .into_any_element()
+}
+
+fn reserved_height(editor: &Entity<Editor>, cx: &App) -> Pixels {
+    let Some(addon) = editor.read(cx).addon::<PredictionAddon>() else {
+        return px(0.);
+    };
+    addon
+        .0
+        .read(cx)
+        .painted_lines
+        .iter()
+        .map(|segment| {
+            (segment.origin.y + segment.line_height - segment.bounds.bottom()).max(px(0.))
+        })
+        .fold(px(0.), |most, height| most.max(height))
 }
 
 fn attach(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) -> Entity<Prediction> {
@@ -373,52 +415,154 @@ fn paint(
     editor: &Entity<Editor>,
     window: &mut Window,
     cx: &mut App,
+    agent_text: AgentText,
 ) {
     let shown = shown_text(prediction, editor, window, cx);
+    let style = agent_text.text_style(cx.theme().colors().text_placeholder, cx);
+    let font_size = style.font_size.to_pixels(window.rem_size());
+    let font = style.font();
     let origin = shown
         .as_ref()
-        .and_then(|_| cursor_origin(editor, window, cx));
-    let Some((text, (origin, line_height, bounds))) = shown.zip(origin) else {
+        .and_then(|_| cursor_origin(editor, window, cx, &font, font_size));
+    let Some((text, (origin, continuation_x, line_height, bounds))) = shown.zip(origin) else {
         prediction.update(cx, |prediction, _| {
             prediction.painted = None;
             prediction.painted_lines.clear();
         });
         return;
     };
-    let style = AgentText::Message.text_style(cx.theme().colors().text_placeholder, cx);
-    let font_size = style.font_size.to_pixels(window.rem_size());
-    let run = TextRun {
-        len: text.len(),
-        font: style.font(),
-        color: style.color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
+    let measure = |candidate: &str| {
+        let run = TextRun {
+            len: candidate.len(),
+            font: font.clone(),
+            color: style.color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window
+            .text_system()
+            .shape_line(candidate.to_owned().into(), font_size, &[run], None)
+            .width
     };
-    let line = window
-        .text_system()
-        .shape_line(text.clone().into(), font_size, &[run], None);
-    let width = line.width;
-    prediction.update(cx, |prediction, _| {
-        prediction.painted = Some(text.clone());
-        prediction.painted_lines = vec![PaintedSegment {
-            text,
-            origin,
-            width,
+    let first_width = (bounds.right() - origin.x).max(px(0.));
+    let rest_width = (bounds.right() - continuation_x).max(px(0.));
+    let segments = wrapped_segments(&text, first_width, rest_width, &measure);
+    let painted = segments
+        .iter()
+        .enumerate()
+        .map(|(index, (segment, width))| PaintedSegment {
+            text: segment.clone(),
+            origin: point(
+                if index == 0 { origin.x } else { continuation_x },
+                origin.y + line_height * (index as f32),
+            ),
+            width: *width,
             line_height,
             bounds,
-        }];
+        })
+        .collect::<Vec<_>>();
+    prediction.update(cx, |prediction, _| {
+        prediction.painted = Some(text.clone());
+        prediction.painted_lines = painted;
     });
+    let bottom = (origin.y + line_height * (segments.len() as f32)).max(bounds.bottom());
+    let mask = Bounds::new(
+        bounds.origin,
+        gpui::size(bounds.size.width, bottom - bounds.top()),
+    );
     window.with_content_mask(
         Some(ContentMask {
-            bounds,
+            bounds: mask,
             ..Default::default()
         }),
         |window| {
-            line.paint(origin, line_height, TextAlign::Left, None, window, cx)
-                .log_err();
+            for (index, (segment, _)) in segments.iter().enumerate() {
+                if segment.is_empty() {
+                    continue;
+                }
+                let run = TextRun {
+                    len: segment.len(),
+                    font: font.clone(),
+                    color: style.color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line = window.text_system().shape_line(
+                    segment.clone().into(),
+                    font_size,
+                    &[run],
+                    None,
+                );
+                let at = point(
+                    if index == 0 { origin.x } else { continuation_x },
+                    origin.y + line_height * (index as f32),
+                );
+                line.paint(at, line_height, TextAlign::Left, None, window, cx)
+                    .log_err();
+            }
         },
     );
+}
+
+fn wrapped_segments(
+    text: &str,
+    first_width: Pixels,
+    rest_width: Pixels,
+    measure: &dyn Fn(&str) -> Pixels,
+) -> Vec<(String, Pixels)> {
+    let mut segments = Vec::new();
+    let mut remaining = text;
+    let mut width = first_width;
+    while !remaining.is_empty() {
+        let total = measure(remaining);
+        if total <= width {
+            segments.push((remaining.to_owned(), total));
+            break;
+        }
+        let fit = fit_prefix(remaining, width, measure);
+        if fit == 0 {
+            if width < rest_width {
+                segments.push((String::new(), px(0.)));
+                width = rest_width;
+                continue;
+            }
+            let fit = remaining.chars().next().map_or(0, char::len_utf8);
+            let piece = &remaining[..fit];
+            segments.push((piece.to_owned(), measure(piece)));
+            remaining = &remaining[fit..];
+            width = rest_width;
+            continue;
+        }
+        let cut = match remaining[..fit].rfind(' ') {
+            Some(space) if space > 0 => space + 1,
+            _ => fit,
+        };
+        segments.push((remaining[..cut].to_owned(), measure(&remaining[..cut])));
+        remaining = &remaining[cut..];
+        width = rest_width;
+    }
+    segments
+}
+
+fn fit_prefix(text: &str, width: Pixels, measure: &dyn Fn(&str) -> Pixels) -> usize {
+    let boundaries = text
+        .char_indices()
+        .map(|(index, _)| index)
+        .chain(std::iter::once(text.len()))
+        .collect::<Vec<_>>();
+    let mut low = 0;
+    let mut high = boundaries.len() - 1;
+    while low < high {
+        let mid = (low + high + 1) / 2;
+        if measure(&text[..boundaries[mid]]) <= width {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    boundaries[low]
 }
 
 fn shown_text(
@@ -452,15 +596,57 @@ fn cursor_origin(
     editor: &Entity<Editor>,
     window: &mut Window,
     cx: &mut App,
-) -> Option<(gpui::Point<Pixels>, Pixels, Bounds<Pixels>)> {
+    font: &Font,
+    font_size: Pixels,
+) -> Option<(gpui::Point<Pixels>, Pixels, Pixels, Bounds<Pixels>)> {
     editor.update(cx, |editor, cx| {
         let metrics = editor.last_text_metrics()?;
         let bounds = *editor.last_bounds()?;
         let snapshot = editor.snapshot(window, cx);
         let cursor = editor.selections.newest_anchor().head();
         let offset = editor.to_pixel_point(cursor, &snapshot, window, cx)?;
-        let origin = metrics.content_origin + offset - point(metrics.scroll_x, px(0.));
-        Some((origin, metrics.line_height, bounds))
+        let buffer_snapshot = snapshot.buffer_snapshot();
+        let cursor_offset = cursor.to_offset(buffer_snapshot).0;
+        let cursor_row = cursor.to_display_point(&snapshot).row();
+        let text = editor.text(cx);
+        let mut hidden = px(0.);
+        for fold in snapshot.folds_in_range(MultiBufferOffset(0)..MultiBufferOffset(cursor_offset))
+        {
+            if !crate::thread_view::attachments::markers::is_image_placeholder(&fold.placeholder) {
+                continue;
+            }
+            if fold.range.start.to_display_point(&snapshot).row() != cursor_row {
+                continue;
+            }
+            let range_start = fold.range.start.to_offset(buffer_snapshot).0;
+            let range_end = fold.range.end.to_offset(buffer_snapshot).0;
+            if range_end > cursor_offset
+                || text
+                    .get(range_start..range_end)
+                    .is_some_and(|folded| folded.contains('\n'))
+                || text
+                    .get(range_end..cursor_offset)
+                    .is_some_and(|between| between.contains('\n'))
+            {
+                continue;
+            }
+            let placeholder = fold.placeholder.collapsed_text.as_deref().unwrap_or("⋯");
+            let run = TextRun {
+                len: placeholder.len(),
+                font: font.clone(),
+                color: gpui::transparent_black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            hidden += window
+                .text_system()
+                .shape_line(placeholder.to_owned().into(), font_size, &[run], None)
+                .width;
+        }
+        let start = metrics.content_origin - point(metrics.scroll_x, px(0.));
+        let origin = start + offset - point(hidden, px(0.));
+        Some((origin, start.x, metrics.line_height, bounds))
     })
 }
 
