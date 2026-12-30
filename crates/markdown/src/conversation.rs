@@ -31,6 +31,35 @@ impl Markdown {
     }
 }
 
+impl Markdown {
+    /// The selection as Markdown, without what [`source_to_parse`] added to the source.
+    pub(crate) fn markdown_for_selection(&self, selection: Range<usize>) -> String {
+        let parsed = &self.parsed_markdown;
+        if self.options.conversation && parsed.source() != self.source() {
+            let written = as_written(self.source(), parsed.source(), selection.clone());
+            if let Some(written) = written {
+                return written.to_string();
+            }
+        }
+        parsed.rebalanced_markdown_for_selection(selection)
+    }
+}
+
+/// The part of `written` that `range` of `parsed` came from. `parsed` has nothing but line breaks
+/// and backslashes more.
+fn as_written<'a>(written: &'a str, parsed: &str, range: Range<usize>) -> Option<&'a str> {
+    let position = |parsed_position: usize| {
+        let written = written.as_bytes();
+        parsed
+            .bytes()
+            .take(parsed_position)
+            .fold(0, |position, byte| {
+                position + usize::from(written.get(position) == Some(&byte))
+            })
+    };
+    written.get(position(range.start)..position(range.end))
+}
+
 impl MarkdownElement {
     /// Draws `text` as a link if it is the bare path of a file that exists.
     pub(crate) fn push_named_file(
@@ -321,6 +350,15 @@ mod tests {
             assert_eq!(source_to_parse(source, false), parsed, "{source:?}");
         }
         assert_eq!(source_to_parse("```rust", true), "```rust");
+    }
+
+    #[test]
+    fn a_selection_is_copied_as_it_was_written() {
+        for written in ["see ```\ncode\n```", "```\n```"] {
+            let parsed = source_to_parse(written, false);
+            assert_ne!(parsed, written);
+            assert_eq!(as_written(written, &parsed, 0..parsed.len()), Some(written));
+        }
     }
 
     #[test]

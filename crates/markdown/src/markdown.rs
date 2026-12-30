@@ -709,9 +709,7 @@ impl Markdown {
         if self.selection.end <= self.selection.start {
             return;
         }
-        let text = self
-            .parsed_markdown
-            .rebalanced_markdown_for_selection(self.selection.start..self.selection.end);
+        let text = self.markdown_for_selection(self.selection.start..self.selection.end);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
@@ -723,8 +721,7 @@ impl Markdown {
         let range = self.selection.start..self.selection.end;
         if range.end > range.start {
             self.context_menu_selected_markdown = Some(SharedString::new(
-                self.parsed_markdown
-                    .rebalanced_markdown_for_selection(range.clone()),
+                self.markdown_for_selection(range.clone()),
             ));
             self.context_menu_selected_text = rendered_text
                 .map(|text| text.text_for_range(range))
