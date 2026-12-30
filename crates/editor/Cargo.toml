@@ -26,6 +26,7 @@ test-support = [
     "tree-sitter-rust",
     "tree-sitter-typescript",
     "tree-sitter-html",
+    "arborium-ruby",
     "proptest",
     "unindent",
 ]
@@ -86,6 +87,7 @@ tree-sitter-html = { workspace = true, optional = true }
 tree-sitter-rust = { workspace = true, optional = true }
 tree-sitter-typescript = { workspace = true, optional = true }
 tree-sitter-python = { workspace = true, optional = true }
+arborium-ruby = { workspace = true, optional = true }
 ztracing.workspace = true
 unicode-segmentation.workspace = true
 unicode-script.workspace = true
@@ -120,6 +122,7 @@ settings = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 text = { workspace = true, features = ["test-support"] }
 theme = { workspace = true, features = ["test-support"] }
+arborium-ruby.workspace = true
 tree-sitter-c.workspace = true
 tree-sitter-go.workspace = true
 tree-sitter-html.workspace = true

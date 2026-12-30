@@ -3347,6 +3347,7 @@ version = "0.1.0"
 dependencies = [
  "aho-corasick",
  "anyhow",
+ "arborium-ruby",
  "assets",
  "base64 0.23.1",
  "breadcrumbs",

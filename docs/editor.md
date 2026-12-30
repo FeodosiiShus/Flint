@@ -97,6 +97,8 @@ Flint remembers the filters, the scope and the popup's size. If a symbol has one
 
 `⌥F7` in the editor opens all usages in a tab right away.
 
+`⇧F6` renames the symbol at the caret in place. If the new name isn't valid in the language, or the language server refuses it, Flint says so, nothing changes, and the field stays open with what you typed. Correct the name or press `Escape`.
+
 ## Completion
 
 Each suggestion starts with a letter for its kind, such as a function, a field or a module, in the colour your theme gives that kind. `"completion_menu_item_kind": "off"` hides the letters.
