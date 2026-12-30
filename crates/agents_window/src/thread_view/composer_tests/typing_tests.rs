@@ -586,10 +586,8 @@ async fn selecting_all_with_a_picture_in_the_middle_and_typing_keeps_it_once(
     assert_eq!(composer_text(&view, cx), "[Image #1] new");
     draw(cx);
     assert_bounds(cx, "attached-image-1");
-    let displayed = cx.update(|_, cx| {
-        view.composer
-            .update(cx, |editor, cx| editor.display_text(cx))
-    });
+    let composer = view.read_with(cx, |view, _| view.composer.clone());
+    let displayed = cx.update(|_, cx| composer.update(cx, |editor, cx| editor.display_text(cx)));
     assert!(
         !displayed.contains("[Image #1]"),
         "the marker is shown in the field: {displayed:?}"
