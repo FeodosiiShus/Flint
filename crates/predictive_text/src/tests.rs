@@ -370,3 +370,58 @@ fn measures_latency_and_heap() {
         + predictor.model.web.heap_bytes();
     println!("heap: {:.1} MB", heap as f64 / 1e6);
 }
+
+/// Goes through the real `NSSpellChecker`, whose first answer can take longer
+/// than the checker waits.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_system_spell_checker_answers_from_several_threads() {
+    use std::time::{Duration, Instant};
+
+    let spell = crate::system_spell_checker().expect("macOS has a spelling service");
+    let timed = |question: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        let answered = question();
+        let elapsed = start.elapsed();
+        println!("answered {answered} after {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+        answered
+    };
+    let eventually = |question: &dyn Fn() -> bool| {
+        (0..50).any(|_| {
+            let answered = timed(question);
+            if !answered {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            answered
+        })
+    };
+    let corrects = || spell.correction("I will recieve", "recieve").as_deref() == Some("receive");
+
+    assert!(eventually(&corrects), "no correction of a misspelled word");
+    // The runner of CI has no completions in any language, so what a Mac in
+    // use offers is not asserted: only that asking returns in time.
+    timed(&|| !spell.completions("Please implem", "implem").is_empty());
+    assert_eq!(spell.correction("I will receive", "receive"), None);
+    // The word's range is counted in UTF-16 units, which the emoji takes two of.
+    for (line, word) in [
+        ("перевір 🚀 будь ласка recieve", "recieve"),
+        ("🚀 перевір", "перевір"),
+        ("recieve", "recieve"),
+        ("", ""),
+    ] {
+        timed(&|| spell.correction(line, word).is_some());
+        timed(&|| !spell.completions(line, word).is_empty());
+    }
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                for _ in 0..10 {
+                    let spell = &spell;
+                    assert_eq!(spell.correction("I will receive", "receive"), None);
+                    spell.completions("Please implem", "implem");
+                }
+            });
+        }
+    });
+}
