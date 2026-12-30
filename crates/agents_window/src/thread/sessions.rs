@@ -934,11 +934,7 @@ impl AgentThread {
                                     })?;
                                     if current.as_deref() == Some(model.as_ref()) {
                                         set_up_this.update(cx, |this, cx| {
-                                            this.fail_if_start_model_unapplied(
-                                                cx,
-                                                &session_id,
-                                                model.as_ref(),
-                                            );
+                                            this.fail_if_start_model_unapplied(cx, &session_id);
                                         })?;
                                     } else if current.is_some()
                                         && !Self::wait_for_picked_model(
@@ -949,11 +945,7 @@ impl AgentThread {
                                         .await
                                     {
                                         set_up_this.update(cx, |this, cx| {
-                                            this.fail_if_start_model_unapplied(
-                                                cx,
-                                                &session_id,
-                                                model.as_ref(),
-                                            );
+                                            this.fail_if_start_model_unapplied(cx, &session_id);
                                         })?;
                                     }
                                     model_is_missing.set(false);
@@ -1077,12 +1069,8 @@ impl AgentThread {
         &mut self,
         cx: &mut Context<Self>,
         session_id: &Option<schema::SessionId>,
-        model: &str,
     ) {
-        if self.session_id == *session_id
-            && self.loading.is_some()
-            && self.startup_model.as_deref() == Some(model)
-        {
+        if self.session_id == *session_id && self.loading.is_some() {
             self.fail(model_not_set_text(self).into(), cx);
         }
     }
