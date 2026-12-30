@@ -635,18 +635,20 @@ impl PathWithPosition {
         // in the future seems unlikely.
         static SUFFIX_RE: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(ROW_COL_CAPTURE_REGEX).unwrap());
-        match SUFFIX_RE
-            .captures(maybe_file_name_with_row_col)
-            .map(|caps| caps.extract())
-        {
-            Some((_, [file_name, maybe_row, maybe_column])) => {
+        match SUFFIX_RE.captures(maybe_file_name_with_row_col) {
+            Some(captures) => {
+                let (_, [file_name, maybe_row, maybe_column]) = captures.extract();
+                // In "a (1) (2)" the match starts after the first parenthesis.
+                let match_start = captures.get(0).map_or(0, |found| found.start());
                 let row = maybe_row.parse::<u32>().ok();
                 let column = maybe_column.parse::<u32>().ok();
 
                 let file_name_start = trimmed
                     .rfind(maybe_file_name_with_row_col)
                     .unwrap_or_default();
-                let path_without_suffix = &trimmed[..file_name_start + file_name.len()];
+                let path_without_suffix = trimmed
+                    .get(..file_name_start + match_start + file_name.len())
+                    .unwrap_or(trimmed);
 
                 Self {
                     path: Path::new(path_without_suffix).to_path_buf(),
@@ -1510,12 +1512,25 @@ mod tests {
 
     #[test]
     fn test_parse_str_treats_paren_suffix_as_position() {
-        // This documents the behavior that causes the folder-drop bug: a name ending in
-        // `(N)` is parsed as `name ` + row N. The fix lives in `derive_paths_with_position`,
-        // which restores the original path when it exists on disk (file or directory).
-        let parsed = PathWithPosition::parse_str("/root/Test (3)");
-        assert_eq!(parsed.path, PathBuf::from("/root/Test "));
-        assert_eq!(parsed.row, Some(3));
+        // With two pairs of parentheses the last `(N)` is the position and everything
+        // before it stays in the path. This is the behavior `derive_paths_with_position`
+        // builds on when restoring an existing path whose name ends in `(N)`.
+        for (input, path, row) in [
+            ("/root/Test (3)", "/root/Test ", 3),
+            ("Документ (1) (2)", "Документ (1) ", 2),
+            ("docs/Звіт (1) (2)", "docs/Звіт (1) ", 2),
+            ("Document (1) (2)", "Document (1) ", 2),
+            ("яя(a(5)", "яя(a", 5),
+            ("отчёт (1)", "отчёт ", 1),
+            ("отчёт (копия).rs:12", "отчёт (копия).rs", 12),
+        ] {
+            let parsed = PathWithPosition::parse_str(input);
+            assert_eq!(
+                (parsed.path, parsed.row, parsed.column),
+                (PathBuf::from(path), Some(row), None),
+                "{input}"
+            );
+        }
     }
 
     fn rel_path_entry(path: &'static str, is_file: bool) -> (&'static RelPath, bool) {
@@ -2295,96 +2310,25 @@ mod tests {
     fn path_with_position_parse_posix_path() {
         // Test POSIX filename edge cases
         // Read more at https://en.wikipedia.org/wiki/Filename
-        assert_eq!(
-            PathWithPosition::parse_str("test_file"),
-            PathWithPosition {
-                path: PathBuf::from("test_file"),
-                row: None,
-                column: None
-            }
-        );
-
-        assert_eq!(
-            PathWithPosition::parse_str("a:bc:.zip:1"),
-            PathWithPosition {
-                path: PathBuf::from("a:bc:.zip"),
-                row: Some(1),
-                column: None
-            }
-        );
-
-        assert_eq!(
-            PathWithPosition::parse_str("one.second.zip:1"),
-            PathWithPosition {
-                path: PathBuf::from("one.second.zip"),
-                row: Some(1),
-                column: None
-            }
-        );
-
-        // Trim off trailing `:`s for otherwise valid input.
-        assert_eq!(
-            PathWithPosition::parse_str("test_file:10:1:"),
-            PathWithPosition {
-                path: PathBuf::from("test_file"),
-                row: Some(10),
-                column: Some(1)
-            }
-        );
-
-        assert_eq!(
-            PathWithPosition::parse_str("test_file.rs:"),
-            PathWithPosition {
-                path: PathBuf::from("test_file.rs"),
-                row: None,
-                column: None
-            }
-        );
-
-        assert_eq!(
-            PathWithPosition::parse_str("test_file.rs:1:"),
-            PathWithPosition {
-                path: PathBuf::from("test_file.rs"),
-                row: Some(1),
-                column: None
-            }
-        );
-
-        assert_eq!(
-            PathWithPosition::parse_str("ab\ncd"),
-            PathWithPosition {
-                path: PathBuf::from("ab\ncd"),
-                row: None,
-                column: None
-            }
-        );
-
-        assert_eq!(
-            PathWithPosition::parse_str("👋\nab"),
-            PathWithPosition {
-                path: PathBuf::from("👋\nab"),
-                row: None,
-                column: None
-            }
-        );
-
-        assert_eq!(
-            PathWithPosition::parse_str("Types.hs:(617,9)-(670,28):"),
-            PathWithPosition {
-                path: PathBuf::from("Types.hs"),
-                row: Some(617),
-                column: Some(9),
-            }
-        );
-
-        assert_eq!(
-            PathWithPosition::parse_str("main (1).log"),
-            PathWithPosition {
-                path: PathBuf::from("main (1).log"),
-                row: None,
-                column: None
-            }
-        );
+        for (input, path, row, column) in [
+            ("test_file", "test_file", None, None),
+            ("a:bc:.zip:1", "a:bc:.zip", Some(1), None),
+            ("one.second.zip:1", "one.second.zip", Some(1), None),
+            // Trim off trailing `:`s for otherwise valid input.
+            ("test_file:10:1:", "test_file", Some(10), Some(1)),
+            ("test_file.rs:", "test_file.rs", None, None),
+            ("test_file.rs:1:", "test_file.rs", Some(1), None),
+            ("ab\ncd", "ab\ncd", None, None),
+            ("👋\nab", "👋\nab", None, None),
+            ("Types.hs:(617,9)-(670,28):", "Types.hs", Some(617), Some(9)),
+            ("main (1).log", "main (1).log", None, None),
+        ] {
+            let path = PathBuf::from(path);
+            assert_eq!(
+                PathWithPosition::parse_str(input),
+                PathWithPosition { path, row, column }
+            );
+        }
     }
 
     #[perf]
