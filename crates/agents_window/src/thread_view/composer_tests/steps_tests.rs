@@ -756,6 +756,41 @@ async fn an_opened_command_is_not_said_again_above_its_output(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn a_wrapped_multi_line_command_keeps_its_command_section_when_opened(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    cx.run_until_parked();
+    let raw = "bash -c 'echo \"a\"\nrm -rf \"build dir\"'";
+    let mut command = tool_entry(
+        "cmd",
+        raw,
+        ToolKind::Execute,
+        ToolCallStatus::Completed,
+        None,
+        Some(json!({"command": raw})),
+        None,
+    );
+    command.output = Some("done".into());
+    push_entries(
+        &view,
+        cx,
+        vec![
+            ThreadEntry::Tool(command),
+            read_tool(0, ToolCallStatus::Completed),
+        ],
+    );
+    click_at(cx, "thread-steps-0");
+    click_at(cx, "thread-tool-header-0");
+    draw(cx);
+
+    assert_bounds(cx, "tool-command");
+}
+
+#[gpui::test]
 async fn one_folded_step_says_what_it_was_about_once_opened(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));
