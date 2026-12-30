@@ -129,6 +129,16 @@ When Claude Code or Codex stops because a limit is used up, the conversation say
 
 The files and pictures also work on the page where you start a session. `@` works there too, and `/` (and `$` for Codex) lists the commands that agent last reported for the chosen folder. Until a session of it has run in that folder since you started Flint, there is no list. `^` needs a running agent.
 
+## Voice input
+
+Press the microphone in the message field or on the start page, speak, and press it again. The text appears at the cursor, and nothing is sent until you send it. It works the same with every agent. With the cursor in the field, `⇧⌘D` does the same: press it to start and again to stop, or hold it while you speak and let go. You can bind another key to `agents_window::ToggleDictation`. `Esc` drops the recording and keeps your draft; `Enter` ends it without sending.
+
+Speech is recognized on your Mac, in the language you speak, without a setting. The model knows 25 European languages, English and Ukrainian among them; see [the model's list](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3). The text appears when you stop, not while you speak. In a sentence that mixes languages, a term from the other one may be written in the sentence's alphabet.
+
+The first time, Flint asks before it downloads the speech model (740 MB). After that voice input needs no network. Audio never leaves your Mac and is not kept. To delete the model, right-click the microphone.
+
+Voice input needs macOS 13.3 or newer and permission to use the microphone, which you can change in System Settings › Privacy & Security › Microphone. One recording takes up to ten minutes. Leaving the field stops it.
+
 ## Goals
 
 A goal is a condition the agent keeps working towards across turns. The agent itself checks it and decides when it is met; Flint sends your command to the agent as you typed it and shows what the agent prints. Flint doesn't show the state of a goal: there is no indicator above the message field.
@@ -251,6 +261,7 @@ Limits: videos don't play in the conversation itself, and pictures larger than 3
 | `⌥1`–`⌥9`         | Pick an option of the open question anywhere |
 | `Esc` in a question | Return to the message field          |
 | `Esc`, `⌘.`       | Stop the agent                          |
+| `⇧⌘D`             | Start or stop voice input, or hold to speak |
 | `⇧⌘R`             | Review the changes                      |
 
 ## Agents in the terminal

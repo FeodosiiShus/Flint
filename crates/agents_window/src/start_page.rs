@@ -640,9 +640,9 @@ impl AgentsWindow {
             .tab_stop(true);
         let start_button = self.render_start_button(starting, &prompt_focus_handle, cx);
         let narrowest_model_side = MIN_OPTION_WIDTH.to_pixels(window.rem_size()) * 2.
-            + design::ROUND_BUTTON_SIDE
-            + CONTROL_GAP * 2.;
-        let card = composer_card(cx)
+            + design::ROUND_BUTTON_SIDE * 2.
+            + CONTROL_GAP * 3.;
+        let card = crate::dictation::card(&self.prompt_editor, cx)
             .debug_selector(|| "start-session-card".into())
             .capture_action(cx.listener(|this, _: &editor::actions::Paste, window, cx| {
                 if this.paste_into_prompt(window, cx) {
@@ -695,6 +695,7 @@ impl AgentsWindow {
                                 effort_picker
                                     .map(|picker| div().ml(design::EFFORT_PULL).child(picker)),
                             )
+                            .child(crate::dictation::button(&self.prompt_editor, cx))
                             .child(
                                 div()
                                     .flex_none()

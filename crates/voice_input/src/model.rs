@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context as _, Result, bail};
 use futures::AsyncReadExt as _;
-use http_client::{AsyncBody, HttpClient, HttpRequestExt as _, RedirectPolicy, Request, StatusCode};
+use http_client::{
+    AsyncBody, HttpClient, HttpRequestExt as _, RedirectPolicy, Request, StatusCode,
+};
 use sha2::{Digest as _, Sha256};
 
 const CHUNK: usize = 256 * 1024;
@@ -52,8 +54,7 @@ impl ModelFile {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => {
-                    return Err(error)
-                        .with_context(|| format!("deleting {}", path.display()));
+                    return Err(error).with_context(|| format!("deleting {}", path.display()));
                 }
             }
         }

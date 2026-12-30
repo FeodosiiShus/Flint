@@ -46,6 +46,7 @@ fn start(downloaded: bool, cx: &mut TestAppContext) -> (Dictation, VisualTestCon
     view.update_in(&mut cx, |this, window, cx| {
         window.focus(&this.prompt_editor.focus_handle(cx), cx)
     });
+    cx.update(|window, _| window.activate_window());
     draw(&mut cx);
     let dictation = Dictation {
         view,
@@ -70,10 +71,12 @@ fn open_conversation(dictation: &Dictation, cx: &mut VisualTestContext) {
 }
 
 fn text(dictation: &Dictation, cx: &mut VisualTestContext) -> String {
-    dictation.view.read_with(cx, |this, cx| match this.active_session() {
-        Some(session) => session.view.read(cx).composer().read(cx).text(cx),
-        None => this.prompt_editor.read(cx).text(cx),
-    })
+    dictation
+        .view
+        .read_with(cx, |this, cx| match this.active_session() {
+            Some(session) => session.view.read(cx).composer().read(cx).text(cx),
+            None => this.prompt_editor.read(cx).text(cx),
+        })
 }
 
 fn click(selector: &'static str, cx: &mut VisualTestContext) {
@@ -108,10 +111,18 @@ async fn the_microphone_types_at_the_cursor_of_both_fields_and_sends_nothing(
         assert!(painted(&mut cx, "voice-status-recording"));
         assert!(dictation.microphone.is_recording());
         click("voice-input", &mut cx);
-        assert_eq!(text(&dictation, &mut cx), "please hello world ok", "{conversation}");
+        assert_eq!(
+            text(&dictation, &mut cx),
+            "please hello world ok",
+            "{conversation}"
+        );
         assert!(!dictation.microphone.is_recording());
         assert!(!painted(&mut cx, "voice-status-recording"));
-        assert_eq!(sent_prompts(&dictation.launcher).len(), sent, "{conversation}");
+        assert_eq!(
+            sent_prompts(&dictation.launcher).len(),
+            sent,
+            "{conversation}"
+        );
     }
 }
 
@@ -173,8 +184,16 @@ async fn escape_drops_the_recording_and_enter_only_ends_it(cx: &mut TestAppConte
 
         click("voice-input", &mut cx);
         press("enter", &mut cx);
-        assert_eq!(text(&dictation, &mut cx), "draft hello world", "{conversation}");
-        assert_eq!(sent_prompts(&dictation.launcher).len(), sent, "{conversation}");
+        assert_eq!(
+            text(&dictation, &mut cx),
+            "draft hello world",
+            "{conversation}"
+        );
+        assert_eq!(
+            sent_prompts(&dictation.launcher).len(),
+            sent,
+            "{conversation}"
+        );
     }
 }
 

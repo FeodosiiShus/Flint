@@ -76,7 +76,7 @@ use super::{
     tool_body::{ToolCache, ToolLook, ToolSection, render_sections, tool_running},
 };
 use crate::{
-    SendMessage, StopTurn, composer_card, design,
+    SendMessage, StopTurn, design,
     harness::Harness,
     shell_environment,
     text_style::{AgentText, text_field},
@@ -99,11 +99,11 @@ const CONTEXT_RING_SIZE: Pixels = px(16.);
 const SHORT_PLACEHOLDER: &str = "Send follow-up…";
 const COMPOSER_CONTROL_WIDTH: Rems = rems(1.75);
 pub(crate) const MIN_OPTION_WIDTH: Rems = rems(3.5);
-const TRAILING_CONTROLS: usize = 3;
+const TRAILING_CONTROLS: usize = 4;
 const SHORT_FOLDER_NAME: usize = 24;
-const TEXT_INSET: Pixels = px(15.);
+pub(crate) const TEXT_INSET: Pixels = px(15.);
 const CONTROL_INSET: Pixels = px(7.);
-const CONTROL_GAP: Pixels = px(4.);
+pub(crate) const CONTROL_GAP: Pixels = px(4.);
 const FOOTER_SIDE_PADDING: Pixels = px(9.);
 const FOOTER_ITEM_PADDING: Pixels = px(7.);
 const FOOTER_ITEM_GAP: Pixels = px(2.);
@@ -1240,7 +1240,7 @@ impl ComposerArea {
         let (left_options, right_options) = self.render_control_options(window, cx);
         let option_count = left_options.len() + right_options.len();
         let plus = self.render_plus_button(cx);
-        let actions = self.render_actions(cx);
+        let actions = crate::dictation::with_button(&self.composer, self.render_actions(cx), cx);
         let rem_size = window.rem_size();
         let room = self
             .column_width()
@@ -1305,7 +1305,7 @@ impl ComposerArea {
         let queued = self.render_queue(cx);
         let strip = self.render_strip(cx);
         let edits = self.render_edit_files(cx);
-        let card = composer_card(cx)
+        let card = crate::dictation::card(&self.composer, cx)
             .debug_selector(|| "thread-composer".into())
             .key_context("AgentComposer")
             .on_action(cx.listener(Self::send_message))

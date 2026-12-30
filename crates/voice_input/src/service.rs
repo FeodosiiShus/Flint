@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use futures::FutureExt as _;
 use futures::channel::oneshot;
 use futures::future::Shared;
-use futures::FutureExt as _;
 use gpui::{App, AppContext as _, Context, Entity, EntityId, Global, Task};
 
 use crate::resample::to_model_rate;
@@ -219,11 +219,19 @@ impl VoiceInput {
 
     /// Stops what `field` records or recognizes, and takes back its message.
     pub fn cancel(&mut self, field: EntityId, cx: &mut Context<Self>) {
-        if self.active.as_ref().is_some_and(|(owner, _)| *owner == field) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == field)
+        {
             self.active = None;
             self.unload_later(cx);
         }
-        if self.notice.as_ref().is_some_and(|(owner, _)| *owner == field) {
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == field)
+        {
             self.notice = None;
         }
         cx.notify();
@@ -245,8 +253,7 @@ impl VoiceInput {
                     .await;
                 this.update(cx, |this, cx| {
                     this.download = None;
-                    let result =
-                        result.map_err(|error| VoiceError::Download(format!("{error:#}")));
+                    let result = result.map_err(|error| VoiceError::Download(format!("{error:#}")));
                     this.notice = Some((field, result));
                     cx.notify();
                 })

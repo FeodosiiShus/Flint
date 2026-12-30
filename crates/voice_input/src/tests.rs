@@ -89,7 +89,8 @@ async fn the_model_is_loaded_once_and_unloaded_after_a_while(cx: &mut TestAppCon
 #[test]
 fn a_tone_keeps_its_pitch_and_loudness_at_the_rate_of_the_model() {
     for sample_rate in [16_000_u32, 44_100, 48_000] {
-        let tone = |rate: f32, index: usize| (index as f32 * 440. * std::f32::consts::TAU / rate).sin();
+        let tone =
+            |rate: f32, index: usize| (index as f32 * 440. * std::f32::consts::TAU / rate).sin();
         let recorded = (0..sample_rate as usize)
             .map(|index| tone(sample_rate as f32, index))
             .collect();
