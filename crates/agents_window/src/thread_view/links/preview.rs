@@ -149,11 +149,15 @@ impl Preview {
         block
             .child(words)
             .children(page.picture.clone().map(|picture| {
-                img(picture)
+                div()
                     .flex_none()
-                    .size(design::THUMBNAIL_HEIGHT)
-                    .object_fit(ObjectFit::Cover)
-                    .rounded_md()
+                    .debug_selector(|| "link-preview-picture".into())
+                    .child(
+                        img(picture)
+                            .size(design::THUMBNAIL_HEIGHT)
+                            .object_fit(ObjectFit::Cover)
+                            .rounded_md(),
+                    )
             }))
             .into_any_element()
     }

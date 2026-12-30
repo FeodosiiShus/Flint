@@ -141,3 +141,46 @@ async fn the_setting_turns_the_preview_off(cx: &mut TestAppContext) {
     assert!(!has_bounds(cx, "link-preview-loading"));
     assert_eq!(*asked.lock(), Vec::<String>::new());
 }
+
+/// A page with a picture at `/picture`, which is `bytes` long, behind a redirect.
+fn serve_picture(length: usize, cx: &mut TestAppContext) {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image::RgbImage::new(8, 8))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("the picture is written");
+    let mut picture = png.into_inner();
+    picture.resize(length.max(picture.len()), 0);
+    let client = FakeHttpClient::create(move |request| {
+        let picture = picture.clone();
+        async move {
+            let response = match request.uri().path() {
+                "/picture" => Response::builder()
+                    .header("content-type", "image/png")
+                    .body(AsyncBody::from(picture)),
+                "/moved" => Response::builder()
+                    .status(301)
+                    .header("location", "/page")
+                    .body(AsyncBody::empty()),
+                _ => Response::builder()
+                    .header("content-type", "text/html; charset=utf-8")
+                    .body(AsyncBody::from(
+                        r#"<title>Pictured</title><meta property="og:image" content="/picture">"#,
+                    )),
+            };
+            Ok(response?)
+        }
+    });
+    cx.update(|cx| cx.set_global(PreviewClient(client)));
+}
+
+#[gpui::test]
+async fn the_picture_of_a_page_is_shown_unless_it_is_too_large(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    for (length, is_shown) in [(0, true), (3 * 1024 * 1024, false)] {
+        serve_picture(length, cx);
+        let (_view, cx) = start("[link](https://example.com/moved)", &app_state, cx);
+        click_link(cx);
+        assert!(has_bounds(cx, "link-preview-title: Pictured"), "{length}");
+        assert_eq!(has_bounds(cx, "link-preview-picture"), is_shown, "{length}");
+    }
+}
