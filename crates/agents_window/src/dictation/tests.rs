@@ -79,6 +79,18 @@ fn text(dictation: &Dictation, cx: &mut VisualTestContext) -> String {
         })
 }
 
+/// How many messages reached an agent; none exists while the start page shows.
+fn sent(dictation: &Dictation, cx: &mut VisualTestContext) -> usize {
+    let started = dictation
+        .view
+        .read_with(cx, |this, _| this.active_session().is_some());
+    if started {
+        sent_prompts(&dictation.launcher).len()
+    } else {
+        0
+    }
+}
+
 fn click(selector: &'static str, cx: &mut VisualTestContext) {
     draw(cx);
     let bounds = cx
@@ -104,7 +116,7 @@ async fn the_microphone_types_at_the_cursor_of_both_fields_and_sends_nothing(
         if conversation {
             open_conversation(&dictation, &mut cx);
         }
-        let sent = sent_prompts(&dictation.launcher).len();
+        let before = sent(&dictation, &mut cx);
         cx.simulate_input("please ok");
         press("left left", &mut cx);
         click("voice-input", &mut cx);
@@ -118,11 +130,7 @@ async fn the_microphone_types_at_the_cursor_of_both_fields_and_sends_nothing(
         );
         assert!(!dictation.microphone.is_recording());
         assert!(!painted(&mut cx, "voice-status-recording"));
-        assert_eq!(
-            sent_prompts(&dictation.launcher).len(),
-            sent,
-            "{conversation}"
-        );
+        assert_eq!(sent(&dictation, &mut cx), before, "{conversation}");
     }
 }
 
@@ -174,7 +182,7 @@ async fn escape_drops_the_recording_and_enter_only_ends_it(cx: &mut TestAppConte
         if conversation {
             open_conversation(&dictation, &mut cx);
         }
-        let sent = sent_prompts(&dictation.launcher).len();
+        let before = sent(&dictation, &mut cx);
         cx.simulate_input("draft");
         click("voice-input", &mut cx);
         press("escape", &mut cx);
@@ -189,11 +197,7 @@ async fn escape_drops_the_recording_and_enter_only_ends_it(cx: &mut TestAppConte
             "draft hello world",
             "{conversation}"
         );
-        assert_eq!(
-            sent_prompts(&dictation.launcher).len(),
-            sent,
-            "{conversation}"
-        );
+        assert_eq!(sent(&dictation, &mut cx), before, "{conversation}");
     }
 }
 
