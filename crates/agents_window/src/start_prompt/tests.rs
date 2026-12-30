@@ -47,6 +47,7 @@ fn suggested(view: &Entity<AgentsWindow>, cx: &mut VisualTestContext) -> Vec<Str
                 Suggestion::CommandOption(value) => value.to_string(),
                 Suggestion::CommandHint(command) => command.invocation(),
                 Suggestion::Model { value, .. } => value.to_string(),
+                Suggestion::Language(language) => language.name.to_string(),
             })
             .collect()
     })

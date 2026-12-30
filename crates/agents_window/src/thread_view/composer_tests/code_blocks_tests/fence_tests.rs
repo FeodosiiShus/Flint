@@ -1,6 +1,6 @@
 //! Code blocks written in the message field, with the keys a person presses.
 
-use super::*;
+use super::super::*;
 use language::{Language, LanguageConfig, LanguageMatcher};
 
 fn register(app_state: &Arc<AppState>, name: &'static str, suffixes: &[&str]) {
@@ -231,4 +231,25 @@ async fn no_text_is_offered_inside_a_code_block(cx: &mut TestAppContext) {
     type_text("please refa", cx);
     let offered = view.read_with(cx, |view, cx| crate::typing::painted(&view.composer, cx));
     assert_eq!(offered, None);
+}
+
+#[gpui::test]
+async fn the_code_of_a_block_has_the_colours_of_its_language(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    cx.update(|cx| app_state.languages.set_theme(cx.theme().clone()));
+    app_state.languages.add(language::rust_lang());
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let colored = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            crate::typing::code_blocks::colored(&view.composer, cx)
+        })
+    };
+    type_text("fn outside ```rust", cx);
+    press("enter", cx);
+    assert_eq!(colored(cx), Vec::<String>::new());
+    type_text("fn main() {}", cx);
+    let words = colored(cx);
+    assert!(words.contains(&"main".into()), "{words:?}");
+    assert_eq!(words.iter().filter(|word| *word == "fn").count(), 1);
 }
