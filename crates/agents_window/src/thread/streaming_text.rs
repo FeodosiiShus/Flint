@@ -155,7 +155,7 @@ impl AgentThread {
         cx: &mut App,
     ) -> Entity<Markdown> {
         let registry = thread.and_then(|thread| thread.read(cx).language_registry.clone());
-        gpui::AppContext::new(cx, |cx| Markdown::new(source, registry, None, cx))
+        gpui::AppContext::new(cx, |cx| Markdown::new_conversation(source, registry, cx))
     }
 
     pub(crate) fn asked_markdown(
