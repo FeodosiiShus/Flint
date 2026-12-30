@@ -54,12 +54,18 @@ If a script checks code or needs tests of its own, you most likely skipped a ste
 
 # Limits for code
 
-loq (`loq.toml`) allows at most 1000 lines in a file (1500 with tests); Clippy and our lints in `tooling/lints` allow 150 lines in a function and 10 levels of nesting. They forbid `unwrap` outside tests, `let _ =` on a result, and `mod.rs`.
+loq (`loq.toml`) allows at most 1000 lines in a file (1500 with tests); Clippy and our lints in `tooling/lints` allow 150 lines in a function and 10 levels of nesting. They forbid `let _ =` on a result, `mod.rs`, and code outside tests that can panic.
+
+- Code outside tests must not panic: a panic closes all of Flint. No `unwrap`, `panic!`, `todo!` or `unimplemented!`, no `text[a..b]`, `items[i]` or `map[&key]`, and not the same in other words, such as `items.get(i).expect("..")` or `split_at`. CI finds these on every line you add or change, whatever attribute is on it.
+- Use `get(..)`, `split_at_checked`, `strip_prefix`, `split_once`, `first()`, `chunks_exact` or an iterator, and handle `None`. Don't hide it with a default if the user should see that something went wrong.
+- A string index counts bytes, not letters. An index is only valid for the string it was computed from: not for a lowercased, trimmed or rendered copy, and not after an edit.
+- `.expect("why")` is only for what the code around it guarantees, never for data from a file, git, a language server, an agent, the clipboard or the user.
+- Test code that handles text with Cyrillic letters and an emoji as well.
 
 - The linters run by themselves on the crates you changed: the fast checks in `tooling/fast-lints` when you end your turn. Clippy and Dylint run in CI. A linter that isn't installed here is skipped, and CI does its part.
 - Never add a rule for a file to `loq.toml` or raise a number there.
-- Never add `#[allow]` or `#[expect]` for these rules, and never raise a limit or the number in a `reason`. Move one topic into a module of its own, or a step of the function into a function named after what it does. Replace `unwrap` with `?` or a handled case, or say with `.expect("why")` why it can't fail.
-- Older code has an `expect` for what it breaks. It also hides the same mistake in code you add there, so put new code into a function or file of its own. When the linter says that an `expect` is unfulfilled or not needed, remove it.
+- Never add `#[allow]` or `#[expect]` for these rules, and never raise a limit or the number in a `reason`. Move one topic into a module of its own, or a step of the function into a function named after what it does. If a check fails, change the code: not the attribute, the check or its settings, and don't delete blank lines or comments to fit.
+- Older code has an `expect` for what it breaks. Put new code into a function or file of its own instead of making such a function longer. When the linter says that an `expect` is unfulfilled or not needed, remove it.
 - A crate without old problems has a `forbid` for these rules at its root. Keep it. In a new crate copy it from another one, and set `lints.workspace = true`.
 
 # Rust and GPUI traps

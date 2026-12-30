@@ -4,7 +4,7 @@ The traps that break the app or hide errors are in the root `AGENTS.md`. Before 
 
 - Comment only to explain a non-obvious "why". No comments that summarize or organize the code.
 - Give each logical component its own file, within the limits in the root `AGENTS.md`. Don't split one component into many tiny files.
-- Don't panic: propagate errors with `?` instead of `unwrap()`, and take care with indexing that can go out of bounds.
+- Code must not panic, see "Limits for code" in the root `AGENTS.md`. Propagate errors with `?`.
 - Name modules `src/some_module.rs`, never `mod.rs`. In a new crate set `[lib] path = "src/crate_name.rs"` in `Cargo.toml` instead of using `lib.rs`.
 - Use full words in names (`queue`, not `q`).
 - Match enums that belong to this workspace exhaustively, without `_ =>`, so that a new variant fails to compile where it is used.
