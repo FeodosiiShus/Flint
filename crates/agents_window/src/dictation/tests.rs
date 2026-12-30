@@ -1,7 +1,9 @@
 use std::fs;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use futures::channel::oneshot;
 use gpui::{KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext};
 use http_client::{FakeHttpClient, Response};
 use voice_input::fake::{FakeMicrophone, FakeRecognizer, model_file};
@@ -121,6 +123,7 @@ async fn the_microphone_types_at_the_cursor_of_both_fields_and_sends_nothing(
         press("left left", &mut cx);
         click("voice-input", &mut cx);
         assert!(painted(&mut cx, "voice-status-recording"));
+        assert!(painted(&mut cx, "voice-level"));
         assert!(dictation.microphone.is_recording());
         click("voice-input", &mut cx);
         assert_eq!(
@@ -220,12 +223,22 @@ async fn the_field_stays_usable_while_the_speech_is_recognized(cx: &mut TestAppC
 async fn the_model_is_downloaded_only_after_the_user_agreed(cx: &mut TestAppContext) {
     let (dictation, mut cx) = start(false, cx);
     let model = dictation.folder.path().join("model.gguf");
+    // What the server sends, once the test lets it answer.
     let answer = Arc::new(std::sync::Mutex::new("broken"));
+    let gate = Arc::new(std::sync::Mutex::new(None));
+    let requests = Arc::new(AtomicUsize::new(0));
     let client = FakeHttpClient::create({
-        let answer = answer.clone();
+        let (answer, gate, requests) = (answer.clone(), gate.clone(), requests.clone());
         move |_| {
+            requests.fetch_add(1, Ordering::SeqCst);
             let body = *answer.lock().expect("the answer");
-            async move { Ok(Response::builder().status(200).body(body.into())?) }
+            let held: Option<oneshot::Receiver<()>> = gate.lock().expect("the gate").take();
+            async move {
+                if let Some(held) = held {
+                    held.await.ok();
+                }
+                Ok(Response::builder().status(200).body(body.into())?)
+            }
         }
     });
     cx.update(|_, cx| cx.set_http_client(client));
@@ -235,16 +248,37 @@ async fn the_model_is_downloaded_only_after_the_user_agreed(cx: &mut TestAppCont
     let (message, detail) = cx.cx.pending_prompt().expect("it asks first");
     assert!(message.contains("speech model"), "{message}");
     assert!(detail.contains("MB"), "{detail}");
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
     cx.cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
     assert!(!model.exists());
 
     click("voice-input", &mut cx);
     cx.cx.simulate_prompt_answer("Download");
     cx.run_until_parked();
-    assert!(painted(&mut cx, "voice-status-failed"));
+    assert!(
+        painted(
+            &mut cx,
+            "voice-message: The speech model was not downloaded: the file is damaged"
+        ) || painted(
+            &mut cx,
+            "voice-message: The speech model was not downloaded: the connection ended early; the next try continues it"
+        )
+    );
     assert!(!model.exists());
     assert_eq!(text(&dictation, &mut cx), "draft");
+
+    let (release, held) = oneshot::channel();
+    *gate.lock().expect("the gate") = Some(held);
+    click("voice-input", &mut cx);
+    cx.cx.simulate_prompt_answer("Download");
+    cx.run_until_parked();
+    assert!(painted(&mut cx, "voice-status-downloading"));
+    click("voice-cancel-download", &mut cx);
+    assert!(!painted(&mut cx, "voice-status-downloading"));
+    assert!(!model.exists());
+    release.send(()).ok();
 
     *answer.lock().expect("the answer") = "model";
     click("voice-input", &mut cx);
@@ -272,11 +306,22 @@ async fn a_missing_or_forbidden_microphone_is_told_and_keeps_the_draft(cx: &mut 
     click("voice-dismiss", &mut cx);
     assert!(!painted(&mut cx, "voice-status-failed"));
 
-    dictation.microphone.refuse(VoiceError::PermissionDenied);
-    click("voice-input", &mut cx);
-    assert!(painted(&mut cx, "voice-status-failed"));
-    assert!(!dictation.microphone.is_recording());
-    assert_eq!(text(&dictation, &mut cx), "draft");
+    for (refusal, message) in [
+        (
+            VoiceError::NoMicrophone,
+            "voice-message: No microphone found. Connect one and try again.",
+        ),
+        (
+            VoiceError::PermissionDenied,
+            "voice-message: Flint may not use the microphone. Allow it in System Settings › Privacy & Security › Microphone.",
+        ),
+    ] {
+        dictation.microphone.refuse(refusal);
+        click("voice-input", &mut cx);
+        assert!(painted(&mut cx, message), "{message}");
+        assert!(!dictation.microphone.is_recording());
+        assert_eq!(text(&dictation, &mut cx), "draft");
+    }
 }
 
 #[gpui::test]

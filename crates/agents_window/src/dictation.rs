@@ -290,17 +290,13 @@ fn status_line(field: EntityId, cx: &App) -> Option<AnyElement> {
             "downloaded",
             dismissible(
                 field,
-                note("Speech model downloaded. Press the microphone to speak."),
+                "Speech model downloaded. Press the microphone to speak.".into(),
+                Color::Muted,
             ),
         ),
         Status::Failed(error) => (
             "failed",
-            dismissible(
-                field,
-                Label::new(error.to_string())
-                    .size(LabelSize::Small)
-                    .color(Color::Error),
-            ),
+            dismissible(field, error.to_string().into(), Color::Error),
         ),
     };
     Some(
@@ -329,6 +325,7 @@ fn recording_line(level: f32, seconds: u64, cx: &App) -> Div {
         )))
         .child(
             div()
+                .debug_selector(|| "voice-level".into())
                 .flex_none()
                 .w(LEVEL_WIDTH)
                 .h(px(4.))
@@ -362,11 +359,20 @@ fn download_line(received: u64, total: u64) -> Div {
         ))
 }
 
-fn dismissible(field: EntityId, message: Label) -> Div {
+fn dismissible(field: EntityId, message: SharedString, color: Color) -> Div {
     h_flex()
         .gap(CONTROL_GAP)
         .items_start()
-        .child(div().flex_1().min_w_0().child(message))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .debug_selector({
+                    let message = message.clone();
+                    move || format!("voice-message: {message}")
+                })
+                .child(Label::new(message).size(LabelSize::Small).color(color)),
+        )
         .child(named(
             "voice-dismiss",
             IconButton::new("voice-dismiss", IconName::Close)
