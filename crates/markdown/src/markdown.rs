@@ -4664,7 +4664,7 @@ impl InputHandler for MarkdownInputHandler {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use gpui::{
         Background, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, LineLayout,
@@ -4790,7 +4790,7 @@ mod tests {
         }
     }
 
-    fn ensure_theme_initialized(cx: &mut TestAppContext) {
+    pub(crate) fn ensure_theme_initialized(cx: &mut TestAppContext) {
         cx.update(|cx| {
             if !cx.has_global::<settings::SettingsStore>() {
                 settings::init(cx);
@@ -4801,7 +4801,7 @@ mod tests {
         });
     }
 
-    fn render_markdown_entity_in_view(
+    pub(crate) fn render_markdown_entity_in_view(
         markdown: Entity<Markdown>,
         style: MarkdownStyle,
         code_span_link: Option<CodeSpanLinkCallback>,
