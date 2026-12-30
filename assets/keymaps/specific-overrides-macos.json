@@ -31,7 +31,12 @@
       "cmd-up": "search_everywhere::PreviousSection",
       "pagedown": "search_everywhere::NextSection",
       "pageup": "search_everywhere::PreviousSection",
-      "cmd-shift-a": ["search_everywhere::Toggle", { "tab": "actions" }],
+      "cmd-shift-a": [
+        "search_everywhere::Toggle",
+        {
+          "tab": "actions"
+        }
+      ],
     },
   },
   {
@@ -83,6 +88,13 @@
       "alt-[": "predictive_typing::PreviousPrediction",
       "escape": "predictive_typing::DismissPrediction",
       "ctrl-alt-backspace": "predictive_typing::ForgetWord"
+    }
+  },
+  {
+    "context": "Editor && in_code",
+    "use_key_equivalents": true,
+    "bindings": {
+      "tab": "editor::Tab"
     }
   }
 ]

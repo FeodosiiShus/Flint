@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use editor::Editor;
 use gpui::{Context, Entity, Focusable as _, SharedString};
 use theme::ActiveTheme as _;
@@ -12,9 +14,10 @@ use super::super::named;
 use super::{HELD_LABEL, QUEUED_TEXT_MIN_WIDTH, QueuedRow};
 use crate::{
     SendMessage, StopTurn,
-    text_style::{AgentText, text_field},
+    text_style::AgentText,
     thread::message_queue::QueuedMessageId,
     thread_view::attachments::{PastedImage, attached_images_strip},
+    typing::field_for_editor,
 };
 
 /// The box in place of a message that is being changed, with the keys of the composer.
@@ -23,6 +26,7 @@ pub(super) fn render_queued_edit(
     editor: &Entity<Editor>,
     images: &[PastedImage],
     note: Option<Div>,
+    root: PathBuf,
     cx: &Context<ComposerArea>,
 ) -> impl IntoElement {
     let ring = keyboard_focus_ring(cx.theme().colors().border_focused);
@@ -47,6 +51,15 @@ pub(super) fn render_queued_edit(
                 cx.stop_propagation();
             }
         }))
+        .capture_action(cx.listener(|this, _: &editor::actions::Tab, _, cx| {
+            let indents = this
+                .queued_edit
+                .as_ref()
+                .is_some_and(|(editor, _)| crate::typing::code_blocks::cursor_in_code(editor, cx));
+            if !indents {
+                cx.stop_propagation();
+            }
+        }))
         .child(
             Icon::new(IconName::QueueMessage)
                 .size(IconSize::Medium)
@@ -68,8 +81,9 @@ pub(super) fn render_queued_edit(
                         .py(FIELD_PADDING_Y)
                         .track_focus(&editor.focus_handle(cx))
                         .focus_visible(move |style| style.shadow(vec![ring]))
-                        .child(div().flex_1().min_w_0().child(text_field(
+                        .child(div().flex_1().min_w_0().child(field_for_editor(
                             editor,
+                            Some(root),
                             AgentText::Body,
                             cx,
                         ))),

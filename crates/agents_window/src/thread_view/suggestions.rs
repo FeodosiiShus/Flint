@@ -227,6 +227,17 @@ impl Completes for ComposerArea {
 }
 
 impl ComposerArea {
+    pub(super) fn tab_in_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.wait_for_files(EarlyKey::Tab, window, cx) {
+            cx.stop_propagation();
+        } else if self.has_open_suggestions(cx) {
+            self.accept_open_suggestion(window, cx);
+            cx.stop_propagation();
+        } else if !code_blocks::cursor_in_code(self.completion_editor(), cx) {
+            cx.stop_propagation();
+        }
+    }
+
     /// The commands matching what is typed, while the composer holds only a
     /// command name.
     #[cfg(test)]

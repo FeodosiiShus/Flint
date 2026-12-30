@@ -547,7 +547,7 @@ impl ComposerArea {
         let editor = editor.clone();
         let takes_images = self.thread.read(cx).may_accept_images();
         let Some(incoming) = self.copied_attachments(cx) else {
-            return false;
+            return typing::paste(&editor, window, cx);
         };
         let fs = AppState::try_global(cx).map(|app_state| app_state.fs.clone());
         attach(

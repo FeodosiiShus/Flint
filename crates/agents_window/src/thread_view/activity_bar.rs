@@ -816,8 +816,15 @@ impl ComposerArea {
                                 (true, Some((editor, _))) => {
                                     let images = &self.queued_edit_images;
                                     let note = self.refused_queued_pictures_note(cx);
-                                    render_queued_edit(index, editor, images, note, cx)
-                                        .into_any_element()
+                                    render_queued_edit(
+                                        index,
+                                        editor,
+                                        images,
+                                        note,
+                                        self.working_directory(cx),
+                                        cx,
+                                    )
+                                    .into_any_element()
                                 }
                                 _ => {
                                     let waits = |row: &QueuedRow| row.id.is_some();

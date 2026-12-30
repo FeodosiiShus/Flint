@@ -1346,12 +1346,7 @@ impl ComposerArea {
                         }
                     }))
                     .capture_action(cx.listener(|this, _: &editor::actions::Tab, window, cx| {
-                        if this.wait_for_files(EarlyKey::Tab, window, cx) {
-                            cx.stop_propagation();
-                        } else if this.has_open_suggestions(cx) {
-                            this.accept_open_suggestion(window, cx);
-                            cx.stop_propagation();
-                        }
+                        this.tab_in_composer(window, cx);
                     }))
                     .capture_action(cx.listener(Self::newline_in_message_field))
                     .child(crate::typing::field(self, cx)),
