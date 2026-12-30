@@ -3,16 +3,11 @@ use ui::{HighlightedLabel, LIST_ROW_HEIGHT, Label, LabelCommon, LabelSize, ListI
 
 use super::{Completes, Suggestion};
 
-fn hint_label(hint: SharedString, selected: bool) -> AnyElement {
-    let label = Label::new(hint)
+fn hint_label(hint: SharedString) -> Label {
+    Label::new(hint)
         .size(LabelSize::Small)
         .color(Color::Placeholder)
-        .truncate();
-    if selected {
-        div().flex_1().min_w_0().child(label).into_any_element()
-    } else {
-        label.into_any_element()
-    }
+        .truncate()
 }
 
 fn detail_label(detail: SharedString) -> Div {
@@ -28,6 +23,7 @@ pub(super) fn render_suggestion<T: Completes>(
     index: usize,
     item: &Suggestion,
     selected: bool,
+    hint_inside_row: bool,
     cx: &mut Context<T>,
 ) -> AnyElement {
     let (icon, label, detail, hint): (
@@ -70,22 +66,17 @@ pub(super) fn render_suggestion<T: Completes>(
             None,
         ),
     };
-    let hint_shown = hint.clone();
-    let detail_shown = if selected && hint_shown.is_some() {
-        None
-    } else {
-        detail
-    };
+    let hint_on_line = (!selected).then(|| hint.clone()).flatten();
     let line = h_flex()
         .h(LIST_ROW_HEIGHT)
         .w_full()
         .min_w_0()
         .gap(px(8.))
         .child(label)
-        .when_some(hint, |this, hint| this.child(hint_label(hint, selected)))
-        .when_some(detail_shown, |this, detail| {
-            this.child(detail_label(detail))
-        });
+        .when_some(hint_on_line.clone(), |this, hint| {
+            this.child(hint_label(hint))
+        })
+        .when_some(detail, |this, detail| this.child(detail_label(detail)));
     let mut row = ListItem::new(("composer-suggestion", index))
         .height(LIST_ROW_HEIGHT)
         .horizontal_padding(px(8.), px(8.))
@@ -96,13 +87,32 @@ pub(super) fn render_suggestion<T: Completes>(
         .on_click(
             cx.listener(move |this, _, window, cx| this.choose_suggestion(index, window, cx)),
         );
-    if let Some(hint) = &hint_shown {
+    if let Some(hint) = &hint_on_line {
         let hint = hint.clone();
         row = row.tooltip(move |_, cx| cx.new(|_| ui::Tooltip::new(hint.clone())).into());
     }
+    let content: AnyElement = if selected && hint_inside_row {
+        match &hint {
+            Some(hint) => v_flex()
+                .w_full()
+                .min_w_0()
+                .child(row)
+                .child(
+                    div().px(px(8.)).pb(px(8.)).child(
+                        Label::new(hint.clone())
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder),
+                    ),
+                )
+                .into_any_element(),
+            None => row.into_any_element(),
+        }
+    } else {
+        row.into_any_element()
+    };
     div()
         .debug_selector(move || format!("suggestion-{index}"))
         .w_full()
-        .child(row)
+        .child(content)
         .into_any_element()
 }

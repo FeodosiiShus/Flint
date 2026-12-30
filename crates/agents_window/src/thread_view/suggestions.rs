@@ -47,8 +47,22 @@ fn suggestion_rows_height(count: usize) -> Pixels {
     LIST_ROW_HEIGHT * count.min(MAX_VISIBLE_SUGGESTIONS) as f32
 }
 
-fn suggestion_surface_height(count: usize) -> Pixels {
-    suggestion_rows_height(count) + SUGGESTION_LIST_PADDING * 2.
+fn suggestion_surface_height(count: usize, hint_height: Pixels) -> Pixels {
+    suggestion_rows_height(count) + hint_height + SUGGESTION_LIST_PADDING * 2.
+}
+
+fn selected_hint(items: &[Suggestion], selected: usize) -> Option<SharedString> {
+    match items.get(selected) {
+        Some(Suggestion::Command(command) | Suggestion::CommandHint(command)) => {
+            command.hint.clone().filter(|hint| !hint.trim().is_empty())
+        }
+        _ => None,
+    }
+}
+
+fn hint_area_height(hint: &str) -> Pixels {
+    let lines = hint.chars().count().div_ceil(32).max(1);
+    px(lines as f32 * 18.)
 }
 
 /// What the composer can complete at the cursor.
@@ -238,7 +252,11 @@ pub(crate) trait Completes: Sized + 'static {
     fn suggestion_list_height(&self) -> Pixels {
         let suggestions = self.completion().suggestions.as_ref();
         let count = suggestions.map_or(1, |suggestions| suggestions.items.len().max(1));
-        suggestion_surface_height(count)
+        let hint_height = suggestions
+            .and_then(|suggestions| selected_hint(&suggestions.items, suggestions.selected))
+            .map(|hint| hint_area_height(&hint))
+            .unwrap_or(px(0.));
+        suggestion_surface_height(count, hint_height)
     }
     fn suggestion_list_max_height(&self, _: &Window, _: &App) -> Option<Pixels> {
         None
@@ -765,7 +783,15 @@ pub(crate) trait Completes: Sized + 'static {
         let items = suggestions.items.clone();
         let selected = suggestions.selected;
         let count = items.len();
-        let desired_height = suggestion_rows_height(count);
+        let hint = selected_hint(&items, selected);
+        let hint_inside_row = count == 1;
+        let hint_below = (!hint_inside_row).then(|| hint.clone()).flatten();
+        let desired_height = suggestion_rows_height(count)
+            + if hint_inside_row {
+                hint.as_deref().map_or(px(0.), hint_area_height)
+            } else {
+                px(0.)
+            };
         let height =
             self.suggestion_list_max_height(window, cx)
                 .map_or(desired_height, |max_height| {
@@ -778,7 +804,13 @@ pub(crate) trait Completes: Sized + 'static {
                 range
                     .filter_map(|index| {
                         let item = items.get(index)?;
-                        Some(row::render_suggestion(index, item, index == selected, cx))
+                        Some(row::render_suggestion(
+                            index,
+                            item,
+                            index == selected,
+                            hint_inside_row,
+                            cx,
+                        ))
                     })
                     .collect::<Vec<_>>()
             }),
@@ -806,6 +838,15 @@ pub(crate) trait Completes: Sized + 'static {
                         )
                         .child(list),
                 )
+                .when_some(hint_below, |this, hint| {
+                    this.child(
+                        div().px(px(8.)).pb(px(8.)).child(
+                            Label::new(hint)
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder),
+                        ),
+                    )
+                })
                 .into_any_element(),
         )
     }
