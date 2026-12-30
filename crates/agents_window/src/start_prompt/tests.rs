@@ -1,11 +1,13 @@
 use std::{path::PathBuf, sync::Arc};
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
-use serde_json::json;
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+use serde_json::{Value, json};
+use ui::LIST_ROW_HEIGHT;
 use workspace::AppState;
 
 use crate::{
     AgentsWindow, NewSession,
+    acp::tests::{FakeAgentHandle, FakeLauncher, method},
     harness::Harness,
     tests::window::{
         attaching_agent, choose_harness, draw, echo_agent, init, open, painted, prompt_text,
@@ -196,6 +198,112 @@ async fn a_slash_lists_the_commands_the_agent_last_announced_for_the_folder(
     choose_harness(&view, Harness::Codex, &mut cx);
     cx.simulate_input("/");
     assert!(suggested(&view, &mut cx).is_empty(), "another agent");
+}
+
+fn long_hint_agent() -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(
+        |message: &Value, agent: &FakeAgentHandle| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                Some("session/new") => {
+                    agent.respond(id, json!({"sessionId": "session-1"}));
+                    let commands: Vec<Value> = (0..12)
+                        .map(|index| {
+                            let mut command = json!({
+                                "name": format!("command-{index:02}"),
+                                "description": "Run the command"
+                            });
+                            if index == 0 {
+                                command["input"] = json!({
+                                    "hint": "an optional summary of the work to keep and carry into the next session"
+                                });
+                            }
+                            command
+                        })
+                        .collect();
+                    agent.update(
+                        "session-1",
+                        json!({
+                            "sessionUpdate": "available_commands_update",
+                            "availableCommands": commands
+                        }),
+                    );
+                }
+                Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+                _ => {}
+            }
+        },
+    ))
+}
+
+fn assert_compact_rows(cx: &mut VisualTestContext) {
+    draw(cx);
+    let list = cx
+        .debug_bounds("composer-suggestion-list")
+        .expect("the list is drawn");
+    for selector in ["suggestion-0", "suggestion-1"] {
+        let row = cx.debug_bounds(selector).expect("the row is drawn");
+        assert_eq!(
+            row.size.height, LIST_ROW_HEIGHT,
+            "{selector} is one compact row: {row:?}"
+        );
+    }
+    let eighth = cx
+        .debug_bounds("suggestion-7")
+        .expect("the eighth row fits");
+    assert!(
+        eighth.top() >= list.top() && eighth.bottom() <= list.bottom(),
+        "eight rows fit in the list: {eighth:?} in {list:?}"
+    );
+    assert!(
+        list.size.height <= LIST_ROW_HEIGHT * 8.,
+        "the list is at most eight compact rows: {list:?}"
+    );
+}
+
+#[gpui::test]
+async fn the_slash_list_rows_stay_compact_with_a_long_argument_hint(cx: &mut TestAppContext) {
+    let app_state = folders(cx).await;
+    let (view, mut cx) = open(
+        app_state,
+        vec![PathBuf::from("/code/app")],
+        long_hint_agent(),
+        cx,
+    );
+    cx.run_until_parked();
+    cx.simulate_resize(size(px(860.), px(654.)));
+    choose_harness(&view, Harness::ClaudeCode, &mut cx);
+
+    cx.simulate_input("fix the build");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(session_count(&view, &mut cx), 1);
+
+    cx.simulate_input("/");
+    cx.run_until_parked();
+    assert_compact_rows(&mut cx);
+
+    cx.simulate_keystrokes("down down down down down down down down");
+    cx.run_until_parked();
+    draw(&mut cx);
+    let list = cx
+        .debug_bounds("composer-suggestion-list")
+        .expect("the list is drawn");
+    let ninth = cx
+        .debug_bounds("suggestion-8")
+        .expect("the ninth row is reached by the keyboard");
+    assert!(
+        ninth.top() >= list.top() && ninth.bottom() <= list.bottom(),
+        "the keyboard-selected row stays visible: {ninth:?} in {list:?}"
+    );
+
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.dispatch_action(NewSession);
+    cx.run_until_parked();
+    cx.simulate_input("/");
+    cx.run_until_parked();
+    assert_compact_rows(&mut cx);
 }
 
 #[gpui::test]

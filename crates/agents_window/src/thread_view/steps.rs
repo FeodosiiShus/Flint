@@ -14,6 +14,9 @@ use crate::thread::{NoticeKind, ThreadEntry, ToolEntry, ToolFailure, command_sum
 
 pub(crate) mod kiro_hooks;
 
+#[cfg(test)]
+mod wrapper_tests;
+
 const BACKGROUND_JOB_PREFIX: &str = "Background job ";
 const FAILED_SEPARATOR: &str = ", ";
 const SHORTEST_SHOWN_DURATION: Duration = Duration::from_secs(1);

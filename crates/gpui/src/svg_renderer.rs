@@ -475,6 +475,28 @@ mod tests {
     }
 
     #[test]
+    fn a_zero_size_is_not_an_error_but_a_broken_svg_is() {
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let zero = RenderSvgParams {
+            path: "icon.svg".into(),
+            size: Size::new(DevicePixels(0), DevicePixels(0)),
+        };
+        let mask = renderer.render_alpha_mask(&zero, Some(b"not an svg"));
+        assert!(mask.is_ok(), "a zero size is not an error: {mask:?}");
+        assert_eq!(mask.unwrap(), None);
+
+        let broken = RenderSvgParams {
+            path: "icon.svg".into(),
+            size: Size::new(DevicePixels(24), DevicePixels(24)),
+        };
+        assert!(
+            renderer
+                .render_alpha_mask(&broken, Some(b"not an svg"))
+                .is_err()
+        );
+    }
+
+    #[test]
     fn preserves_aspect_ratio_for_width_constrained_size() -> Result<()> {
         let renderer = SvgRenderer::new(Arc::new(()));
         let svg = renderer.parse_svg(

@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use anyhow::Result;
+
 use fs::Fs;
 use git::{
     repository::GitRepository,
@@ -116,9 +118,13 @@ pub(crate) async fn remember_base(
 
 async fn stored_base_ref(snapshot: &RepositorySnapshot, fs: &dyn Fs) -> Option<SharedString> {
     let path = snapshot.repository_dir_abs_path.join(BASE_FILE);
-    let base = fs.load(&path).await.log_err()?;
+    stored_base(fs.load(&path).await).log_err().flatten()
+}
+
+fn stored_base(result: Result<String>) -> Result<Option<SharedString>> {
+    let base = result?;
     let base = base.trim();
-    (!base.is_empty()).then(|| SharedString::from(base.to_string()))
+    Ok((!base.is_empty()).then(|| SharedString::from(base.to_string())))
 }
 
 async fn default_branch_ref(backend: &dyn GitRepository) -> Option<SharedString> {
@@ -235,4 +241,30 @@ async fn changed_files(
         });
     }
     files
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::*;
+
+    #[test]
+    fn a_missing_base_file_is_no_base_and_no_error() {
+        let missing = stored_base(Err(anyhow::Error::new(io::Error::from(
+            io::ErrorKind::NotFound,
+        ))));
+        assert!(matches!(missing, Ok(None)));
+
+        let unreadable = Err::<String, anyhow::Error>(anyhow::Error::new(io::Error::from(
+            io::ErrorKind::PermissionDenied,
+        )));
+        assert!(stored_base(unreadable).is_err());
+
+        assert_eq!(
+            stored_base(Ok(" main\n".to_string())).ok().flatten(),
+            Some(SharedString::from("main"))
+        );
+        assert_eq!(stored_base(Ok("  ".to_string())).ok().flatten(), None);
+    }
 }

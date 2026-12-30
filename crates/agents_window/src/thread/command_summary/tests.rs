@@ -266,6 +266,28 @@ fn a_long_statement_keeps_room_for_the_count() {
 }
 
 #[test]
+fn a_shell_wrapped_command_is_named_by_its_script() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "/bin/zsh -lc 'git diff -- README.md'",
+            "git diff -- README.md",
+        ),
+        ("/bin/bash -c \"git status\"", "git status"),
+        ("zsh -lc 'echo it'\\''s done'", "echo it's done"),
+        ("/bin/sh -c 'echo \"a b\"'", "echo \"a b\""),
+        ("/usr/bin/bash -cl 'ls -la'", "ls -la"),
+        ("/bin/zsh -lc \"echo \\\"hi\\\"\"", "echo \"hi\""),
+    ];
+    for (wrapped, script) in cases {
+        assert_eq!(
+            command_label(wrapped, true),
+            command_label(script, true),
+            "{wrapped}"
+        );
+    }
+}
+
+#[test]
 fn cutting_counts_characters() {
     let cases = [
         ("hello", 10, "hello"),
