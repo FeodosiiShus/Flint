@@ -70,8 +70,7 @@ pub(crate) fn init(cx: &mut App) {
 
 #[cfg(test)]
 pub(crate) fn use_spell_checker(spell: Arc<dyn SpellChecker>, cx: &mut App) {
-    let engine = engine_of(cx);
-    engine.0.lock().spell = Some(spell);
+    engine_of(cx).set_spell_checker(spell);
 }
 
 fn set_engine(engine: Engine, cx: &mut App) {
@@ -110,6 +109,11 @@ impl Engine {
     ) -> Option<(Vec<Suggestion>, bool)> {
         let mut loaded = self.0.try_lock()?;
         Some(loaded.predictor.as_mut()?.suggest_at_once(before, after))
+    }
+
+    #[cfg(test)]
+    fn set_spell_checker(&self, spell: Arc<dyn SpellChecker>) {
+        self.0.lock().spell = Some(spell);
     }
 
     pub(super) fn forget(&self, word: &str) {
@@ -181,4 +185,56 @@ pub(super) fn learn_stored_history(cx: &mut App) {
         anyhow::Ok(())
     })
     .detach_and_log_err(cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    /// Answers only when it is told to.
+    struct SlowSpellChecker {
+        asked: mpsc::Sender<()>,
+        answer: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl SpellChecker for SlowSpellChecker {
+        fn correction(&self, _: &str, _: &str) -> Option<String> {
+            self.asked.send(()).expect("the test waits");
+            self.answer.lock().recv().expect("the test answers");
+            None
+        }
+
+        fn completions(&self, _: &str, _: &str) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_slow_spell_checker_does_not_hold_back_the_next_offer() {
+        let (asked, was_asked) = mpsc::channel();
+        let (answer, answered) = mpsc::channel();
+        let engine = Engine::default();
+        engine.set_spell_checker(Arc::new(SlowSpellChecker {
+            asked,
+            answer: Mutex::new(answered),
+        }));
+        if let Some(predictor) = engine.0.lock().predictor() {
+            predictor.learn("please refactor the parser");
+            predictor.learn("please refactor the parser");
+        }
+
+        let slow = std::thread::spawn({
+            let engine = engine.clone();
+            move || engine.suggest("we recieve ", "")
+        });
+        was_asked.recv().expect("the spell checker is asked");
+        let offered = engine.suggest_at_once("please refa", "");
+        answer.send(()).expect("the spell checker waits");
+        slow.join().expect("the slow question ends");
+
+        let first = offered.and_then(|(offers, _)| offers.into_iter().next());
+        assert_eq!(first.map(|offer| offer.insert).as_deref(), Some("ctor"));
+    }
 }

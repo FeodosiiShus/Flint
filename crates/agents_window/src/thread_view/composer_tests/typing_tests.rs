@@ -223,3 +223,32 @@ async fn the_start_page_offers_words_and_starts_without_the_offer(cx: &mut TestA
     let offer = window.read_with(cx, |this, cx| painted(&this.prompt_editor, cx));
     assert_eq!(offer.as_deref(), Some("the parser"));
 }
+
+#[gpui::test]
+async fn nothing_is_offered_where_text_follows_on_the_line(cx: &mut TestAppContext) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_chat(&launcher, cx);
+    say("please refactor the parser", cx);
+    say("please refactor the parser", cx);
+
+    type_text("please refa the old one", cx);
+    press(&["left"; 12].join(" "), cx);
+    assert_eq!(offered(&view, cx), None);
+    press("tab", cx);
+    let text = composer_text(&view, cx);
+    assert!(!text.contains("refactor"), "tab took an offer: {text:?}");
+}
+
+#[gpui::test]
+async fn every_prompt_is_learned_when_one_follows_at_once(cx: &mut TestAppContext) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_chat(&launcher, cx);
+    cx.update(|_, cx| {
+        crate::typing::learn("deploy to zorblax", cx);
+        crate::typing::learn("deploy to zorblax", cx);
+    });
+    cx.run_until_parked();
+
+    type_text("zorb", cx);
+    assert_eq!(offered(&view, cx).as_deref(), Some("lax"));
+}
