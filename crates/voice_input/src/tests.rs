@@ -68,7 +68,7 @@ async fn the_model_is_loaded_once_and_unloaded_after_a_while(cx: &mut TestAppCon
         VoiceInput::install(backends, model, cx)
     });
     let field = voice.entity_id();
-    let mut dictate = |cx: &mut TestAppContext| {
+    let dictate = |cx: &mut TestAppContext| {
         voice.update(cx, |voice, cx| voice.start(field, cx));
         cx.run_until_parked();
         let mut text = voice

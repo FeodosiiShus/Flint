@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use editor::{Editor, MultiBufferOffset};
 use gpui::{
-    AnyElement, App, Div, Entity, EntityId, Global, KeyUpEvent, Modifiers, ModifiersChangedEvent,
-    PromptLevel, WeakEntity, Window, actions,
+    AnyElement, App, Div, Entity, EntityId, Focusable as _, Global, KeyUpEvent, Modifiers,
+    ModifiersChangedEvent, PromptLevel, WeakEntity, Window, actions,
 };
 use ui::{ContextMenu, Indicator, RoundButton, Tooltip, prelude::*, right_click_menu};
 use voice_input::{Status, VoiceInput};

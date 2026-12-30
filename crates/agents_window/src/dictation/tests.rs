@@ -64,7 +64,7 @@ fn open_conversation(dictation: &Dictation, cx: &mut VisualTestContext) {
     cx.run_until_parked();
     let composer = dictation.view.read_with(cx, |this, cx| {
         let session = this.active_session().expect("a session is active");
-        session.view.read(cx).composer()
+        session.view.read(cx).composer().clone()
     });
     cx.update(|window, cx| window.focus(&composer.focus_handle(cx), cx));
     draw(cx);

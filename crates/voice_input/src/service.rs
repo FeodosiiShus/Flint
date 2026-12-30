@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use futures::FutureExt as _;
 use futures::channel::oneshot;
 use futures::future::Shared;
-use gpui::{App, AppContext as _, Context, Entity, EntityId, Global, Task};
+use gpui::{App, AppContext as _, AsyncApp, Context, Entity, EntityId, Global, Task};
 
 use crate::resample::to_model_rate;
 use crate::{
@@ -186,7 +186,7 @@ impl VoiceInput {
         let (sender, receiver) = oneshot::channel();
         let loading = self.load(cx);
         let task = cx.spawn(async move |this, cx| {
-            let text = cx.background_spawn(recognize(loading, captured)).await;
+            let text = recognize(loading, captured, cx).await;
             this.update(cx, |this, cx| this.finished(field, text, sender, cx))
                 .ok();
         });
@@ -346,7 +346,8 @@ impl VoiceInput {
     }
 }
 
-async fn recognize(loading: Loading, captured: Captured) -> Result<String, VoiceError> {
+/// The samples as the model takes them, if there is anything in them to recognize.
+fn prepare(captured: Captured) -> Result<Vec<f32>, VoiceError> {
     let Captured {
         samples,
         sample_rate,
@@ -359,10 +360,20 @@ async fn recognize(loading: Loading, captured: Captured) -> Result<String, Voice
     if samples.iter().all(|sample| *sample == 0.) {
         return Err(VoiceError::Silence);
     }
-    let samples = to_model_rate(samples, sample_rate);
+    Ok(to_model_rate(samples, sample_rate))
+}
+
+async fn recognize(
+    loading: Loading,
+    captured: Captured,
+    cx: &mut AsyncApp,
+) -> Result<String, VoiceError> {
+    let samples = cx
+        .background_spawn(async move { prepare(captured) })
+        .await?;
     let model = loading.await.map_err(VoiceError::Model)?;
-    let text = model
-        .transcribe(samples)
+    let text = cx
+        .background_spawn(model.transcribe(samples))
         .await
         .map_err(|error| VoiceError::Model(format!("{error:#}")))?;
     if text.is_empty() {
