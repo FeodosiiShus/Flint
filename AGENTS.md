@@ -21,6 +21,13 @@ Every change goes this way, on a Mac and in a cloud session. The `ship-change` s
 - GitHub still reports failures of runs that a push cancelled. Before acting on a CI notification, compare its commit with the latest one of the branch.
 - Run cargo and everything else that takes long in the background, and don't wait for it with `sleep` or a loop: you are woken when it finishes.
 
+# Who writes the code
+
+In a cloud session, give every task that changes code to the cheap model with the skill `delegate`, without being asked. You write the task, check the result and ship it: waiting costs nothing, writing does.
+
+- Write the code yourself when the user says so, when the change is a few lines, when the worker failed twice, or when you can't start the workflow.
+- A prompt that starts with `Stage:` is the worker itself: do the task, don't hand it on.
+
 # Tools before scripts
 
 Don't invent a script for a job that existing tools do, such as linting, UI testing, coverage or comparing pictures. Go through these steps in order and stop at the first one that works:

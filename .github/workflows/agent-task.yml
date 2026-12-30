@@ -29,6 +29,16 @@ on:
         description: OpenCode model
         default: opencode-go/muse-ember-1.1
         type: string
+      effort:
+        description: How long the model thinks while it writes
+        default: high
+        type: choice
+        options: [minimal, low, medium, high, xhigh, max]
+      review_effort:
+        description: How long the model thinks while it reviews
+        default: max
+        type: choice
+        options: [minimal, low, medium, high, xhigh, max]
 
 run-name: "Agent task: ${{ inputs.label }}"
 
@@ -80,6 +90,8 @@ jobs:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           MODEL: ${{ inputs.model }}
           TEST_FIRST: ${{ inputs.test_first }}
+          EFFORT: ${{ inputs.effort }}
+          REVIEW_EFFORT: ${{ inputs.review_effort }}
         run: script/agent-task "${RUNNER_TEMP}/task.md" "${RUNNER_TEMP}/agent-task"
 
       - name: Upload the patch
