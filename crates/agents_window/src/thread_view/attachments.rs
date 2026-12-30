@@ -389,13 +389,16 @@ pub(crate) fn insert_written(
 pub(crate) fn hide_image_markers(
     editor: &Entity<Editor>,
     images: &[PastedImage],
-    window: &mut Window,
+    _window: &mut Window,
     cx: &mut App,
 ) {
+    fold_image_markers(editor, images, cx);
+}
+
+pub(crate) fn fold_image_markers(editor: &Entity<Editor>, images: &[PastedImage], cx: &mut App) {
     if images.is_empty() {
         return;
     }
-    markers::attach(editor, images, window, cx);
     let type_id = TypeId::of::<ImageMarkerPlaceholder>();
     let placeholder = FoldPlaceholder {
         render: Arc::new(|_, _, _| gpui::Empty.into_any_element()),
@@ -445,7 +448,7 @@ mod refused;
 mod thumbnails;
 
 mod drops;
-pub(crate) mod markers;
+pub(crate) mod restore;
 pub(crate) use drops::accept_file_drops;
 pub(in crate::thread_view) use thumbnails::sent_images;
 use thumbnails::thumbnail;

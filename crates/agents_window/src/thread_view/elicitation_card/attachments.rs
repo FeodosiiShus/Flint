@@ -164,6 +164,26 @@ impl ElicitationCard {
         {
             files.clear();
         }
+        if let Some(images) = self.attached.images.get_mut(field_index)
+            && is_picked
+        {
+            images.clear();
+        }
+    }
+
+    pub(super) fn restore_field_markers(
+        &mut self,
+        field_index: usize,
+        editor: &Entity<Editor>,
+        cx: &mut App,
+    ) {
+        let images = self
+            .attached
+            .images
+            .get(field_index)
+            .map(|images| images.as_slice())
+            .unwrap_or(&[]);
+        crate::thread_view::attachments::restore::restore_missing_markers(editor, images, cx);
     }
 
     fn render_chips(&self, field_index: usize, cx: &mut Context<Self>) -> Option<Div> {

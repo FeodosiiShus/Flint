@@ -167,7 +167,6 @@ pub struct ElicitationCard {
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
-
 impl ElicitationCard {
     pub fn new(
         thread: WeakEntity<AgentThread>,
@@ -263,6 +262,7 @@ impl ElicitationCard {
                     &editor,
                     move |this: &mut Self, _, event: &EditorEvent, cx| {
                         if matches!(event, EditorEvent::BufferEdited) {
+                            this.restore_field_markers(field_index, &editor, cx);
                             this.clear_error(cx);
                             cx.notify();
                         }
@@ -290,6 +290,7 @@ impl ElicitationCard {
                             {
                                 *choice = None;
                             }
+                            this.restore_field_markers(field_index, &other, cx);
                             this.clear_error(cx);
                             cx.notify();
                         }
@@ -1100,7 +1101,6 @@ impl ElicitationCard {
             .into_any_element()
     }
 }
-
 impl Focusable for ElicitationCard {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()

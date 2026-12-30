@@ -102,7 +102,7 @@ use thread_store::{ModelCatalog, ThreadId, ThreadMetadata, ThreadStore, WindowSt
 use thread_view::ThreadView;
 use thread_view::attachments::{
     Attachment, Incoming, PastedImage, append_written, attach, hide_image_markers,
-    images_still_marked, insert_written, written_attachments,
+    images_still_marked, insert_written, restore::restore_missing_markers, written_attachments,
 };
 use thread_view::composer::{ComposerDraft, keyword_paint};
 use thread_view::model_picker::{ModelPickerDelegate, ModelsProblem, OnPick, model_button_label};
@@ -1024,6 +1024,7 @@ impl AgentsWindow {
         let subscriptions = vec![
             cx.subscribe(&prompt_editor, |this, _, event: &EditorEvent, cx| {
                 if matches!(event, EditorEvent::BufferEdited) {
+                    restore_missing_markers(&this.prompt_editor, &this.prompt_images, cx);
                     this.paint_prompt_keywords(cx);
                     this.schedule_state_save(cx);
                 }
@@ -5062,7 +5063,6 @@ impl AgentsWindow {
             self.base_fetch_failed = false;
         }
     }
-
     fn start_thread(
         &self,
         options: StartOptions,

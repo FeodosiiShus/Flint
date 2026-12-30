@@ -24,7 +24,10 @@ use super::{
 };
 use crate::{
     text_style::{AgentText, text_field},
-    thread_view::Completes,
+    thread_view::{
+        Completes,
+        attachments::{image_marker, without_marker_numbers},
+    },
 };
 
 /// The text before the cursor and behind it.
@@ -103,10 +106,18 @@ fn field_with(
     let field_text = text_field(editor, text, cx);
     let menu = links::menu(editor, cx);
     let clicked = editor.clone();
+    let copy_editor = editor.clone();
+    let cut_editor = editor.clone();
     let editor = editor.clone();
     div()
         .relative()
         .capture_any_mouse_down(move |event, window, cx| links::click(&clicked, event, window, cx))
+        .capture_action(move |_: &editor::actions::Copy, window, cx| {
+            copy_or_cut(&copy_editor, false, window, cx)
+        })
+        .capture_action(move |_: &editor::actions::Cut, window, cx| {
+            copy_or_cut(&cut_editor, true, window, cx)
+        })
         .child(field_text)
         .children(menu)
         // Painted after the field, when the field knows where its cursor is.
@@ -470,6 +481,40 @@ fn paint(
     );
 }
 
+fn copy_or_cut(editor: &Entity<Editor>, cut: bool, window: &mut Window, cx: &mut App) {
+    let Some(numbers) = crate::thread_view::attachments::restore::numbers_of(editor, cx) else {
+        return;
+    };
+    if numbers.is_empty() {
+        return;
+    }
+    let selected = editor.update(cx, |editor, cx| {
+        let snapshot = editor.display_snapshot(cx);
+        let text = editor.text(cx);
+        editor
+            .selections
+            .all::<MultiBufferOffset>(&snapshot)
+            .iter()
+            .map(|selection| text[selection.start.0..selection.end.0].to_owned())
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    if !numbers
+        .iter()
+        .any(|number| selected.contains(&image_marker(*number)))
+    {
+        return;
+    }
+    let cleaned = without_marker_numbers(&selected, numbers.iter().copied());
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(cleaned));
+    cx.stop_propagation();
+    if cut {
+        editor.update(cx, |editor, cx| {
+            editor.delete_selections_with_linked_edits(window, cx)
+        });
+    }
+}
+
 fn ellipsized(text: &str, width: Pixels, measure: &dyn Fn(&str) -> Pixels) -> (String, Pixels) {
     let total = measure(text);
     if total <= width {
@@ -547,7 +592,7 @@ fn cursor_origin(
         let mut hidden = px(0.);
         for fold in snapshot.folds_in_range(MultiBufferOffset(0)..MultiBufferOffset(cursor_offset))
         {
-            if !crate::thread_view::attachments::markers::is_image_placeholder(&fold.placeholder) {
+            if !crate::thread_view::attachments::restore::is_image_placeholder(&fold.placeholder) {
                 continue;
             }
             if fold.range.start.to_display_point(&snapshot).row() != cursor_row {
