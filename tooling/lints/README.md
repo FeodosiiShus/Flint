@@ -8,6 +8,7 @@ Lints for mistakes that Clippy doesn't know about, most of them specific to GPUI
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `async_block_without_await`      | An `async` block without an `.await`                                                                               |
 | `blocking_io_on_foreground`      | Blocking I/O on the main thread                                                                                    |
+| `disguised_indexing`             | A panic for a missing element that Clippy misses: `get(i).expect(..)`, `map[&key]`, `split_at`, `get_unchecked`    |
 | `entity_update_in_render`        | Updating an entity inside `Render::render`                                                                         |
 | `map_lookup_then_insert`         | Looking up a key in a map or set and then inserting it, where `entry` or a plain `insert` needs one search         |
 | `notify_in_render`               | `Context::notify()` inside `Render::render`                                                                        |

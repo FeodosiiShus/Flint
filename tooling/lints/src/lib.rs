@@ -27,6 +27,7 @@ use rustc_middle::ty::Ty;
 use rustc_span::Span;
 
 mod blocking_io_on_foreground;
+mod disguised_indexing;
 mod entity_update_in_render;
 mod map_lookup_then_insert;
 mod notify_in_render;
@@ -34,6 +35,7 @@ mod owned_string_into_shared;
 mod render_helpers;
 
 use blocking_io_on_foreground::BLOCKING_IO_ON_FOREGROUND;
+use disguised_indexing::DISGUISED_INDEXING;
 use entity_update_in_render::ENTITY_UPDATE_IN_RENDER;
 use map_lookup_then_insert::MAP_LOOKUP_THEN_INSERT;
 use notify_in_render::NOTIFY_IN_RENDER;
@@ -59,6 +61,7 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
         SHARED_STRING_FROM_STR_LITERAL,
         ASYNC_BLOCK_WITHOUT_AWAIT,
         BLOCKING_IO_ON_FOREGROUND,
+        DISGUISED_INDEXING,
         ENTITY_UPDATE_IN_RENDER,
         MAP_LOOKUP_THEN_INSERT,
         NOTIFY_IN_RENDER,
@@ -67,6 +70,7 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
     lint_store.register_late_pass(|_| Box::new(SharedStringFromStrLiteral));
     lint_store.register_late_pass(|_| Box::new(AsyncBlockWithoutAwait));
     lint_store.register_late_pass(|_| Box::new(blocking_io_on_foreground::BlockingIoOnForeground));
+    lint_store.register_late_pass(|_| Box::new(disguised_indexing::DisguisedIndexing));
     lint_store.register_late_pass(|_| Box::new(entity_update_in_render::EntityUpdateInRender));
     lint_store.register_late_pass(|_| Box::new(map_lookup_then_insert::MapLookupThenInsert));
     lint_store.register_late_pass(|_| Box::new(notify_in_render::NotifyInRender));
