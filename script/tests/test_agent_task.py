@@ -8,24 +8,29 @@ from script_loader import SCRIPT_DIRECTORY
 
 SCRIPT = SCRIPT_DIRECTORY / "agent-task"
 
-# Stands in for OpenCode: does what the stage named in the prompt would do.
-FAKE_OPENCODE = """#!/usr/bin/env bash
+# Stands in for Claude Code: does what the stage named in the prompt would do.
+FAKE_CLAUDE = """#!/usr/bin/env bash
 set -eu
-prompt="${@: -1}"
-stage="$(sed -n 's/^Stage: //p' <<< "$prompt" | head -n 1)"
-echo "$stage" >> "$FAKE_STAGES"
-while [ "$#" -gt 1 ]; do
-  if [ "$1" = "--model" ]; then echo "$2" >> "$FAKE_MODELS"; fi
-  if [ "$1" = "--variant" ]; then echo "$stage=$2" >> "$FAKE_EFFORTS"; fi
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -p) prompt="$2"; shift ;;
+    --model) model="$2"; shift ;;
+    --effort) effort="$2"; shift ;;
+  esac
   shift
 done
+stage="$(sed -n 's/^Stage: //p' <<< "$prompt" | head -n 1)"
+echo "$stage" >> "$FAKE_STAGES"
+echo "$model" >> "$FAKE_MODELS"
+echo "$stage=$effort" >> "$FAKE_EFFORTS"
 if [ "$stage" = "${FAKE_FAILING_STAGE:-}" ]; then
   if [ "$(grep -c "^$stage$" "$FAKE_STAGES")" -le "$FAKE_FAILURES" ]; then exit 1; fi
 fi
 case "$stage" in
   test)
     echo "a test" > new_test
-    echo "grep -q fixed code" > "$AGENT_TASK_WORK/test-command"
+    # A test command that can read the key never passes.
+    echo 'test -z "${ANTHROPIC_AUTH_TOKEN:-}" && grep -q fixed code' > "$AGENT_TASK_WORK/test-command"
     ;;
   code) echo "$FAKE_CODE" > code ;;
   fix)
@@ -37,6 +42,8 @@ case "$stage" in
     printf '%s\nthe finding\n' "${reviews[$(grep -c review "$FAKE_STAGES") - 1]}" > "$AGENT_TASK_WORK/review.md"
     ;;
 esac
+# What "--output-format stream-json" prints, cut to what a reader needs.
+printf '{"type":"assistant","message":{"content":[{"type":"text","text":"working on %s"},{"type":"tool_use","name":"Bash","input":{"command":"ls crates"}}]}}\\n' "$stage"
 """
 
 
@@ -48,8 +55,8 @@ class AgentTaskTest(unittest.TestCase):
         repository, work, tools = root / "repository", root / "work", root / "tools"
         for path in (repository, work, tools):
             path.mkdir()
-        (tools / "opencode").write_text(FAKE_OPENCODE)
-        (tools / "opencode").chmod(0o755)
+        (tools / "claude").write_text(FAKE_CLAUDE)
+        (tools / "claude").chmod(0o755)
         (repository / "code").write_text(code + "\n")
         (root / "task.md").write_text("Fix the code.\n")
 
@@ -70,6 +77,7 @@ class AgentTaskTest(unittest.TestCase):
             FAKE_FIX="fixed",
             FAKE_MODELS=str(root / "models"),
             MODEL="test/model",
+            ANTHROPIC_AUTH_TOKEN="the key",
             FAKE_REVIEWS=reviews,
             TEST_FIRST=test_first,
             RETRY_SECONDS="0",
@@ -146,6 +154,11 @@ class AgentTaskTest(unittest.TestCase):
             with self.subTest(name):
                 result, _, _ = self.run_task(reviews="FAIL PASS", **settings)
                 self.assertEqual(self.efforts, expected.split(), result.stderr)
+
+    def test_the_log_shows_what_the_model_does(self):
+        result, _, _ = self.run_task()
+        for line in ("=== review", "working on code", 'Bash {"command":"ls crates"}'):
+            self.assertIn(line, result.stdout)
 
     def test_the_test_is_a_commit_before_the_code(self):
         result, _, patch = self.run_task()
