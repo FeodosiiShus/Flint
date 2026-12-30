@@ -8,6 +8,7 @@ Lints for mistakes that Clippy doesn't know about, most of them specific to GPUI
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `async_block_without_await`      | An `async` block without an `.await`                                                                               |
 | `blocking_io_on_foreground`      | Blocking I/O on the main thread                                                                                    |
+| `disguised_indexing`             | A panic for a missing element that Clippy misses: `get(i).expect(..)`, `map[&key]`, `split_at`, `get_unchecked`    |
 | `entity_update_in_render`        | Updating an entity inside `Render::render`                                                                         |
 | `map_lookup_then_insert`         | Looking up a key in a map or set and then inserting it, where `entry` or a plain `insert` needs one search         |
 | `notify_in_render`               | `Context::notify()` inside `Render::render`                                                                        |
@@ -39,4 +40,4 @@ The first run builds the lints and takes a while. `script/clippy` also runs them
 
 `single-lint` exists because `DYLINT_RUSTFLAGS` alone isn't enough: Cargo doesn't notice when it changes and repeats old results, and a silenced lint only comes back with `--force-warn`. The script cleans the crate and sets both.
 
-In CI, the job "Dylint" checks every crate with [`script/lint-own-rules`](../../script/lint-own-rules), and any finding fails it. Only `entity_update_in_render` is left out, because some views update an entity in `render` on purpose. The tests of the lints run when something in this folder changed.
+In CI, the job "Dylint" checks every crate with [`script/lint-own-rules`](../../script/lint-own-rules), and any finding fails it. There are two exceptions. `entity_update_in_render` is left out, because some views update an entity in `render` on purpose. `disguised_indexing` fails only for lines that the pull request adds or changes, and no attribute hides it there. The tests of the lints run when something in this folder changed.

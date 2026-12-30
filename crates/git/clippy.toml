@@ -1,7 +1,9 @@
 allow-private-module-inception = true
 avoid-breaking-exported-api = false
-# This file replaces clippy.toml at the root, so it repeats the three limits from there.
+# This file replaces clippy.toml at the root, so it repeats the next five settings from there.
 allow-unwrap-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
 excessive-nesting-threshold = 10
 too-many-lines-threshold = 150
 disallowed-methods = [

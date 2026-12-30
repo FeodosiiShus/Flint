@@ -385,13 +385,22 @@ class UnreadFileTest(PlanTest):
         self.assertEqual(self.retested(), set())
         self.assertEqual(self.pending_jobs(), {"format"})
 
-    def test_what_no_check_reads_runs_nothing(self):
+    def test_the_checks_of_the_hooks_run_only_the_format_check(self):
         for path in (
             "sgconfig.yml",
             "tooling/fast-lints/src/pipeline.js",
-            "design-snapshots/abc/window.webp",
+            ".claude/settings.json",
+            ".codex/hooks.json",
+            ".omp/extensions/lint-changed.js",
         ):
-            self.write(path, "changed")
+            with self.subTest(path):
+                self.write(path, "changed")
+                self.assertEqual(self.retested(), set())
+                self.assertEqual(self.pending_jobs(), {"format"})
+                self.base = self.snapshot()
+
+    def test_what_no_check_reads_runs_nothing(self):
+        self.write("design-snapshots/abc/window.webp", "changed")
         self.assertEqual(self.retested(), set())
         self.assertEqual(self.pending_jobs(), set())
 
@@ -576,6 +585,8 @@ class LintTest(PlanTest):
     def test_a_changed_script_repeats_only_the_jobs_that_run_it(self):
         for path, jobs in (
             ("script/clippy-for-macos", {"clippy-macos"}),
+            ("script/find-new-panics", {"clippy-macos"}),
+            ("tooling/fast-lints/bin/new-panics.js", {"clippy-macos", "dylint", "format"}),
             ("script/lint-own-rules", {"dylint"}),
             ("script/install-dylint", {"dylint", "lint-tests"}),
         ):

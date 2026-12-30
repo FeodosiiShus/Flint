@@ -186,5 +186,6 @@ test("honors allow and expect on statements", async () => {
     }
 }
 `;
-  expect(await check(source, configFor(2))).toEqual([]);
+  const violations = await check(source, configFor(2));
+  expect(violations.filter((violation) => violation.rule === "excessive_nesting")).toEqual([]);
 });

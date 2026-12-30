@@ -1,38 +1,52 @@
 import { findSourceViolations } from "./checks/index.js";
-import { changedFiles, comparisonBase, createLineFilter, repositoryRoot } from "./git.js";
+import { withoutMovedExemptions } from "./checks/new-exemptions.js";
+import { changedFiles, comparisonBase, createLineFilter, removedLines, repositoryRoot } from "./git.js";
 import { scanAstGrep } from "./tools/ast-grep.js";
 import { checkLengths } from "./tools/loq.js";
 import { MissingLinter } from "./tools/run.js";
 import { checkFormatting } from "./tools/rustfmt.js";
 
+// The tests of our Dylint lints: wrong code on purpose, which no part of the app contains.
+const SAMPLES_OF_LINTS = /^tooling\/lints\/(ui|test_fixture)\//;
+
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function sourceProblems(root, base, files) {
-  const violations = await findSourceViolations(root, files);
+async function sourceProblems(root, base, files, isCi) {
+  const violations = (await findSourceViolations(root, files)).filter(
+    // In CI Clippy knows the types.
+    (violation) => !(isCi && violation.dependsOnType),
+  );
   const isChanged = createLineFilter(root, base);
-  const problems = [];
+  const added = [];
   for (const violation of violations) {
     if (await isChanged(violation)) {
-      problems.push(`${violation.file}:${violation.line}: ${violation.rule}: ${violation.message}`);
+      added.push(violation);
     }
   }
-  return problems;
+  return withoutMovedExemptions(added, await removedLines(root, base)).map(
+    ({ file, line, rule, message }) => `${file}:${line}: ${rule}: ${message}`,
+  );
 }
 
-export async function checkRepository(cwd = process.cwd()) {
+/**
+ * Compares with the place where the branch left `main`. CI names the commit in `against`, and it has
+ * steps of its own for the formatting and the length of files.
+ */
+export async function checkRepository(cwd = process.cwd(), against = undefined) {
   const root = await repositoryRoot(cwd);
-  const base = await comparisonBase(root);
+  const base = await comparisonBase(root, against);
   const files = await changedFiles(root, base);
   if (files.length === 0) {
     return { problems: [], errors: [], notes: [] };
   }
+  const isCi = against !== undefined;
+  const sources = files.filter((file) => !SAMPLES_OF_LINTS.test(file));
   const outcomes = await Promise.allSettled([
-    checkFormatting(root, files),
-    scanAstGrep(root, files),
-    checkLengths(root, files),
-    sourceProblems(root, base, files),
+    ...(isCi ? [] : [checkFormatting(root, sources), checkLengths(root, files)]),
+    scanAstGrep(root, sources),
+    sourceProblems(root, base, sources, isCi),
   ]);
   const problems = [];
   const errors = [];

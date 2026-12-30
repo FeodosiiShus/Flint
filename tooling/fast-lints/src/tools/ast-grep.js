@@ -2,6 +2,10 @@ import path from "node:path";
 import { run } from "./run.js";
 
 export async function scanAstGrep(root, files) {
+  if (files.length === 0) {
+    // Without a path ast-grep would scan the whole repository.
+    return [];
+  }
   const config = path.join(root, "sgconfig.yml");
   const { status, stdout, stderr } = await run(
     "ast-grep",

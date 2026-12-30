@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Fails if a new or changed line of the code that ships can panic. No attribute hides such a line.
+# The arguments are the command that checks the code, such as: script/find-new-panics cargo check
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+# CI has to say what it compares with. Without that, nothing would count as new.
+if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+  : "${COMPARE_WITH:?}"
+fi
+
+rules=(
+  unwrap_used
+  get_unwrap
+  string_slice
+  indexing_slicing
+  panic
+  todo
+  unimplemented
+  unchecked_time_subtraction
+)
+
+# `cargo clippy` would check every crate again after the normal run of Clippy, and the normal run
+# again after this one. Cargo keeps the results of a checker with another path apart.
+driver="${CARGO_TARGET_DIR:-target}/find-new-panics/clippy-driver"
+mkdir -p "$(dirname "${driver}")"
+ln -sf "$(rustup which clippy-driver)" "${driver}"
+RUSTC_WORKSPACE_WRAPPER="$(realpath --no-symlinks "${driver}")"
+separator=__CLIPPY_HACKERY__
+CLIPPY_ARGS="-Aclippy::all${separator}$(printf -- "--force-warn=clippy::%s${separator}" "${rules[@]}")"
+export RUSTC_WORKSPACE_WRAPPER CLIPPY_ARGS
+
+# Only the library and the programs: tests may panic.
+"$@" --locked --lib --bins --message-format=json |
+  node tooling/fast-lints/bin/new-panics.js ${COMPARE_WITH:+"${COMPARE_WITH}"}

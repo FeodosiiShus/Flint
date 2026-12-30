@@ -36,6 +36,13 @@ on:
 permissions:
   contents: read
 
+env:
+  # Where the checks for new code look for what is new. Only a run that was started by hand needs
+  # the history, to find where the branch left `main`.
+  COMPARE_WITH: ${{ github.event_name == 'pull_request' && 'HEAD^1' || 'origin/main' }}
+  FETCH_DEPTH: ${{ github.event_name == 'pull_request' && 2 || 0 }}
+  FETCH_FILTER: ${{ github.event_name != 'pull_request' && 'tree:0' || '' }}
+
 defaults:
   run:
     shell: bash
@@ -52,6 +59,8 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: ${{ env.FETCH_DEPTH }}
+          filter: ${{ env.FETCH_FILTER }}
           persist-credentials: false
 
       - name: Check formatting
@@ -67,6 +76,25 @@ jobs:
         if: inputs.format
         background: true
         run: pipx run loq==0.2.0 check
+
+      # What stops a coding agent at the end of its turn stops a pull request too, so it doesn't
+      # help to work without the hooks.
+      - name: Install what the hooks of the agents run
+        id: hook-tools
+        if: ${{ !cancelled() && inputs.format }}
+        run: |
+          npm install --global bun@1.5.0 @ast-grep/cli@0.51.4
+          pipx install loq==0.2.0
+
+      - name: Check what the hooks of the agents check
+        if: ${{ !cancelled() && steps.hook-tools.outcome == 'success' }}
+        run: bun --no-install tooling/fast-lints/bin/check.js "$COMPARE_WITH"
+
+      - name: Test these checks
+        if: ${{ !cancelled() && steps.hook-tools.outcome == 'success' }}
+        run: |
+          bun test tooling/fast-lints
+          ast-grep test --config sgconfig.yml --skip-snapshot-tests
 
       - name: Install cargo-audit
         if: ${{ !cancelled() && inputs.audit }}
@@ -127,6 +155,8 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: ${{ env.FETCH_DEPTH }}
+          filter: ${{ env.FETCH_FILTER }}
           persist-credentials: false
 
       - name: Set up Rust
@@ -146,6 +176,8 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: ${{ env.FETCH_DEPTH }}
+          filter: ${{ env.FETCH_FILTER }}
           persist-credentials: false
 
       # Restored before the install, so the install can skip the cached dylint binaries.

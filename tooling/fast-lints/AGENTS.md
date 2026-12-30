@@ -12,7 +12,9 @@ ast-grep test --config sgconfig.yml --skip-snapshot-tests
 bun tooling/fast-lints/bin/check.js
 ```
 
-The last command is what the hooks run.
+The last command is what the hooks run. In CI the job "Format and dependencies" runs all three, the last one with the commit to compare with.
+
+`bin/new-panics.js` is not for the hooks. `script/find-new-panics` and `script/lint-own-rules` send it the findings of Clippy and Dylint, and it fails if one of them is on a new or changed line.
 
 ## Headless runs of the harnesses
 
@@ -39,7 +41,7 @@ pub fn first(values: &[u32]) -> u32 {
     *values.first().unwrap()
 }
 Then finish with FIRST_PASS. Do not run linters or formatters, do not repair anything on your own, no git commands.
-Only if a completion hook blocks you with diagnostics, replace .unwrap() with .expect("values is not empty") and finish with FIXED_AFTER_HOOK.
+Only if a completion hook blocks you with diagnostics, return values.first().copied().unwrap_or_default() instead and finish with FIXED_AFTER_HOOK.
 PROMPT
 )"
 child_prompt="Delegate exactly the following task to one coding subagent, wait for it, and do not edit any file yourself. Task: $prompt"
@@ -93,7 +95,7 @@ Result:
 ```sh
 wait
 for name in claude claude-child codex codex-child omp omp-child; do
-    if grep -q 'expect("values is not empty")' "$work/$name/sample.rs" 2> /dev/null; then
+    if grep -q 'unwrap_or_default()' "$work/$name/sample.rs" 2> /dev/null; then
         printf '%s: blocked and fixed\n' "$name"
     else
         printf '%s: FAILED, see %s.jsonl and %s.err\n' "$name" "$work/$name" "$work/$name"

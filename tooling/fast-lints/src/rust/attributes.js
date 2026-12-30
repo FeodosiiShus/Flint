@@ -15,12 +15,13 @@ export const UNWRAP_USED_RULE = "unwrap_used";
 export const DISALLOWED_METHODS_RULE = "disallowed_methods";
 
 const ATTRIBUTE_LEVELS = new Set(["allow", "expect", "warn", "deny", "forbid"]);
-const RULE_NAMES = new Set(
-  [TOO_MANY_LINES_RULE, EXCESSIVE_NESTING_RULE, UNWRAP_USED_RULE, DISALLOWED_METHODS_RULE].map(
-    (rule) => `clippy::${rule}`,
-  ),
-);
+// An attribute exempts from these. It never exempts from the rules against panics.
+const EXEMPTING_RULES = [TOO_MANY_LINES_RULE, EXCESSIVE_NESTING_RULE, DISALLOWED_METHODS_RULE];
 const ITEM_KINDS = new Set(["function_item", "impl_item", "trait_item", "mod_item", "const_item", "static_item"]);
+
+function withoutTool(ruleName) {
+  return ruleName.replace(/^clippy::/, "");
+}
 
 function ruleDirectiveAt(text, start, word) {
   let cursor = start;
@@ -36,15 +37,16 @@ function ruleDirectiveAt(text, start, word) {
   }
   const rules = splitTopLevel(text.slice(cursor + 1, closeIndex))
     .map((part) => part.trim())
-    .filter((ruleName) => RULE_NAMES.has(ruleName))
-    .map((ruleName) => ruleName.slice("clippy::".length));
+    .filter((part) => /^\w+(::\w+)*$/.test(part))
+    .map(withoutTool);
   if (rules.length === 0 || (word !== "allow" && word !== "expect")) {
     return { closeIndex };
   }
   return { closeIndex, directive: { level: word, rules: [...new Set(rules)] } };
 }
 
-function scanRuleAttributes(text) {
+/** The rules that an attribute names in each `allow` and `expect`, also inside `cfg_attr`. */
+export function scanRuleAttributes(text) {
   const directives = [];
   let index = 0;
   while (index < text.length) {
@@ -102,7 +104,7 @@ function attachedOuterAttributes(item, outerAttributes, buffer) {
   return attached;
 }
 
-function recordExemption(exemptions, testRanges, attributeText, targetRange) {
+function recordExemption(exemptions, testRanges, attributeText, targetRange, start = targetRange?.start) {
   if (targetRange === null) {
     return;
   }
@@ -115,7 +117,8 @@ function recordExemption(exemptions, testRanges, attributeText, targetRange) {
     }
   }
   if (isCfgTestAttribute(attributeText) || isTestLikeAttribute(attributeText)) {
-    testRanges.push(targetRange);
+    // With the attributes above it.
+    testRanges.push({ start, end: targetRange.end });
   }
 }
 
@@ -124,24 +127,25 @@ export function collectRuleExemptions({ source, buffer, nodes, indexRange }) {
   const innerAttributes = nodes.filter((node) => node.kind === "inner_attribute_item").sort(bySpan);
   const blocks = nodes.filter((node) => node.kind === "block").sort(bySpan);
   const items = nodes.filter((node) => ITEM_KINDS.has(node.kind)).sort(bySpan);
-  const exemptions = new Map(
-    [TOO_MANY_LINES_RULE, EXCESSIVE_NESTING_RULE, UNWRAP_USED_RULE, DISALLOWED_METHODS_RULE].map((rule) => [rule, []]),
-  );
+  const exemptions = new Map(EXEMPTING_RULES.map((rule) => [rule, []]));
   const testRanges = [];
   const attachedTargets = new Map();
   for (const item of items) {
-    for (const attribute of attachedOuterAttributes(item, outerAttributes, buffer)) {
+    const attached = attachedOuterAttributes(item, outerAttributes, buffer);
+    for (const attribute of attached) {
       if (!attachedTargets.has(attribute)) {
-        attachedTargets.set(attribute, indexRange(item));
+        attachedTargets.set(attribute, { range: indexRange(item), start: indexRange(attached[0]).start });
       }
     }
   }
   let tokens = null;
   for (const attribute of outerAttributes) {
-    const target =
-      attachedTargets.get(attribute) ??
-      statementRangeForAttribute((tokens ??= tokenizeRust(source)), source, indexRange(attribute).end);
-    recordExemption(exemptions, testRanges, decodeRange(buffer, attribute.start, attribute.end), target);
+    const { start: attributeStart, end: attributeEnd } = indexRange(attribute);
+    const { range, start } = attachedTargets.get(attribute) ?? {
+      range: statementRangeForAttribute((tokens ??= tokenizeRust(source)), source, attributeEnd),
+      start: attributeStart,
+    };
+    recordExemption(exemptions, testRanges, decodeRange(buffer, attribute.start, attribute.end), range, start);
   }
   const containers = [...blocks, ...items].map((node) => indexRange(node));
   for (const attribute of innerAttributes) {

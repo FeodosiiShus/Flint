@@ -31,6 +31,8 @@ permissions:
 
 env:
   START_FRESH: ${{ github.event_name == 'schedule' || inputs.start-fresh == true }}
+  # Nothing is new here. The checks for new code only fill the cache.
+  COMPARE_WITH: HEAD
 
 defaults:
   run:
