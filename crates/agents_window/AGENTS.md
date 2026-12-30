@@ -34,7 +34,7 @@ Sizes and radii are in `src/design.rs`, what the editor window shares with this 
 
 - The sidebar lies on the window's frame. The conversation is the only island.
 - A session is one line, 32 px high: an icon of its own, the title, then its state or the time. The History and the session switcher show the same icon. The action shows on hover. Changed lines, worktree and branch are in the tooltip. Which agent a session runs with is not shown in the sidebar; the open session names it in its title row beside the agent's logo.
-- At most five sessions of a project are listed. A Show more row below them opens the rest in place, and folds it again. The open session and one that works, waits or failed are always listed, in their place; the order never changes. Search finds the hidden ones too, and the History is unchanged.
+- At most five sessions of a project are listed. A Show more row below them opens the rest in place, and folds it again. The open session, one that works, waits or failed, and one that finished while you were not looking at it are always listed, in their place; the order never changes. Search finds the hidden ones too, and the History is unchanged.
 - The title stands at the left edge of the conversation. The buttons in the title row are at its right end: plain icons in dark themes, one light fill with a line before the one that closes in light themes: `RowTitle` and `ActionGroup` from `ui`, drawn in `crates/ui/design/elements/dark/RowTitle.webp`.
 - Sessions are named in English, 2 to 5 words, soon after the first message (`src/session_titles.rs`). A name the user gave is never replaced.
 

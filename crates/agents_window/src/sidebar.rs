@@ -502,13 +502,18 @@ impl AgentsSidebar {
             let mut has_folded_hidden = false;
             if !query.is_empty() || !self.collapsed_projects.contains(&project) {
                 expanded = !query.is_empty() || self.expanded_projects.contains(&project);
+                let (folded_renaming, folded_selected) = if expanded {
+                    (None, None)
+                } else {
+                    (renaming_session, selected_session)
+                };
                 has_folded_hidden = sessions.clone().enumerate().any(|(position, session)| {
                     position >= show_more::VISIBLE_SESSIONS_PER_PROJECT
                         && !show_more::is_shown_when_folded(
                             session,
                             self.snapshot.active_session,
-                            renaming_session,
-                            selected_session,
+                            folded_renaming,
+                            folded_selected,
                         )
                 });
                 for (position, session) in sessions.clone().enumerate() {
@@ -937,9 +942,6 @@ impl AgentsSidebar {
         let row = EntryId::Session(id);
         if self.index_of(&row).is_none() {
             self.set_project_collapsed(&project, false, cx);
-        }
-        if self.index_of(&row).is_none() {
-            self.set_project_expanded(&project, true, cx);
         }
         if self.index_of(&row).is_none() {
             self.clear_filter(window, cx);

@@ -6,6 +6,8 @@ use crate::{
     exact_icon_size, prelude::*, strong_text,
 };
 
+const DETAIL_SHRINK_FACTOR: f32 = 0.01;
+
 /// What a window or a panel shows, at the left of its title row: larger and stronger than the
 /// text around it. It gets as narrow as its icon, so that the actions beside it always stay.
 #[derive(IntoElement, RegisterComponent)]
@@ -117,7 +119,7 @@ impl RenderOnce for RowTitle {
                     this.child(
                         div()
                             .min_w_0()
-                            .flex_shrink(3.)
+                            .flex_shrink(DETAIL_SHRINK_FACTOR)
                             .ml(SIDEBAR_INSET)
                             .when_some(self.detail_selector.clone(), |this, selector| {
                                 this.debug_selector(move || selector.to_string())
