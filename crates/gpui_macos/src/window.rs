@@ -1590,7 +1590,7 @@ impl MacWindow {
         let Some(window_state) = front_window.and_then(find_window_state) else {
             return false;
         };
-        bring_to_front(&window_state, WindowAnimation::Default);
+        bring_to_front(&window_state, WindowAnimation::Default, None);
         true
     }
 
@@ -1742,12 +1742,12 @@ fn activate_window(window_state: &Arc<Mutex<MacWindowState>>, take_place: Option
         }
     };
     let Some(swap) = swap else {
-        bring_to_front(window_state, WindowAnimation::Default);
+        bring_to_front(window_state, WindowAnimation::Default, None);
         return;
     };
     let Some(source) = find_window_state(swap.source) else {
         window_places.lock().forget(swap.source);
-        bring_to_front(window_state, WindowAnimation::Default);
+        bring_to_front(window_state, WindowAnimation::Default, None);
         return;
     };
 
@@ -1801,23 +1801,16 @@ fn activate_window(window_state: &Arc<Mutex<MacWindowState>>, take_place: Option
             );
         }
     }
-    let mut fullscreen_host_native: id = nil;
-    if let PlacementMode::Fullscreen { host, .. } = source_placement.mode
-        && host != handle
-        && let Some(host_state) = find_window_state(host)
-    {
-        fullscreen_host_native = host_state.lock().native_window;
-        let parent_window: id = unsafe { msg_send![native_window, parentWindow] };
-        if parent_window.is_null() {
-            let _: () = unsafe {
-                msg_send![fullscreen_host_native, addChildWindow: native_window ordered: NSWindowOrderingMode::NSWindowAbove]
-            };
+    let fullscreen_host_native = match source_placement.mode {
+        PlacementMode::Fullscreen { host, .. }
+            if window_state.lock().fullscreen_host() == Some(host) =>
+        {
+            find_window_state(host).map(|host_state| host_state.lock().native_window)
         }
-    }
-    frame_presented_in_transaction |= bring_to_front(window_state, WindowAnimation::None);
-    if !fullscreen_host_native.is_null() {
-        let _: () = unsafe { msg_send![fullscreen_host_native, removeChildWindow: native_window] };
-    }
+        _ => None,
+    };
+    frame_presented_in_transaction |=
+        bring_to_front(window_state, WindowAnimation::None, fullscreen_host_native);
     for (returning, placement) in returning {
         place_window(&returning, &placement);
         show_behind(&returning, native_window);
@@ -2065,7 +2058,11 @@ fn leave_simple_fullscreen(window_state: &Arc<Mutex<MacWindowState>>) {
 }
 
 /// Makes the window key and puts it in front of the app's other windows.
-fn bring_to_front(window_state: &Arc<Mutex<MacWindowState>>, animation: WindowAnimation) -> bool {
+fn bring_to_front(
+    window_state: &Arc<Mutex<MacWindowState>>,
+    animation: WindowAnimation,
+    fullscreen_host: Option<id>,
+) -> bool {
     let native_window = window_state.lock().native_window;
     let frame_presented_in_transaction;
     unsafe {
@@ -2084,12 +2081,23 @@ fn bring_to_front(window_state: &Arc<Mutex<MacWindowState>>, animation: WindowAn
         }
         frame_presented_in_transaction = draw_hidden_window(window_state);
         with_window_animation(native_window, animation, || {
+            let mut attached_to_host = false;
+            if let Some(host_native) = fullscreen_host {
+                let parent_window: id = msg_send![native_window, parentWindow];
+                if parent_window.is_null() {
+                    let _: () = msg_send![host_native, addChildWindow: native_window ordered: NSWindowOrderingMode::NSWindowAbove];
+                    attached_to_host = true;
+                }
+            }
             native_window.makeKeyAndOrderFront_(nil);
             // AppKit can make a window key without putting it in front. Ordering it
             // regardless would cover other apps' windows while this app is inactive.
             let is_app_active: BOOL = msg_send![app, isActive];
             if is_app_active == YES {
                 let _: () = msg_send![native_window, orderFrontRegardless];
+            }
+            if attached_to_host && let Some(host_native) = fullscreen_host {
+                let _: () = msg_send![host_native, removeChildWindow: native_window];
             }
         });
         if native_window.isKeyWindow() == NO {
@@ -2212,7 +2220,7 @@ fn return_displaced_windows(window_state: &Arc<Mutex<MacWindowState>>) {
         };
         place_window(&displaced, &placement);
         if is_main_window == YES || key_window.is_null() || key_window == native_window {
-            bring_to_front(&displaced, WindowAnimation::None);
+            bring_to_front(&displaced, WindowAnimation::None, None);
         } else {
             show_behind(&displaced, key_window);
         }
@@ -2297,7 +2305,7 @@ fn return_cover_of_closed_host(window_state: &Arc<Mutex<MacWindowState>>) {
     executor
         .spawn(async move {
             if_window_not_closed(closed, || {
-                bring_to_front(&cover, WindowAnimation::None);
+                bring_to_front(&cover, WindowAnimation::None, None);
             })
         })
         .detach();
@@ -2744,7 +2752,7 @@ impl PlatformWindow for MacWindow {
                     };
                     let Some(other) = find_window_state(other) else {
                         // Nothing would ever show the window again.
-                        bring_to_front(&window_state, WindowAnimation::Default);
+                        bring_to_front(&window_state, WindowAnimation::Default, None);
                         return;
                     };
                     let (front, placement) = {
