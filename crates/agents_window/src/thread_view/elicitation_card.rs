@@ -12,7 +12,7 @@ use gpui::{
     Action, Entity, FocusHandle, Focusable, FontWeight, ScrollHandle, Stateful, Subscription,
     WeakEntity,
 };
-use markdown::{Markdown, MarkdownElement};
+use markdown::Markdown;
 use serde_json::{Map, Value};
 use ui::{CloseButton, CloseButtonSize, GLASS_RADIUS_MEDIUM, Tooltip, prelude::*};
 use ui_input::InputField;

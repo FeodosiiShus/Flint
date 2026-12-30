@@ -5,7 +5,7 @@ use gpui::{
     Pixels, Styled as _, TextRun, TextStyle, Window, div, px,
 };
 use std::ops::Range;
-use ui::{Checkbox, Clickable as _, ToggleState, h_flex};
+use ui::{Checkbox, ToggleState, h_flex};
 
 const LIST_MARKER_GAP: Pixels = px(4.);
 
