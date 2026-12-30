@@ -635,14 +635,16 @@ async fn pasting_the_same_text_over_all_keeps_the_attached_pictures(cx: &mut Tes
     assert_eq!(composer_text(&view, cx), "[Image #1] hello world");
 
     press("cmd-a", cx);
-    cx.write_to_clipboard(gpui::ClipboardItem::new_string("hello world"));
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("hello world".to_string()));
     press("cmd-v", cx);
     assert_eq!(composer_text(&view, cx), "[Image #1] hello world");
     draw(cx);
     assert_bounds(cx, "attached-image-1");
 
     press("cmd-a", cx);
-    cx.write_to_clipboard(gpui::ClipboardItem::new_string("please hello world"));
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+        "please hello world".to_string(),
+    ));
     press("cmd-v", cx);
     assert_eq!(composer_text(&view, cx), "[Image #1] please hello world");
 }
