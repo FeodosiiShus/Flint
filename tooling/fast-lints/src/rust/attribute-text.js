@@ -67,11 +67,6 @@ export function splitTopLevel(text) {
   return parts;
 }
 
-export function isCfgTestAttribute(text) {
-  const normalized = stripWhitespaceOutsideStrings(text);
-  return normalized === "#[cfg(test)]" || normalized === "#![cfg(test)]";
-}
-
 function attributeBody(text) {
   const normalized = stripWhitespaceOutsideStrings(text);
   if (!normalized.startsWith("#")) {
@@ -82,6 +77,24 @@ function attributeBody(text) {
     return null;
   }
   return body.slice(1, -1);
+}
+
+const NOT_IN_THE_APP = new Set(["test", 'feature="test-support"', 'feature="bench-support"']);
+
+/** Whether a condition is false whenever the app is built, whatever the other settings are. */
+function neverInTheApp(condition) {
+  const [, operator] = /^(any|all)\(/.exec(condition) ?? [];
+  if (operator === undefined) {
+    return NOT_IN_THE_APP.has(condition);
+  }
+  const parts = splitTopLevel(condition.slice(operator.length + 1, -1)).filter((part) => part !== "");
+  return operator === "any" ? parts.every(neverInTheApp) : parts.some(neverInTheApp);
+}
+
+/** An attribute such as `#[cfg(any(test, feature = "test-support"))]`. */
+export function isCfgTestAttribute(text) {
+  const [, condition] = /^cfg\((.*?),?\)$/s.exec(attributeBody(text) ?? "") ?? [];
+  return condition !== undefined && neverInTheApp(condition);
 }
 
 export function isTestLikeAttribute(text) {

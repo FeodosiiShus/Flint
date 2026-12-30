@@ -66,7 +66,7 @@ UNCHECKED_FILES = frozenset(
         "LICENSE-GPL",
         # Only `cargo fmt` of the job "Format and dependencies" reads it.
         "rustfmt.toml",
-        # The hooks of coding agents read these, no job of CI.
+        # Only the hooks of the coding agents read it, and the same job, which repeats their checks.
         "sgconfig.yml",
     }
 )
@@ -100,11 +100,26 @@ JOBS = (
 )
 PERFORMANCE_PARTS = ("editor", "agents_and_window")
 MEASUREMENTS = ("memory", *PERFORMANCE_PARTS)
+# These look for what is new in the findings of a compiler.
+FILTER_SCRIPTS = (
+    "tooling/fast-lints/bin/new-panics.js",
+    "tooling/fast-lints/src/git.js",
+    "tooling/fast-lints/src/panic-rules.js",
+    "tooling/fast-lints/src/tools/run.js",
+)
 JOB_SCRIPTS = {
-    "clippy-macos": ("script/clippy-for-macos",),
-    "dylint": ("script/install-dylint", "script/lint-own-rules"),
+    "clippy-macos": ("script/clippy-for-macos", "script/find-new-panics", *FILTER_SCRIPTS),
+    "dylint": ("script/install-dylint", "script/lint-own-rules", *FILTER_SCRIPTS),
     "lint-tests": ("script/install-dylint",),
 }
+# What the job "format" runs and tests: the checks of the hooks of the coding agents.
+HOOK_PREFIXES = (
+    ".claude/settings.json",
+    ".codex/hooks.json",
+    ".omp/extensions/",
+    "sgconfig.yml",
+    "tooling/fast-lints/",
+)
 # These end within a minute, so a run with nothing else takes no place among the full runs.
 LIGHT_JOBS = ("format", "audit")
 # The jobs of run-checks.yml in which another job is only some steps.
@@ -256,6 +271,13 @@ class Snapshot:
             path: content_digest
             for path, content_digest in self.source_digests.items()
             if path.endswith(endings)
+        }
+
+    def files_below(self, *prefixes: str) -> dict[str, str]:
+        return {
+            path: content_digest
+            for path, content_digest in self.source_digests.items()
+            if path.startswith(prefixes)
         }
 
     def package_containing(self, path: str) -> str | None:
@@ -412,6 +434,7 @@ class Snapshot:
                     self.global_digest,
                     self.lint_files,
                     self.files_named(".rs", FILE_LENGTHS, FORMAT_SETTINGS),
+                    self.files_below(*HOOK_PREFIXES),
                 ]
             case "unused-dependencies":
                 inputs = [self.global_digest, self.files_named(".rs", "Cargo.toml")]

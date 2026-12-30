@@ -40,10 +40,14 @@ export async function repositoryRoot(cwd) {
   return realpathSync(root);
 }
 
-export async function comparisonBase(root) {
-  const mergeBase = await gitValue(root, ["merge-base", "HEAD", "origin/main"]);
+/** The commit where HEAD left `against`. Without an argument that is `origin/main`, if there is one. */
+export async function comparisonBase(root, against) {
+  const mergeBase = await gitValue(root, ["merge-base", "HEAD", against ?? "origin/main"]);
   if (mergeBase !== null) {
     return mergeBase;
+  }
+  if (against !== undefined) {
+    throw new Error(`HEAD has no commit in common with ${against}`);
   }
   return gitValue(root, ["rev-parse", "--verify", "HEAD"]);
 }
@@ -68,15 +72,34 @@ export async function changedFiles(root, base) {
   return present.filter((file) => file !== null);
 }
 
-export async function changedRanges(root, base, file) {
+/** The former name of each renamed file, by its new name. */
+async function renamedFiles(root, base) {
+  if (base === null) {
+    return new Map();
+  }
+  const output = await gitOutput(root, ["diff", "--name-status", "-M", "--diff-filter=R", "-z", base, "--", "*.rs"]);
+  if (output === null) {
+    throw new Error("failed to list renamed files");
+  }
+  const fields = splitNul(output);
+  const renamed = new Map();
+  for (let index = 0; index + 2 < fields.length; index += 3) {
+    renamed.set(fields[index + 2], fields[index + 1]);
+  }
+  return renamed;
+}
+
+/** The lines that differ from `base`, or null if all of them do. */
+async function changedRanges(root, base, file, formerName) {
   if (base === null) {
     return null;
   }
-  const exists = await gitOutput(root, ["cat-file", "-e", `${base}:./${file}`]);
+  const exists = await gitOutput(root, ["cat-file", "-e", `${base}:./${formerName}`]);
   if (exists === null) {
     return null;
   }
-  const diff = await gitOutput(root, ["diff", "--no-color", "--no-ext-diff", "-U0", base, "--", file]);
+  const diffArgs = ["diff", "--no-color", "--no-ext-diff", "-M", "-U0", base, "--", formerName, file];
+  const diff = await gitOutput(root, diffArgs);
   if (diff === null) {
     throw new Error(`failed to diff ${file}`);
   }
@@ -86,11 +109,26 @@ export async function changedRanges(root, base, file) {
     .map((hunk) => ({ start: hunk.start, end: hunk.start + hunk.count - 1 }));
 }
 
+/** The text of every line of Rust that was removed since `base`. */
+export async function removedLines(root, base) {
+  if (base === null) {
+    return [];
+  }
+  const diff = await gitOutput(root, ["diff", "--no-color", "--no-ext-diff", "-U0", base, "--", "*.rs"]);
+  if (diff === null) {
+    throw new Error("failed to list removed lines");
+  }
+  return diff.split("\n").filter((line) => line.startsWith("-") && !line.startsWith("--- "));
+}
+
 export function createLineFilter(root, base) {
   const rangesByFile = new Map();
+  let renamed;
   return async ({ file, line, endLine }) => {
     if (!rangesByFile.has(file)) {
-      rangesByFile.set(file, changedRanges(root, base, file));
+      renamed ??= renamedFiles(root, base);
+      const formerName = (await renamed).get(file) ?? file;
+      rangesByFile.set(file, changedRanges(root, base, file, formerName));
     }
     const ranges = await rangesByFile.get(file);
     return ranges === null || ranges.some((range) => line <= range.end && endLine >= range.start);

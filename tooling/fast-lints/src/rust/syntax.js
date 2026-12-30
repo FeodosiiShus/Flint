@@ -15,15 +15,42 @@ const NODE_KINDS = [
   "const_block",
   "attribute_item",
   "inner_attribute_item",
+  "index_expression",
+];
+const GETTERS = [
+  "get",
+  "get_mut",
+  "first",
+  "first_mut",
+  "last",
+  "last_mut",
+  "front",
+  "front_mut",
+  "back",
+  "back_mut",
+  "nth",
+  "split_first",
+  "split_last",
+  "split_at_checked",
 ];
 
 function rule(id, body) {
   return `id: ${id}\nlanguage: Rust\nseverity: hint\nrule:\n${body}`;
 }
 
+function anyOf(id, patterns) {
+  return rule(id, `  any:\n${patterns.map((pattern) => `    - pattern: ${JSON.stringify(pattern)}\n`).join("")}`);
+}
+
 const BASE_RULES = [
   ...NODE_KINDS.map((kind) => rule(`sg-${kind}`, `  kind: ${kind}\n`)),
-  rule("sg-unwrap_used", "  any:\n    - pattern: $A.unwrap()\n    - pattern: $A.unwrap_err()\n"),
+  anyOf("sg-unwrap_used", ["$A.unwrap()", "$A.unwrap_err()"]),
+  anyOf("sg-panic", ["panic!($$$)"]),
+  anyOf("sg-unimplemented", ["unimplemented!($$$)"]),
+  anyOf(
+    "sg-disguised_indexing",
+    GETTERS.map((getter) => `$A.${getter}($$$).expect($$$)`),
+  ),
 ].join("---\n");
 
 function rulesText(disallowedPaths) {
@@ -31,10 +58,10 @@ function rulesText(disallowedPaths) {
     return BASE_RULES;
   }
   const patterns = disallowedPaths.flatMap((disallowedPath) => [
-    `    - pattern: ${JSON.stringify(`${disallowedPath}($$$ARGS)`)}`,
-    `    - pattern: ${JSON.stringify(`::${disallowedPath}($$$ARGS)`)}`,
+    `${disallowedPath}($$$ARGS)`,
+    `::${disallowedPath}($$$ARGS)`,
   ]);
-  return `${BASE_RULES}---\n${rule("sg-disallowed_methods", `  any:\n${patterns.join("\n")}\n`)}`;
+  return `${BASE_RULES}---\n${anyOf("sg-disallowed_methods", patterns)}`;
 }
 
 function parseMatches(stdout, root) {

@@ -6,9 +6,13 @@ import { byteIndexMap, containsSpan, decodeRange, scanRustSyntax } from "../rust
 import { createModuleTestResolver } from "../rust/test-modules.js";
 import { findDisallowedMethodsViolations } from "./disallowed-methods.js";
 import { findExcessiveNestingViolations } from "./excessive-nesting.js";
+import { findNewExemptions } from "./new-exemptions.js";
+import { findPanics } from "./panics.js";
 import { findTooManyLinesViolations } from "./too-many-lines.js";
 import { findUnwrapUsedViolations } from "./unwrap-used.js";
 
+// Cargo builds these folders on their own, never into the app.
+const OUTSIDE_THE_APP = /(^|\/)(tests|benches|examples)\//;
 const CONST_KINDS = new Set(["const_item", "static_item", "const_block"]);
 
 function canonicalPath(value) {
@@ -73,6 +77,10 @@ function createContext({ file, absolutePath, buffer, nodes, config, moduleResolv
   const { exemptions, testRanges } = collectRuleExemptions({ source, buffer, nodes, indexRange });
   const constRanges = nodes.filter((node) => CONST_KINDS.has(node.kind)).map((node) => indexRange(node));
   let testModule;
+  const isTestModuleFile = () => {
+    testModule ??= moduleResolver.isTestModuleFile(absolutePath);
+    return testModule;
+  };
   return {
     file,
     absolutePath,
@@ -82,14 +90,9 @@ function createContext({ file, absolutePath, buffer, nodes, config, moduleResolv
     indexRange,
     decode: (node) => decodeRange(buffer, node.start, node.end),
     isExempt: (rule, range) => exemptions.get(rule).some((target) => containsSpan(target, range)),
-    isTestRanged: (range) => testRanges.some((target) => containsSpan(target, range)),
+    isTestCode: (range) =>
+      testRanges.some((target) => containsSpan(target, range)) || OUTSIDE_THE_APP.test(file) || isTestModuleFile(),
     isInConstContext: (range) => constRanges.some((target) => containsSpan(target, range)),
-    isTestModuleFile: () => {
-      if (testModule === undefined) {
-        testModule = moduleResolver.isTestModuleFile(absolutePath);
-      }
-      return testModule;
-    },
   };
 }
 
@@ -99,6 +102,8 @@ function analyzeFile(data) {
     ...findTooManyLinesViolations(context),
     ...findExcessiveNestingViolations(context),
     ...findUnwrapUsedViolations(context),
+    ...findPanics(context),
+    ...findNewExemptions(context),
     ...findDisallowedMethodsViolations(context),
   ];
   violations.sort(

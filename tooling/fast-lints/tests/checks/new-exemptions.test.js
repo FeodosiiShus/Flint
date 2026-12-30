@@ -59,6 +59,9 @@ mod tests {
     #[allow(clippy::string_slice)]
     fn helper() {}
 }
+#[expect(clippy::unwrap_used, reason = "Only tests use it")]
+#[cfg(any(test, feature = "test-support"))]
+fn fake() {}
 `;
   expect(await exemptions(source)).toEqual([]);
 });

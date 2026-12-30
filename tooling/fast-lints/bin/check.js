@@ -1,7 +1,11 @@
 import { checkRepository } from "../src/pipeline.js";
 
+// The commit to compare with. CI names it. There no linter may be missing, and no agent waits for
+// its message to be read.
+const against = process.argv[2];
+
 async function drainStdin() {
-  if (process.stdin.isTTY) {
+  if (against !== undefined || process.stdin.isTTY) {
     return;
   }
   for await (const chunk of process.stdin) {
@@ -11,11 +15,11 @@ async function drainStdin() {
 
 try {
   await drainStdin();
-  const { problems, errors, notes } = await checkRepository(process.cwd());
-  const failures = [...problems, ...errors];
-  const lines = [...failures, ...notes];
-  if (lines.length > 0) {
-    process.stderr.write(`${lines.join("\n")}\n`);
+  const { problems, errors, notes } = await checkRepository(process.cwd(), against);
+  const failures = against === undefined ? [...problems, ...errors] : [...problems, ...errors, ...notes];
+  const lines = new Set([...failures, ...notes]);
+  if (lines.size > 0) {
+    process.stderr.write(`${[...lines].join("\n")}\n`);
   }
   if (failures.length > 0) {
     process.exitCode = 2;

@@ -174,6 +174,23 @@ test("new file with a space in its name is checked", () => {
   }
 });
 
+test("the code that the tests of our lints compile may be wrong", () => {
+  const repo = createRepo();
+  try {
+    const wrong = "pub fn wrong(a: Option<u8>) -> u8 {\n    dbg!(a).unwrap()\n}\n";
+    repo.write("tooling/lints/ui/wrong.rs", wrong);
+    repo.write("tooling/lints/test_fixture/gpui/src/lib.rs", wrong);
+    expect(runCheck(repo.root)).toEqual({ status: 0, stdout: "", stderr: "" });
+    repo.write("tooling/lints/src/wrong.rs", wrong);
+    const { status, stderr } = runCheck(repo.root);
+    expect(status).toBe(2);
+    expect(stderr).toContain("tooling/lints/src/wrong.rs:2: unwrap_used");
+    expect(stderr).not.toContain("tooling/lints/ui");
+  } finally {
+    repo.remove();
+  }
+});
+
 test("deleted files are ignored", () => {
   const repo = createRepo();
   try {

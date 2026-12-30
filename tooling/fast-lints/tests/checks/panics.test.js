@@ -23,7 +23,6 @@ test("reports code that can panic", async () => {
     let tail = &text[i..];
     let head = &text[..2];
     let item = items[i];
-    let entry = map["key"];
     let first = items.first().expect("not empty");
     let third = text
         .chars()
@@ -38,19 +37,20 @@ test("reports code that can panic", async () => {
     [2, "indexing_slicing"],
     [3, "indexing_slicing"],
     [4, "indexing_slicing"],
-    [5, "indexing_slicing"],
+    [5, "disguised_indexing"],
     [6, "disguised_indexing"],
-    [7, "disguised_indexing"],
-    [11, "unwrap_used"],
-    [12, "panic"],
-    [13, "unimplemented"],
+    [10, "unwrap_used"],
+    [11, "panic"],
+    [12, "unimplemented"],
   ]);
 });
 
 test("leaves alone what Clippy has to judge or what can't panic at run time", async () => {
   const source = `const FIRST: u8 = TABLE[OFFSET];
-fn f(color: [f32; 4], items: &[u8], i: usize) -> Option<u8> {
+fn f(color: [f32; 4], items: &[u8], json: &Value, i: usize) -> Option<u8> {
     let alpha = color[3];
+    let name = json["name"].as_str();
+    let all = &items[..];
     let digits = vec![0; i];
     let name = lookup(i).expect("registered at the start");
     items.get(i).copied()
@@ -68,6 +68,24 @@ test("leaves tests alone", async () => {
       "tests/all.rs": `fn helper${body}`,
     }),
   ).toEqual([]);
+});
+
+test("leaves code alone that isn't built into the app", async () => {
+  const body = '(items: &[u8], i: usize) {\n    items[i];\n    items.first().unwrap();\n    panic!("no");\n}\n';
+  const outside = [
+    'any(test, feature = "test-support")',
+    'any(feature = "bench-support", all(test, feature = "profiler"))',
+    'all(target_os = "macos", any(test, feature = "test-support"))',
+  ];
+  for (const condition of outside) {
+    expect(await rulesByLine({ "src/lib.rs": `#[cfg(${condition})]\nfn fake${body}` })).toEqual([]);
+  }
+  expect(await rulesByLine({ "benches/speed.rs": `fn f${body}`, "examples/window.rs": `fn f${body}` })).toEqual([]);
+
+  const inside = ["not(test)", 'any(debug_assertions, feature = "test-support")', 'feature = "screen-capture"'];
+  for (const condition of inside) {
+    expect(await rulesByLine({ "src/lib.rs": `#[cfg(${condition})]\nfn real${body}` })).toHaveLength(3);
+  }
 });
 
 test("an attribute hides nothing", async () => {

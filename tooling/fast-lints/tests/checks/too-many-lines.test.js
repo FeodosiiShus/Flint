@@ -148,5 +148,6 @@ fn reported() {
     { "src/lib.rs": source },
     "too-many-lines-threshold = 0\nexcessive-nesting-threshold = 0\n",
   );
-  expect(violations.map((violation) => violation.line)).toEqual([13]);
+  const tooLong = violations.filter((violation) => violation.rule === "too_many_lines");
+  expect(tooLong.map((violation) => violation.line)).toEqual([13]);
 });

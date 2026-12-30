@@ -88,7 +88,7 @@ exec bash script/check-static
 | Lines of a file                                             | 1000, or 1500 for a file of tests | [loq](https://github.com/jakekaplan/loq), [`loq.toml`](../loq.toml) |
 | Lines of code in a function                                 | 150                              | Clippy, `too_many_lines`                |
 | Blocks inside each other                                    | 10                               | Clippy, `excessive_nesting`             |
-| `.unwrap()` outside tests                                   | None. `.expect("why")` is allowed | Clippy, `unwrap_used`                   |
+| Code outside tests that can panic                           | None in new code, see below      | Clippy and Dylint                       |
 | `let _ =` on a result or another value that has to be used  | None                             | Clippy, `let_underscore_must_use`       |
 | Modules named `mod.rs`                                      | None                             | Clippy, `mod_module_files`              |
 
@@ -96,7 +96,30 @@ Code that is older than these rules has an `#[expect]` for what it breaks. The l
 
 A file that was longer before the limit has a rule of its own in [`loq.toml`](../loq.toml) with the most lines it may have. Never add such a rule or raise a number; a reviewer looks for that. After a file got shorter, `pipx run loq==0.2.0 tighten` lowers the number. `pipx run loq==0.2.0 check` checks every Rust file without compiling anything, also the code for macOS. Remove an `expect(file_too_long)` that you come across: nothing reads it, and Dylint warns that it is unfulfilled.
 
-Crates that keep a rule everywhere forbid breaking it at the top of their main file, so no attribute can switch it off there. In the other crates a new `#[expect]` still works. It isn't allowed, and a reviewer has to look for it.
+Crates that keep a rule everywhere forbid breaking it at the top of their main file, so no attribute can switch it off there. In the other crates a new `#[allow]` or `#[expect]` for one of these rules is rejected. Only when old code moves may the attribute for its length move with it.
+
+### Code that can panic
+
+A panic closes the whole app, with every window. New and changed lines of the code that ships may not contain:
+
+| Code                                                       | Instead                                                      |
+| ---------------------------------------------------------- | ------------------------------------------------------------ |
+| `.unwrap()`                                                | `?`, `let ... else`, `unwrap_or`                             |
+| `items[i]`, `&items[a..b]`, `map[&key]`                    | `.get(..)`, or iterate                                       |
+| `&text[a..b]`, `split_at`                                  | `.get(a..b)`, `strip_prefix`, `split_once`, `char_indices`   |
+| `.get(i).expect(..)`, `.first().unwrap_or_else(\|\| panic!())` | Handle the missing element                                   |
+| `panic!`, `todo!`, `unimplemented!`                        | Return an error                                              |
+| `instant - duration`                                       | `checked_sub` or `saturating_duration_since`                 |
+
+`.expect("why")` is still allowed for what the code around it guarantees. Tests, benchmarks, examples and `test-support` code may panic.
+
+No attribute switches this off. [`script/find-new-panics`](../script/find-new-panics) lets Clippy report every such place in the job "Clippy for macOS", also under an `#[expect]`, and fails for those on a line that the pull request adds or changes. The job "Dylint" does the same with our own lint `disguised_indexing`, which finds what Clippy doesn't see. Older code stays as it is until someone changes its line. Code that moves to another file counts as new.
+
+A place that becomes able to panic although its line didn't change, because a type changed elsewhere, isn't found. Only a crate that forbids the rule is safe from that.
+
+To look for new places on your own machine: `script/find-new-panics cargo check -p <crate>`.
+
+### Checks before an agent finishes
 
 Claude Code, Codex and omp run fast Rust checks before finishing a coding task and send problems back to the agent to fix. The checks build nothing and change no source files. A tool that isn't installed is named and skipped, and the pull request's checks cover its part. To find problems before pushing, install the tools:
 
@@ -107,7 +130,7 @@ Claude Code, Codex and omp run fast Rust checks before finishing a coding task a
 | [loq](https://github.com/jakekaplan/loq)                 | `cargo install --locked loq --version 0.2.0` |
 | [Bun](https://bun.sh/docs/installation)                  | `brew install oven-sh/bun/bun`               |
 
-The hook checks formatting, the limits for files, functions and nested blocks, `mod.rs` files, the `dbg` and `todo` macros, `.unwrap()` outside tests, and calls that [`clippy.toml`](../clippy.toml) disallows when they are written with their full path. The limits for functions and nested blocks, `.unwrap()` and the disallowed calls are reported only where they touch lines that the branch changed, so older code doesn't block you. The hook reads the source only, so it can't see types or what macros expand to, and Clippy still runs the same rules for pull requests.
+The hook checks formatting, the limits for files, functions and nested blocks, `mod.rs` files, the `dbg` and `todo` macros, code that can panic, new attributes that switch off a rule, and calls that [`clippy.toml`](../clippy.toml) disallows when they are written with their full path. Except for the formatting and the macros, only what touches lines that the branch changed is reported, so older code doesn't block you. The hook reads the source only, so it can't see types or what macros expand to, and Clippy still runs the same rules for pull requests. The job "Format and dependencies" runs the checks of the hook again, so nothing is gained by working without it.
 
 Claude Code and local Codex sessions check both the main agent and coding subagents. Claude Code also checks before a subagent hands back its report. Codex asks whether you trust the project hooks: open `/hooks` and allow them again after their definition changes. Local command hooks do not cover Codex Cloud.
 
