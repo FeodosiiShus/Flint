@@ -1951,6 +1951,12 @@ impl DisplaySnapshot {
             .to_inlay_offset(anchor.to_offset(self.buffer_snapshot()))
     }
 
+    pub fn inlay_offset_to_display_point(&self, offset: InlayOffset) -> DisplayPoint {
+        let inlay_point = self.inlay_snapshot().to_point(offset);
+        let fold_point = self.fold_snapshot().to_fold_point(inlay_point, Bias::Right);
+        self.fold_point_to_display_point(fold_point)
+    }
+
     pub fn display_point_to_anchor(&self, point: DisplayPoint, bias: Bias) -> Anchor {
         self.buffer_snapshot()
             .anchor_at(point.to_offset(self, bias), bias)

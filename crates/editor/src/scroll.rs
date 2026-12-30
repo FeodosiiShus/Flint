@@ -49,7 +49,7 @@ impl ScrollAnchor {
     pub fn scroll_position(&self, snapshot: &DisplaySnapshot) -> gpui::Point<ScrollOffset> {
         self.offset.apply_along(Axis::Vertical, |offset| {
             if self.anchor == Anchor::Min {
-                0.
+                offset.max(0.)
             } else {
                 let scroll_top = self.anchor.to_display_point(snapshot).row().as_f64();
                 (offset + scroll_top).max(0.)
@@ -360,7 +360,11 @@ impl ScrollManager {
                 anchor: top_anchor,
                 offset: point(
                     scroll_position.x.max(0.),
-                    scroll_top - top_anchor.to_display_point(map).row().as_f64(),
+                    if top_anchor == Anchor::Min {
+                        scroll_top
+                    } else {
+                        scroll_top - top_anchor.to_display_point(map).row().as_f64()
+                    },
                 ),
             },
             map,
