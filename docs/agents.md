@@ -131,7 +131,7 @@ The files and pictures also work on the page where you start a session. `@` work
 
 ## Predictive typing
 
-While you write a prompt, Flint offers the rest of the word, the next word or a phrase you often write, in grey behind the cursor. Nothing is inserted until you take it:
+While you write a prompt, Flint offers the rest of the word, the next word or a phrase you often write, in grey behind the cursor. Nothing is offered while text follows the cursor on its line, and nothing is inserted until you take it:
 
 | Key                  | What it does                                                      |
 | -------------------- | ----------------------------------------------------------------- |

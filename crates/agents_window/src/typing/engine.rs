@@ -10,7 +10,7 @@ use settings::Settings as _;
 use util::ResultExt as _;
 use workspace::WorkspaceSettings;
 
-use super::ClearLearnedWords;
+use super::{ClearLearnedWords, spelling::Spelling};
 use crate::{thread::transcript_tail::TranscriptTail, thread_store::ThreadStore};
 
 const SNAPSHOT: &str = "predictive_typing/words.snapshot";
@@ -27,7 +27,7 @@ struct Loaded {
 impl Loaded {
     fn predictor(&mut self) -> Option<&mut Predictor> {
         if self.predictor.is_none() {
-            self.predictor = Predictor::open(self.path.clone(), self.spell.clone()).log_err();
+            self.predictor = Predictor::open(self.path.clone(), None).log_err();
         }
         self.predictor.as_mut()
     }
@@ -94,21 +94,41 @@ pub(super) fn is_enabled(cx: &App) -> bool {
 }
 
 impl Engine {
+    /// With the spell checker's word, which is asked while the engine is free: it may take long,
+    /// and the main thread must go on getting the model's words meanwhile.
     pub(super) fn suggest(&self, before: &str, after: &str) -> Vec<Suggestion> {
+        let questions = Arc::new(Spelling::default());
+        let (spell, found) = {
+            let mut loaded = self.0.lock();
+            let spell = loaded.spell.clone();
+            let asking = spell
+                .is_some()
+                .then(|| questions.clone() as Arc<dyn SpellChecker>);
+            let Some(predictor) = loaded.predictor() else {
+                return Vec::new();
+            };
+            (spell, predictor.suggest_asking(before, after, asking))
+        };
+        let Some(answers) = spell.and_then(|spell| questions.ask(spell.as_ref())) else {
+            return found;
+        };
         match self.0.lock().predictor() {
-            Some(predictor) => predictor.suggest(before, after),
-            None => Vec::new(),
+            Some(predictor) => predictor.suggest_asking(before, after, Some(Arc::new(answers))),
+            None => found,
         }
     }
 
-    /// For the main thread, which never waits: nothing while the engine loads or learns.
+    /// For the main thread, which never waits: nothing while the engine loads or learns. Also says
+    /// whether there is no spell checker to ask afterwards.
     pub(super) fn suggest_at_once(
         &self,
         before: &str,
         after: &str,
     ) -> Option<(Vec<Suggestion>, bool)> {
         let mut loaded = self.0.try_lock()?;
-        Some(loaded.predictor.as_mut()?.suggest_at_once(before, after))
+        let is_all = loaded.spell.is_none();
+        let predictor = loaded.predictor.as_mut()?;
+        Some((predictor.suggest(before, after), is_all))
     }
 
     #[cfg(test)]
@@ -137,16 +157,17 @@ pub(crate) fn learn(prompt: &str, cx: &mut App) {
     }
     let engine = engine_of(cx);
     let prompt = prompt.to_owned();
-    let learned = cx.background_spawn({
+    // Detached: only the saving waits for the prompts to pause.
+    cx.background_spawn({
         let engine = engine.clone();
         async move {
             if let Some(predictor) = engine.0.lock().predictor() {
                 predictor.learn(&prompt);
             }
         }
-    });
+    })
+    .detach();
     let save = cx.spawn(async move |cx| {
-        learned.await;
         cx.background_executor().timer(SAVE_DELAY).await;
         cx.background_spawn(async move { engine.save() }).await;
     });

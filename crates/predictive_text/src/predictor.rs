@@ -76,14 +76,18 @@ impl Predictor {
         suggest::suggest(self, before, after)
     }
 
-    /// [`Self::suggest`] without the spell checker, which may take long: this
-    /// takes microseconds. Also says whether nothing was left out.
-    pub fn suggest_at_once(&mut self, before: &str, after: &str) -> (Vec<Suggestion>, bool) {
-        let spell = self.spell.take();
-        let is_all = spell.is_none();
+    /// [`Self::suggest`] with `spell` as the spell checker for this once, so
+    /// that a caller can ask a slow one without holding this predictor.
+    pub fn suggest_asking(
+        &mut self,
+        before: &str,
+        after: &str,
+        spell: Option<Arc<dyn SpellChecker>>,
+    ) -> Vec<Suggestion> {
+        let own = std::mem::replace(&mut self.spell, spell);
         let suggestions = suggest::suggest(self, before, after);
-        self.spell = spell;
-        (suggestions, is_all)
+        self.spell = own;
+        suggestions
     }
 
     /// Remove `word` from what was learned and never offer it again.

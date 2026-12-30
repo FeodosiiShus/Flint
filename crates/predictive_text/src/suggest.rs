@@ -25,7 +25,7 @@ const MAX_AFTER_CORRECTED: usize = 4;
 
 pub fn suggest(predictor: &mut Predictor, before: &str, after: &str) -> Vec<Suggestion> {
     let normalized = apostrophes::normalize(before);
-    if inside_word(after) || prose::utf16_len(before) > prose::MAX_BUFFER {
+    if text_follows(after) || prose::utf16_len(before) > prose::MAX_BUFFER {
         return Vec::new();
     }
     let line = normalized.rsplit('\n').next().unwrap_or(&normalized);
@@ -81,13 +81,13 @@ pub fn suggest(predictor: &mut Predictor, before: &str, after: &str) -> Vec<Sugg
     suggestions
 }
 
-fn inside_word(after: &str) -> bool {
-    let mut chars = after.chars();
-    match chars.next() {
-        Some('\'' | '\u{2019}' | '\u{02BC}') => chars.next().is_some_and(prose::is_letter),
-        Some(c) => prose::is_letter(c) || c.is_ascii_digit() || c == '_',
-        None => false,
-    }
+/// Whether something follows the cursor on its line, which what is offered
+/// would be drawn over.
+fn text_follows(after: &str) -> bool {
+    after
+        .split('\n')
+        .next()
+        .is_some_and(|rest| !rest.trim().is_empty())
 }
 
 /// Whether the cursor is in a code span, a fenced block or a tag.

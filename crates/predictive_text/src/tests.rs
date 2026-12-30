@@ -285,9 +285,10 @@ fn typographic_apostrophes_are_part_of_the_word() {
 #[test]
 fn nothing_is_suggested_in_code_paths_commands_or_inside_words() {
     let mut predictor = learned(&["please refactor the parser"]);
-    assert!(!predictor.suggest("please refa", " now").is_empty());
+    assert!(!predictor.suggest("please refa", "  \nand more").is_empty());
     for (before, after) in [
         ("please refa", "ctor"),
+        ("please refa", " the old one"),
         ("please refa", "2"),
         ("call `please refa", ""),
         ("call `please refa", "` now"),

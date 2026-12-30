@@ -31,7 +31,8 @@ pub fn system() -> Option<Arc<dyn SpellChecker>> {
     let spawned = std::thread::Builder::new()
         .name("predictive-text-spelling".into())
         .spawn(move || {
-            let checker = objc2::rc::autoreleasepool(|_| Checker::new());
+            // Made for the first question, so that starting the app asks nothing of AppKit.
+            let checker = LazyCell::new(|| objc2::rc::autoreleasepool(|_| Checker::new()));
             while let Ok(job) = receiver.recv() {
                 // A spawned thread has no autorelease pool: without one per job,
                 // every autoreleased AppKit/XPC object lives until exit.

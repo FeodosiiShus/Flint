@@ -6,6 +6,7 @@
 
 mod engine;
 mod field;
+mod spelling;
 
 pub(crate) use engine::{init, learn};
 pub(crate) use field::field;
