@@ -5319,7 +5319,6 @@ mod tests {
     #[gpui::test]
     async fn test_action_namespaces(cx: &mut gpui::TestAppContext) {
         use itertools::Itertools;
-
         init_keymap_test(cx);
         cx.update(|cx| {
             let all_actions = cx.all_action_names();
@@ -5391,6 +5390,7 @@ mod tests {
                 "outline",
                 "pane",
                 "picker",
+                "predictive_typing",
                 "project_panel",
                 "project_search",
                 "project_symbols",

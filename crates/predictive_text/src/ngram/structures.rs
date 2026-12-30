@@ -183,6 +183,11 @@ pub struct Fenwick {
     tree: Vec<f64>,
 }
 
+/// The lowest set bit, the step of a Fenwick tree.
+const fn lowest_bit(index: usize) -> usize {
+    index & index.wrapping_neg()
+}
+
 impl Fenwick {
     /// Build over `values` in O(n).
     pub fn new(values: impl ExactSizeIterator<Item = f64>) -> Self {
@@ -191,7 +196,7 @@ impl Fenwick {
         tree.extend(values);
         let n = tree.len() - 1;
         for i in 1..=n {
-            let parent = i + i.isolate_lowest_one();
+            let parent = i + lowest_bit(i);
             if parent <= n {
                 tree[parent] += tree[i];
             }
@@ -204,7 +209,7 @@ impl Fenwick {
         let mut j = i + 1;
         while j < self.tree.len() {
             self.tree[j] += delta;
-            j += j.isolate_lowest_one();
+            j += lowest_bit(j);
         }
     }
 
@@ -214,7 +219,7 @@ impl Fenwick {
         let mut j = end;
         while j > 0 {
             sum += self.tree[j];
-            j -= j.isolate_lowest_one();
+            j -= lowest_bit(j);
         }
         sum
     }
