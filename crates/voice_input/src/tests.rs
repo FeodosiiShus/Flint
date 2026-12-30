@@ -102,33 +102,3 @@ fn a_tone_keeps_its_pitch_and_loudness_at_the_rate_of_the_model() {
         }
     }
 }
-
-#[test]
-#[ignore = "temporary probe on a Mac runner"]
-fn temporary_probe() {
-    use crate::{Microphone as _, Recognizer as _};
-    let model = std::path::PathBuf::from(std::env::var("PROBE_MODEL").expect("a model"));
-    let audio = fs::read(std::env::var("PROBE_AUDIO").expect("audio")).expect("readable");
-    let data = audio
-        .windows(4)
-        .position(|window| window == b"data")
-        .expect("a data chunk");
-    let samples: Vec<f32> = audio[data + 8..]
-        .chunks_exact(4)
-        .map(|bytes| f32::from_le_bytes(bytes.try_into().expect("four bytes")))
-        .collect();
-    println!("check: {:?}", crate::SystemMicrophone.check());
-    let raw = transcribe_cpp::Model::load(&model).expect("loads");
-    println!("backend: {}", raw.backend());
-    drop(raw);
-    let started = std::time::Instant::now();
-    let loaded = crate::TranscribeCpp.load(&model).expect("loads");
-    println!("load: {:?}", started.elapsed());
-    for _ in 0..2 {
-        let started = std::time::Instant::now();
-        let text = futures::executor::block_on(loaded.transcribe(samples.clone())).expect("text");
-        let seconds = samples.len() as f32 / 16_000.;
-        println!("{seconds:.1} s of audio in {:?}: {text}", started.elapsed());
-        assert!(text.to_lowercase().contains("quick brown fox"), "{text}");
-    }
-}
