@@ -16,11 +16,14 @@ use git_ui_core::worktree_dialog::{
     NewWorktreeRequest, RepositoryRefs, WorktreeBranch, WorktreeFormBackend, WorktreeFormRepository,
 };
 use git_ui_core::worktree_service::RemoteBranchName;
-use gpui::{App, AppContext as _, AsyncApp, Task};
+use gpui::{App, AppContext as _, AsyncApp, SharedString, Task};
 use util::ResultExt as _;
 
+mod load;
 mod paths;
+
 use crate::folder_changes::branch::remember_base;
+pub use load::{list_present_worktrees, list_worktrees, load_checkouts, local_branch};
 use paths::resolve_symlinks;
 
 /// Where an agent session runs: the folder itself, a fresh worktree from the
@@ -36,6 +39,7 @@ pub enum CheckoutChoice {
 pub struct WorktreeEntry {
     pub path: PathBuf,
     pub branch: Option<String>,
+    pub sha: SharedString,
     pub is_main: bool,
 }
 
@@ -130,32 +134,6 @@ impl WorktreeFormBackend for FolderWorktreeFormBackend {
             })
         })
     }
-}
-
-pub async fn list_worktrees(repository: &dyn GitRepository) -> Result<Vec<WorktreeEntry>> {
-    let worktrees = repository.worktrees().await?;
-    Ok(worktrees
-        .into_iter()
-        .filter(|worktree| !worktree.is_bare)
-        .map(|worktree| WorktreeEntry {
-            branch: worktree.branch_name().map(ToOwned::to_owned),
-            path: worktree.path,
-            is_main: worktree.is_main,
-        })
-        .collect())
-}
-
-pub async fn list_present_worktrees(
-    fs: &dyn Fs,
-    repository: &dyn GitRepository,
-) -> Result<Vec<WorktreeEntry>> {
-    let mut present = Vec::new();
-    for worktree in list_worktrees(repository).await? {
-        if fs.is_dir(&worktree.path).await {
-            present.push(worktree);
-        }
-    }
-    Ok(present)
 }
 
 pub async fn fetch_remote(
@@ -663,11 +641,13 @@ mod tests {
                 WorktreeEntry {
                     path: PathBuf::from("/code/app"),
                     branch: Some("main".into()),
+                    sha: "abc".into(),
                     is_main: true,
                 },
                 WorktreeEntry {
                     path: PathBuf::from("/code/trees/agent-one"),
                     branch: Some("agent-one".into()),
+                    sha: "refs/heads/main".into(),
                     is_main: false,
                 },
             ]
@@ -882,6 +862,7 @@ mod tests {
         let entry = WorktreeEntry {
             path: PathBuf::from("/code/main"),
             branch: Some("main".into()),
+            sha: "abc123".into(),
             is_main: true,
         };
         assert_eq!(entry.clone(), entry);
@@ -896,6 +877,13 @@ mod tests {
             entry,
             WorktreeEntry {
                 branch: None,
+                ..entry.clone()
+            }
+        );
+        assert_ne!(
+            entry,
+            WorktreeEntry {
+                sha: "def456".into(),
                 ..entry.clone()
             }
         );

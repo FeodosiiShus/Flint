@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use git::repository::Branch;
 use gpui::{AppContext as _, AsyncApp, Context, SharedString, WeakEntity};
 use util::ResultExt as _;
 
@@ -24,6 +25,9 @@ pub(crate) struct FolderCheckouts {
     /// The same without symlinks, as Git lists it.
     pub(crate) real_work_directory: Option<PathBuf>,
     pub(crate) worktrees: Vec<WorktreeEntry>,
+    pub(crate) missing_worktrees: Vec<WorktreeEntry>,
+    pub(crate) branches: Vec<Branch>,
+    pub(crate) branches_error: Option<SharedString>,
     pub(crate) repository_roots: HashMap<PathBuf, PathBuf>,
     pub(crate) repository_roots_pending: HashSet<PathBuf>,
 }
@@ -125,15 +129,14 @@ impl AgentsWindow {
                                     ..Default::default()
                                 };
                             };
+                            let loaded =
+                                worktree::load_checkouts(fs.as_ref(), repository.as_ref()).await;
                             FolderCheckouts {
                                 is_repository: true,
-                                worktrees: worktree::list_present_worktrees(
-                                    fs.as_ref(),
-                                    repository.as_ref(),
-                                )
-                                .await
-                                .log_err()
-                                .unwrap_or_default(),
+                                branches: loaded.branches,
+                                branches_error: loaded.branches_error,
+                                worktrees: loaded.worktrees,
+                                missing_worktrees: loaded.missing_worktrees,
                                 real_work_directory: fs
                                     .canonicalize(&work_directory)
                                     .await
@@ -179,6 +182,7 @@ impl AgentsWindow {
                         && this.checkouts.worktrees != checkouts.worktrees;
                 if !checkouts.is_repository {
                     this.checkout_mode = CheckoutMode::Local;
+                    this.selected_branch_worktree = None;
                 }
                 if this.selected_worktree.as_ref().is_some_and(|selected| {
                     !checkouts
@@ -187,6 +191,22 @@ impl AgentsWindow {
                         .any(|worktree| &worktree.path == selected)
                 }) {
                     this.selected_worktree = None;
+                }
+                if this.checkout_mode == CheckoutMode::BranchWorktree {
+                    let created_path = this
+                        .selected_branch_worktree
+                        .as_ref()
+                        .and_then(|request| {
+                            checkouts.worktrees.iter().find(|worktree| {
+                                worktree.branch.as_deref() == Some(request.branch_name())
+                            })
+                        })
+                        .map(|worktree| worktree.path.clone());
+                    if let Some(path) = created_path {
+                        this.selected_branch_worktree = None;
+                        this.checkout_mode = CheckoutMode::ExistingWorktree;
+                        this.selected_worktree = Some(path);
+                    }
                 }
                 let mut roots = std::mem::take(&mut this.checkouts.repository_roots);
                 roots.extend(std::mem::take(&mut checkouts.repository_roots));
@@ -208,6 +228,7 @@ impl AgentsWindow {
         cx.update_window(window_handle, |_, window, cx| {
             this.update(cx, |this, cx| {
                 this.sync_worktree_form(window, cx);
+                this.refresh_open_checkout_menu(window, cx);
                 // The form lists the branches and says which worktree holds a branch or a folder.
                 if form_is_stale && let Some(form) = &this.worktree_form {
                     form.update(cx, |form, cx| form.refresh_refs(window, cx));

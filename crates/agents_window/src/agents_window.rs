@@ -894,6 +894,7 @@ pub struct AgentsWindow {
     agent_versions: HashMap<Harness, String>,
     checkout_mode: CheckoutMode,
     selected_worktree: Option<PathBuf>,
+    selected_branch_worktree: Option<NewWorktreeRequest>,
     folder_chip_hovered: bool,
     checkout_chip_hovered: bool,
     start_page_placement: start_page::placement::StartPagePlacement,
@@ -906,7 +907,9 @@ pub struct AgentsWindow {
     worktree_form: Option<Entity<NewWorktreeForm>>,
     window_handle: AnyWindowHandle,
     folder_menu: PopoverMenuHandle<ContextMenu>,
-    checkout_menu: PopoverMenuHandle<ContextMenu>,
+    checkout_menu: PopoverMenuHandle<Picker<start_page::checkout_picker::CheckoutPickerDelegate>>,
+    checkout_picker:
+        Option<WeakEntity<Picker<start_page::checkout_picker::CheckoutPickerDelegate>>>,
     /// The code window the user came from, which the toggle shortcut returns to.
     code_window: Option<AnyWindowHandle>,
     error: Option<SharedString>,
@@ -959,6 +962,7 @@ enum CheckoutMode {
     Local,
     NewWorktree,
     ExistingWorktree,
+    BranchWorktree,
 }
 
 impl EventEmitter<()> for AgentsWindow {}
@@ -1160,6 +1164,7 @@ impl AgentsWindow {
             agent_versions: HashMap::new(),
             checkout_mode: CheckoutMode::Local,
             selected_worktree: None,
+            selected_branch_worktree: None,
             folder_chip_hovered: false,
             checkout_chip_hovered: false,
             start_page_placement: Default::default(),
@@ -1171,6 +1176,7 @@ impl AgentsWindow {
             window_handle: window.window_handle(),
             folder_menu: PopoverMenuHandle::default(),
             checkout_menu: PopoverMenuHandle::default(),
+            checkout_picker: None,
             code_window: None,
             error: None,
             failed_fetch: None,
@@ -1389,6 +1395,7 @@ impl AgentsWindow {
                     this.selected_folder = None;
                     this.checkout_mode = CheckoutMode::Local;
                     this.selected_worktree = None;
+                    this.selected_branch_worktree = None;
                     this.checkouts = FolderCheckouts::default();
                     this.checkouts_folder = None;
                     if named {
@@ -1639,10 +1646,14 @@ impl AgentsWindow {
             self.error = None;
             self.failed_fetch = None;
             self.refused_worktree = None;
-            if self.checkout_mode == CheckoutMode::ExistingWorktree {
+            if matches!(
+                self.checkout_mode,
+                CheckoutMode::ExistingWorktree | CheckoutMode::BranchWorktree
+            ) {
                 self.checkout_mode = CheckoutMode::Local;
             }
             self.selected_worktree = None;
+            self.selected_branch_worktree = None;
             let was_repository = self.checkouts.is_repository;
             let repository_roots = std::mem::take(&mut self.checkouts.repository_roots);
             let repository_roots_pending =
@@ -1731,6 +1742,9 @@ impl AgentsWindow {
         form: Entity<NewWorktreeForm>,
         cx: &mut Context<Self>,
     ) {
+        if self.checkout_mode != CheckoutMode::NewWorktree {
+            return;
+        }
         let form = form.read(cx);
         let request = form.request(cx);
         let settled = form.is_settled();
@@ -3545,7 +3559,7 @@ impl AgentsWindow {
                 let directory = match this.checkout_mode {
                     CheckoutMode::Local => this.selected_folder.as_deref(),
                     CheckoutMode::ExistingWorktree => this.selected_worktree.as_deref(),
-                    CheckoutMode::NewWorktree => None,
+                    CheckoutMode::NewWorktree | CheckoutMode::BranchWorktree => None,
                 };
                 let written = written_attachments(attachments, &mut this.prompt_images, directory);
                 insert_written(&this.prompt_editor, written, window, cx);
@@ -4787,6 +4801,7 @@ impl AgentsWindow {
     ) {
         self.checkout_mode = mode;
         self.selected_worktree = worktree;
+        self.selected_branch_worktree = None;
         self.error = None;
         self.failed_fetch = None;
         self.refused_worktree = None;
@@ -4880,6 +4895,16 @@ impl AgentsWindow {
                     return;
                 }
             },
+            CheckoutMode::BranchWorktree => match self.selected_branch_worktree.clone() {
+                Some(request) => CheckoutChoice::NewWorktree(request),
+                None => {
+                    self.error = Some(SharedString::new_static(
+                        "Choose a branch for the new worktree.",
+                    ));
+                    cx.notify();
+                    return;
+                }
+            },
         };
         remember(
             LAST_HARNESS_KEY.to_string(),
@@ -4934,8 +4959,16 @@ impl AgentsWindow {
         }
         self.starting = true;
         cx.notify();
+        let adjust_branch_path = self.checkout_mode == CheckoutMode::BranchWorktree;
         cx.spawn_in(window, async move |this, cx| {
             let result = async {
+                let checkout = match (adjust_branch_path, checkout) {
+                    (true, CheckoutChoice::NewWorktree(request)) => CheckoutChoice::NewWorktree(
+                        start_page::checkout_picker::next_free_worktree_path(fs.as_ref(), request)
+                            .await,
+                    ),
+                    (_, checkout) => checkout,
+                };
                 let checkout = resolve_checkout(
                     &fs,
                     &folder,
@@ -4969,11 +5002,14 @@ impl AgentsWindow {
                 this.starting = false;
                 if let Err(error) = result {
                     this.error = Some(format!("{error:#}").into());
-                    this.refused_worktree = this
-                        .worktree_form
-                        .as_ref()
-                        .filter(|_| this.checkout_mode == CheckoutMode::NewWorktree)
-                        .map(|form| form.read(cx).request(cx));
+                    this.refused_worktree = if this.checkout_mode == CheckoutMode::BranchWorktree {
+                        requested_worktree.clone().map(Ok)
+                    } else {
+                        this.worktree_form
+                            .as_ref()
+                            .filter(|_| this.checkout_mode == CheckoutMode::NewWorktree)
+                            .map(|form| form.read(cx).request(cx))
+                    };
                     let choices_are_unchanged = this.selected_folder.as_ref() == Some(&folder)
                         && this.refused_worktree.as_ref().is_some_and(|refused| {
                             refused.as_ref().ok() == requested_worktree.as_ref()
@@ -5989,45 +6025,6 @@ async fn remove_shell_folder_file(fs: &dyn Fs, file: &Path) -> anyhow::Result<()
     fs.remove_file(file, options).await
 }
 
-/// The branch checked out in `folder`. A folder outside git, or a repository
-/// git cannot read, still starts a session; it just shows no branch.
-async fn local_branch(
-    fs: &Arc<dyn Fs>,
-    folder: &Path,
-    git_binary: Option<&Path>,
-    cx: &AsyncApp,
-) -> Option<SharedString> {
-    let fs = fs.clone();
-    let folder = folder.to_path_buf();
-    let git_binary = git_binary.map(Path::to_path_buf);
-    cx.background_spawn(async move {
-        checked_out_branch(fs.as_ref(), &folder, git_binary.as_deref())
-            .await
-            .log_err()?
-            .flatten()
-    })
-    .await
-}
-
-/// `None` when `folder` is in no checkout, `Some(None)` when its head is detached.
-async fn checked_out_branch(
-    fs: &dyn Fs,
-    folder: &Path,
-    git_binary: Option<&Path>,
-) -> anyhow::Result<Option<Option<SharedString>>> {
-    let Some(repository) = worktree::repository_for_folder(fs, folder, git_binary).await? else {
-        return Ok(None);
-    };
-    let work_directory = fs.canonicalize(&repository.work_directory).await?;
-    Ok(worktree::list_worktrees(repository.repository.as_ref())
-        .await?
-        .into_iter()
-        .find(|worktree| {
-            worktree.path == work_directory || worktree.path == repository.work_directory
-        })
-        .map(|worktree| worktree.branch.map(Into::into)))
-}
-
 async fn resolve_checkout(
     fs: &Arc<dyn Fs>,
     folder: &Path,
@@ -6039,7 +6036,7 @@ async fn resolve_checkout(
     match checkout {
         CheckoutChoice::Local => Ok(ResolvedCheckout {
             directory: folder.to_path_buf(),
-            branch: local_branch(fs, folder, git_binary, cx).await,
+            branch: worktree::local_branch(fs, folder, git_binary, cx).await,
             is_linked_worktree: false,
         }),
         CheckoutChoice::NewWorktree(request) => {
