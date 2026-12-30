@@ -266,6 +266,7 @@ pub(crate) fn colored(editor: &Entity<Editor>, cx: &App) -> Vec<String> {
     editor
         .read(cx)
         .text_highlights(KEY, cx)
+        .filter(|(style, _)| style.color == Some(ui::link_color(cx)))
         .into_iter()
         .flat_map(|(_, ranges)| ranges)
         .filter_map(|range| {
