@@ -1,15 +1,22 @@
 name: Agent task
 
-# Gives a coding task to OpenCode on a cheap model. The agent that hands out the task takes the
-# result, a patch, into its own branch: see the skill `delegate`. Nothing here can write to the
-# repository, because the model runs commands in this job.
+# Gives an issue or a task to OpenCode on a cheap model: a failing test, the code, a review, see
+# script/agent-task. The agent that hands out the task takes the result, a patch, into its own
+# branch: see the skill `delegate`. Nothing here can write to the repository, because the model
+# runs commands in this job.
 on:
   workflow_dispatch:
     inputs:
-      task:
-        description: What to change
-        required: true
+      issue:
+        description: Number of the issue to solve
         type: string
+      task:
+        description: What to do, on top of the issue or without one
+        type: string
+      test_first:
+        description: Write a failing test first; turn off for a follow-up of a change
+        default: true
+        type: boolean
       label:
         description: Short name to find the run by
         required: true
@@ -27,6 +34,7 @@ run-name: "Agent task: ${{ inputs.label }}"
 
 permissions:
   contents: read
+  issues: read
 
 defaults:
   run:
@@ -37,7 +45,7 @@ jobs:
     name: Write the code
     # The machine that saves the build restored below.
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -54,26 +62,31 @@ jobs:
       - name: Install OpenCode
         run: npm install --global opencode-ai@1.19.6
 
-      - name: Give the task to the model
+      - name: Write down the task
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ inputs.issue }}
+          TASK: ${{ inputs.task }}
+        run: |
+          mkdir "${RUNNER_TEMP}/agent-task"
+          if [ -n "$ISSUE" ]; then
+            gh api "repos/${GITHUB_REPOSITORY}/issues/${ISSUE}" --jq '"# \(.title)\n\n\(.body // "")"' > "${RUNNER_TEMP}/task.md"
+          fi
+          printf '\n%s\n' "$TASK" >> "${RUNNER_TEMP}/task.md"
+          grep -q '[^[:space:]]' "${RUNNER_TEMP}/task.md"
+
+      - name: Test, code and review
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           MODEL: ${{ inputs.model }}
-          TASK: ${{ inputs.task }}
-        run: |
-          git rev-parse HEAD > "${RUNNER_TEMP}/base"
-          rules="You are a worker of another agent. Change the files for the task below and check them. Do not commit, push, open a pull request or publish: the agent that gave you the task does that. End with a short report of what you changed, what you ran and what is still open."
-          opencode run --auto --model "$MODEL" "$(printf '%s\n\nTask:\n%s' "$rules" "$TASK")"
-
-      - name: Save the changes as a patch
-        run: |
-          base="$(cat "${RUNNER_TEMP}/base")"
-          git add --all
-          git diff --cached --binary "$base" > "${RUNNER_TEMP}/agent-task.patch"
-          git diff --cached --stat "$base"
+          TEST_FIRST: ${{ inputs.test_first }}
+        run: script/agent-task "${RUNNER_TEMP}/task.md" "${RUNNER_TEMP}/agent-task"
 
       - name: Upload the patch
+        # A change that the reviews rejected is still worth a look.
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: agent-task-patch
-          path: ${{ runner.temp }}/agent-task.patch
+          name: agent-task-result
+          path: ${{ runner.temp }}/agent-task
           retention-days: 3
