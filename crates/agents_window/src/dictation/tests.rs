@@ -818,39 +818,99 @@ async fn typing_after_stop_stays_put_when_the_final_text_arrives(cx: &mut TestAp
     );
 }
 
-#[gpui::test]
-async fn the_newest_words_scroll_into_view_in_a_long_dictation(cx: &mut TestAppContext) {
-    let (dictation, mut cx) = start(true, cx);
-    let long = "word ".repeat(240).trim().to_string();
-    dictation.recognizer.hears(&long);
-    dictation.microphone.records(vec![0.5; 16_000]);
-    click("voice-input", &mut cx);
-    advance(&mut cx, Duration::from_millis(900));
-    cx.run_until_parked();
-    draw(&mut cx);
-    cx.run_until_parked();
-    let editor = active_editor(&dictation, &mut cx);
-    let (top, visible, last) = cx.update(|_, cx| {
+fn marked_rows(
+    dictation: &Dictation,
+    cx: &mut VisualTestContext,
+    marker: &str,
+) -> (f64, f64, Option<u32>) {
+    let editor = active_editor(dictation, cx);
+    cx.update(|_, cx| {
         editor.update(cx, |editor, cx| {
             let snapshot = editor.display_snapshot(cx);
+            let last = (0..=snapshot.max_point().row().0)
+                .filter(|row| {
+                    snapshot
+                        .line(editor::display_map::DisplayRow(*row))
+                        .contains(marker)
+                })
+                .last();
             (
-                editor.scroll_top_display_point(&snapshot, cx).row().0,
-                editor.visible_line_count().unwrap_or(0.),
-                snapshot.max_point().row().0,
+                editor.scroll_position(cx).y,
+                editor.visible_line_count().unwrap_or_default(),
+                last,
             )
         })
-    });
-    assert!(
-        last as f64 >= visible,
-        "the words are taller than the field"
-    );
-    assert!(
-        last as f64 >= top as f64 && (last as f64) < top as f64 + visible,
-        "the last row {last} is visible between {top} and {}",
-        top as f64 + visible
-    );
-    click("voice-input", &mut cx);
-    assert_eq!(text(&dictation, &mut cx), long);
+    })
+}
+
+#[gpui::test]
+async fn the_newest_words_scroll_into_view_in_both_fields(cx: &mut TestAppContext) {
+    let (dictation, mut cx) = start(true, cx);
+    let long = format!("{} finish", "word ".repeat(240).trim());
+    dictation
+        .recognizer
+        .hears_by_length(&[(0, "hello world"), (16_001, long.as_str())]);
+    for conversation in [false, true] {
+        let draft = if conversation {
+            open_conversation(&dictation, &mut cx);
+            let draft = format!("{}\ndraft", "draft\n".repeat(9));
+            cx.simulate_input(&draft);
+            draw(&mut cx);
+            draft
+        } else {
+            String::new()
+        };
+        let (top_before, visible, _) = marked_rows(&dictation, &mut cx, "hello world");
+        dictation.microphone.records(vec![0.5; 16_000]);
+        click("voice-input", &mut cx);
+        advance(&mut cx, Duration::from_millis(900));
+        let (top, visible_now, _) = marked_rows(&dictation, &mut cx, "hello world");
+        assert_eq!(
+            top, top_before,
+            "short words do not scroll yet, conversation={conversation}"
+        );
+        assert_eq!(visible_now, visible, "conversation={conversation}");
+        dictation.microphone.append(&[0.5; 16_000]);
+        advance(&mut cx, Duration::from_millis(1_200));
+        cx.run_until_parked();
+        draw(&mut cx);
+        cx.run_until_parked();
+        let (top, _, last) = marked_rows(&dictation, &mut cx, "finish");
+        let last =
+            last.unwrap_or_else(|| panic!("newest words drawn, conversation={conversation}"));
+        assert!(
+            last as f64 >= top_before + visible,
+            "growth passed the old bottom: last {last}, top before {top_before}, visible {visible}, conversation={conversation}"
+        );
+        assert!(
+            top > top_before,
+            "the field scrolled: top {top} was {top_before}, conversation={conversation}"
+        );
+        assert!(
+            last as f64 >= top && (last as f64) < top + visible,
+            "the last row {last} is visible between {top} and {}, conversation={conversation}",
+            top + visible
+        );
+        click("voice-input", &mut cx);
+        let expected = if conversation {
+            format!("{draft} {long}")
+        } else {
+            long.clone()
+        };
+        assert_eq!(
+            text(&dictation, &mut cx),
+            expected,
+            "conversation={conversation}"
+        );
+        let (top, _, last) = marked_rows(&dictation, &mut cx, "finish");
+        let last =
+            last.unwrap_or_else(|| panic!("inserted words drawn, conversation={conversation}"));
+        assert!(
+            last as f64 >= top && (last as f64) < top + visible,
+            "inserted last row {last} is in view between {top} and {}, conversation={conversation}",
+            top + visible
+        );
+    }
 }
 
 #[gpui::test]
