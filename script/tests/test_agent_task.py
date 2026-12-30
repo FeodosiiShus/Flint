@@ -40,6 +40,10 @@ case "$stage" in
     echo "a test" > new_test
     # A test command that can read the key never passes.
     echo 'test -z "${ANTHROPIC_AUTH_TOKEN:-}" && grep -q fixed code' > "$AGENT_TASK_WORK/test-command"
+    # A test for another system doesn't run here, until the writer is told what came out.
+    if [ -n "${FAKE_SKIPPED_TEST:-}" ] && ! grep -q "running 0 tests" <<< "$prompt"; then
+      echo 'echo "running 0 tests"' > "$AGENT_TASK_WORK/test-command"
+    fi
     ;;
   code) echo "$FAKE_CODE" > code ;;
   fix)
@@ -154,11 +158,11 @@ class AgentTaskTest(unittest.TestCase):
 
     def test_every_stage_runs_at_the_effort_chosen_for_it(self):
         cases = [
-            ("by default", {}, "test=high code=high review=max fix=high review=max"),
+            ("by default", {}, "test=high code=high review=xhigh fix=high review=xhigh"),
             (
                 "as chosen",
-                {"EFFORT": "low", "REVIEW_EFFORT": "xhigh"},
-                "test=low code=low review=xhigh fix=low review=xhigh",
+                {"EFFORT": "low", "REVIEW_EFFORT": "medium"},
+                "test=low code=low review=medium fix=low review=medium",
             ),
         ]
         for name, settings, expected in cases:
@@ -178,10 +182,16 @@ class AgentTaskTest(unittest.TestCase):
         test = patch.index("Subject: [PATCH 1/2] Test: Fix the code.\n")
         self.assertLess(test, patch.index("Subject: [PATCH 2/2] Fix the code.\n"))
 
-    def test_a_test_that_passes_without_the_change_stops_the_run(self):
-        result, stages, _ = self.run_task(code="fixed")
-        self.assertEqual(stages, ["test"], result.stderr)
-        self.assertNotEqual(result.returncode, 0)
+    def test_a_test_that_passes_without_the_change_is_written_once_more(self):
+        cases = [
+            ("the second one fails", {"FAKE_SKIPPED_TEST": "yes"}, True, "test test code review"),
+            ("the second one passes too", {"code": "fixed"}, False, "test test"),
+        ]
+        for name, arguments, passes, expected in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(**arguments)
+                self.assertEqual(stages, expected.split(), result.stderr)
+                self.assertEqual(result.returncode == 0, passes, result.stderr)
 
 
 if __name__ == "__main__":
