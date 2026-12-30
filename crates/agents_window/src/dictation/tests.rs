@@ -699,7 +699,7 @@ async fn cmd_d_keeps_its_other_jobs(cx: &mut TestAppContext) {
             .map(|name| gpui::KeyContext::parse(name).expect("a context"))
             .collect();
         keymap
-            .bindings_for_input(&[cmd_d.clone()], &contexts)
+            .bindings_for_input(std::slice::from_ref(&cmd_d), &contexts)
             .0
             .first()
             .map(|binding| binding.action().name().to_string())
