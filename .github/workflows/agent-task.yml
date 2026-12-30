@@ -1,0 +1,79 @@
+name: Agent task
+
+# Gives a coding task to OpenCode on a cheap model. The agent that hands out the task takes the
+# result, a patch, into its own branch: see the skill `delegate`. Nothing here can write to the
+# repository, because the model runs commands in this job.
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: What to change
+        required: true
+        type: string
+      label:
+        description: Short name to find the run by
+        required: true
+        type: string
+      ref:
+        description: Branch or commit to start from
+        default: main
+        type: string
+      model:
+        description: OpenCode model
+        default: opencode-go/muse-ember-1.1
+        type: string
+
+run-name: "Agent task: ${{ inputs.label }}"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  work:
+    name: Write the code
+    # The machine that saves the build restored below.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-tests
+          test-environment: "true"
+
+      - name: Install OpenCode
+        run: npm install --global opencode-ai@1.19.6
+
+      - name: Give the task to the model
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          MODEL: ${{ inputs.model }}
+          TASK: ${{ inputs.task }}
+        run: |
+          git rev-parse HEAD > "${RUNNER_TEMP}/base"
+          rules="You are a worker of another agent. Change the files for the task below and check them. Do not commit, push, open a pull request or publish: the agent that gave you the task does that. End with a short report of what you changed, what you ran and what is still open."
+          opencode run --auto --model "$MODEL" "$(printf '%s\n\nTask:\n%s' "$rules" "$TASK")"
+
+      - name: Save the changes as a patch
+        run: |
+          base="$(cat "${RUNNER_TEMP}/base")"
+          git add --all
+          git diff --cached --binary "$base" > "${RUNNER_TEMP}/agent-task.patch"
+          git diff --cached --stat "$base"
+
+      - name: Upload the patch
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: agent-task-patch
+          path: ${{ runner.temp }}/agent-task.patch
+          retention-days: 3
