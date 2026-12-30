@@ -1,4 +1,5 @@
 use gpui::{Role, TestAppContext, Toggled};
+use settings::{KeymapFile, KeymapFileLoadResult};
 
 use super::{AgentsTest, Fixture, git};
 use crate::{CheckoutMode, StartSession};
@@ -19,6 +20,22 @@ async fn wait_for_bounds(test: &mut AgentsTest, selector: &str) {
             .await;
     }
     panic!("{selector} is never painted");
+}
+
+fn bind_shipped_keymaps(test: &mut AgentsTest) {
+    test.cx.update(|_, cx| {
+        let bindings = match KeymapFile::load(
+            include_str!("../../../../assets/keymaps/default-macos.json"),
+            cx,
+        ) {
+            KeymapFileLoadResult::Success { key_bindings }
+            | KeymapFileLoadResult::SomeFailedToLoad { key_bindings, .. } => key_bindings,
+            KeymapFileLoadResult::JsonParseFailure { error } => {
+                panic!("the default keymap does not parse: {error}")
+            }
+        };
+        cx.bind_keys(bindings);
+    });
 }
 
 fn open_checkout_menu(test: &mut AgentsTest) {
@@ -122,6 +139,7 @@ async fn the_keyboard_chooses_a_branch_without_a_worktree_and_starting_creates_o
     git(&fixture.app, &["branch", "review-one"]);
     git(&fixture.app, &["branch", "review-two"]);
     let mut test = AgentsTest::open(&fixture.app, cx).await;
+    bind_shipped_keymaps(&mut test);
 
     open_checkout_menu(&mut test);
     test.cx.simulate_input("review-two");
@@ -297,6 +315,7 @@ async fn a_typed_search_survives_a_ref_change_outside_flint(cx: &mut TestAppCont
     git(&fixture.app, &["branch", "review-one"]);
     git(&fixture.app, &["branch", "review-two"]);
     let mut test = AgentsTest::open(&fixture.app, cx).await;
+    bind_shipped_keymaps(&mut test);
 
     open_checkout_menu(&mut test);
     test.cx.simulate_input("review-two");
@@ -498,6 +517,7 @@ async fn the_fixed_choices_are_reached_with_the_arrow_keys(cx: &mut TestAppConte
     let fixture = Fixture::new();
     git(&fixture.app, &["branch", "plain-one"]);
     let mut test = AgentsTest::open(&fixture.app, cx).await;
+    bind_shipped_keymaps(&mut test);
 
     open_checkout_menu(&mut test);
     test.cx.simulate_keystrokes("down");
