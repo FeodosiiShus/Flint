@@ -321,7 +321,7 @@ impl MarkdownElement {
     }
 
     /// The button that turns a block back into its diagram, in the row of its copy button.
-    pub(crate) fn source_toggle(&self, start: usize, cx: &App) -> Option<impl IntoElement> {
+    pub(crate) fn source_toggle(&self, start: usize, cx: &App) -> Option<impl IntoElement + use<>> {
         let diagrams = &self.markdown.read(cx).diagrams;
         diagrams
             .showing_source
@@ -335,7 +335,7 @@ impl MarkdownElement {
         source: &str,
         start: usize,
         cx: &App,
-    ) -> Option<impl IntoElement> {
+    ) -> Option<impl IntoElement + use<>> {
         self.open_diagram.as_ref()?;
         let diagram = self
             .markdown
