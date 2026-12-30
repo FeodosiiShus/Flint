@@ -219,7 +219,14 @@ fn read_inline(events: &mut Events, source: &str, is_streaming: bool) {
             MarkdownEvent::Start(_) => depth += 1,
             MarkdownEvent::End(_) => {
                 depth = depth.saturating_sub(1);
-                open.retain(|(_, opened_at, _)| *opened_at <= depth);
+                // In the block that is still being written the closing tag may yet come.
+                let is_being_written = is_streaming && range.end >= source.trim_end().len();
+                open.retain(|(index, opened_at, _)| {
+                    if is_being_written && *opened_at > depth {
+                        changes[*index] = Change::Drop;
+                    }
+                    *opened_at <= depth
+                });
             }
             MarkdownEvent::InlineHtml => {
                 let html = &source[range.clone()];
@@ -242,12 +249,6 @@ fn read_inline(events: &mut Events, source: &str, is_streaming: bool) {
                 }
             }
             _ => {}
-        }
-    }
-    // A pair that is still being written shows no tag either.
-    if is_streaming {
-        for (index, _, _) in open {
-            changes[index] = Change::Drop;
         }
     }
     let kept = std::mem::take(events);
