@@ -11,7 +11,7 @@ pub(crate) mod links;
 mod spelling;
 
 pub(crate) use engine::{init, learn};
-pub(crate) use field::{field, silence};
+pub(crate) use field::{field, field_for_editor, silence};
 
 /// Pastes what a field treats in its own way: code into a block, and an address over words.
 pub(crate) fn paste(
@@ -22,7 +22,10 @@ pub(crate) fn paste(
     code_blocks::paste(editor, window, cx) || links::paste(editor, window, cx)
 }
 #[cfg(test)]
-pub(crate) use {engine::use_spell_checker, field::painted};
+pub(crate) use {
+    engine::use_spell_checker,
+    field::{PaintedSegment, painted, painted_lines},
+};
 
 gpui::actions!(
     predictive_typing,

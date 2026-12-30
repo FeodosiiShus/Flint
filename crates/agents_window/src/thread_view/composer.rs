@@ -53,7 +53,9 @@ use super::{
     activity_bar::ActivitySection,
     attachments::{
         Incoming, PastedImage, accept_file_drops, attached_images_strip, hide_image_markers,
-        image_marker, images_still_marked, next_image_number, pick_files, without_markers,
+        image_marker, images_still_marked, next_image_number, pick_files,
+        restore::{note_begun, restore_missing_markers},
+        without_markers,
     },
     child_session_view::SubagentClocks,
     elicitation_card::{ElicitationCard, request_inset},
@@ -364,7 +366,9 @@ impl ComposerArea {
                 &composer,
                 window,
                 |this, editor, event: &EditorEvent, window, cx| match event {
+                    EditorEvent::TransactionBegun { .. } => note_begun(&this.composer, cx),
                     EditorEvent::BufferEdited => {
+                        restore_missing_markers(&this.composer, &this.pasted_images, cx);
                         editor.update(cx, |editor, cx| editor.strip_typed_fence_indent(window, cx));
                         if this.prefill_draft.is_some()
                             && this.composer.read(cx).text(cx).is_empty()
@@ -781,6 +785,7 @@ impl ComposerArea {
     pub(super) fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.recalled = None;
         self.below_drafts.clear();
+        self.pasted_images.clear();
         self.composer
             .update(cx, |editor, cx| editor.set_text("", window, cx));
         cx.notify();
@@ -1348,12 +1353,7 @@ impl ComposerArea {
                         }
                     }))
                     .capture_action(cx.listener(|this, _: &editor::actions::Tab, window, cx| {
-                        if this.wait_for_files(EarlyKey::Tab, window, cx) {
-                            cx.stop_propagation();
-                        } else if this.has_open_suggestions(cx) {
-                            this.accept_open_suggestion(window, cx);
-                            cx.stop_propagation();
-                        }
+                        this.tab_in_composer(window, cx);
                     }))
                     .capture_action(cx.listener(Self::newline_in_message_field))
                     .child(crate::typing::field(self, cx)),

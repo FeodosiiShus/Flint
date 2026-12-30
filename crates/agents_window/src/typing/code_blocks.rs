@@ -28,6 +28,7 @@ gpui::actions!(
 struct CodeBlocks {
     /// Down leaves the block here.
     leaves_down: Cell<bool>,
+    in_code: Cell<bool>,
     colors: Colors,
     _subscription: Subscription,
 }
@@ -36,8 +37,12 @@ struct CodeBlocksAddon(Entity<CodeBlocks>);
 
 impl Addon for CodeBlocksAddon {
     fn extend_key_context(&self, key_context: &mut KeyContext, cx: &App) {
-        if self.0.read(cx).leaves_down.get() {
+        let blocks = self.0.read(cx);
+        if blocks.leaves_down.get() {
             key_context.add("code_exit_down");
+        }
+        if blocks.in_code.get() {
+            key_context.add("in_code");
         }
     }
 
@@ -53,6 +58,7 @@ pub(super) fn attach(editor: &Entity<Editor>, window: &mut Window, cx: &mut App)
     }
     let blocks = cx.new(|cx| CodeBlocks {
         leaves_down: Cell::default(),
+        in_code: Cell::default(),
         colors: Colors::default(),
         _subscription: cx.subscribe(editor, |this: &mut CodeBlocks, editor, event, cx| {
             if matches!(
@@ -95,6 +101,7 @@ impl CodeBlocks {
         let leaves =
             selection.is_empty() && fences::leave_downwards(&text, selection.end).is_some();
         self.leaves_down.set(leaves);
+        self.in_code.set(at_cursor(&text, selection.end).is_some());
     }
 
     fn paint(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
@@ -130,6 +137,11 @@ pub(crate) fn at_cursor(text: &str, cursor: usize) -> Option<Option<(Range<usize
         Place::Code => Some(None),
         Place::OpeningFence(language) => Some(language),
     }
+}
+
+pub(crate) fn cursor_in_code(editor: &Entity<Editor>, cx: &mut App) -> bool {
+    let (text, selection) = editor.update(cx, |editor, cx| text_and_selection(editor, cx));
+    at_cursor(&text, selection.end).is_some()
 }
 
 fn text_and_selection(editor: &mut Editor, cx: &mut Context<Editor>) -> (String, Range<usize>) {

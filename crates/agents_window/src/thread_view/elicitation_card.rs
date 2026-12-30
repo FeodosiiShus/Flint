@@ -167,7 +167,6 @@ pub struct ElicitationCard {
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
-
 impl ElicitationCard {
     pub fn new(
         thread: WeakEntity<AgentThread>,
@@ -260,9 +259,12 @@ impl ElicitationCard {
         for field_index in 0..text_editors.len() {
             if let Some(editor) = text_editors.get(field_index).cloned().flatten() {
                 subscriptions.push(cx.subscribe(
-                    &editor,
+                    &editor.clone(),
                     move |this: &mut Self, _, event: &EditorEvent, cx| {
-                        if matches!(event, EditorEvent::BufferEdited) {
+                        if matches!(event, EditorEvent::TransactionBegun { .. }) {
+                            this.note_field_begun(&editor, cx);
+                        } else if matches!(event, EditorEvent::BufferEdited) {
+                            this.restore_field_markers(field_index, &editor, cx);
                             this.clear_error(cx);
                             cx.notify();
                         }
@@ -281,7 +283,9 @@ impl ElicitationCard {
                 subscriptions.push(cx.subscribe(
                     &editor,
                     move |this: &mut Self, _, event: &EditorEvent, cx| {
-                        if matches!(event, EditorEvent::BufferEdited) {
+                        if matches!(event, EditorEvent::TransactionBegun { .. }) {
+                            this.note_field_begun(&other, cx);
+                        } else if matches!(event, EditorEvent::BufferEdited) {
                             let has_text = !other.read(cx).text(cx).trim().is_empty();
                             if clears_choice
                                 && has_text
@@ -290,6 +294,7 @@ impl ElicitationCard {
                             {
                                 *choice = None;
                             }
+                            this.restore_field_markers(field_index, &other, cx);
                             this.clear_error(cx);
                             cx.notify();
                         }
@@ -317,11 +322,9 @@ impl ElicitationCard {
             _subscriptions: subscriptions,
         }
     }
-
     pub fn request_id(&self) -> &serde_json::Value {
         &self.elicitation.request_id
     }
-
     /// Whether the card ends in a Submit button, rather than in buttons that answer at once.
     fn has_submit(&self) -> bool {
         match self.elicitation.kind {
@@ -332,7 +335,6 @@ impl ElicitationCard {
             }
         }
     }
-
     fn is_field_answered(&self, field_index: usize, cx: &App) -> bool {
         let Some(field) = self.elicitation.fields().get(field_index) else {
             return true;
@@ -366,7 +368,6 @@ impl ElicitationCard {
             ),
         }
     }
-
     /// The question to go on with after the one at `start`. One that may stay open is passed only
     /// once, on the way to the last question.
     fn next_unanswered_field(&self, start: usize, cx: &App) -> Option<usize> {
@@ -1100,7 +1101,6 @@ impl ElicitationCard {
             .into_any_element()
     }
 }
-
 impl Focusable for ElicitationCard {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
