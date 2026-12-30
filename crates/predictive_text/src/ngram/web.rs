@@ -26,6 +26,23 @@ const SENTENCE_COVERAGE: f64 = 0.6;
 /// the dictionary.
 pub const TRUSTED_WEB_COUNT: f32 = 200_000.0;
 
+const IN_UKRAINIAN_LIST: u8 = 1;
+const IN_RUSSIAN_LIST: u8 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineLanguage {
+    Russian,
+    Ukrainian,
+}
+
+pub fn is_russian_only_letter(letter: char) -> bool {
+    matches!(letter, 'э' | 'Э' | 'ы' | 'Ы' | 'ё' | 'Ё' | 'ъ' | 'Ъ')
+}
+
+pub fn is_ukrainian_only_letter(letter: char) -> bool {
+    matches!(letter, 'і' | 'І' | 'ї' | 'Ї' | 'є' | 'Є' | 'ґ' | 'Ґ')
+}
+
 /// Sorted word list as one string plus end offsets.
 pub struct SortedWords {
     text: String,
@@ -141,6 +158,9 @@ pub struct WebPrior {
     pub prob: Vec<f32>,
     /// Covered mass `S(v) = Σ_w P_web(w | v)` per slot (capped at 1).
     pub covered: Vec<f32>,
+    language: Vec<u8>,
+    ukrainian_only_p0_cum: Vec<f64>,
+    russian_only_p0_cum: Vec<f64>,
 }
 
 /// No bigram slot.
@@ -276,6 +296,9 @@ impl WebPrior {
         })?;
         Ok(Self {
             english: words.len(),
+            language: vec![0; n],
+            ukrainian_only_p0_cum: Vec::new(),
+            russian_only_p0_cum: Vec::new(),
             words,
             count,
             p0,
@@ -292,8 +315,11 @@ impl WebPrior {
 
     fn decode_all() -> anyhow::Result<Self> {
         let mut prior = Self::decode(ARTIFACT)?;
-        let mut extra = std::collections::BTreeMap::<String, f64>::new();
-        for list in [UKRAINIAN_WORDS, RU_WORDS] {
+        let mut extra = std::collections::BTreeMap::<String, (f64, u8)>::new();
+        for (list, list_flag) in [
+            (UKRAINIAN_WORDS, IN_UKRAINIAN_LIST),
+            (RU_WORDS, IN_RUSSIAN_LIST),
+        ] {
             let text = zstd::decode_all(list).context("word list: zstd decode")?;
             let text = std::str::from_utf8(&text).context("word list: not UTF-8")?;
             for line in text.lines() {
@@ -301,7 +327,9 @@ impl WebPrior {
                     .split_once(' ')
                     .context("word list: line without a count")?;
                 let count: u64 = count.parse().context("word list: bad count")?;
-                *extra.entry(word.to_owned()).or_default() += count as f64;
+                let entry = extra.entry(word.to_owned()).or_default();
+                entry.0 += count as f64;
+                entry.1 |= list_flag;
             }
         }
         prior.append(&extra)?;
@@ -311,11 +339,14 @@ impl WebPrior {
     /// Append words without bigrams. They have to sort after every word
     /// already there, so that no id moves. Their unigram shares are relative to
     /// each other, which keeps the English shares as omp tuned them.
-    fn append(&mut self, extra: &std::collections::BTreeMap<String, f64>) -> anyhow::Result<()> {
+    fn append(
+        &mut self,
+        extra: &std::collections::BTreeMap<String, (f64, u8)>,
+    ) -> anyhow::Result<()> {
         let english = self.len();
-        let total: f64 = extra.values().sum();
+        let total: f64 = extra.values().map(|&(count, _)| count).sum();
         let mut cumulative = self.p0_cum.last().copied().unwrap_or(0.0);
-        for (word, &count) in extra {
+        for (word, &(count, flags)) in extra {
             ensure!(
                 self.len() == 0 || self.words.get(self.len() - 1) < word.as_str(),
                 "word list: {word:?} does not sort after the English prior"
@@ -326,7 +357,25 @@ impl WebPrior {
             self.p0.push(share);
             cumulative += f64::from(share);
             self.p0_cum.push(cumulative);
+            self.language.push(flags);
         }
+        let mut ukrainian_blocked = vec![0.0];
+        let mut russian_blocked = vec![0.0];
+        let (mut ukrainian_total, mut russian_total) = (0.0, 0.0);
+        for id in english..self.len() {
+            let flags = self.language[id];
+            let share = f64::from(self.p0[id]);
+            if flags & IN_UKRAINIAN_LIST != 0 && flags & IN_RUSSIAN_LIST == 0 {
+                ukrainian_total += share;
+            }
+            if flags & IN_RUSSIAN_LIST != 0 && flags & IN_UKRAINIAN_LIST == 0 {
+                russian_total += share;
+            }
+            ukrainian_blocked.push(ukrainian_total);
+            russian_blocked.push(russian_total);
+        }
+        self.ukrainian_only_p0_cum = ukrainian_blocked;
+        self.russian_only_p0_cum = russian_blocked;
         self.in_dict.resize(self.len().div_ceil(64), 0);
         // The sentence-start slot stays at index `len()`.
         let sentence_start = self.slot.get(english).copied().unwrap_or(NO_SLOT);
@@ -338,6 +387,9 @@ impl WebPrior {
         self.p0.shrink_to_fit();
         self.p0_cum.shrink_to_fit();
         self.slot.shrink_to_fit();
+        self.language.shrink_to_fit();
+        self.ukrainian_only_p0_cum.shrink_to_fit();
+        self.russian_only_p0_cum.shrink_to_fit();
         Ok(())
     }
 
@@ -367,6 +419,37 @@ impl WebPrior {
         match self.words.find(word) {
             Some(id) => id >= self.english || self.in_dict(id),
             None => self.dict_only.find(word).is_some(),
+        }
+    }
+
+    #[inline]
+    pub fn is_ukrainian_only(&self, id: usize) -> bool {
+        let flags = self.language[id];
+        flags & IN_UKRAINIAN_LIST != 0 && flags & IN_RUSSIAN_LIST == 0
+    }
+
+    #[inline]
+    pub fn is_russian_only(&self, id: usize) -> bool {
+        let flags = self.language[id];
+        flags & IN_RUSSIAN_LIST != 0 && flags & IN_UKRAINIAN_LIST == 0
+    }
+
+    pub fn blocked_p0(&self, lo: usize, hi: usize, language: LineLanguage) -> f64 {
+        let lo = lo.max(self.english);
+        let hi = hi.min(self.len());
+        if lo >= hi || self.ukrainian_only_p0_cum.is_empty() {
+            return 0.0;
+        }
+        let cumulative = match language {
+            LineLanguage::Russian => &self.ukrainian_only_p0_cum,
+            LineLanguage::Ukrainian => &self.russian_only_p0_cum,
+        };
+        let blocked = cumulative[hi - self.english] - cumulative[lo - self.english];
+        let preferred = (self.p0_cum[hi] - self.p0_cum[lo]) - blocked;
+        if blocked <= 0.0 || preferred <= 0.0 {
+            0.0
+        } else {
+            blocked
         }
     }
 
@@ -417,6 +500,9 @@ impl WebPrior {
             + self.follower.capacity() * 4
             + self.prob.capacity() * 4
             + self.covered.capacity() * 4
+            + self.language.capacity()
+            + self.ukrainian_only_p0_cum.capacity() * 8
+            + self.russian_only_p0_cum.capacity() * 8
     }
 }
 

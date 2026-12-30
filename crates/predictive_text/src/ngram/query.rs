@@ -29,7 +29,7 @@ use super::{
     model::{Model, NONE, plain_suffix},
     structures::Followers,
     text::{Context, Slot, case_tail_into, context_before, lowercase_into},
-    web::NO_SLOT,
+    web::{LineLanguage, NO_SLOT, is_russian_only_letter, is_ukrainian_only_letter},
 };
 use crate::prose::is_letter;
 
@@ -51,6 +51,8 @@ struct FollowerMass {
 
 /// How much of a ranked list is worth handing out.
 const MAX_RANKED: usize = 8;
+
+pub const FINISHED_WORD_FACTOR: f64 = 3.0;
 
 /// Context statistics of one query.
 struct Ctx<'a> {
@@ -101,6 +103,9 @@ pub struct QueryState {
     u: String,
     v: String,
     context: Context,
+    language: Option<LineLanguage>,
+    finished: bool,
+    token: String,
     // Scratch.
     cands: Vec<Candidate>,
     stamp: Vec<u32>,
@@ -127,6 +132,9 @@ impl Default for QueryState {
                 u: Slot::None,
                 v: Slot::None,
             },
+            language: None,
+            finished: false,
+            token: String::new(),
             cands: Vec::new(),
             stamp: Vec::new(),
             slot: Vec::new(),
@@ -165,9 +173,18 @@ impl QueryState {
     pub const fn heap_bytes(&self) -> usize {
         self.before.capacity()
             + self.window.capacity()
+            + self.token.capacity()
             + self.cands.capacity() * size_of::<Candidate>()
             + self.stamp.capacity() * 4
             + self.slot.capacity() * 4
+    }
+
+    pub fn language(&self) -> Option<LineLanguage> {
+        self.language
+    }
+
+    pub fn finished(&self) -> bool {
+        self.finished
     }
 
     /// Prepare the per-`before` state (context, cache window) unless the memo
@@ -187,6 +204,8 @@ impl QueryState {
         } else {
             self.window.clear();
         }
+        let line_start = before.rfind('\n').map_or(0, |at| at + 1);
+        self.language = detect_language(model, &before[line_start..], &mut self.token);
         if self.stamp.len() < model.vocab.len() {
             self.stamp.resize(model.vocab.len(), 0);
             self.slot.resize(model.vocab.len(), 0);
@@ -199,6 +218,8 @@ impl QueryState {
         lowercase_into(prefix, &mut self.key_buf);
         let k_total = prefix.chars().count();
         if k_total == 0 || self.key_buf.chars().count() != k_total {
+            self.language = None;
+            self.finished = false;
             return Vec::new();
         }
         self.load(model, before);
@@ -331,19 +352,33 @@ impl QueryState {
     fn rank(&mut self, model: &Model, key: &str, typed: &str) -> Vec<(Pick, f64)> {
         let p = &model.params;
         self.next_epoch();
+        self.finished = false;
         let ctx = self.context_stats(model);
         let (lo, hi) = model.vocab.base_range(key);
         let (wlo, whi) = model.web.words.range(key);
+        let blocked_p0 = self
+            .language
+            .map_or(0.0, |language| model.web.blocked_p0(wlo, whi, language));
+        let exact_id = model.vocab.find(key).filter(|&id| model.eligible(id));
+        if let Some(id) = exact_id {
+            self.candidate(model, &ctx, id, None, None);
+        }
 
         let FollowerMass {
             disc2,
             sum_pw,
             disc3,
         } = self.merge_followers(model, &ctx, key, (lo, hi), (wlo, whi));
+        let (mut disc2, mut sum_pw, mut disc3) = (disc2, sum_pw, disc3);
         // Unigram candidates: range top-k over base ids plus every overflow
         // match.
         self.top.clear();
-        model.top_k(lo, hi, p.top_k, &mut self.heap, &mut self.top);
+        let top_k = if blocked_p0 > 0.0 {
+            p.top_k * 4
+        } else {
+            p.top_k
+        };
+        model.top_k(lo, hi, top_k, &mut self.heap, &mut self.top);
         for at in 0..self.top.len() {
             let id = self.top[at];
             self.candidate(model, &ctx, id, None, None);
@@ -353,9 +388,6 @@ impl QueryState {
             sum_c1 += f64::from(model.count[id as usize]);
             self.candidate(model, &ctx, id, None, None);
         }
-        let sum_p0 = model.web.p0_cum[whi] - model.web.p0_cum[wlo];
-        let mass = interp(model, &ctx, sum_c1, sum_p0, sum_pw, disc2, disc3);
-
         // Prompt-local cache and session cache.
         let cache_mass = if p.cache_weight > 0.0 {
             self.scan_cache(model, &ctx, key)
@@ -374,6 +406,28 @@ impl QueryState {
             }
         }
 
+        let active_language = if blocked_p0 > 0.0 {
+            self.language
+        } else {
+            None
+        };
+        if active_language.is_some() {
+            for cand in &self.cands {
+                if blocked_by_language(model, cand, active_language) {
+                    sum_c1 -= f64::from(model.count[cand.id as usize]);
+                    disc2 -= (f64::from(cand.c2) - p.d2).max(0.0);
+                    disc3 -= (f64::from(cand.c3) - p.d3).max(0.0);
+                    sum_pw -= f64::from(cand.pw);
+                }
+            }
+            sum_c1 = sum_c1.max(0.0);
+            disc2 = disc2.max(0.0);
+            disc3 = disc3.max(0.0);
+            sum_pw = sum_pw.max(0.0);
+        }
+        let sum_p0 = (model.web.p0_cum[whi] - model.web.p0_cum[wlo] - blocked_p0).max(0.0);
+        let mass = interp(model, &ctx, sum_c1, sum_p0, sum_pw, disc2, disc3);
+
         // Score with the case channel; adjust the mass for it.
         case_tail_into(typed, &mut self.tail);
         let plain = self.tail == key;
@@ -385,7 +439,7 @@ impl QueryState {
         let mut case_mass = prior * mass;
         let mut score_sum = 0.0f64;
         for cand in &mut self.cands {
-            if cand.id == NONE {
+            if cand.id == NONE || blocked_by_language(model, cand, active_language) {
                 continue;
             }
             let raw = chain_score(model, &ctx, cand);
@@ -397,6 +451,7 @@ impl QueryState {
         let case_mass = case_mass.max(score_sum);
         let norm = 1.0 + p.cache_weight * cache_mass + p.session_weight * session_mass;
         let mut ranked = Vec::new();
+        let mut exact_value = 0.0;
         for cand in &self.cands {
             let post = if case_mass > 0.0 {
                 cand.score / case_mass
@@ -409,7 +464,13 @@ impl QueryState {
                 NONE => &self.window[cand.span.0 as usize..cand.span.1 as usize],
                 id => model.vocab.word(id),
             };
-            if word.len() == key.len() || value <= 0.0 || model.forgotten.contains(word) {
+            if word.len() == key.len() {
+                if exact_id == Some(cand.id) {
+                    exact_value = value;
+                }
+                continue;
+            }
+            if value <= 0.0 || model.forgotten.contains(word) {
                 continue;
             }
             // Hygiene: misspellings and one-off junk are never offered unless
@@ -425,6 +486,13 @@ impl QueryState {
             ranked.push((pick, value));
         }
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+        self.finished = exact_value > 0.0
+            && ranked
+                .first()
+                .is_none_or(|(_, best)| *best <= exact_value * FINISHED_WORD_FACTOR);
+        if self.finished {
+            return Vec::new();
+        }
         ranked.truncate(MAX_RANKED);
         ranked
     }
@@ -540,22 +608,25 @@ impl QueryState {
                     }
                     mass += weight;
                     let word = &window[idx..end];
-                    if word.len() > key.len() {
+                    if word.len() >= key.len() {
                         if let Some(id) = model.vocab.find(word) {
                             let at = self.candidate(model, ctx, id, None, None);
                             self.cands[at].cache += weight;
-                        } else if let Some(cand) = self.cands.iter_mut().find(|c| {
-                            c.id == NONE && &window[c.span.0 as usize..c.span.1 as usize] == word
-                        }) {
-                            cand.cache += weight;
-                        } else {
-                            let span = (idx as u32, end as u32);
-                            self.cands.push(Candidate {
-                                id: NONE,
-                                span,
-                                cache: weight,
-                                ..Candidate::default()
-                            });
+                        } else if word.len() > key.len() {
+                            if let Some(cand) = self.cands.iter_mut().find(|c| {
+                                c.id == NONE
+                                    && &window[c.span.0 as usize..c.span.1 as usize] == word
+                            }) {
+                                cand.cache += weight;
+                            } else {
+                                let span = (idx as u32, end as u32);
+                                self.cands.push(Candidate {
+                                    id: NONE,
+                                    span,
+                                    cache: weight,
+                                    ..Candidate::default()
+                                });
+                            }
                         }
                     }
                 }
@@ -598,6 +669,77 @@ fn interp(model: &Model, ctx: &Ctx<'_>, c1: f64, p0: f64, pw: f64, disc2: f64, d
         (disc3 + (p.d3 * ctx.tuv + p.mu3) * p2) / (ctx.cuv + p.mu3)
     } else {
         p2
+    }
+}
+
+fn detect_language(model: &Model, line: &str, token: &mut String) -> Option<LineLanguage> {
+    let (mut russian, mut ukrainian) = (0usize, 0usize);
+    let mut start = None;
+    let (mut token_russian_letter, mut token_ukrainian_letter) = (false, false);
+    for (at, letter) in line
+        .char_indices()
+        .chain(std::iter::once((line.len(), ' ')))
+    {
+        if is_word_code(letter) {
+            if start.is_none() {
+                start = Some(at);
+                token_russian_letter = false;
+                token_ukrainian_letter = false;
+            }
+            if is_russian_only_letter(letter) {
+                token_russian_letter = true;
+            } else if is_ukrainian_only_letter(letter) {
+                token_ukrainian_letter = true;
+            }
+            continue;
+        }
+        let Some(word_start) = start.take() else {
+            continue;
+        };
+        let word = line[word_start..at].trim_matches('\'');
+        if word.is_empty() {
+            continue;
+        }
+        match (token_russian_letter, token_ukrainian_letter) {
+            (true, false) => russian += 2,
+            (false, true) => ukrainian += 2,
+            (true, true) => {}
+            (false, false) => {
+                lowercase_into(word, token);
+                if let Some(id) = model.vocab.find(token) {
+                    let web_id = model.web_id[id as usize];
+                    if web_id != NONE && model.web.is_ukrainian_only(web_id as usize) {
+                        ukrainian += 2;
+                    } else if web_id != NONE && model.web.is_russian_only(web_id as usize) {
+                        russian += 1;
+                    }
+                }
+            }
+        }
+    }
+    if russian >= ukrainian + 2 {
+        Some(LineLanguage::Russian)
+    } else if ukrainian >= russian + 2 {
+        Some(LineLanguage::Ukrainian)
+    } else {
+        None
+    }
+}
+
+fn blocked_by_language(model: &Model, cand: &Candidate, language: Option<LineLanguage>) -> bool {
+    let Some(language) = language else {
+        return false;
+    };
+    if cand.id == NONE || cand.cache > 0.0 {
+        return false;
+    }
+    let web_id = model.web_id[cand.id as usize];
+    if web_id == NONE {
+        return false;
+    }
+    match language {
+        LineLanguage::Russian => model.web.is_ukrainian_only(web_id as usize),
+        LineLanguage::Ukrainian => model.web.is_russian_only(web_id as usize),
     }
 }
 
