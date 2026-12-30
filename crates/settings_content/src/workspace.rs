@@ -25,9 +25,7 @@ pub struct WorkspaceSettingsContent {
     pub agents_window_link_preview: Option<bool>,
     /// Active pane styling settings.
     pub active_pane_modifiers: Option<ActivePaneModifiers>,
-    /// The text rendering mode to use.
-    ///
-    /// Default: platform_default
+    /// The text rendering mode to use. Default: platform_default
     pub text_rendering_mode: Option<TextRenderingMode>,
     /// Layout mode for the bottom dock
     ///

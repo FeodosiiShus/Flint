@@ -5,6 +5,10 @@
     clippy::too_many_lines
 )]
 #![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
+mod public_only;
+
+pub use public_only::{PublicOnlyClient, is_public_web_url};
+
 use std::error::Error;
 use std::sync::{LazyLock, OnceLock};
 use std::{borrow::Cow, mem, pin::Pin, task::Poll, time::Duration};
