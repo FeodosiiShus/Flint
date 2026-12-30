@@ -94,8 +94,12 @@ pub(crate) fn field<T: Completes>(owner: &T, cx: &App) -> AnyElement {
 }
 
 pub(crate) fn silence(editor: &Entity<Editor>, cx: &mut App) {
-    if let Some(addon) = editor.read(cx).addon::<PredictionAddon>() {
-        addon.0.update(cx, |prediction, _| {
+    let prediction = editor
+        .read(cx)
+        .addon::<PredictionAddon>()
+        .map(|addon| addon.0.clone());
+    if let Some(prediction) = prediction {
+        prediction.update(cx, |prediction, _| {
             prediction.offers.clear();
             prediction.search = Task::ready(());
         });
