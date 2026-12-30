@@ -1178,7 +1178,9 @@ impl ComposerArea {
                         .disabled(!can_send_now)
                         .tooltip(Tooltip::for_action_title(title, &SendMessage))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.send_or_accept_suggestion(window, cx)
+                            if !crate::dictation::finish_for_send(&this.composer, window, cx) {
+                                this.send_or_accept_suggestion(window, cx)
+                            }
                         })),
                 )
             })

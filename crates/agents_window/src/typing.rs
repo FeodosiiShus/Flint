@@ -11,7 +11,7 @@ pub(crate) mod links;
 mod spelling;
 
 pub(crate) use engine::{init, learn};
-pub(crate) use field::{field, field_for_editor};
+pub(crate) use field::{field, field_for_editor, silence};
 
 /// Pastes what a field treats in its own way: code into a block, and an address over words.
 pub(crate) fn paste(

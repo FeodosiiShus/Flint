@@ -10,6 +10,7 @@
     "context": "AgentsWindow > Editor",
     "use_key_equivalents": true,
     "bindings": {
+      "cmd-d": "agents_window::ToggleDictation",
       "f2": "agents_window::RenameSelectedSession",
     },
   },

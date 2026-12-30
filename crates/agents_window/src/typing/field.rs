@@ -140,6 +140,19 @@ fn field_with(
         .into_any_element()
 }
 
+pub(crate) fn silence(editor: &Entity<Editor>, cx: &mut App) {
+    let prediction = editor
+        .read(cx)
+        .addon::<PredictionAddon>()
+        .map(|addon| addon.0.clone());
+    if let Some(prediction) = prediction {
+        prediction.update(cx, |prediction, _| {
+            prediction.offers.clear();
+            prediction.search = Task::ready(());
+        });
+    }
+}
+
 fn attach(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) -> Entity<Prediction> {
     if let Some(addon) = editor.read(cx).addon::<PredictionAddon>() {
         return addon.0.clone();
@@ -205,6 +218,9 @@ impl Prediction {
             return None;
         }
         let editor = self.editor.upgrade()?;
+        if crate::dictation::is_dictating(editor.entity_id(), cx) {
+            return None;
+        }
         editor.update(cx, |editor, cx| {
             if editor.marked_text_range(window, cx).is_some() {
                 return None;
@@ -558,6 +574,9 @@ fn shown_text(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<String> {
+    if crate::dictation::is_dictating(editor.entity_id(), cx) {
+        return None;
+    }
     if !editor.focus_handle(cx).is_focused(window) || editor.read(cx).context_menu_visible() {
         return None;
     }

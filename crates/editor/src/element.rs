@@ -2939,7 +2939,7 @@ impl EditorElement {
         }
 
         // Show the placeholder when the editor is empty
-        if snapshot.is_empty() {
+        if snapshot.is_empty() && snapshot.text().is_empty() {
             let font_size = style.text.font_size.to_pixels(window.rem_size());
             let placeholder_color = cx.theme().colors().text_placeholder;
             let placeholder_text = snapshot.placeholder_text();

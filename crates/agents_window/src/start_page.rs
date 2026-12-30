@@ -591,9 +591,11 @@ impl AgentsWindow {
                 &StartSession,
                 prompt_focus_handle,
             ))
-            .on_click(
-                cx.listener(|this, _, window, cx| this.start_session(&StartSession, window, cx)),
-            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                if !crate::dictation::finish_for_send(&this.prompt_editor, window, cx) {
+                    this.start_session(&StartSession, window, cx)
+                }
+            }))
             .into_any_element()
     }
 
