@@ -90,6 +90,8 @@ else
   bash script/local-ci-tests --macos --all
   CARGO_PROFILE_RELEASE_DEBUG=none CARGO_INCREMENTAL=0 \
     CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="--remap-path-prefix=${HOME}=/build" \
+    CFLAGS_aarch64_apple_darwin="-ffile-prefix-map=${HOME}=/build" \
+    CXXFLAGS_aarch64_apple_darwin="-ffile-prefix-map=${HOME}=/build" \
     script/bundle-mac -s
   program="${release_directory}/dmg/Flint.app/Contents/MacOS/flint"
   grep -qaF "${commit}" "${program}" || fail "the app was not built from ${commit}, not publishing it: ${program}"
