@@ -3,6 +3,9 @@
     expect(file_too_long, reason = "at most 1454 lines")
 )]
 mod tooltip;
+mod types;
+
+pub use types::{AgentThreadStatus, ThreadItemWorktreeInfo, WorktreeKind};
 
 use crate::{
     ActivityIndicator, ActivityIndicatorKind, BackgroundImageTarget, DiffStat, GLASS_RADIUS_MEDIUM,
@@ -17,22 +20,6 @@ use gpui::{
 use itertools::Itertools as _;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum AgentThreadStatus {
-    #[default]
-    Completed,
-    Running,
-    WaitingForConfirmation,
-    Error,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum WorktreeKind {
-    #[default]
-    Main,
-    Linked,
-}
-
 const ONE_LINE_ROW_HEIGHT: Pixels = px(32.);
 const TWO_LINE_ROW_INSET: Pixels = px(8.);
 const TWO_LINE_ROW_PADDING_Y: Pixels = px(3.);
@@ -40,15 +27,6 @@ const TWO_LINE_FIRST_LINE_HEIGHT: Pixels = px(20.);
 const TWO_LINE_SECOND_LINE_HEIGHT: Pixels = px(18.);
 const TWO_LINE_GAP: Pixels = px(8.);
 const TWO_LINE_SECOND_LINE_GAP: Pixels = px(6.);
-
-#[derive(Clone, Default, PartialEq)]
-pub struct ThreadItemWorktreeInfo {
-    pub worktree_name: Option<SharedString>,
-    pub branch_name: Option<SharedString>,
-    pub full_path: SharedString,
-    pub highlight_positions: Vec<usize>,
-    pub kind: WorktreeKind,
-}
 
 #[derive(IntoElement, RegisterComponent)]
 pub struct ThreadItem {
@@ -394,9 +372,11 @@ impl RenderOnce for ThreadItem {
 
         let icon_id = format!("icon-{}", self.id);
         let icon_visible = self.icon_visible;
+        let icon_stem: &'static str = (&self.icon).into();
         let icon_container = || {
             h_flex()
                 .id(icon_id.clone())
+                .debug_selector(move || format!("thread-item-icon-{icon_stem}"))
                 .size(px(16.))
                 .flex_none()
                 .justify_center()
@@ -848,8 +828,10 @@ impl ThreadItem {
                 .size(IconSize::Medium)
                 .into_any_element()
         };
+        let icon_stem: &'static str = (&self.icon).into();
         let icon = div()
             .flex_none()
+            .debug_selector(move || format!("thread-item-icon-{icon_stem}"))
             .size(px(16.))
             .flex()
             .items_center()

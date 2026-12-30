@@ -22,10 +22,9 @@ use menu::{
 };
 use theme::ActiveTheme as _;
 use ui::{
-    ActivityIndicator, ActivityIndicatorKind, AgentThreadStatus, CloseButton, CloseButtonSize,
-    ContextMenu, DENSE_ROW_HEIGHT, GLASS_RADIUS_SMALL, HighlightedLabel, PRESSED_FILL_OPACITY,
-    ScrollAxes, Scrollbars, SurfaceMotion, SurfacePresence, ThreadItem, ThreadItemWorktreeInfo,
-    ToolbarWidgetColors, Tooltip, WithScrollbar as _, WorktreeKind, keyboard_focus_ring,
+    ActivityIndicatorKind, AgentThreadStatus, CloseButton, CloseButtonSize, ContextMenu,
+    DENSE_ROW_HEIGHT, GLASS_RADIUS_SMALL, HighlightedLabel, PRESSED_FILL_OPACITY, ScrollAxes,
+    Scrollbars, SurfaceMotion, SurfacePresence, Tooltip, WithScrollbar as _, keyboard_focus_ring,
     light_fill, prelude::*, right_click_menu,
 };
 use zed_actions::editor::{MoveDown, MoveUp};
@@ -45,7 +44,10 @@ const LIST_OVERDRAW: Pixels = px(400.);
 /// What the rows keep free at each side, beside the gap of the window's frame.
 mod bottom_bar;
 mod ring;
+mod rows;
 mod worktree_label;
+
+pub(crate) use rows::{render_activity, row_fills, search_field, session_item};
 
 pub(crate) const SIDE_INSET: Pixels = px(4.);
 const PROJECT_HEADER_HEIGHT: Pixels = px(42.);
@@ -149,6 +151,7 @@ pub(crate) enum AgentsSidebarEvent {
 enum EntryId {
     Project(Arc<Path>),
     Session(ThreadId),
+    ShowMore(Arc<Path>),
 }
 
 struct ProjectHeader {
@@ -168,9 +171,16 @@ struct SessionEntry {
     worktree_highlight_positions: Vec<usize>,
 }
 
+struct ShowMoreEntry {
+    project: Arc<Path>,
+    expanded: bool,
+    label: &'static str,
+}
+
 enum ListEntry {
     ProjectHeader(ProjectHeader),
     Session(SessionEntry),
+    ShowMore(ShowMoreEntry),
 }
 
 impl ListEntry {
@@ -178,6 +188,7 @@ impl ListEntry {
         match self {
             ListEntry::ProjectHeader(header) => EntryId::Project(header.project.clone()),
             ListEntry::Session(session) => EntryId::Session(session.summary.id),
+            ListEntry::ShowMore(row) => EntryId::ShowMore(row.project.clone()),
         }
     }
 }
@@ -205,6 +216,7 @@ pub(crate) struct AgentsSidebar {
     history_closed_by_click: bool,
     hovered_session: Option<ThreadId>,
     collapsed_projects: HashSet<Arc<Path>>,
+    expanded_projects: HashSet<Arc<Path>>,
     renaming: Option<Renaming>,
     /// The past sessions, while they are shown in place of the list.
     history: Option<(Entity<HistoryView>, Subscription)>,
@@ -259,6 +271,7 @@ impl AgentsSidebar {
             history_closed_by_click: false,
             hovered_session: None,
             collapsed_projects: HashSet::new(),
+            expanded_projects: HashSet::new(),
             renaming: None,
             history: None,
             problem: None,
@@ -478,6 +491,7 @@ impl AgentsSidebar {
             let header_match = fuzzy_match_positions(query, &label);
 
             let mut rows = Vec::new();
+            let expanded = self.expanded_projects.contains(&project);
             if !query.is_empty() || !self.collapsed_projects.contains(&project) {
                 for session in sessions.clone() {
                     let title_match = fuzzy_match_positions(query, &session.title);
@@ -528,6 +542,14 @@ impl AgentsSidebar {
                 project,
             }));
             entries.append(&mut rows);
+            let toggle = expanded.then(|| {
+                ListEntry::ShowMore(ShowMoreEntry {
+                    project: project.clone(),
+                    expanded,
+                    label: if expanded { "Show less" } else { "Show more" },
+                })
+            });
+            entries.extend(toggle);
         }
         self.entries = entries;
     }
@@ -1656,105 +1678,6 @@ fn kept_items<Id: Eq + Hash>(previous: &[Id], current: &[Id]) -> Vec<(usize, usi
         .rev()
         .map(|index| (previous.len() - 1 - index, current.len() - 1 - index));
     unchanged_start.chain(kept).chain(unchanged_end).collect()
-}
-
-/// The field above a list that searches it. `clear` shows while something is typed.
-pub(crate) fn search_field(
-    editor: &Entity<Editor>,
-    clear: Option<CloseButton>,
-    window: &Window,
-    cx: &App,
-) -> Div {
-    let is_focused = editor.focus_handle(cx).is_focused(window);
-    ui::field(cx)
-        .h(ui::SEARCH_FIELD_HEIGHT)
-        .when(is_focused, |this| {
-            this.child(ui::field_focus_ring(
-                ("search-field-focus", editor.entity_id()),
-                ui::GLASS_RADIUS_MEDIUM,
-                gpui::transparent_black(),
-                cx,
-            ))
-        })
-        .child(
-            Icon::new(IconName::MagnifyingGlass)
-                .size(IconSize::Medium)
-                .color(Color::Placeholder),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .flex_1()
-                .child(text_field(editor, AgentText::Body, cx)),
-        )
-        .when(!editor.read(cx).text(cx).trim().is_empty(), |this| {
-            this.children(clear)
-        })
-}
-
-/// The fills of the sidebar's rows. The active session is marked in the colour of a control in
-/// use rather than of a selection, since the keyboard is in the session and not in the list.
-pub(crate) fn row_fills(cx: &App) -> ToolbarWidgetColors {
-    ui::window_fills(cx)
-}
-
-/// What every list of sessions shows about one of them.
-pub(crate) fn session_item(
-    id: impl Into<ElementId>,
-    session: &SessionSummary,
-    worktree_highlight_positions: Vec<usize>,
-) -> ThreadItem {
-    let worktrees = session
-        .worktree
-        .iter()
-        .map(|worktree| ThreadItemWorktreeInfo {
-            worktree_name: worktree_label::folder_beside_branch(
-                &worktree.name,
-                worktree.branch.as_deref(),
-            ),
-            branch_name: worktree.branch.clone(),
-            full_path: worktree.full_path.clone(),
-            highlight_positions: worktree_highlight_positions.clone(),
-            kind: WorktreeKind::Linked,
-        })
-        .collect();
-    ThreadItem::new(id, session.title.clone())
-        .rounded(true)
-        // Rows lie on glass or over a picture, so a long title is cut short like the project
-        // panel's instead of fading into a solid colour.
-        .base_bg(gpui::transparent_black())
-        .icon(session.harness.icon())
-        .status(session.status)
-        .worktrees(worktrees)
-        .when(
-            session.lines_added > 0 || session.lines_removed > 0,
-            |this| {
-                this.added(session.lines_added)
-                    .removed(session.lines_removed)
-            },
-        )
-}
-
-/// The glyph the title bar's project tabs show for the same activity.
-pub(crate) fn render_activity(id: ThreadId, activity: ActivityIndicatorKind) -> impl IntoElement {
-    let label = match activity {
-        ActivityIndicatorKind::Running => "snake",
-        ActivityIndicatorKind::Completed => "completed",
-        ActivityIndicatorKind::NeedsAttention => "attention",
-        ActivityIndicatorKind::Failed => "failed",
-        ActivityIndicatorKind::Closed => "closed",
-    };
-    div()
-        .debug_selector(move || format!("agent-session-{label}-{id}"))
-        .map(|this| match activity {
-            ActivityIndicatorKind::Running => this.child(ring::turning_ring_place()),
-            ActivityIndicatorKind::Completed
-            | ActivityIndicatorKind::NeedsAttention
-            | ActivityIndicatorKind::Failed
-            | ActivityIndicatorKind::Closed => {
-                this.child(ActivityIndicator::new(activity).size(IconSize::Medium))
-            }
-        })
 }
 
 /// A ring with a bright arc going round it. The arc is dots the renderer moves on their orbit,
