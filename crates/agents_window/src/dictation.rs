@@ -3,11 +3,13 @@
 
 use std::time::{Duration, Instant};
 
-use editor::{Editor, MultiBufferOffset};
+use editor::{Editor, Inlay, MultiBufferOffset, SelectionEffects, ToOffset as _};
 use gpui::{
     AnyElement, App, Div, Entity, EntityId, Focusable as _, Global, KeyUpEvent, Modifiers,
     ModifiersChangedEvent, PromptLevel, WeakEntity, Window, actions,
 };
+use multi_buffer::Anchor;
+use project::InlayId;
 use ui::{
     CloseButton, CloseButtonSize, ContextMenu, ContextMenuEntry, Indicator, RoundButton, Tooltip,
     prelude::*, right_click_menu,
@@ -53,6 +55,194 @@ struct Drawn(std::cell::Cell<Option<EntityId>>);
 
 impl Global for Drawn {}
 
+const PROVISIONAL_INLAY_ID: usize = 1_000_000_007;
+
+struct LiveDictation {
+    field: EntityId,
+    editor: WeakEntity<Editor>,
+    anchor: Anchor,
+    session: u64,
+    shown: String,
+}
+
+#[derive(Default)]
+struct LiveState {
+    dictation: Option<LiveDictation>,
+    next_session: u64,
+}
+
+impl Global for LiveState {}
+
+fn inlay_id() -> InlayId {
+    InlayId::Hint(PROVISIONAL_INLAY_ID)
+}
+
+fn joined(fixed: &str, provisional: &str) -> String {
+    if fixed.is_empty() {
+        provisional.to_string()
+    } else if provisional.is_empty() {
+        fixed.to_string()
+    } else {
+        format!("{fixed} {provisional}")
+    }
+}
+
+pub(crate) fn is_dictating(field: EntityId, cx: &App) -> bool {
+    matches!(
+        status(field, cx),
+        Status::Recording { .. } | Status::Transcribing
+    )
+}
+
+fn begin_live(editor: &WeakEntity<Editor>, cx: &mut App) {
+    let Some(entity) = editor.upgrade() else {
+        return;
+    };
+    let anchor = entity
+        .update(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let display = editor.display_snapshot(cx);
+            let head = editor
+                .selections
+                .newest::<MultiBufferOffset>(&display)
+                .head();
+            snapshot.anchor_after(head)
+        })
+        .ok();
+    let Some(anchor) = anchor else {
+        return;
+    };
+    let live = cx.default_global::<LiveState>();
+    live.next_session += 1;
+    live.dictation = Some(LiveDictation {
+        field: editor.entity_id(),
+        editor: editor.clone(),
+        anchor,
+        session: live.next_session,
+        shown: String::new(),
+    });
+    crate::typing::silence(&entity, cx);
+}
+
+fn session_is_current(cx: &App, session: u64) -> bool {
+    cx.try_global::<LiveState>().is_some_and(|state| {
+        state
+            .dictation
+            .as_ref()
+            .is_some_and(|dictation| dictation.session == session)
+    })
+}
+
+fn live_editor(field: EntityId, cx: &App) -> Option<(u64, WeakEntity<Editor>, Anchor)> {
+    let live = cx.try_global::<LiveState>()?;
+    let dictation = live.dictation.as_ref().filter(|d| d.field == field)?;
+    Some((
+        dictation.session,
+        dictation.editor.clone(),
+        dictation.anchor,
+    ))
+}
+
+fn remove_live_inlay(editor: &mut Editor, cx: &mut Context<Editor>) {
+    editor.splice_inlays(&[inlay_id()], Vec::new(), cx);
+}
+
+fn clear_live(field: EntityId, cx: &mut App) {
+    let Some((_, weak, _)) = live_editor(field, cx) else {
+        return;
+    };
+    if let Some(editor) = weak.upgrade() {
+        editor
+            .update(cx, |editor, cx| remove_live_inlay(editor, cx))
+            .ok();
+    }
+    let live = cx.default_global::<LiveState>();
+    if live
+        .dictation
+        .as_ref()
+        .is_some_and(|dictation| dictation.field == field)
+    {
+        live.dictation = None;
+    }
+}
+
+fn spaced(
+    editor: &Editor,
+    before_at: MultiBufferOffset,
+    after_at: MultiBufferOffset,
+    text: &str,
+    cx: &App,
+) -> String {
+    let buffer = editor.buffer().read(cx).snapshot(cx);
+    let joins = |next: Option<char>| next.is_some_and(char::is_alphanumeric);
+    let before = buffer.reversed_chars_at(before_at).next();
+    let after = buffer.chars_at(after_at).next();
+    let mut spaced = String::new();
+    if before.is_some_and(|before| !before.is_whitespace() && !"([{\"'`/@".contains(before)) {
+        spaced.push(' ');
+    }
+    spaced.push_str(text);
+    if joins(after) {
+        spaced.push(' ');
+    }
+    spaced
+}
+
+fn sync_live(field: EntityId, cx: &mut App) {
+    let (fixed, provisional) = match status(field, cx) {
+        Status::Recording {
+            fixed, provisional, ..
+        } => (fixed, provisional),
+        _ => return,
+    };
+    let words = joined(&fixed, &provisional);
+    let Some((session, weak, anchor)) = live_editor(field, cx) else {
+        return;
+    };
+    let Some(editor) = weak.upgrade() else {
+        return;
+    };
+    editor
+        .update(cx, |editor, cx| {
+            let shown_so_far = cx.try_global::<LiveState>().and_then(|live| {
+                live.dictation
+                    .as_ref()
+                    .filter(|dictation| dictation.session == session)
+                    .map(|dictation| dictation.shown.clone())
+            });
+            let Some(shown_so_far) = shown_so_far else {
+                return;
+            };
+            let shown = if words.is_empty() {
+                String::new()
+            } else {
+                let at = anchor.to_offset(&editor.buffer().read(cx).snapshot(cx));
+                spaced(editor, at, at, &words, cx)
+            };
+            if shown == shown_so_far {
+                return;
+            }
+            if shown.is_empty() {
+                remove_live_inlay(editor, cx);
+            } else {
+                editor.splice_inlays(
+                    &[inlay_id()],
+                    vec![Inlay::plain_text(inlay_id(), anchor, shown.clone())],
+                    cx,
+                );
+            }
+            let live = cx.default_global::<LiveState>();
+            if let Some(dictation) = live
+                .dictation
+                .as_mut()
+                .filter(|dictation| dictation.session == session)
+            {
+                dictation.shown = shown;
+            }
+        })
+        .ok();
+}
+
 fn status(field: EntityId, cx: &App) -> Status {
     VoiceInput::try_global(cx).map_or(Status::Idle, |voice| voice.read(cx).status(field, cx))
 }
@@ -64,15 +254,54 @@ fn finish(editor: &WeakEntity<Editor>, window: &mut Window, cx: &mut App) {
     let Some(text) = voice.update(cx, |voice, cx| voice.finish(field, cx)) else {
         return;
     };
+    let live = live_editor(field, cx).map(|(session, _, anchor)| (session, anchor));
     let editor = editor.clone();
     window
         .spawn(cx, async move |cx| {
             // A cancelled dictation sends nothing.
-            let Ok(text) = text.await else {
-                return;
+            let text = match text.await {
+                Ok(text) => text,
+                Err(_) => {
+                    if let Some((session, _)) = live {
+                        editor
+                            .update_in(cx, |editor, _, cx| {
+                                remove_live_inlay(editor, cx);
+                                let state = cx.default_global::<LiveState>();
+                                if state
+                                    .dictation
+                                    .as_ref()
+                                    .is_some_and(|dictation| dictation.session == session)
+                                {
+                                    state.dictation = None;
+                                }
+                            })
+                            .ok();
+                    }
+                    return;
+                }
             };
             editor
-                .update_in(cx, |editor, window, cx| insert(editor, &text, window, cx))
+                .update_in(cx, |editor, window, cx| {
+                    let placed = match live {
+                        Some((session, anchor)) if session_is_current(cx, session) => {
+                            remove_live_inlay(editor, cx);
+                            insert_at_anchor(editor, &anchor, &text, window, cx);
+                            let state = cx.default_global::<LiveState>();
+                            if state
+                                .dictation
+                                .as_ref()
+                                .is_some_and(|dictation| dictation.session == session)
+                            {
+                                state.dictation = None;
+                            }
+                            true
+                        }
+                        _ => false,
+                    };
+                    if !placed {
+                        insert(editor, &text, window, cx);
+                    }
+                })
                 .ok();
         })
         .detach();
@@ -82,23 +311,28 @@ fn finish(editor: &WeakEntity<Editor>, window: &mut Window, cx: &mut App) {
 fn insert(editor: &mut Editor, text: &str, window: &mut Window, cx: &mut Context<Editor>) {
     let display = editor.display_snapshot(cx);
     let selection = editor.selections.newest::<MultiBufferOffset>(&display);
-    let buffer = editor.buffer().read(cx).snapshot(cx);
-    let joins = |next: Option<char>| next.is_some_and(char::is_alphanumeric);
-    let before = buffer.reversed_chars_at(selection.start).next();
-    let after = buffer.chars_at(selection.end).next();
-    let mut inserted = String::new();
-    if before.is_some_and(|before| !before.is_whitespace() && !"([{\"'`/@".contains(before)) {
-        inserted.push(' ');
-    }
-    inserted.push_str(text);
-    if joins(after) {
-        inserted.push(' ');
-    }
+    let inserted = spaced(editor, selection.start, selection.end, text, cx);
+    editor.insert(&inserted, window, cx);
+}
+
+fn insert_at_anchor(
+    editor: &mut Editor,
+    anchor: &Anchor,
+    text: &str,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let at = anchor.to_offset(&editor.buffer().read(cx).snapshot(cx));
+    let inserted = spaced(editor, at, at, text, cx);
+    editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
+        selections.select_ranges([at..at])
+    });
     editor.insert(&inserted, window, cx);
 }
 
 fn cancel(field: EntityId, cx: &mut App) {
     cx.default_global::<Held>().0 = None;
+    clear_live(field, cx);
     if let Some(voice) = VoiceInput::try_global(cx) {
         voice.update(cx, |voice, cx| voice.cancel(field, cx));
     }
@@ -117,6 +351,9 @@ fn toggle(editor: &WeakEntity<Editor>, window: &mut Window, cx: &mut App) {
             } else {
                 voice.update(cx, |voice, cx| voice.start(field, cx));
                 watch(field, window, cx);
+                if matches!(status(field, cx), Status::Recording { .. }) {
+                    begin_live(editor, cx);
+                }
             }
         }
     }
@@ -158,8 +395,13 @@ fn watch(field: EntityId, window: &mut Window, cx: &mut App) {
             loop {
                 cx.background_executor().timer(WATCH).await;
                 let watching = cx.update(|window, cx| {
-                    if !matches!(status(field, cx), Status::Recording { .. }) {
-                        return false;
+                    match status(field, cx) {
+                        Status::Recording { .. } => {}
+                        Status::Transcribing => return false,
+                        _ => {
+                            clear_live(field, cx);
+                            return false;
+                        }
                     }
                     // A window in the back may not be drawn at all.
                     if !window.is_window_active() {
@@ -171,6 +413,7 @@ fn watch(field: EntityId, window: &mut Window, cx: &mut App) {
                         cancel(field, cx);
                         return false;
                     }
+                    sync_live(field, cx);
                     window.refresh();
                     true
                 });

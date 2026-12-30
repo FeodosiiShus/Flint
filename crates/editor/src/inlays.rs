@@ -98,6 +98,14 @@ impl Inlay {
         }
     }
 
+    pub fn plain_text(id: InlayId, position: Anchor, text: impl Into<Rope>) -> Self {
+        Self {
+            id,
+            position,
+            content: InlayContent::Text(text.into()),
+        }
+    }
+
     pub fn text(&self) -> &Rope {
         static COLOR_TEXT: OnceLock<Rope> = OnceLock::new();
         match &self.content {
