@@ -3,7 +3,7 @@
 use super::*;
 use language::{Language, LanguageConfig, LanguageMatcher};
 
-fn register(app_state: &Arc<AppState>, name: &str, suffixes: &[&str]) {
+fn register(app_state: &Arc<AppState>, name: &'static str, suffixes: &[&str]) {
     app_state.languages.add(Arc::new(Language::new(
         LanguageConfig {
             name: name.into(),
@@ -68,15 +68,17 @@ async fn enter_opens_a_code_block_instead_of_sending(cx: &mut TestAppContext) {
         }
         press("enter", cx);
         type_text("x", cx);
-        assert_eq!(composer_text(&view, cx), opened, "after {typed:?} and Enter");
+        assert_eq!(
+            composer_text(&view, cx),
+            opened,
+            "after {typed:?} and Enter"
+        );
     }
     assert_eq!(sent(&launcher), Vec::<String>::new());
 }
 
 #[gpui::test]
-async fn enter_writes_lines_inside_a_code_block_and_cmd_enter_sends_them(
-    cx: &mut TestAppContext,
-) {
+async fn enter_writes_lines_inside_a_code_block_and_cmd_enter_sends_them(cx: &mut TestAppContext) {
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open_field(&launcher, cx);
     type_text("```", cx);
@@ -194,7 +196,11 @@ async fn a_language_is_offered_after_an_opening_fence(cx: &mut TestAppContext) {
         type_text(typed, cx);
         press("enter", cx);
         type_text("x", cx);
-        assert_eq!(composer_text(&view, cx), opened, "after {typed:?} and Enter");
+        assert_eq!(
+            composer_text(&view, cx),
+            opened,
+            "after {typed:?} and Enter"
+        );
     }
 
     // Nothing pops up for the closing fence, and nothing was sent.

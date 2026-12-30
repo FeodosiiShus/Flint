@@ -47,6 +47,7 @@ fn suggested(view: &Entity<AgentsWindow>, cx: &mut VisualTestContext) -> Vec<Str
                 Suggestion::CommandOption(value) => value.to_string(),
                 Suggestion::CommandHint(command) => command.invocation(),
                 Suggestion::Model { value, .. } => value.to_string(),
+                Suggestion::Language(language) => language.name.to_string(),
             })
             .collect()
     })
@@ -251,6 +252,9 @@ async fn enter_in_the_task_box_opens_a_code_block_and_starts_nothing(cx: &mut Te
     cx.simulate_keystrokes("enter");
     cx.simulate_input("b = 2");
     cx.run_until_parked();
-    assert_eq!(prompt_text(&view, &mut cx), "Fix this\n```\na = 1\nb = 2\n```");
+    assert_eq!(
+        prompt_text(&view, &mut cx),
+        "Fix this\n```\na = 1\nb = 2\n```"
+    );
     assert_eq!(session_count(&view, &mut cx), 0);
 }
