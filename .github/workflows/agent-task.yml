@@ -55,6 +55,8 @@ jobs:
     name: Write the code
     # The machine that saves the build restored below.
     runs-on: ubuntu-24.04-arm
+    env:
+      OPENCODE_VERSION: 1.19.6
     timeout-minutes: 120
     steps:
       - name: Check out repository
@@ -69,8 +71,27 @@ jobs:
           cache-key: linux-tests
           test-environment: "true"
 
+      - name: Restore OpenCode
+        id: opencode
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.opencode-npm
+          key: opencode-${{ env.OPENCODE_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install OpenCode
-        run: npm install --global opencode-ai@1.19.6
+        if: steps.opencode.outputs.cache-hit != 'true'
+        run: npm install --global --prefix "${HOME}/.opencode-npm" "opencode-ai@${OPENCODE_VERSION}"
+
+      # Saved before the model runs, so nothing that the model does gets into the cache.
+      - name: Keep OpenCode for the next run
+        if: steps.opencode.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.opencode-npm
+          key: ${{ steps.opencode.outputs.cache-primary-key }}
+
+      - name: Add OpenCode to the path
+        run: echo "${HOME}/.opencode-npm/bin" >> "$GITHUB_PATH"
 
       - name: Write down the task
         env:
@@ -93,6 +114,12 @@ jobs:
           EFFORT: ${{ inputs.effort }}
           REVIEW_EFFORT: ${{ inputs.review_effort }}
         run: script/agent-task "${RUNNER_TEMP}/task.md" "${RUNNER_TEMP}/agent-task"
+
+      # The error that OpenCode prints doesn't say what went wrong, its log does. The job log
+      # masks the key, an artifact would not.
+      - name: Show the log of OpenCode
+        if: ${{ failure() }}
+        run: tail -n 100 "${HOME}/.local/share/opencode/log/opencode.log"
 
       - name: Upload the patch
         # A change that the reviews rejected is still worth a look.
