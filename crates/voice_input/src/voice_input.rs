@@ -11,6 +11,7 @@
 pub mod fake;
 mod microphone;
 mod model;
+mod pieces;
 mod recognizer;
 mod resample;
 mod service;

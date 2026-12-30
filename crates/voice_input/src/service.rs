@@ -9,6 +9,7 @@ use futures::channel::oneshot;
 use futures::future::Shared;
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, EntityId, Global, Task};
 
+use crate::pieces::split_at_pauses;
 use crate::resample::to_model_rate;
 use crate::{
     Backends, Captured, LoadedModel, ModelFile, Recording, SystemMicrophone, TranscribeCpp,
@@ -17,6 +18,8 @@ use crate::{
 
 /// How often the level and the download progress are drawn again.
 const TICK: Duration = Duration::from_millis(100);
+/// A download takes minutes and its percentage changes slowly.
+const DOWNLOAD_TICK: Duration = Duration::from_millis(500);
 /// The model takes most of a gigabyte, so it does not stay loaded unused.
 const UNLOAD_AFTER: Duration = Duration::from_secs(5 * 60);
 
@@ -60,6 +63,8 @@ struct Download {
 pub struct VoiceInput {
     backends: Backends,
     model: ModelFile,
+    /// Kept here so that drawing never asks the file system.
+    downloaded: bool,
     /// The field that dictates, and what it is doing.
     active: Option<(EntityId, Activity)>,
     /// What the field that asked last is told: a failure, or that the model arrived.
@@ -94,6 +99,7 @@ impl VoiceInput {
     /// Replaces the app's dictation, so that tests can put their own microphone and model in.
     pub fn install(backends: Backends, model: ModelFile, cx: &mut App) -> Entity<Self> {
         let voice = cx.new(|_| Self {
+            downloaded: model.is_downloaded(),
             backends,
             model,
             active: None,
@@ -110,6 +116,10 @@ impl VoiceInput {
 
     pub fn model(&self) -> &ModelFile {
         &self.model
+    }
+
+    pub fn is_downloaded(&self) -> bool {
+        self.downloaded
     }
 
     /// Whether this computer can record now.
@@ -221,6 +231,8 @@ impl VoiceInput {
             Err(error) => {
                 if matches!(error, VoiceError::Model(_)) {
                     self.loading = None;
+                    // Someone else may have removed the file.
+                    self.downloaded = self.model.is_downloaded();
                 }
                 self.notice = Some((field, Err(error)));
             }
@@ -265,6 +277,7 @@ impl VoiceInput {
                     .await;
                 this.update(cx, |this, cx| {
                     this.download = None;
+                    this.downloaded = this.model.is_downloaded();
                     let result = result.map_err(|error| {
                         // The chain names the whole address; the log keeps it.
                         log::warn!("downloading the speech model: {error:#}");
@@ -303,6 +316,7 @@ impl VoiceInput {
             .delete()
             .err()
             .map(|error| (field, Err(VoiceError::Model(format!("{error:#}")))));
+        self.downloaded = self.model.is_downloaded();
         cx.notify();
     }
 
@@ -332,7 +346,11 @@ impl VoiceInput {
     fn tick_while_busy(&mut self, cx: &mut Context<Self>) {
         self.ticking = Some(cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(TICK).await;
+                let Ok(downloading) = this.read_with(cx, |this, _| this.download.is_some()) else {
+                    break;
+                };
+                let tick = if downloading { DOWNLOAD_TICK } else { TICK };
+                cx.background_executor().timer(tick).await;
                 if !this.update(cx, Self::tick).unwrap_or(false) {
                     break;
                 }
@@ -388,10 +406,20 @@ async fn recognize(
         .background_spawn(async move { prepare(captured) })
         .await?;
     let model = loading.await.map_err(VoiceError::Model)?;
-    let text = cx
-        .background_spawn(model.transcribe(samples))
-        .await
-        .map_err(|error| VoiceError::Model(format!("{error:#}")))?;
+    let pieces = cx
+        .background_spawn(async move { split_at_pauses(samples) })
+        .await;
+    let mut texts = Vec::new();
+    // One after the other, so that a cancelled dictation stops between two of them.
+    for piece in pieces {
+        let text = cx
+            .background_spawn(model.transcribe(piece))
+            .await
+            .map_err(|error| VoiceError::Model(format!("{error:#}")))?;
+        texts.push(text);
+    }
+    texts.retain(|text| !text.is_empty());
+    let text = texts.join(" ");
     if text.is_empty() {
         return Err(VoiceError::NothingRecognized);
     }

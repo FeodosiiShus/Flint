@@ -8,7 +8,10 @@ use gpui::{
     AnyElement, App, Div, Entity, EntityId, Focusable as _, Global, KeyUpEvent, Modifiers,
     ModifiersChangedEvent, PromptLevel, WeakEntity, Window, actions,
 };
-use ui::{ContextMenu, Indicator, RoundButton, Tooltip, prelude::*, right_click_menu};
+use ui::{
+    CloseButton, CloseButtonSize, ContextMenu, ContextMenuEntry, Indicator, RoundButton, Tooltip,
+    prelude::*, right_click_menu,
+};
 use voice_input::{Status, VoiceInput};
 
 use crate::thread_view::composer::{CONTROL_GAP, TEXT_INSET};
@@ -107,7 +110,7 @@ fn toggle(editor: &WeakEntity<Editor>, window: &mut Window, cx: &mut App) {
         Status::Recording { .. } => finish(editor, window, cx),
         Status::Transcribing | Status::Downloading { .. } => {}
         Status::Idle | Status::Downloaded | Status::Failed(_) => {
-            let asks = !voice.read(cx).model().is_downloaded() && voice.read(cx).check().is_ok();
+            let asks = !voice.read(cx).is_downloaded() && voice.read(cx).check().is_ok();
             if asks {
                 ask_to_download(field, window, cx);
             } else {
@@ -380,8 +383,7 @@ fn dismissible(field: EntityId, message: SharedString, color: Color) -> Div {
         )
         .child(named(
             "voice-dismiss",
-            IconButton::new("voice-dismiss", IconName::Close)
-                .icon_size(IconSize::XSmall)
+            CloseButton::new("voice-dismiss", CloseButtonSize::Inline)
                 .aria_label("Dismiss")
                 .on_click(move |_, _, cx| cancel(field, cx)),
         ))
@@ -407,18 +409,24 @@ pub(crate) fn button(editor: &Entity<Editor>, cx: &App) -> AnyElement {
             cx.default_global::<Held>().0 = None;
             toggle(&weak, window, cx);
         });
-    let model = VoiceInput::try_global(cx).map(|voice| voice.read(cx).model().clone());
-    let Some(model) = model.filter(|model| model.is_downloaded()) else {
-        return named("voice-input", button).into_any_element();
-    };
-    let delete = format!("Delete Speech Model ({})", megabytes(model.size));
+    // The menu is built only when it is asked for, also before anything was dictated.
     named(
         "voice-input",
         right_click_menu("voice-input-menu")
             .trigger(move |_, _, _| button)
             .menu(move |window, cx| {
-                let delete = delete.clone();
+                let voice = VoiceInput::global(cx);
+                let downloaded = voice.read(cx).is_downloaded();
+                let delete = format!(
+                    "Delete Speech Model ({})",
+                    megabytes(voice.read(cx).model().size)
+                );
                 ContextMenu::build(window, cx, move |menu, _, _| {
+                    if !downloaded {
+                        return menu.item(
+                            ContextMenuEntry::new("Speech Model Not Downloaded").disabled(true),
+                        );
+                    }
                     menu.entry(delete, None, move |_, cx| {
                         VoiceInput::global(cx).update(cx, |voice, cx| voice.delete_model(field, cx))
                     })
