@@ -74,6 +74,14 @@ pub(crate) fn note_begun(editor: &Entity<Editor>, event: &EditorEvent, cx: &mut 
             editor.text(cx)
         };
         selections.iter().any(|selection| {
+            if has_stored
+                && !(buffer_snapshot
+                    .version()
+                    .observed(selection.start.timestamp)
+                    && buffer_snapshot.version().observed(selection.end.timestamp))
+            {
+                return false;
+            }
             let start = selection.start.to_offset(&buffer_snapshot).0;
             let end = selection.end.to_offset(&buffer_snapshot).0;
             let Some(selected) = text.get(start..end) else {
