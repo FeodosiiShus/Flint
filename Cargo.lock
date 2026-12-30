@@ -141,6 +141,7 @@ dependencies = [
  "git",
  "git_ui_core",
  "gpui",
+ "html_view",
  "http_client",
  "image",
  "language",
@@ -5295,6 +5296,14 @@ dependencies = [
  "log",
  "markup5ever",
  "memchr",
+]
+
+[[package]]
+name = "html_view"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui",
 ]
 
 [[package]]
