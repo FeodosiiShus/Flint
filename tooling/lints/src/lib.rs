@@ -617,7 +617,10 @@ mod tests {
     #[test]
     fn ui() {
         let flags = gpui_fixture_rustc_flags();
-        dylint_testing::ui::Test::src_base(env!("CARGO_PKG_NAME"), "ui")
+        // The whole path becomes `$DIR` in the output. With only `ui`, these letters are replaced
+        // everywhere, also in the name of a lint.
+        let tests = concat!(env!("CARGO_MANIFEST_DIR"), "/ui");
+        dylint_testing::ui::Test::src_base(env!("CARGO_PKG_NAME"), tests)
             .rustc_flags(flags)
             .run();
     }

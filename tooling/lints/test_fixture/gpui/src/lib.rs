@@ -4,6 +4,18 @@
 
 use std::marker::PhantomData;
 
+// --- Things from other crates that tests of the lints need ---
+
+pub use serde_json;
+
+/// A macro whose code the user of the crate can't change.
+#[macro_export]
+macro_rules! first_or_panic {
+    ($items:expr) => {
+        $items.first().expect("not empty")
+    };
+}
+
 // --- AppContext ---
 
 pub trait AppContext {
