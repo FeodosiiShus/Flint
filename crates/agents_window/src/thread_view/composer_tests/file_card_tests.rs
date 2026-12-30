@@ -633,6 +633,11 @@ async fn a_picture_inside_an_answer_is_not_shown_again_below_it(cx: &mut TestApp
         format!("![Dot](data:image/png;base64,{dot})\n\n![Broken](data:image/png;base64,no)");
     send(&launcher, says(json!({"type": "text", "text": text})), cx);
 
-    assert_bounds(cx, "timeline-row-content-0");
+    let row = assert_bounds(cx, "timeline-row-content-0");
+    let picture = assert_bounds(cx, "markdown_image_0");
+    assert!(
+        row.bottom() - picture.bottom() >= px(20.),
+        "the broken picture's alt text stands below: {row:?} {picture:?}"
+    );
     assert!(!has_bounds(cx, "answer-0-file-0"));
 }
