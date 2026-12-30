@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(test)]
+mod invalid_name_tests;
+
 impl Editor {
     pub fn rename(
         &mut self,
@@ -111,40 +114,14 @@ impl Editor {
                 cx,
             )
         });
-        cx.subscribe_in(
-            &rename_editor,
-            window,
-            |editor, _, e: &EditorEvent, _window, cx| match e {
-                EditorEvent::Focused => cx.emit(EditorEvent::FocusedIn),
-                EditorEvent::BufferEdited => {
-                    editor.set_rename_invalid_name(false, cx);
-                }
-                EditorEvent::InputIgnored { .. }
-                | EditorEvent::InputHandled { .. }
-                | EditorEvent::BufferRangesUpdated { .. }
-                | EditorEvent::BuffersRemoved { .. }
-                | EditorEvent::ExpandExcerptsRequested { .. }
-                | EditorEvent::OpenExcerptsRequested { .. }
-                | EditorEvent::Edited { .. }
-                | EditorEvent::Reparsed(_)
-                | EditorEvent::FocusedIn
-                | EditorEvent::Blurred
-                | EditorEvent::DirtyChanged
-                | EditorEvent::Saved
-                | EditorEvent::CapabilityChanged
-                | EditorEvent::TitleChanged
-                | EditorEvent::FileHandleChanged
-                | EditorEvent::SelectionsChanged { .. }
-                | EditorEvent::ScrollPositionChanged { .. }
-                | EditorEvent::TransactionUndone { .. }
-                | EditorEvent::TransactionBegun { .. }
-                | EditorEvent::CursorShapeChanged
-                | EditorEvent::BreadcrumbsChanged
-                | EditorEvent::OutlineSymbolsChanged
-                | EditorEvent::PushedToNavHistory { .. }
-                | EditorEvent::PreviewLayoutChanged => {}
-            },
-        )
+        cx.subscribe(&rename_editor, |editor, _, event: &EditorEvent, cx| {
+            if event == &EditorEvent::Focused {
+                cx.emit(EditorEvent::FocusedIn)
+            }
+            if event == &EditorEvent::BufferEdited {
+                editor.set_rename_invalid_name(false, cx);
+            }
+        })
         .detach();
 
         let write_highlights =
@@ -170,17 +147,10 @@ impl Editor {
         );
         let rename_focus_handle = rename_editor.focus_handle(cx);
         window.focus(&rename_focus_handle, cx);
-        let block_id = self.insert_blocks(
-            [BlockProperties {
-                style: BlockStyle::Flex,
-                placement: BlockPlacement::Below(range.start),
-                height: Some(1),
-                render: render_rename_block(rename_editor.clone(), false),
-                priority: 0,
-            }],
-            Some(Autoscroll::fit()),
-            cx,
-        )[0];
+        let Some(block_id) = self.insert_rename_field(range.start, rename_editor.clone(), cx)
+        else {
+            return;
+        };
         self.pending_rename = Some(RenameState {
             range,
             old_name,
@@ -190,6 +160,26 @@ impl Editor {
             invalid_name: false,
             highlight_ranges: ranges,
         });
+    }
+
+    fn insert_rename_field(
+        &mut self,
+        below: Anchor,
+        rename_editor: Entity<Editor>,
+        cx: &mut Context<Self>,
+    ) -> Option<CustomBlockId> {
+        self.insert_blocks(
+            [BlockProperties {
+                style: BlockStyle::Flex,
+                placement: BlockPlacement::Below(below),
+                height: Some(1),
+                render: render_rename_block(rename_editor, false),
+                priority: 0,
+            }],
+            Some(Autoscroll::fit()),
+            cx,
+        )
+        .pop()
     }
 
     fn rename_field_editor(
@@ -245,7 +235,8 @@ impl Editor {
             return Some(Task::ready(Ok(())));
         }
 
-        let Some((buffer, start, end)) = self.rename_range_in_one_buffer(window, cx) else {
+        let Some((buffer, start, end)) = self.rename_range_in_one_buffer(cx) else {
+            self.take_rename(false, window, cx);
             return Some(Task::ready(Ok(())));
         };
         let snapshot = buffer.read(cx).snapshot();
@@ -338,27 +329,16 @@ impl Editor {
         }
     }
 
-    /// The buffer and offsets of the pending rename's range, or `None` after
-    /// dismissing the rename when the range no longer resolves to one buffer.
+    /// The buffer and the range of the name, or `None` if the range is no longer in one buffer.
     fn rename_range_in_one_buffer(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        &self,
+        cx: &App,
     ) -> Option<(Entity<language::Buffer>, text::Anchor, text::Anchor)> {
-        let pending = self.pending_rename.as_ref()?;
-        let (buffer, start) = self
-            .buffer
-            .read(cx)
-            .text_anchor_for_position(pending.range.start, cx)?;
-        let (end_buffer, end) = self
-            .buffer
-            .read(cx)
-            .text_anchor_for_position(pending.range.end, cx)?;
-        if buffer != end_buffer {
-            self.take_rename(false, window, cx);
-            return None;
-        }
-        Some((buffer, start, end))
+        let range = &self.pending_rename.as_ref()?.range;
+        let buffer = self.buffer.read(cx);
+        let (start_buffer, start) = buffer.text_anchor_for_position(range.start, cx)?;
+        let (end_buffer, end) = buffer.text_anchor_for_position(range.end, cx)?;
+        (start_buffer == end_buffer).then_some((start_buffer, start, end))
     }
 
     fn retry_confirm_rename(
@@ -411,35 +391,37 @@ impl Editor {
             cx,
         )?;
 
-        let pending_block_id = self.insert_blocks(
-            [BlockProperties {
-                style: BlockStyle::Fixed,
-                placement: BlockPlacement::Near(pending_line_end),
-                height: Some(1),
-                render: Arc::new(|_| {
-                    h_flex()
-                        .h(px(22.))
-                        .pl(px(4.))
-                        .gap(px(6.))
-                        .items_center()
-                        .child(
-                            ActivityIndicator::new(ActivityIndicatorKind::Running)
-                                .size(IconSize::Small),
-                        )
-                        .child(
-                            div().line_height(px(18.)).child(
-                                Label::new("Renaming…")
-                                    .size(LabelSize::Small)
-                                    .color(Color::Placeholder),
-                            ),
-                        )
-                        .into_any_element()
-                }),
-                priority: 0,
-            }],
-            None,
-            cx,
-        )[0];
+        let pending_block_id = self
+            .insert_blocks(
+                [BlockProperties {
+                    style: BlockStyle::Fixed,
+                    placement: BlockPlacement::Near(pending_line_end),
+                    height: Some(1),
+                    render: Arc::new(|_| {
+                        h_flex()
+                            .h(px(22.))
+                            .pl(px(4.))
+                            .gap(px(6.))
+                            .items_center()
+                            .child(
+                                ActivityIndicator::new(ActivityIndicatorKind::Running)
+                                    .size(IconSize::Small),
+                            )
+                            .child(
+                                div().line_height(px(18.)).child(
+                                    Label::new("Renaming…")
+                                        .size(LabelSize::Small)
+                                        .color(Color::Placeholder),
+                                ),
+                            )
+                            .into_any_element()
+                    }),
+                    priority: 0,
+                }],
+                None,
+                cx,
+            )
+            .pop()?;
         self.rename_pending_block = Some(pending_block_id);
 
         Some(cx.spawn_in(window, async move |editor, cx| {
@@ -478,7 +460,7 @@ impl Editor {
     /// fix the name or press Escape.
     fn restore_refused_rename(
         &mut self,
-        rename: RenameState,
+        mut rename: RenameState,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -492,18 +474,11 @@ impl Editor {
             |_, theme| theme.colors().text_accent.opacity(0.14),
             cx,
         );
-        let block_id = self.insert_blocks(
-            [BlockProperties {
-                style: BlockStyle::Flex,
-                placement: BlockPlacement::Below(rename.range.start),
-                height: Some(1),
-                render: render_rename_block(rename.editor.clone(), false),
-                priority: 0,
-            }],
-            Some(Autoscroll::fit()),
-            cx,
-        )[0];
-        let mut rename = rename;
+        let Some(block_id) =
+            self.insert_rename_field(rename.range.start, rename.editor.clone(), cx)
+        else {
+            return;
+        };
         rename.block_id = block_id;
         let focus_handle = rename.editor.focus_handle(cx);
         self.pending_rename = Some(rename);
@@ -599,4 +574,147 @@ fn reparsed_buffer(
         }
         Some(buffer.snapshot_with_edits([(range, new_name)], cx))
     })
+}
+
+fn render_rename_block(rename_editor: Entity<Editor>, invalid_name: bool) -> RenderBlock {
+    Arc::new(move |cx: &mut BlockContext| {
+        let focused = rename_editor
+            .read(cx.app)
+            .focus_handle(cx.app)
+            .contains_focused(cx.window, cx.app);
+        let mut text_style = cx.editor_style.text.clone();
+        text_style.color = ui::strong_text(cx.app);
+        // One letter of room for the cursor after the name.
+        let name_width = rename_name_width(&rename_editor, &text_style, cx);
+        v_flex()
+            .block_mouse_except_scroll()
+            .pl(cx.anchor_x)
+            .child(
+                div()
+                    .debug_selector(|| "rename-field".into())
+                    .relative()
+                    .ml(px(-6.))
+                    .h(cx.line_height)
+                    .px(px(6.))
+                    .w((name_width + px(12.))
+                        .min(cx.text_width - cx.anchor_x + px(6.))
+                        .max(px(40.)))
+                    .rounded(GLASS_RADIUS_XSMALL)
+                    .bg(cx.theme().colors().elevated_surface_background)
+                    .when(focused, |this| {
+                        this.shadow(vec![keyboard_focus_ring(
+                            cx.theme().colors().border_focused,
+                        )])
+                    })
+                    .child(EditorElement::new(
+                        &rename_editor,
+                        EditorStyle {
+                            background: cx.theme().system().transparent,
+                            local_player: cx.editor_style.local_player,
+                            text: text_style,
+                            scrollbar_width: cx.editor_style.scrollbar_width,
+                            syntax: cx.editor_style.syntax.clone(),
+                            status: cx.editor_style.status.clone(),
+                            inlay_hints_style: HighlightStyle {
+                                font_weight: Some(FontWeight::BOLD),
+                                ..make_inlay_hints_style(cx.app)
+                            },
+                            ..EditorStyle::default()
+                        },
+                    )),
+            )
+            .when(invalid_name, |this| {
+                this.child(
+                    div()
+                        .debug_selector(|| "rename-invalid-name".into())
+                        .pl(px(6.))
+                        .h(cx.line_height)
+                        .child(
+                            Label::new("not a valid name")
+                                .size(LabelSize::Small)
+                                .color(Color::Error),
+                        ),
+                )
+            })
+            .into_any_element()
+    })
+}
+
+/// Whether `new_name` parses as the same kind of name as the text it
+/// replaces. The text with the replacement is reparsed; the name is valid
+/// when a single named, error-free leaf node of the same kind as the
+/// original covers exactly the new name. Anything that cannot be checked —
+/// no grammar, no syntax node, a node that was already an error — is
+/// accepted, so a legitimate name is never refused.
+fn is_valid_rename_name(
+    original: &BufferSnapshot,
+    original_range: Range<usize>,
+    new_name: &str,
+    reparsed: &BufferSnapshot,
+) -> bool {
+    if new_name.trim() != new_name {
+        return false;
+    }
+    let Some(original_node) = node_covering(original, original_range.clone()) else {
+        return true;
+    };
+    let original_kind = original_node.kind();
+    if original_node.is_error()
+        || original_kind == "ERROR"
+        || original_node.byte_range() != original_range
+        || !original_node.is_named()
+        || original_node.child_count() != 0
+        || has_error_ancestor(original_node)
+    {
+        return true;
+    }
+    let new_range = original_range.start..original_range.start + new_name.len();
+    let Some(node) = node_covering(reparsed, new_range.clone()) else {
+        return false;
+    };
+    // `has_error` on a leaf only says the leaf itself is an error; an ERROR
+    // ancestor means the replacement was only kept by error recovery.
+    node.byte_range() == new_range
+        && node.kind() == original_kind
+        && node.is_named()
+        && !node.is_error()
+        && !node.has_error()
+        && node.child_count() == 0
+        && !has_error_ancestor(node)
+}
+
+fn has_error_ancestor<'a>(mut node: language::Node<'a>) -> bool {
+    while let Some(parent) = node.parent() {
+        if parent.is_error() || parent.kind() == "ERROR" {
+            return true;
+        }
+        node = parent;
+    }
+    false
+}
+
+fn node_covering<'a>(
+    snapshot: &'a BufferSnapshot,
+    range: Range<usize>,
+) -> Option<language::Node<'a>> {
+    let layer = snapshot.smallest_syntax_layer_containing(range.clone())?;
+    layer
+        .node()
+        .descendant_for_byte_range(range.start, range.end)
+}
+
+/// The width of the name in the rename field, with room for the cursor after it.
+fn rename_name_width(
+    rename_editor: &Entity<Editor>,
+    text_style: &TextStyle,
+    cx: &mut BlockContext,
+) -> Pixels {
+    let letters = rename_editor.read(cx.app).text(cx.app).chars().count() + 1;
+    let text_system = cx.window.text_system();
+    let font_id = text_system.resolve_font(&text_style.font());
+    let font_size = text_style.font_size.to_pixels(cx.window.rem_size());
+    let advance = text_system
+        .em_advance(font_id, font_size)
+        .unwrap_or(cx.em_width);
+    advance * letters as f32
 }

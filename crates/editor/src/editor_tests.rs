@@ -187,12 +187,12 @@ fn test_highlighted_display_rows_in_range(cx: &mut TestAppContext) {
             .is_ok()
     );
 }
+
 mod fold_gutter;
 mod gutter_hover;
 mod prompt_block_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod property_test;
-mod rename_invalid_name_tests;
 mod rename_multifile_tests;
 mod rename_undo_tests;
 mod typing_tests;

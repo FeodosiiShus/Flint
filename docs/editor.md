@@ -97,7 +97,7 @@ Flint remembers the filters, the scope and the popup's size. If a symbol has one
 
 `⌥F7` in the editor opens all usages in a tab right away.
 
-Pressing `F2` on a symbol renames it in place. If the name isn't valid in the language, the field stays open with what you typed and says so, and nothing changes; fix the name or press `Escape`. If the language server refuses the name, its message appears as a notification, the field stays open with what you typed so you can fix the name, and nothing changes.
+`⇧F6` renames the symbol at the caret in place. If the new name isn't valid in the language, or the language server refuses it, Flint says so, nothing changes, and the field stays open with what you typed. Correct the name or press `Escape`.
 
 ## Completion
 
