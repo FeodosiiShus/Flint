@@ -16,12 +16,13 @@ use reqwest::{
 
 use super::ReqwestClient;
 
-/// Whether `url` is an `http` or `https` address without a login, whose host is not a name or
+/// Whether `url` is an `http` or `https` address on its default port and without a login, whose host is not a name or
 /// number of this computer or its network. What a name resolves to is checked on connecting.
 pub fn is_public_web_url(url: &Url) -> bool {
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()
+        || url.port().is_some()
     {
         return false;
     }
@@ -57,6 +58,7 @@ fn is_public_v4(address: Ipv4Addr) -> bool {
     let is_reserved = first == 0
         || (first == 100 && (64..128).contains(&second))
         || (first == 192 && second == 0 && third == 0)
+        || (first == 192 && second == 88 && third == 99)
         || (first == 198 && (18..20).contains(&second))
         || first >= 240;
     !(is_reserved
@@ -75,7 +77,8 @@ fn is_public_v6(address: Ipv6Addr) -> bool {
     let [first, second, third, ..] = address.segments();
     // Only global unicast, without the ranges that lead elsewhere: Teredo, documentation, and
     // 6to4, which holds an IPv4 address.
-    let is_special = first == 0x2001 && (second < 0x0200 || second == 0x0db8);
+    let is_special = (first == 0x2001 && (second < 0x0200 || second == 0x0db8))
+        || (first == 0x3fff && second < 0x1000);
     if first == 0x2002 {
         let [a, b] = second.to_be_bytes();
         let [c, d] = third.to_be_bytes();
@@ -162,6 +165,11 @@ mod tests {
     fn only_public_web_addresses_pass() {
         for (address, is_allowed) in [
             ("https://example.com/a", true),
+            ("https://example.com:443/", true),
+            ("https://example.com:8443/", false),
+            ("http://example.com:443/", false),
+            ("http://[3fff::1]/", false),
+            ("http://192.88.99.1/", false),
             ("http://93.184.216.34/", true),
             ("http://[2606:2800:220:1::1]/", true),
             ("ftp://example.com/", false),

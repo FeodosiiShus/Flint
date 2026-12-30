@@ -184,3 +184,146 @@ async fn the_picture_of_a_page_is_shown_unless_it_is_too_large(cx: &mut TestAppC
         assert_eq!(has_bounds(cx, "link-preview-picture"), is_shown, "{length}");
     }
 }
+
+type Asked = Arc<Mutex<Vec<(String, Vec<String>)>>>;
+
+/// Answers `answer` to each path, and keeps the addresses asked with the names of their headers.
+fn serve_with(
+    answer: fn(&str) -> (u16, &'static str, &'static str, Vec<u8>),
+    cx: &mut TestAppContext,
+) -> Asked {
+    let asked = Asked::default();
+    let log = asked.clone();
+    let client = FakeHttpClient::create(move |request| {
+        let names = request.headers().keys().map(|name| name.to_string());
+        log.lock()
+            .push((request.uri().to_string(), names.collect()));
+        let (status, content_type, location, body) = answer(request.uri().path());
+        async move {
+            Ok(Response::builder()
+                .status(status)
+                .header("content-type", content_type)
+                .header("location", location)
+                .header("set-cookie", "session=1")
+                .body(AsyncBody::from(body))?)
+        }
+    });
+    cx.update(|cx| cx.set_global(PreviewClient(Some(client))));
+    asked
+}
+
+fn html(body: String) -> (u16, &'static str, &'static str, Vec<u8>) {
+    (200, "text/html", "", body.into_bytes())
+}
+
+fn picture_page(address: &str) -> (u16, &'static str, &'static str, Vec<u8>) {
+    html(format!(
+        r#"<title>Pictured</title><meta property="og:image" content="{address}">"#
+    ))
+}
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image::RgbImage::new(width, height))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("the picture is written");
+    png.into_inner()
+}
+
+fn click_on<'a>(
+    address: &str,
+    app_state: &Arc<AppState>,
+    cx: &'a mut TestAppContext,
+) -> &'a mut VisualTestContext {
+    let (_view, cx) = start(&format!("[link]({address})"), app_state, cx);
+    click_link(cx);
+    cx
+}
+
+#[gpui::test]
+async fn only_the_default_ports_are_asked(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let asked = serve_with(
+        |path| match path {
+            "/away" => (302, "text/html", "https://example.com:8443/", Vec::new()),
+            _ => picture_page("http://example.com:8080/picture"),
+        },
+        cx,
+    );
+    click_on("https://example.com:8443/", &app_state, cx);
+    assert_eq!(asked.lock().len(), 0);
+    click_on("https://example.com:443/away", &app_state, cx);
+    click_on("http://example.com:80/", &app_state, cx);
+    let addresses: Vec<_> = asked.lock().iter().map(|asked| asked.0.clone()).collect();
+    assert_eq!(
+        addresses,
+        ["https://example.com/away", "http://example.com/"]
+    );
+}
+
+#[gpui::test]
+async fn a_picture_on_a_private_address_is_not_asked(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let asked = serve_with(|_| picture_page("http://[::ffff:10.0.0.1]/picture"), cx);
+    let cx = click_on("https://example.com/", &app_state, cx);
+    assert!(has_bounds(cx, "link-preview-title: Pictured"));
+    assert_eq!(asked.lock().len(), 1);
+}
+
+#[gpui::test]
+async fn no_cookie_login_or_referrer_is_sent(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let asked = serve_with(
+        |path| match path {
+            "/away" => (302, "text/html", "/page", Vec::new()),
+            "/picture" => (200, "image/png", "", png(8, 8)),
+            _ => picture_page("/picture"),
+        },
+        cx,
+    );
+    click_on("https://example.com/away", &app_state, cx);
+    let asked = asked.lock();
+    assert_eq!(asked.len(), 3);
+    for (address, headers) in asked.iter() {
+        assert_eq!(headers, &["accept"], "{address}");
+    }
+}
+
+#[gpui::test]
+async fn redirects_and_the_bytes_of_a_page_have_limits(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let asked = serve_with(|_| (302, "text/html", "/again", Vec::new()), cx);
+    click_on("https://example.com/", &app_state, cx);
+    assert_eq!(asked.lock().len(), 6);
+
+    serve_with(
+        |_| html(format!("{}<title>Late</title>", " ".repeat(512 * 1024))),
+        cx,
+    );
+    let cx = click_on("https://example.com/", &app_state, cx);
+    assert!(!has_bounds(cx, "link-preview-title: Late"));
+}
+
+#[gpui::test]
+async fn huge_and_vector_pictures_are_not_shown(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    serve_with(
+        |path| match path {
+            "/huge" => (200, "image/png", "", png(5000, 8)),
+            "/vector" => (
+                200,
+                "image/svg+xml",
+                "",
+                br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>"#.to_vec(),
+            ),
+            "/first" => picture_page("/huge"),
+            _ => picture_page("/vector"),
+        },
+        cx,
+    );
+    for address in ["https://example.com/first", "https://example.com/second"] {
+        let cx = click_on(address, &app_state, cx);
+        assert!(has_bounds(cx, "link-preview-title: Pictured"), "{address}");
+        assert!(!has_bounds(cx, "link-preview-picture"), "{address}");
+    }
+}
