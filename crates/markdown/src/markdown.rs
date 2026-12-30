@@ -11,6 +11,7 @@ mod block_quote;
 mod code_block_fold;
 mod code_buttons;
 mod code_chips;
+mod conversation;
 mod heading;
 pub mod html;
 mod image_fallback;
@@ -151,6 +152,8 @@ pub struct MarkdownOptions {
     pub parse_html: bool,
     pub parse_heading_slugs: bool,
     pub render_metadata_blocks: bool,
+    /// People's and agents' messages: a fence may follow text, bare paths are links.
+    pub conversation: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -820,6 +823,7 @@ impl Markdown {
         let should_parse_html = self.options.parse_html;
         let should_parse_heading_slugs = self.options.parse_heading_slugs;
         let should_parse_metadata_blocks = self.options.render_metadata_blocks;
+        let conversation = self.options.conversation;
         let fallback = self.fallback_code_block_language.clone();
 
         async move {
@@ -851,13 +855,22 @@ impl Markdown {
                 );
             }
 
+            let source = if conversation {
+                conversation::source_as_parsed(source, is_streaming)
+            } else {
+                source
+            };
             let parsed = parse_markdown_with_options(
                 &source,
                 should_parse_html,
                 should_parse_heading_slugs,
                 should_parse_metadata_blocks,
             );
-            let events = parsed.events;
+            let events = if conversation {
+                conversation::split_bare_links(parsed.events, &source, is_streaming)
+            } else {
+                parsed.events
+            };
             let language_names = parsed.language_names;
             let paths = parsed.language_paths;
             let root_block_starts = parsed.root_block_starts;
@@ -2863,10 +2876,10 @@ impl Element for MarkdownElement {
                     _ => log::debug!("unsupported markdown tag end: {:?}", tag),
                 },
                 MarkdownEvent::Text => {
-                    builder.push_folded_code_block_text(
-                        &parsed_markdown.source[range.clone()],
-                        range.clone(),
-                    );
+                    let text = &parsed_markdown.source[range.clone()];
+                    if !self.push_named_file(&mut builder, text, range.clone(), cx) {
+                        builder.push_folded_code_block_text(text, range.clone());
+                    }
                 }
                 MarkdownEvent::SubstitutedText(text) => {
                     builder.push_folded_code_block_text(text, range.clone());

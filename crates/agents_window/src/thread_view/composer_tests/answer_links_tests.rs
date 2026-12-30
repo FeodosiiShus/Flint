@@ -214,3 +214,41 @@ async fn a_fence_after_text_in_a_sent_message_is_a_code_block(cx: &mut TestAppCo
     );
     assert!(text.size.height < px(100.), "{text:?}");
 }
+
+#[gpui::test]
+async fn an_answer_has_bare_paths_and_a_fence_after_text(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    cx.update(|cx| workspace::init(app_state.clone(), cx));
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/code/app", json!({ "package.json": "{}\n" }))
+        .await;
+    let launcher = agent(json!([]), json!([]));
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "package.json and ```\nlet a = 1;\n```"}}),
+    );
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    let block = cx.debug_bounds_with_prefix("markdown-code-block-");
+    let block = block.first().expect("a code block is painted").1;
+    assert!(block.size.height >= px(20.), "the code is in it: {block:?}");
+    let row = assert_bounds(cx, "timeline-row-content-0");
+    let windows = cx.windows().len();
+    let position = gpui::point(row.left() + px(24.), row.top() + px(11.));
+    cx.simulate_mouse_move(position, None::<gpui::MouseButton>, gpui::Modifiers::none());
+    cx.simulate_click(position, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.windows().len(),
+        windows + 1,
+        "the file opens in the editor"
+    );
+    assert_eq!(opened_editor(cx), ("package.json".to_string(), 0));
+}

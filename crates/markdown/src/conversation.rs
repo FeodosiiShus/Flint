@@ -1,19 +1,86 @@
 //! What people and agents write in a conversation, where it isn't quite Markdown: a fence that
 //! opens after text on its line, and addresses and paths without any markup.
 
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, ops::Range, sync::Arc};
 
-use gpui::SharedString;
+use gpui::{App, Context, SharedString};
+use language::LanguageRegistry;
 use linkify::{LinkFinder, LinkKind};
 use pulldown_cmark::LinkType;
 
-use crate::parser::{MarkdownEvent, MarkdownTag, MarkdownTagEnd};
+use crate::{
+    LinkUnderline, Markdown, MarkdownElement, MarkdownElementBuilder, MarkdownOptions,
+    parser::{MarkdownEvent, MarkdownTag, MarkdownTagEnd},
+};
 
 const FENCE: &str = "```";
 
+impl Markdown {
+    /// Markdown of what a person or an agent wrote in a conversation.
+    pub fn new_conversation(
+        source: SharedString,
+        language_registry: Option<Arc<LanguageRegistry>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let options = MarkdownOptions {
+            parse_heading_slugs: true,
+            conversation: true,
+            ..Default::default()
+        };
+        Self::new_with_options(source, language_registry, None, options, cx)
+    }
+}
+
+impl MarkdownElement {
+    /// Draws `text` as a link if it is the bare path of a file that exists.
+    pub(crate) fn push_named_file(
+        &self,
+        builder: &mut MarkdownElementBuilder,
+        text: &str,
+        range: Range<usize>,
+        cx: &App,
+    ) -> bool {
+        if !self.markdown.read(cx).options.conversation
+            || !builder.code_block_stack.is_empty()
+            || builder.link_depth > 0
+            || self.style.prevent_mouse_interaction
+        {
+            return false;
+        }
+        let Some(url) = path_in(text).and_then(|path| self.code_span_link.as_ref()?(path, cx))
+        else {
+            return false;
+        };
+        builder.push_link(url.clone(), range.clone());
+        let mut link_style = self
+            .style
+            .link_callback
+            .as_ref()
+            .and_then(|callback| callback(url.as_ref(), cx))
+            .unwrap_or_else(|| self.style.link.clone());
+        if self.style.link_underline == LinkUnderline::OnHover
+            && builder.hovered_link_range.as_ref() != Some(&range)
+        {
+            link_style.underline = None;
+        }
+        builder.push_text_style(link_style);
+        builder.push_text(text, range);
+        builder.pop_text_style();
+        true
+    }
+}
+
+/// The source that is parsed, see [`source_to_parse`].
+pub(crate) fn source_as_parsed(source: SharedString, is_streaming: bool) -> SharedString {
+    match source_to_parse(&source, is_streaming) {
+        Cow::Owned(parsed) => parsed.into(),
+        Cow::Borrowed(_) => source,
+    }
+}
+
 /// `source` as it is to be parsed. A fence after text moves to a line of its own, and, once all
 /// of the text is there, a fence without code stays as typed instead of becoming an empty box.
-pub(crate) fn source_to_parse(source: &str, is_streaming: bool) -> Cow<'_, str> {
+fn source_to_parse(source: &str, is_streaming: bool) -> Cow<'_, str> {
     if !source.contains(FENCE) {
         return Cow::Borrowed(source);
     }
@@ -275,6 +342,8 @@ mod tests {
                 "me@example.com",
                 "*.rs",
                 "@notes.md",
+                // Only candidates: what is no file stays text.
+                "e.g",
                 "and/or",
             ]
         );
