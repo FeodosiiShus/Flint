@@ -38,6 +38,13 @@ fn start<'a>(
     (viewer, cx)
 }
 
+/// The button shows with the copy button, while the pointer is over the block.
+fn hover_the_code(cx: &mut VisualTestContext) {
+    let answer = assert_bounds(cx, "inner").center();
+    cx.simulate_mouse_move(answer, None::<MouseButton>, Modifiers::none());
+    draw(cx);
+}
+
 fn text(text: &str) -> Value {
     json!({"type": "text", "text": text})
 }
@@ -50,6 +57,7 @@ async fn a_page_in_an_answer_has_a_button_that_opens_it(cx: &mut TestAppContext)
         &app_state,
         cx,
     );
+    hover_the_code(cx);
     click_at(cx, "open-rendered-page");
     cx.run_until_parked();
     let pages = viewer.0.borrow();
@@ -70,6 +78,7 @@ async fn code_that_is_no_finished_page_has_no_button(cx: &mut TestAppContext) {
         "```html\n<!doctype html>\n<p>still being written",
     ] {
         let (_viewer, cx) = start(text(answer), &app_state, cx);
+        hover_the_code(cx);
         assert!(!has_bounds(cx, "open-rendered-page"), "{answer}");
     }
 }
@@ -86,6 +95,7 @@ async fn without_a_viewer_there_is_no_button(cx: &mut TestAppContext) {
     );
     cx.run_until_parked();
     draw(cx);
+    hover_the_code(cx);
     assert!(!has_bounds(cx, "open-rendered-page"));
 }
 
