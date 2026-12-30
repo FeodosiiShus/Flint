@@ -58,6 +58,17 @@ impl ThreadId {
         let (_, random_bits) = self.0.as_u64_pair();
         (name, random_bits).into()
     }
+
+    pub(crate) fn stable_seed(self) -> u64 {
+        let (first, second) = self.0.as_u64_pair();
+        let mut seed = first ^ second.rotate_left(32);
+        seed ^= seed >> 33;
+        seed = seed.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        seed ^= seed >> 33;
+        seed = seed.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+        seed ^= seed >> 33;
+        seed
+    }
 }
 
 impl std::fmt::Display for ThreadId {

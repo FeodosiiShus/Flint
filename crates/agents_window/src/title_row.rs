@@ -115,10 +115,16 @@ impl AgentsWindow {
 
     /// Nothing on the start page, where no session is chosen.
     fn render_session_title(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let (icon, title, project, branch) = match self.active_session() {
+        let (icon, title, project, branch, harness) = match self.active_session() {
             Some(session) => {
                 let (folder, branch) = session.shown_checkout();
-                (session.harness.icon(), session.title(cx), folder, branch)
+                (
+                    session.harness.icon(),
+                    session.title(cx),
+                    folder,
+                    branch,
+                    session.harness,
+                )
             }
             None => {
                 let stored = self.store.read(cx).entry(self.active_session?)?;
@@ -127,16 +133,20 @@ impl AgentsWindow {
                     stored.display_title(),
                     stored.project.as_ref(),
                     stored.branch.clone(),
+                    stored.harness,
                 )
             }
         };
         let full_title = title.clone();
+        let agent = harness.name();
         let location = SharedString::from(folder_and_branch(project, branch.as_ref()));
+        let meta = SharedString::from(format!("{agent} · {location}"));
         let title = RowTitle::new("agents-session-title", icon, title)
+            .detail(agent)
+            .detail_selector("agents-session-agent")
+            .aria_label(format!("{full_title}, {agent}"))
             .toggle_state(self.session_switcher.is_some())
-            .tooltip(move |_, cx| {
-                Tooltip::with_meta(full_title.clone(), None, location.clone(), cx)
-            })
+            .tooltip(move |_, cx| Tooltip::with_meta(full_title.clone(), None, meta.clone(), cx))
             .on_click(|_, window, cx| {
                 window.dispatch_action(Box::new(ToggleSessionSwitcher::default()), cx)
             });

@@ -4,6 +4,8 @@ use gpui::{Modifiers, TestAppContext, px};
 
 use super::tests::TestWindow;
 
+mod session_icon_tests;
+mod show_more_tests;
 mod tooltip_tests;
 mod worktree_repository_tests;
 

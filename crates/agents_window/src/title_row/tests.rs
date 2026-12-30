@@ -40,6 +40,17 @@ fn click_at(window: &mut TestWindow, position: Point<Pixels>) {
     window.draw();
 }
 
+fn accessibility_labels(window: &mut TestWindow) -> String {
+    window.cx.update(|window, cx| {
+        window
+            .read_accessibility_tree(cx)
+            .iter()
+            .filter_map(|node| node.label())
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
+}
+
 fn review_open(window: &TestWindow) -> bool {
     window.view.read_with(&window.cx, |this, cx| {
         this.active_session()
@@ -374,4 +385,130 @@ async fn the_content_below_the_title_row_has_an_outline(cx: &mut TestAppContext)
     window.add("/code/app", "first");
     window.draw();
     assert!(is_outlined(&mut window, "thread-island"));
+}
+
+#[gpui::test]
+async fn the_open_session_names_its_agent_beside_the_title(cx: &mut TestAppContext) {
+    let mut window = active_window(cx);
+    window.add("/code/app", "first");
+    window.draw();
+
+    assert!(
+        window.bounds("agents-session-agent").is_some(),
+        "the agent is named in the title row"
+    );
+    let agent = window.expect_bounds("agents-session-agent");
+    let header = window.expect_bounds("agents-session-header");
+    assert!(
+        header.contains(&agent.center()),
+        "the agent stands in the title: {agent:?} in {header:?}"
+    );
+    assert!(
+        agent.size.width > px(20.),
+        "the agent's name is painted whole: {agent:?}"
+    );
+    let labels = accessibility_labels(&mut window);
+    assert!(
+        labels.contains("Kiro CLI"),
+        "the agent's name is the text in the title row: {labels}"
+    );
+}
+
+#[gpui::test]
+async fn the_open_claude_code_session_names_claude_code(cx: &mut TestAppContext) {
+    let app_state = crate::saved_sessions_tests::app(cx).await;
+    let launcher =
+        crate::saved_sessions_tests::agent(crate::harness::Harness::ClaudeCode, |_, _| false);
+    let mut window = crate::saved_sessions_tests::open(app_state, launcher, cx);
+    crate::tests::window::add_session(
+        &window.view,
+        crate::harness::Harness::ClaudeCode,
+        "first",
+        &mut window.cx,
+    );
+    window.draw();
+
+    let labels = accessibility_labels(&mut window);
+    assert!(
+        labels.contains("Claude Code"),
+        "the agent's name is the text in the title row: {labels}"
+    );
+    assert!(!labels.contains("Kiro CLI"), "{labels}");
+}
+
+#[gpui::test]
+async fn the_agent_name_stays_in_the_title_in_a_narrow_window(cx: &mut TestAppContext) {
+    let mut window = active_window(cx);
+    window.add(
+        "/code/app",
+        "a session title long enough to push every control out of a narrow title row",
+    );
+    window.cx.simulate_resize(size(px(720.), px(440.)));
+    window.draw();
+
+    assert!(
+        window.bounds("agents-session-agent").is_some(),
+        "the agent is still named in a narrow window"
+    );
+    let agent = window.expect_bounds("agents-session-agent");
+    let header = window.expect_bounds("agents-session-header");
+    let actions = window.expect_bounds("agents-session-actions");
+    assert!(
+        header.contains(&agent.center()),
+        "the agent stands in the title: {agent:?} in {header:?}"
+    );
+    assert!(
+        agent.size.width > px(28.),
+        "the agent's name stays readable at 720px: {agent:?}"
+    );
+    assert!(
+        actions.left() - agent.right() >= ui::TITLE_ROW_MIN_GAP,
+        "the agent ends before the actions: {agent:?} vs {actions:?}"
+    );
+}
+
+#[gpui::test]
+async fn the_agent_name_stays_readable_beside_a_long_title(cx: &mut TestAppContext) {
+    let mut window = active_window(cx);
+    window.add(
+        "/code/app",
+        "a session title long enough to push every control out of a narrow title row and keep going",
+    );
+    window.draw();
+
+    let agent = window.expect_bounds("agents-session-agent");
+    assert!(
+        agent.size.width > px(35.),
+        "the agent's name stays readable beside a long title: {agent:?}"
+    );
+    let labels = accessibility_labels(&mut window);
+    assert!(labels.contains("Kiro CLI"), "{labels}");
+}
+
+#[gpui::test]
+async fn the_agent_name_gives_way_in_a_360px_window(cx: &mut TestAppContext) {
+    let mut window = active_window(cx);
+    window.add(
+        "/code/app",
+        "a session title long enough to push every control out of a narrow title row",
+    );
+    window.click("hide-agents-sidebar");
+    window.cx.simulate_resize(size(px(360.), px(440.)));
+    window.draw();
+
+    assert!(
+        window.bounds("agents-session-agent").is_some(),
+        "the agent stands in the title row"
+    );
+    let agent = window.expect_bounds("agents-session-agent");
+    let header = window.expect_bounds("agents-session-header");
+    let actions = window.expect_bounds("agents-session-actions");
+    assert!(
+        header.contains(&agent.center()),
+        "the agent is not pushed out of the title: {agent:?} in {header:?}"
+    );
+    assert!(
+        agent.right() <= actions.left() - ui::TITLE_ROW_MIN_GAP,
+        "the agent ends before the actions: {agent:?} vs {actions:?}"
+    );
 }

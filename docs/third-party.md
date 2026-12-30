@@ -134,6 +134,10 @@ Tag `idea/243.22562.145`. `vcs_author.svg` is the outline layer of `platform/ico
 
 `ai_omp.svg` is the π mark of `https://omp.sh/favicon.svg` from [oh-my-pi](https://github.com/can1357/oh-my-pi), drawn in one color and resized to 16×16. MIT, Copyright (c) 2025 Mario Zechner, Copyright (c) 2025-2026 Can Bölük, Copyright (c) 2026 Stencil Labs, Inc.
 
+### Session icons
+
+`phosphor_*.svg` in `assets/icons` are the filled icons of the same names from [Phosphor](https://github.com/phosphor-icons/core), commit `2b75f3ad12b420c9504ef05df8d2564a28f8500e`, MIT, Copyright (c) 2023 Phosphor Icons. Changed: the names in Flint are snake_case, the root element also says `width="16" height="16"`, and a copyright comment stands first. The ghost is not among them.
+
 ### Other icons
 
 These also carry the JetBrains copyright header, but their source files and commits weren't recorded when they were added:

@@ -37,7 +37,7 @@ mod frames;
 mod line_counts;
 mod repository;
 
-use frames::{Frame, Recording, click, point_at, press, record, run, run_moving};
+use frames::{Frame, Recording, click, click_and_settle, point_at, press, record, run, run_moving};
 use repository::{insert_repository, write_lines, write_main};
 
 /// Longer than the pauses that answer typing, such as the search for files.
@@ -802,10 +802,8 @@ fn what_is_under_the_mouse_is_marked_in_one_step() {
         end_turn(&window.launcher.agent());
         window.draw();
         settle(&mut window);
-        click(&mut window.cx, &row(first));
-        settle(&mut window);
-        click(&mut window.cx, "toggle-review");
-        settle(&mut window);
+        click_and_settle(&mut window.cx, &row(first));
+        click_and_settle(&mut window.cx, "toggle-review");
         for name in [
             &row(first),
             &row(second),
@@ -1361,6 +1359,7 @@ fn a_session_that_moves_up_the_list_does_not_scroll_it() {
         });
         window.draw();
         settle(&mut window);
+        click_and_settle(&mut window.cx, "agent-project-show-more-/code/app");
         let sidebar = window.sidebar();
         window
             .cx

@@ -647,3 +647,8 @@ pub(crate) fn click(cx: &mut VisualTestContext, name: &str) {
         cx.update(|window, cx| window.dispatch_event(event, cx));
     }
 }
+
+pub(crate) fn click_and_settle(cx: &mut VisualTestContext, name: &str) {
+    click(cx, name);
+    record(cx, super::LONG_QUIET, |_| {});
+}

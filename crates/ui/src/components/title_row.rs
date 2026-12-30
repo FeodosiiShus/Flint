@@ -6,6 +6,8 @@ use crate::{
     exact_icon_size, prelude::*, strong_text,
 };
 
+const DETAIL_SHRINK_FACTOR: f32 = 0.01;
+
 /// What a window or a panel shows, at the left of its title row: larger and stronger than the
 /// text around it. It gets as narrow as its icon, so that the actions beside it always stay.
 #[derive(IntoElement, RegisterComponent)]
@@ -13,6 +15,8 @@ pub struct RowTitle {
     base: ButtonLike,
     icon: IconName,
     title: SharedString,
+    detail: Option<SharedString>,
+    detail_selector: Option<SharedString>,
     disabled: bool,
 }
 
@@ -29,12 +33,29 @@ impl RowTitle {
                 .aria_label(title.clone()),
             icon,
             title,
+            detail: None,
+            detail_selector: None,
             disabled: false,
         }
     }
 
     pub fn tooltip(mut self, tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
         self.base = self.base.tooltip(tooltip);
+        self
+    }
+
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn detail_selector(mut self, selector: impl Into<SharedString>) -> Self {
+        self.detail_selector = Some(selector.into());
+        self
+    }
+
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.base = self.base.aria_label(label);
         self
     }
 }
@@ -77,6 +98,11 @@ impl RenderOnce for RowTitle {
         };
         let icon_side = TITLE_ROW_PLAIN_ICON_SIDE;
         let title = Label::new(self.title).color(title_color).truncate();
+        let detail_color = if self.disabled {
+            Color::Disabled
+        } else {
+            Color::Muted
+        };
         self.base.child(
             h_flex()
                 .min_w_0()
@@ -88,7 +114,24 @@ impl RenderOnce for RowTitle {
                             .color(icon_color),
                     ),
                 )
-                .child(div().min_w_0().child(title)),
+                .child(div().min_w_0().child(title))
+                .when_some(self.detail, |this, detail| {
+                    this.child(
+                        div()
+                            .min_w_0()
+                            .flex_shrink(DETAIL_SHRINK_FACTOR)
+                            .ml(SIDEBAR_INSET)
+                            .when_some(self.detail_selector.clone(), |this, selector| {
+                                this.debug_selector(move || selector.to_string())
+                            })
+                            .child(
+                                Label::new(detail)
+                                    .size(LabelSize::Small)
+                                    .color(detail_color)
+                                    .truncate(),
+                            ),
+                    )
+                }),
         )
     }
 }
@@ -99,6 +142,7 @@ struct Sample {
     name: &'static str,
     width: Pixels,
     title: &'static str,
+    detail: Option<&'static str>,
     traffic_lights: bool,
     sidebar: bool,
     panel_open: bool,
@@ -154,14 +198,18 @@ impl Sample {
                     .flex_initial()
                     .min_w_0()
                     .pl(IslandMetrics::current(cx).gap)
-                    .child(
-                        RowTitle::new(
+                    .child({
+                        let mut title = RowTitle::new(
                             example_id("title", self.name),
                             IconName::Terminal,
                             self.title,
                         )
-                        .disabled(!self.session),
-                    ),
+                        .disabled(!self.session);
+                        if let Some(detail) = self.detail {
+                            title = title.detail(detail);
+                        }
+                        title
+                    }),
             )
             .child(div().flex_1().min_w(TITLE_ROW_MIN_GAP))
             .child(actions);
@@ -214,6 +262,7 @@ impl Component for RowTitle {
             name: "On macOS, the window buttons at the left",
             width: px(896.),
             title: "Pull latest main branch",
+            detail: None,
             traffic_lights: true,
             sidebar: true,
             panel_open: false,
@@ -234,6 +283,11 @@ impl Component for RowTitle {
                 width: px(460.),
                 title: "Compare the forecast of the two weather services for next week",
                 sidebar: false,
+                ..wide
+            },
+            Sample {
+                name: "The agent is named beside the title",
+                detail: Some("Claude Code"),
                 ..wide
             },
             Sample {

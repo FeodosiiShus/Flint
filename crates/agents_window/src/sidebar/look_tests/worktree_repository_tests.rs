@@ -241,6 +241,7 @@ fn sidebar_groups(window: &mut TestWindow) -> Vec<(String, Vec<ThreadId>)> {
                         sessions.push(session.summary.id);
                     }
                 }
+                ListEntry::ShowMore(_) => {}
             }
         }
         groups

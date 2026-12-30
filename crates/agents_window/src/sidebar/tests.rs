@@ -234,6 +234,7 @@ impl TestWindow {
                 .map(|entry| match entry {
                     ListEntry::ProjectHeader(header) => header.label.to_string(),
                     ListEntry::Session(session) => format!("  {}", session.summary.title),
+                    ListEntry::ShowMore(row) => format!("  {}", row.label),
                 })
                 .collect()
         })
@@ -591,13 +592,6 @@ async fn a_folded_project_shows_that_a_session_finished(cx: &mut TestAppContext)
     assert_eq!(project_marks(&mut window, "/code/app"), ["finished"]);
 }
 
-fn focus_composer(window: &mut TestWindow) {
-    window.view.update_in(&mut window.cx, |this, window, cx| {
-        window.focus(&this.focus_handle(cx), cx)
-    });
-    window.draw();
-}
-
 #[gpui::test]
 async fn renaming_from_the_composer_brings_the_row_into_the_list(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
@@ -606,7 +600,7 @@ async fn renaming_from_the_composer_brings_the_row_into_the_list(cx: &mut TestAp
 
     window.click("agent-project-/code/app");
     assert_eq!(window.rows(), ["app"]);
-    focus_composer(&mut window);
+    window.focus_composer();
     window.press("f2");
     assert_eq!(window.rows(), ["app", "  work"]);
     let editor = window.expect_bounds("agent-session-title-editor");
@@ -616,7 +610,7 @@ async fn renaming_from_the_composer_brings_the_row_into_the_list(cx: &mut TestAp
     window.press("cmd-alt-;");
     window.type_text("nothing like it");
     assert_eq!(window.rows(), Vec::<String>::new());
-    focus_composer(&mut window);
+    window.focus_composer();
     window.press("f2");
     assert_eq!(window.filter_text(), "");
     let editor = window.expect_bounds("agent-session-title-editor");
@@ -630,7 +624,7 @@ async fn renaming_from_the_composer_leaves_the_history(cx: &mut TestAppContext) 
     window.click("toggle-agents-history");
     assert!(window.bounds("agents-history").is_some());
 
-    focus_composer(&mut window);
+    window.focus_composer();
     window.press("f2");
     assert_eq!(window.bounds("agents-history"), None);
     window.type_text("renamed");
@@ -717,7 +711,7 @@ async fn renaming_from_the_composer_names_the_shown_session(cx: &mut TestAppCont
     window.press("cmd-alt-; down down down");
     assert_eq!(window.selected_row().as_deref(), Some("  one"));
 
-    focus_composer(&mut window);
+    window.focus_composer();
     window.press("f2");
     window.type_text("renamed");
     window.press("enter");
