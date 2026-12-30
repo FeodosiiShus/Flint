@@ -515,13 +515,22 @@ async fn the_running_step_shows_its_words(cx: &mut TestAppContext) {
     launcher.agent().update(
         "session-1",
         json!({"sessionUpdate": "tool_call", "toolCallId": "run-1",
-            "title": "cargo check", "kind": "execute", "status": "in_progress",
+            "title": "cargo check", "kind": "execute", "status": "pending",
             "rawInput": {"command": "cargo check"}}),
     );
     cx.run_until_parked();
     draw(cx);
 
+    // Claude Code says only after a while that a command runs.
     assert_bounds(cx, "thread-tool-header-1");
+    assert_bounds(cx, "thread-live-step");
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "run-1",
+            "status": "in_progress"}),
+    );
+    cx.run_until_parked();
+    draw(cx);
     assert_bounds(cx, "thread-live-step");
     view.read_with(cx, |view, cx| {
         let thread = view.thread.read(cx);
@@ -531,6 +540,113 @@ async fn the_running_step_shows_its_words(cx: &mut TestAppContext) {
     });
     view.update(cx, |view, cx| view.tick(cx));
     cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn a_running_command_stays_live_while_another_call_waits_for_approval(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.ask(
+                "ask-1",
+                "session/request_permission",
+                json!({
+                    "sessionId": "session-1",
+                    "toolCall": {"toolCallId": "push", "title": "git push", "kind": "execute",
+                        "status": "pending", "rawInput": {"command": "git push"}},
+                    "options": [
+                        {"optionId": "yes", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "no", "name": "Deny", "kind": "reject_once"}
+                    ],
+                }),
+            ),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    push_entries(
+        &view,
+        cx,
+        vec![command_tool("cmd-1", ToolCallStatus::InProgress)],
+    );
+    draw(cx);
+
+    assert_bounds(cx, "thread-live-step");
+    assert_bounds(cx, "thread-tool-header-1");
+    assert_bounds(cx, "permission-option-0-0");
+    click_at(cx, "permission-option-0-0");
+    cx.run_until_parked();
+    draw(cx);
+    assert!(!has_bounds(cx, "question-title"));
+    assert_bounds(cx, "thread-live-step");
+}
+
+#[gpui::test]
+async fn a_pending_edit_waits_while_another_call_awaits_approval(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.ask(
+                "ask-1",
+                "session/request_permission",
+                json!({
+                    "sessionId": "session-1",
+                    "toolCall": {"toolCallId": "push", "title": "git push", "kind": "execute",
+                        "status": "pending", "rawInput": {"command": "git push"}},
+                    "options": [
+                        {"optionId": "yes", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "no", "name": "Deny", "kind": "reject_once"}
+                    ],
+                }),
+            ),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    let mut edit = edit_tool("edit-pending", "/code/app/src/two.txt", 1);
+    let ThreadEntry::Tool(tool) = &mut edit else {
+        panic!("the pending edit is a tool")
+    };
+    tool.status = ToolCallStatus::Pending;
+    push_entries(&view, cx, vec![edit]);
+    draw(cx);
+
+    let row = view.read_with(cx, |view, cx| {
+        view.thread
+            .read(cx)
+            .shown_entries()
+            .iter()
+            .position(|entry| {
+                matches!(entry, ThreadEntry::Tool(tool) if tool.id.as_ref() == "edit-pending")
+            })
+            .expect("the pending edit")
+    });
+    let status = view.read_with(cx, |view, cx| view.thread.read(cx).status.clone());
+    assert!(matches!(status, ThreadStatus::NeedsApproval));
+    assert_bounds(cx, "permission-option-0-0");
+    assert_bounds(cx, &format!("thread-tool-header-{row}"));
+    assert!(
+        !has_bounds(cx, "thread-live-step"),
+        "a pending call is not shown as the live step"
+    );
+    let line = run_words(&view, row..row + 1, cx);
+    assert_eq!(line.text.as_ref(), "Waiting to edit src/two.txt");
+    assert_eq!(line.counts, None);
 }
 
 #[gpui::test]
