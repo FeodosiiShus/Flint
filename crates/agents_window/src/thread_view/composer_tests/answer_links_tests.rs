@@ -172,7 +172,11 @@ async fn a_bare_path_in_a_sent_message_opens_the_editor(cx: &mut TestAppContext)
         .await;
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
-    push_entries(&view, cx, vec![view_tests::user("package.json, then the rest")]);
+    push_entries(
+        &view,
+        cx,
+        vec![view_tests::user("package.json, then the rest")],
+    );
     draw(cx);
     draw(cx);
     let text = assert_bounds(cx, "message-text-0");
@@ -181,7 +185,11 @@ async fn a_bare_path_in_a_sent_message_opens_the_editor(cx: &mut TestAppContext)
     cx.simulate_mouse_move(position, None::<gpui::MouseButton>, gpui::Modifiers::none());
     cx.simulate_click(position, gpui::Modifiers::none());
     cx.run_until_parked();
-    assert_eq!(cx.windows().len(), windows + 1, "the file opens in the editor");
+    assert_eq!(
+        cx.windows().len(),
+        windows + 1,
+        "the file opens in the editor"
+    );
     assert_eq!(opened_editor(cx), ("package.json".to_string(), 0));
 }
 
