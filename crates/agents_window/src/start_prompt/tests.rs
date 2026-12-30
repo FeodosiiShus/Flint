@@ -307,6 +307,68 @@ async fn the_slash_list_rows_stay_compact_with_a_long_argument_hint(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn the_start_page_rows_do_not_move_when_the_selection_gains_or_loses_a_hint(
+    cx: &mut TestAppContext,
+) {
+    let app_state = folders(cx).await;
+    let (view, mut cx) = open(
+        app_state,
+        vec![PathBuf::from("/code/app")],
+        long_hint_agent(),
+        cx,
+    );
+    cx.run_until_parked();
+    cx.simulate_resize(size(px(860.), px(654.)));
+    choose_harness(&view, Harness::ClaudeCode, &mut cx);
+
+    cx.simulate_input("fix the build");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(session_count(&view, &mut cx), 1);
+
+    cx.dispatch_action(NewSession);
+    cx.run_until_parked();
+    cx.simulate_input("/");
+    cx.run_until_parked();
+    draw(&mut cx);
+    let first = cx
+        .debug_bounds("suggestion-0")
+        .expect("the first row is drawn");
+    let second = cx
+        .debug_bounds("suggestion-1")
+        .expect("the second row is drawn");
+
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    draw(&mut cx);
+    assert_eq!(
+        cx.debug_bounds("suggestion-0")
+            .expect("the first row")
+            .top(),
+        first.top(),
+        "the first row moved below the field when the hint went away"
+    );
+    assert_eq!(
+        cx.debug_bounds("suggestion-1")
+            .expect("the second row")
+            .top(),
+        second.top(),
+        "the second row moved below the field when the hint went away"
+    );
+
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    draw(&mut cx);
+    assert_eq!(
+        cx.debug_bounds("suggestion-0")
+            .expect("the first row")
+            .top(),
+        first.top(),
+        "the first row moved below the field when the hint came back"
+    );
+}
+
+#[gpui::test]
 async fn the_start_page_branch_follows_a_checkout_made_elsewhere(cx: &mut TestAppContext) {
     let app_state = folders(cx).await;
     let fs = app_state.fs.as_fake();
