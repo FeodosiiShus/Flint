@@ -139,6 +139,85 @@ fn the_list_is_ordered_as_designed() {
     );
 }
 
+#[gpui::test]
+async fn numbers_in_file_names_and_folders_are_ordered_by_value(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/project"),
+        json!({
+            ".git": {},
+            "f10.txt": "after\n",
+            "f2.txt": "after\n",
+            "f1.txt": "after\n",
+            "v10": {
+                "f10.txt": "after\n",
+                "f2.txt": "after\n",
+                "f1.txt": "after\n",
+            },
+            "v2": {
+                "f10.txt": "after\n",
+                "f2.txt": "after\n",
+                "f1.txt": "after\n",
+            },
+        }),
+    )
+    .await;
+    let head = [
+        "f1.txt",
+        "f2.txt",
+        "f10.txt",
+        "v2/f1.txt",
+        "v2/f2.txt",
+        "v2/f10.txt",
+        "v10/f1.txt",
+        "v10/f2.txt",
+        "v10/f10.txt",
+    ]
+    .iter()
+    .map(|file_name| (*file_name, "before\n".to_string()))
+    .collect::<Vec<_>>();
+    fs.set_head_and_index_for_repo(Path::new(path!("/project/.git")), &head);
+    let project = Project::test(fs, [Path::new(path!("/project"))], cx).await;
+    project
+        .update(cx, |project, cx| project.git_scans_complete(cx))
+        .await;
+
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    workspace.update_in(cx, |workspace, window, cx| {
+        let panel = ChangesPanel::new(workspace, window, cx);
+        workspace.add_panel(panel, window, cx);
+        workspace.open_panel::<ChangesPanel>(window, cx);
+    });
+    cx.run_until_parked();
+
+    let listed = rendered_rows(cx)
+        .iter()
+        .map(|(name, _)| {
+            name.strip_prefix(ROW_SELECTOR_PREFIX)
+                .unwrap_or(name)
+                .to_string()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        listed,
+        [
+            "f1.txt",
+            "f2.txt",
+            "f10.txt",
+            "v2/f1.txt",
+            "v2/f2.txt",
+            "v2/f10.txt",
+            "v10/f1.txt",
+            "v10/f2.txt",
+            "v10/f10.txt",
+        ]
+    );
+}
+
 #[test]
 fn folder_labels_keep_at_most_two_short_folders() {
     assert_eq!(folder_label(""), "");

@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::ops::Range;
 
 use git::{repository::RepoPath, status::FileStatus};
@@ -91,9 +92,25 @@ fn deleted_label(count: u32) -> Label {
         .flex_none()
 }
 
+/// A path piece that compares numbers by value, as in the Project tree.
+#[derive(PartialEq, Eq)]
+struct Natural<'a>(&'a str);
+
+impl Ord for Natural<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        util::paths::natural_sort(self.0, other.0)
+    }
+}
+
+impl PartialOrd for Natural<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 /// Conflicts first and deletions last. Between them project files come before those in dot
 /// folders, and a file comes before its companions: `button.tsx`, then `button.module.css`.
-fn list_order(entry: &StatusEntry) -> (u8, bool, &str, usize, &str) {
+fn list_order(entry: &StatusEntry) -> (u8, bool, Natural<'_>, usize, Natural<'_>) {
     let path = entry.repo_path.as_unix_str();
     let (parent, file_name) = path.rsplit_once('/').unwrap_or(("", path));
     let rank = if entry.status.is_conflicted() {
@@ -105,7 +122,13 @@ fn list_order(entry: &StatusEntry) -> (u8, bool, &str, usize, &str) {
     };
     let is_hidden = parent.split('/').any(|folder| folder.starts_with('.'));
     let suffixes = file_name.matches('.').count();
-    (rank, is_hidden, parent, suffixes, file_name)
+    (
+        rank,
+        is_hidden,
+        Natural(parent),
+        suffixes,
+        Natural(file_name),
+    )
 }
 
 pub struct ChangesPanel {
