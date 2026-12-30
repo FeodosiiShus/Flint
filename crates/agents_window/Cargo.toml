@@ -39,6 +39,7 @@ html_view.workspace = true
 http_client.workspace = true
 image.workspace = true
 language.workspace = true
+linkify.workspace = true
 log.workspace = true
 markdown.workspace = true
 media_viewer.workspace = true

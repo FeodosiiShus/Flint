@@ -28,7 +28,7 @@ use super::{
     pictures::Thumbnail,
 };
 use crate::thread::{mentions::mention_text, message_queue::NamedImage};
-use crate::typing::code_blocks;
+use crate::typing;
 
 const ATTACH_FAILED: &str = "Could not attach the files";
 const REMOVE_INSET: Pixels = px(4.);
@@ -522,7 +522,7 @@ impl ComposerArea {
     ) -> bool {
         // One that the agent does not take is kept in sight, and holds the message back.
         let Some(incoming) = self.copied_attachments(cx) else {
-            return code_blocks::paste(&self.composer, window, cx);
+            return typing::paste(&self.composer, window, cx);
         };
         self.attach(incoming, window, cx);
         true

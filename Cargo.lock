@@ -145,6 +145,7 @@ dependencies = [
  "http_client",
  "image",
  "language",
+ "linkify",
  "log",
  "markdown",
  "media_viewer",

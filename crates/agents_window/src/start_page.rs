@@ -660,11 +660,7 @@ impl AgentsWindow {
                     .track_focus(&prompt_focus_handle)
                     .px(TEXT_SIDE_INSET)
                     .pt(TEXT_TOP_INSET)
-                    .child(typing::field(
-                        &self.prompt_editor,
-                        &self.start_prompt.read(cx).completion,
-                        cx,
-                    )),
+                    .child(typing::field(self.start_prompt.read(cx), cx)),
             )
             .child(
                 h_flex()
