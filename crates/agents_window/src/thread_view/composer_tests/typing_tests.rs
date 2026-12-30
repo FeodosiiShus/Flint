@@ -1,6 +1,6 @@
 use super::*;
 use crate::typing::{PaintedSegment, painted, painted_lines};
-use gpui::UpdateGlobal as _;
+use gpui::{EntityInputHandler as _, UpdateGlobal as _};
 
 /// The composer's keys, with those the base keymap and Flint's overrides add over them.
 fn init(cx: &mut TestAppContext) -> Arc<AppState> {
@@ -650,6 +650,89 @@ async fn pasting_the_same_text_over_all_keeps_the_attached_pictures(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn pasting_the_same_word_then_typing_over_all_keeps_the_attached_pictures(
+    cx: &mut TestAppContext,
+) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_chat(&launcher, cx);
+    paste_picture(cx, b"one");
+    type_text("hello world", cx);
+
+    press("alt-shift-left", cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("world".to_string()));
+    press("cmd-v", cx);
+    assert_eq!(composer_text(&view, cx), "[Image #1] hello world");
+
+    press("cmd-a", cx);
+    type_text("new", cx);
+    assert_eq!(composer_text(&view, cx), "[Image #1] new");
+    draw(cx);
+    assert_bounds(cx, "attached-image-1");
+}
+
+#[gpui::test]
+async fn composing_with_an_input_method_over_all_text_keeps_the_attached_pictures(
+    cx: &mut TestAppContext,
+) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_chat(&launcher, cx);
+    paste_picture(cx, b"one");
+    type_text("hello", cx);
+    assert_eq!(composer_text(&view, cx), "[Image #1] hello");
+
+    let composer = view.read_with(cx, |view, _| view.composer.clone());
+    press("cmd-a", cx);
+    composer.update_in(cx, |editor, window, cx| {
+        editor.replace_and_mark_text_in_range(None, "n", None, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "[Image #1] n");
+
+    composer.update_in(cx, |editor, window, cx| {
+        editor.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "[Image #1] ni");
+
+    composer.update_in(cx, |editor, window, cx| {
+        editor.replace_text_in_range(None, "ni", window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "[Image #1] ni");
+    draw(cx);
+    assert_bounds(cx, "attached-image-1");
+}
+
+#[gpui::test]
+async fn one_undo_with_app_grouping_takes_back_typing_over_all_text(cx: &mut TestAppContext) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_chat(&launcher, cx);
+    paste_picture(cx, b"one");
+    type_text("hello world", cx);
+    let composer = view.read_with(cx, |view, _| view.composer.clone());
+    composer.update(cx, |editor, cx| {
+        editor.buffer().update(cx, |buffer, cx| {
+            buffer.finalize_last_transaction(cx);
+            if let Some(buffer) = buffer.as_singleton() {
+                buffer.update(cx, |buffer, _| {
+                    buffer.set_group_interval(std::time::Duration::from_millis(300))
+                });
+            }
+        });
+    });
+
+    press("cmd-a", cx);
+    type_text("new text", cx);
+    assert_eq!(composer_text(&view, cx), "[Image #1] new text");
+
+    press("cmd-z", cx);
+    assert_eq!(composer_text(&view, cx), "[Image #1] hello world");
+
+    press("cmd-shift-z", cx);
+    assert_eq!(composer_text(&view, cx), "[Image #1] new text");
+}
+
+#[gpui::test]
 async fn removing_a_picture_with_its_cross_then_typing_over_all_text_keeps_it_gone(
     cx: &mut TestAppContext,
 ) {
@@ -842,6 +925,14 @@ async fn tab_without_an_offer_changes_nothing_on_the_start_page(cx: &mut TestApp
     type_text("check xqzw.", cx);
     press("tab", cx);
     assert_eq!(text(cx), "check xqzw.");
+    let focused = window.update_in(cx, |this, window, cx| {
+        this.prompt_editor.focus_handle(cx).is_focused(window)
+    });
+    assert!(!focused, "tab moved focus on from the prompt field");
+    window.update_in(cx, |this, window, cx| {
+        window.focus(&this.prompt_editor.focus_handle(cx), cx)
+    });
+    cx.run_until_parked();
 
     window.update_in(cx, |this, window, cx| {
         this.prompt_editor

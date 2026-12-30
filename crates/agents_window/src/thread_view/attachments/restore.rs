@@ -20,6 +20,7 @@ struct LastText {
     numbers: RefCell<Vec<usize>>,
     begun: Cell<bool>,
     selection_restores: Cell<bool>,
+    restored_last: Cell<bool>,
     snapshot: RefCell<Option<MultiBufferSnapshot>>,
 }
 
@@ -106,14 +107,16 @@ pub(crate) fn restore_missing_markers(
     let selection_restores = take_selection_restores(editor, cx);
     let last = tracked_text(editor, cx, &current, images);
     if last == current {
+        set_tracked(editor, cx, &current, images);
         return;
     }
     let (missing, only_markers) = missing_markers(&last, &current, images);
     set_tracked(editor, cx, &current, images);
+    let restored_last = take_restored_last(editor, cx);
     if images.is_empty()
         || !user_edit
         || missing.is_empty()
-        || (only_markers && !selection_restores)
+        || (only_markers && !selection_restores && !restored_last)
     {
         return;
     }
@@ -129,7 +132,21 @@ pub(crate) fn restore_missing_markers(
     });
     let after = editor.update(cx, |editor, cx| editor.text(cx));
     set_tracked(editor, cx, &after, images);
+    set_restored_last(editor, cx);
     super::fold_image_markers(editor, images, cx);
+}
+
+fn take_restored_last(editor: &Entity<Editor>, cx: &mut App) -> bool {
+    editor
+        .read(cx)
+        .addon::<LastText>()
+        .is_some_and(|addon| addon.restored_last.take())
+}
+
+fn set_restored_last(editor: &Entity<Editor>, cx: &mut App) {
+    if let Some(addon) = editor.read(cx).addon::<LastText>() {
+        addon.restored_last.set(true);
+    }
 }
 
 fn take_begun(editor: &Entity<Editor>, cx: &mut App) -> bool {
@@ -163,6 +180,7 @@ fn tracked_text(
             numbers: RefCell::new(images.iter().map(|image| image.number).collect()),
             begun: Cell::new(false),
             selection_restores: Cell::new(false),
+            restored_last: Cell::new(false),
             snapshot: RefCell::new(snapshot),
         });
     });

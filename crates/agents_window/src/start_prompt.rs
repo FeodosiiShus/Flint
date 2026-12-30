@@ -282,10 +282,8 @@ pub(crate) fn capture_keys<E: InteractiveElement>(prompt: &Entity<StartPrompt>, 
                 } else if prompt.has_open_suggestions(cx) {
                     prompt.accept_open_suggestion(window, cx);
                     cx.stop_propagation();
-                } else {
-                    if code_blocks::cursor_in_code(prompt.completion_editor(), cx) {
-                        window.dispatch_action(Box::new(editor::actions::Tab), cx);
-                    }
+                } else if code_blocks::cursor_in_code(prompt.completion_editor(), cx) {
+                    window.dispatch_action(Box::new(editor::actions::Tab), cx);
                     cx.stop_propagation();
                 }
             })
