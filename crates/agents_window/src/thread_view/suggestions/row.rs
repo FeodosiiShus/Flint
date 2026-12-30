@@ -51,6 +51,12 @@ pub(super) fn render_suggestion<T: Completes>(
             None,
             None,
         ),
+        Suggestion::Language(language) => (
+            IconName::Code,
+            Label::new(language.name.clone()).into_any_element(),
+            Some(language.word.clone()),
+            None,
+        ),
         Suggestion::File { path, positions } => {
             let label = HighlightedLabel::new(path.clone(), positions.clone()).truncate_middle();
             let icon = if path.ends_with('/') {

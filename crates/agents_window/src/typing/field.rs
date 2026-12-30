@@ -15,7 +15,7 @@ use util::ResultExt as _;
 
 use super::{
     AcceptNextWord, AcceptPrediction, DismissPrediction, ForgetWord, NextPrediction,
-    PreviousPrediction,
+    PreviousPrediction, code_blocks,
     engine::{engine_of, is_enabled, learn_stored_history},
 };
 use crate::{
@@ -73,6 +73,7 @@ pub(crate) fn field(editor: &Entity<Editor>, completion: &Completion, cx: &App) 
             canvas(
                 |_, _, _| (),
                 move |_, (), window, cx| {
+                    code_blocks::attach(&editor, window, cx);
                     let prediction = attach(&editor, window, cx);
                     prediction.read(cx).covered.set(covered);
                     paint(&prediction, &editor, window, cx);
@@ -161,6 +162,9 @@ impl Prediction {
             }
             let mut before = editor.text(cx);
             if !before.is_char_boundary(selection.head().0) {
+                return None;
+            }
+            if code_blocks::at_cursor(&before, selection.head().0).is_some() {
                 return None;
             }
             let after = before.split_off(selection.head().0);

@@ -3521,7 +3521,7 @@ impl AgentsWindow {
             .read_from_clipboard()
             .and_then(|item| Incoming::from_clipboard(item, true))
         else {
-            return false;
+            return typing::code_blocks::paste(&self.prompt_editor, window, cx);
         };
         self.attach_to_prompt(incoming, window, cx);
         true
