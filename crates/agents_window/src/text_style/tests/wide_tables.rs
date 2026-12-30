@@ -35,7 +35,7 @@ fn ten_column_table() -> String {
     format!("| {header} |\n| {rules} |\n| {cells} |\n\nAfter the table.")
 }
 
-struct TableAnswerView {
+pub(super) struct TableAnswerView {
     markdown: Entity<Markdown>,
     width: Pixels,
     _subscription: Subscription,
@@ -73,7 +73,7 @@ fn table_answer_view(
     move |_, cx| TableAnswerView::new(markdown, width, cx)
 }
 
-fn show_table_answer(
+pub(super) fn show_table_answer(
     markdown: Entity<Markdown>,
     width: Pixels,
     cx: &mut TestAppContext,
