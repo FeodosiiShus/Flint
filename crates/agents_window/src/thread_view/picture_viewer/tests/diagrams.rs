@@ -128,6 +128,24 @@ async fn a_diagram_that_cannot_be_drawn_stays_code_with_a_note(cx: &mut TestAppC
     assert!(!painted(cx, "markdown-diagram-0"));
 }
 
+#[gpui::test]
+async fn formulas_of_an_answer_are_drawn_and_what_only_looks_like_one_is_not(
+    cx: &mut TestAppContext,
+) {
+    let (launcher, cx) = &mut answering_session(cx);
+    write_answer(
+        launcher,
+        "$$\\frac{a}{b}$$\n\n```math\nx^2\n```\n\nPay $5 and $10.\n\n$$\\frac{1}{$$\n",
+    );
+    cx.run_until_parked();
+    draw(cx);
+
+    assert!(painted(cx, "markdown-formula-0"));
+    assert!(painted(cx, "markdown-formula-17"));
+    assert!(!painted(cx, "markdown-code-block-17"));
+    assert!(!painted(cx, "markdown-formula-45"));
+}
+
 fn hover_painted(selector: &'static str, cx: &mut VisualTestContext) {
     let bounds = cx.debug_bounds(selector).expect("it is painted");
     cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
