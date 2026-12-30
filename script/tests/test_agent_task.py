@@ -16,6 +16,7 @@ stage="$(sed -n 's/^Stage: //p' <<< "$prompt" | head -n 1)"
 echo "$stage" >> "$FAKE_STAGES"
 while [ "$#" -gt 1 ]; do
   if [ "$1" = "--model" ]; then echo "$2" >> "$FAKE_MODELS"; fi
+  if [ "$1" = "--variant" ]; then echo "$stage=$2" >> "$FAKE_EFFORTS"; fi
   shift
 done
 case "$stage" in
@@ -37,7 +38,7 @@ esac
 
 
 class AgentTaskTest(unittest.TestCase):
-    def run_task(self, code="broken", written="fixed", reviews="PASS", test_first="true"):
+    def run_task(self, code="broken", written="fixed", reviews="PASS", test_first="true", **settings):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -56,8 +57,10 @@ class AgentTaskTest(unittest.TestCase):
         git("init", "--quiet")
         git("add", "code")
         git("commit", "--quiet", "--message", "Start")
+        # A worker of the pipeline runs this test with its own effort set.
+        inherited = {k: v for k, v in os.environ.items() if k not in ("EFFORT", "REVIEW_EFFORT")}
         environment = dict(
-            os.environ,
+            inherited,
             PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
             FAKE_STAGES=str(root / "stages"),
             FAKE_CODE=written,
@@ -66,6 +69,8 @@ class AgentTaskTest(unittest.TestCase):
             MODEL="test/model",
             FAKE_REVIEWS=reviews,
             TEST_FIRST=test_first,
+            FAKE_EFFORTS=str(root / "efforts"),
+            **settings,
         )
         result = subprocess.run(
             [str(SCRIPT), str(root / "task.md"), str(work)],
@@ -77,6 +82,8 @@ class AgentTaskTest(unittest.TestCase):
         stages = (root / "stages").read_text().split()
         models = (root / "models").read_text().split()
         self.assertEqual(models, ["test/model"] * len(stages), result.stderr)
+        efforts = root / "efforts"
+        self.efforts = efforts.read_text().split() if efforts.exists() else []
         patch = work / "agent-task.patch"
         return result, stages, patch.read_text() if patch.exists() else ""
 
@@ -110,6 +117,20 @@ class AgentTaskTest(unittest.TestCase):
                 self.assertEqual(stages, expected.split(), result.stderr)
                 self.assertEqual(result.returncode == 0, passes, result.stderr)
                 self.assertIn("\n+fixed\n", patch)
+
+    def test_every_stage_runs_at_the_effort_chosen_for_it(self):
+        cases = [
+            ("by default", {}, "test=high code=high review=max fix=high review=max"),
+            (
+                "as chosen",
+                {"EFFORT": "low", "REVIEW_EFFORT": "xhigh"},
+                "test=low code=low review=xhigh fix=low review=xhigh",
+            ),
+        ]
+        for name, settings, expected in cases:
+            with self.subTest(name):
+                result, _, _ = self.run_task(reviews="FAIL PASS", **settings)
+                self.assertEqual(self.efforts, expected.split(), result.stderr)
 
     def test_the_test_is_a_commit_before_the_code(self):
         result, _, patch = self.run_task()

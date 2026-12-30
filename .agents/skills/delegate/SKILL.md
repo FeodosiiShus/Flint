@@ -1,6 +1,6 @@
 ---
 name: delegate
-description: Give a coding task to a cheap OpenCode model on GitHub Actions and only plan and review. Use when the user asks to orchestrate, to delegate, to hand a task to Muse or DeepSeek, or to save Claude or ChatGPT limits.
+description: Give a coding task to a cheap OpenCode model on GitHub Actions and only plan and review. Use in a cloud session for every task that changes code, and when the user asks to orchestrate, to delegate, to hand a task or an issue to Muse or DeepSeek, or to save Claude or ChatGPT limits.
 ---
 
 # Delegate a task
@@ -18,7 +18,13 @@ gh api -X POST repos/FeodosiiShus/Flint/actions/workflows/agent-task.yml/dispatc
 
 Without an issue, write the task into a file and pass `-F 'inputs[task]=@<file>'`. The worker knows nothing of your conversation, so give the goal and the files to start from.
 
-The model is `opencode-go/muse-ember-1.1`. For a task it didn't solve, add `-f 'inputs[model]=opencode-go/deepseek-v4.1-flash'`.
+## Model and effort
+
+The defaults are `opencode-go/muse-ember-1.1`, `inputs[effort]=high` for writing and `inputs[review_effort]=max` for the review.
+
+- A mechanical task, such as a rename or a doc change: `-f 'inputs[effort]=low'`.
+- A hard bug, or one the worker didn't solve: `-f 'inputs[effort]=max'`.
+- Muse didn't solve it at `max`: add `-f 'inputs[model]=opencode-go/deepseek-v4.1-flash'`. DeepSeek knows only `low`, `high` and `max`.
 
 ## Wait without spending tokens
 
