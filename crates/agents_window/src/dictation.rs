@@ -260,7 +260,6 @@ pub(crate) fn card(editor: &Entity<Editor>, cx: &App) -> Div {
             move |_: &KeyUpEvent, window, cx| release_shortcut(&weak, window, cx)
         })
         .on_modifiers_changed({
-            let weak = weak.clone();
             move |event: &ModifiersChangedEvent, window, cx| {
                 let released = cx.try_global::<Held>().is_some_and(|held| {
                     held.0
@@ -301,7 +300,7 @@ fn status_line(field: EntityId, cx: &App) -> Option<AnyElement> {
             "downloaded",
             dismissible(
                 field,
-                "Speech model downloaded. Press the microphone to speak.".into(),
+                SharedString::new_static("Speech model downloaded. Press the microphone to speak."),
                 Color::Muted,
             ),
         ),
