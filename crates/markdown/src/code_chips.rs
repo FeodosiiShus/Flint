@@ -32,11 +32,27 @@ impl RenderedLine {
         }
 
         for (rendered_range, color) in &self.code_chips {
+            let horizontal_outset = if self.code_padding.iter().any(|padding| {
+                padding.rendered.start == rendered_range.start
+                    || padding.rendered.end == rendered_range.end
+            }) {
+                px(0.)
+            } else {
+                self.code_chip_outset
+            };
             self.for_each_bounds_in_rendered_range(
                 &wrapped_line_segments,
                 rendered_range.clone(),
-                |bounds| {
-                    let horizontal_outset = self.code_chip_outset;
+                |bounds, segment| {
+                    let has_code = segment.clone().any(|index| {
+                        !self
+                            .code_padding
+                            .iter()
+                            .any(|padding| padding.rendered.contains(&index))
+                    });
+                    if !has_code {
+                        return;
+                    }
                     // Inset vertically so the chip hugs the glyphs like a badge
                     // instead of filling the whole line box
                     let vertical_inset = match self.code_chip_height {

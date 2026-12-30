@@ -14,6 +14,7 @@ mod code_buttons;
 mod code_chips;
 mod conversation;
 mod diagram;
+mod escaper;
 mod formula;
 pub use diagram::OpenDiagram;
 mod heading;
@@ -67,7 +68,7 @@ use language::{Bias, Language, LanguageRegistry, OffsetUtf16, ResolvedHighlights
 use parser::CodeBlockMetadata;
 use parser::{
     MarkdownEvent, MarkdownTag, MarkdownTagEnd, ParsedMetadataBlock, parse_links_only,
-    parse_markdown_with_options,
+    parse_markdown_with_options, parse_selected_markdown,
 };
 use pulldown_cmark::Alignment;
 use sum_tree::TreeMap;
@@ -77,6 +78,7 @@ use util::ResultExt;
 
 use crate::code_buttons::{CodeBlockButton, render_code_block_fold_row};
 use crate::diagram::{DiagramBlock, Diagrams};
+use crate::escaper::MarkdownEscaper;
 use crate::formula::{Formulas, InlineFormula};
 use crate::heading::{apply_heading_style, heading_level_index, heading_level_style};
 use crate::parser::CodeBlockKind;
@@ -166,6 +168,7 @@ pub struct MarkdownOptions {
     pub answer_html: bool,
     /// Reads `$…$`, `\[…\]` and ```` ```math ```` as formulas and draws them.
     pub parse_math: bool,
+    pub disable_smart_punctuation: bool,
 }
 
 pub enum CodeBlockRenderer {
@@ -205,76 +208,6 @@ actions!(
         CopyAsMarkdown
     ]
 );
-
-enum EscapeAction {
-    PassThrough,
-    Nbsp(usize),
-    DoubleNewline,
-    PrefixBackslash,
-}
-
-impl EscapeAction {
-    fn output_len(&self, c: char) -> usize {
-        match self {
-            Self::PassThrough => c.len_utf8(),
-            Self::Nbsp(count) => count * '\u{00A0}'.len_utf8(),
-            Self::DoubleNewline => 2,
-            Self::PrefixBackslash => '\\'.len_utf8() + c.len_utf8(),
-        }
-    }
-
-    fn write_to(&self, c: char, output: &mut String) {
-        match self {
-            Self::PassThrough => output.push(c),
-            Self::Nbsp(count) => {
-                for _ in 0..*count {
-                    output.push('\u{00A0}');
-                }
-            }
-            Self::DoubleNewline => {
-                output.push('\n');
-                output.push('\n');
-            }
-            Self::PrefixBackslash => {
-                // '\\' is a single backslash in Rust, e.g. '|' -> '\|'
-                output.push('\\');
-                output.push(c);
-            }
-        }
-    }
-}
-
-struct MarkdownEscaper {
-    in_leading_whitespace: bool,
-}
-
-impl MarkdownEscaper {
-    const TAB_SIZE: usize = 4;
-
-    fn new() -> Self {
-        Self {
-            in_leading_whitespace: true,
-        }
-    }
-
-    fn next(&mut self, c: char) -> EscapeAction {
-        let action = if self.in_leading_whitespace && c == '\t' {
-            EscapeAction::Nbsp(Self::TAB_SIZE)
-        } else if self.in_leading_whitespace && c == ' ' {
-            EscapeAction::Nbsp(1)
-        } else if c == '\n' {
-            EscapeAction::DoubleNewline
-        } else if c.is_ascii_punctuation() {
-            EscapeAction::PrefixBackslash
-        } else {
-            EscapeAction::PassThrough
-        };
-
-        self.in_leading_whitespace =
-            c == '\n' || (self.in_leading_whitespace && (c == ' ' || c == '\t'));
-        action
-    }
-}
 
 /// The text of a [`Markdown`]. Appended text is collected in a buffer, so a stream of small pieces
 /// copies the whole text only when somebody asks for it, which is once per parse.
@@ -853,16 +786,13 @@ impl Markdown {
                 );
             }
 
-            let parse = if options.parse_math {
-                math_spans::parse_with_formulas
-            } else {
-                parse_markdown_with_options
-            };
-            let parsed = parse(
+            let parsed = parse_selected_markdown(
                 &source,
                 should_parse_html,
                 should_parse_heading_slugs,
                 should_parse_metadata_blocks,
+                options.parse_math,
+                options.disable_smart_punctuation,
             );
             let (events, html_blocks) = conversation::read_events(
                 parsed.events,
@@ -3365,11 +3295,21 @@ impl MarkdownElementBuilder {
         source_range: Range<usize>,
         chip_background: Option<Hsla>,
     ) {
+        let padding_start = self.pending_line.code_padding.len();
         let chip = self.push_padded_code_text(text, source_range);
         if let Some(background) = chip_background
             && !chip.is_empty()
         {
-            self.pending_line.code_chips.push((chip, background));
+            let mut expanded = chip.clone();
+            for padding in &self.pending_line.code_padding[padding_start..] {
+                if padding.rendered.end == expanded.start {
+                    expanded.start = padding.rendered.start;
+                }
+                if padding.rendered.start == expanded.end {
+                    expanded.end = padding.rendered.end;
+                }
+            }
+            self.pending_line.code_chips.push((expanded, background));
         }
     }
 
@@ -3769,7 +3709,14 @@ impl MarkdownElementBuilder {
                     .highlights_for_line(first_mapping.source_index..self.current_source_index)
             })
             .unwrap_or_default();
-        let text = StyledText::new(line.text).with_runs(line.runs);
+        let kept_ranges: Vec<Range<usize>> = line
+            .code_chips
+            .iter()
+            .map(|(range, _)| range.clone())
+            .collect();
+        let text = StyledText::new(line.text)
+            .with_runs(line.runs)
+            .with_kept_ranges(kept_ranges);
         let rendered_line = Rc::new(RenderedLine {
             layout: text.layout().clone(),
             visible_bounds: Cell::new(None),
@@ -3919,7 +3866,7 @@ impl RenderedLine {
             self.for_each_bounds_in_source_range(
                 &wrapped_line_segments,
                 source_range.clone(),
-                |bounds| {
+                |bounds, _range| {
                     window.paint_quad(quad(
                         bounds,
                         Pixels::ZERO,
@@ -3961,7 +3908,7 @@ impl RenderedLine {
         &self,
         wrapped_line_segments: &[WrappedLineSegment],
         range: Range<usize>,
-        f: impl FnMut(Bounds<Pixels>),
+        f: impl FnMut(Bounds<Pixels>, Range<usize>),
     ) {
         if range.start >= range.end {
             return;
@@ -3980,7 +3927,7 @@ impl RenderedLine {
         &self,
         wrapped_line_segments: &[WrappedLineSegment],
         rendered_range: Range<usize>,
-        mut f: impl FnMut(Bounds<Pixels>),
+        mut f: impl FnMut(Bounds<Pixels>, Range<usize>),
     ) {
         let layout = &self.layout;
         let line_bounds = layout.bounds();
@@ -4032,10 +3979,13 @@ impl RenderedLine {
                             + unwrapped_layout.x_for_index(index - wrapped_line_start)
                             - row_start_x
                     };
-                    f(Bounds::from_corners(
-                        point(x_for_index(selection_start), row_top),
-                        point(x_for_index(selection_end), row_top + line_height),
-                    ));
+                    f(
+                        Bounds::from_corners(
+                            point(x_for_index(selection_start), row_top),
+                            point(x_for_index(selection_end), row_top + line_height),
+                        ),
+                        selection_start..selection_end,
+                    );
                 }
 
                 row_start = row_end;
@@ -4347,7 +4297,7 @@ impl RenderedText {
             line.for_each_bounds_in_source_range(
                 &wrapped_line_segments,
                 range.start.max(line_source_start)..range.end.min(line.source_end),
-                |bounds| all_bounds.push(bounds),
+                |bounds, _range| all_bounds.push(bounds),
             );
         }
         all_bounds

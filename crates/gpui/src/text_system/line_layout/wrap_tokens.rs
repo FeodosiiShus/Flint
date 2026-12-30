@@ -1,6 +1,7 @@
 use super::{LineLayout, WrapBoundary, WrappedLineLayout};
 use crate::{LineWrapper, Pixels, TextStyle, WhiteSpace, WrappedLine, px};
 use smallvec::SmallVec;
+use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 impl WrappedLine {
@@ -20,13 +21,19 @@ impl WrappedLine {
         };
         let kept_tokens = self.layout.kept_tokens.get_or_init(|| {
             let unwrapped_layout = self.layout.unwrapped_layout.clone();
-            let wrap_boundaries =
-                unwrapped_layout.compute_wrap_boundaries(&self.text, wrap_width, None, true);
+            let wrap_boundaries = unwrapped_layout.compute_wrap_boundaries(
+                &self.text,
+                wrap_width,
+                None,
+                true,
+                &self.layout.kept_ranges,
+            );
             Arc::new(WrappedLineLayout {
                 unwrapped_layout,
                 wrap_boundaries,
                 wrap_width: Some(wrap_width),
                 kept_tokens: OnceLock::new(),
+                kept_ranges: self.layout.kept_ranges.clone(),
             })
         });
         self.layout = kept_tokens.clone();
@@ -86,6 +93,7 @@ impl LineLayout {
         wrap_width: Pixels,
         max_lines: Option<usize>,
         keep_tokens: bool,
+        kept_ranges: &[Range<usize>],
     ) -> SmallVec<[WrapBoundary; 1]> {
         let mut boundaries = SmallVec::new();
         let mut first_non_whitespace_ix = None;
@@ -98,6 +106,8 @@ impl LineLayout {
         let mut last_boundary_x = px(0.);
         let mut prev_ch = '\0';
         let mut token: Option<Token> = None;
+        let mut span_token: Option<Token> = None;
+        let mut span_ix = 0;
         let mut glyphs = self
             .runs
             .iter()
@@ -123,6 +133,21 @@ impl LineLayout {
             }
 
             let index = self.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index;
+            while span_ix < kept_ranges.len() && kept_ranges[span_ix].end <= index {
+                span_ix += 1;
+                span_token = None;
+            }
+            if keep_tokens
+                && kept_ranges
+                    .get(span_ix)
+                    .is_some_and(|range| range.start == index)
+            {
+                span_token = Some(Token {
+                    boundary,
+                    x,
+                    end: kept_ranges[span_ix].end,
+                });
+            }
             let starts_token = keep_tokens
                 && !separates_tokens(ch)
                 && (index == 0 || follows_separator(text, index));
@@ -166,12 +191,17 @@ impl LineLayout {
                     break;
                 }
 
-                // A link or path that fits on a line of its own moves there as a whole.
-                if let Some(token) = token.as_ref().filter(|token| {
+                let fits_on_a_line = |token: &Token| {
                     token.boundary > last_boundary
                         && first_non_whitespace_ix.is_some_and(|first| first < token.boundary)
                         && self.x_for_index(token.end) - token.x <= wrap_width
-                }) {
+                };
+                // A link or path that fits on a line of its own moves there as a whole.
+                if let Some(token) = span_token.as_ref().filter(|token| fits_on_a_line(token)) {
+                    last_boundary = token.boundary;
+                    last_boundary_x = token.x;
+                    last_candidate_ix = None;
+                } else if let Some(token) = token.as_ref().filter(|token| fits_on_a_line(token)) {
                     last_boundary = token.boundary;
                     last_boundary_x = token.x;
                     last_candidate_ix = None;
@@ -188,6 +218,36 @@ impl LineLayout {
         }
 
         boundaries
+    }
+}
+
+// Combining marks (e.g. Thai vowel signs, Arabic diacritics) are shaped by
+// HarfBuzz at the same x position as their base character. The force-width
+// loop must not advance the cell counter for these zero-advance glyphs,
+// otherwise they get displaced into the next cell. We detect them by checking
+// whether shaped x has advanced by at least half a cell beyond the last base.
+pub(super) fn apply_force_width_to_layout(layout: &mut LineLayout, force_width: Pixels) {
+    let mut glyph_pos: usize = 0;
+    // NEG_INFINITY ensures the first glyph is always classified as a base.
+    let mut last_base_shaped_x = px(f32::NEG_INFINITY);
+    let mut last_base_actual_x = px(0.);
+
+    for run in layout.runs.iter_mut() {
+        for glyph in run.glyphs.iter_mut() {
+            let shaped_x = glyph.position.x;
+
+            if shaped_x > last_base_shaped_x + force_width * 0.5 {
+                let forced_x = glyph_pos * force_width;
+                if (shaped_x - forced_x).abs() > px(1.) {
+                    glyph.position.x = forced_x;
+                }
+                last_base_shaped_x = shaped_x;
+                last_base_actual_x = glyph.position.x;
+                glyph_pos += 1;
+            } else {
+                glyph.position.x = last_base_actual_x + (shaped_x - last_base_shaped_x);
+            }
+        }
     }
 }
 
@@ -228,7 +288,13 @@ mod tests {
             let mut starts = vec![0];
             starts.extend(
                 layout
-                    .compute_wrap_boundaries(text, px(10. * characters_per_line as f32), None, true)
+                    .compute_wrap_boundaries(
+                        text,
+                        px(10. * characters_per_line as f32),
+                        None,
+                        true,
+                        &[],
+                    )
                     .iter()
                     .map(|boundary| layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index),
             );
@@ -274,9 +340,68 @@ mod tests {
             &["a/bbbb?", "cccc&", "dddd-", "eeee"],
         );
         let text = "see https://example.com/a";
-        let plain = layout(text).compute_wrap_boundaries(text, px(220.), None, false);
+        let plain = layout(text).compute_wrap_boundaries(text, px(220.), None, false, &[]);
         assert_eq!(plain.first().map(|boundary| boundary.glyph_ix), Some(11));
         assert_lines("one two three", 8, &["one two ", "three"]);
         assert_lines("hello你好世界", 7, &["hello你好", "世界"]);
+    }
+
+    #[test]
+    fn test_kept_ranges_move_as_a_whole_or_break_at_their_spaces() {
+        #[track_caller]
+        fn lines(text: &str, characters_per_line: usize, kept: &[Range<usize>]) -> Vec<String> {
+            let layout = layout(text);
+            let mut starts = vec![0];
+            starts.extend(
+                layout
+                    .compute_wrap_boundaries(
+                        text,
+                        px(10. * characters_per_line as f32),
+                        None,
+                        true,
+                        kept,
+                    )
+                    .iter()
+                    .map(|boundary| layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index),
+            );
+            starts.push(text.len());
+            starts
+                .windows(2)
+                .map(|bounds| text[bounds[0]..bounds[1]].to_string())
+                .collect()
+        }
+
+        let short = lines("see git diff now", 10, &[4..12]);
+        assert!(
+            short.iter().any(|line| line.contains("git diff")),
+            "the short span was broken: {short:?}"
+        );
+
+        let words = ["cargo", "build", "release", "candidate", "quietly"];
+        let long_text = words.join(" ");
+        let long = lines(&long_text, 12, &[0..long_text.len()]);
+        assert!(long.len() > 1, "the long span did not wrap: {long:?}");
+        for token in long.iter().flat_map(|line| line.split_whitespace()) {
+            assert!(
+                words.contains(&token),
+                "the long span broke inside a word: {token:?} in {long:?}"
+            );
+        }
+
+        let flag_text = "cargo build --release done";
+        let flagged = lines(flag_text, 12, &[0..21]);
+        for token in flagged.iter().flat_map(|line| line.split_whitespace()) {
+            assert!(
+                ["cargo", "build", "--release", "done"].contains(&token),
+                "the flag was broken: {token:?} in {flagged:?}"
+            );
+        }
+        assert!(
+            flagged
+                .iter()
+                .flat_map(|line| line.split_whitespace())
+                .any(|token| token == "--release"),
+            "the flag is not whole anywhere: {flagged:?}"
+        );
     }
 }
