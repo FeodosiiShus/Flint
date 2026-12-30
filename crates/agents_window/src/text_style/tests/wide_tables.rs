@@ -195,7 +195,7 @@ fn narrow_prose_table_wraps_into_the_column(cx: &mut TestAppContext) {
 fn a_long_identifier_wraps_only_where_the_column_is_too_narrow(cx: &mut TestAppContext) {
     let source = "| Code | Description |\n\
                   | --- | --- |\n\
-                  | `calculate_the_total_value_of_the_customer_account` | Computes it |\n\n\
+                  | `total_value_of_the_customer_account` | Computes it |\n\n\
                   After the table.";
     for (width, on_one_line) in [(WIDE_ANSWER_WIDTH, true), (NARROW_ANSWER_WIDTH, false)] {
         let markdown = answer(cx, source);

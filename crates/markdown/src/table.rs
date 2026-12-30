@@ -71,6 +71,9 @@ impl TableState {
 /// A cell with no more source characters than this is about 120 px wide at most.
 const SHORT_CELL_CHARS: usize = 18;
 
+/// The same in a table that has to fit its width, where four short cells stand side by side.
+const FITTED_SHORT_CELL_CHARS: usize = 12;
+
 fn can_break_at(character: char) -> bool {
     matches!(
         character,
@@ -84,7 +87,8 @@ fn can_break_at(character: char) -> bool {
 }
 
 /// `break_code` counts paths and names in code as places where a cell may wrap.
-fn cell_is_long(cell: &str, break_code: bool) -> bool {
+/// How many characters of a cell are read, and whether they have a place to wrap.
+fn cell_text(cell: &str, break_code: bool) -> (usize, bool) {
     let mut visible_characters = 0usize;
     let mut wrappable = false;
     let mut characters = cell.chars();
@@ -103,7 +107,18 @@ fn cell_is_long(cell: &str, break_code: bool) -> bool {
             || can_break_at(character)
             || break_code && matches!(character, '/' | '\\' | '_' | '.' | ':');
     }
-    visible_characters > SHORT_CELL_CHARS && wrappable
+    (visible_characters, wrappable)
+}
+
+/// The width a long column starts from. The table adds the same to every column after that, so
+/// a path or a name, which reads badly in pieces, starts wider than text that wraps at its
+/// spaces. The starts of all columns together stay inside the narrowest window.
+fn fitted_start(cell: &str, column_count: usize, min_width: Pixels) -> Pixels {
+    if cell.trim().contains(char::is_whitespace) {
+        return px(0.);
+    }
+    let others = column_count.saturating_sub(1).max(1) as f32;
+    min_width / (others * others)
 }
 
 pub(crate) fn push_table(
@@ -346,24 +361,30 @@ pub(crate) fn push_table_cell(
             |this| this.justify_center(),
         )
         .text_align(text_align);
-    if in_conversation && column_count <= element.style.table_fit_columns {
-        // Taffy takes an explicit minimum for the column's instead of the unwrapped text,
-        // so that the columns share the width by what is in them.
-        content_div = content_div.min_w(px(0.));
-    } else if let Some(min_width) = min_wrap_width {
+    let fitted = in_conversation && column_count <= element.style.table_fit_columns;
+    if let Some(min_width) = min_wrap_width {
         // A short cell stays on one line; a long one may wrap down to the minimum.
         // Characters, not bytes, of which a Cyrillic letter takes two. Stops at the limit.
-        let is_long = source.get(range.clone()).is_some_and(|cell| {
-            if element.style.reading.is_some() {
-                cell.chars().nth(SHORT_CELL_CHARS).is_some()
-            } else {
-                cell_is_long(cell.trim(), in_conversation)
-            }
-        });
-        content_div = if is_long {
-            content_div.min_w(min_width)
+        let cell = source.get(range.clone()).unwrap_or_default();
+        let is_long = if element.style.reading.is_some() {
+            cell.chars().nth(SHORT_CELL_CHARS).is_some()
         } else {
+            let (characters, wrappable) = cell_text(cell.trim(), in_conversation);
+            let short_chars = if fitted {
+                FITTED_SHORT_CELL_CHARS
+            } else {
+                SHORT_CELL_CHARS
+            };
+            characters > short_chars && wrappable
+        };
+        content_div = if !is_long {
             content_div.whitespace_nowrap()
+        } else if fitted {
+            // Taffy takes an explicit minimum for the column's instead of the unwrapped
+            // text, so that the long columns shrink as far as the width needs.
+            content_div.min_w(fitted_start(cell, column_count, min_width))
+        } else {
+            content_div.min_w(min_width)
         };
     }
     builder.push_div(content_div, range, markdown_end);

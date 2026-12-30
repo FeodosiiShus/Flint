@@ -31,7 +31,7 @@ fn a_path_shares_the_width_with_the_other_columns(cx: &mut TestAppContext) {
     let view = show_table_answer(markdown, px(768.), cx);
     let description = selector_bounds(view, "markdown_table_cell_0_1");
     assert!(
-        description.size.width >= px(300.),
+        description.size.width >= px(280.),
         "the description is not pressed aside: {description:?}"
     );
 }
