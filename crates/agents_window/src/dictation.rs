@@ -4,8 +4,9 @@
 use std::time::{Duration, Instant};
 
 use editor::hover_links::InlayHighlight;
-use editor::scroll::Autoscroll;
-use editor::{Editor, HighlightKey, Inlay, MultiBufferOffset, SelectionEffects, ToOffset as _};
+use editor::{
+    Bias, Editor, HighlightKey, Inlay, MultiBufferOffset, SelectionEffects, ToOffset as _,
+};
 use gpui::{
     AnyElement, App, Div, Entity, EntityId, Focusable as _, Global, HighlightStyle, KeyUpEvent,
     Modifiers, ModifiersChangedEvent, PromptLevel, WeakEntity, Window, actions,
@@ -120,10 +121,11 @@ fn begin_live(editor: &WeakEntity<Editor>, cx: &mut App) {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let display = editor.display_snapshot(cx);
         let selection = editor.selections.newest::<MultiBufferOffset>(&display);
+        let after_start = snapshot
+            .clip_offset(selection.start + MultiBufferOffset(1), Bias::Right)
+            .min(snapshot.len());
         let fold_at_start = display
-            .folds_in_range(
-                selection.start..(selection.start + MultiBufferOffset(1)).min(snapshot.len()),
-            )
+            .folds_in_range(selection.start..after_start)
             .any(|fold| fold.range.start.to_offset(&snapshot) == selection.start);
         let anchor = if fold_at_start {
             snapshot.anchor_before(selection.start)
@@ -224,7 +226,7 @@ fn spaced(
     spaced
 }
 
-fn sync_live(field: EntityId, cx: &mut App) {
+fn sync_live(field: EntityId, window: &mut Window, cx: &mut App) {
     let (fixed, provisional) = match status(field, cx) {
         Status::Recording {
             fixed, provisional, ..
@@ -281,7 +283,17 @@ fn sync_live(field: EntityId, cx: &mut App) {
             let display = editor.display_snapshot(cx);
             let selection = editor.selections.newest::<MultiBufferOffset>(&display);
             if selection.start == selection.end && selection.head() == at {
-                editor.request_autoscroll(Autoscroll::fit().for_anchor(anchor), cx);
+                let end_row = display
+                    .point_to_display_point(
+                        display.buffer_snapshot().offset_to_point(at),
+                        Bias::Right,
+                    )
+                    .row();
+                let top_row = editor.scroll_top_display_point(&display, cx).row();
+                let visible = editor.visible_line_count().unwrap_or_default();
+                if visible > 0. && end_row.0 as f64 >= top_row.0 as f64 + visible {
+                    editor.set_scroll_top_row(end_row, window, cx);
+                }
             }
         }
         let live = cx.default_global::<LiveState>();
@@ -485,7 +497,7 @@ fn watch(field: EntityId, window: &mut Window, cx: &mut App) {
                             return false;
                         }
                     }
-                    sync_live(field, cx);
+                    sync_live(field, window, cx);
                     // A window in the back may not be drawn at all.
                     if !window.is_window_active() {
                         return true;
