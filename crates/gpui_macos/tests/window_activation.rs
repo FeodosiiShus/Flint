@@ -113,6 +113,13 @@ mod macos {
             },
         },
         Test {
+            name: "a_windowed_editor_taken_over_from_full_screen_agents_stays_on_the_desktop",
+            run: |cx| {
+                a_windowed_editor_taken_over_from_full_screen_agents_stays_on_the_desktop(cx)
+                    .boxed_local()
+            },
+        },
+        Test {
             name: "returning_to_a_full_screen_editor_hides_agents_with_the_first_frame",
             run: |cx| {
                 returning_to_a_full_screen_editor_hides_agents_with_the_first_frame(cx)
@@ -503,6 +510,13 @@ mod macos {
         fn take_place_of(&self, other: &Self, cx: &mut AsyncApp) -> Result<()> {
             self.handle.update(cx, |_, window, cx| {
                 window.take_place_of(other.handle);
+                cx.activate(true);
+            })
+        }
+
+        fn take_over_from(&self, other: &Self, cx: &mut AsyncApp) -> Result<()> {
+            self.handle.update(cx, |_, window, cx| {
+                window.take_over_from(other.handle);
                 cx.activate(true);
             })
         }
@@ -979,6 +993,7 @@ mod macos {
         cx.background_executor().timer(FULLSCREEN_ANIMATION).await;
         let screen_frame = agents.frame();
 
+        DRAWN.with_borrow_mut(Vec::clear);
         editor.take_place_of(&agents, cx)?;
         editor
             .assert_covers(&agents, screen_frame, has_key_status, cx)
@@ -988,6 +1003,17 @@ mod macos {
             "the covering editor should keep no foreign collection behaviour once ordered \
              in: collectionBehavior {:#x}",
             editor.collection_behavior(),
+        );
+        let drawn = DRAWN.with_borrow(|drawn| {
+            drawn
+                .iter()
+                .filter(|(window, _)| *window == editor.handle)
+                .map(|(_, is_active)| *is_active)
+                .collect::<Vec<_>>()
+        });
+        ensure!(
+            drawn.first() == Some(&true) && !drawn.contains(&false),
+            "the covering editor should look active in every frame: {drawn:?}"
         );
 
         agents.take_place_of(&editor, cx)?;
@@ -1100,6 +1126,70 @@ mod macos {
         Ok(())
     }
 
+    async fn a_windowed_editor_taken_over_from_full_screen_agents_stays_on_the_desktop(
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        let Pair {
+            editor,
+            agents,
+            frame,
+            has_key_status,
+        } = open_pair(WindowOptions::default(), cx).await?;
+        agents.take_place_of(&editor, cx)?;
+        agents
+            .assert_replaces(&editor, frame, has_key_status, cx)
+            .await?;
+        agents
+            .handle
+            .update(cx, |_, window, _| window.toggle_fullscreen())?;
+        if !wait_until(|| agents.owns_fullscreen_space(), cx).await {
+            println!("SKIPPED, because this macOS session has no native full screen");
+            return Ok(());
+        }
+        cx.background_executor().timer(FULLSCREEN_ANIMATION).await;
+        let native_editor = editor.native;
+        cx.foreground_executor()
+            .spawn(async move {
+                let _: () = unsafe { msg_send![native_editor, orderFront: nil] };
+            })
+            .await;
+        cx.background_executor().timer(FULLSCREEN_ANIMATION).await;
+        ensure!(
+            editor.is_visible() && editor.frame() == frame,
+            "the editor should be shown windowed on the desktop before taking over: visible {}, \
+             frame {:?}",
+            editor.is_visible(),
+            editor.frame(),
+        );
+        editor.take_over_from(&agents, cx)?;
+        ensure!(
+            wait_until(
+                || editor.is_visible()
+                    && editor.frame() == frame
+                    && editor.is_on_active_space()
+                    && !agents.is_on_active_space()
+                    && (!has_key_status || editor.is_key()),
+                cx
+            )
+            .await,
+            "the editor should stay windowed on the desktop: visible {}, frame {:?}, editor on \
+             the active Space {}, agents on the active Space {}, key {}",
+            editor.is_visible(),
+            editor.frame(),
+            editor.is_on_active_space(),
+            agents.is_on_active_space(),
+            editor.is_key(),
+        );
+        let editor_is_fullscreen = editor
+            .handle
+            .update(cx, |_, window, _| window.is_fullscreen())?;
+        ensure!(
+            !editor_is_fullscreen,
+            "the editor should not become full screen by taking over from the agents window"
+        );
+        Ok(())
+    }
+
     async fn returning_to_a_full_screen_editor_hides_agents_with_the_first_frame(
         cx: &mut AsyncApp,
     ) -> Result<()> {
@@ -1126,7 +1216,7 @@ mod macos {
         DRAWN.with_borrow_mut(Vec::clear);
         DRAWN_AT.with_borrow_mut(Vec::clear);
         let dispatched_at = Instant::now();
-        editor.take_place_of(&agents, cx)?;
+        editor.take_over_from(&agents, cx)?;
         let mut first_frame_at = None;
         while agents.is_visible() && dispatched_at.elapsed() <= STEP_TIMEOUT {
             if first_frame_at.is_none() {
