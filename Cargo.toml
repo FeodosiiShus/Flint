@@ -68,6 +68,7 @@ members = [
     "crates/lsp_locations",
     "crates/markdown",
     "crates/markdown_preview",
+    "crates/math_render",
     "crates/media_viewer",
     "crates/menu",
     "crates/mermaid_render",
@@ -222,6 +223,7 @@ lsp = { path = "crates/lsp" }
 lsp_locations = { path = "crates/lsp_locations" }
 markdown = { path = "crates/markdown" }
 markdown_preview = { path = "crates/markdown_preview" }
+math_render = { path = "crates/math_render" }
 media_viewer = { path = "crates/media_viewer" }
 menu = { path = "crates/menu" }
 merge_diff = { path = "crates/merge_diff" }
@@ -590,6 +592,10 @@ rand = "0.9"
 raw-window-handle = "0.6"
 rayon = "1.8"
 merman = { version = "=0.14.0", default-features = false }
+ratex-layout = { version = "0.1.16", default-features = false }
+ratex-parser = { version = "0.1.16", default-features = false }
+ratex-svg = { version = "0.1.16", default-features = false, features = ["embed-fonts"] }
+ratex-types = "0.1.16"
 regex = "1.5"
 # WARNING: If you change this, you must also publish a new version of zed-reqwest to crates.io
 reqwest = { git = "https://github.com/zed-industries/reqwest.git", rev = "33bc764aa15ff7b200bf7c93bd96e24878d53e14", default-features = false, features = [
