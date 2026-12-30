@@ -18,6 +18,7 @@ struct MicrophoneState {
     refusal: Option<VoiceError>,
     failure: Option<VoiceError>,
     open: usize,
+    opening: bool,
 }
 
 #[derive(Clone, Default)]
@@ -32,6 +33,15 @@ impl FakeMicrophone {
     /// Makes the running recording fail, as when the microphone is unplugged.
     pub fn fail(&self, error: VoiceError) {
         self.0.lock().failure = Some(error);
+    }
+
+    /// Keeps the next recordings without audio until [`Self::deliver`], as a slow device does.
+    pub fn delay(&self) {
+        self.0.lock().opening = true;
+    }
+
+    pub fn deliver(&self) {
+        self.0.lock().opening = false;
     }
 
     pub fn is_recording(&self) -> bool {

@@ -336,3 +336,16 @@ async fn leaving_the_field_stops_the_microphone(cx: &mut TestAppContext) {
     }
     assert!(!dictation.microphone.is_recording());
 }
+
+#[gpui::test]
+async fn listening_is_said_only_once_the_microphone_delivers(cx: &mut TestAppContext) {
+    let (dictation, mut cx) = start(true, cx);
+    dictation.microphone.delay();
+    click("voice-input", &mut cx);
+    assert!(painted(&mut cx, "voice-status-starting"));
+    assert!(!painted(&mut cx, "voice-status-recording"));
+    dictation.microphone.deliver();
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(painted(&mut cx, "voice-status-recording"));
+}
