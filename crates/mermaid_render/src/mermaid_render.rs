@@ -66,6 +66,7 @@ impl MermaidTheme {
             },
             "roles": {
                 "surface.node": hex(self.surface),
+                "surface.emphasis": hex(self.surface),
                 "surface.container": hex(self.container),
                 "stroke.border": hex(self.border),
                 "text.primary": hex(self.text),
