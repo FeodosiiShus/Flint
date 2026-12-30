@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use gpui::Role;
+use ui::{ButtonLike, ButtonStyle};
 
 use super::*;
 use crate::design::SESSION_ROW_HEIGHT;
@@ -108,33 +108,18 @@ impl AgentsSidebar {
                 "show-more"
             }
         );
-        let fills = row_fills(cx);
         let focus_border = cx.theme().colors().panel_focused_border;
-        let pressed = light_fill(PRESSED_FILL_OPACITY, cx);
         let project = row.project.clone();
-
-        div()
-            .px(SIDE_INSET)
-            .pb(px(2.))
+        let button = ButtonLike::new(SharedString::from(selector.clone()))
+            .style(ButtonStyle::Ghost)
+            .full_width()
+            .height(SESSION_ROW_HEIGHT.into())
+            .horizontal_padding(px(8.), px(8.))
+            .aria_label(label)
+            .aria_expanded(row.expanded)
             .child(
                 h_flex()
-                    .id(SharedString::from(selector.clone()))
-                    .debug_selector(move || selector)
-                    .h(SESSION_ROW_HEIGHT)
-                    .w_full()
-                    .px(px(8.))
                     .gap(px(8.))
-                    .items_center()
-                    .rounded(GLASS_RADIUS_SMALL)
-                    .cursor_pointer()
-                    .role(Role::Button)
-                    .aria_label(label)
-                    .aria_expanded(row.expanded)
-                    .hover(move |style| style.bg(fills.hover))
-                    .active(move |style| style.bg(pressed))
-                    .when(has_keyboard_cursor, |this| {
-                        this.shadow(vec![keyboard_focus_ring(focus_border)])
-                    })
                     .child(
                         Icon::new(if row.expanded {
                             IconName::ChevronUp
@@ -144,14 +129,26 @@ impl AgentsSidebar {
                         .size(IconSize::Small)
                         .color(Color::Muted),
                     )
-                    .child(Label::new(label).color(Color::Muted))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selection = None;
-                        this.toggle_project_sessions(&project, cx);
-                        if let Some(index) = this.index_of(&EntryId::ShowMore(project.clone())) {
-                            this.reveal_entry(index);
-                        }
-                    })),
+                    .child(Label::new(label).color(Color::Muted)),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.selection = None;
+                this.toggle_project_sessions(&project, cx);
+                if let Some(index) = this.index_of(&EntryId::ShowMore(project.clone())) {
+                    this.reveal_entry(index);
+                }
+            }));
+
+        div()
+            .px(SIDE_INSET)
+            .pb(px(2.))
+            .child(
+                div()
+                    .debug_selector(move || selector)
+                    .when(has_keyboard_cursor, |this| {
+                        this.shadow(vec![keyboard_focus_ring(focus_border)])
+                    })
+                    .child(button),
             )
             .into_any_element()
     }

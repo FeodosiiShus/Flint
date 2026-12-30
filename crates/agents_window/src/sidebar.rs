@@ -974,6 +974,7 @@ impl AgentsSidebar {
             .summary(renaming.id)
             .is_some_and(|session| session.title != title);
         if accept && is_changed && !title.is_empty() {
+            self.selection = Some(EntryId::Session(renaming.id));
             cx.emit(AgentsSidebarEvent::Rename {
                 id: renaming.id,
                 title: title.into(),
