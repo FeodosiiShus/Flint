@@ -66,6 +66,7 @@ impl MermaidTheme {
             },
             "roles": {
                 "surface.node": hex(self.surface),
+                "surface.emphasis": hex(self.surface),
                 "surface.container": hex(self.container),
                 "stroke.border": hex(self.border),
                 "text.primary": hex(self.text),
@@ -83,7 +84,7 @@ impl MermaidTheme {
                 },
             },
             "overrides": [{
-                "families": ["flowchart", "state", "mindmap", "block", "architecture", "kanban"],
+                "families": ["mindmap", "kanban"],
                 "node_ordinal_palette": true,
             }],
         });

@@ -199,6 +199,7 @@ impl MarkdownElementBuilder {
         self.pending_line.code_padding.push(CodePadding {
             rendered: start..end,
             source_index,
+            copied_as: None,
         });
     }
 

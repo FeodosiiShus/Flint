@@ -56,7 +56,7 @@ impl ShownText {
                     image_depth = image_depth.saturating_sub(1);
                 }
                 _ if image_depth > 0 => {}
-                MarkdownEvent::Text | MarkdownEvent::Code => {
+                MarkdownEvent::Text | MarkdownEvent::Code | MarkdownEvent::Math { .. } => {
                     let chunk = source.get(range.clone()).unwrap_or_default();
                     push_segment(&mut text, &mut segments, chunk, range.clone());
                 }

@@ -14,12 +14,14 @@ mod code_buttons;
 mod code_chips;
 mod conversation;
 mod diagram;
+mod formula;
 pub use diagram::OpenDiagram;
 mod heading;
 pub mod html;
 mod image_fallback;
 pub mod link_opener;
 mod list_marker;
+mod math_spans;
 pub mod parser;
 mod path_range;
 mod reading;
@@ -75,6 +77,7 @@ use util::ResultExt;
 
 use crate::code_buttons::{CodeBlockButton, render_code_block_fold_row};
 use crate::diagram::{DiagramBlock, Diagrams};
+use crate::formula::{Formulas, InlineFormula};
 use crate::heading::{apply_heading_style, heading_level_index, heading_level_style};
 use crate::parser::CodeBlockKind;
 pub use code_buttons::{CopyButtonVisibility, WrapButtonVisibility};
@@ -140,6 +143,7 @@ pub struct Markdown {
     options: MarkdownOptions,
     copied_code_blocks: HashSet<ElementId>,
     diagrams: Diagrams,
+    formulas: Formulas,
     wrapped_code_blocks: HashSet<usize>,
     expanded_code_blocks: HashSet<usize>,
     code_block_scroll_handles: BTreeMap<usize, ScrollHandle>,
@@ -160,6 +164,8 @@ pub struct MarkdownOptions {
     /// People's and agents' messages: a fence may follow text, bare paths are links.
     pub conversation: bool,
     pub answer_html: bool,
+    /// Reads `$…$`, `\[…\]` and ```` ```math ```` as formulas and draws them.
+    pub parse_math: bool,
 }
 
 pub enum CodeBlockRenderer {
@@ -355,6 +361,7 @@ impl Markdown {
             options,
             copied_code_blocks: HashSet::default(),
             diagrams: Diagrams::default(),
+            formulas: Formulas::default(),
             wrapped_code_blocks: HashSet::default(),
             expanded_code_blocks: HashSet::default(),
             code_block_scroll_handles: BTreeMap::default(),
@@ -846,7 +853,12 @@ impl Markdown {
                 );
             }
 
-            let parsed = parse_markdown_with_options(
+            let parse = if options.parse_math {
+                math_spans::parse_with_formulas
+            } else {
+                parse_markdown_with_options
+            };
+            let parsed = parse(
                 &source,
                 should_parse_html,
                 should_parse_heading_slugs,
@@ -2371,6 +2383,14 @@ impl Element for MarkdownElement {
                                 drawn_diagram = true;
                                 continue;
                             }
+                            if let Some(formula) =
+                                self.formula_block(range, kind, metadata, window, cx)
+                            {
+                                builder.push_div(formula, range, markdown_end);
+                                builder.pop_div();
+                                drawn_diagram = true;
+                                continue;
+                            }
                             let language = parsed_markdown.code_block_language(kind);
 
                             let is_indented = matches!(kind, CodeBlockKind::Indented);
@@ -2831,6 +2851,19 @@ impl Element for MarkdownElement {
                 MarkdownEvent::SubstitutedText(text) => {
                     builder.push_folded_code_block_text(text, range.clone());
                 }
+                MarkdownEvent::Math { tex, is_display } => {
+                    let formula = (tex.clone(), *is_display);
+                    let source = &parsed_markdown.source;
+                    self.push_formula(
+                        &mut builder,
+                        source,
+                        range,
+                        formula,
+                        markdown_end,
+                        window,
+                        cx,
+                    );
+                }
                 MarkdownEvent::Code => {
                     self.push_markdown_code_span(
                         &mut builder,
@@ -3261,11 +3294,14 @@ struct PendingLine {
     /// unrendered characters like the surrounding backticks
     code_chips: Vec<(Range<usize>, Hsla)>,
     code_padding: Vec<CodePadding>,
+    formulas: Vec<InlineFormula>,
 }
 
 struct CodePadding {
     rendered: Range<usize>,
     source_index: usize,
+    /// What copying gives for it, nothing for what only makes room.
+    copied_as: Option<SharedString>,
 }
 
 struct ListStackEntry {
@@ -3750,6 +3786,7 @@ impl MarkdownElementBuilder {
             code_chip_outset: self.code_chip_outset,
             code_chip_height: self.code_chip_height,
             code_padding: line.code_padding.into(),
+            formulas: line.formulas,
         });
         self.rendered_lines.push(rendered_line.clone());
         self.append_child(
@@ -3835,6 +3872,7 @@ impl Element for RenderedLineElement {
         let layout = self.text.layout();
         self.line.paint_code_chips(window);
         layout.paint_background(window, cx).log_err();
+        self.line.paint_formulas(window);
         self.line.paint_highlights(window);
         layout.paint_foreground(window, cx).log_err();
     }
@@ -3862,6 +3900,7 @@ struct RenderedLine {
     code_chip_outset: Pixels,
     code_chip_height: Option<Pixels>,
     code_padding: SmallVec<[CodePadding; 1]>,
+    formulas: Vec<InlineFormula>,
 }
 
 impl RenderedLine {
@@ -4516,6 +4555,7 @@ impl RenderedText {
                         accumulator.push_str(&text[cursor..pad_start]);
                     }
                     cursor = pad_end.max(cursor);
+                    accumulator.extend(padding.copied_as.as_deref());
                 }
                 if cursor < end {
                     accumulator.push_str(&text[cursor..end]);

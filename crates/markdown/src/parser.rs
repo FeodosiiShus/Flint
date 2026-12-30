@@ -763,9 +763,7 @@ pub fn parse_links_only(text: &str) -> Vec<(Range<usize>, MarkdownEvent)> {
 /// parse result for rendering without resorting to unsafe lifetime coercion.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MarkdownEvent {
-    /// Start of a tagged element. Events that are yielded after this event
-    /// and before its corresponding `End` event are inside this element.
-    /// Start and end events are guaranteed to be balanced.
+    /// Start of a tagged element, balanced by its `End` event.
     Start(MarkdownTag),
     /// End of a tagged element.
     End(MarkdownTagEnd),
@@ -782,9 +780,7 @@ pub enum MarkdownEvent {
     Html,
     /// An inline HTML node.
     InlineHtml,
-    /// A reference to a footnote with given label, which may or may not be defined
-    /// by an event with a `Tag::FootnoteDefinition` tag. Definitions and references to them may
-    /// occur in any order.
+    /// A reference to a footnote, which a `Tag::FootnoteDefinition` anywhere may define.
     FootnoteReference(SharedString),
     /// A soft line break.
     SoftBreak,
@@ -792,6 +788,8 @@ pub enum MarkdownEvent {
     HardBreak,
     /// A horizontal ruler.
     Rule,
+    /// A formula in TeX, when formulas are read.
+    Math { tex: Range<usize>, is_display: bool },
     /// A task list marker, rendered as a checkbox in HTML. Contains a true when it is checked.
     TaskListMarker(bool),
     /// Start of a root-level block (a top-level structural element like a paragraph, heading, list, etc.).

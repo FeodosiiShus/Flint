@@ -46,6 +46,7 @@ impl Markdown {
         let options = MarkdownOptions {
             parse_heading_slugs: true,
             conversation: true,
+            parse_math: answer_html,
             answer_html,
             ..Default::default()
         };
