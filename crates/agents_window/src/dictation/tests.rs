@@ -827,13 +827,11 @@ fn marked_rows(
     cx.update(|_, cx| {
         editor.update(cx, |editor, cx| {
             let snapshot = editor.display_snapshot(cx);
-            let last = (0..=snapshot.max_point().row().0)
-                .filter(|row| {
-                    snapshot
-                        .line(editor::display_map::DisplayRow(*row))
-                        .contains(marker)
-                })
-                .next_back();
+            let last = (0..=snapshot.max_point().row().0).rfind(|row| {
+                snapshot
+                    .line(editor::display_map::DisplayRow(*row))
+                    .contains(marker)
+            });
             (
                 editor.scroll_position(cx).y,
                 editor.visible_line_count().unwrap_or_default(),
