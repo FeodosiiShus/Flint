@@ -214,11 +214,22 @@ fn reviewed_lines_offer_a_line_language_ending_or_nothing() {
         ),
         ("для нас функц", Some("ії")),
         ("просто так функц", Some("ії")),
+        ("агент не потр", Some("ібно")),
+        ("агент не мож", Some("е")),
+        ("цей аге", Some("нт")),
+        ("доктор не мож", Some("е")),
+        ("він през", Some("идент")),
+        ("він гене", Some("рал")),
+        ("цей жур", Some("нал")),
+        ("о так функц", Some("ії")),
         ("це просто", None),
         ("він там", None),
         ("він один", None),
         ("цей план", None),
         ("цей код", None),
+        ("это буде", Some("т")),
+        ("мне каже", Some("тся")),
+        ("мій доктор", None),
         ("knowledge base", None),
         ("cash advance", None),
         ("cvs commit", None),
@@ -269,13 +280,16 @@ fn reviewed_lines_offer_a_line_language_ending_or_nothing() {
         Some("ии"),
         "a learned Ukrainian-spelled word does not win in a Russian line"
     );
-    let mut taught = predictor();
-    taught.learn("функционал не работает");
-    taught.learn("функционал не работает");
+    let mut taught = learned(&["деплой реліз"]);
     assert_eq!(
-        first(&mut taught, "ця функц").as_deref(),
-        Some("ії"),
-        "a learned Russian-spelled word does not win in a Ukrainian line when a listed Ukrainian word exists"
+        first(&mut taught, "це деп").as_deref(),
+        Some("лой"),
+        "a learned Ukrainian word outside the lists completes in a Ukrainian line"
+    );
+    assert_eq!(
+        first(&mut taught, "це рел").as_deref(),
+        Some("із"),
+        "a learned Ukrainian word outside the lists completes in a Ukrainian line"
     );
 }
 
