@@ -53,6 +53,7 @@ type Loading = Shared<Task<Result<TrackedModel, String>>>;
 struct ModelTracker {
     held: Mutex<usize>,
     empty_waiters: Mutex<Vec<Waker>>,
+    stop_waker: Mutex<Option<Waker>>,
     stopping: AtomicBool,
 }
 
@@ -61,6 +62,7 @@ impl ModelTracker {
         Arc::new(Self {
             held: Mutex::new(0),
             empty_waiters: Mutex::new(Vec::new()),
+            stop_waker: Mutex::new(None),
             stopping: AtomicBool::new(false),
         })
     }
@@ -76,6 +78,25 @@ impl ModelTracker {
 
     fn request_stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
+        if let Some(waker) = self.stop_waker.lock().take() {
+            waker.wake();
+        }
+    }
+
+    async fn wait_stop(self: &Arc<Self>) {
+        let tracker = self.clone();
+        futures::future::poll_fn(move |cx| {
+            if tracker.stopping() {
+                return Poll::Ready(());
+            }
+            *tracker.stop_waker.lock() = Some(cx.waker().clone());
+            if tracker.stopping() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
     }
 
     fn stopping(&self) -> bool {
@@ -808,6 +829,26 @@ async fn recognize_live(
     Ok(LiveOutcome { text, cut })
 }
 
+enum StoppedOr<T> {
+    Value(T),
+    Stopped,
+}
+
+async fn until_stopping<T>(
+    models: &Arc<ModelTracker>,
+    future: impl Future<Output = T>,
+) -> StoppedOr<T> {
+    use futures::future::Either;
+
+    match futures::future::select(future.boxed(), models.wait_stop().boxed()).await {
+        Either::Left((value, _)) => StoppedOr::Value(value),
+        Either::Right(((), pending)) => {
+            drop(pending);
+            StoppedOr::Stopped
+        }
+    }
+}
+
 async fn recognize_model_rate(
     loading: Loading,
     samples: Vec<f32>,
@@ -818,17 +859,22 @@ async fn recognize_model_rate(
     if models.stopping() {
         return Err(VoiceError::NothingRecognized);
     }
-    let model = loading.await.map_err(VoiceError::Model)?;
+    let model = match until_stopping(&models, loading).await {
+        StoppedOr::Value(model) => model.map_err(VoiceError::Model)?,
+        StoppedOr::Stopped => return Err(VoiceError::NothingRecognized),
+    };
     let mut texts = Vec::new();
     for piece in split_at_pauses(samples) {
         if models.stopping() {
             return Err(VoiceError::NothingRecognized);
         }
-        let text = model
-            .model()
-            .transcribe(piece)
-            .await
-            .map_err(|error| VoiceError::Model(format!("{error:#}")))?;
+        let transcribed = model.model().transcribe(piece);
+        let text = match until_stopping(&models, transcribed).await {
+            StoppedOr::Value(text) => {
+                text.map_err(|error| VoiceError::Model(format!("{error:#}")))?
+            }
+            StoppedOr::Stopped => return Err(VoiceError::NothingRecognized),
+        };
         texts.push(text);
     }
     texts.retain(|text| !text.is_empty());

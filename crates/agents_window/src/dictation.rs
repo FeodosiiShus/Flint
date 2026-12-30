@@ -312,6 +312,7 @@ fn insert(editor: &mut Editor, text: &str, window: &mut Window, cx: &mut Context
     let display = editor.display_snapshot(cx);
     let selection = editor.selections.newest::<MultiBufferOffset>(&display);
     let inserted = spaced(editor, selection.start, selection.end, text, cx);
+    editor.finalize_last_transaction(cx);
     editor.insert(&inserted, window, cx);
 }
 
@@ -327,6 +328,7 @@ fn insert_at_anchor(
     editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
         selections.select_ranges([at..at])
     });
+    editor.finalize_last_transaction(cx);
     editor.insert(&inserted, window, cx);
 }
 

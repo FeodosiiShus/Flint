@@ -38,10 +38,17 @@ fn mean_square(samples: &[f32]) -> f32 {
 pub(crate) fn fix_cut(samples: &[f32]) -> Option<usize> {
     let pause = (samples.len() > UNFIXED_TAIL + PAUSE).then(|| {
         let latest = samples.len() - UNFIXED_TAIL - PAUSE;
-        (MODEL_RATE as usize..=latest)
+        let quiet = |start: usize| mean_square(&samples[start..start + PAUSE]) < QUIET_MEAN_SQUARE;
+        let first = (MODEL_RATE as usize..=latest)
             .step_by(PAUSE / 2)
-            .find(|&start| mean_square(&samples[start..start + PAUSE]) < QUIET_MEAN_SQUARE)
-            .map(|start| start + PAUSE)
+            .find(|&start| quiet(start))?;
+        let mut cut = first + PAUSE;
+        let mut start = first + PAUSE / 2;
+        while start <= latest && quiet(start) {
+            cut = start + PAUSE;
+            start += PAUSE / 2;
+        }
+        Some(cut)
     });
     let pause = pause.flatten();
     if pause.is_some() {
