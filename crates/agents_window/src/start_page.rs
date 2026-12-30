@@ -346,6 +346,11 @@ impl AgentsWindow {
                 None => "Local".into(),
             },
             CheckoutMode::NewWorktree => "New worktree".into(),
+            CheckoutMode::BranchWorktree => self
+                .selected_branch_worktree
+                .as_ref()
+                .map(|request| format!("New worktree · {}", request.branch_name()).into())
+                .unwrap_or_else(|| "New worktree".into()),
             CheckoutMode::ExistingWorktree => self
                 .selected_worktree
                 .as_ref()
@@ -355,8 +360,18 @@ impl AgentsWindow {
                         .iter()
                         .find(|worktree| &worktree.path == path)
                 })
-                .and_then(|worktree| worktree.branch.clone())
-                .map(SharedString::from)
+                .map(|worktree| match &worktree.branch {
+                    Some(branch) => SharedString::from(branch.clone()),
+                    None => {
+                        let folder = worktree
+                            .path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "worktree".to_string());
+                        let short_sha: String = worktree.sha.chars().take(7).collect();
+                        format!("{folder} · detached {short_sha}").into()
+                    }
+                })
                 .unwrap_or_else(|| "Worktree".into()),
         }
     }
@@ -366,7 +381,9 @@ impl AgentsWindow {
         let mode = self.checkout_mode;
         let icon = match mode {
             CheckoutMode::Local => IconName::GitBranch,
-            CheckoutMode::NewWorktree | CheckoutMode::ExistingWorktree => IconName::GitWorktree,
+            CheckoutMode::NewWorktree
+            | CheckoutMode::ExistingWorktree
+            | CheckoutMode::BranchWorktree => IconName::GitWorktree,
         };
         let open = self.checkout_menu.is_deployed();
         let hovered = self.checkout_chip_hovered;
@@ -375,21 +392,7 @@ impl AgentsWindow {
         } else {
             Color::Placeholder
         };
-        let worktrees = self
-            .checkouts
-            .worktrees
-            .iter()
-            .filter(|worktree| {
-                !self.checkouts.is_current(worktree)
-                    && self
-                        .selected_folder
-                        .as_ref()
-                        .is_none_or(|folder| !folder.starts_with(&worktree.path))
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        let selected_worktree = self.selected_worktree.clone();
-        let this = cx.weak_entity();
+        let builder = Self::checkout_menu_builder(cx.weak_entity());
         // The label is cut short when the row has no room for it.
         let tooltip = format!("Where the agent works: {label}");
         let chip = PopoverMenu::new("agent-checkout-menu")
@@ -429,66 +432,7 @@ impl AgentsWindow {
                     ),
                 Tooltip::text(tooltip),
             )
-            .menu(move |window, cx| {
-                let this = this.clone();
-                let worktrees = worktrees.clone();
-                let selected_worktree = selected_worktree.clone();
-                Some(ContextMenu::build(window, cx, move |menu, _, _| {
-                    let choice = |mode: CheckoutMode, worktree: Option<PathBuf>| {
-                        let this = this.clone();
-                        move |window: &mut Window, cx: &mut App| {
-                            let worktree = worktree.clone();
-                            this.update(cx, |this, cx| {
-                                this.set_checkout_mode(mode, worktree, window, cx)
-                            })
-                            .ok();
-                        }
-                    };
-                    let mut menu = menu
-                        .toggleable_entry(
-                            "Work in the folder",
-                            mode == CheckoutMode::Local,
-                            IconPosition::Start,
-                            None,
-                            choice(CheckoutMode::Local, None),
-                        )
-                        .toggleable_entry(
-                            "New worktree",
-                            mode == CheckoutMode::NewWorktree,
-                            IconPosition::Start,
-                            None,
-                            choice(CheckoutMode::NewWorktree, None),
-                        );
-                    if !worktrees.is_empty() {
-                        menu = menu.header("Existing worktrees");
-                        for worktree in worktrees {
-                            let is_selected = mode == CheckoutMode::ExistingWorktree
-                                && selected_worktree.as_ref() == Some(&worktree.path);
-                            let name: SharedString = worktree
-                                .branch
-                                .clone()
-                                .unwrap_or_else(|| "detached".into())
-                                .into();
-                            let place: SharedString = worktree
-                                .path
-                                .compact()
-                                .to_string_lossy()
-                                .into_owned()
-                                .into();
-                            menu = menu.item(
-                                ContextMenuEntry::new(name)
-                                    .detail(place)
-                                    .toggleable(IconPosition::Start, is_selected)
-                                    .handler(choice(
-                                        CheckoutMode::ExistingWorktree,
-                                        Some(worktree.path),
-                                    )),
-                            );
-                        }
-                    }
-                    menu
-                }))
-            });
+            .menu(move |window, cx| builder(window, cx));
         div()
             .id("agent-checkout-chip")
             .debug_selector(|| "agent-checkout".into())
@@ -787,6 +731,8 @@ impl AgentsWindow {
     }
 }
 
+pub(crate) mod checkout_picker;
+pub(crate) mod checkout_rows;
 pub(crate) mod placement;
 mod worktree_form;
 

@@ -7,7 +7,7 @@ use super::{AgentsTest, Fixture, git};
 
 async fn open_new_worktree_through_the_menu(test: &mut AgentsTest) -> Entity<NewWorktreeForm> {
     test.click("agent-checkout");
-    test.click("MENU_ITEM-New worktree");
+    test.click("checkout-new-worktree");
     test.wait("the branches are loaded", |this, cx| {
         this.worktree_form
             .as_ref()

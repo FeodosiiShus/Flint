@@ -104,7 +104,7 @@ impl StartPrompt {
         let project = agents_window.selected_folder.clone();
         let root = match agents_window.checkout_mode {
             CheckoutMode::ExistingWorktree => agents_window.selected_worktree.clone(),
-            CheckoutMode::Local | CheckoutMode::NewWorktree => None,
+            CheckoutMode::Local | CheckoutMode::NewWorktree | CheckoutMode::BranchWorktree => None,
         }
         .or_else(|| project.clone());
         if self.harness == harness && self.project == project && self.root == root {

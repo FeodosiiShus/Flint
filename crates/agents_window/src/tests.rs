@@ -7675,11 +7675,11 @@ pub(crate) mod shell {
                 .read_with(&window.cx, |this, _| this.checkout_mode)
         };
         window.click("agent-checkout");
-        window.click("MENU_ITEM-New worktree");
+        window.click("checkout-new-worktree");
         assert_eq!(mode(&window), CheckoutMode::NewWorktree);
         assert!(window.bounds("agent-new-worktree").is_some());
         window.click("agent-checkout");
-        window.click("MENU_ITEM-Work in the folder");
+        window.click("checkout-local");
         assert_eq!(mode(&window), CheckoutMode::Local);
         assert!(window.bounds("agent-new-worktree").is_none());
     }
@@ -7771,17 +7771,17 @@ pub(crate) mod shell {
         window.draw();
         window.click("agent-checkout");
         window.draw();
-        let items = window.cx.debug_bounds_with_prefix("MENU_ITEM-");
+        let items = window.cx.debug_bounds_with_prefix("checkout-branch-");
         let labels = items
             .iter()
             .map(|(label, _)| label.as_str().to_string())
             .collect::<Vec<_>>();
         assert!(
-            labels.iter().any(|label| label == "MENU_ITEM-topic"),
+            labels.iter().any(|label| label == "checkout-branch-topic"),
             "the other worktree is listed: {labels:?}"
         );
         assert!(
-            !labels.iter().any(|label| label == "MENU_ITEM-main"),
+            !labels.iter().any(|label| label == "checkout-branch-main"),
             "the folder itself is not listed as an existing worktree: {labels:?}"
         );
     }
