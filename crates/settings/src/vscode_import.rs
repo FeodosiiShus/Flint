@@ -929,6 +929,7 @@ impl VsCodeSettings {
         WorkspaceSettingsContent {
             agents_window_notifications: None,
             agents_window_predictive_typing: None,
+            agents_window_link_preview: None,
             active_pane_modifiers: self.active_pane_modifiers(),
             accessible_mode: None,
             text_rendering_mode: None,

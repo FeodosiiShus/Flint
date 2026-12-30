@@ -17,6 +17,8 @@ use url::Url;
 use util::{ResultExt as _, paths::PathWithPosition};
 use workspace::{AppState, OpenResult, system_open};
 
+pub(crate) mod preview;
+
 use super::timeline::Timeline;
 use crate::open_in_editor;
 

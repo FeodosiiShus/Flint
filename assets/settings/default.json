@@ -360,6 +360,9 @@
   "agents_window_notifications": true,
   // Whether the prompt fields of the Agents window offer the next words while you type.
   "agents_window_predictive_typing": true,
+  // Whether the menu of a web link in a conversation shows where it leads. The page is fetched
+  // when you click the link.
+  "agents_window_link_preview": true,
   // Whether the cursor blinks in the editor.
   "cursor_blink": true,
   // Cursor shape for the default editor.
