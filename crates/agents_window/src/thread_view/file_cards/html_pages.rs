@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context as _, Result, ensure};
 use fs::Fs;
-use gpui::{AnyElement, App, ElementId, PromptLevel, SharedString, TaskExt as _, Window};
+use gpui::{AnyElement, App, ElementId, PromptLevel, SharedString, Window};
 use html_view::Page;
 use markdown::MarkdownElement;
 use ui::{ContextMenu, IconButton, Tooltip, prelude::*};
@@ -19,7 +19,7 @@ const LARGEST_FILE: u64 = 8 * 1024 * 1024;
 const FAILED: &str = "Could not open the page";
 
 /// Gives the code blocks of `element` that are pages a button that opens them.
-pub(super) fn with_page_buttons(element: MarkdownElement) -> MarkdownElement {
+pub(in crate::thread_view) fn with_page_buttons(element: MarkdownElement) -> MarkdownElement {
     element.code_block_button(button)
 }
 
