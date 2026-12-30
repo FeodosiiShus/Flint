@@ -622,3 +622,17 @@ async fn a_picture_an_answer_only_names_has_its_place_when_it_is_jumped_to(
     cx.run_until_parked();
     assert!(is_read(Path::new("/code/app/tall.png"), cx));
 }
+
+#[gpui::test]
+async fn a_picture_inside_an_answer_is_not_shown_again_below_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let dot = base64::Engine::encode(&base64::prelude::BASE64_STANDARD, png());
+    let text =
+        format!("![Dot](data:image/png;base64,{dot})\n\n![Broken](data:image/png;base64,no)");
+    send(&launcher, says(json!({"type": "text", "text": text})), cx);
+
+    assert_bounds(cx, "timeline-row-content-0");
+    assert!(!has_bounds(cx, "answer-0-file-0"));
+}
