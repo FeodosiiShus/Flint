@@ -515,13 +515,22 @@ async fn the_running_step_shows_its_words(cx: &mut TestAppContext) {
     launcher.agent().update(
         "session-1",
         json!({"sessionUpdate": "tool_call", "toolCallId": "run-1",
-            "title": "cargo check", "kind": "execute", "status": "in_progress",
+            "title": "cargo check", "kind": "execute", "status": "pending",
             "rawInput": {"command": "cargo check"}}),
     );
     cx.run_until_parked();
     draw(cx);
 
+    // Claude Code says only after a while that a command runs.
     assert_bounds(cx, "thread-tool-header-1");
+    assert_bounds(cx, "thread-live-step");
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "run-1",
+            "status": "in_progress"}),
+    );
+    cx.run_until_parked();
+    draw(cx);
     assert_bounds(cx, "thread-live-step");
     view.read_with(cx, |view, cx| {
         let thread = view.thread.read(cx);
@@ -559,12 +568,12 @@ async fn a_running_command_stays_live_while_another_call_waits_for_approval(
             _ => {}
         }
     }));
-    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     cx.simulate_input("go");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     push_entries(
-        &_view,
+        &view,
         cx,
         vec![command_tool("cmd-1", ToolCallStatus::InProgress)],
     );

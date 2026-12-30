@@ -416,42 +416,32 @@ fn a_denied_edit_next_to_a_pending_one_still_waits_for_the_pending_one() {
 
 #[test]
 fn a_command_running_in_the_background_is_not_said_to_wait() {
-    let mut running = tool_with(
-        "background",
-        ToolKind::Execute,
-        ToolCallStatus::InProgress,
-        &[],
-        &[],
-        None,
-        Some(serde_json::json!({"command": "cargo check"})),
-        None,
-    );
-    if let ThreadEntry::Tool(tool) = &mut running {
-        tool.background = true;
-    }
-    let single = lines(std::slice::from_ref(&running), 0..1);
-    assert_eq!(single.text.as_ref(), "Ran `cargo check`");
+    // Claude Code can leave the command pending when its turn ends.
+    for status in [ToolCallStatus::Pending, ToolCallStatus::InProgress] {
+        let mut running = tool_with(
+            "background",
+            ToolKind::Execute,
+            status,
+            &[],
+            &[],
+            None,
+            Some(serde_json::json!({"command": "cargo check"})),
+            None,
+        );
+        if let ThreadEntry::Tool(tool) = &mut running {
+            tool.background = true;
+        }
+        let single = lines(std::slice::from_ref(&running), 0..1);
+        assert_eq!(single.text.as_ref(), "Ran `cargo check`");
 
-    let mut group_running = tool(
-        "background",
-        ToolKind::Execute,
-        ToolCallStatus::InProgress,
-        &[],
-        &[],
-    );
-    if let ThreadEntry::Tool(tool) = &mut group_running {
-        tool.background = true;
-    }
-    let entries = vec![
-        group_running,
-        tool(
+        let done = tool(
             "done",
             ToolKind::Execute,
             ToolCallStatus::Completed,
             &[],
             &[],
-        ),
-    ];
-    let line = lines(&entries, 0..entries.len());
-    assert_eq!(line.text.as_ref(), "Ran 2 commands, 1 in the background");
+        );
+        let line = lines(&[running, done], 0..2);
+        assert_eq!(line.text.as_ref(), "Ran 2 commands, 1 in the background");
+    }
 }

@@ -7,7 +7,7 @@ use std::{
 
 use super::format::{KnownCounts, format_duration, relative_path, sum_of_counts};
 use crate::thread::{
-    NoticeKind, ThreadEntry, ToolEntry, ToolFailure,
+    NoticeKind, ThreadEntry, ThreadStatus, ToolEntry, ToolFailure,
     command_summary::{first_line, named_command, named_title},
 };
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
@@ -120,9 +120,24 @@ pub(super) fn runs_of(entries: &[ThreadEntry], waited_tools: &HashSet<SharedStri
     runs
 }
 
-pub(super) fn is_running(entry: &ThreadEntry) -> bool {
+/// Says which steps run now, or `None` if nothing runs in this state.
+///
+/// Claude Code calls a step pending until it has run for a while or ends. Only while a question
+/// waits for an answer does a pending step wait too.
+pub(super) fn running_steps(status: &ThreadStatus) -> Option<fn(&ThreadEntry) -> bool> {
+    match status {
+        ThreadStatus::Working { .. } => Some(is_unfinished),
+        ThreadStatus::NeedsApproval => Some(is_reported_as_running),
+        ThreadStatus::Starting
+        | ThreadStatus::Idle
+        | ThreadStatus::Failed(_)
+        | ThreadStatus::Closed(_) => None,
+    }
+}
+
+fn is_unfinished(entry: &ThreadEntry) -> bool {
     match entry {
-        ThreadEntry::Tool(tool) => tool.status == ToolCallStatus::InProgress && !tool.background,
+        ThreadEntry::Tool(tool) => has_not_finished(tool),
         ThreadEntry::Thought { duration: None, .. } => true,
         ThreadEntry::Thought { .. }
         | ThreadEntry::User { .. }
@@ -133,11 +148,18 @@ pub(super) fn is_running(entry: &ThreadEntry) -> bool {
     }
 }
 
-// Not run yet: its change exists only as a proposal, so it has no counts and is not done.
-// A tool running in the background has started, so it is not waiting.
-fn has_not_run(tool: &ToolEntry) -> bool {
-    tool.status == ToolCallStatus::Pending
-        || (tool.status == ToolCallStatus::InProgress && !tool.background)
+fn is_reported_as_running(entry: &ThreadEntry) -> bool {
+    let is_pending =
+        matches!(entry, ThreadEntry::Tool(tool) if tool.status == ToolCallStatus::Pending);
+    !is_pending && is_unfinished(entry)
+}
+
+// A step in the background has started and is told like a finished one.
+fn has_not_finished(tool: &ToolEntry) -> bool {
+    matches!(
+        tool.status,
+        ToolCallStatus::Pending | ToolCallStatus::InProgress
+    ) && !tool.background
 }
 
 pub(super) fn live_words(entry: &ThreadEntry) -> Option<SharedString> {
@@ -240,19 +262,19 @@ fn edit_text(
         .collect::<Vec<_>>();
     // Calls the user denied changed nothing. They are named only when there is nothing else.
     let all_not_allowed = tools.iter().all(|tool| is_not_allowed(tool));
-    let mut all_not_run = !tools.is_empty() && tools.iter().all(|tool| has_not_run(tool));
-    if !all_not_allowed && !all_not_run {
+    let mut all_waiting = !tools.is_empty() && tools.iter().all(|tool| has_not_finished(tool));
+    if !all_not_allowed && !all_waiting {
         let ran = tools
             .iter()
-            .filter(|tool| !is_not_allowed(tool) && !has_not_run(tool))
+            .filter(|tool| !is_not_allowed(tool) && !has_not_finished(tool))
             .count();
         if ran > 0 {
-            tools.retain(|tool| !is_not_allowed(tool) && !has_not_run(tool));
+            tools.retain(|tool| !is_not_allowed(tool) && !has_not_finished(tool));
         } else {
             // Nothing has run: the denied calls stay only in the ", N denied" note,
             // and the line waits for the calls that are still to come.
-            all_not_run = true;
-            tools.retain(|tool| has_not_run(tool));
+            all_waiting = true;
+            tools.retain(|tool| has_not_finished(tool));
         }
     }
     let mut files: Vec<PathBuf> = Vec::new();
@@ -268,7 +290,7 @@ fn edit_text(
             }
         }
     }
-    let counts = (!all_not_allowed && !all_not_run)
+    let counts = (!all_not_allowed && !all_waiting)
         .then(|| {
             sum_of_counts(
                 tools
@@ -280,7 +302,7 @@ fn edit_text(
     let all_delete = !tools.is_empty() && tools.iter().all(|tool| tool.kind == ToolKind::Delete);
     let all_move = !tools.is_empty() && tools.iter().all(|tool| tool.kind == ToolKind::Move);
     let all_edit = !tools.is_empty() && tools.iter().all(|tool| tool.kind == ToolKind::Edit);
-    let verb = match (all_not_allowed, all_not_run, all_delete, all_move, all_edit) {
+    let verb = match (all_not_allowed, all_waiting, all_delete, all_move, all_edit) {
         (_, true, true, _, _) => "Waiting to delete",
         (_, true, false, true, _) => "Waiting to move",
         (_, true, false, false, true) => "Waiting to edit",
@@ -441,7 +463,7 @@ enum ToolWords {
 fn tool_words(tool: &ToolEntry) -> ToolWords {
     if is_not_allowed(tool) {
         ToolWords::Denied
-    } else if has_not_run(tool) {
+    } else if has_not_finished(tool) {
         ToolWords::Waiting
     } else {
         ToolWords::Finished

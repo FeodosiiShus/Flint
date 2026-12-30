@@ -117,19 +117,14 @@ impl Timeline {
 
     fn live_line(&self, rows: &Range<usize>, cx: &App) -> Option<(SharedString, Duration)> {
         let thread = self.thread.read(cx);
-        if !matches!(
-            thread.status,
-            ThreadStatus::Working { .. } | ThreadStatus::NeedsApproval
-        ) {
-            return None;
-        }
+        let is_running = steps::running_steps(&thread.status)?;
         let entries = thread.shown_entries();
         // A step that ends before an earlier one does not finish the line.
         let last = entries
             .get(rows.clone())?
             .iter()
             .rev()
-            .find(|entry| steps::is_running(entry))?;
+            .find(|entry| is_running(entry))?;
         // What an earlier turn left open does not run any more.
         if entries
             .get(rows.end..)?

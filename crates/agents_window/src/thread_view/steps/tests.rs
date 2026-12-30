@@ -461,45 +461,76 @@ fn edit_verbs_follow_the_kinds_of_all_steps() {
 }
 
 #[test]
-fn the_live_step_is_the_last_running_tool_or_thought() {
-    let pending = tool(
-        "pending",
-        ToolKind::Execute,
-        ToolCallStatus::Pending,
-        &[],
-        &[],
-        None,
-    );
-    assert!(!is_running(&pending));
-    assert_eq!(live_words(&pending).as_deref(), Some("pending"));
-    let command = tool(
-        "$ cargo check",
-        ToolKind::Execute,
-        ToolCallStatus::InProgress,
-        &[],
-        &[],
-        None,
-    );
-    assert!(is_running(&command));
-    assert_eq!(live_words(&command).as_deref(), Some("Running cargo check"));
-    let mut background = tool(
-        "$ cargo check",
-        ToolKind::Execute,
-        ToolCallStatus::InProgress,
-        &[],
-        &[],
-        None,
-    );
-    if let ThreadEntry::Tool(tool) = &mut background {
-        tool.background = true;
-    }
-    assert!(!is_running(&background));
-    let running = ThreadEntry::Thought {
+fn a_step_runs_until_it_ends_and_waits_behind_a_question_unless_the_agent_says_it_runs() {
+    let working = ThreadStatus::Working {
+        since: std::time::Instant::now(),
+    };
+    let step = |status, background| {
+        let mut step = tool("$ cargo check", ToolKind::Execute, status, &[], &[], None);
+        if let ThreadEntry::Tool(tool) = &mut step {
+            tool.background = background;
+        }
+        step
+    };
+    let thinking = ThreadEntry::Thought {
         text: "wait".into(),
         started: std::time::Instant::now(),
         duration: None,
     };
-    assert!(is_running(&running));
-    assert_eq!(live_words(&running).as_deref(), Some("Thinking"));
-    assert!(!is_running(&thought(1)));
+    // Whether the step runs while the agent works, and while a question waits.
+    for (name, entry, while_working, while_asking) in [
+        ("pending", step(ToolCallStatus::Pending, false), true, false),
+        (
+            "running",
+            step(ToolCallStatus::InProgress, false),
+            true,
+            true,
+        ),
+        (
+            "in the background",
+            step(ToolCallStatus::InProgress, true),
+            false,
+            false,
+        ),
+        (
+            "completed",
+            step(ToolCallStatus::Completed, false),
+            false,
+            false,
+        ),
+        ("thinking", thinking, true, true),
+        ("thought", thought(1), false, false),
+    ] {
+        let runs = |status: &ThreadStatus| {
+            running_steps(status).is_some_and(|is_running| is_running(&entry))
+        };
+        assert_eq!(runs(&working), while_working, "{name}");
+        assert_eq!(runs(&ThreadStatus::NeedsApproval), while_asking, "{name}");
+        assert!(!runs(&ThreadStatus::Idle), "{name}");
+    }
+}
+
+#[test]
+fn the_live_words_name_the_command_or_the_tool() {
+    let command = |title| {
+        tool(
+            title,
+            ToolKind::Execute,
+            ToolCallStatus::InProgress,
+            &[],
+            &[],
+            None,
+        )
+    };
+    assert_eq!(
+        live_words(&command("$ cargo check")).as_deref(),
+        Some("Running cargo check")
+    );
+    assert_eq!(live_words(&command("checks")).as_deref(), Some("checks"));
+    let thinking = ThreadEntry::Thought {
+        text: "wait".into(),
+        started: std::time::Instant::now(),
+        duration: None,
+    };
+    assert_eq!(live_words(&thinking).as_deref(), Some("Thinking"));
 }

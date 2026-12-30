@@ -1157,17 +1157,15 @@ impl Timeline {
                 .shown_entries()
                 .iter()
                 .any(|entry| matches!(entry, ThreadEntry::Thought { duration: None, .. }))
-            || (matches!(
-                thread.status,
-                ThreadStatus::Working { .. } | ThreadStatus::NeedsApproval
-            )
-                // The same steps as `live_line` shows as running.
-                && thread
+            // The same steps as `live_line` shows as running.
+            || steps::running_steps(&thread.status).is_some_and(|is_running| {
+                thread
                     .shown_entries()
                     .iter()
                     .rev()
                     .take_while(|entry| !matches!(entry, ThreadEntry::User { .. }))
-                    .any(steps::is_running))
+                    .any(is_running)
+            })
             || self.opened_subagent_is_running(cx);
         if has_clock {
             cx.notify();
