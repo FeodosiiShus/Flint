@@ -1,6 +1,28 @@
-use super::{LineLayout, WrapBoundary};
-use crate::{LineWrapper, Pixels, px};
+use super::{LineLayout, WrapBoundary, WrappedLineLayout};
+use crate::{LineWrapper, Pixels, TextStyle, WhiteSpace, WrappedLine, px};
 use smallvec::SmallVec;
+use std::sync::Arc;
+
+impl WrappedLine {
+    /// Wraps the line again for text styled with [`WhiteSpace::KeepTokens`]. Shaped lines are
+    /// cached for every kind of text, so this kind is wrapped on top of the cache.
+    pub(crate) fn keep_tokens_whole(&mut self, style: &TextStyle) {
+        let Some(wrap_width) = self.layout.wrap_width else {
+            return;
+        };
+        if style.white_space != WhiteSpace::KeepTokens || style.line_clamp.is_some() {
+            return;
+        }
+        let unwrapped_layout = self.layout.unwrapped_layout.clone();
+        let wrap_boundaries =
+            unwrapped_layout.compute_wrap_boundaries(&self.text, wrap_width, None, true);
+        self.layout = Arc::new(WrappedLineLayout {
+            unwrapped_layout,
+            wrap_boundaries,
+            wrap_width: Some(wrap_width),
+        });
+    }
+}
 
 /// A stretch of text without spaces, such as a word, a link or a path.
 struct Token {
@@ -54,6 +76,7 @@ impl LineLayout {
         text: &str,
         wrap_width: Pixels,
         max_lines: Option<usize>,
+        keep_tokens: bool,
     ) -> SmallVec<[WrapBoundary; 1]> {
         let mut boundaries = SmallVec::new();
         let mut first_non_whitespace_ix = None;
@@ -91,8 +114,9 @@ impl LineLayout {
             }
 
             let index = self.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index;
-            let starts_token =
-                !separates_tokens(ch) && (index == 0 || follows_separator(text, index));
+            let starts_token = keep_tokens
+                && !separates_tokens(ch)
+                && (index == 0 || follows_separator(text, index));
             if starts_token {
                 token = Some(Token {
                     boundary,
@@ -100,7 +124,7 @@ impl LineLayout {
                     end: token_end(text, index),
                 });
             }
-            let in_token = !starts_token && !separates_tokens(ch);
+            let in_token = keep_tokens && !starts_token && !separates_tokens(ch);
 
             // Here is very similar to `LineWrapper::wrap_line` to determine text wrapping,
             // but there are some differences, so we have to duplicate the code here.
@@ -195,7 +219,7 @@ mod tests {
             let mut starts = vec![0];
             starts.extend(
                 layout
-                    .compute_wrap_boundaries(text, px(10. * characters_per_line as f32), None)
+                    .compute_wrap_boundaries(text, px(10. * characters_per_line as f32), None, true)
                     .iter()
                     .map(|boundary| layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index),
             );
@@ -240,6 +264,9 @@ mod tests {
             8,
             &["a/bbbb?", "cccc&", "dddd-", "eeee"],
         );
+        let text = "see https://example.com/a";
+        let plain = layout(text).compute_wrap_boundaries(text, px(220.), None, false);
+        assert_eq!(plain.first().map(|boundary| boundary.glyph_ix), Some(11));
         assert_lines("one two three", 8, &["one two ", "three"]);
         assert_lines("hello你好世界", 7, &["hello你好", "世界"]);
     }

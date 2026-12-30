@@ -6,7 +6,8 @@ mod field_code;
 use editor::{Editor, EditorElement, EditorStyle};
 use gpui::{
     AbsoluteLength, App, CornersRefinement, DefiniteLength, Entity, Font, FontWeight, Hsla, Length,
-    Pixels, Styled, TextStyle, TextStyleRefinement, UnderlineStyle, Window, point, px, relative,
+    Pixels, Styled, TextStyle, TextStyleRefinement, UnderlineStyle, WhiteSpace, Window, point, px,
+    relative,
 };
 use markdown::{
     BlockQuoteKindColors, CodeBlockFold, CodeBlockPadding, CodeBlockRenderer, CopyButtonVisibility,
@@ -269,6 +270,7 @@ pub(crate) fn markdown_style(body: AgentText, window: &Window, cx: &App) -> Mark
     style.table_columns_min_size = true;
     style.table_min_wrap_width = Some(TABLE_MIN_WRAP_WIDTH);
     style.table_fit_columns = TABLE_FIT_COLUMNS;
+    style.container_style.text.white_space = Some(WhiteSpace::KeepTokens);
     style.table_cell_padding = point(px(0.), TABLE_CELL_VERTICAL_PADDING);
     style.table_outline_width = px(0.);
     style.table_cell_borders = false;
