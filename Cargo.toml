@@ -822,6 +822,35 @@ codegen-units = 1
 
 [profile.release.package]
 zed = { codegen-units = 16 }
+# Size before speed for Mermaid: a diagram still takes a few milliseconds.
+dugong = { opt-level = "z" }
+dugong-graphlib = { opt-level = "z" }
+manatee = { opt-level = "z" }
+merman = { opt-level = "z" }
+merman-analysis = { opt-level = "z" }
+merman-ascii = { opt-level = "z" }
+merman-ascii-core = { opt-level = "z" }
+merman-ascii-graph = { opt-level = "z" }
+merman-ascii-sequence = { opt-level = "z" }
+merman-ascii-structured = { opt-level = "z" }
+merman-core = { opt-level = "z" }
+merman-core-flow = { opt-level = "z" }
+merman-core-graph = { opt-level = "z" }
+merman-core-preprocess = { opt-level = "z" }
+merman-core-sequence = { opt-level = "z" }
+merman-core-structured = { opt-level = "z" }
+merman-editor-core = { opt-level = "z" }
+merman-markup = { opt-level = "z" }
+merman-model = { opt-level = "z" }
+merman-render = { opt-level = "z" }
+merman-render-charts = { opt-level = "z" }
+merman-render-core = { opt-level = "z" }
+merman-render-flow = { opt-level = "z" }
+merman-render-graph = { opt-level = "z" }
+merman-render-sequence = { opt-level = "z" }
+merman-render-structured = { opt-level = "z" }
+merman-theme-contract = { opt-level = "z" }
+merman-unicode-linebreak = { opt-level = "z" }
 
 [profile.release-fast]
 inherits = "release"

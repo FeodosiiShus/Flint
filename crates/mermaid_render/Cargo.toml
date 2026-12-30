@@ -16,7 +16,20 @@ doctest = false
 anyhow.workspace = true
 gpui.workspace = true
 merman = { workspace = true, features = [
-    "all-diagrams",
+    # A type that is left out shows as code. Each one adds to the size of the app.
+    "diagram-class",
+    "diagram-er",
+    "diagram-flowchart",
+    "diagram-gantt",
+    "diagram-git-graph",
+    "diagram-journey",
+    "diagram-mindmap",
+    "diagram-pie",
+    "diagram-quadrant-chart",
+    "diagram-sequence",
+    "diagram-state",
+    "diagram-timeline",
+    "diagram-xychart",
     "layout-cytoscape",
     "layout-dagre",
     "parity-svg",
