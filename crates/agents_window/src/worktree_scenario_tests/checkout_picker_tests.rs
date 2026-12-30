@@ -1,7 +1,7 @@
-use gpui::TestAppContext;
+use gpui::{Role, TestAppContext, Toggled};
 
 use super::{AgentsTest, Fixture, git};
-use crate::CheckoutMode;
+use crate::{CheckoutMode, StartSession};
 
 fn path_text(path: &std::path::Path) -> String {
     path.to_string_lossy().into_owned()
@@ -302,13 +302,14 @@ async fn a_typed_search_survives_a_ref_change_outside_flint(cx: &mut TestAppCont
     test.cx.simulate_input("review-two");
     wait_for_bounds(&mut test, "checkout-branch-review-two").await;
     git(&fixture.app, &["branch", "review-three"]);
-    for _ in 0..50 {
-        test.cx.run_until_parked();
-        test.cx
-            .executor()
-            .timer(std::time::Duration::from_millis(10))
-            .await;
-    }
+    test.wait("review-three has arrived", |this, _| {
+        this.checkouts
+            .branches
+            .iter()
+            .any(|branch| branch.name() == "review-three")
+    })
+    .await;
+    test.cx.run_until_parked();
     test.cx.simulate_keystrokes("enter");
     test.cx.run_until_parked();
     test.start().await;
@@ -393,4 +394,127 @@ async fn a_search_without_a_match_says_so_and_enter_chooses_nothing(cx: &mut Tes
     );
     let mode = test.view.read_with(&test.cx, |this, _| this.checkout_mode);
     assert_eq!(mode, CheckoutMode::Local);
+}
+
+fn checkbox_menu_items(test: &mut AgentsTest) -> Vec<(String, bool)> {
+    test.draw();
+    test.cx.update(|window, cx| {
+        window
+            .read_accessibility_tree(cx)
+            .into_iter()
+            .filter(|node| node.role() == Role::MenuItemCheckBox)
+            .map(|node| {
+                (
+                    node.label().unwrap_or_default().to_string(),
+                    node.toggled() == Some(Toggled::True),
+                )
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn the_checkout_menu_rows_are_checkbox_menu_items(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let worktree = fixture.root.join("trees/alpha-topic");
+    git(
+        &fixture.app,
+        &["worktree", "add", "-b", "topic", &path_text(&worktree)],
+    );
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+
+    open_checkout_menu(&mut test);
+    let rows = checkbox_menu_items(&mut test);
+    assert!(
+        rows.iter()
+            .any(|(label, checked)| label == "Work in the folder" && *checked),
+        "Work in the folder is the checked menu item: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|(label, checked)| label.starts_with("topic") && !checked),
+        "the branch is an unchecked menu item: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|(label, checked)| label == "New worktree" && !checked),
+        "New worktree is an unchecked menu item: {rows:?}"
+    );
+
+    test.click("checkout-branch-topic");
+    open_checkout_menu(&mut test);
+    let rows = checkbox_menu_items(&mut test);
+    assert!(
+        rows.iter()
+            .any(|(label, checked)| label.starts_with("topic") && *checked),
+        "the chosen branch is the checked menu item: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|(label, checked)| label == "Work in the folder" && !checked),
+        "Work in the folder is no longer checked: {rows:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_choice_changed_while_the_fetch_hangs_is_not_offered_the_local_branch(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    fixture.publish("alpha-topic");
+    fixture.publish("beta-topic");
+    fixture.fetch();
+    fixture.remote_behind_a_gate("exit 1");
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+
+    open_checkout_menu(&mut test);
+    test.cx.simulate_input("alpha-topic");
+    wait_for_bounds(&mut test, "checkout-branch-origin/alpha-topic").await;
+    test.click("checkout-branch-origin/alpha-topic");
+    test.cx.dispatch_action(StartSession);
+    test.wait("the fetch is running", |this, _| this.starting)
+        .await;
+
+    open_checkout_menu(&mut test);
+    test.cx.simulate_input("beta-topic");
+    wait_for_bounds(&mut test, "checkout-branch-origin/beta-topic").await;
+    test.click("checkout-branch-origin/beta-topic");
+    fixture.open_gate();
+    test.wait_until_started_or_refused().await;
+
+    let error = test.error().expect("the start is refused");
+    assert!(
+        error.contains("git fetch failed for origin/alpha-topic"),
+        "{error}"
+    );
+    assert!(
+        !test.offers_local_base(),
+        "the local branch of the branch that failed is not offered for the branch now chosen"
+    );
+}
+
+#[gpui::test]
+async fn the_fixed_choices_are_reached_with_the_arrow_keys(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    git(&fixture.app, &["branch", "plain-one"]);
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+
+    open_checkout_menu(&mut test);
+    test.cx.simulate_keystrokes("down");
+    test.cx.simulate_keystrokes("enter");
+    test.cx.run_until_parked();
+    assert!(
+        test.bounds("agent-new-worktree").is_some(),
+        "Down and Enter choose New worktree"
+    );
+
+    open_checkout_menu(&mut test);
+    test.cx.simulate_keystrokes("up");
+    test.cx.simulate_keystrokes("enter");
+    test.cx.run_until_parked();
+    test.draw();
+    assert!(
+        test.bounds("agent-new-worktree").is_none(),
+        "Up and Enter choose Work in the folder"
+    );
 }
