@@ -2754,7 +2754,10 @@ impl Element for MarkdownElement {
                                         == WrapButtonVisibility::AlwaysVisible;
                                 let use_hover = any_hover && !any_always;
                                 let own_button = self.code_block_button.as_ref().and_then(|own| {
-                                    own(range.start, &parsed_markdown.source()[range.clone()], cx)
+                                    let source = parsed_markdown.source();
+                                    // From the start of its line, with what a quote puts there.
+                                    let line = source[..range.start].rfind('\n');
+                                    own(range.start, &source[line.map_or(0, |end| end + 1)..], cx)
                                 });
 
                                 let button_row = h_flex()

@@ -5,10 +5,11 @@ use crate::{Page, sandbox};
 /// Elements that only the outermost part of a page starts with.
 const PAGE_ROOTS: [&str; 4] = ["html", "head", "body", "svg"];
 
-/// The page `block` holds, which is a code block as it stands in the Markdown, fences included.
-/// `None` while it is still being written and for code that is only a part of a page.
-pub fn page_in_block(block: &str) -> Option<Page> {
-    let (language, source) = fenced(block)?;
+/// The page of the code block that `markdown` starts with, at the beginning of the line of its
+/// opening fence. `None` while it is still being written and for code that is only a part of a
+/// page.
+pub fn page_in_block(markdown: &str) -> Option<Page> {
+    let (language, source) = fenced(markdown)?;
     let is_page = match language.as_str() {
         "html" | "htm" => is_html_page(&source),
         "svg" => first_tag(&source).is_some_and(|tag| tag == "svg"),
@@ -21,32 +22,36 @@ pub fn page_in_block(block: &str) -> Option<Page> {
 }
 
 /// The language and the code of a closed fenced block.
-fn fenced(block: &str) -> Option<(String, String)> {
-    let mut lines: Vec<&str> = block.trim_end().lines().collect();
-    let opening = *lines.first()?;
+fn fenced(markdown: &str) -> Option<(String, String)> {
+    let mut lines = markdown.lines();
+    let opening = lines.next()?;
     let fence_start = opening.find(['`', '~'])?;
     let (prefix, fence) = opening.split_at(fence_start);
     let marker = fence.chars().next()?;
     let length = fence.chars().take_while(|&next| next == marker).count();
-    if length < 3 || lines.len() < 2 {
+    if length < 3 {
         return None;
     }
     let is_quoted = prefix.contains('>');
-    let closing = unquoted(lines.pop()?, is_quoted).trim();
-    if closing.len() < length || closing.chars().any(|next| next != marker) {
-        return None;
-    }
     let language = fence[length..]
         .split_whitespace()
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let code: Vec<&str> = lines
-        .into_iter()
-        .skip(1)
-        .map(|line| unquoted(line, is_quoted))
-        .collect();
-    Some((language, code.join("\n")))
+    let mut code = Vec::new();
+    for line in lines {
+        // A quoted block ends with its quote.
+        if is_quoted && !line.trim_start().starts_with('>') {
+            return None;
+        }
+        let line = unquoted(line, is_quoted);
+        let closing = line.trim();
+        if closing.len() >= length && closing.chars().all(|next| next == marker) {
+            return Some((language, code.join("\n")));
+        }
+        code.push(line);
+    }
+    None
 }
 
 /// `line` without the marks of the quote it stands in.

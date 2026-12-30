@@ -200,14 +200,20 @@ pub fn a_link_asks_only_after_a_click() -> Result<()> {
     ensure!(opened.asked.borrow().iter().all(|asked| *asked == url));
     opened.page.window().close();
     // A press of the mouse as the system sends it, which is what the app sees.
-    let source =
-        format!("<!doctype html><a href=\"{url}\" style=\"position:fixed;inset:0\">docs</a>");
+    let source = format!(
+        "<!doctype html><a href=\"{url}\" style=\"position:fixed;inset:0\" \
+         onclick=\"document.body.dataset.clicked='yes'\">docs</a>"
+    );
     let opened = Opened::new(&source, Protections::ALL)?;
     opened.read("document.querySelector('a') ? 'there' : ''")?;
     pump(Duration::from_secs(1));
     click(opened.page.window(), (320., 240.))?;
     pump(Duration::from_millis(500));
-    ensure!(*opened.asked.borrow() == [url], "a real click did not ask");
+    let clicked = opened.read("document.body.dataset.clicked ?? 'no'")?;
+    ensure!(
+        *opened.asked.borrow() == [url],
+        "a real click did not ask; the page got it: {clicked}"
+    );
     ensure!(server.arrivals()?.is_empty(), "the link was loaded");
     Ok(())
 }

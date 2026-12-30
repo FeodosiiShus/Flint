@@ -10,7 +10,7 @@ use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType,
     NSPasteboard, NSWindow,
 };
-use objc2_foundation::{MainThreadMarker, NSPoint, NSString};
+use objc2_foundation::{MainThreadMarker, NSPoint, NSProcessInfo, NSString};
 
 mod attacks;
 mod server;
@@ -128,7 +128,7 @@ pub fn click(window: &NSWindow, at: (f64, f64)) -> Result<()> {
             kind,
             NSPoint::new(at.0, at.1),
             NSEventModifierFlags::empty(),
-            0.,
+            NSProcessInfo::processInfo().systemUptime(),
             window.windowNumber(),
             None,
             0,

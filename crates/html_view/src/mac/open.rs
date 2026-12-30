@@ -60,7 +60,7 @@ pub fn open(
     // SAFETY: a new window with a valid frame, made on the main thread.
     let window: Retained<Window> = unsafe {
         objc2::msg_send![
-            Window::alloc(mtm),
+            super(Window::alloc(mtm).set_ivars(Default::default())),
             initWithContentRect: frame,
             styleMask: style,
             backing: NSBackingStoreType::Buffered,

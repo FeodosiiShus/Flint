@@ -9,7 +9,6 @@ use std::{
 
 use objc2::{DefinedClass as _, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSWindow};
-use objc2_web_kit::WKWebView;
 
 mod delegate;
 mod open;
@@ -24,16 +23,24 @@ const ESCAPE_KEY: u16 = 53;
 const CLICK_PATIENCE: Duration = Duration::from_secs(1);
 
 define_class!(
-    // SAFETY: NSWindow allows subclasses, and this one adds no state and no Drop.
+    // SAFETY: NSWindow allows subclasses, and this one has no Drop.
     #[unsafe(super(NSWindow))]
     #[thread_kind = MainThreadOnly]
     #[name = "FlintPageWindow"]
+    #[ivars = Rc<Cell<Option<Instant>>>]
     pub struct Window;
 
     impl Window {
+        // Every press passes through here, which says when the user last pressed something.
         // Escape is taken before the page sees it, so that a page cannot keep the window open.
         #[unsafe(method(sendEvent:))]
         fn send_event(&self, event: &NSEvent) {
+            if matches!(
+                event.r#type(),
+                NSEventType::LeftMouseUp | NSEventType::KeyDown
+            ) {
+                self.ivars().set(Some(Instant::now()));
+            }
             let is_escape = event.r#type() == NSEventType::KeyDown
                 && event.keyCode() == ESCAPE_KEY;
             if is_escape {
@@ -82,28 +89,3 @@ impl Window {
         unsafe { responder.tryToPerform_with(action, None) }
     }
 }
-
-define_class!(
-    // SAFETY: WKWebView allows subclasses, and this one has no Drop.
-    #[unsafe(super(WKWebView))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "FlintPageWebView"]
-    #[ivars = Rc<Cell<Option<Instant>>>]
-    pub struct PageView;
-
-    impl PageView {
-        #[unsafe(method(mouseUp:))]
-        fn mouse_up(&self, event: &NSEvent) {
-            self.ivars().set(Some(Instant::now()));
-            // SAFETY: the superclass method takes the same event.
-            unsafe { msg_send![super(self), mouseUp: event] }
-        }
-
-        #[unsafe(method(keyDown:))]
-        fn key_down(&self, event: &NSEvent) {
-            self.ivars().set(Some(Instant::now()));
-            // SAFETY: the superclass method takes the same event.
-            unsafe { msg_send![super(self), keyDown: event] }
-        }
-    }
-);

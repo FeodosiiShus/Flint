@@ -1,7 +1,5 @@
 //! A web view with nothing of the app and nothing of the system within its reach.
 
-use std::{cell::Cell, rc::Rc, time::Instant};
-
 use objc2::{ClassType as _, MainThreadOnly as _, msg_send, rc::Retained, runtime::AnyObject, sel};
 use objc2_foundation::{MainThreadMarker, NSArray, NSObjectProtocol as _, NSRect, NSString};
 use objc2_web_kit::{
@@ -9,7 +7,6 @@ use objc2_web_kit::{
     WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
 };
 
-use super::PageView;
 use crate::sandbox::{ISOLATION_SCRIPT, LINK_SCRIPT, Protections};
 
 /// The engine's own name for opening connections before anything is loaded over them.
@@ -26,7 +23,6 @@ pub(super) fn make(
     frame: NSRect,
     protections: &Protections,
     rules: Option<&WKContentRuleList>,
-    clicked_at: Rc<Cell<Option<Instant>>>,
     mtm: MainThreadMarker,
 ) -> Option<Retained<WKWebView>> {
     // SAFETY: plain settings of a new configuration, on the main thread.
@@ -56,14 +52,16 @@ pub(super) fn make(
             );
             content.addUserScript(&script);
         }
-        let view = PageView::alloc(mtm).set_ivars(clicked_at);
-        let view: Retained<PageView> =
-            msg_send![super(view), initWithFrame: frame, configuration: &*configuration];
+        let view: Retained<WKWebView> = msg_send![
+            WKWebView::alloc(mtm),
+            initWithFrame: frame,
+            configuration: &*configuration,
+        ];
         view.setAllowsLinkPreview(false);
         view.setAllowsBackForwardNavigationGestures(false);
         // A file that is dropped on a page would be handed to it.
         view.unregisterDraggedTypes();
-        Some(Retained::into_super(view))
+        Some(view)
     }
 }
 

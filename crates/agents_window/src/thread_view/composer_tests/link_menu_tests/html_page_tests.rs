@@ -45,8 +45,9 @@ fn hover_the_code(cx: &mut VisualTestContext) {
     draw(cx);
 }
 
+/// An answer of `text`. The line that may still grow is held back, so it ends with a new line.
 fn text(text: &str) -> Value {
-    json!({"type": "text", "text": text})
+    json!({"type": "text", "text": format!("{text}\n")})
 }
 
 #[gpui::test]

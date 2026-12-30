@@ -25,6 +25,8 @@ fn only_a_finished_block_that_is_a_page_of_its_own_counts() {
         ("```html\n<head-line>no</head-line>\n```", false),
         ("```html\n<!doctype html>\n<p>still being written", false),
         ("```html\n```", false),
+        ("```html\n<!doctype html>\n```\n\nAnd more.", true),
+        ("> ```html\n> <!doctype html>\n\n```", false),
         ("```svg\n<path d=\"M0 0\"/>\n```", false),
         ("```rust\n// <!doctype html>\n```", false),
         ("```xml\n<svg></svg>\n```", false),

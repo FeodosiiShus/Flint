@@ -168,13 +168,14 @@ impl Delegate {
         on_ask: Option<Rc<dyn Fn(String)>>,
         mtm: MainThreadMarker,
     ) -> Retained<Self> {
+        let clicked_at = window.ivars().clone();
         let this = Self::alloc(mtm).set_ivars(State {
             window,
             settings,
             view: RefCell::new(None),
             navigation: RefCell::new(Navigation::default()),
             page_frame: RefCell::new(None),
-            clicked_at: Rc::default(),
+            clicked_at,
             is_closed: Cell::new(false),
             on_ask,
         });
@@ -248,7 +249,6 @@ impl Delegate {
             content.bounds(),
             &state.settings.protections,
             rules,
-            state.clicked_at.clone(),
             self.mtm(),
         ) else {
             log::error!("connections of a page cannot be switched off");

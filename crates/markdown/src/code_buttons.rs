@@ -7,7 +7,8 @@ use util::ResultExt;
 
 use crate::{Markdown, MarkdownElement};
 
-/// A button of the view's own for a code block, given where the block starts and its Markdown.
+/// A button of the view's own for a code block, given where the block starts and the Markdown from
+/// the line it starts on.
 pub(crate) type CodeBlockButton = Box<dyn Fn(usize, &str, &App) -> Option<AnyElement>>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
