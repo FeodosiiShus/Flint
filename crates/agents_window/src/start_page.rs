@@ -24,7 +24,6 @@ use crate::{
     missing_harness_message,
     sidebar::turning_ring,
     start_prompt,
-    text_style::{AgentText, text_field},
     thread_view::{
         attachments::{
             Incoming, accept_file_drops, attach_button, attached_images_strip, pick_files,
@@ -34,6 +33,7 @@ use crate::{
             option_triggers::option_trigger_name,
         },
     },
+    typing,
     usage::{self, UsageState},
 };
 
@@ -660,7 +660,11 @@ impl AgentsWindow {
                     .track_focus(&prompt_focus_handle)
                     .px(TEXT_SIDE_INSET)
                     .pt(TEXT_TOP_INSET)
-                    .child(text_field(&self.prompt_editor, AgentText::Message, cx)),
+                    .child(typing::field(
+                        &self.prompt_editor,
+                        &self.start_prompt.read(cx).completion,
+                        cx,
+                    )),
             )
             .child(
                 h_flex()

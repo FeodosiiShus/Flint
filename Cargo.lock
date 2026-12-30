@@ -155,6 +155,7 @@ dependencies = [
  "paths",
  "picker",
  "platform_title_bar",
+ "predictive_text",
  "project",
  "proptest",
  "pulldown-cmark",
@@ -9252,6 +9253,19 @@ name = "precomputed-hash"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
+
+[[package]]
+name = "predictive_text"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "tempfile",
+ "zstd",
+]
 
 [[package]]
 name = "presser"

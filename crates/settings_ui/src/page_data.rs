@@ -1,3 +1,4 @@
+mod agents_window;
 mod file_saving;
 
 use gpui::{Action, App};
@@ -14,6 +15,7 @@ use crate::{
     SettingsPage, SettingsPageItem, SettingsWindow, SubPageLink, USER, active_language,
     all_language_names,
 };
+use agents_window::agents_window_section;
 
 const DEFAULT_STRING: String = String::new();
 /// A default empty string reference. Useful in `pick` functions for cases either in dynamic item fields, or when dealing with `settings::Maybe`
@@ -72,30 +74,6 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
 
 #[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn general_page(cx: &App) -> SettingsPage {
-    fn agents_window_section() -> [SettingsPageItem; 2] {
-        [
-            SettingsPageItem::SectionHeader("Agents Window"),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Notifications",
-                description: "Show a system notification when an agent you are not looking at finishes, fails or waits for an answer.",
-                field: Box::new(SettingField {
-                    json_path: Some("agents_window_notifications"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .agents_window_notifications
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.agents_window_notifications = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-        ]
-    }
-
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn general_settings_section(_cx: &App) -> Vec<SettingsPageItem> {
         vec![

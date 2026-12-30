@@ -901,7 +901,6 @@ impl VsCodeSettings {
             path_hyperlink_timeout_ms: None,
         }
     }
-
     fn theme_settings_content(&self) -> ThemeSettingsContent {
         let (buffer_font_family, buffer_font_fallbacks) = self.read_fonts("editor.fontFamily");
         ThemeSettingsContent {
@@ -929,6 +928,7 @@ impl VsCodeSettings {
     fn workspace_settings_content(&self) -> WorkspaceSettingsContent {
         WorkspaceSettingsContent {
             agents_window_notifications: None,
+            agents_window_predictive_typing: None,
             active_pane_modifiers: self.active_pane_modifiers(),
             accessible_mode: None,
             text_rendering_mode: None,

@@ -12,6 +12,7 @@ use settings::{CommandAliasTarget, SettingsStore};
 #[derive(RegisterSetting)]
 pub struct WorkspaceSettings {
     pub agents_window_notifications: bool,
+    pub agents_window_predictive_typing: bool,
     pub active_pane_modifiers: ActivePanelModifiers,
     pub bottom_dock_layout: settings::BottomDockLayout,
     pub pane_split_direction_horizontal: settings::PaneSplitDirectionHorizontal,
@@ -195,6 +196,7 @@ impl Settings for WorkspaceSettings {
             use_system_path_prompts: workspace.use_system_path_prompts.unwrap(),
             use_system_prompts: workspace.use_system_prompts.unwrap(),
             agents_window_notifications: workspace.agents_window_notifications.unwrap(),
+            agents_window_predictive_typing: workspace.agents_window_predictive_typing.unwrap(),
             accessible_mode: workspace.accessible_mode.unwrap(),
             command_aliases: workspace.command_aliases.clone(),
             max_tabs: workspace.max_tabs,
