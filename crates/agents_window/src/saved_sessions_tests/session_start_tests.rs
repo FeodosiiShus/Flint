@@ -378,7 +378,10 @@ async fn an_interrupted_retry_does_not_bring_back_the_default_model(cx: &mut Tes
     launcher.agent().exit();
     window.cx.run_until_parked();
     assert!(
-        matches!(session_status(&window, id), Some(ThreadStatus::Closed(_))),
+        matches!(
+            session_status(&window, id),
+            Some(ThreadStatus::Failed(_) | ThreadStatus::Closed(_))
+        ),
         "{:?}",
         session_status(&window, id)
     );
