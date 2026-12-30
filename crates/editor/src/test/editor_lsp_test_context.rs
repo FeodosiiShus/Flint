@@ -274,6 +274,26 @@ impl EditorLspTestContext {
         Self::new(language, capabilities, cx).await
     }
 
+    pub async fn new_ruby(
+        capabilities: lsp::ServerCapabilities,
+        cx: &mut gpui::TestAppContext,
+    ) -> EditorLspTestContext {
+        let language = Language::new(
+            LanguageConfig {
+                name: "Ruby".into(),
+                matcher: (LanguageMatcher {
+                    path_suffixes: vec!["rb".to_string()],
+                    ..Default::default()
+                })
+                .into(),
+                line_comments: vec!["# ".into()],
+                ..Default::default()
+            },
+            Some(arborium_ruby::language().into()),
+        );
+        Self::new(language, capabilities, cx).await
+    }
+
     pub async fn new_tsx(
         capabilities: lsp::ServerCapabilities,
         cx: &mut gpui::TestAppContext,

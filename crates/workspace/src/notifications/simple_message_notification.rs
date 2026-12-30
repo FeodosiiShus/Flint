@@ -221,6 +221,11 @@ impl MessageNotification {
         notification
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn plain_message(&self) -> Option<&SharedString> {
+        self.plain_message.as_ref()
+    }
+
     pub fn new_from_builder<F>(cx: &mut App, content: F) -> MessageNotification
     where
         F: 'static + Fn(&mut Window, &mut Context<Self>) -> AnyElement,
