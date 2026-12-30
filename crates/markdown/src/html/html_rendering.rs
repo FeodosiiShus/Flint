@@ -341,6 +341,13 @@ impl MarkdownElement {
         let header_fill = reading.map_or(cx.theme().colors().title_bar_background, |table| {
             table.header_fill
         });
+        // In a conversation HTML tables are as open as the Markdown ones beside them.
+        let (border, header_fill) = match self.style.table_header_bottom_border_color {
+            Some(separator) if self.style.table_fit_columns > 0 => {
+                (separator, gpui::transparent_black())
+            }
+            Some(_) | None => (border, header_fill),
+        };
         HtmlTableLayout {
             padding_x,
             padding_y,
@@ -368,7 +375,13 @@ impl MarkdownElement {
             })
             .when(reading_table.is_some(), |this| this.mb(px(0.)))
             .when(reading_table.is_none(), |this| this.mb_2())
-            .border(px(if reading_table.is_some() { 1. } else { 1.5 }))
+            .border(px(if self.style.table_fit_columns > 0 {
+                0.
+            } else if reading_table.is_some() {
+                1.
+            } else {
+                1.5
+            }))
             .border_color(layout.border)
             .when_some(reading_table, |this, table_style| {
                 this.rounded(table_style.corner_radius)

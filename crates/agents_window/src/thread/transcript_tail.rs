@@ -203,7 +203,7 @@ impl TranscriptTail {
                 TailEntry::Assistant { text } => ThreadEntry::Assistant {
                     text: text.to_string(),
                     markdown: cx
-                        .new(|cx| Markdown::new_conversation(text, language_registry.clone(), cx)),
+                        .new(|cx| Markdown::new_answer(text, language_registry.clone(), cx)),
                 },
                 TailEntry::Thought { text, duration } => ThreadEntry::Thought {
                     text: text.to_string(),

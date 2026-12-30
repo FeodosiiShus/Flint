@@ -235,6 +235,8 @@ A path in an answer, such as `src/main.rs:12` or `package.json`, is a link if th
 
 The same holds for what you send. A path needs no backticks, and `@` mentions, web addresses that start with `www.` and mail addresses are links too. A code block may also start after text on the same line, as in ``see this ```rust``, if a line of three backticks closes it. What the agent receives, and what you copy, is the text as written.
 
+Answers may use simple HTML: line breaks, bold, italic, struck, raised and lowered text, keys, links, paragraphs, headings, lists and tables. `<details>` shows open, with its summary as the first line, and comments are hidden. Other tags, such as `<script>`, stay visible as text, and nothing is run or loaded. HTML in your own messages stays as typed.
+
 Tables and code adjust to the width of the window. A table of up to four columns fits it: long paths and code in its cells wrap. A wider table scrolls sideways. A line of code that is wider than the column scrolls sideways too; the button next to the copy button wraps it. A link or a path that doesn't fit the rest of a line moves to the next one as a whole.
 
 A click on a web or mail link from the agent asks what to do: **Open in Browser**, which `Enter` picks, or **Copy Link**. `Esc` or a click elsewhere closes the menu. A right click on the link offers both too.
