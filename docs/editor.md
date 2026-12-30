@@ -83,7 +83,7 @@ Show Usages lists the places a symbol is used, in a popup next to it. It needs a
 | `⌘B` or `⌘`-click | On a declaration. Elsewhere they go to the definition |
 | Click "3 usages"  | On the hint at the end of a declaration's line        |
 
-On an empty line or a keyword, `⌘B` says that there is no declaration to go to.
+On an empty line or a keyword, `⌘B` says that there is no declaration to go to. (If the file has not been parsed yet, `⌘B` may still look for usages on a keyword.) In TypeScript and Rust it does the same on a word inside a string or a comment, on `true` and on a number. In other languages it may still look for usages there.
 
 In the popup:
 
