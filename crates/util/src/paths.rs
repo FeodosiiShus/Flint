@@ -635,18 +635,22 @@ impl PathWithPosition {
         // in the future seems unlikely.
         static SUFFIX_RE: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(ROW_COL_CAPTURE_REGEX).unwrap());
-        match SUFFIX_RE
-            .captures(maybe_file_name_with_row_col)
-            .map(|caps| caps.extract())
-        {
-            Some((_, [file_name, maybe_row, maybe_column])) => {
+        match SUFFIX_RE.captures(maybe_file_name_with_row_col) {
+            Some(caps) => {
+                let (_, [_, maybe_row, maybe_column]) = caps.extract();
+                let file_name_end = caps
+                    .iter()
+                    .flatten()
+                    .nth(1)
+                    .expect("extract() found the filename group")
+                    .end();
                 let row = maybe_row.parse::<u32>().ok();
                 let column = maybe_column.parse::<u32>().ok();
 
                 let file_name_start = trimmed
                     .rfind(maybe_file_name_with_row_col)
                     .unwrap_or_default();
-                let path_without_suffix = &trimmed[..file_name_start + file_name.len()];
+                let path_without_suffix = &trimmed[..file_name_start + file_name_end];
 
                 Self {
                     path: Path::new(path_without_suffix).to_path_buf(),
@@ -1519,6 +1523,8 @@ mod tests {
             ("docs/Звіт (1) (2)", "docs/Звіт (1) ", 2),
             ("Document (1) (2)", "Document (1) ", 2),
             ("яя(a(5)", "яя(a", 5),
+            ("отчёт (1)", "отчёт ", 1),
+            ("отчёт (копия).rs:12", "отчёт (копия).rs", 12),
         ] {
             let parsed = PathWithPosition::parse_str(input);
             assert_eq!(
@@ -2405,7 +2411,6 @@ mod tests {
                 column: None
             }
         );
-
         assert_eq!(
             PathWithPosition::parse_str("app-editors:zed-0.143.6:20240710-201212.log:34:"),
             PathWithPosition {
@@ -2414,7 +2419,6 @@ mod tests {
                 column: None,
             }
         );
-
         assert_eq!(
             PathWithPosition::parse_str("crates/file_finder/src/file_finder.rs:1902:13:"),
             PathWithPosition {
@@ -2423,7 +2427,6 @@ mod tests {
                 column: Some(13),
             }
         );
-
         assert_eq!(
             PathWithPosition::parse_str("crate/utils/src/test:today.log:34"),
             PathWithPosition {
@@ -2613,7 +2616,6 @@ mod tests {
         let mut b_iter = "456def".chars().peekable();
 
         compare_numeric_segments(&mut a_iter, &mut b_iter);
-
         assert_eq!(a_iter.collect::<String>(), "abc");
         assert_eq!(b_iter.collect::<String>(), "def");
     }
