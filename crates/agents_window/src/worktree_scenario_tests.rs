@@ -10,6 +10,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
 mod branch_review_tests;
+mod checkout_picker_tests;
 mod delete_dirty_worktree_tests;
 mod external_git_tests;
 mod new_worktree_start_page_tests;
@@ -618,7 +619,6 @@ impl AgentsTest {
         self.cx.run_until_parked();
     }
 }
-
 impl AgentsTest {
     pub(crate) async fn edit(&mut self, path: &Path, old_text: &str, new_text: &str) {
         std::fs::write(path, new_text).expect("the file is written");

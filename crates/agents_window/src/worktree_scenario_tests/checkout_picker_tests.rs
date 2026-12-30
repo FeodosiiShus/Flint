@@ -1,0 +1,396 @@
+use gpui::TestAppContext;
+
+use super::{AgentsTest, Fixture, git};
+use crate::CheckoutMode;
+
+fn path_text(path: &std::path::Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+async fn wait_for_bounds(test: &mut AgentsTest, selector: &str) {
+    for _ in 0..200 {
+        test.cx.run_until_parked();
+        if test.bounds(selector).is_some() {
+            return;
+        }
+        test.cx
+            .executor()
+            .timer(std::time::Duration::from_millis(10))
+            .await;
+    }
+    panic!("{selector} is never painted");
+}
+
+fn open_checkout_menu(test: &mut AgentsTest) {
+    test.click("agent-checkout");
+    for _ in 0..8 {
+        test.cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        test.cx.run_until_parked();
+        test.draw();
+        if test.view.update_in(&mut test.cx, |this, window, cx| {
+            this.checkout_menu.is_focused(window, cx)
+        }) {
+            break;
+        }
+    }
+    test.cx.run_until_parked();
+}
+
+fn thirty_worktrees_and_forty_branches(fixture: &Fixture) {
+    for index in 0..30 {
+        let branch = format!("topic-{index:02}");
+        let path = path_text(&fixture.root.join(format!("trees/alpha-{index:02}")));
+        git(&fixture.app, &["worktree", "add", "-b", &branch, &path]);
+    }
+    for index in 0..10 {
+        let branch = format!("plain-{index:02}");
+        git(&fixture.app, &["branch", &branch]);
+    }
+    let head = git(&fixture.app, &["rev-parse", "HEAD"]);
+    for index in 0..3 {
+        let path = path_text(&fixture.root.join(format!("trees/loose-{index:02}")));
+        git(&fixture.app, &["worktree", "add", "--detach", &path, &head]);
+    }
+}
+
+#[gpui::test]
+async fn the_checkout_menu_shows_five_branches_and_searches_by_branch_name(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    thirty_worktrees_and_forty_branches(&fixture);
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+
+    open_checkout_menu(&mut test);
+    wait_for_bounds(&mut test, "checkout-branch-plain-00").await;
+    test.draw();
+    let rows = test.cx.debug_bounds_with_prefix("checkout-branch-").len()
+        + test.cx.debug_bounds_with_prefix("checkout-detached-").len();
+    assert_eq!(
+        rows, 5,
+        "without a search at most five branches and worktrees are shown"
+    );
+    assert!(test.bounds("checkout-local").is_some());
+    assert!(test.bounds("checkout-new-worktree").is_some());
+
+    test.cx.simulate_input("plain-07");
+    wait_for_bounds(&mut test, "checkout-branch-plain-07").await;
+    assert!(
+        test.bounds("checkout-branch-plain-00").is_none(),
+        "the five shown without a search are replaced by the matches"
+    );
+    assert!(
+        test.bounds("checkout-local").is_some(),
+        "Work in the folder stays while searching"
+    );
+    assert!(
+        test.bounds("checkout-new-worktree").is_some(),
+        "New worktree stays while searching"
+    );
+}
+
+#[gpui::test]
+async fn searching_by_worktree_path_and_clicking_starts_the_session_there(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let worktree = fixture.root.join("trees/alpha-topic");
+    git(
+        &fixture.app,
+        &["worktree", "add", "-b", "topic", &path_text(&worktree)],
+    );
+    git(&fixture.app, &["branch", "other"]);
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+
+    open_checkout_menu(&mut test);
+    test.cx.simulate_input("alpha-topic");
+    wait_for_bounds(&mut test, "checkout-branch-topic").await;
+    test.click("checkout-branch-topic");
+    test.start().await;
+
+    let session = test.session();
+    assert_eq!(session.directory, worktree);
+    assert_eq!(session.branch.as_deref(), Some("topic"));
+}
+
+#[gpui::test]
+async fn the_keyboard_chooses_a_branch_without_a_worktree_and_starting_creates_one(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    git(&fixture.app, &["branch", "review-one"]);
+    git(&fixture.app, &["branch", "review-two"]);
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+
+    open_checkout_menu(&mut test);
+    test.cx.simulate_input("review-two");
+    wait_for_bounds(&mut test, "checkout-branch-review-two").await;
+    test.cx.simulate_keystrokes("enter");
+    test.cx.run_until_parked();
+    assert!(
+        test.bounds("agent-new-worktree").is_none(),
+        "choosing the branch does not open the new worktree form"
+    );
+    test.start().await;
+
+    let session = test.session();
+    assert_eq!(session.branch.as_deref(), Some("review-two"));
+    assert_eq!(
+        session.directory,
+        fixture.root.join("worktrees/app/review-two")
+    );
+    assert_eq!(
+        git(&fixture.app, &["branch", "--show-current"]),
+        "main",
+        "the folder keeps its branch"
+    );
+    assert!(
+        git(&fixture.app, &["worktree", "list"]).contains(&path_text(&session.directory)),
+        "the chosen branch has a worktree of its own"
+    );
+}
+
+#[gpui::test]
+async fn a_remote_only_branch_gets_a_worktree_on_a_local_branch(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.publish("remote-topic");
+    fixture.fetch();
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+
+    open_checkout_menu(&mut test);
+    test.cx.simulate_input("remote-topic");
+    wait_for_bounds(&mut test, "checkout-branch-origin/remote-topic").await;
+    test.click("checkout-branch-origin/remote-topic");
+    test.start().await;
+
+    let session = test.session();
+    assert_eq!(session.branch.as_deref(), Some("remote-topic"));
+    assert_eq!(
+        session.directory,
+        fixture.root.join("worktrees/app/remote-topic")
+    );
+    assert_eq!(
+        git(&fixture.app, &["branch", "--show-current"]),
+        "main",
+        "the folder keeps its branch"
+    );
+}
+
+#[gpui::test]
+async fn a_branch_whose_worktree_folder_is_gone_gets_a_new_worktree(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let gone = fixture.root.join("trees/gone-topic");
+    git(
+        &fixture.app,
+        &["worktree", "add", "-b", "gone-topic", &path_text(&gone)],
+    );
+    std::fs::remove_dir_all(&gone).expect("the worktree folder is deleted");
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+
+    open_checkout_menu(&mut test);
+    test.cx.simulate_input("gone-topic");
+    wait_for_bounds(&mut test, "checkout-branch-gone-topic").await;
+    test.click("checkout-branch-gone-topic");
+    test.start().await;
+
+    let session = test.session();
+    assert_eq!(session.branch.as_deref(), Some("gone-topic"));
+    assert_eq!(
+        session.directory,
+        fixture.root.join("worktrees/app/gone-topic")
+    );
+}
+
+#[gpui::test]
+async fn a_detached_worktree_is_named_by_its_folder_and_starts_a_session(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let detached = fixture.root.join("trees/detached-one");
+    let head = git(&fixture.app, &["rev-parse", "HEAD"]);
+    git(
+        &fixture.app,
+        &["worktree", "add", "--detach", &path_text(&detached), &head],
+    );
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+
+    open_checkout_menu(&mut test);
+    test.cx.simulate_input("detached-one");
+    wait_for_bounds(&mut test, "checkout-detached-detached-one").await;
+    test.click("checkout-detached-detached-one");
+    test.start().await;
+
+    let session = test.session();
+    assert_eq!(session.directory, detached);
+    assert_eq!(session.branch, None);
+}
+
+#[gpui::test]
+async fn the_search_field_sits_below_the_fixed_choices(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    git(&fixture.app, &["branch", "plain-one"]);
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+
+    open_checkout_menu(&mut test);
+    wait_for_bounds(&mut test, "checkout-branch-plain-one").await;
+    let local = test.expect_bounds("checkout-local");
+    let new_worktree = test.expect_bounds("checkout-new-worktree");
+    let field = test.expect_bounds("checkout-search");
+    let branch = test.expect_bounds("checkout-branch-plain-one");
+    assert!(
+        local.bottom() <= field.top(),
+        "Work in the folder is above the search field: {local:?} vs {field:?}"
+    );
+    assert!(
+        new_worktree.bottom() <= field.top(),
+        "New worktree is above the search field: {new_worktree:?} vs {field:?}"
+    );
+    assert!(
+        field.top() <= branch.top(),
+        "the search field is above the branches: {field:?} vs {branch:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_failed_branch_worktree_creation_keeps_its_error(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.publish("remote-topic");
+    fixture.fetch();
+    fixture.break_remote();
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+
+    open_checkout_menu(&mut test);
+    test.click("checkout-new-worktree");
+    test.wait("the new worktree form is loaded", |this, cx| {
+        this.worktree_form
+            .as_ref()
+            .is_some_and(|form| form.read(cx).loaded_refs().is_some())
+    })
+    .await;
+    open_checkout_menu(&mut test);
+    test.cx.simulate_input("remote-topic");
+    wait_for_bounds(&mut test, "checkout-branch-origin/remote-topic").await;
+    test.click("checkout-branch-origin/remote-topic");
+    test.start().await;
+    assert!(test.error().is_some(), "the failed fetch is shown");
+
+    for _ in 0..100 {
+        test.cx.run_until_parked();
+        test.cx
+            .executor()
+            .timer(std::time::Duration::from_millis(10))
+            .await;
+    }
+    test.draw();
+    assert!(
+        test.error().is_some(),
+        "the error is still shown after the checkouts are read again"
+    );
+    assert!(
+        test.bounds("start-session-error").is_some(),
+        "the error line is painted"
+    );
+}
+
+#[gpui::test]
+async fn a_typed_search_survives_a_ref_change_outside_flint(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    git(&fixture.app, &["branch", "review-one"]);
+    git(&fixture.app, &["branch", "review-two"]);
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+
+    open_checkout_menu(&mut test);
+    test.cx.simulate_input("review-two");
+    wait_for_bounds(&mut test, "checkout-branch-review-two").await;
+    git(&fixture.app, &["branch", "review-three"]);
+    for _ in 0..50 {
+        test.cx.run_until_parked();
+        test.cx
+            .executor()
+            .timer(std::time::Duration::from_millis(10))
+            .await;
+    }
+    test.cx.simulate_keystrokes("enter");
+    test.cx.run_until_parked();
+    test.start().await;
+
+    let session = test.session();
+    assert_eq!(session.branch.as_deref(), Some("review-two"));
+    assert_eq!(
+        session.directory,
+        fixture.root.join("worktrees/app/review-two")
+    );
+}
+
+#[gpui::test]
+async fn a_leftover_folder_moves_the_new_worktree_to_the_next_free_path(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    git(&fixture.app, &["branch", "topic/x"]);
+    let leftover = fixture.root.join("worktrees/app/topic_x");
+    std::fs::create_dir_all(&leftover).expect("the leftover folder is made");
+    std::fs::write(leftover.join("mine.txt"), "mine").expect("the leftover file is written");
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+
+    open_checkout_menu(&mut test);
+    test.cx.simulate_input("topic/x");
+    wait_for_bounds(&mut test, "checkout-branch-topic/x").await;
+    test.click("checkout-branch-topic/x");
+    test.start().await;
+
+    let session = test.session();
+    assert_eq!(session.branch.as_deref(), Some("topic/x"));
+    assert_eq!(
+        session.directory,
+        fixture.root.join("worktrees/app/topic_x-2")
+    );
+    assert!(
+        leftover.join("mine.txt").exists(),
+        "the leftover folder is kept"
+    );
+}
+
+#[gpui::test]
+async fn the_chosen_branch_follows_the_worktree_made_for_it(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    git(&fixture.app, &["branch", "review-x"]);
+    let made_elsewhere = fixture.root.join("trees/review-x");
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+
+    open_checkout_menu(&mut test);
+    test.cx.simulate_input("review-x");
+    wait_for_bounds(&mut test, "checkout-branch-review-x").await;
+    test.click("checkout-branch-review-x");
+    git(
+        &fixture.app,
+        &["worktree", "add", &path_text(&made_elsewhere), "review-x"],
+    );
+    let expected = made_elsewhere.clone();
+    test.wait("the choice follows its worktree", |this, _| {
+        this.selected_worktree.as_deref() == Some(expected.as_path())
+    })
+    .await;
+    test.start().await;
+
+    let session = test.session();
+    assert_eq!(session.directory, made_elsewhere);
+    assert_eq!(session.branch.as_deref(), Some("review-x"));
+}
+
+#[gpui::test]
+async fn a_search_without_a_match_says_so_and_enter_chooses_nothing(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    git(&fixture.app, &["branch", "plain-one"]);
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+
+    open_checkout_menu(&mut test);
+    test.cx.simulate_input("zzzz-no-match");
+    wait_for_bounds(&mut test, "checkout-no-matches").await;
+    test.cx.simulate_keystrokes("enter");
+    test.cx.run_until_parked();
+    test.draw();
+    assert!(
+        test.bounds("checkout-local").is_some(),
+        "the menu is still open after Enter on the no-matches row"
+    );
+    let mode = test.view.read_with(&test.cx, |this, _| this.checkout_mode);
+    assert_eq!(mode, CheckoutMode::Local);
+}

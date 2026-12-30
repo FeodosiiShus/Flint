@@ -84,7 +84,7 @@ fn open_worktree_window(
 
 fn open_new_worktree_form(window: &mut TestWindow) {
     window.click("agent-checkout");
-    window.click("MENU_ITEM-New worktree");
+    window.click("checkout-new-worktree");
     window.expect_bounds("agent-new-worktree");
 }
 
