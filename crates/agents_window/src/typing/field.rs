@@ -37,6 +37,7 @@ struct Place {
     after: String,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub(crate) struct PaintedSegment {
     pub(crate) text: String,
@@ -55,6 +56,7 @@ struct Prediction {
     covered: Cell<bool>,
     /// What the last frame showed behind the cursor.
     painted: Option<String>,
+    #[cfg(test)]
     painted_lines: Vec<PaintedSegment>,
     search: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -190,6 +192,7 @@ impl Prediction {
             dismissed: None,
             covered: Cell::new(false),
             painted: None,
+            #[cfg(test)]
             painted_lines: Vec::new(),
             search: Task::ready(()),
             _subscriptions: subscriptions,
@@ -421,6 +424,7 @@ fn paint(
     let Some((text, (origin, line_height, bounds))) = shown.zip(origin) else {
         prediction.update(cx, |prediction, _| {
             prediction.painted = None;
+            #[cfg(test)]
             prediction.painted_lines.clear();
         });
         return;
@@ -440,20 +444,23 @@ fn paint(
             .width
     };
     let first_width = (bounds.right() - origin.x).max(px(0.));
-    let (shown, width) = ellipsized(&text, first_width, &measure);
+    let (shown, _width) = ellipsized(&text, first_width, &measure);
     prediction.update(cx, |prediction, _| {
         prediction.painted = Some(text.clone());
-        prediction.painted_lines = if shown.is_empty() {
-            Vec::new()
-        } else {
-            vec![PaintedSegment {
-                text: shown.clone(),
-                origin,
-                width,
-                line_height,
-                bounds,
-            }]
-        };
+        #[cfg(test)]
+        {
+            prediction.painted_lines = if shown.is_empty() {
+                Vec::new()
+            } else {
+                vec![PaintedSegment {
+                    text: shown.clone(),
+                    origin,
+                    width: _width,
+                    line_height,
+                    bounds,
+                }]
+            };
+        }
     });
     if shown.is_empty() {
         return;
@@ -532,7 +539,7 @@ fn ellipsized(text: &str, width: Pixels, measure: &dyn Fn(&str) -> Pixels) -> (S
     let mut low = 0;
     let mut high = boundaries.len() - 1;
     while low < high {
-        let mid = (low + high + 1) / 2;
+        let mid = (low + high).div_ceil(2);
         if measure(&format!("{}…", &text[..boundaries[mid]])) <= width {
             low = mid;
         } else {
