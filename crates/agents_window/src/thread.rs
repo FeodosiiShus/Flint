@@ -2007,6 +2007,7 @@ impl AgentThread {
             _kiro_models_wait: Task::ready(()),
         };
         if let Some(prompt) = prompt {
+            crate::typing::learn(&prompt.text, cx);
             this.push_user_message(&prompt);
             this.opening_prompt = Some(prompt);
         }
@@ -2269,6 +2270,7 @@ impl AgentThread {
         if self.hibernated {
             self.wake(cx);
         }
+        crate::typing::learn(&text, cx);
         let refused = self.refuse_message_request(&text, cx);
         if self.harness == Harness::Omp {
             self.after_omp_message(&text);

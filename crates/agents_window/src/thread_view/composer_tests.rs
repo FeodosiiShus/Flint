@@ -49,8 +49,8 @@ mod single_step_names_tests;
 mod steps_tests;
 mod strip_tests;
 mod subagent_tests;
+mod typing_tests;
 mod view_tests;
-
 fn init(cx: &mut TestAppContext) -> Arc<AppState> {
     cx.update(|cx| {
         let app_state = AppState::test(cx);

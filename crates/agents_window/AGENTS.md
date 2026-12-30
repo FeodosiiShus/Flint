@@ -27,7 +27,7 @@ Sizes and radii are in `src/design.rs`, what the editor window shares with this 
 
 - One card holds the waiting messages, the strip, the pictures, the text and the controls. The start page uses the same card in the same column.
 - Each fact has one place. The strip above the text says what the turn does, what runs in the background and which files changed. The line under the card names the folder, the branch and the limits. Everything else about usage is in the tooltip of the limits. Before you show something new, look whether it belongs into one of these, and don't show it a second time elsewhere.
-- The controls are the plus button, the mode, the model with its effort, the context ring, and a round button to send or stop. New actions go into the menu of the plus button, not beside it.
+- The controls are the plus button, the mode, the model with its effort, the context ring, a round microphone button for voice input, and a round button to send or stop. What voice input does is said in a line at the top of the card. New actions go into the menu of the plus button, not beside it.
 - Pictures are 80 px high in their own proportions. The text keeps a marker such as `[Image #1]` for each, but the user never sees one: `attachments::hide_image_markers` for editors, `attachments::shown_text` everywhere else, titles included.
 
 ## Sidebar and title row

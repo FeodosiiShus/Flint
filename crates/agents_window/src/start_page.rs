@@ -24,7 +24,6 @@ use crate::{
     missing_harness_message,
     sidebar::turning_ring,
     start_prompt,
-    text_style::{AgentText, text_field},
     thread_view::{
         attachments::{
             Incoming, accept_file_drops, attach_button, attached_images_strip, pick_files,
@@ -34,6 +33,7 @@ use crate::{
             option_triggers::option_trigger_name,
         },
     },
+    typing,
     usage::{self, UsageState},
 };
 
@@ -640,9 +640,9 @@ impl AgentsWindow {
             .tab_stop(true);
         let start_button = self.render_start_button(starting, &prompt_focus_handle, cx);
         let narrowest_model_side = MIN_OPTION_WIDTH.to_pixels(window.rem_size()) * 2.
-            + design::ROUND_BUTTON_SIDE
-            + CONTROL_GAP * 2.;
-        let card = composer_card(cx)
+            + design::ROUND_BUTTON_SIDE * 2.
+            + CONTROL_GAP * 3.;
+        let card = crate::dictation::card(&self.prompt_editor, cx)
             .debug_selector(|| "start-session-card".into())
             .capture_action(cx.listener(|this, _: &editor::actions::Paste, window, cx| {
                 if this.paste_into_prompt(window, cx) {
@@ -660,7 +660,11 @@ impl AgentsWindow {
                     .track_focus(&prompt_focus_handle)
                     .px(TEXT_SIDE_INSET)
                     .pt(TEXT_TOP_INSET)
-                    .child(text_field(&self.prompt_editor, AgentText::Message, cx)),
+                    .child(typing::field(
+                        &self.prompt_editor,
+                        &self.start_prompt.read(cx).completion,
+                        cx,
+                    )),
             )
             .child(
                 h_flex()
@@ -695,6 +699,7 @@ impl AgentsWindow {
                                 effort_picker
                                     .map(|picker| div().ml(design::EFFORT_PULL).child(picker)),
                             )
+                            .child(crate::dictation::button(&self.prompt_editor, cx))
                             .child(
                                 div()
                                     .flex_none()

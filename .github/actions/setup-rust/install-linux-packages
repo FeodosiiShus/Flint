@@ -2,6 +2,7 @@
 set -euo pipefail
 
 packages=(
+  cmake
   libasound2-dev
   libclang-dev
   libfontconfig1-dev

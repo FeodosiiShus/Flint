@@ -390,7 +390,7 @@ pub(crate) mod window {
                 "Shift+Tab goes back to the prompt, which Tab left untouched"
             );
         });
-
+        cx.simulate_keystrokes("escape"); // Tab would take what is offered.
         for _ in Harness::ALL {
             cx.simulate_keystrokes("tab");
             draw_agents_window(&mut cx);

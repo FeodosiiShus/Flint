@@ -6,6 +6,12 @@ The licenses of Rust dependencies are collected by [`cargo-about`](https://githu
 
 [FFmpeg](https://ffmpeg.org) is linked into the app under LGPL-2.1-or-later, without its GPL parts. The `ffmpeg-sys-next` crate downloads its source from GitHub and compiles it.
 
+Voice input uses [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) through the `transcribe-cpp` crates, licensed under MIT, Copyright (c) 2026 The transcribe.cpp authors. It contains [ggml](https://github.com/ggml-org/ggml), MIT, Copyright (c) 2023-2026 The ggml authors; the licenses of the other code it contains, miniz and Silero VAD among it, are in [its list](https://github.com/handy-computer/transcribe.cpp/blob/main/THIRD-PARTY-LICENSES.md).
+
+The speech model is not part of Flint. When you agree, Flint downloads [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) by NVIDIA, licensed under [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/), as [converted to GGUF with 8-bit weights](https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf) by the authors of transcribe.cpp. The weights were not retrained.
+
+`assets/icons/mic.svg` is the `mic` icon of [Lucide](https://lucide.dev), licensed under ISC.
+
 These files in `crates/grammars/src` come from the grammars they highlight, all licensed under MIT:
 
 | In Flint                                                                                                       | Source                                                  |
@@ -24,6 +30,8 @@ The handling of Kiro in `crates/agents_window/src/thread` that makes Stop wait f
 The checks before a worktree with submodules is deleted, in `crates/agents_window/src/worktree.rs`, follow `src/main/git/worktrees/removal/worktree-removal-preflight.ts` and `worktree-submodule-repositories.ts` of [Orca](https://github.com/stablyai/orca), commit `0e01758944468a7d8b2db96c149f6fd787579fed`, MIT, Copyright (c) 2026 Lovecast Inc.
 
 The search of conversations in the Agents window history, in `crates/agents_window/src/history/text_search.rs`, takes from `src/main/ai-vault-search/query/session-search-engine.ts` of [Orca](https://github.com/stablyai/orca), commit `74da4904`, the idea of ranking sessions found by name apart from those found by text, with one excerpt for each. MIT, Copyright (c) 2026 Lovecast Inc.
+
+The predictive typing engine, in `crates/predictive_text`, is ported from `crates/predict` of [oh-my-pi](https://github.com/can1357/oh-my-pi), commit `c293f2db4b0db6c43b4285ad9a708580cc01a709`, MIT, Copyright (c) 2025 Mario Zechner, Copyright (c) 2025-2026 Can Bölük, Copyright (c) 2026 Stencil Labs, Inc. The license text is in `crates/predictive_text/LICENSE-OMP`. Its `data/web-prior.bin.zst` is built from the English word counts of [Peter Norvig](https://norvig.com/ngrams/), MIT. The Ukrainian and Russian word lists beside it come from [FrequencyWords](https://github.com/hermitdave/FrequencyWords) by Hermit Dave (`content/2018/{uk,ru}`, counted from OpenSubtitles), licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Changed: lowercased, limited to words of the language's own letters, vulgar words and rare words removed, counts rescaled and compressed; `crates/predictive_text/data/README.md` lists every change. The changed lists are under the same license.
 
 The fast Rust structural checks in `tooling/fast-lints` follow the function-line and nesting checks in [rust-clippy](https://github.com/rust-lang/rust-clippy/tree/rust-1.101.0/clippy_lints/src), tag `rust-1.101.0`, licensed under Apache-2.0 or MIT, Copyright (c) The Rust Project Contributors.
 

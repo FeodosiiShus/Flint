@@ -190,6 +190,7 @@ pub enum IconName {
     MaximizeAlt,
     Menu,
     MenuArrow,
+    Mic,
     MicMute,
     Minimize,
     NodesFolder,

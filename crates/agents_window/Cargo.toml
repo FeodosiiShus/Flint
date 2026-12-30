@@ -47,6 +47,7 @@ menu.workspace = true
 multi_buffer.workspace = true
 node_runtime.workspace = true
 parking_lot.workspace = true
+predictive_text.workspace = true
 paths.workspace = true
 picker.workspace = true
 platform_title_bar.workspace = true
@@ -67,6 +68,7 @@ ui.workspace = true
 ui_input.workspace = true
 url.workspace = true
 util.workspace = true
+voice_input.workspace = true
 vte.workspace = true
 which.workspace = true
 workspace.workspace = true
@@ -86,4 +88,5 @@ settings = { workspace = true, features = ["test-support"] }
 shlex.workspace = true
 tempfile.workspace = true
 ui = { workspace = true, features = ["test-support"] }
+voice_input = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }

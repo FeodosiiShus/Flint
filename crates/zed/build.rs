@@ -17,6 +17,8 @@ fn main() {
 
         // weak link to support Catalina
         println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
+
+        link_clang_runtime();
     }
 
     // Populate git sha environment variable if git is available
@@ -61,4 +63,32 @@ fn main() {
             println!("cargo::warning=Info: using '{git_sha}' hash for ZED_COMMIT_SHA env var");
         }
     }
+}
+
+/// The Metal code of the speech library asks `@available`, which calls
+/// `__isPlatformVersionAtLeast` in clang's runtime. Rust links without that runtime and has its own
+/// copy of the function in `std`, which the release build's LTO drops because no Rust code calls it.
+fn link_clang_runtime() {
+    // Elsewhere the code is only checked, never linked, and there is no Xcode to ask.
+    if !std::env::var("HOST").is_ok_and(|host| host.contains("apple")) {
+        return;
+    }
+    println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
+    let output = Command::new("xcrun")
+        .args(["clang", "--print-resource-dir"])
+        .output()
+        .expect("`xcrun clang --print-resource-dir` has to run; install Xcode");
+    assert!(
+        output.status.success(),
+        "`xcrun clang --print-resource-dir` failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let resources = String::from_utf8_lossy(&output.stdout);
+    let library = std::path::Path::new(resources.trim()).join("lib/darwin/libclang_rt.osx.a");
+    assert!(
+        library.is_file(),
+        "clang's runtime library is missing at {}; repair the Xcode installation",
+        library.display()
+    );
+    println!("cargo:rustc-link-arg={}", library.display());
 }

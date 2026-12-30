@@ -8,6 +8,7 @@ mod acp;
 mod adapter_install;
 mod checkout_watch;
 mod design;
+mod dictation;
 mod folder_changes;
 mod harness;
 mod history;
@@ -29,11 +30,11 @@ mod thread;
 mod thread_store;
 mod thread_view;
 mod title_row;
+mod typing;
 mod usage;
 mod workspace_folders;
 mod worktree;
 mod worktree_cleanup;
-
 use crate::thread::working_folder::{self, WorkingFolder};
 use std::{
     cell::Cell,
@@ -107,7 +108,6 @@ use thread_view::composer::{ComposerDraft, keyword_paint};
 use thread_view::model_picker::{ModelPickerDelegate, ModelsProblem, OnPick, model_button_label};
 use usage::{CommandRunner, SystemCommandRunner, UsageEnvironment, UsageMonitor, UsageSources};
 use worktree::{CheckoutChoice, FolderWorktreeFormBackend};
-
 actions!(
     agents_window,
     [
@@ -197,13 +197,13 @@ const LAST_MODEL_LABEL_KEY_PREFIX: &str = "agents_window_last_model_label_";
 const LAST_EFFORT_KEY_PREFIX: &str = "agents_window_last_effort_";
 const SIDEBAR_WIDTH_KEY: &str = "agents_window_sidebar_width";
 const SIDEBAR_HIDDEN_KEY: &str = "agents_window_sidebar_hidden";
-
 pub fn init(cx: &mut App) {
     let agent_processes = AgentProcesses::default();
     agent_processes.kill_on_quit(cx);
     cx.set_global(agent_processes);
     opening::prepare(cx);
     notifications::init(cx);
+    typing::init(cx);
     html_view::init(cx);
     // Deferred because an action dispatched in the agents window runs while
     // that window is taken out for the update, so it could not be reused.
