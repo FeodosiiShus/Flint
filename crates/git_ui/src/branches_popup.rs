@@ -1,5 +1,6 @@
 mod delegate;
 pub(crate) mod ref_menu;
+mod ref_menu_open;
 mod rows;
 pub(crate) mod state;
 #[cfg(test)]
