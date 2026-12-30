@@ -39,7 +39,8 @@ impl Colors {
         colors: fn(&mut T) -> &mut Colors,
         cx: &mut Context<T>,
     ) {
-        let blocks = fences::blocks_with_language(&text);
+        let mut blocks = fences::blocks(&text);
+        blocks.retain(|(language, _)| !language.is_empty());
         if blocks.is_empty() && self.painted.is_empty() {
             return;
         }

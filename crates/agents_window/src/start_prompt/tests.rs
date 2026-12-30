@@ -292,3 +292,21 @@ async fn shift_enter_in_the_task_box_opens_a_code_block(cx: &mut TestAppContext)
     );
     assert_eq!(session_count(&view, &mut cx), 0);
 }
+
+#[gpui::test]
+async fn an_address_pasted_over_words_of_the_task_makes_them_a_link(cx: &mut TestAppContext) {
+    let app_state = folders(cx).await;
+    let (view, mut cx) = open(
+        app_state,
+        vec![PathBuf::from("/code/app")],
+        echo_agent(),
+        cx,
+    );
+    cx.run_until_parked();
+    cx.simulate_input("docs");
+    cx.simulate_keystrokes("shift-cmd-left");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("https://a.dev".into()));
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+    assert_eq!(prompt_text(&view, &mut cx), "[docs](https://a.dev)");
+}

@@ -7,10 +7,20 @@
 pub(crate) mod code_blocks;
 mod engine;
 mod field;
+pub(crate) mod links;
 mod spelling;
 
 pub(crate) use engine::{init, learn};
 pub(crate) use field::field;
+
+/// Pastes what a field treats in its own way: code into a block, and an address over words.
+pub(crate) fn paste(
+    editor: &gpui::Entity<editor::Editor>,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) -> bool {
+    code_blocks::paste(editor, window, cx) || links::paste(editor, window, cx)
+}
 #[cfg(test)]
 pub(crate) use {engine::use_spell_checker, field::painted};
 
