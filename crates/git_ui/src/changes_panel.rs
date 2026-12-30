@@ -122,7 +122,13 @@ fn list_order(entry: &StatusEntry) -> (u8, bool, Natural<'_>, usize, Natural<'_>
     };
     let is_hidden = parent.split('/').any(|folder| folder.starts_with('.'));
     let suffixes = file_name.matches('.').count();
-    (rank, is_hidden, Natural(parent), suffixes, Natural(file_name))
+    (
+        rank,
+        is_hidden,
+        Natural(parent),
+        suffixes,
+        Natural(file_name),
+    )
 }
 
 pub struct ChangesPanel {
