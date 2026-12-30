@@ -3,11 +3,18 @@ use ui::{HighlightedLabel, LIST_ROW_HEIGHT, Label, LabelCommon, LabelSize, ListI
 
 use super::{Completes, Suggestion};
 
-fn hint_label(hint: SharedString) -> Label {
-    Label::new(hint)
-        .size(LabelSize::Small)
-        .color(Color::Placeholder)
-        .truncate()
+fn hint_label(hint: SharedString) -> AnyElement {
+    div()
+        .max_w(px(160.))
+        .min_w_0()
+        .flex_none()
+        .child(
+            Label::new(hint)
+                .size(LabelSize::Small)
+                .color(Color::Placeholder)
+                .truncate(),
+        )
+        .into_any_element()
 }
 
 fn detail_label(detail: SharedString) -> Div {
@@ -98,11 +105,15 @@ pub(super) fn render_suggestion<T: Completes>(
                 .min_w_0()
                 .child(row)
                 .child(
-                    div().px(px(8.)).pb(px(8.)).child(
-                        Label::new(hint.clone())
-                            .size(LabelSize::Small)
-                            .color(Color::Placeholder),
-                    ),
+                    div()
+                        .debug_selector(|| "suggestion-hint".into())
+                        .px(px(8.))
+                        .pb(px(8.))
+                        .child(
+                            Label::new(hint.clone())
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder),
+                        ),
                 )
                 .into_any_element(),
             None => row.into_any_element(),

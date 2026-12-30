@@ -119,7 +119,7 @@ impl StartPrompt {
         self.update_suggestions(cx);
     }
 
-    fn suggestion_placement(&self, window: &Window) -> SuggestionPlacement {
+    fn suggestion_placement(&self, window: &Window, cx: &App) -> SuggestionPlacement {
         let Some(card) = self.card_bounds else {
             return SuggestionPlacement {
                 below: false,
@@ -129,7 +129,7 @@ impl StartPrompt {
         let gap = LIST_GAP.to_pixels(window.rem_size());
         let margin = SurfaceKind::Popup.standard().viewport_margin;
         let viewport = window.viewport_size();
-        let desired = self.suggestion_list_height();
+        let desired = self.suggestion_list_height(window, cx);
         let above = (card.top() - gap - margin).max(px(0.));
         let below = (viewport.height - margin - card.bottom() - gap).max(px(0.));
         if desired <= above {
@@ -204,8 +204,12 @@ impl Completes for StartPrompt {
         self.root.clone()
     }
 
-    fn suggestion_list_max_height(&self, window: &Window, _: &App) -> Option<Pixels> {
-        self.suggestion_placement(window).max_height
+    fn suggestion_list_max_height(&self, window: &Window, cx: &App) -> Option<Pixels> {
+        self.suggestion_placement(window, cx).max_height
+    }
+
+    fn suggestion_hint_below(&self, window: &Window, cx: &App) -> bool {
+        self.suggestion_placement(window, cx).below
     }
 
     fn take_early_key(&mut self, key: EarlyKey, window: &mut Window, cx: &mut Context<Self>) {
@@ -230,7 +234,7 @@ impl Render for StartPrompt {
         self.completion
             .suggestions_loading
             .set_loading(is_searching, cx);
-        let placement = self.suggestion_placement(window);
+        let placement = self.suggestion_placement(window, cx);
         match self.render_suggestions(window, cx) {
             // Above the card, which stays where it is.
             Some(list) if !placement.below => div()
