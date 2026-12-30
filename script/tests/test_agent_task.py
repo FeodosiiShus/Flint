@@ -16,6 +16,9 @@ while [ "$#" -gt 0 ]; do
     -p) prompt="$2"; shift ;;
     --model) model="$2"; shift ;;
     --effort) effort="$2"; shift ;;
+    --output-format) output="$2"; shift ;;
+    --verbose) verbose=yes ;;
+    --dangerously-skip-permissions) unattended=yes ;;
   esac
   shift
 done
@@ -23,6 +26,12 @@ stage="$(sed -n 's/^Stage: //p' <<< "$prompt" | head -n 1)"
 echo "$stage" >> "$FAKE_STAGES"
 echo "$model" >> "$FAKE_MODELS"
 echo "$stage=$effort" >> "$FAKE_EFFORTS"
+# Real Claude Code shows its steps, uses its tools and reaches its model only with all of these.
+if [ "${output:-} ${verbose:-} ${unattended:-}" != "stream-json yes yes" ] ||
+  [ "${ANTHROPIC_AUTH_TOKEN:-}" != "the key" ] || [ -z "${ANTHROPIC_BASE_URL:-}" ]; then
+  echo "Claude Code can't work with this call" >&2
+  exit 1
+fi
 if [ "$stage" = "${FAKE_FAILING_STAGE:-}" ]; then
   if [ "$(grep -c "^$stage$" "$FAKE_STAGES")" -le "$FAKE_FAILURES" ]; then exit 1; fi
 fi
@@ -78,6 +87,7 @@ class AgentTaskTest(unittest.TestCase):
             FAKE_MODELS=str(root / "models"),
             MODEL="test/model",
             ANTHROPIC_AUTH_TOKEN="the key",
+            ANTHROPIC_BASE_URL="https://model.invalid",
             FAKE_REVIEWS=reviews,
             TEST_FIRST=test_first,
             RETRY_SECONDS="0",
