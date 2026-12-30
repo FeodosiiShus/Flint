@@ -51,7 +51,7 @@ use crate::{
     RetrySession, design,
     harness::Harness,
     shell_environment,
-    text_style::{AgentText, StyledAgentText as _, markdown_style},
+    text_style::{AgentText, StyledAgentText as _, answer_element, markdown_style},
     thread::{
         AgentFile, AgentThread, NoticeKind, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus,
         ToolEntry,
@@ -936,7 +936,7 @@ impl Timeline {
         let named_files = self.named_files.clone();
         let named_from = directory.clone();
         let clicked_markdown = markdown.clone();
-        MarkdownElement::new(markdown.clone(), style.clone())
+        answer_element(markdown.clone(), style.clone())
             .on_url_click(move |url, window, cx| {
                 if let Some(slug) = links::heading_slug(&url) {
                     let markdown = clicked_markdown.clone();
@@ -1760,7 +1760,7 @@ impl Timeline {
                         .id(SharedString::from(format!("message-toggle-{index}")))
                         .debug_selector(move || selector)
                         .w_full()
-                        .pt(px(4.))
+                        .pt(px(8.))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(key) = key.as_ref() {

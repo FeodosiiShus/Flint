@@ -1,12 +1,49 @@
 use crate::parser::{MarkdownEvent, MarkdownTag, MarkdownTagEnd};
-use crate::{MarkdownStyle, ReadingStyle};
+use crate::{CheckboxToggleCallback, MarkdownStyle, ReadingStyle};
 use gpui::{
-    AnyElement, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels,
-    Styled as _, TextRun, TextStyle, Window, div, px,
+    AnyElement, ElementId, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Pixels, Styled as _, TextRun, TextStyle, Window, div, px,
 };
 use std::ops::Range;
+use ui::{Checkbox, Clickable as _, ToggleState, h_flex};
 
 const LIST_MARKER_GAP: Pixels = px(4.);
+
+/// The box of a task. `line_height` is that of its text, which the box is centred on.
+pub(crate) fn task(
+    id: ElementId,
+    checked: bool,
+    on_toggle: Option<(CheckboxToggleCallback, Range<usize>)>,
+    marker_start: usize,
+    width: Option<Pixels>,
+    line_height: Option<Pixels>,
+) -> AnyElement {
+    let checkbox = Checkbox::new(id, ToggleState::from(checked));
+    let checkbox = if let Some((on_toggle, source_range)) = on_toggle {
+        checkbox
+            .on_click(move |_state, window, cx| {
+                on_toggle(source_range.clone(), !checked, window, cx);
+            })
+            .into_any_element()
+    } else {
+        checkbox.visualization_only(true).into_any_element()
+    };
+    let Some(width) = width else {
+        return checkbox;
+    };
+    let marker = h_flex().w(width).flex_none();
+    let marker = match line_height {
+        Some(line_height) => marker.h(line_height),
+        None => marker.pt(px(4.)),
+    };
+    marker
+        .child(
+            div()
+                .debug_selector(move || format!("markdown-task-marker-{marker_start}"))
+                .child(checkbox),
+        )
+        .into_any_element()
+}
 
 pub(crate) fn numbered(
     bullet_index: u64,

@@ -2,6 +2,52 @@ use super::{LineLayout, WrapBoundary};
 use crate::{LineWrapper, Pixels, px};
 use smallvec::SmallVec;
 
+/// A stretch of text without spaces, such as a word, a link or a path.
+struct Token {
+    boundary: WrapBoundary,
+    x: Pixels,
+    end: usize,
+}
+
+/// Spaces, and scripts that are written without them.
+fn separates_tokens(character: char) -> bool {
+    character.is_whitespace() && !LineWrapper::is_word_char(character)
+        || !character.is_ascii() && !LineWrapper::is_word_char(character)
+}
+
+fn follows_separator(text: &str, index: usize) -> bool {
+    text[..index]
+        .chars()
+        .next_back()
+        .is_some_and(separates_tokens)
+}
+
+fn token_end(text: &str, start: usize) -> usize {
+    text[start..]
+        .find(separates_tokens)
+        .map_or(text.len(), |length| start + length)
+}
+
+/// Where a token longer than a line may go on in the next one.
+fn may_break_inside_token(text: &str, index: usize, character: char) -> bool {
+    let before = &text[..index];
+    let in_scheme =
+        before.ends_with(":/") || before.ends_with(':') && text[index..].starts_with("//");
+    let mut drive = before.strip_suffix(":\\").unwrap_or_default().chars().rev();
+    let after_drive = drive
+        .next()
+        .is_some_and(|letter| letter.is_ascii_alphabetic())
+        && !drive.next().is_some_and(char::is_alphanumeric);
+    let in_drive = after_drive || before.ends_with(':') && character == '\\';
+    if in_scheme || in_drive || character == '>' {
+        return false;
+    }
+    let after_separator = before.ends_with(['/', '\\', '?', '&', '-', '_', '.'])
+        || before.ends_with("::") && character != ':';
+    after_separator
+        || !LineWrapper::is_word_char(character) && !matches!(character, '/' | '\\' | '?' | '&')
+}
+
 impl LineLayout {
     pub(super) fn compute_wrap_boundaries(
         &self,
@@ -19,6 +65,7 @@ impl LineLayout {
         };
         let mut last_boundary_x = px(0.);
         let mut prev_ch = '\0';
+        let mut token: Option<Token> = None;
         let mut glyphs = self
             .runs
             .iter()
@@ -43,18 +90,32 @@ impl LineLayout {
                 continue;
             }
 
+            let index = self.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index;
+            let starts_token =
+                !separates_tokens(ch) && (index == 0 || follows_separator(text, index));
+            if starts_token {
+                token = Some(Token {
+                    boundary,
+                    x,
+                    end: token_end(text, index),
+                });
+            }
+            let in_token = !starts_token && !separates_tokens(ch);
+
             // Here is very similar to `LineWrapper::wrap_line` to determine text wrapping,
             // but there are some differences, so we have to duplicate the code here.
-            if LineWrapper::is_word_char(ch) {
-                if prev_ch == ' ' && ch != ' ' && first_non_whitespace_ix.is_some() {
-                    last_candidate_ix = Some(boundary);
-                    last_candidate_x = x;
-                }
+            let is_candidate = if in_token && !ch.is_ascii() {
+                false
+            } else if in_token {
+                may_break_inside_token(text, index, ch)
+            } else if LineWrapper::is_word_char(ch) {
+                prev_ch == ' ' && ch != ' '
             } else {
-                if ch != ' ' && first_non_whitespace_ix.is_some() {
-                    last_candidate_ix = Some(boundary);
-                    last_candidate_x = x;
-                }
+                ch != ' '
+            };
+            if is_candidate && first_non_whitespace_ix.is_some() {
+                last_candidate_ix = Some(boundary);
+                last_candidate_x = x;
             }
 
             if ch != ' ' && first_non_whitespace_ix.is_none() {
@@ -72,7 +133,16 @@ impl LineLayout {
                     break;
                 }
 
-                if let Some(last_candidate_ix) = last_candidate_ix.take() {
+                // A link or path that fits on a line of its own moves there as a whole.
+                if let Some(token) = token.as_ref().filter(|token| {
+                    token.boundary > last_boundary
+                        && first_non_whitespace_ix.is_some_and(|first| first < token.boundary)
+                        && self.x_for_index(token.end) - token.x <= wrap_width
+                }) {
+                    last_boundary = token.boundary;
+                    last_boundary_x = token.x;
+                    last_candidate_ix = None;
+                } else if let Some(last_candidate_ix) = last_candidate_ix.take() {
                     last_boundary = last_candidate_ix;
                     last_boundary_x = last_candidate_x;
                 } else {
@@ -158,7 +228,17 @@ mod tests {
         assert_lines(
             "Self::new_with_options",
             10,
-            &["Self::", "new_with_", "options"],
+            &["Self::new_", "with_", "options"],
+        );
+        assert_lines(
+            "see https://example.com/aaaa",
+            11,
+            &["see ", "https://", "example.", "com/aaaa"],
+        );
+        assert_lines(
+            "a/bbbb?cccc&dddd-eeee",
+            8,
+            &["a/bbbb?", "cccc&", "dddd-", "eeee"],
         );
         assert_lines("one two three", 8, &["one two ", "three"]);
         assert_lines("hello你好世界", 7, &["hello你好", "世界"]);

@@ -9,8 +9,9 @@ use gpui::{
     Pixels, Styled, TextStyle, TextStyleRefinement, UnderlineStyle, Window, point, px, relative,
 };
 use markdown::{
-    BlockQuoteKindColors, CodeBlockFold, CodeBlockPadding, HeadingLevelMetrics, LinkUnderline,
-    MarkdownFont, MarkdownStyle,
+    BlockQuoteKindColors, CodeBlockFold, CodeBlockPadding, CodeBlockRenderer, CopyButtonVisibility,
+    HeadingLevelMetrics, LinkUnderline, Markdown, MarkdownElement, MarkdownFont, MarkdownStyle,
+    WrapButtonVisibility,
 };
 use settings::Settings as _;
 use theme::ActiveTheme as _;
@@ -61,6 +62,7 @@ const QUOTE_TEXT_GAP: Pixels = px(12.);
 const TABLE_CELL_VERTICAL_PADDING: Pixels = px(6.);
 const TABLE_COLUMN_GAP: Pixels = px(24.);
 const TABLE_MIN_WRAP_WIDTH: Pixels = px(120.);
+const TABLE_FIT_COLUMNS: usize = 4;
 const TABLE_HEADER_FONT_SIZE: Pixels = px(13.);
 const TABLE_HEADER_LINE_HEIGHT: Pixels = px(20.);
 const LIST_MARKER_WIDTH: Pixels = px(24.);
@@ -218,6 +220,15 @@ pub(crate) fn text_field(editor: &Entity<Editor>, text: AgentText, cx: &App) -> 
     )
 }
 
+/// What the agent or the user wrote, with the buttons of its code blocks.
+pub(crate) fn answer_element(markdown: Entity<Markdown>, style: MarkdownStyle) -> MarkdownElement {
+    MarkdownElement::new(markdown, style).code_block_renderer(CodeBlockRenderer::Default {
+        copy_button_visibility: CopyButtonVisibility::VisibleOnHover,
+        wrap_button_visibility: WrapButtonVisibility::VisibleOnHover,
+        border: false,
+    })
+}
+
 /// The style of what the agent writes: the preview's proportions, in the fonts and sizes of
 /// [`AgentText`] instead of the preview's own settings. `body` is the text around its code.
 pub(crate) fn markdown_style(body: AgentText, window: &Window, cx: &App) -> MarkdownStyle {
@@ -257,6 +268,7 @@ pub(crate) fn markdown_style(body: AgentText, window: &Window, cx: &App) -> Mark
     };
     style.table_columns_min_size = true;
     style.table_min_wrap_width = Some(TABLE_MIN_WRAP_WIDTH);
+    style.table_fit_columns = TABLE_FIT_COLUMNS;
     style.table_cell_padding = point(px(0.), TABLE_CELL_VERTICAL_PADDING);
     style.table_outline_width = px(0.);
     style.table_cell_borders = false;

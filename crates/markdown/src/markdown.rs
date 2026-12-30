@@ -2536,38 +2536,22 @@ impl Element for MarkdownElement {
                             let bullet = if let Some((task_range, checked)) =
                                 task_list_marker_for_item(&parsed_markdown.events, index)
                             {
-                                let source = &parsed_markdown.source()[range.clone()];
-                                let checkbox = Checkbox::new(
-                                    ElementId::Name(source.to_string().into()),
-                                    ToggleState::from(checked),
-                                );
-
-                                let checkbox =
-                                    if let Some(on_toggle) = self.on_checkbox_toggle.clone() {
-                                        let task_source_range = task_range;
-                                        checkbox
-                                            .on_click(move |_state, window, cx| {
-                                                on_toggle(
-                                                    task_source_range.clone(),
-                                                    !checked,
-                                                    window,
-                                                    cx,
-                                                );
-                                            })
-                                            .into_any_element()
-                                    } else {
-                                        checkbox.visualization_only(true).into_any_element()
-                                    };
-                                if let Some(width) = marker_width {
-                                    h_flex()
-                                        .w(width)
-                                        .flex_none()
-                                        .pt(px(4.))
-                                        .child(checkbox)
-                                        .into_any_element()
-                                } else {
-                                    checkbox
-                                }
+                                list_marker::task(
+                                    ElementId::Name(
+                                        parsed_markdown.source()[range.clone()].to_string().into(),
+                                    ),
+                                    checked,
+                                    self.on_checkbox_toggle
+                                        .clone()
+                                        .map(|on_toggle| (on_toggle, task_range)),
+                                    marker_start,
+                                    marker_width,
+                                    reading.is_none().then(|| {
+                                        builder
+                                            .text_style()
+                                            .line_height_in_pixels(window.rem_size())
+                                    }),
+                                )
                             } else if let Some(bullet_index) = builder.next_bullet_index() {
                                 list_marker::numbered(
                                     bullet_index,

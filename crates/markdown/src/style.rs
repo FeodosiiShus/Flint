@@ -102,6 +102,9 @@ pub struct MarkdownStyle {
     pub prevent_mouse_interaction: bool,
     pub table_columns_min_size: bool,
     pub table_min_wrap_width: Option<Pixels>,
+    /// Above zero, tables are laid out as in a conversation: cells stand at the top of their
+    /// row, long code and paths wrap, and a table of at most this many columns fits its width.
+    pub table_fit_columns: usize,
     pub soft_break_as_hard_break: bool,
     pub reading: Option<ReadingStyle>,
     pub block_quote_bar_width: Pixels,
@@ -159,6 +162,7 @@ impl Default for MarkdownStyle {
             prevent_mouse_interaction: false,
             table_columns_min_size: false,
             table_min_wrap_width: None,
+            table_fit_columns: 0,
             soft_break_as_hard_break: false,
             reading: None,
             block_quote_bar_width: px(4.),

@@ -231,6 +231,8 @@ Work that goes on in the background is shown in its step and above the message f
 
 A path in an answer, such as `src/main.rs:12` or `package.json`, is a link if the file exists: click it to open the file at that line in the editor, which opens the session's folder as a project. A link to a heading in the same answer, such as `[Tables](#tables)`, scrolls the conversation to that heading.
 
+Tables and code adjust to the width of the window. A table of up to four columns fits it: long paths and code in its cells wrap. A wider table scrolls sideways. A line of code that is wider than the column scrolls sideways too; the button next to the copy button wraps it. A link or a path that doesn't fit the rest of a line moves to the next one as a whole.
+
 A click on a web or mail link from the agent asks what to do: **Open in Browser**, which `Enter` picks, or **Copy Link**. `Esc` or a click elsewhere closes the menu. A right click on the link offers both too.
 
 Text in your messages, commands and output can be selected and copied with the menu like an answer. Long messages start folded under Show more, and pictures you sent stay above their message.

@@ -83,7 +83,8 @@ fn can_break_at(character: char) -> bool {
     )
 }
 
-fn cell_is_long(cell: &str) -> bool {
+/// `break_code` counts paths and names in code as places where a cell may wrap.
+fn cell_is_long(cell: &str, break_code: bool) -> bool {
     let mut visible_characters = 0usize;
     let mut wrappable = false;
     let mut characters = cell.chars();
@@ -98,7 +99,9 @@ fn cell_is_long(cell: &str) -> bool {
             continue;
         }
         visible_characters += 1;
-        wrappable |= character.is_whitespace() || can_break_at(character);
+        wrappable |= character.is_whitespace()
+            || can_break_at(character)
+            || break_code && matches!(character, '/' | '\\' | '_' | '.' | ':');
     }
     visible_characters > SHORT_CELL_CHARS && wrappable
 }
@@ -325,10 +328,10 @@ pub(crate) fn push_table_cell(
         ..Default::default()
     });
     builder.push_div(cell_div, range, markdown_end);
+    let in_conversation = element.style.table_fit_columns > 0;
     let mut content_div = div()
         .flex()
         .flex_col()
-        .flex_1()
         .w_full()
         .debug_selector(move || {
             if is_header {
@@ -337,18 +340,24 @@ pub(crate) fn push_table_cell(
                 format!("markdown_table_content_{row_index}_{col_index}")
             }
         })
-        .when(element.style.reading.is_none(), |this| {
-            this.justify_center()
-        })
+        .when(!in_conversation, |this| this.flex_1())
+        .when(
+            !in_conversation && element.style.reading.is_none(),
+            |this| this.justify_center(),
+        )
         .text_align(text_align);
-    if let Some(min_width) = min_wrap_width {
+    if in_conversation && column_count <= element.style.table_fit_columns {
+        // Taffy takes an explicit minimum for the column's instead of the unwrapped text,
+        // so that the columns share the width by what is in them.
+        content_div = content_div.min_w(px(0.));
+    } else if let Some(min_width) = min_wrap_width {
         // A short cell stays on one line; a long one may wrap down to the minimum.
         // Characters, not bytes, of which a Cyrillic letter takes two. Stops at the limit.
         let is_long = source.get(range.clone()).is_some_and(|cell| {
             if element.style.reading.is_some() {
                 cell.chars().nth(SHORT_CELL_CHARS).is_some()
             } else {
-                cell_is_long(cell.trim())
+                cell_is_long(cell.trim(), in_conversation)
             }
         });
         content_div = if is_long {
