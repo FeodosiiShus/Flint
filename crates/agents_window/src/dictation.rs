@@ -95,6 +95,12 @@ pub(crate) fn is_dictating(field: EntityId, cx: &App) -> bool {
 }
 
 fn begin_live(editor: &WeakEntity<Editor>, cx: &mut App) {
+    let previous = cx
+        .try_global::<LiveState>()
+        .and_then(|live| live.dictation.as_ref().map(|dictation| dictation.field));
+    if let Some(previous) = previous {
+        clear_live(previous, cx);
+    }
     let Some(entity) = editor.upgrade() else {
         return;
     };
