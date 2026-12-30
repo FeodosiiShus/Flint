@@ -1,0 +1,105 @@
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from script_loader import SCRIPT_DIRECTORY
+
+SCRIPT = SCRIPT_DIRECTORY / "agent-task"
+
+# Stands in for OpenCode: does what the stage named in the prompt would do.
+FAKE_OPENCODE = """#!/usr/bin/env bash
+set -eu
+stage="$(sed -n 's/^Stage: //p' <<< "${@: -1}" | head -n 1)"
+echo "$stage" >> "$FAKE_STAGES"
+case "$stage" in
+  test)
+    echo "a test" > new_test
+    echo "grep -q fixed code" > "$AGENT_TASK_WORK/test-command"
+    ;;
+  code | fix) echo "$FAKE_CODE" > code ;;
+  review)
+    read -ra reviews <<< "$FAKE_REVIEWS"
+    echo "${reviews[$(grep -c review "$FAKE_STAGES") - 1]}" > "$AGENT_TASK_WORK/review.md"
+    ;;
+esac
+"""
+
+
+class AgentTaskTest(unittest.TestCase):
+    def run_task(self, code="broken", written="fixed", reviews="PASS", test_first="true"):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        repository, work, tools = root / "repository", root / "work", root / "tools"
+        for path in (repository, work, tools):
+            path.mkdir()
+        (tools / "opencode").write_text(FAKE_OPENCODE)
+        (tools / "opencode").chmod(0o755)
+        (repository / "code").write_text(code + "\n")
+        (root / "task.md").write_text("Fix the code.\n")
+
+        def git(*arguments):
+            identity = ["-c", "user.name=test", "-c", "user.email=test@localhost"]
+            subprocess.run(["git", *identity, *arguments], cwd=repository, check=True)
+
+        git("init", "--quiet")
+        git("add", "code")
+        git("commit", "--quiet", "--message", "Start")
+        environment = dict(
+            os.environ,
+            PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
+            FAKE_STAGES=str(root / "stages"),
+            FAKE_CODE=written,
+            FAKE_REVIEWS=reviews,
+            TEST_FIRST=test_first,
+        )
+        result = subprocess.run(
+            [str(SCRIPT), str(root / "task.md"), str(work)],
+            cwd=repository,
+            env=environment,
+            capture_output=True,
+            text=True,
+        )
+        stages = (root / "stages").read_text().split()
+        patch = work / "agent-task.patch"
+        return result, stages, patch.read_text() if patch.exists() else ""
+
+    def test_the_code_is_reviewed_until_it_passes(self):
+        cases = [
+            ("passes at once", {}, True, "test code review"),
+            ("is fixed after a rejection", {"reviews": "FAIL PASS"}, True, "test code review fix review"),
+            (
+                "is given up after three rejections",
+                {"reviews": "FAIL FAIL FAIL"},
+                False,
+                "test code review fix review fix review",
+            ),
+            (
+                "does not pass while its test fails",
+                {"written": "still-broken", "reviews": "PASS PASS PASS"},
+                False,
+                "test code review fix review fix review",
+            ),
+            ("needs no new test for a follow-up", {"test_first": "false"}, True, "code review"),
+        ]
+        for name, arguments, passes, expected in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(**arguments)
+                self.assertEqual(stages, expected.split(), result.stderr)
+                self.assertEqual(result.returncode == 0, passes, result.stderr)
+
+    def test_the_test_is_a_commit_before_the_code(self):
+        result, _, patch = self.run_task()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(patch.index("[PATCH 1/2] Test"), patch.index("[PATCH 2/2] Change"))
+
+    def test_a_test_that_passes_without_the_change_stops_the_run(self):
+        result, stages, _ = self.run_task(code="fixed")
+        self.assertEqual(stages, ["test"], result.stderr)
+        self.assertNotEqual(result.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
