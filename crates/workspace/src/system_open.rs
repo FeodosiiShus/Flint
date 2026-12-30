@@ -14,7 +14,7 @@ use gpui::{
 use url::Url;
 
 use crate::{
-    OpenOptions, OpenVisible, Workspace,
+    OpenOptions, OpenVisible, ProjectPath, Workspace,
     notifications::{
         NotificationId, show_app_notification, simple_message_notification::MessageNotification,
     },
@@ -363,7 +363,7 @@ impl Workspace {
             let exists = matches!(fs.metadata(&resolved_path).await, Ok(Some(_)));
             this.update_in(cx, |this, window, cx| {
                 if exists {
-                    this.open_abs_path_or_url(resolved_path, url_or_path, window, cx);
+                    this.open_abs_path_or_system(resolved_path, window, cx);
                 } else {
                     this.open_project_path_or_url(None, url_or_path, window, cx);
                 }
@@ -393,7 +393,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if !self.project().read(cx).is_local() {
-            self.open_abs_path_or_url(abs_path, url_or_path, window, cx);
+            self.open_abs_path_or_system(abs_path, window, cx);
             return;
         }
         // An absolute path is a path on this machine, so it is checked against
@@ -406,7 +406,7 @@ impl Workspace {
                 .await;
             this.update_in(cx, |this, window, cx| {
                 if exists {
-                    this.open_abs_path_or_url(abs_path, url_or_path.clone(), window, cx);
+                    this.open_abs_path_or_system(abs_path, window, cx);
                 } else {
                     this.show_could_not_open(
                         format!("Could not open {url_or_path}: no such file."),
@@ -418,10 +418,11 @@ impl Workspace {
         .detach_and_log_err(cx);
     }
 
-    fn open_abs_path_or_url(
+    /// What Flint can't show itself is opened by the system, except a program, which
+    /// is shown in its folder.
+    fn open_abs_path_or_system(
         &mut self,
         abs_path: PathBuf,
-        url_or_path: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -437,7 +438,7 @@ impl Workspace {
         (**cx)
             .spawn(async move |cx| {
                 if task.await.is_err() {
-                    cx.update(|cx| open_unshown(&url_or_path, &abs_path, cx));
+                    cx.update(|cx| open_with_system(&abs_path, cx));
                 }
             })
             .detach();
@@ -457,43 +458,72 @@ impl Workspace {
                 .and_then(|base_path| project.find_project_path(base_path, cx))
                 .or_else(|| project.find_project_path(Path::new(&url_or_path), cx))
         });
-        // `find_project_path` also resolves paths that don't exist yet, so that
-        // a new file can be opened by path. For a link, that would open a new,
-        // empty buffer instead of saying the file is not there.
-        let project_path = project_path.filter(|project_path| {
-            self.project()
-                .read(cx)
-                .entry_for_path(project_path, cx)
-                .is_some()
-        });
-        if let Some(project_path) = project_path {
-            let task = self.open_path(project_path, None, true, window, cx);
-            let workspace = self.weak_self.clone();
-            (**cx)
-                .spawn(async move |cx| {
-                    if let Err(error) = task.await {
-                        let message = format!("Could not open {url_or_path}: {error:#}");
-                        if workspace
-                            .update(cx, |workspace, cx| {
-                                workspace.show_could_not_open(message, cx);
-                            })
-                            .is_err()
-                        {
-                            log::error!("could not show why {url_or_path} could not be opened");
-                        }
-                    }
-                })
-                .detach();
+        let Some(project_path) = project_path else {
+            self.show_not_in_project(&url_or_path, cx);
+            return;
+        };
+
+        let project = self.project().read(cx);
+        if project.entry_for_path(&project_path, cx).is_some() {
+            self.open_linked_project_path(project_path, url_or_path, window, cx);
             return;
         }
+        // `find_project_path` also resolves paths that don't exist yet, so that
+        // a new file can be opened by path. For a link, that would open a new,
+        // empty buffer instead of saying the file is not there. A file in an
+        // ignored folder has no entry either, so the file system decides.
+        let Some(abs_path) = project.absolute_path(&project_path, cx) else {
+            self.show_not_in_project(&url_or_path, cx);
+            return;
+        };
+        let fs = self.app_state.fs.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let exists = matches!(fs.metadata(&abs_path).await, Ok(Some(_)));
+            this.update_in(cx, |this, window, cx| {
+                if exists {
+                    this.open_linked_project_path(project_path, url_or_path, window, cx);
+                } else {
+                    this.show_not_in_project(&url_or_path, cx);
+                }
+            })
+        })
+        .detach_and_log_err(cx);
+    }
 
-        // The path is not in the project. Handing it to the OS as a URL would
-        // give a relative path to `openURL`, which only shows a system message
-        // and takes the focus away from Flint.
+    /// Handing such a path to the OS as a URL would give a relative path to
+    /// `openURL`, which only shows a system message and takes the focus away
+    /// from Flint.
+    fn show_not_in_project(&mut self, url_or_path: &str, cx: &mut Context<Self>) {
         self.show_could_not_open(
             format!("Could not open {url_or_path}: no such file in the project."),
             cx,
         );
+    }
+
+    fn open_linked_project_path(
+        &mut self,
+        project_path: ProjectPath,
+        url_or_path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let task = self.open_path(project_path, None, true, window, cx);
+        let workspace = self.weak_self.clone();
+        (**cx)
+            .spawn(async move |cx| {
+                if let Err(error) = task.await {
+                    let message = format!("Could not open {url_or_path}: {error:#}");
+                    if workspace
+                        .update(cx, |workspace, cx| {
+                            workspace.show_could_not_open(message, cx);
+                        })
+                        .is_err()
+                    {
+                        log::error!("could not show why {url_or_path} could not be opened");
+                    }
+                }
+            })
+            .detach();
     }
 }
 
@@ -535,13 +565,6 @@ fn ask_about(address: String, may_open: bool, window: &mut Window, cx: &mut App)
 pub(crate) fn path_of_file_url(url: &Url) -> PathBuf {
     url.to_file_path()
         .unwrap_or_else(|()| PathBuf::from(url.path()))
-}
-
-/// What becomes of a link to `path` that Flint could not show itself. The file is looked
-/// at before the system opens it, so a program is shown instead of run and a missing
-/// file is reported in Flint rather than handed to the system as a bare path.
-pub(crate) fn open_unshown(_url_or_path: &str, path: &Path, cx: &mut App) {
-    open_with_system(path, cx);
 }
 
 /// Opens the file or folder at `path` with the system's default application. A program, a script

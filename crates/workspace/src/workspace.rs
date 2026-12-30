@@ -19176,8 +19176,15 @@ mod tests {
             fs.insert_tree(
                 "/root",
                 json!({
+                    ".git": {},
+                    ".gitignore": "target\n",
                     "docs": {
                         "diagram.png": "",
+                    },
+                    "target": {
+                        "build": {
+                            "output.png": "",
+                        },
                     },
                 }),
             )
@@ -19276,6 +19283,22 @@ mod tests {
                     .as_deref()
                     .is_some_and(|message| message.contains("root/missing.txt")),
                 "the message must name the missing file, got {message:?}"
+            );
+
+            // The project has no entries for the files in an ignored folder,
+            // but the file is there.
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.open_url_or_file("root/target/build/output.png", None, window, cx);
+            });
+            cx.run_until_parked();
+            let active_project_path = workspace.read_with(cx, |workspace, cx| {
+                workspace
+                    .active_item(cx)
+                    .and_then(|item| item.project_path(cx))
+            });
+            assert_eq!(
+                active_project_path,
+                Some((worktree_id, rel_path("target/build/output.png")).into())
             );
         }
 
