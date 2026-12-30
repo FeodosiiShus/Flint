@@ -1,5 +1,5 @@
 //! The one engine of the app. It loads, learns and saves in the background: the main thread
-//! never touches it.
+//! only asks it for words, and only when it is free.
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -90,7 +90,8 @@ pub(super) fn engine_of(cx: &mut App) -> Engine {
 }
 
 pub(super) fn is_enabled(cx: &App) -> bool {
-    WorkspaceSettings::get_global(cx).agents_window_predictive_typing
+    // Threads are tested without settings, where nothing is to be learned.
+    WorkspaceSettings::try_get(cx).is_some_and(|settings| settings.agents_window_predictive_typing)
 }
 
 impl Engine {
@@ -99,6 +100,16 @@ impl Engine {
             Some(predictor) => predictor.suggest(before, after),
             None => Vec::new(),
         }
+    }
+
+    /// For the main thread, which never waits: nothing while the engine loads or learns.
+    pub(super) fn suggest_at_once(
+        &self,
+        before: &str,
+        after: &str,
+    ) -> Option<(Vec<Suggestion>, bool)> {
+        let mut loaded = self.0.try_lock()?;
+        Some(loaded.predictor.as_mut()?.suggest_at_once(before, after))
     }
 
     pub(super) fn forget(&self, word: &str) {

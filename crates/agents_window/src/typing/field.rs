@@ -183,15 +183,31 @@ impl Prediction {
             return;
         };
         self.dismissed = None;
-        self.changed(cx);
+        self.ask(place, cx);
+    }
+
+    /// Asks at once, so that the letter and what follows it are drawn in one frame, and in the
+    /// background for what takes longer.
+    fn ask(&mut self, place: Place, cx: &mut Context<Self>) {
         let engine = engine_of(cx);
+        if let Some((offers, is_all)) = engine.suggest_at_once(&place.before, &place.after) {
+            self.offers = offers;
+            if is_all {
+                self.search = Task::ready(());
+                self.changed(cx);
+                return;
+            }
+        }
+        self.changed(cx);
         let found = cx.background_spawn(async move { engine.suggest(&place.before, &place.after) });
         self.search = cx.spawn(async move |this, cx| {
             let offers = found.await;
             this.update(cx, |this, cx| {
-                this.offers = offers;
-                this.selected = 0;
-                this.changed(cx);
+                if this.offers != offers {
+                    this.offers = offers;
+                    this.selected = 0;
+                    this.changed(cx);
+                }
             })
             .log_err();
         });
@@ -218,7 +234,6 @@ impl Prediction {
     }
 
     fn changed(&self, cx: &mut Context<Self>) {
-        cx.notify();
         self.editor.update(cx, |_, cx| cx.notify()).log_err();
     }
 

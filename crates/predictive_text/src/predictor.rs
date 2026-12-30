@@ -76,6 +76,16 @@ impl Predictor {
         suggest::suggest(self, before, after)
     }
 
+    /// [`Self::suggest`] without the spell checker, which may take long: this
+    /// takes microseconds. Also says whether nothing was left out.
+    pub fn suggest_at_once(&mut self, before: &str, after: &str) -> (Vec<Suggestion>, bool) {
+        let spell = self.spell.take();
+        let is_all = spell.is_none();
+        let suggestions = suggest::suggest(self, before, after);
+        self.spell = spell;
+        (suggestions, is_all)
+    }
+
     /// Remove `word` from what was learned and never offer it again.
     pub fn forget(&mut self, word: &str) {
         let word = apostrophes::normalize(word.trim()).to_lowercase();

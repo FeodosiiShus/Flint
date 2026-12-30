@@ -145,6 +145,8 @@ On macOS, a misspelled word is offered with its correction, taken with `tab`. Th
 
 It learns from the prompts you send, with any agent, and the first time from the sessions Flint has stored. English, Ukrainian and Russian have words built in, so they work from the start, also mixed in one prompt. It does not learn code, paths, pasted logs or anything that looks like a password or a token. What it learned stays on this computer.
 
+On the start page, where `tab` otherwise moves on to the buttons, press `escape` first when something is offered.
+
 To forget everything, run `predictive typing: clear learned words` from the command palette. To turn it off, turn off **Predictive Typing** in the settings, or set `"agents_window_predictive_typing": false`.
 
 ## Goals
