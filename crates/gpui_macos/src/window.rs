@@ -4,9 +4,16 @@
 )]
 use crate::{
     BoolExt, MacDisplay, NSRange, NSStringExt, TISCopyCurrentKeyboardInputSource,
-    TISGetInputSourceProperty, WindowFrameSource, events::platform_input_from_native,
+    TISGetInputSourceProperty, WindowFrameSource,
+    events::platform_input_from_native,
     kTISPropertyInputSourceIsASCIICapable, kTISPropertyInputSourceType, kTISTypeKeyboardInputMode,
-    ns_string, orbit_layers::OrbitLayers, renderer,
+    ns_string,
+    orbit_layers::OrbitLayers,
+    renderer,
+    window_placement::{
+        FullscreenCover, FullscreenTransition, PlacementMode, SimpleFullscreenPlan,
+        SimpleFullscreenState, WindowPlacement,
+    },
 };
 #[cfg(any(test, feature = "test-support"))]
 use anyhow::Result;
@@ -611,103 +618,13 @@ struct TrafficLightButtons {
     zoom: Retained<Objc2NSButton>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FullscreenTransition {
-    WillEnter,
-    DidEnter,
-    DidFailToEnter,
-    WillExit,
-    DidExit,
-    DidFailToExit,
-}
-
-impl FullscreenTransition {
-    const ALL: [Self; 6] = [
-        Self::WillEnter,
-        Self::DidEnter,
-        Self::DidFailToEnter,
-        Self::WillExit,
-        Self::DidExit,
-        Self::DidFailToExit,
-    ];
-
-    fn selector(self) -> Sel {
-        match self {
-            Self::WillEnter => sel!(windowWillEnterFullScreen:),
-            Self::DidEnter => sel!(windowDidEnterFullScreen:),
-            Self::DidFailToEnter => sel!(windowDidFailToEnterFullScreen:),
-            Self::WillExit => sel!(windowWillExitFullScreen:),
-            Self::DidExit => sel!(windowDidExitFullScreen:),
-            Self::DidFailToExit => sel!(windowDidFailToExitFullScreen:),
-        }
-    }
-
-    fn from_selector(selector: Sel) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|transition| transition.selector() == selector)
-    }
-
-    fn leaves_window_fullscreen(self) -> bool {
-        matches!(self, Self::WillEnter | Self::DidEnter | Self::DidFailToExit)
-    }
-
-    fn titlebar_appears_transparent(
-        self,
-        transparent_titlebar: bool,
-        opaque_fullscreen_titlebar: bool,
-    ) -> bool {
-        transparent_titlebar && !(self.leaves_window_fullscreen() && opaque_fullscreen_titlebar)
-    }
-}
-
 // `NSApplicationPresentationOptions` bits (see `NSApplication.PresentationOptions`).
 const NS_APPLICATION_PRESENTATION_AUTO_HIDE_DOCK: NSUInteger = 1 << 0;
 const NS_APPLICATION_PRESENTATION_AUTO_HIDE_MENU_BAR: NSUInteger = 1 << 2;
 
-// State captured when entering simple (borderless) fullscreen, used to restore
-// the window on exit.
-struct SimpleFullscreenState {
-    frame: NSRect,
-    bounds: Bounds<Pixels>,
-    style_mask: NSWindowStyleMask,
-    cover: Option<FullscreenCover>,
-}
-
-struct FullscreenCover {
-    host: AnyWindowHandle,
-    collection_behavior: NSWindowCollectionBehavior,
-}
-
 struct PendingActivation {
     window: AnyWindowHandle,
     take_place: Option<TakePlace>,
-}
-
-/// Where a window is on screen, for another one to take its place.
-#[derive(Clone, Copy)]
-struct WindowPlacement {
-    /// The frame outside of full screen.
-    frame: NSRect,
-    bounds: Bounds<Pixels>,
-    mode: PlacementMode,
-}
-
-#[derive(Clone, Copy)]
-enum PlacementMode {
-    Windowed,
-    Fullscreen {
-        host: AnyWindowHandle,
-        screen_frame: NSRect,
-    },
-    SimpleFullscreen {
-        screen_frame: NSRect,
-    },
-}
-
-enum SimpleFullscreenPlan {
-    Enter { screen_frame: NSRect },
-    Exit(SimpleFullscreenState),
 }
 
 struct SimpleFullscreenAppState {
@@ -1673,7 +1590,7 @@ impl MacWindow {
         let Some(window_state) = front_window.and_then(find_window_state) else {
             return false;
         };
-        bring_to_front(&window_state, WindowAnimation::Default);
+        bring_to_front(&window_state, WindowAnimation::Default, None);
         true
     }
 
@@ -1825,12 +1742,12 @@ fn activate_window(window_state: &Arc<Mutex<MacWindowState>>, take_place: Option
         }
     };
     let Some(swap) = swap else {
-        bring_to_front(window_state, WindowAnimation::Default);
+        bring_to_front(window_state, WindowAnimation::Default, None);
         return;
     };
     let Some(source) = find_window_state(swap.source) else {
         window_places.lock().forget(swap.source);
-        bring_to_front(window_state, WindowAnimation::Default);
+        bring_to_front(window_state, WindowAnimation::Default, None);
         return;
     };
 
@@ -1872,18 +1789,28 @@ fn activate_window(window_state: &Arc<Mutex<MacWindowState>>, take_place: Option
             native_window.orderOut_(nil);
         });
     }
+    let mut frame_presented_in_transaction = false;
     if swap.takes_frame {
         place_window(window_state, &source_placement);
         if is_on_screen && !is_on_another_space {
             // It would stretch its old frame over the new size until the next one.
-            present_in_transaction(
+            frame_presented_in_transaction = present_in_transaction(
                 window_state,
                 PlatformFrameSignal::capture(scheduler::Instant::now),
                 true,
             );
         }
     }
-    bring_to_front(window_state, WindowAnimation::None);
+    let fullscreen_host_native = match source_placement.mode {
+        PlacementMode::Fullscreen { host, .. }
+            if window_state.lock().fullscreen_host() == Some(host) =>
+        {
+            find_window_state(host).map(|host_state| host_state.lock().native_window)
+        }
+        _ => None,
+    };
+    frame_presented_in_transaction |=
+        bring_to_front(window_state, WindowAnimation::None, fullscreen_host_native);
     for (returning, placement) in returning {
         place_window(&returning, &placement);
         show_behind(&returning, native_window);
@@ -1893,6 +1820,9 @@ fn activate_window(window_state: &Arc<Mutex<MacWindowState>>, take_place: Option
         .lock()
         .windows_to_hide
         .push((swap.source, swap.id));
+    if frame_presented_in_transaction && is_on_active_space(native_window) {
+        hide_displaced_window(&window_places, swap.source, swap.id);
+    }
     foreground_executor
         .spawn(async move {
             background_executor.timer(HIDE_DISPLACED_WINDOW_AFTER).await;
@@ -2128,8 +2058,13 @@ fn leave_simple_fullscreen(window_state: &Arc<Mutex<MacWindowState>>) {
 }
 
 /// Makes the window key and puts it in front of the app's other windows.
-fn bring_to_front(window_state: &Arc<Mutex<MacWindowState>>, animation: WindowAnimation) {
+fn bring_to_front(
+    window_state: &Arc<Mutex<MacWindowState>>,
+    animation: WindowAnimation,
+    fullscreen_host: Option<id>,
+) -> bool {
     let native_window = window_state.lock().native_window;
+    let frame_presented_in_transaction;
     unsafe {
         let app = NSApplication::sharedApplication(nil);
         let is_app_hidden: BOOL = msg_send![app, isHidden];
@@ -2144,14 +2079,25 @@ fn bring_to_front(window_state: &Arc<Mutex<MacWindowState>>, animation: WindowAn
         if is_app_active == YES && is_out_of_sight(window_state) {
             announce_active(window_state);
         }
-        draw_hidden_window(window_state);
+        frame_presented_in_transaction = draw_hidden_window(window_state);
         with_window_animation(native_window, animation, || {
+            let mut attached_to_host = false;
+            if let Some(host_native) = fullscreen_host {
+                let parent_window: id = msg_send![native_window, parentWindow];
+                if parent_window.is_null() {
+                    let _: () = msg_send![host_native, addChildWindow: native_window ordered: NSWindowOrderingMode::NSWindowAbove];
+                    attached_to_host = true;
+                }
+            }
             native_window.makeKeyAndOrderFront_(nil);
             // AppKit can make a window key without putting it in front. Ordering it
             // regardless would cover other apps' windows while this app is inactive.
             let is_app_active: BOOL = msg_send![app, isActive];
             if is_app_active == YES {
                 let _: () = msg_send![native_window, orderFrontRegardless];
+            }
+            if attached_to_host && let Some(host_native) = fullscreen_host {
+                let _: () = msg_send![host_native, removeChildWindow: native_window];
             }
         });
         if native_window.isKeyWindow() == NO {
@@ -2163,6 +2109,7 @@ fn bring_to_front(window_state: &Arc<Mutex<MacWindowState>>, animation: WindowAn
         }
     }
     resume_frames(window_state);
+    frame_presented_in_transaction
 }
 
 /// Tells GPUI that a window which is about to appear and become key is active, so that the frame
@@ -2224,11 +2171,11 @@ fn is_out_of_sight(window_state: &Arc<Mutex<MacWindowState>>) -> bool {
 
 /// Draws the current content of a window that is about to appear, which would otherwise show an
 /// old frame, or none, until its first display link tick.
-fn draw_hidden_window(window_state: &Arc<Mutex<MacWindowState>>) {
+fn draw_hidden_window(window_state: &Arc<Mutex<MacWindowState>>) -> bool {
     if !is_out_of_sight(window_state) {
-        return;
+        return false;
     }
-    present_in_transaction(
+    let frame_presented_in_transaction = present_in_transaction(
         window_state,
         PlatformFrameSignal::capture(scheduler::Instant::now),
         true,
@@ -2236,6 +2183,7 @@ fn draw_hidden_window(window_state: &Arc<Mutex<MacWindowState>>) {
     // The frame has to reach the window server before the window does.
     let _: () = unsafe { msg_send![class!(CATransaction), flush] };
     reveal(window_state);
+    frame_presented_in_transaction
 }
 
 /// Shows the windows again that are hidden in the place of `window_state`, which closes.
@@ -2272,7 +2220,7 @@ fn return_displaced_windows(window_state: &Arc<Mutex<MacWindowState>>) {
         };
         place_window(&displaced, &placement);
         if is_main_window == YES || key_window.is_null() || key_window == native_window {
-            bring_to_front(&displaced, WindowAnimation::None);
+            bring_to_front(&displaced, WindowAnimation::None, None);
         } else {
             show_behind(&displaced, key_window);
         }
@@ -2356,7 +2304,9 @@ fn return_cover_of_closed_host(window_state: &Arc<Mutex<MacWindowState>>) {
     }
     executor
         .spawn(async move {
-            if_window_not_closed(closed, || bring_to_front(&cover, WindowAnimation::None))
+            if_window_not_closed(closed, || {
+                bring_to_front(&cover, WindowAnimation::None, None);
+            })
         })
         .detach();
 }
@@ -2802,7 +2752,7 @@ impl PlatformWindow for MacWindow {
                     };
                     let Some(other) = find_window_state(other) else {
                         // Nothing would ever show the window again.
-                        bring_to_front(&window_state, WindowAnimation::Default);
+                        bring_to_front(&window_state, WindowAnimation::Default, None);
                         return;
                     };
                     let (front, placement) = {
@@ -4456,7 +4406,7 @@ fn present_in_transaction(
     window_state: &Arc<Mutex<MacWindowState>>,
     signal_at: Option<scheduler::Instant>,
     require_presentation: bool,
-) {
+) -> bool {
     let mut lock = window_state.lock();
     if let Some(mut callback) = lock.request_frame_callback.take() {
         lock.renderer.set_presents_with_transaction(true);
@@ -4473,6 +4423,9 @@ fn present_in_transaction(
         lock.request_frame_callback = Some(callback);
         lock.renderer.set_presents_with_transaction(false);
         lock.start_display_link();
+        true
+    } else {
+        false
     }
 }
 

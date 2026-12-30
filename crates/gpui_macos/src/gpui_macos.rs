@@ -41,6 +41,7 @@ mod platform;
 mod menu_tests;
 mod window;
 mod window_appearance;
+mod window_placement;
 
 use cocoa::{
     base::{id, nil},
