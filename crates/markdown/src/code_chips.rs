@@ -43,7 +43,7 @@ impl RenderedLine {
             self.for_each_bounds_in_rendered_range(
                 &wrapped_line_segments,
                 rendered_range.clone(),
-                |bounds, segment| {
+                |bounds, mut segment| {
                     let has_code = segment.any(|index| {
                         !self
                             .code_padding
