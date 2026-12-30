@@ -2,6 +2,8 @@ use ui::{
     ActivityIndicator, ThreadItem, ThreadItemWorktreeInfo, ToolbarWidgetColors, WorktreeKind,
 };
 
+use super::session_icon;
+
 use super::*;
 
 /// The field above a list that searches it. `clear` shows while something is typed.
@@ -69,7 +71,7 @@ pub(crate) fn session_item(
         // Rows lie on glass or over a picture, so a long title is cut short like the project
         // panel's instead of fading into a solid colour.
         .base_bg(gpui::transparent_black())
-        .icon(session.harness.icon())
+        .icon(session_icon::icon_for_session(session.id))
         .status(session.status)
         .worktrees(worktrees)
         .when(

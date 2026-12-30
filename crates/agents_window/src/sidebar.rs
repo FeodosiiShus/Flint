@@ -45,6 +45,8 @@ const LIST_OVERDRAW: Pixels = px(400.);
 mod bottom_bar;
 mod ring;
 mod rows;
+mod session_icon;
+mod show_more;
 mod worktree_label;
 
 pub(crate) use rows::{render_activity, row_fills, search_field, session_item};
@@ -479,6 +481,11 @@ impl AgentsSidebar {
         let query = self.filter_editor.read(cx).text(cx);
         let query = query.trim();
         let now = Utc::now();
+        let renaming_session = self.renaming.as_ref().map(|renaming| renaming.id);
+        let selected_session = match self.selection {
+            Some(EntryId::Session(id)) => Some(id),
+            Some(EntryId::Project(_)) | Some(EntryId::ShowMore(_)) | None => None,
+        };
 
         let mut entries = Vec::new();
         let projects = self
@@ -491,9 +498,20 @@ impl AgentsSidebar {
             let header_match = fuzzy_match_positions(query, &label);
 
             let mut rows = Vec::new();
-            let expanded = self.expanded_projects.contains(&project);
+            let mut expanded = false;
+            let mut has_folded_hidden = false;
             if !query.is_empty() || !self.collapsed_projects.contains(&project) {
-                for session in sessions.clone() {
+                expanded = !query.is_empty() || self.expanded_projects.contains(&project);
+                has_folded_hidden = sessions.clone().enumerate().any(|(position, session)| {
+                    position >= show_more::VISIBLE_SESSIONS_PER_PROJECT
+                        && !show_more::is_shown_when_folded(
+                            session,
+                            self.snapshot.active_session,
+                            renaming_session,
+                            selected_session,
+                        )
+                });
+                for (position, session) in sessions.clone().enumerate() {
                     let title_match = fuzzy_match_positions(query, &session.title);
                     let worktree_match = session
                         .worktree
@@ -511,6 +529,17 @@ impl AgentsSidebar {
                     {
                         continue;
                     }
+                    if !expanded
+                        && position >= show_more::VISIBLE_SESSIONS_PER_PROJECT
+                        && !show_more::is_shown_when_folded(
+                            session,
+                            self.snapshot.active_session,
+                            renaming_session,
+                            selected_session,
+                        )
+                    {
+                        continue;
+                    }
                     rows.push(ListEntry::Session(SessionEntry {
                         timestamp: format_timestamp(session.last_interaction, now).into(),
                         highlight_positions: title_match.unwrap_or_default(),
@@ -523,6 +552,13 @@ impl AgentsSidebar {
                 }
             }
 
+            let toggle = (has_folded_hidden && query.is_empty()).then(|| {
+                ListEntry::ShowMore(ShowMoreEntry {
+                    project: project.clone(),
+                    expanded,
+                    label: if expanded { "Show less" } else { "Show more" },
+                })
+            });
             entries.push(ListEntry::ProjectHeader(ProjectHeader {
                 label,
                 highlight_positions: header_match.unwrap_or_default(),
@@ -542,13 +578,6 @@ impl AgentsSidebar {
                 project,
             }));
             entries.append(&mut rows);
-            let toggle = expanded.then(|| {
-                ListEntry::ShowMore(ShowMoreEntry {
-                    project: project.clone(),
-                    expanded,
-                    label: if expanded { "Show less" } else { "Show more" },
-                })
-            });
             entries.extend(toggle);
         }
         self.entries = entries;
@@ -618,7 +647,10 @@ impl AgentsSidebar {
         }
         self.list_state.scroll_to_reveal_item(index);
         let revealed = self.list_state.logical_scroll_top();
-        let is_session = matches!(self.entries.get(index), Some(ListEntry::Session(_)));
+        let is_session = matches!(
+            self.entries.get(index),
+            Some(ListEntry::Session(_)) | Some(ListEntry::ShowMore(_))
+        );
         if is_session && revealed.item_ix == index {
             self.list_state.scroll_to(row_before);
             if is_measured(row_before.item_ix) {
@@ -776,6 +808,9 @@ impl AgentsSidebar {
                 }
             }
             Some(EntryId::Session(id)) => self.activate(id, cx),
+            Some(EntryId::ShowMore(project)) => {
+                self.toggle_project_sessions_from_keyboard(&project, cx)
+            }
             None => self.select_next(&SelectNext, window, cx),
         }
     }
@@ -787,12 +822,22 @@ impl AgentsSidebar {
     }
 
     fn expand_selected_entry(&mut self, _: &SelectChild, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(EntryId::Project(project)) = self.selection.clone() else {
-            return;
-        };
-        if self.collapsed_projects.contains(&project) {
-            self.set_project_collapsed(&project, false, cx);
-        } else if let Some(index) = self.selected_index()
+        match self.selection.clone() {
+            Some(EntryId::Project(project)) => {
+                if self.collapsed_projects.contains(&project) {
+                    self.set_project_collapsed(&project, false, cx);
+                    return;
+                }
+            }
+            Some(EntryId::ShowMore(project)) => {
+                if !self.expanded_projects.contains(&project) {
+                    self.toggle_project_sessions_from_keyboard(&project, cx);
+                    return;
+                }
+            }
+            Some(EntryId::Session(_)) | None => return,
+        }
+        if let Some(index) = self.selected_index()
             && index + 1 < self.entries.len()
         {
             self.select_index(index + 1, cx);
@@ -805,8 +850,15 @@ impl AgentsSidebar {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(EntryId::ShowMore(project)) = self.selection.clone()
+            && self.expanded_projects.contains(&project)
+        {
+            self.toggle_project_sessions_from_keyboard(&project, cx);
+            return;
+        }
         let project = match &self.selection {
             Some(EntryId::Project(project)) => project.clone(),
+            Some(EntryId::ShowMore(project)) => project.clone(),
             Some(EntryId::Session(id)) => match self.summary(*id) {
                 Some(session) => session.project.clone(),
                 None => return,
@@ -885,6 +937,9 @@ impl AgentsSidebar {
         let row = EntryId::Session(id);
         if self.index_of(&row).is_none() {
             self.set_project_collapsed(&project, false, cx);
+        }
+        if self.index_of(&row).is_none() {
+            self.set_project_expanded(&project, true, cx);
         }
         if self.index_of(&row).is_none() {
             self.clear_filter(window, cx);
@@ -1016,6 +1071,7 @@ impl AgentsSidebar {
                 self.render_project_header(header, false, has_keyboard_cursor, cx)
             }
             ListEntry::Session(session) => self.render_session(session, has_keyboard_cursor, cx),
+            ListEntry::ShowMore(row) => self.render_show_more(row, has_keyboard_cursor, cx),
         }
     }
 
@@ -1232,7 +1288,7 @@ impl AgentsSidebar {
             .rev()
             .find_map(|(index, entry)| match entry {
                 ListEntry::ProjectHeader(header) => Some((index, header)),
-                ListEntry::Session(_) => None,
+                ListEntry::Session(_) | ListEntry::ShowMore(_) => None,
             })?;
         if header_index == scroll_top.item_ix && scroll_top.offset_in_item <= px(0.) {
             return None;

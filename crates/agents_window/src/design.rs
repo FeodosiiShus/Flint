@@ -17,6 +17,7 @@ pub(crate) const ROUND_BUTTON_SIDE: Pixels = px(28.);
 pub(crate) const EFFORT_PULL: Pixels = px(-6.);
 pub(crate) const HARNESS_ICON_GAP: Pixels = px(8.);
 pub(crate) const PLAN_ROW_HEIGHT: Pixels = px(28.);
+pub(crate) const SESSION_ROW_HEIGHT: Pixels = px(32.);
 const QUESTION_PADDING: Pixels = px(15.);
 const QUESTION_GAP: Pixels = px(12.);
 const QUESTION_FILL_OPACITY: f32 = 0.06;
