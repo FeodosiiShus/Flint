@@ -31,6 +31,14 @@ struct Place {
     after: String,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct PaintedSegment {
+    pub(crate) text: String,
+    pub(crate) origin: gpui::Point<Pixels>,
+    pub(crate) width: Pixels,
+    pub(crate) line_height: Pixels,
+    pub(crate) bounds: Bounds<Pixels>,
+}
 struct Prediction {
     editor: WeakEntity<Editor>,
     place: Option<Place>,
@@ -41,6 +49,7 @@ struct Prediction {
     covered: Cell<bool>,
     /// What the last frame showed behind the cursor.
     painted: Option<String>,
+    painted_lines: Vec<PaintedSegment>,
     search: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -145,6 +154,7 @@ impl Prediction {
             dismissed: None,
             covered: Cell::new(false),
             painted: None,
+            painted_lines: Vec::new(),
             search: Task::ready(()),
             _subscriptions: subscriptions,
         }
@@ -368,11 +378,11 @@ fn paint(
     let origin = shown
         .as_ref()
         .and_then(|_| cursor_origin(editor, window, cx));
-    let shown = shown.zip(origin);
-    prediction.update(cx, |prediction, _| {
-        prediction.painted = shown.as_ref().map(|(text, _)| text.clone());
-    });
-    let Some((text, (origin, line_height, bounds))) = shown else {
+    let Some((text, (origin, line_height, bounds))) = shown.zip(origin) else {
+        prediction.update(cx, |prediction, _| {
+            prediction.painted = None;
+            prediction.painted_lines.clear();
+        });
         return;
     };
     let style = AgentText::Message.text_style(cx.theme().colors().text_placeholder, cx);
@@ -387,7 +397,18 @@ fn paint(
     };
     let line = window
         .text_system()
-        .shape_line(text.into(), font_size, &[run], None);
+        .shape_line(text.clone().into(), font_size, &[run], None);
+    let width = line.width;
+    prediction.update(cx, |prediction, _| {
+        prediction.painted = Some(text.clone());
+        prediction.painted_lines = vec![PaintedSegment {
+            text,
+            origin,
+            width,
+            line_height,
+            bounds,
+        }];
+    });
     window.with_content_mask(
         Some(ContentMask {
             bounds,
@@ -448,4 +469,11 @@ fn cursor_origin(
 pub(crate) fn painted(editor: &Entity<Editor>, cx: &App) -> Option<String> {
     let addon = editor.read(cx).addon::<PredictionAddon>()?;
     addon.0.read(cx).painted.clone()
+}
+#[cfg(test)]
+pub(crate) fn painted_lines(editor: &Entity<Editor>, cx: &App) -> Vec<PaintedSegment> {
+    let Some(addon) = editor.read(cx).addon::<PredictionAddon>() else {
+        return Vec::new();
+    };
+    addon.0.read(cx).painted_lines.clone()
 }

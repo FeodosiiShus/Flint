@@ -152,6 +152,30 @@ async fn a_pasted_picture_is_shown_and_reaches_the_agent_as_a_file(cx: &mut Test
 }
 
 #[gpui::test]
+async fn clearing_the_other_answer_of_a_choice_does_not_bring_its_picture_back(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let (launcher, cx) = asked(text_and_choice(), &app_state, cx);
+    click_at(cx, "elicitation-other-1");
+    cx.simulate_input("custom");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+        gpui::ImageFormat::Png,
+        png(),
+    )));
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+    click_at(cx, "elicitation-option-1-0");
+    click_at(cx, "elicitation-other-1");
+    cx.simulate_input("x");
+    click_at(cx, "elicitation-submit");
+
+    let answers = answers(&launcher);
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0]["db__other"], "x");
+}
+
+#[gpui::test]
 async fn questions_without_a_typed_answer_take_no_files(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (_launcher, cx) = asked(

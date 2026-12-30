@@ -22,7 +22,10 @@ pub(crate) fn paste(
     code_blocks::paste(editor, window, cx) || links::paste(editor, window, cx)
 }
 #[cfg(test)]
-pub(crate) use {engine::use_spell_checker, field::painted};
+pub(crate) use {
+    engine::use_spell_checker,
+    field::{PaintedSegment, painted, painted_lines},
+};
 
 gpui::actions!(
     predictive_typing,

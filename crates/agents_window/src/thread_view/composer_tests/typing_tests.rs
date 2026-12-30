@@ -1,5 +1,5 @@
 use super::*;
-use crate::typing::painted;
+use crate::typing::{PaintedSegment, painted, painted_lines};
 use gpui::UpdateGlobal as _;
 
 /// The composer's keys, with those the base keymap and Flint's overrides add over them.
@@ -252,4 +252,609 @@ async fn every_prompt_is_learned_when_one_follows_at_once(cx: &mut TestAppContex
 
     type_text("zorb", cx);
     assert_eq!(offered(&view, cx).as_deref(), Some("lax"));
+}
+fn paste_picture(cx: &mut VisualTestContext, bytes: &[u8]) {
+    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+        gpui::ImageFormat::Png,
+        bytes.to_vec(),
+    )));
+    press("cmd-v", cx);
+}
+
+fn busy_agent() -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {"image": true}}),
+            ),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            _ => {}
+        }
+    }))
+}
+
+fn lines_of(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<PaintedSegment> {
+    cx.update(|_, cx| painted_lines(editor, cx))
+}
+
+fn fill_until_offer_crosses(
+    editor: &Entity<Editor>,
+    cx: &mut VisualTestContext,
+) -> Vec<PaintedSegment> {
+    for _ in 0..60 {
+        type_text("cart ", cx);
+        let lines = lines_of(editor, cx);
+        if lines.is_empty() {
+            continue;
+        }
+        let total = lines
+            .iter()
+            .map(|line| line.width)
+            .fold(gpui::Pixels::ZERO, |sum, width| sum + width);
+        let remaining = lines[0].bounds.right() - lines[0].origin.x;
+        if total > remaining {
+            return lines;
+        }
+    }
+    Vec::new()
+}
+
+fn learn_carts(cx: &mut VisualTestContext) {
+    let sentence = format!("{}floccinaucinihilipilification", "cart ".repeat(30));
+    cx.update(|_, cx| {
+        crate::typing::learn(&sentence, cx);
+        crate::typing::learn(&sentence, cx);
+    });
+    cx.run_until_parked();
+}
+
+fn assert_offer_fits(lines: &[PaintedSegment], card: gpui::Bounds<gpui::Pixels>) {
+    let shown = lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<String>();
+    assert!(!shown.is_empty(), "no offer is painted");
+    assert!(
+        lines.len() > 1,
+        "the offer is painted on one line: {lines:?}"
+    );
+    for line in lines {
+        assert!(
+            line.origin.x + line.width <= line.bounds.right() + px(1.),
+            "past the right edge: {line:?}"
+        );
+        assert!(
+            line.origin.y + line.line_height <= card.bottom() + px(1.),
+            "past the bottom of the card: {line:?}"
+        );
+    }
+    assert!(
+        lines[1].origin.x < lines[0].origin.x,
+        "the rest wraps to the left edge: {lines:?}"
+    );
+    assert!(lines[1].origin.y > lines[0].origin.y, "{lines:?}");
+}
+
+#[gpui::test]
+async fn an_offer_that_reaches_the_right_edge_is_painted_in_full_inside_the_field(
+    cx: &mut TestAppContext,
+) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_chat(&launcher, cx);
+    learn_carts(cx);
+    draw(cx);
+    let before = cx
+        .debug_bounds("thread-composer")
+        .expect("the composer is drawn")
+        .size
+        .height;
+    let editor = view.read_with(cx, |view, _| view.composer.clone());
+    let crossed = fill_until_offer_crosses(&editor, cx);
+    assert!(
+        !crossed.is_empty(),
+        "the offer never reached the right edge"
+    );
+    draw(cx);
+    draw(cx);
+    let lines = lines_of(&editor, cx);
+    let card = cx
+        .debug_bounds("thread-composer")
+        .expect("the composer is drawn");
+    let shown = lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<String>();
+    assert_eq!(Some(shown.as_str()), offered(&view, cx).as_deref());
+    assert_offer_fits(&lines, card);
+    assert!(
+        card.size.height > before + lines[0].line_height - px(2.),
+        "the wrapped rows are not reserved: {before:?} then {:?}",
+        card.size.height
+    );
+
+    let before_text = composer_text(&view, cx);
+    press("tab", cx);
+    let after = composer_text(&view, cx);
+    assert!(
+        after.len() > before_text.len() && after.starts_with(&before_text),
+        "tab took the whole offer: {before_text:?} then {after:?}"
+    );
+}
+
+#[gpui::test]
+async fn an_offer_that_reaches_the_right_edge_is_painted_in_full_on_the_start_page(
+    cx: &mut TestAppContext,
+) {
+    let app_state = crate::tests::window::init(cx);
+    let launcher = crate::tests::window::echo_agent();
+    let (window, mut cx) = crate::tests::window::open(app_state, Vec::new(), launcher, cx);
+    let cx = &mut cx;
+    window.update_in(cx, |this, window, cx| {
+        window.focus(&this.prompt_editor.focus_handle(cx), cx)
+    });
+    cx.run_until_parked();
+    learn_carts(cx);
+    draw(cx);
+    let before = cx
+        .debug_bounds("start-session-card")
+        .expect("the card is drawn")
+        .size
+        .height;
+    let editor = window.read_with(cx, |this, _| this.prompt_editor.clone());
+    let crossed = fill_until_offer_crosses(&editor, cx);
+    assert!(
+        !crossed.is_empty(),
+        "the offer never reached the right edge"
+    );
+    draw(cx);
+    draw(cx);
+    let lines = lines_of(&editor, cx);
+    let card = cx
+        .debug_bounds("start-session-card")
+        .expect("the card is drawn");
+    assert_offer_fits(&lines, card);
+    assert!(
+        card.size.height > before + lines[0].line_height - px(2.),
+        "the wrapped rows are not reserved: {before:?} then {:?}",
+        card.size.height
+    );
+
+    let before_text = window.read_with(cx, |this, cx| this.prompt_editor.read(cx).text(cx));
+    press("tab", cx);
+    let after = window.read_with(cx, |this, cx| this.prompt_editor.read(cx).text(cx));
+    assert!(
+        after.len() > before_text.len() && after.starts_with(&before_text),
+        "tab took the whole offer: {before_text:?} then {after:?}"
+    );
+}
+
+#[gpui::test]
+async fn an_offer_that_reaches_the_right_edge_is_painted_in_full_in_a_waiting_message(
+    cx: &mut TestAppContext,
+) {
+    let launcher = busy_agent();
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    learn_carts(cx);
+    say("first task", cx);
+    say("second task", cx);
+    click_at(cx, "thread-queue-change-0");
+    draw(cx);
+    let before = cx
+        .debug_bounds("thread-composer")
+        .expect("the composer is drawn")
+        .size
+        .height;
+    let editor = view
+        .read_with(cx, |view, cx| {
+            view.composer_area
+                .read(cx)
+                .queued_edit
+                .as_ref()
+                .map(|(editor, _)| editor.clone())
+        })
+        .expect("the waiting message is being edited");
+    let crossed = fill_until_offer_crosses(&editor, cx);
+    assert!(
+        !crossed.is_empty(),
+        "the offer never reached the right edge"
+    );
+    draw(cx);
+    draw(cx);
+    let lines = lines_of(&editor, cx);
+    let card = cx
+        .debug_bounds("thread-composer")
+        .expect("the composer is drawn");
+    assert_offer_fits(&lines, card);
+    assert!(
+        card.size.height > before + lines[0].line_height - px(2.),
+        "the wrapped rows are not reserved: {before:?} then {:?}",
+        card.size.height
+    );
+}
+
+#[gpui::test]
+async fn an_offer_starts_at_the_cursor_with_pictures_attached(cx: &mut TestAppContext) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_chat(&launcher, cx);
+    say(
+        "look at this screenshot and compare the other screenshot carefully and look at this screenshot",
+        cx,
+    );
+    say(
+        "look at this screenshot and compare the other screenshot carefully and look at this screenshot",
+        cx,
+    );
+    let long = "look at this screenshot and compare the other screenshot carefully and look at this screensh";
+    let origin_x = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| painted_lines(&view.composer, cx)[0].origin.x)
+    };
+
+    type_text("look at this screensh", cx);
+    assert_eq!(offered(&view, cx).as_deref(), Some("ot"));
+    let bare = origin_x(&view, cx);
+
+    press("cmd-a", cx);
+    press("backspace", cx);
+    type_text(long, cx);
+    assert_eq!(offered(&view, cx).as_deref(), Some("ot"));
+    let bare_long = origin_x(&view, cx);
+
+    press("cmd-a", cx);
+    press("backspace", cx);
+    paste_picture(cx, b"one");
+    type_text("look at this screensh", cx);
+    assert_eq!(offered(&view, cx).as_deref(), Some("ot"));
+    let one = origin_x(&view, cx);
+    assert!(
+        one - bare < px(1.) && one - bare > -px(1.),
+        "one picture moves the offer to {one:?} instead of {bare:?}"
+    );
+
+    press("cmd-a", cx);
+    press("backspace", cx);
+    paste_picture(cx, b"two");
+    paste_picture(cx, b"three");
+    type_text("look at this screensh", cx);
+    assert_eq!(offered(&view, cx).as_deref(), Some("ot"));
+    let two = origin_x(&view, cx);
+    assert!(
+        two - bare < px(1.) && two - bare > -px(1.),
+        "more pictures move the offer to {two:?} instead of {bare:?}"
+    );
+
+    press("cmd-a", cx);
+    press("backspace", cx);
+    type_text(long, cx);
+    assert_eq!(offered(&view, cx).as_deref(), Some("ot"));
+    let wrapped = origin_x(&view, cx);
+    assert!(
+        wrapped - bare_long < px(1.) && wrapped - bare_long > -px(1.),
+        "on a wrapped row pictures move the offer to {wrapped:?} instead of {bare_long:?}"
+    );
+}
+
+#[gpui::test]
+async fn selecting_all_and_typing_keeps_the_attached_pictures(cx: &mut TestAppContext) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_chat(&launcher, cx);
+    paste_picture(cx, b"one");
+    paste_picture(cx, b"two");
+    type_text("hello world", cx);
+    assert_eq!(
+        composer_text(&view, cx),
+        "[Image #1] [Image #2] hello world"
+    );
+
+    press("cmd-a", cx);
+    type_text("new text", cx);
+    assert_eq!(composer_text(&view, cx), "[Image #1] [Image #2] new text");
+    draw(cx);
+    assert_bounds(cx, "attached-image-1");
+    assert_bounds(cx, "attached-image-2");
+
+    press("cmd-z", cx);
+    assert_eq!(
+        composer_text(&view, cx),
+        "[Image #1] [Image #2] hello world"
+    );
+
+    press("cmd-a", cx);
+    press("backspace", cx);
+    assert_eq!(composer_text(&view, cx), "[Image #1] [Image #2] ");
+
+    type_text("again", cx);
+    press("cmd-a", cx);
+    press("cmd-x", cx);
+    assert_eq!(composer_text(&view, cx), "[Image #1] [Image #2] ");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("again".to_string())
+    );
+
+    type_text("more", cx);
+    press("cmd-shift-up", cx);
+    press("delete", cx);
+    assert_eq!(composer_text(&view, cx), "[Image #1] [Image #2] ");
+    draw(cx);
+    assert_bounds(cx, "attached-image-1");
+}
+
+#[gpui::test]
+async fn selecting_all_with_a_picture_in_the_middle_and_typing_keeps_it_once(
+    cx: &mut TestAppContext,
+) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_chat(&launcher, cx);
+    type_text("look at this", cx);
+    paste_picture(cx, b"one");
+    type_text("and fix it", cx);
+    let original = composer_text(&view, cx);
+    assert_eq!(original, "look at this [Image #1] and fix it");
+
+    press("cmd-a", cx);
+    type_text("new", cx);
+    assert_eq!(composer_text(&view, cx), "new[Image #1] ");
+    draw(cx);
+    assert_bounds(cx, "attached-image-1");
+
+    press("cmd-z", cx);
+    assert_eq!(composer_text(&view, cx), original);
+}
+
+#[gpui::test]
+async fn selecting_all_with_only_pictures_and_typing_keeps_them(cx: &mut TestAppContext) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_chat(&launcher, cx);
+    paste_picture(cx, b"one");
+    paste_picture(cx, b"two");
+    assert_eq!(composer_text(&view, cx), "[Image #1] [Image #2] ");
+
+    press("cmd-a", cx);
+    type_text("new", cx);
+    assert_eq!(composer_text(&view, cx), "new[Image #1] [Image #2] ");
+    draw(cx);
+    assert_bounds(cx, "attached-image-1");
+    assert_bounds(cx, "attached-image-2");
+}
+
+#[gpui::test]
+async fn cmd_backspace_keeps_the_attached_pictures(cx: &mut TestAppContext) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_chat(&launcher, cx);
+    paste_picture(cx, b"one");
+    type_text("hello world", cx);
+
+    press("cmd-backspace", cx);
+    assert_eq!(composer_text(&view, cx), "[Image #1] ");
+    draw(cx);
+    assert_bounds(cx, "attached-image-1");
+}
+
+#[gpui::test]
+async fn shift_left_across_a_picture_and_typing_keeps_it(cx: &mut TestAppContext) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_chat(&launcher, cx);
+    type_text("look at this", cx);
+    paste_picture(cx, b"one");
+    type_text("and fix it", cx);
+    assert_eq!(
+        composer_text(&view, cx),
+        "look at this [Image #1] and fix it"
+    );
+
+    press(&["shift-left"; 30].join(" "), cx);
+    type_text("new", cx);
+    assert_eq!(composer_text(&view, cx), "looknew[Image #1] ");
+    draw(cx);
+    assert_bounds(cx, "attached-image-1");
+}
+
+#[gpui::test]
+async fn dragging_across_a_picture_and_typing_keeps_it(cx: &mut TestAppContext) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_chat(&launcher, cx);
+    type_text("look at this", cx);
+    paste_picture(cx, b"one");
+    type_text("and fix it", cx);
+    assert_eq!(
+        composer_text(&view, cx),
+        "look at this [Image #1] and fix it"
+    );
+
+    draw(cx);
+    let bounds = view.read_with(cx, |view, cx| {
+        *view
+            .composer
+            .read(cx)
+            .last_bounds()
+            .expect("the field is drawn")
+    });
+    let start = gpui::point(bounds.left(), bounds.center().y);
+    let end = gpui::point(bounds.right(), bounds.center().y);
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), gpui::Modifiers::none());
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    type_text("new", cx);
+    assert_eq!(composer_text(&view, cx), "new[Image #1] ");
+    draw(cx);
+    assert_bounds(cx, "attached-image-1");
+}
+
+#[gpui::test]
+async fn copying_and_cutting_never_put_an_image_marker_on_the_clipboard(cx: &mut TestAppContext) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_chat(&launcher, cx);
+    paste_picture(cx, b"one");
+    type_text("hello world", cx);
+
+    press("cmd-a", cx);
+    press("cmd-c", cx);
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("hello world".to_string())
+    );
+    assert_eq!(
+        composer_text(&view, cx),
+        "[Image #1] hello world",
+        "copy changes nothing in the field"
+    );
+
+    press("right", cx);
+    type_text("again", cx);
+    press("cmd-a", cx);
+    press("cmd-x", cx);
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("hello worldagain".to_string())
+    );
+    assert_eq!(composer_text(&view, cx), "[Image #1] ");
+
+    press("cmd-v", cx);
+    assert_eq!(composer_text(&view, cx), "[Image #1] hello worldagain");
+    assert_eq!(composer_text(&view, cx).matches("[Image #1]").count(), 1);
+    draw(cx);
+    assert_bounds(cx, "attached-image-1");
+}
+
+#[gpui::test]
+async fn selecting_all_and_typing_keeps_the_start_pages_pictures(cx: &mut TestAppContext) {
+    let app_state = crate::tests::window::init(cx);
+    let launcher = crate::tests::window::echo_agent();
+    let (window, mut cx) = crate::tests::window::open(app_state, Vec::new(), launcher, cx);
+    let cx = &mut cx;
+    window.update_in(cx, |this, window, cx| {
+        window.focus(&this.prompt_editor.focus_handle(cx), cx)
+    });
+    cx.run_until_parked();
+    let text = |cx: &mut VisualTestContext| {
+        window.read_with(cx, |this, cx| this.prompt_editor.read(cx).text(cx))
+    };
+
+    paste_picture(cx, b"one");
+    type_text("hello world", cx);
+    press("cmd-a", cx);
+    type_text("new text", cx);
+    assert_eq!(text(cx), "[Image #1] new text");
+
+    press("cmd-z", cx);
+    assert_eq!(text(cx), "[Image #1] hello world");
+
+    press("cmd-a", cx);
+    press("backspace", cx);
+    assert_eq!(text(cx), "[Image #1] ");
+    draw(cx);
+    assert_bounds(cx, "attached-image-1");
+}
+
+#[gpui::test]
+async fn tab_without_an_offer_changes_nothing_in_prose_but_indents_in_code(
+    cx: &mut TestAppContext,
+) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_chat(&launcher, cx);
+    type_text("check xqzw.", cx);
+    press("tab", cx);
+    assert_eq!(composer_text(&view, cx), "check xqzw.");
+    type_text("end", cx);
+    assert_eq!(composer_text(&view, cx), "check xqzw.end");
+
+    clear(&view, cx);
+    type_text("```", cx);
+    press("shift-enter", cx);
+    type_text("x", cx);
+    press("tab", cx);
+    let text = composer_text(&view, cx);
+    let line = text.lines().nth(1).unwrap_or_default();
+    assert!(
+        line.len() > 1 && line.trim() == "x",
+        "tab indents in code: {text:?}"
+    );
+}
+
+#[gpui::test]
+async fn tab_without_an_offer_changes_nothing_on_the_start_page(cx: &mut TestAppContext) {
+    let app_state = crate::tests::window::init(cx);
+    let launcher = crate::tests::window::echo_agent();
+    let (window, mut cx) = crate::tests::window::open(app_state, Vec::new(), launcher, cx);
+    let cx = &mut cx;
+    window.update_in(cx, |this, window, cx| {
+        window.focus(&this.prompt_editor.focus_handle(cx), cx)
+    });
+    cx.run_until_parked();
+    let text = |cx: &mut VisualTestContext| {
+        window.read_with(cx, |this, cx| this.prompt_editor.read(cx).text(cx))
+    };
+
+    type_text("check xqzw.", cx);
+    press("tab", cx);
+    assert_eq!(text(cx), "check xqzw.");
+
+    window.update_in(cx, |this, window, cx| {
+        this.prompt_editor
+            .update(cx, |editor, cx| editor.set_text("", window, cx));
+    });
+    cx.run_until_parked();
+    type_text("```", cx);
+    press("shift-enter", cx);
+    type_text("x", cx);
+    press("tab", cx);
+    let code = text(cx);
+    let line = code.lines().nth(1).unwrap_or_default();
+    assert!(
+        line.len() > 1 && line.trim() == "x",
+        "tab indents in code: {code:?}"
+    );
+
+    let before = text(cx);
+    press("ctrl-n", cx);
+    assert_eq!(text(cx), before, "ctrl-n at the end of a code block");
+    press("down", cx);
+    assert_eq!(text(cx), before, "down at the end of a code block");
+}
+
+#[gpui::test]
+async fn a_waiting_message_being_edited_offers_words_and_tab_takes_them(cx: &mut TestAppContext) {
+    let launcher = busy_agent();
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.update(|_, cx| {
+        crate::typing::learn("please add documentation", cx);
+        crate::typing::learn("please add documentation", cx);
+    });
+    cx.run_until_parked();
+    say("first task", cx);
+    say("second task", cx);
+
+    click_at(cx, "thread-queue-change-0");
+    draw(cx);
+    let queued_editor = view
+        .read_with(cx, |view, cx| {
+            view.composer_area
+                .read(cx)
+                .queued_edit
+                .as_ref()
+                .map(|(editor, _)| editor.clone())
+        })
+        .expect("the waiting message is being edited");
+    let queued_text =
+        |cx: &mut VisualTestContext| queued_editor.read_with(cx, |editor, cx| editor.text(cx));
+
+    type_text(" please add docum", cx);
+    assert_eq!(queued_text(cx), "second task please add docum");
+    let offered = cx.update(|_, cx| painted(&queued_editor, cx));
+    assert_eq!(offered.as_deref(), Some("entation"));
+    press("tab", cx);
+    assert_eq!(queued_text(cx), "second task please add documentation");
+
+    type_text(" xqzw.", cx);
+    press("tab", cx);
+    assert_eq!(
+        queued_text(cx),
+        "second task please add documentation xqzw."
+    );
 }
