@@ -768,7 +768,7 @@ impl Timeline {
                     .is_none_or(|message| message.markdown.read(cx).source() != shown.as_ref())
                 {
                     let markdown =
-                        AgentThread::reply_markdown(shown.clone(), Some(&self.thread), cx);
+                        AgentThread::sent_markdown(shown.clone(), Some(&self.thread), cx);
                     if self.messages.len() <= row {
                         self.messages.resize_with(row + 1, || None);
                     }

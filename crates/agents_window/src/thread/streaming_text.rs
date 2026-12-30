@@ -155,7 +155,17 @@ impl AgentThread {
         cx: &mut App,
     ) -> Entity<Markdown> {
         let registry = thread.and_then(|thread| thread.read(cx).language_registry.clone());
-        gpui::AppContext::new(cx, |cx| Markdown::new_conversation(source, registry, cx))
+        gpui::AppContext::new(cx, |cx| Markdown::new_answer(source, registry, cx))
+    }
+
+    /// Markdown of what the user sent, where HTML stays as typed.
+    pub(crate) fn sent_markdown(
+        source: gpui::SharedString,
+        thread: Option<&Entity<Self>>,
+        cx: &mut App,
+    ) -> Entity<Markdown> {
+        let registry = thread.and_then(|thread| thread.read(cx).language_registry.clone());
+        gpui::AppContext::new(cx, |cx| Markdown::new_sent(source, registry, cx))
     }
 
     pub(crate) fn asked_markdown(

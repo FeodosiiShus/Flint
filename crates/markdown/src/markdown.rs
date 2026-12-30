@@ -7,6 +7,7 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 8363 lines")
 )]
+mod answer_html;
 mod block_quote;
 mod code_block_fold;
 mod code_buttons;
@@ -154,6 +155,7 @@ pub struct MarkdownOptions {
     pub render_metadata_blocks: bool,
     /// People's and agents' messages: a fence may follow text, bare paths are links.
     pub conversation: bool,
+    pub answer_html: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -820,15 +822,11 @@ impl Markdown {
         let should_parse_html = self.options.parse_html;
         let should_parse_heading_slugs = self.options.parse_heading_slugs;
         let should_parse_metadata_blocks = self.options.render_metadata_blocks;
-        let conversation = self.options.conversation;
+        let options = self.options;
         let fallback = self.fallback_code_block_language.clone();
 
         async move {
-            let source = if conversation {
-                conversation::source_as_parsed(source, is_streaming)
-            } else {
-                source
-            };
+            let source = conversation::source_as_parsed(source, is_streaming, options);
             let source = if is_streaming {
                 match streaming::complete(&source) {
                     completed if completed == source.as_ref() => source,
@@ -863,15 +861,16 @@ impl Markdown {
                 should_parse_heading_slugs,
                 should_parse_metadata_blocks,
             );
-            let events = if conversation {
-                conversation::split_bare_links(parsed.events, &source, is_streaming)
-            } else {
-                parsed.events
-            };
+            let (events, html_blocks) = conversation::read_events(
+                parsed.events,
+                parsed.html_blocks,
+                &source,
+                is_streaming,
+                options,
+            );
             let language_names = parsed.language_names;
             let paths = parsed.language_paths;
             let root_block_starts = parsed.root_block_starts;
-            let html_blocks = parsed.html_blocks;
             let metadata_blocks = parsed.metadata_blocks;
             let heading_slugs = parsed.heading_slugs;
             let footnote_definitions = parsed.footnote_definitions;

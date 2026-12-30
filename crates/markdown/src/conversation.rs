@@ -1,7 +1,7 @@
 //! What people and agents write in a conversation, where it isn't quite Markdown: a fence that
 //! opens after text on its line, and addresses and paths without any markup.
 
-use std::{borrow::Cow, ops::Range, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, ops::Range, sync::Arc};
 
 use gpui::{App, Context, SharedString};
 use language::LanguageRegistry;
@@ -10,21 +10,42 @@ use pulldown_cmark::LinkType;
 
 use crate::{
     LinkUnderline, Markdown, MarkdownElement, MarkdownElementBuilder, MarkdownOptions,
+    answer_html::{read_html, without_partial_tag},
+    html::html_parser::ParsedHtmlBlock,
     parser::{MarkdownEvent, MarkdownTag, MarkdownTagEnd},
 };
 
 const FENCE: &str = "```";
 
 impl Markdown {
-    /// Markdown of what a person or an agent wrote in a conversation.
-    pub fn new_conversation(
+    /// Markdown of what an agent wrote in a conversation, with the HTML it uses.
+    pub fn new_answer(
         source: SharedString,
         language_registry: Option<Arc<LanguageRegistry>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_conversation(source, language_registry, true, cx)
+    }
+
+    /// Markdown of what a person sent. HTML in it stays as typed.
+    pub fn new_sent(
+        source: SharedString,
+        language_registry: Option<Arc<LanguageRegistry>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_conversation(source, language_registry, false, cx)
+    }
+
+    fn new_conversation(
+        source: SharedString,
+        language_registry: Option<Arc<LanguageRegistry>>,
+        answer_html: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let options = MarkdownOptions {
             parse_heading_slugs: true,
             conversation: true,
+            answer_html,
             ..Default::default()
         };
         Self::new_with_options(source, language_registry, None, options, cx)
@@ -101,11 +122,48 @@ impl MarkdownElement {
 
 /// The source that is parsed, see [`source_to_parse`]. It is made before the completion of text
 /// that is still being written, which takes a fence after text for inline code that goes on.
-pub(crate) fn source_as_parsed(source: SharedString, is_streaming: bool) -> SharedString {
-    match source_to_parse(&source, is_streaming) {
+pub(crate) fn source_as_parsed(
+    source: SharedString,
+    is_streaming: bool,
+    options: MarkdownOptions,
+) -> SharedString {
+    if !options.conversation {
+        return source;
+    }
+    let source = match source_to_parse(&source, is_streaming) {
         Cow::Owned(parsed) => parsed.into(),
         Cow::Borrowed(_) => source,
+    };
+    if !(options.answer_html && is_streaming) {
+        return source;
     }
+    match without_partial_tag(&source) {
+        kept if kept.len() < source.len() => kept.into_owned().into(),
+        _ => source,
+    }
+}
+
+/// The parsed events of text in a conversation: with the HTML of an answer read and the bare
+/// links split off.
+pub(crate) fn read_events(
+    events: Vec<(Range<usize>, MarkdownEvent)>,
+    mut html_blocks: BTreeMap<usize, ParsedHtmlBlock>,
+    source: &str,
+    is_streaming: bool,
+    options: MarkdownOptions,
+) -> (
+    Vec<(Range<usize>, MarkdownEvent)>,
+    BTreeMap<usize, ParsedHtmlBlock>,
+) {
+    if !options.conversation {
+        return (events, html_blocks);
+    }
+    let events = if options.answer_html {
+        read_html(events, &mut html_blocks, source, is_streaming)
+    } else {
+        events
+    };
+    (split_bare_links(events, source, is_streaming), html_blocks)
 }
 
 /// `source` as it is to be parsed. A fence after text moves to a line of its own, and, once all
@@ -243,7 +301,7 @@ fn address(word: &str) -> Option<String> {
 
 /// Gives every bare path an event of its own, so that whoever draws it can make it a link, and
 /// makes links of `www.` and mail addresses.
-pub(crate) fn split_bare_links(
+fn split_bare_links(
     events: Vec<(Range<usize>, MarkdownEvent)>,
     source: &str,
     is_streaming: bool,
