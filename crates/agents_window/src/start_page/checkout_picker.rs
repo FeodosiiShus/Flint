@@ -330,9 +330,6 @@ impl PickerDelegate for CheckoutPickerDelegate {
             cx.notify();
             return Task::ready(());
         }
-        if !preserve {
-            self.selected_index = 2.min(self.entries.len().saturating_sub(1));
-        }
         let candidates = self.candidates.clone();
         let executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |picker, cx| {
