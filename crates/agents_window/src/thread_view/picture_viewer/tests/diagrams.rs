@@ -73,6 +73,29 @@ async fn a_finished_mermaid_block_of_an_answer_is_a_diagram_that_opens_large(
 }
 
 #[gpui::test]
+async fn a_diagram_wider_than_the_conversation_is_scaled_down_to_it(cx: &mut TestAppContext) {
+    let (launcher, cx) = &mut answering_session(cx);
+    let steps: Vec<String> = (1..20)
+        .map(|day| format!("S{day}[the forecast of day {day}]"))
+        .collect();
+    let block = format!(
+        "```mermaid\nflowchart LR\n    {}\n```\n",
+        steps.join(" --> ")
+    );
+    write_answer(launcher, &block);
+    cx.run_until_parked();
+    draw(cx);
+
+    let diagram = cx
+        .debug_bounds("markdown-diagram-0")
+        .expect("it is painted");
+    assert!(
+        diagram.size.width <= crate::design::COLUMN_WIDTH,
+        "{diagram:?}"
+    );
+}
+
+#[gpui::test]
 async fn a_diagram_turns_to_its_source_and_back(cx: &mut TestAppContext) {
     let (launcher, cx) = &mut answering_session(cx);
     write_answer(

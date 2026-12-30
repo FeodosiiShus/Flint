@@ -14,7 +14,7 @@ use gpui::{
 use mermaid_render::{MermaidTheme, RenderError, on_background, render_to_svg};
 use settings::Settings as _;
 use theme_settings::ThemeSettings;
-use ui::{ButtonLike, Tooltip, prelude::*};
+use ui::{Tooltip, prelude::*};
 use util::ResultExt as _;
 
 use crate::{
@@ -264,7 +264,14 @@ impl MarkdownElement {
     ) -> Div {
         let start = range.start;
         let Size { width, height } = drawn.size;
+        // The picture takes the width of the column when the diagram is wider than that.
         let picture = div()
+            .id(("markdown-diagram", start))
+            .debug_selector(move || format!("markdown-diagram-{start}"))
+            .role(gpui::Role::Button)
+            .aria_label("Open Diagram")
+            .tab_index(0)
+            .cursor_pointer()
             .relative()
             .w(px(width))
             .max_w_full()
@@ -275,11 +282,7 @@ impl MarkdownElement {
                         .size_full()
                         .object_fit(ObjectFit::Contain),
                 ),
-            );
-        let button = ButtonLike::new(("markdown-diagram", start))
-            .style(ButtonStyle::Transparent)
-            .hug_content()
-            .aria_label("Open Diagram")
+            )
             .on_click(move |_, window, cx| {
                 let longest = drawn.size.width.max(drawn.size.height);
                 let scale = (OPENED_SIDE / longest)
@@ -292,8 +295,7 @@ impl MarkdownElement {
                     window,
                     cx,
                 );
-            })
-            .child(picture);
+            });
         let buttons = h_flex()
             .absolute()
             .top(px(6.))
@@ -310,14 +312,7 @@ impl MarkdownElement {
             ));
         let mut block = div().group("markdown_diagram").relative().w_full();
         block.style().margin = self.style.code_block.margin.clone();
-        block
-            .child(
-                div()
-                    .debug_selector(move || format!("markdown-diagram-{start}"))
-                    .flex()
-                    .child(button),
-            )
-            .child(buttons)
+        block.child(picture).child(buttons)
     }
 
     /// The button that turns a block back into its diagram, in the row of its copy button.
