@@ -24,6 +24,8 @@ use crate::{
 const OVERHANG: Pixels = px(3.);
 /// A formula that has to be smaller than this to fit its line stays as typed.
 const MIN_SCALE: f32 = 0.7;
+/// The surface of all formulas one message keeps drawn, in square pixels as they are shown.
+const MAX_KEPT_AREA: f32 = 32_000_000.;
 
 #[derive(Default)]
 pub(crate) struct Formulas(Option<Entity<FormulaCache>>);
@@ -31,6 +33,7 @@ pub(crate) struct Formulas(Option<Entity<FormulaCache>>);
 struct FormulaCache {
     /// `None` for what can't be drawn.
     drawn: HashMap<FormulaKey, Option<Drawn>>,
+    kept_area: f32,
     _release: Subscription,
 }
 
@@ -59,10 +62,21 @@ pub(crate) struct InlineFormula {
     baseline: Pixels,
 }
 
+/// Whether a formula of `size` can still be kept beside `kept_area`, which then grows by it.
+fn has_room(kept_area: &mut f32, size: Size<Pixels>) -> bool {
+    let area = *kept_area + f32::from(size.width) * f32::from(size.height);
+    let has_room = area <= MAX_KEPT_AREA;
+    if has_room {
+        *kept_area = area;
+    }
+    has_room
+}
+
 impl FormulaCache {
     fn new(cx: &mut Context<Self>) -> Self {
         Self {
             drawn: HashMap::default(),
+            kept_area: 0.,
             _release: cx.on_release(|this, cx| {
                 for drawn in this.drawn.drain().filter_map(|(_, drawn)| drawn) {
                     cx.drop_image(drawn.picture, None);
@@ -120,8 +134,18 @@ impl MarkdownElement {
             return drawn.clone();
         }
         let drawn = draw(tex, is_display, font_size, color, cx);
-        cache.update(cx, |cache, _| cache.drawn.insert(key, drawn.clone()));
-        drawn
+        cache.update(cx, |cache, cx| {
+            // What is beyond the room of the message stays as typed.
+            let drawn = drawn.and_then(|drawn| {
+                if has_room(&mut cache.kept_area, drawn.size) {
+                    return Some(drawn);
+                }
+                cx.drop_image(drawn.picture, None);
+                None
+            });
+            cache.drawn.insert(key, drawn.clone());
+            drawn
+        })
     }
 
     /// Whether a match of the search is inside, which has to be seen in what was typed.
@@ -323,5 +347,11 @@ mod tests {
         assert!(!shown.contains("x^2"), "the formula is drawn: {shown}");
         assert!(shown.contains("$$\\frac{1}{$$"), "{shown}");
         assert!(shown.contains("echo $HOME/$USER"), "{shown}");
+
+        let large = gpui::size(px(1000.), px(2000.));
+        let mut kept_area = 0.;
+        let kept = (0..20).filter(|_| has_room(&mut kept_area, large)).count();
+        assert_eq!(kept, 16);
+        assert!(has_room(&mut kept_area, gpui::size(px(0.), px(0.))));
     }
 }

@@ -16,6 +16,8 @@ use ratex_types::{color::Color, math_style::MathStyle};
 const MAX_SOURCE_BYTES: usize = 4 * 1024;
 /// A formula that draws larger than this, in pixels, is one that only wants memory.
 const MAX_SIDE: f64 = 8000.;
+/// The same for its whole surface, which is what the pixels cost.
+const MAX_AREA: f64 = 2_000_000.;
 /// Room around the glyphs, whose strokes reach over the measured box.
 const PADDING: f64 = 2.;
 
@@ -64,7 +66,11 @@ fn draw(tex: &str, style: FormulaStyle, svg_renderer: &SvgRenderer) -> Result<Fo
     let width = list.width * font_size + 2. * PADDING;
     let height = (list.height + list.depth) * font_size + 2. * PADDING;
     ensure!(
-        width > 0. && height > 0. && width <= MAX_SIDE && height <= MAX_SIDE,
+        width > 0.
+            && height > 0.
+            && width <= MAX_SIDE
+            && height <= MAX_SIDE
+            && width * height <= MAX_AREA,
         "the formula is too large"
     );
     let svg = ratex_svg::render_to_svg(

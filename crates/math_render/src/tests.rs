@@ -50,6 +50,7 @@ fn what_cannot_be_drawn_and_what_is_hostile_is_an_error() {
         r"\frac{1}{",
         r"\def\a{\a\a}\a",
         r"\rule{100000em}{100000em}",
+        r"\rule{500em}{500em}",
         r"\includegraphics{/etc/passwd}",
         deep.as_str(),
         long.as_str(),
