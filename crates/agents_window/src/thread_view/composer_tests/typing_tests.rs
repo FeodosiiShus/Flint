@@ -876,3 +876,67 @@ async fn a_waiting_message_being_edited_offers_words_and_tab_takes_them(cx: &mut
         "second task please add documentation xqzw."
     );
 }
+#[gpui::test]
+async fn removing_one_of_two_adjacent_pictures_keeps_it_removed(cx: &mut TestAppContext) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_chat(&launcher, cx);
+    paste_picture(cx, b"one");
+    paste_picture(cx, b"two");
+    type_text("hello", cx);
+    assert_eq!(composer_text(&view, cx), "[Image #1] [Image #2] hello");
+
+    draw(cx);
+    click_at(cx, "remove-attached-image-1");
+    assert_eq!(composer_text(&view, cx), "[Image #2] hello");
+    draw(cx);
+    assert!(!has_bounds(cx, "attached-image-1"));
+    assert_bounds(cx, "attached-image-2");
+
+    click_at(cx, "remove-attached-image-2");
+    assert_eq!(composer_text(&view, cx), "hello");
+    draw(cx);
+    assert!(!has_bounds(cx, "attached-image-2"));
+}
+
+#[gpui::test]
+async fn undoing_a_picture_and_file_dropped_together_removes_both_and_redo_brings_them_back(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            "/outside",
+            json!({"my notes.txt": "notes", "shot.png": "png"}),
+        )
+        .await;
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    draw(cx);
+    let position = assert_bounds(cx, "thread-composer").center();
+    cx.simulate_event(gpui::FileDropEvent::Entered {
+        position,
+        paths: external_paths(&["/outside/shot.png", "/outside/my notes.txt"]),
+    });
+    draw(cx);
+    cx.simulate_event(gpui::FileDropEvent::Submit { position });
+    cx.run_until_parked();
+    assert_eq!(
+        composer_text(&view, cx),
+        "[Image #1] @\"/outside/my notes.txt\" "
+    );
+    draw(cx);
+    assert_bounds(cx, "attached-image-1");
+
+    press("cmd-z", cx);
+    assert_eq!(composer_text(&view, cx), "");
+
+    press("cmd-shift-z", cx);
+    assert_eq!(
+        composer_text(&view, cx),
+        "[Image #1] @\"/outside/my notes.txt\" "
+    );
+    draw(cx);
+    assert_bounds(cx, "attached-image-1");
+}
