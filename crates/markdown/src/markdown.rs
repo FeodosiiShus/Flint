@@ -20,6 +20,7 @@ pub mod html;
 mod image_fallback;
 pub mod link_opener;
 mod list_marker;
+mod math_spans;
 pub mod parser;
 mod path_range;
 mod reading;

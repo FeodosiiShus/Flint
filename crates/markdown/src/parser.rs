@@ -978,8 +978,6 @@ pub(crate) fn extract_code_block_content_range(text: &str) -> Range<usize> {
     range
 }
 
-mod math;
-
 #[cfg(test)]
 mod tests {
     use super::MarkdownEvent::*;
