@@ -173,6 +173,7 @@ impl GitPanel {
             }
         }
         self._commit_message_buffer_subscription = Some(Self::serialize_on_edit(&buffer, cx));
+        self.refresh_commit_message_language(cx);
         cx.notify();
     }
 
@@ -182,6 +183,7 @@ impl GitPanel {
     ) -> Subscription {
         cx.subscribe(buffer, |git_panel, _, event, cx| {
             if matches!(event, BufferEvent::Edited { .. }) {
+                git_panel.refresh_commit_message_language(cx);
                 git_panel.serialize(cx);
             }
         })
@@ -190,5 +192,72 @@ impl GitPanel {
     /// Whether the editor doesn't show the active repository's commit message yet.
     pub(crate) fn is_loading_commit_message(&self) -> bool {
         self.active_repository.is_some() && self._commit_message_buffer_subscription.is_none()
+    }
+
+    pub(super) fn message_has_template_or_merge_comment_lines(
+        &self,
+        message: &str,
+        cx: &App,
+    ) -> bool {
+        let template = self
+            .commit_template
+            .as_ref()
+            .map(|commit_template| commit_template.template.as_str());
+        let merge_message = self
+            .active_repository
+            .as_ref()
+            .and_then(|repository| repository.read(cx).merge.message.as_ref())
+            .map(SharedString::as_str);
+        template
+            .into_iter()
+            .chain(merge_message)
+            .flat_map(str::lines)
+            .filter(|source_line| source_line.starts_with('#'))
+            .any(|comment| {
+                message
+                    .lines()
+                    .any(|line| line.trim_end() == comment.trim_end())
+            })
+    }
+
+    /// Lines that came from the commit template or Git's merge message are comments Git will
+    /// leave out, so they keep the Git Commit highlighting. A message of one's own keeps its
+    /// # lines, so it gets the Git Commit Message language, which doesn't draw them as comments.
+    pub(super) fn refresh_commit_message_language(&mut self, cx: &mut Context<Self>) {
+        let buffer = self.commit_message_buffer(cx);
+        let text = buffer.read(cx).text();
+        let language = if text.trim().is_empty() {
+            match self.suggest_commit_message(cx) {
+                Some(message) if self.message_has_template_or_merge_comment_lines(&message, cx) => {
+                    self.git_commit_language(cx)
+                }
+                _ => self.git_commit_message_language(cx),
+            }
+        } else if self.message_has_template_or_merge_comment_lines(&text, cx) {
+            self.git_commit_language(cx)
+        } else {
+            self.git_commit_message_language(cx)
+        };
+        if let Some(language) = language
+            && buffer.read(cx).language() != Some(&language)
+        {
+            buffer.update(cx, |buffer, cx| buffer.set_language(Some(language), cx));
+        }
+    }
+
+    fn git_commit_language(&self, cx: &App) -> Option<Arc<Language>> {
+        let languages = self.project.read(cx).languages();
+        futures::FutureExt::now_or_never(languages.language_for_name("Git Commit"))?.ok()
+    }
+
+    fn git_commit_message_language(&mut self, cx: &mut Context<Self>) -> Option<Arc<Language>> {
+        if self.git_commit_message_language.is_none() {
+            let languages = self.project.read(cx).languages().clone();
+            self.git_commit_message_language = futures::FutureExt::now_or_never(
+                languages.language_for_name("Git Commit Message"),
+            )?
+            .ok();
+        }
+        self.git_commit_message_language.clone()
     }
 }

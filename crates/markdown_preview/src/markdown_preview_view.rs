@@ -1520,7 +1520,11 @@ mod tests {
         });
 
         open_link("main.rs:2", None, cx);
-        assert_eq!(cx.opened_url().as_deref(), Some("main.rs:2"));
+        assert_eq!(
+            cx.opened_url(),
+            None,
+            "a missing file is not handed to the OS"
+        );
         editor.update_in(cx, |editor, window, cx| {
             let snapshot = editor.snapshot(window, cx);
             assert_eq!(
@@ -1534,79 +1538,9 @@ mod tests {
         assert_eq!(cx.opened_url().as_deref(), Some("tel:123"));
     }
 
-    #[gpui::test]
-    async fn opens_link_to_another_markdown_file_at_its_heading(cx: &mut TestAppContext) {
-        let previews = capture_previews(cx);
-        let guide = format!(
-            "# Guide\n\n{}## Target\n\nDetails\n",
-            (0..200)
-                .map(|index| format!("Paragraph {index}\n\n"))
-                .collect::<String>()
-        );
-        let (project, workspace, multi_workspace) = markdown_workspace(
-            cx,
-            json!({
-                "index.md": "[Guide](guide.md#target)\n",
-                "guide.md": guide,
-            }),
-        )
-        .await;
-        open_project_editor(cx, &project, &multi_workspace, "index.md").await;
-        let index_preview = single_preview(&previews);
-
-        multi_workspace
-            .update(cx, |_, window, cx| {
-                handle_url_click(
-                    SharedString::from("guide.md#target"),
-                    &index_preview.downgrade(),
-                    window,
-                    cx,
-                );
-            })
-            .unwrap();
-        cx.run_until_parked();
-
-        let guide_editor = workspace.read_with(cx, |workspace, cx| {
-            workspace
-                .active_item(cx)
-                .and_then(|item| item.downcast::<Editor>())
-                .expect("the linked Markdown file should open in an editor")
-        });
-        let guide_file = guide_editor.read_with(cx, |editor, cx| {
-            editor
-                .buffer()
-                .read(cx)
-                .as_singleton()
-                .and_then(|buffer| buffer.read(cx).file().map(|file| file.path().clone()))
-        });
-        assert_eq!(guide_file.as_deref(), Some(rel_path("guide.md")));
-        let guide_preview = guide_editor
-            .read_with(cx, |editor, _| editor.preview_view().cloned())
-            .and_then(|view| view.downcast::<MarkdownPreview>().ok())
-            .expect("the linked Markdown file should host a preview");
-
-        multi_workspace
-            .update(cx, |_, window, _| window.refresh())
-            .unwrap();
-        cx.run_until_parked();
-
-        assert!(
-            guide_preview.read_with(cx, |preview, _| preview.scroll_handle.offset().y) < px(0.),
-            "the linked file's preview should scroll down to the heading named by the fragment"
-        );
-    }
-
-    fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
-        cx.update(|cx| {
-            cx.set_global(db::AppDatabase::test_new());
-            let state = AppState::test(cx);
-            editor::init(cx);
-            crate::init(cx);
-            state
-        })
-    }
-
-    fn capture_previews(cx: &mut TestAppContext) -> Rc<RefCell<Vec<Entity<MarkdownPreview>>>> {
+    pub(super) fn capture_previews(
+        cx: &mut TestAppContext,
+    ) -> Rc<RefCell<Vec<Entity<MarkdownPreview>>>> {
         let previews = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {
             let previews = previews.clone();
@@ -1619,7 +1553,7 @@ mod tests {
     }
 
     #[track_caller]
-    fn single_preview(
+    pub(super) fn single_preview(
         previews: &Rc<RefCell<Vec<Entity<MarkdownPreview>>>>,
     ) -> Entity<MarkdownPreview> {
         let previews = previews.borrow();
@@ -1637,7 +1571,7 @@ mod tests {
         })
     }
 
-    async fn markdown_workspace(
+    pub(super) async fn markdown_workspace(
         cx: &mut TestAppContext,
         files: serde_json::Value,
     ) -> (
@@ -1660,7 +1594,7 @@ mod tests {
         (project, workspace, multi_workspace)
     }
 
-    async fn open_project_editor(
+    pub(super) async fn open_project_editor(
         cx: &mut TestAppContext,
         project: &Entity<Project>,
         multi_workspace: &WindowHandle<MultiWorkspace>,
@@ -1716,6 +1650,16 @@ mod tests {
             }
             _ => panic!("Expected preview image to resolve to a local path"),
         }
+    }
+
+    fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
+        cx.update(|cx| {
+            cx.set_global(db::AppDatabase::test_new());
+            let state = AppState::test(cx);
+            editor::init(cx);
+            crate::init(cx);
+            state
+        })
     }
 }
 

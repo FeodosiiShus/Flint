@@ -170,6 +170,10 @@ pub fn init(languages: Arc<LanguageRegistry>, fs: Arc<dyn Fs>, node: NodeRuntime
             ..Default::default()
         },
         LanguageInfo {
+            name: "gitcommit-message",
+            ..Default::default()
+        },
+        LanguageInfo {
             name: "zed-keybind-context",
             ..Default::default()
         },
@@ -711,5 +715,50 @@ mod tests {
                 "{host}"
             );
         }
+    }
+
+    #[gpui::test]
+    async fn gitcommit_hash_lines_are_comments_only_in_a_template_message(cx: &mut TestAppContext) {
+        let languages = Arc::new(LanguageRegistry::test(cx.executor()));
+        languages.register_native_grammars(grammars::native_grammars());
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            for name in ["gitcommit", "gitcommit-message"] {
+                register_language(&languages, name, Vec::new(), None, None, None, cx);
+            }
+        });
+
+        let source = "Subject line\n\n# Please enter a commit message\n";
+        let theme =
+            SyntaxTheme::new_test([("comment", gpui::red()), ("markup.heading", gpui::red())]);
+        let highlights = |language: &Arc<Language>| {
+            language.set_theme(&theme);
+            language
+                .highlight_text(&source.into(), 0..source.len())
+                .into_iter()
+                .filter_map(|(range, id)| Some((source.get(range)?, theme.get_capture_name(id)?)))
+                .collect::<Vec<_>>()
+        };
+
+        let template_message = languages.language_for_name("Git Commit").await.unwrap();
+        assert!(
+            highlights(&template_message).contains(&("# Please enter a commit message", "comment")),
+            "a template or merge message keeps its # lines as comments"
+        );
+
+        let own_message = languages
+            .language_for_name("Git Commit Message")
+            .await
+            .unwrap();
+        let own_highlights = highlights(&own_message);
+        assert!(
+            !own_highlights.contains(&("# Please enter a commit message", "comment")),
+            "a message of one's own does not highlight its # lines as comments: {own_highlights:?}"
+        );
+        assert!(
+            own_highlights.contains(&("Subject line", "markup.heading")),
+            "the subject still parses as a subject: {own_highlights:?}"
+        );
     }
 }

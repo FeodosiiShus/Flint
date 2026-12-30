@@ -43,7 +43,7 @@ use gpui::{
     TaskExt, WeakEntity, actions,
 };
 use itertools::Itertools;
-use language::{Buffer, BufferEvent, File};
+use language::{Buffer, BufferEvent, File, Language};
 use menu;
 use multi_buffer::ExcerptBoundaryInfo;
 use notifications::status_toast::StatusToast;
@@ -338,6 +338,8 @@ pub struct GitPanel {
     pub(crate) pending_commit_modal: Option<(Entity<Repository>, ForceMode)>,
     pub(crate) workspace: WeakEntity<Workspace>,
     commit_template: Option<GitCommitTemplate>,
+    /// The hidden Git Commit Message language, whose # lines are message text, not comments.
+    git_commit_message_language: Option<Arc<Language>>,
     tool_window: Entity<GitToolWindow>,
     _commit_message_buffer_subscription: Option<Subscription>,
     remote_action_menu_handle: PopoverMenuHandle<ContextMenu>,
@@ -508,6 +510,7 @@ impl GitPanel {
                 pending_commit_modal: None,
                 workspace: workspace_handle,
                 commit_template: None,
+                git_commit_message_language: None,
                 tool_window,
                 _commit_message_buffer_subscription: None,
                 remote_action_menu_handle: PopoverMenuHandle::default(),
@@ -983,6 +986,7 @@ impl GitPanel {
                         let end = buffer.anchor_after(buffer.len());
                         buffer.edit([(start..end, message)], None, cx);
                     });
+                    this.refresh_commit_message_language(cx);
                 })
                 .log_err();
             }
@@ -1059,25 +1063,7 @@ impl GitPanel {
         if message.is_empty() {
             message = self.suggest_commit_message(cx).unwrap_or_default();
         }
-        let template = self
-            .commit_template
-            .as_ref()
-            .map(|commit_template| commit_template.template.as_str());
-        let merge_message = self
-            .active_repository
-            .as_ref()
-            .and_then(|repository| repository.read(cx).merge.message.as_ref())
-            .map(SharedString::as_str);
-        template
-            .into_iter()
-            .chain(merge_message)
-            .flat_map(str::lines)
-            .filter(|source_line| source_line.starts_with('#'))
-            .any(|comment| {
-                message
-                    .lines()
-                    .any(|line| line.trim_end() == comment.trim_end())
-            })
+        self.message_has_template_or_merge_comment_lines(&message, cx)
     }
 
     /// The repository's files with edits that aren't saved yet. A file that changed on disk
@@ -1243,6 +1229,7 @@ impl GitPanel {
                             this.commit_editor
                                 .update(cx, |editor, cx| editor.clear(window, cx));
                             this.original_commit_message = None;
+                            this.refresh_commit_message_language(cx);
                             this.serialize(cx);
                         }
                     }
@@ -1250,6 +1237,7 @@ impl GitPanel {
                         message_buffer.update(cx, |buffer, cx| {
                             buffer.set_text("", cx);
                         });
+                        this.refresh_commit_message_language(cx);
                         this.serialize(cx);
                     }
                     Ok(()) => {}
@@ -1320,6 +1308,7 @@ impl GitPanel {
                         this.commit_editor.update(cx, |editor, cx| {
                             editor.set_text(prior_commit.message, window, cx)
                         });
+                        this.refresh_commit_message_language(cx);
                     }
                     Err(e) => this.show_error_toast("reset", e, cx),
                 }
@@ -2098,6 +2087,7 @@ impl GitPanel {
                             buffer.set_text(message, cx);
                         });
                     }
+                    git_panel.refresh_commit_message_language(cx);
                     cx.notify();
                 })?;
 
@@ -2124,6 +2114,7 @@ impl GitPanel {
                             buffer.set_text(commit_template.template.clone(), cx);
                         });
                     }
+                    git_panel.refresh_commit_message_language(cx);
                 })?;
 
                 anyhow::Ok(())
@@ -2611,6 +2602,7 @@ impl GitPanel {
         }
 
         self.amend_pending = value;
+        self.refresh_commit_message_language(cx);
         self.serialize(cx);
         cx.notify();
     }
@@ -2901,13 +2893,15 @@ mod tests {
 
     fn register_git_commit_language(project: &Entity<Project>, cx: &mut VisualTestContext) {
         project.read_with(cx, |project, _| {
-            project.languages().add(Arc::new(language::Language::new(
-                language::LanguageConfig {
-                    name: "Git Commit".into(),
-                    ..Default::default()
-                },
-                None,
-            )));
+            for name in ["Git Commit", "Git Commit Message"] {
+                project.languages().add(Arc::new(language::Language::new(
+                    language::LanguageConfig {
+                        name: name.into(),
+                        ..Default::default()
+                    },
+                    None,
+                )));
+            }
         });
     }
 

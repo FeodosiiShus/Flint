@@ -148,7 +148,7 @@ message, a diagnostic or a file you edit, depends on the kind of address:
 | Address | What happens |
 | --- | --- |
 | `http`, `https`, `mailto`, `tel` | Opens at once. In an agent's answer you are first asked to open or copy it. |
-| `file` and paths | Opens the file. A program, script or installer is shown in its folder instead. |
+| `file` and paths | Opens the file. A program, script or installer is shown in its folder instead. If the file is not there, or a relative path is not in the project, Flint shows a message naming it instead of asking the system to open it. |
 | `smb`, `afp`, `ftp`, `ssh`, `nfs`, `shortcuts`, `applescript`, `vscode`, `zed`, `flint` and others that connect somewhere or run something | Can only be copied. |
 | Any other kind | Flint shows the address and asks before it opens it. |
 

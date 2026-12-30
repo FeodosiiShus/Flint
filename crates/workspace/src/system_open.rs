@@ -8,13 +8,13 @@ use std::{
 
 use anyhow::{Context as _, Result, bail};
 use gpui::{
-    App, AppContext as _, ClipboardItem, PromptButton, PromptLevel, SharedString, TaskExt as _,
-    Window,
+    App, AppContext as _, ClipboardItem, Context, PromptButton, PromptLevel, SharedString,
+    TaskExt as _, Window,
 };
 use url::Url;
 
 use crate::{
-    Workspace,
+    OpenOptions, OpenVisible, ProjectPath, Workspace,
     notifications::{
         NotificationId, show_app_notification, simple_message_notification::MessageNotification,
     },
@@ -188,6 +188,22 @@ fn trimmed(link: &str) -> &str {
     link.trim_matches(|character: char| character.is_whitespace() || character.is_control())
 }
 
+/// A scheme-less string that is a path, not an address without its scheme: it names a
+/// file (`./nope.md`, `docs/nope.md`, `/nope.md`, `main.rs:12`) rather than a host
+/// (`example.com/page`, `//example.com`).
+fn looks_like_path(link: &str) -> bool {
+    if link.starts_with("//") {
+        return false;
+    }
+    if link.starts_with(['.', '/', '~', '\\']) {
+        return true;
+    }
+    match link.split_once('/') {
+        Some((first_segment, _)) => !first_segment.contains('.'),
+        None => link.contains('.'),
+    }
+}
+
 /// `link` as it is shown and opened: with nothing in it that would hide or reorder a part.
 pub fn shown_address(link: &str) -> String {
     let link = trimmed(link);
@@ -213,7 +229,30 @@ pub fn shown_address(link: &str) -> String {
 /// file, a web page or a mail address opens at once, and the user is asked about the rest.
 pub fn open_link(link: &str, window: &mut Window, cx: &mut App) {
     let Some(scheme) = scheme_of(link) else {
-        cx.open_url(trimmed(link));
+        let link = trimmed(link);
+        if looks_like_path(link) {
+            // Without a workspace there is nothing to resolve the path
+            // against, and handing a bare path to the OS only shows a system
+            // message and takes the focus away from Flint. A file that is
+            // there still opens with the system; a missing one is reported
+            // here.
+            let path = PathBuf::from(link);
+            let shown = link.to_string();
+            let exists = cx.background_spawn({
+                let path = path.clone();
+                async move { std::fs::metadata(&path).is_ok() }
+            });
+            cx.spawn(async move |cx| {
+                if exists.await {
+                    cx.update(|cx| open_with_system(&path, cx));
+                } else {
+                    cx.update(|cx| tell(format!("Could not open {shown}: no such file."), cx));
+                }
+            })
+            .detach();
+        } else {
+            cx.open_url(link);
+        }
         return;
     };
     if scheme == "file" {
@@ -243,6 +282,248 @@ pub fn follow_link(link: &str, window: &mut Window, cx: &mut App) {
         });
     } else {
         open_link(link, window, cx);
+    }
+}
+
+impl Workspace {
+    /// Opens a URL or file path, intelligently routing to the appropriate handler:
+    ///
+    /// - `http://` and `https://` URLs are opened in the system's default browser
+    /// - `file://` URIs are opened as files in the editor
+    /// - Paths without a URL scheme are treated as file paths:
+    ///   - Absolute paths are opened directly, with a message when the file is not there
+    ///   - Relative paths are first resolved against `base_path` (if provided),
+    ///     then against visible project worktrees
+    /// - Other URI schemes (e.g., `mailto:`, `vscode:`) are passed to the system handler
+    ///
+    /// # Arguments
+    /// * `url_or_path` - The URL or file path to open
+    /// * `base_path` - Optional base directory for resolving relative paths (e.g., the
+    ///   directory containing a markdown file). If not provided, relative paths are
+    ///   resolved against project worktrees.
+    ///
+    /// This method provides a unified way to handle links that may be either URLs
+    /// or file paths, such as those found in markdown documents, terminal output,
+    /// or LSP responses.
+    pub fn open_url_or_file(
+        &mut self,
+        url_or_path: &str,
+        base_path: Option<&Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(scheme) = scheme_of(url_or_path) {
+            match Url::parse(url_or_path) {
+                Ok(url) if scheme == "file" => self.open_abs_path_if_exists(
+                    path_of_file_url(&url),
+                    url_or_path.to_owned(),
+                    window,
+                    cx,
+                ),
+                _ => open_link(url_or_path, window, cx),
+            }
+            return;
+        }
+
+        // Not a valid URL - treat as a file path
+        let project = self.project();
+        let path_style = project.read(cx).path_style(cx);
+        let project_is_local = project.read(cx).is_local();
+
+        // If it's an absolute path, open it directly
+        if path_style.is_absolute(url_or_path) {
+            self.open_abs_path_if_exists(
+                PathBuf::from(url_or_path),
+                url_or_path.to_owned(),
+                window,
+                cx,
+            );
+            return;
+        }
+
+        // Try to resolve relative path against base_path first
+        let Some(resolved_path) = base_path.and_then(|base| {
+            path_style
+                .join(base, Path::new(url_or_path))
+                .map(PathBuf::from)
+        }) else {
+            self.open_project_path_or_url(None, url_or_path.to_owned(), window, cx);
+            return;
+        };
+        if !project_is_local {
+            self.open_project_path_or_url(Some(resolved_path), url_or_path.to_owned(), window, cx);
+            return;
+        }
+
+        // The existence check goes through `Fs` rather than `Path::exists` so it
+        // does not block the UI thread.
+        let fs = self.app_state.fs.clone();
+        let url_or_path = url_or_path.to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            let exists = matches!(fs.metadata(&resolved_path).await, Ok(Some(_)));
+            this.update_in(cx, |this, window, cx| {
+                if exists {
+                    this.open_abs_path_or_system(resolved_path, window, cx);
+                } else {
+                    this.open_project_path_or_url(None, url_or_path, window, cx);
+                }
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn show_could_not_open(&mut self, message: String, cx: &mut Context<Self>) {
+        struct CouldNotOpenNotification;
+
+        self.show_notification(
+            NotificationId::unique::<CouldNotOpenNotification>(),
+            cx,
+            |cx| cx.new(|cx| MessageNotification::new(message, cx)),
+        );
+    }
+
+    /// Opens an absolute path or `file:` link, but first checks that the file is there:
+    /// without the check a missing file opens as a new, empty buffer. A remote project
+    /// is not checked against this machine's file system.
+    fn open_abs_path_if_exists(
+        &mut self,
+        abs_path: PathBuf,
+        url_or_path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.project().read(cx).is_local() {
+            self.open_abs_path_or_system(abs_path, window, cx);
+            return;
+        }
+        // An absolute path is a path on this machine, so it is checked against
+        // this machine's file system. The project's `Fs` describes its
+        // worktrees, which need not hold a file that is there.
+        let path = abs_path.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let exists = cx
+                .background_spawn(async move { std::fs::metadata(&path).is_ok() })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                if exists {
+                    this.open_abs_path_or_system(abs_path, window, cx);
+                } else {
+                    this.show_could_not_open(
+                        format!("Could not open {url_or_path}: no such file."),
+                        cx,
+                    );
+                }
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// What Flint can't show itself is opened by the system, except a program, which
+    /// is shown in its folder.
+    fn open_abs_path_or_system(
+        &mut self,
+        abs_path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let task = self.open_abs_path(
+            abs_path.clone(),
+            OpenOptions {
+                visible: Some(OpenVisible::None),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        (**cx)
+            .spawn(async move |cx| {
+                if task.await.is_err() {
+                    cx.update(|cx| open_with_system(&abs_path, cx));
+                }
+            })
+            .detach();
+    }
+
+    fn open_project_path_or_url(
+        &mut self,
+        path_from_base: Option<PathBuf>,
+        url_or_path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Try to resolve against project worktrees
+        let project_path = self.project().update(cx, |project, cx| {
+            path_from_base
+                .as_deref()
+                .and_then(|base_path| project.find_project_path(base_path, cx))
+                .or_else(|| project.find_project_path(Path::new(&url_or_path), cx))
+        });
+        let Some(project_path) = project_path else {
+            self.show_not_in_project(&url_or_path, cx);
+            return;
+        };
+
+        let project = self.project().read(cx);
+        if project.entry_for_path(&project_path, cx).is_some() {
+            self.open_linked_project_path(project_path, url_or_path, window, cx);
+            return;
+        }
+        // `find_project_path` also resolves paths that don't exist yet, so that
+        // a new file can be opened by path. For a link, that would open a new,
+        // empty buffer instead of saying the file is not there. A file in an
+        // ignored folder has no entry either, so the file system decides.
+        let Some(abs_path) = project.absolute_path(&project_path, cx) else {
+            self.show_not_in_project(&url_or_path, cx);
+            return;
+        };
+        let fs = self.app_state.fs.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let exists = matches!(fs.metadata(&abs_path).await, Ok(Some(_)));
+            this.update_in(cx, |this, window, cx| {
+                if exists {
+                    this.open_linked_project_path(project_path, url_or_path, window, cx);
+                } else {
+                    this.show_not_in_project(&url_or_path, cx);
+                }
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// Handing such a path to the OS as a URL would give a relative path to
+    /// `openURL`, which only shows a system message and takes the focus away
+    /// from Flint.
+    fn show_not_in_project(&mut self, url_or_path: &str, cx: &mut Context<Self>) {
+        self.show_could_not_open(
+            format!("Could not open {url_or_path}: no such file in the project."),
+            cx,
+        );
+    }
+
+    fn open_linked_project_path(
+        &mut self,
+        project_path: ProjectPath,
+        url_or_path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let task = self.open_path(project_path, None, true, window, cx);
+        let workspace = self.weak_self.clone();
+        (**cx)
+            .spawn(async move |cx| {
+                if let Err(error) = task.await {
+                    let message = format!("Could not open {url_or_path}: {error:#}");
+                    if workspace
+                        .update(cx, |workspace, cx| {
+                            workspace.show_could_not_open(message, cx);
+                        })
+                        .is_err()
+                    {
+                        log::error!("could not show why {url_or_path} could not be opened");
+                    }
+                }
+            })
+            .detach();
     }
 }
 
@@ -284,16 +565,6 @@ fn ask_about(address: String, may_open: bool, window: &mut Window, cx: &mut App)
 pub(crate) fn path_of_file_url(url: &Url) -> PathBuf {
     url.to_file_path()
         .unwrap_or_else(|()| PathBuf::from(url.path()))
-}
-
-/// What becomes of a link to `path` that Flint could not show itself. A `file:` link is not
-/// handed to the system as it is, since that would skip looking at the file.
-pub(crate) fn open_unshown(url_or_path: &str, path: &Path, cx: &mut App) {
-    if scheme_of(url_or_path).is_some_and(|scheme| scheme == "file") {
-        open_with_system(path, cx);
-    } else {
-        cx.open_url(url_or_path);
-    }
 }
 
 /// Opens the file or folder at `path` with the system's default application. A program, a script

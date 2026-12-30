@@ -316,6 +316,11 @@ impl MessageNotification {
         self
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn plain_message(&self) -> Option<&SharedString> {
+        self.plain_message.as_ref()
+    }
+
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
         cx.emit(DismissEvent);
     }
