@@ -19,6 +19,9 @@ while [ "$#" -gt 1 ]; do
   if [ "$1" = "--variant" ]; then echo "$stage=$2" >> "$FAKE_EFFORTS"; fi
   shift
 done
+if [ "$stage" = "${FAKE_FAILING_STAGE:-}" ]; then
+  if [ "$(grep -c "^$stage$" "$FAKE_STAGES")" -le "$FAKE_FAILURES" ]; then exit 1; fi
+fi
 case "$stage" in
   test)
     echo "a test" > new_test
@@ -69,6 +72,7 @@ class AgentTaskTest(unittest.TestCase):
             MODEL="test/model",
             FAKE_REVIEWS=reviews,
             TEST_FIRST=test_first,
+            RETRY_SECONDS="0",
             FAKE_EFFORTS=str(root / "efforts"),
             **settings,
         )
@@ -117,6 +121,17 @@ class AgentTaskTest(unittest.TestCase):
                 self.assertEqual(stages, expected.split(), result.stderr)
                 self.assertEqual(result.returncode == 0, passes, result.stderr)
                 self.assertIn("\n+fixed\n", patch)
+
+    def test_a_call_that_fails_is_made_once_more(self):
+        cases = [
+            ("once", "1", True, "test code code review"),
+            ("twice", "2", False, "test code code"),
+        ]
+        for name, failures, passes, expected in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(FAKE_FAILING_STAGE="code", FAKE_FAILURES=failures)
+                self.assertEqual(stages, expected.split(), result.stderr)
+                self.assertEqual(result.returncode == 0, passes, result.stderr)
 
     def test_every_stage_runs_at_the_effort_chosen_for_it(self):
         cases = [

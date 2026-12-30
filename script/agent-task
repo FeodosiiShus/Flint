@@ -24,7 +24,11 @@ ask() {
         effort="${REVIEW_EFFORT:-max}"
     fi
     prompt="$(printf 'Stage: %s\n\nYou are one stage of a task that another agent gave out. Do only your stage. Do not commit, push, open a pull request or publish. Follow AGENTS.md otherwise.\n\n%s\n\nThe task:\n%s' "$1" "$2" "$(cat "$task")")"
-    opencode run --auto --model "$model" --variant "$effort" "$prompt"
+    local call=(opencode run --auto --model "$model" --variant "$effort" "$prompt")
+    # The service fails now and then, and the same call works a moment later.
+    "${call[@]}" && return
+    sleep "${RETRY_SECONDS:-30}"
+    "${call[@]}"
 }
 
 test_passes() {
