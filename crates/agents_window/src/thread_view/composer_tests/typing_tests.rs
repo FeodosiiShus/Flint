@@ -286,7 +286,7 @@ fn fill_until_offer_is_shortened(
     for _ in 0..60 {
         type_text("cart ", cx);
         let lines = lines_of(editor, cx);
-        let Some(full) = painted(editor, cx) else {
+        let Some(full) = cx.read(|cx| painted(editor, cx)) else {
             continue;
         };
         if lines.len() == 1 && lines[0].text.len() < full.len() {
@@ -344,7 +344,9 @@ async fn an_offer_that_reaches_the_right_edge_is_shortened_with_an_ellipsis_in_t
     );
     draw(cx);
     let lines = lines_of(&editor, cx);
-    let full = painted(&editor, cx).expect("an offer is shown");
+    let full = cx
+        .read(|cx| painted(&editor, cx))
+        .expect("an offer is shown");
     assert_shortened_offer(&lines, &full);
     let card = cx
         .debug_bounds("thread-composer")
@@ -391,7 +393,9 @@ async fn an_offer_that_reaches_the_right_edge_is_shortened_with_an_ellipsis_on_t
     );
     draw(cx);
     let lines = lines_of(&editor, cx);
-    let full = painted(&editor, cx).expect("an offer is shown");
+    let full = cx
+        .read(|cx| painted(&editor, cx))
+        .expect("an offer is shown");
     assert_shortened_offer(&lines, &full);
     let card = cx
         .debug_bounds("start-session-card")
@@ -444,7 +448,9 @@ async fn an_offer_that_reaches_the_right_edge_is_shortened_with_an_ellipsis_in_a
     );
     draw(cx);
     let lines = lines_of(&editor, cx);
-    let full = painted(&editor, cx).expect("an offer is shown");
+    let full = cx
+        .read(|cx| painted(&editor, cx))
+        .expect("an offer is shown");
     assert_shortened_offer(&lines, &full);
     let card = cx
         .debug_bounds("thread-composer")
@@ -580,7 +586,10 @@ async fn selecting_all_with_a_picture_in_the_middle_and_typing_keeps_it_once(
     assert_eq!(composer_text(&view, cx), "[Image #1] new");
     draw(cx);
     assert_bounds(cx, "attached-image-1");
-    let displayed = view.read_with(cx, |view, cx| view.composer.read(cx).display_text(cx));
+    let displayed = cx.update(|_, cx| {
+        view.composer
+            .update(cx, |editor, cx| editor.display_text(cx))
+    });
     assert!(
         !displayed.contains("[Image #1]"),
         "the marker is shown in the field: {displayed:?}"
