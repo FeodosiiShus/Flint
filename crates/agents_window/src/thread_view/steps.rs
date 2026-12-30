@@ -472,9 +472,8 @@ fn raw_text(tool: &ToolEntry, keys: &[&str]) -> Option<String> {
 }
 
 fn title_text(tool: &ToolEntry) -> Option<String> {
-    let title = first_line(&tool.title);
-    let named = (tool.kind == ToolKind::Execute).then(|| named_title(title));
-    let line = first_line(named.as_deref().unwrap_or(title));
+    let named = (tool.kind == ToolKind::Execute).then(|| named_title(&tool.title));
+    let line = first_line(named.as_deref().unwrap_or(&tool.title));
     (!line.is_empty()).then(|| line.to_string())
 }
 

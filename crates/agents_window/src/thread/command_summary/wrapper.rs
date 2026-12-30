@@ -24,30 +24,34 @@ pub(crate) fn named_title(title: &str) -> String {
     unwrapped_script(title).unwrap_or_else(|| title.to_string())
 }
 
-pub(crate) fn title_repeats_command(title: &str, command: &str) -> bool {
-    let plain = |text: &str| collapse(&text.replace("\\`", "`").replace('`', ""));
-    let title = plain(title);
-    let title = title.strip_prefix("$ ").unwrap_or(&title);
-    if title.is_empty()
-        || GENERIC_TITLES
-            .iter()
-            .any(|generic| title.eq_ignore_ascii_case(generic))
-    {
-        return true;
-    }
-    let opening = plain(first_line(command));
-    let command = plain(command);
-    title == command
-        || title == opening
-        || title
-            .strip_suffix('…')
-            .or_else(|| title.strip_suffix("..."))
-            .is_some_and(|start| command.starts_with(start.trim_end()))
-        || ["-lc ", "-c "].iter().any(|flag| {
-            title.split_once(flag).is_some_and(|(shell, script)| {
-                shell.trim_end().ends_with("sh") && script.trim_matches(['\'', '"']) == command
+pub(crate) fn title_repeats_command(title: &str, raw: &str, command: &str) -> bool {
+    fn matches_title(title: &str, candidate: &str) -> bool {
+        let plain = |text: &str| collapse(&text.replace("\\`", "`").replace('`', ""));
+        let title = plain(title);
+        let title = title.strip_prefix("$ ").unwrap_or(&title);
+        if title.is_empty()
+            || GENERIC_TITLES
+                .iter()
+                .any(|generic| title.eq_ignore_ascii_case(generic))
+        {
+            return true;
+        }
+        let opening = plain(first_line(candidate));
+        let candidate = plain(candidate);
+        title == candidate
+            || title == opening
+            || title
+                .strip_suffix('…')
+                .or_else(|| title.strip_suffix("..."))
+                .is_some_and(|start| candidate.starts_with(start.trim_end()))
+            || ["-lc ", "-c "].iter().any(|flag| {
+                title.split_once(flag).is_some_and(|(shell, script)| {
+                    shell.trim_end().ends_with("sh")
+                        && script.trim_matches(['\'', '"']) == candidate
+                })
             })
-        })
+    }
+    matches_title(title, raw) || matches_title(title, command)
 }
 
 pub(crate) fn unwrapped_script(command: &str) -> Option<String> {
@@ -60,10 +64,7 @@ pub(crate) fn unwrapped_script(command: &str) -> Option<String> {
     let mut rest = command[shell_end..].trim_start();
     let mut has_command_flag = false;
     while let Some(flag) = take_flag(&mut rest)? {
-        if flag == "--login" {
-            continue;
-        }
-        if flag[1..].contains('c') {
+        if !flag.starts_with("--") && flag[1..].contains('c') {
             has_command_flag = true;
         }
     }
@@ -107,6 +108,7 @@ fn one_shell_word(input: &str) -> Option<String> {
                 output.push(*characters.get(index + 1)?);
                 index += 2;
             }
+            '$' | '`' | ';' | '&' | '|' | '<' | '>' | '(' | ')' => return None,
             character if character.is_whitespace() => {
                 if characters[index..].iter().any(|c| !c.is_whitespace()) {
                     return None;

@@ -45,8 +45,10 @@ pub(crate) fn untitled_command(tool: &ToolEntry) -> Option<String> {
     if tool.kind != ToolKind::Execute {
         return None;
     }
-    let command = wrapper::named_command(tool.raw_input.as_ref()?.get("command")?)?;
-    wrapper::title_repeats_command(&tool.title, &command).then_some(command)
+    let raw_value = tool.raw_input.as_ref()?.get("command")?;
+    let command = wrapper::named_command(raw_value)?;
+    let raw = raw_value.as_str().unwrap_or(&command);
+    wrapper::title_repeats_command(&tool.title, raw, &command).then_some(command)
 }
 
 pub(crate) fn first_line(text: &str) -> &str {
