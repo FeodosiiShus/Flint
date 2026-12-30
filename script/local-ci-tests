@@ -41,7 +41,9 @@ fi
 export CARGO_INCREMENTAL=0
 export CARGO_UNSTABLE_FEATURE_UNIFICATION=true
 export CARGO_RESOLVER_FEATURE_UNIFICATION=workspace
-export RUSTC="$(rustup which rustc)"
+# Named, because a job that runs cargo with the nightly sets RUSTUP_TOOLCHAIN, which would
+# give the nightly compiler and compile everything again.
+export RUSTC="$(rustup which --toolchain "$stable" rustc)"
 
 features_for_args() {
     local workspace=0
