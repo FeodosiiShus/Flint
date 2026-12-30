@@ -64,6 +64,12 @@ pub(super) fn attach(editor: &Entity<Editor>, window: &mut Window, cx: &mut App)
             if matches!(event, EditorEvent::BufferEdited) {
                 this.paint(&editor, cx);
             }
+            // Only for typing: an undo must not take the fence away again.
+            if let EditorEvent::InputHandled { text, .. } = event
+                && text.ends_with(['`', '~'])
+            {
+                editor.update(cx, type_over_closing_fence);
+            }
         }),
     });
     blocks.update(cx, |blocks, cx: &mut Context<CodeBlocks>| {
@@ -161,6 +167,14 @@ fn finish_undo_step(editor: &mut Editor, cx: &mut Context<Editor>) {
     editor
         .buffer()
         .update(cx, |buffer, cx| buffer.finalize_last_transaction(cx));
+}
+
+fn type_over_closing_fence(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let (text, selection) = text_and_selection(editor, cx);
+    if let Some(range) = fences::typed_over(&text, selection.end) {
+        let range = MultiBufferOffset(range.start)..MultiBufferOffset(range.end);
+        editor.edit([(range, String::new())], cx);
+    }
 }
 
 /// A new line, which after an opening fence opens its block.
