@@ -361,10 +361,16 @@ fn paint(
     let line = window
         .text_system()
         .shape_line(text.into(), font_size, &[run], None);
-    window.with_content_mask(Some(ContentMask { bounds }), |window| {
-        line.paint(origin, line_height, TextAlign::Left, None, window, cx)
-            .log_err();
-    });
+    window.with_content_mask(
+        Some(ContentMask {
+            bounds,
+            ..Default::default()
+        }),
+        |window| {
+            line.paint(origin, line_height, TextAlign::Left, None, window, cx)
+                .log_err();
+        },
+    );
 }
 
 fn shown_text(

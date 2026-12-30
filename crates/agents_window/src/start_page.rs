@@ -24,7 +24,6 @@ use crate::{
     missing_harness_message,
     sidebar::turning_ring,
     start_prompt,
-    text_style::AgentText,
     thread_view::{
         attachments::{
             Incoming, accept_file_drops, attach_button, attached_images_strip, pick_files,

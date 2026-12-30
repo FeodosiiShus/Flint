@@ -3,7 +3,7 @@
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use gpui::{App, AppContext as _, BorrowAppContext as _, Global, Task};
+use gpui::{App, AppContext as _, BorrowAppContext as _, Global, Task, TaskExt as _};
 use parking_lot::Mutex;
 use predictive_text::{Predictor, SpellChecker, Suggestion};
 use settings::Settings as _;

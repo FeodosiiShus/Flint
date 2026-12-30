@@ -1,5 +1,6 @@
 use super::*;
 use crate::typing::painted;
+use gpui::UpdateGlobal as _;
 
 /// The composer's keys, with those the base keymap and Flint's overrides add over them.
 fn init(cx: &mut TestAppContext) -> Arc<AppState> {
