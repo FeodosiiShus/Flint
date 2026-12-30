@@ -57,8 +57,10 @@ class AgentTaskTest(unittest.TestCase):
         git("init", "--quiet")
         git("add", "code")
         git("commit", "--quiet", "--message", "Start")
+        # A worker of the pipeline runs this test with its own effort set.
+        inherited = {k: v for k, v in os.environ.items() if k not in ("EFFORT", "REVIEW_EFFORT")}
         environment = dict(
-            os.environ,
+            inherited,
             PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
             FAKE_STAGES=str(root / "stages"),
             FAKE_CODE=written,
