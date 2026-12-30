@@ -11,7 +11,7 @@ use std::{
     hash::{Hash, Hasher},
     ops::Range,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -204,6 +204,9 @@ pub struct WrappedLineLayout {
 
     /// The width of the line, if it was wrapped
     pub wrap_width: Option<Pixels>,
+
+    /// The same line wrapped for [`crate::WhiteSpace::KeepTokens`], once that was asked for.
+    pub(crate) kept_tokens: OnceLock<Arc<WrappedLineLayout>>,
 }
 
 /// A boundary at which a line was wrapped
@@ -572,6 +575,7 @@ impl LineLayoutCache {
                 unwrapped_layout,
                 wrap_boundaries,
                 wrap_width,
+                kept_tokens: OnceLock::new(),
             });
             let key = Arc::new(CacheKey {
                 text,
