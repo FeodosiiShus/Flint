@@ -392,6 +392,10 @@ pub(crate) fn hide_image_markers(
     _window: &mut Window,
     cx: &mut App,
 ) {
+    fold_image_markers(editor, images, cx);
+}
+
+pub(crate) fn fold_image_markers(editor: &Entity<Editor>, images: &[PastedImage], cx: &mut App) {
     if images.is_empty() {
         return;
     }
@@ -444,6 +448,7 @@ mod refused;
 mod thumbnails;
 
 mod drops;
+pub(crate) mod restore;
 pub(crate) use drops::accept_file_drops;
 pub(in crate::thread_view) use thumbnails::sent_images;
 use thumbnails::thumbnail;
@@ -545,7 +550,7 @@ impl ComposerArea {
         let editor = editor.clone();
         let takes_images = self.thread.read(cx).may_accept_images();
         let Some(incoming) = self.copied_attachments(cx) else {
-            return false;
+            return typing::paste(&editor, window, cx);
         };
         let fs = AppState::try_global(cx).map(|app_state| app_state.fs.clone());
         attach(

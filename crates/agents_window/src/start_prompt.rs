@@ -18,6 +18,7 @@ use crate::{
     harness::Harness,
     thread::{AgentThread, SlashCommand},
     thread_view::{Completes, Completion, EarlyKey},
+    typing::code_blocks,
 };
 
 const LIST_GAP: Rems = rems(0.5);
@@ -258,7 +259,7 @@ impl Render for StartPrompt {
 
 /// The keys that work on an open list, before the editor and the window take them.
 pub(crate) fn capture_keys<E: InteractiveElement>(prompt: &Entity<StartPrompt>, element: E) -> E {
-    let [up, down, tab, escape, enter] = std::array::from_fn(|_| prompt.clone());
+    let [up, down, tab, escape, enter, tab_key] = std::array::from_fn(|_| prompt.clone());
     element
         .capture_action(move |_: &zed_actions::editor::MoveUp, _, cx| {
             up.update(cx, |prompt, cx| {
@@ -274,13 +275,27 @@ pub(crate) fn capture_keys<E: InteractiveElement>(prompt: &Entity<StartPrompt>, 
                 }
             })
         })
-        // Tab, which otherwise goes to the next control of the page.
         .capture_action(move |_: &menu::SelectNext, window, cx| {
             tab.update(cx, |prompt, cx| {
                 if prompt.wait_for_files(EarlyKey::Tab, window, cx) {
                     cx.stop_propagation();
                 } else if prompt.has_open_suggestions(cx) {
                     prompt.accept_open_suggestion(window, cx);
+                    cx.stop_propagation();
+                } else if code_blocks::cursor_in_code(prompt.completion_editor(), cx) {
+                    window.dispatch_action(Box::new(editor::actions::Tab), cx);
+                    cx.stop_propagation();
+                }
+            })
+        })
+        .capture_action(move |_: &editor::actions::Tab, window, cx| {
+            tab_key.update(cx, |prompt, cx| {
+                if prompt.wait_for_files(EarlyKey::Tab, window, cx) {
+                    cx.stop_propagation();
+                } else if prompt.has_open_suggestions(cx) {
+                    prompt.accept_open_suggestion(window, cx);
+                    cx.stop_propagation();
+                } else if !code_blocks::cursor_in_code(prompt.completion_editor(), cx) {
                     cx.stop_propagation();
                 }
             })

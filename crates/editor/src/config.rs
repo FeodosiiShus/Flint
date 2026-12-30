@@ -55,7 +55,7 @@ impl Editor {
         let display_map = self
             .placeholder_display_map
             .as_ref()
-            .filter(|_| self.is_empty(cx))
+            .filter(|_| self.is_empty(cx) && !self.has_inlays(cx))
             .unwrap_or(&self.display_map);
 
         display_map.update(cx, |map, cx| {
@@ -263,20 +263,32 @@ impl Editor {
         }
     }
 
+    fn has_inlays(&self, cx: &App) -> bool {
+        self.display_map.read(cx).current_inlays().next().is_some()
+    }
+
     // Called by the element. This method is not designed to be called outside of the editor
     // element's layout code because it does not notify when rewrapping is computed synchronously.
     pub(super) fn set_wrap_width(&self, width: Option<Pixels>, cx: &mut App) -> bool {
         let indent = self.soft_wrap_indent(cx);
         if self.is_empty(cx) {
-            self.placeholder_display_map
-                .as_ref()
-                .map_or(false, |display_map| {
-                    display_map.update(cx, |map, cx| {
-                        let wrap_width_changed = map.set_wrap_width(width, cx);
-                        let indent_changed = map.set_soft_wrap_indent(indent, cx);
-                        wrap_width_changed || indent_changed
-                    })
-                })
+            let placeholder_changed =
+                self.placeholder_display_map
+                    .as_ref()
+                    .map_or(false, |display_map| {
+                        display_map.update(cx, |map, cx| {
+                            let wrap_width_changed = map.set_wrap_width(width, cx);
+                            let indent_changed = map.set_soft_wrap_indent(indent, cx);
+                            wrap_width_changed || indent_changed
+                        })
+                    });
+            let inlay_changed = self.has_inlays(cx)
+                && self.display_map.update(cx, |map, cx| {
+                    let wrap_width_changed = map.set_wrap_width(width, cx);
+                    let indent_changed = map.set_soft_wrap_indent(indent, cx);
+                    wrap_width_changed || indent_changed
+                });
+            placeholder_changed || inlay_changed
         } else {
             self.display_map.update(cx, |map, cx| {
                 let wrap_width_changed = map.set_wrap_width(width, cx);

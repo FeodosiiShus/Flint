@@ -8,7 +8,7 @@ use parking_lot::Mutex;
 
 pub trait Recognizer: Send + Sync {
     /// Reads the model from disk, which takes a while.
-    fn load(&self, model: &Path) -> Result<Box<dyn LoadedModel>>;
+    fn load(&self, model: &Path) -> BoxFuture<'static, Result<Box<dyn LoadedModel>>>;
 }
 
 pub trait LoadedModel: Send + Sync {
@@ -20,11 +20,15 @@ pub trait LoadedModel: Send + Sync {
 pub struct TranscribeCpp;
 
 impl Recognizer for TranscribeCpp {
-    fn load(&self, model: &Path) -> Result<Box<dyn LoadedModel>> {
+    fn load(&self, model: &Path) -> BoxFuture<'static, Result<Box<dyn LoadedModel>>> {
         static LOGGING: Once = Once::new();
         LOGGING.call_once(transcribe_cpp::init_logging);
-        let session = transcribe_cpp::Model::load(model)?.session()?;
-        Ok(Box::new(Session(Arc::new(Mutex::new(session)))))
+        let model = model.to_path_buf();
+        async move {
+            let session = transcribe_cpp::Model::load(&model)?.session()?;
+            Ok(Box::new(Session(Arc::new(Mutex::new(session)))) as Box<dyn LoadedModel>)
+        }
+        .boxed()
     }
 }
 

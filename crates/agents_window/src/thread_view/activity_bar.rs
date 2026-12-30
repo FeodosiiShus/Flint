@@ -816,8 +816,15 @@ impl ComposerArea {
                                 (true, Some((editor, _))) => {
                                     let images = &self.queued_edit_images;
                                     let note = self.refused_queued_pictures_note(cx);
-                                    render_queued_edit(index, editor, images, note, cx)
-                                        .into_any_element()
+                                    render_queued_edit(
+                                        index,
+                                        editor,
+                                        images,
+                                        note,
+                                        self.working_directory(cx),
+                                        cx,
+                                    )
+                                    .into_any_element()
                                 }
                                 _ => {
                                     let waits = |row: &QueuedRow| row.id.is_some();
@@ -872,8 +879,15 @@ impl ComposerArea {
         hide_image_markers(&editor, &images, window, cx);
         window.focus(&editor.focus_handle(cx), cx);
         // The composer's height is only measured again for changes this view tells of.
-        let subscription = cx.subscribe(&editor, |_, _, event: &EditorEvent, cx| {
-            if matches!(event, EditorEvent::BufferEdited) {
+        let subscription = cx.subscribe(&editor, |this, editor, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::TransactionBegun { .. }) {
+                crate::thread_view::attachments::restore::note_begun(&editor, event, cx);
+            } else if matches!(event, EditorEvent::BufferEdited) {
+                crate::thread_view::attachments::restore::restore_missing_markers(
+                    &editor,
+                    &this.queued_edit_images,
+                    cx,
+                );
                 cx.notify();
             }
         });

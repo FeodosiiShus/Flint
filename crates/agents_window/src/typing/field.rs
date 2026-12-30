@@ -1,13 +1,16 @@
 //! What one prompt field offers: asked for after every change, painted behind the cursor,
 //! taken or dismissed with actions.
 
-use std::cell::Cell;
+use std::{cell::Cell, path::PathBuf};
 
-use editor::{Addon, Editor, EditorEvent, MultiBufferOffset, SelectionEffects};
+use editor::{
+    Addon, Editor, EditorEvent, MultiBufferOffset, SelectionEffects, ToOffset as _,
+    display_map::ToDisplayPoint,
+};
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, ContentMask, Context, Entity,
-    EntityInputHandler as _, Focusable as _, KeyContext, Pixels, Subscription, Task, TextAlign,
-    TextRun, WeakEntity, Window, canvas, point,
+    EntityInputHandler as _, Focusable as _, Font, KeyContext, Pixels, Subscription, Task,
+    TextAlign, TextRun, WeakEntity, Window, canvas, point,
 };
 use predictive_text::{Suggestion, SuggestionKind};
 use ui::prelude::*;
@@ -21,7 +24,10 @@ use super::{
 };
 use crate::{
     text_style::{AgentText, text_field},
-    thread_view::Completes,
+    thread_view::{
+        Completes,
+        attachments::{image_marker, without_marker_numbers},
+    },
 };
 
 /// The text before the cursor and behind it.
@@ -31,6 +37,15 @@ struct Place {
     after: String,
 }
 
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(crate) struct PaintedSegment {
+    pub(crate) text: String,
+    pub(crate) origin: gpui::Point<Pixels>,
+    pub(crate) width: Pixels,
+    pub(crate) line_height: Pixels,
+    pub(crate) bounds: Bounds<Pixels>,
+}
 struct Prediction {
     editor: WeakEntity<Editor>,
     place: Option<Place>,
@@ -41,6 +56,8 @@ struct Prediction {
     covered: Cell<bool>,
     /// What the last frame showed behind the cursor.
     painted: Option<String>,
+    #[cfg(test)]
+    painted_lines: Vec<PaintedSegment>,
     search: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -63,17 +80,47 @@ impl Addon for PredictionAddon {
 /// `editor` as a prompt field that offers what is typed next. While a list of `completion` is
 /// open over it, the list gets the keys.
 pub(crate) fn field<T: Completes>(owner: &T, cx: &App) -> AnyElement {
-    let editor = owner.completion_editor();
-    let covered = owner.completion().suggestions.is_some();
-    let root = owner.completion_root(cx);
-    let text = text_field(editor, AgentText::Message, cx);
+    field_with(
+        owner.completion_editor(),
+        owner.completion().suggestions.is_some(),
+        owner.completion_root(cx),
+        AgentText::Message,
+        cx,
+    )
+}
+
+pub(crate) fn field_for_editor(
+    editor: &Entity<Editor>,
+    root: Option<PathBuf>,
+    text: AgentText,
+    cx: &App,
+) -> AnyElement {
+    field_with(editor, false, root, text, cx)
+}
+
+fn field_with(
+    editor: &Entity<Editor>,
+    covered: bool,
+    root: Option<PathBuf>,
+    text: AgentText,
+    cx: &App,
+) -> AnyElement {
+    let field_text = text_field(editor, text, cx);
     let menu = links::menu(editor, cx);
     let clicked = editor.clone();
+    let copy_editor = editor.clone();
+    let cut_editor = editor.clone();
     let editor = editor.clone();
     div()
         .relative()
         .capture_any_mouse_down(move |event, window, cx| links::click(&clicked, event, window, cx))
-        .child(text)
+        .capture_action(move |_: &editor::actions::Copy, window, cx| {
+            copy_or_cut(&copy_editor, false, window, cx)
+        })
+        .capture_action(move |_: &editor::actions::Cut, window, cx| {
+            copy_or_cut(&cut_editor, true, window, cx)
+        })
+        .child(field_text)
         .children(menu)
         // Painted after the field, when the field knows where its cursor is.
         .child(
@@ -84,13 +131,26 @@ pub(crate) fn field<T: Completes>(owner: &T, cx: &App) -> AnyElement {
                     links::attach(&editor, root.clone(), window, cx);
                     let prediction = attach(&editor, window, cx);
                     prediction.read(cx).covered.set(covered);
-                    paint(&prediction, &editor, window, cx);
+                    paint(&prediction, &editor, window, cx, text);
                 },
             )
             .absolute()
             .size_full(),
         )
         .into_any_element()
+}
+
+pub(crate) fn silence(editor: &Entity<Editor>, cx: &mut App) {
+    let prediction = editor
+        .read(cx)
+        .addon::<PredictionAddon>()
+        .map(|addon| addon.0.clone());
+    if let Some(prediction) = prediction {
+        prediction.update(cx, |prediction, _| {
+            prediction.offers.clear();
+            prediction.search = Task::ready(());
+        });
+    }
 }
 
 fn attach(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) -> Entity<Prediction> {
@@ -145,6 +205,8 @@ impl Prediction {
             dismissed: None,
             covered: Cell::new(false),
             painted: None,
+            #[cfg(test)]
+            painted_lines: Vec::new(),
             search: Task::ready(()),
             _subscriptions: subscriptions,
         }
@@ -156,6 +218,9 @@ impl Prediction {
             return None;
         }
         let editor = self.editor.upgrade()?;
+        if crate::dictation::is_dictating(editor.entity_id(), cx) {
+            return None;
+        }
         editor.update(cx, |editor, cx| {
             if editor.marked_text_range(window, cx).is_some() {
                 return None;
@@ -363,23 +428,62 @@ fn paint(
     editor: &Entity<Editor>,
     window: &mut Window,
     cx: &mut App,
+    agent_text: AgentText,
 ) {
     let shown = shown_text(prediction, editor, window, cx);
+    let style = agent_text.text_style(cx.theme().colors().text_placeholder, cx);
+    let font_size = style.font_size.to_pixels(window.rem_size());
+    let font = style.font();
     let origin = shown
         .as_ref()
-        .and_then(|_| cursor_origin(editor, window, cx));
-    let shown = shown.zip(origin);
-    prediction.update(cx, |prediction, _| {
-        prediction.painted = shown.as_ref().map(|(text, _)| text.clone());
-    });
-    let Some((text, (origin, line_height, bounds))) = shown else {
+        .and_then(|_| cursor_origin(editor, window, cx, &font, font_size));
+    let Some((text, (origin, line_height, bounds))) = shown.zip(origin) else {
+        prediction.update(cx, |prediction, _| {
+            prediction.painted = None;
+            #[cfg(test)]
+            prediction.painted_lines.clear();
+        });
         return;
     };
-    let style = AgentText::Message.text_style(cx.theme().colors().text_placeholder, cx);
-    let font_size = style.font_size.to_pixels(window.rem_size());
+    let measure = |candidate: &str| {
+        let run = TextRun {
+            len: candidate.len(),
+            font: font.clone(),
+            color: style.color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window
+            .text_system()
+            .shape_line(candidate.to_owned().into(), font_size, &[run], None)
+            .width
+    };
+    let first_width = (bounds.right() - origin.x).max(px(0.));
+    let (shown, _width) = ellipsized(&text, first_width, &measure);
+    prediction.update(cx, |prediction, _| {
+        prediction.painted = Some(text.clone());
+        #[cfg(test)]
+        {
+            prediction.painted_lines = if shown.is_empty() {
+                Vec::new()
+            } else {
+                vec![PaintedSegment {
+                    text: shown.clone(),
+                    origin,
+                    width: _width,
+                    line_height,
+                    bounds,
+                }]
+            };
+        }
+    });
+    if shown.is_empty() {
+        return;
+    }
     let run = TextRun {
-        len: text.len(),
-        font: style.font(),
+        len: shown.len(),
+        font: font.clone(),
         color: style.color,
         background_color: None,
         underline: None,
@@ -387,7 +491,7 @@ fn paint(
     };
     let line = window
         .text_system()
-        .shape_line(text.into(), font_size, &[run], None);
+        .shape_line(shown.into(), font_size, &[run], None);
     window.with_content_mask(
         Some(ContentMask {
             bounds,
@@ -400,12 +504,79 @@ fn paint(
     );
 }
 
+fn copy_or_cut(editor: &Entity<Editor>, cut: bool, window: &mut Window, cx: &mut App) {
+    let Some(numbers) = crate::thread_view::attachments::restore::numbers_of(editor, cx) else {
+        return;
+    };
+    if numbers.is_empty() {
+        return;
+    }
+    let selected = editor.update(cx, |editor, cx| {
+        let snapshot = editor.display_snapshot(cx);
+        let text = editor.text(cx);
+        editor
+            .selections
+            .all::<MultiBufferOffset>(&snapshot)
+            .iter()
+            .map(|selection| text[selection.start.0..selection.end.0].to_owned())
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    if !numbers
+        .iter()
+        .any(|number| selected.contains(&image_marker(*number)))
+    {
+        return;
+    }
+    let cleaned = without_marker_numbers(&selected, numbers.iter().copied());
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(cleaned));
+    cx.stop_propagation();
+    if cut {
+        editor.update(cx, |editor, cx| {
+            editor.delete_selections_with_linked_edits(window, cx)
+        });
+    }
+}
+
+fn ellipsized(text: &str, width: Pixels, measure: &dyn Fn(&str) -> Pixels) -> (String, Pixels) {
+    let total = measure(text);
+    if total <= width {
+        return (text.to_owned(), total);
+    }
+    let ellipsis = "…";
+    if measure(ellipsis) > width {
+        return (String::new(), px(0.));
+    }
+    let boundaries = text
+        .char_indices()
+        .map(|(index, _)| index)
+        .chain(std::iter::once(text.len()))
+        .collect::<Vec<_>>();
+    let mut low = 0;
+    let mut high = boundaries.len() - 1;
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        if measure(&format!("{}…", &text[..boundaries[mid]])) <= width {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    let mut shown = text[..boundaries[low]].to_owned();
+    shown.push_str(ellipsis);
+    let shown_width = measure(&shown);
+    (shown, shown_width)
+}
+
 fn shown_text(
     prediction: &Entity<Prediction>,
     editor: &Entity<Editor>,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<String> {
+    if crate::dictation::is_dictating(editor.entity_id(), cx) {
+        return None;
+    }
     if !editor.focus_handle(cx).is_focused(window) || editor.read(cx).context_menu_visible() {
         return None;
     }
@@ -431,6 +602,8 @@ fn cursor_origin(
     editor: &Entity<Editor>,
     window: &mut Window,
     cx: &mut App,
+    _font: &Font,
+    _font_size: Pixels,
 ) -> Option<(gpui::Point<Pixels>, Pixels, Bounds<Pixels>)> {
     editor.update(cx, |editor, cx| {
         let metrics = editor.last_text_metrics()?;
@@ -438,7 +611,76 @@ fn cursor_origin(
         let snapshot = editor.snapshot(window, cx);
         let cursor = editor.selections.newest_anchor().head();
         let offset = editor.to_pixel_point(cursor, &snapshot, window, cx)?;
-        let origin = metrics.content_origin + offset - point(metrics.scroll_x, px(0.));
+        let buffer_snapshot = snapshot.buffer_snapshot();
+        let cursor_offset = cursor.to_offset(buffer_snapshot).0;
+        let cursor_row = cursor.to_display_point(&snapshot).row();
+        let text = editor.text(cx);
+        let display_point = cursor.to_display_point(&snapshot);
+        let mut columns = std::collections::BTreeMap::new();
+        for fold in snapshot.folds_in_range(MultiBufferOffset(0)..MultiBufferOffset(cursor_offset))
+        {
+            if !crate::thread_view::attachments::restore::is_image_placeholder(&fold.placeholder) {
+                continue;
+            }
+            if fold.range.start.to_display_point(&snapshot).row() != cursor_row {
+                continue;
+            }
+            let range_start = fold.range.start.to_offset(buffer_snapshot).0;
+            let range_end = fold.range.end.to_offset(buffer_snapshot).0;
+            if range_end > cursor_offset
+                || text
+                    .get(range_start..range_end)
+                    .is_some_and(|folded| folded.contains('\n'))
+                || text
+                    .get(range_end..cursor_offset)
+                    .is_some_and(|between| between.contains('\n'))
+            {
+                continue;
+            }
+            let start_column = fold.range.start.to_display_point(&snapshot).column() as usize;
+            columns.entry(start_column).or_insert_with(|| {
+                fold.placeholder
+                    .collapsed_text
+                    .as_deref()
+                    .unwrap_or("⋯")
+                    .len()
+            });
+        }
+        let row_text: String = snapshot.text_chunks(display_point.row()).collect();
+        let column = display_point.column() as usize;
+        let prefix = row_text.get(..column).unwrap_or(&row_text);
+        let mut visible = String::new();
+        let mut at = 0;
+        for (start, len) in &columns {
+            if *start < at || *start >= prefix.len() {
+                continue;
+            }
+            visible.push_str(&prefix[at..*start]);
+            at = (*start + len).min(prefix.len());
+        }
+        visible.push_str(&prefix[at..]);
+        let visible_width = if visible.is_empty() {
+            px(0.)
+        } else {
+            let style = editor.style(cx);
+            let run = TextRun {
+                len: visible.len(),
+                font: style.text.font(),
+                color: gpui::transparent_black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let size = style.text.font_size.to_pixels(window.rem_size());
+            window
+                .text_system()
+                .shape_line(visible.into(), size, &[run], None)
+                .width
+        };
+        let origin = point(
+            metrics.content_origin.x - metrics.scroll_x + visible_width,
+            metrics.content_origin.y + offset.y,
+        );
         Some((origin, metrics.line_height, bounds))
     })
 }
@@ -448,4 +690,11 @@ fn cursor_origin(
 pub(crate) fn painted(editor: &Entity<Editor>, cx: &App) -> Option<String> {
     let addon = editor.read(cx).addon::<PredictionAddon>()?;
     addon.0.read(cx).painted.clone()
+}
+#[cfg(test)]
+pub(crate) fn painted_lines(editor: &Entity<Editor>, cx: &App) -> Vec<PaintedSegment> {
+    let Some(addon) = editor.read(cx).addon::<PredictionAddon>() else {
+        return Vec::new();
+    };
+    addon.0.read(cx).painted_lines.clone()
 }

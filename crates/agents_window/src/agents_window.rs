@@ -40,15 +40,6 @@ mod workspace_folders;
 mod worktree;
 mod worktree_cleanup;
 use crate::thread::working_folder::{self, WorkingFolder};
-use std::{
-    cell::Cell,
-    collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
-    rc::Rc,
-    sync::Arc,
-    time::Duration,
-};
-
 use anyhow::Context as _;
 use chrono::{DateTime, Utc};
 use db::kvp::KeyValueStore;
@@ -68,6 +59,14 @@ use gpui::{
     WindowOptions, actions, deferred, point, px, size,
 };
 use picker::{Picker, RelativeHeight, RelativeWidth};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 use theme::ActiveTheme as _;
 use ui::{
     ActivityIndicatorKind, AgentThreadStatus, ContextMenu, ContextMenuEntry, Indicator,
@@ -106,7 +105,9 @@ use thread_store::{ModelCatalog, ThreadId, ThreadMetadata, ThreadStore, WindowSt
 use thread_view::ThreadView;
 use thread_view::attachments::{
     Attachment, Incoming, PastedImage, append_written, attach, hide_image_markers,
-    images_still_marked, insert_written, written_attachments,
+    images_still_marked, insert_written,
+    restore::{note_begun, restore_missing_markers},
+    written_attachments,
 };
 use thread_view::composer::{ComposerDraft, keyword_paint};
 use thread_view::model_picker::{ModelPickerDelegate, ModelsProblem, OnPick, model_button_label};
@@ -151,7 +152,6 @@ actions!(
         DeleteSelectedSession,
     ]
 );
-
 // With the frame's gaps at both sides the conversation starts at 260 px, as in the design.
 const DEFAULT_SIDEBAR_WIDTH: Pixels = px(252.);
 const MIN_SIDEBAR_WIDTH: Pixels = px(200.);
@@ -266,7 +266,6 @@ pub fn init(cx: &mut App) {
     })
     .detach();
 }
-
 /// Closes the agents window if it was hidden in the place of `closed_window`. It is shown there
 /// instead while an agent works or waits for an answer, or the user wrote something that is not
 /// sent yet.
@@ -1031,7 +1030,10 @@ impl AgentsWindow {
         // user comes back to it.
         let subscriptions = vec![
             cx.subscribe(&prompt_editor, |this, _, event: &EditorEvent, cx| {
-                if matches!(event, EditorEvent::BufferEdited) {
+                if matches!(event, EditorEvent::TransactionBegun { .. }) {
+                    note_begun(&this.prompt_editor, event, cx);
+                } else if matches!(event, EditorEvent::BufferEdited) {
+                    restore_missing_markers(&this.prompt_editor, &this.prompt_images, cx);
                     this.paint_prompt_keywords(cx);
                     this.schedule_state_save(cx);
                 }
@@ -5102,7 +5104,6 @@ impl AgentsWindow {
             self.base_fetch_failed = false;
         }
     }
-
     fn start_thread(
         &self,
         options: StartOptions,
@@ -5113,7 +5114,6 @@ impl AgentsWindow {
         let language_registry = self.app_state.languages.clone();
         cx.new(|cx| AgentThread::start(options, prompt, launcher, Some(language_registry), cx))
     }
-
     /// Starts an agent with a new session for `message` and its images.
     fn start_with_message(
         &self,
