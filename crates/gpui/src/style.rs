@@ -3,6 +3,7 @@
     expect(file_too_long, reason = "at most 1663 lines")
 )]
 mod grid_template;
+mod white_space;
 pub use grid_template::{GridTemplate, GridTemplateMinSize};
 
 use std::{
@@ -11,6 +12,7 @@ use std::{
     ops::Range,
     sync::Arc,
 };
+pub use white_space::WhiteSpace;
 
 use crate::{
     AbsoluteLength, App, Background, BackgroundTag, BorderStyle, Bounds, ContentMask, Corners,
@@ -377,16 +379,6 @@ impl BoxShadow {
         self.inset = true;
         self
     }
-}
-
-/// How to handle whitespace in text
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub enum WhiteSpace {
-    /// Normal line wrapping when text overflows the width of the element
-    #[default]
-    Normal,
-    /// No line wrapping, text will overflow the width of the element
-    Nowrap,
 }
 
 /// How to truncate text that overflows the width of the element

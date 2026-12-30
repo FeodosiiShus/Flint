@@ -35,7 +35,7 @@ fn ten_column_table() -> String {
     format!("| {header} |\n| {rules} |\n| {cells} |\n\nAfter the table.")
 }
 
-struct TableAnswerView {
+pub(super) struct TableAnswerView {
     markdown: Entity<Markdown>,
     width: Pixels,
     _subscription: Subscription,
@@ -73,7 +73,7 @@ fn table_answer_view(
     move |_, cx| TableAnswerView::new(markdown, width, cx)
 }
 
-fn show_table_answer(
+pub(super) fn show_table_answer(
     markdown: Entity<Markdown>,
     width: Pixels,
     cx: &mut TestAppContext,
@@ -192,17 +192,22 @@ fn narrow_prose_table_wraps_into_the_column(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_long_identifier_stays_on_one_line_in_a_narrow_column(cx: &mut TestAppContext) {
+fn a_long_identifier_wraps_only_where_the_column_is_too_narrow(cx: &mut TestAppContext) {
     let source = "| Code | Description |\n\
                   | --- | --- |\n\
-                  | `calculate_the_total_value_of_the_customer_account` | Computes it |\n\n\
+                  | `total_value_of_the_customer_account` | Computes it |\n\n\
                   After the table.";
-    let markdown = answer(cx, source);
-    let view = show_table_answer(markdown, NARROW_ANSWER_WIDTH, cx);
+    for (width, on_one_line) in [(WIDE_ANSWER_WIDTH, true), (NARROW_ANSWER_WIDTH, false)] {
+        let markdown = answer(cx, source);
+        let view = show_table_answer(markdown, width, cx);
 
-    let row = selector_bounds(view, "markdown_table_cell_0_0");
-    assert!(
-        row.size.height < px(50.),
-        "the long identifier stays on one line: {row:?}"
-    );
+        let column = selector_bounds(view, "wide-table-column");
+        let row = selector_bounds(view, "markdown_table_cell_0_0");
+        let last = selector_bounds(view, "markdown_table_cell_0_1");
+        assert_eq!(row.size.height < px(50.), on_one_line, "{width:?}: {row:?}");
+        assert!(
+            last.right() <= column.right() + px(1.),
+            "{width:?}: {last:?}"
+        );
+    }
 }
