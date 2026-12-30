@@ -99,11 +99,7 @@ impl AgentsSidebar {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let path = row.project.to_string_lossy();
-        let label = if row.expanded {
-            "Show less"
-        } else {
-            "Show more"
-        };
+        let label = row.label;
         let selector = format!(
             "agent-project-{}-{path}",
             if row.expanded {
@@ -123,7 +119,7 @@ impl AgentsSidebar {
             .child(
                 h_flex()
                     .id(SharedString::from(selector.clone()))
-                    .debug_selector(move || selector.clone())
+                    .debug_selector(move || selector)
                     .h(SESSION_ROW_HEIGHT)
                     .w_full()
                     .px(px(8.))
