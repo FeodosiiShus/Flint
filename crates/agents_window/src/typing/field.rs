@@ -72,9 +72,7 @@ pub(crate) fn field<T: Completes>(owner: &T, cx: &App) -> AnyElement {
     let editor = editor.clone();
     div()
         .relative()
-        .capture_any_mouse_down(move |event, window, cx| {
-            links::click(&clicked, event, window, cx)
-        })
+        .capture_any_mouse_down(move |event, window, cx| links::click(&clicked, event, window, cx))
         .child(text)
         .children(menu)
         // Painted after the field, when the field knows where its cursor is.
