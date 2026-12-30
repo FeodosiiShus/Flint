@@ -334,9 +334,10 @@ impl PickerDelegate for CheckoutPickerDelegate {
         let executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |picker, cx| {
             let cancel = AtomicBool::new(false);
+            let query = query.trim().to_owned();
             let matches = fuzzy::match_strings(
                 &candidates,
-                query.trim(),
+                &query,
                 false,
                 true,
                 MAX_MATCHES,
@@ -347,7 +348,7 @@ impl PickerDelegate for CheckoutPickerDelegate {
             picker
                 .update(cx, |picker, cx| {
                     let delegate = &mut picker.delegate;
-                    delegate.entries = matched_entries(delegate, matches);
+                    delegate.entries = matched_entries(delegate, matches, &query);
                     delegate.selected_index = match &restore {
                         Some(action) => delegate.entry_for_action(action).unwrap_or(2),
                         None => 2,
@@ -494,13 +495,25 @@ impl PickerDelegate for CheckoutPickerDelegate {
 
 fn matched_entries(
     delegate: &CheckoutPickerDelegate,
-    matches: Vec<StringMatch>,
+    mut matches: Vec<StringMatch>,
+    query: &str,
 ) -> Vec<CheckoutEntry> {
     let mut entries = vec![CheckoutEntry::Local, CheckoutEntry::NewWorktree];
     if matches.is_empty() {
         entries.push(CheckoutEntry::NoMatches);
         return entries;
     }
+    // The fuzzy score penalises a branch whose search text carries its worktree path, so an
+    // exact branch name can lose to a longer name that only contains the letters. Put exact
+    // names first, then names starting with the search, keeping the fuzzy order within each.
+    matches.sort_by_key(|found| {
+        let name = delegate
+            .rows
+            .get(found.candidate_id)
+            .map(|row| row.name.as_ref())
+            .unwrap_or("");
+        exact_rank(name, query)
+    });
     entries.extend(matches.into_iter().filter_map(|found| {
         let row = delegate.rows.get(found.candidate_id)?;
         let positions = found
@@ -517,6 +530,20 @@ fn matched_entries(
         entries.push(CheckoutEntry::NoMatches);
     }
     entries
+}
+
+fn exact_rank(name: &str, query: &str) -> i32 {
+    if name.eq_ignore_ascii_case(query) {
+        0
+    } else if name.len() >= query.len()
+        && name
+            .get(..query.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(query))
+    {
+        1
+    } else {
+        2
+    }
 }
 
 pub(crate) async fn next_free_worktree_path(
