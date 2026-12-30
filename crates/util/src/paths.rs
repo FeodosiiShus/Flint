@@ -1510,12 +1510,23 @@ mod tests {
 
     #[test]
     fn test_parse_str_treats_paren_suffix_as_position() {
-        // This documents the behavior that causes the folder-drop bug: a name ending in
-        // `(N)` is parsed as `name ` + row N. The fix lives in `derive_paths_with_position`,
-        // which restores the original path when it exists on disk (file or directory).
-        let parsed = PathWithPosition::parse_str("/root/Test (3)");
-        assert_eq!(parsed.path, PathBuf::from("/root/Test "));
-        assert_eq!(parsed.row, Some(3));
+        // With two pairs of parentheses the last `(N)` is the position and everything
+        // before it stays in the path. This is the behavior `derive_paths_with_position`
+        // builds on when restoring an existing path whose name ends in `(N)`.
+        for (input, path, row) in [
+            ("/root/Test (3)", "/root/Test ", 3),
+            ("Документ (1) (2)", "Документ (1) ", 2),
+            ("docs/Звіт (1) (2)", "docs/Звіт (1) ", 2),
+            ("Document (1) (2)", "Document (1) ", 2),
+            ("яя(a(5)", "яя(a", 5),
+        ] {
+            let parsed = PathWithPosition::parse_str(input);
+            assert_eq!(
+                (parsed.path, parsed.row, parsed.column),
+                (PathBuf::from(path), Some(row), None),
+                "{input}"
+            );
+        }
     }
 
     fn rel_path_entry(path: &'static str, is_file: bool) -> (&'static RelPath, bool) {
@@ -2290,7 +2301,6 @@ mod tests {
             ]
         );
     }
-
     #[perf]
     fn path_with_position_parse_posix_path() {
         // Test POSIX filename edge cases
@@ -2303,7 +2313,6 @@ mod tests {
                 column: None
             }
         );
-
         assert_eq!(
             PathWithPosition::parse_str("a:bc:.zip:1"),
             PathWithPosition {
@@ -2312,7 +2321,6 @@ mod tests {
                 column: None
             }
         );
-
         assert_eq!(
             PathWithPosition::parse_str("one.second.zip:1"),
             PathWithPosition {
@@ -2321,7 +2329,6 @@ mod tests {
                 column: None
             }
         );
-
         // Trim off trailing `:`s for otherwise valid input.
         assert_eq!(
             PathWithPosition::parse_str("test_file:10:1:"),
@@ -2331,7 +2338,6 @@ mod tests {
                 column: Some(1)
             }
         );
-
         assert_eq!(
             PathWithPosition::parse_str("test_file.rs:"),
             PathWithPosition {
@@ -2340,7 +2346,6 @@ mod tests {
                 column: None
             }
         );
-
         assert_eq!(
             PathWithPosition::parse_str("test_file.rs:1:"),
             PathWithPosition {
@@ -2349,7 +2354,6 @@ mod tests {
                 column: None
             }
         );
-
         assert_eq!(
             PathWithPosition::parse_str("ab\ncd"),
             PathWithPosition {
@@ -2358,7 +2362,6 @@ mod tests {
                 column: None
             }
         );
-
         assert_eq!(
             PathWithPosition::parse_str("👋\nab"),
             PathWithPosition {
@@ -2367,7 +2370,6 @@ mod tests {
                 column: None
             }
         );
-
         assert_eq!(
             PathWithPosition::parse_str("Types.hs:(617,9)-(670,28):"),
             PathWithPosition {
@@ -2376,7 +2378,6 @@ mod tests {
                 column: Some(9),
             }
         );
-
         assert_eq!(
             PathWithPosition::parse_str("main (1).log"),
             PathWithPosition {
@@ -2386,7 +2387,6 @@ mod tests {
             }
         );
     }
-
     #[perf]
     fn path_with_position_parse_posix_path_with_suffix() {
         assert_eq!(
@@ -2441,7 +2441,6 @@ mod tests {
             }
         );
     }
-
     #[perf]
     fn path_with_position_parse_ignores_colons_in_directory_names() {
         assert_eq!(
@@ -2449,7 +2448,6 @@ mod tests {
             PathWithPosition::from_path(PathBuf::from("/logs/10:30:00/out.txt"))
         );
     }
-
     #[perf]
     fn path_with_position_parse_keeps_directories_containing_the_file_name() {
         assert_eq!(
