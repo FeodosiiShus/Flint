@@ -11,17 +11,26 @@ SCRIPT = SCRIPT_DIRECTORY / "agent-task"
 # Stands in for OpenCode: does what the stage named in the prompt would do.
 FAKE_OPENCODE = """#!/usr/bin/env bash
 set -eu
-stage="$(sed -n 's/^Stage: //p' <<< "${@: -1}" | head -n 1)"
+prompt="${@: -1}"
+stage="$(sed -n 's/^Stage: //p' <<< "$prompt" | head -n 1)"
 echo "$stage" >> "$FAKE_STAGES"
+while [ "$#" -gt 1 ]; do
+  if [ "$1" = "--model" ]; then echo "$2" >> "$FAKE_MODELS"; fi
+  shift
+done
 case "$stage" in
   test)
     echo "a test" > new_test
     echo "grep -q fixed code" > "$AGENT_TASK_WORK/test-command"
     ;;
-  code | fix) echo "$FAKE_CODE" > code ;;
+  code) echo "$FAKE_CODE" > code ;;
+  fix)
+    # Only a fix that was told what the review found gets the code right.
+    if grep -q "the finding" <<< "$prompt"; then echo "$FAKE_FIX" > code; fi
+    ;;
   review)
     read -ra reviews <<< "$FAKE_REVIEWS"
-    echo "${reviews[$(grep -c review "$FAKE_STAGES") - 1]}" > "$AGENT_TASK_WORK/review.md"
+    printf '%s\nthe finding\n' "${reviews[$(grep -c review "$FAKE_STAGES") - 1]}" > "$AGENT_TASK_WORK/review.md"
     ;;
 esac
 """
@@ -52,6 +61,9 @@ class AgentTaskTest(unittest.TestCase):
             PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
             FAKE_STAGES=str(root / "stages"),
             FAKE_CODE=written,
+            FAKE_FIX="fixed",
+            FAKE_MODELS=str(root / "models"),
+            MODEL="test/model",
             FAKE_REVIEWS=reviews,
             TEST_FIRST=test_first,
         )
@@ -63,6 +75,8 @@ class AgentTaskTest(unittest.TestCase):
             text=True,
         )
         stages = (root / "stages").read_text().split()
+        models = (root / "models").read_text().split()
+        self.assertEqual(models, ["test/model"] * len(stages), result.stderr)
         patch = work / "agent-task.patch"
         return result, stages, patch.read_text() if patch.exists() else ""
 
@@ -77,18 +91,25 @@ class AgentTaskTest(unittest.TestCase):
                 "test code review fix review fix review",
             ),
             (
-                "does not pass while its test fails",
-                {"written": "still-broken", "reviews": "PASS PASS PASS"},
-                False,
-                "test code review fix review fix review",
+                "tests again after a fix",
+                {"written": "broken", "reviews": "PASS PASS"},
+                True,
+                "test code review fix review",
+            ),
+            (
+                "tells the fix what the review found",
+                {"written": "broken", "reviews": "FAIL PASS"},
+                True,
+                "test code review fix review",
             ),
             ("needs no new test for a follow-up", {"test_first": "false"}, True, "code review"),
         ]
         for name, arguments, passes, expected in cases:
             with self.subTest(name):
-                result, stages, _ = self.run_task(**arguments)
+                result, stages, patch = self.run_task(**arguments)
                 self.assertEqual(stages, expected.split(), result.stderr)
                 self.assertEqual(result.returncode == 0, passes, result.stderr)
+                self.assertIn("\n+fixed\n", patch)
 
     def test_the_test_is_a_commit_before_the_code(self):
         result, _, patch = self.run_task()
