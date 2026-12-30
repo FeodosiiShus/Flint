@@ -100,3 +100,19 @@ async fn cmd_b_on_a_keyword_reports_missing_declaration(cx: &mut TestAppContext)
 
     assert_missing_declaration_hint(&mut cx, &references);
 }
+
+// A word inside a string has a named syntax node, so this is the case that
+// was actually sent to a usages search before has_symbol_at rejected
+// literals; the empty-line and keyword tests above already passed.
+#[gpui::test]
+async fn cmd_b_on_a_word_in_a_string_reports_missing_declaration(cx: &mut TestAppContext) {
+    let (mut cx, references) = goto_definition_context(cx).await;
+    cx.set_state(indoc! {"
+        function run() {
+            const text = \"helˇlo world\";
+        }
+    "});
+    cx.run_until_parked();
+
+    assert_missing_declaration_hint(&mut cx, &references);
+}

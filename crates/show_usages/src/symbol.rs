@@ -191,10 +191,56 @@ pub(crate) fn has_symbol_at(snapshot: &BufferSnapshot, offset: usize) -> bool {
     let Some(layer) = snapshot.smallest_syntax_layer_containing(word_range.clone()) else {
         return true;
     };
-    layer
+    // The smallest node spanning the word: unnamed for keywords, named for
+    // a symbol. A symbol's node can be wider than the word the cursor is on
+    // (Rust's `r#type` spans the `r#`), so containment is enough.
+    let Some(node) = layer
         .node()
         .descendant_for_byte_range(word_range.start, word_range.end)
-        .is_some_and(|node| node.is_named())
+    else {
+        return false;
+    };
+    node.is_named() && !is_literal_word(&node)
+}
+
+fn is_literal_word(node: &Node<'_>) -> bool {
+    if matches!(node.kind(), "true" | "false" | "null" | "undefined")
+        || is_literal_kind(node.kind())
+    {
+        return true;
+    }
+    // Nearest ancestor wins: embedded code inside a literal (`` `${value}` ``,
+    // an f-string's `{value}`) has a substitution/interpolation ancestor
+    // below the literal one, so the walk stops there instead of reaching it.
+    for ancestor in ancestors(node) {
+        let kind = ancestor.kind();
+        if kind.contains("substitution")
+            || kind.contains("interpolation")
+            || kind.contains("template_type")
+        {
+            return false;
+        }
+        if is_literal_kind(kind) {
+            return true;
+        }
+    }
+    false
+}
+
+fn ancestors<'a>(node: &Node<'a>) -> impl Iterator<Item = Node<'a>> {
+    std::iter::successors(node.parent(), |parent| parent.parent())
+}
+
+fn is_literal_kind(kind: &str) -> bool {
+    kind.contains("string")
+        || kind.contains("number")
+        || kind.contains("boolean")
+        || kind.contains("char")
+        || kind.contains("regex")
+        || kind.contains("integer")
+        || kind.contains("float")
+        || kind == "comment"
+        || kind.ends_with("_comment")
 }
 
 fn single_line_name_range(snapshot: &BufferSnapshot, name_range: Range<usize>) -> Range<usize> {
@@ -275,7 +321,9 @@ mod tests {
     use super::*;
     use editor::test::editor_lsp_test_context::EditorLspTestContext;
     use gpui::{AppContext as _, TestAppContext};
-    use language::{Buffer, rust_lang};
+    use language::{
+        Buffer, BufferSnapshot, Language, LanguageConfig, rust_lang, tree_sitter_python,
+    };
     use pretty_assertions::assert_eq;
 
     fn syntax<'a>(kind: &'a str, name: &'a str) -> DeclarationSyntax<'a> {
@@ -457,19 +505,45 @@ mod tests {
         assert_eq!(title.text(), "qaseCode (config, src/config.ts)");
     }
 
+    fn offset_in(text: &str, needle: &str, char_index: usize) -> usize {
+        let start = text.find(needle).expect("needle is in the sample text");
+        match needle.char_indices().nth(char_index) {
+            Some((byte_index, _)) => start + byte_index,
+            None => start + needle.len(),
+        }
+    }
+
+    fn assert_symbol_cases(
+        language: &str,
+        snapshot: &BufferSnapshot,
+        cases: &[(&str, usize, bool)],
+    ) {
+        for (place, offset, expected) in cases {
+            assert_eq!(
+                has_symbol_at(snapshot, *offset),
+                *expected,
+                "{language}: {place}"
+            );
+        }
+    }
+
+    // The empty-line and keyword cases already returned false once the file
+    // was parsed (empty-word guard; a keyword's smallest node is unnamed),
+    // so here they are a regression guard. The cases that were wrong before
+    // this fix are the literals: a word in a string or comment, `true` and
+    // numbers have a named smallest node. With no syntax layer yet,
+    // has_symbol_at still answers true, because LanguageScope has word
+    // characters but no keyword list, so an unparsed word may be a symbol.
     #[gpui::test]
     async fn has_symbol_at_is_true_only_on_a_symbol(cx: &mut TestAppContext) {
-        fn offset_in(text: &str, needle: &str, char_index: usize) -> usize {
-            let start = text.find(needle).expect("needle is in the sample text");
-            match needle.char_indices().nth(char_index) {
-                Some((byte_index, _)) => start + byte_index,
-                None => start + needle.len(),
-            }
-        }
+        assert_typescript_symbols(cx).await;
+        assert_rust_and_python_symbols(cx);
+    }
 
+    async fn assert_typescript_symbols(cx: &mut TestAppContext) {
         let mut typescript =
             EditorLspTestContext::new_typescript(lsp::ServerCapabilities::default(), cx).await;
-        let typescript_text = "function run() {\n    const value = 1;\n    const café = 2;\n    const змінна = 3;\n\n    if (value) { return café + змінна; }\n}\nclass A { m() { return this.x; } }\nclass B extends A { m() { return super.m(); } }\nconst text = \"hello world\";\n// commentword here\n";
+        let typescript_text = "function run() {\n    const value = 1;\n    const café = 2;\n    const змінна = 3;\n\n    if (value) { return café + змінна; }\n}\nclass A { m() { return this.x; } }\nclass B extends A { m() { return super.m(); } }\nconst text = \"hello world\";\nconst quoted = \"single\";\nconst flag = true;\nconst count = 42;\nconst greeting = `hello ${value} world`;\nconst nested = `x${\"inner\"}y`;\ntype Greeting = `hi${Foo}`;\n// commentword here\n";
         typescript.set_state(&format!("ˇ{typescript_text}"));
         typescript.run_until_parked();
         let typescript_snapshot = typescript.buffer_snapshot();
@@ -478,7 +552,7 @@ mod tests {
             ("function name", offset_in(typescript_text, "run", 1), true),
             (
                 "identifier starting with a multi-byte character",
-                offset_in(typescript_text, "змінна", 1),
+                offset_in(typescript_text, "змінна", 0),
                 true,
             ),
             (
@@ -510,9 +584,36 @@ mod tests {
                 false,
             ),
             (
-                "word in a string",
+                "word in a longer string",
                 offset_in(typescript_text, "hello", 1),
                 false,
+            ),
+            (
+                "word in a single-word string",
+                offset_in(typescript_text, "single", 1),
+                false,
+            ),
+            ("true", offset_in(typescript_text, "true", 1), false),
+            ("number", offset_in(typescript_text, "42", 0), false),
+            (
+                "identifier in a template substitution",
+                offset_in(typescript_text, "${value}", 3),
+                true,
+            ),
+            (
+                "word in a template's plain text",
+                offset_in(typescript_text, "`hello", 2),
+                false,
+            ),
+            (
+                "word in a string inside a template substitution",
+                offset_in(typescript_text, "inner", 1),
+                false,
+            ),
+            (
+                "identifier in a template type",
+                offset_in(typescript_text, "${Foo}", 3),
+                true,
             ),
             (
                 "word in a comment",
@@ -520,22 +621,18 @@ mod tests {
                 false,
             ),
         ];
-        for (place, offset, expected) in typescript_cases {
-            assert_eq!(
-                has_symbol_at(&typescript_snapshot, offset),
-                expected,
-                "TypeScript: {place}"
-            );
-        }
+        assert_symbol_cases("TypeScript", &typescript_snapshot, &typescript_cases);
+    }
 
-        let rust_text = "struct S;\nimpl S {\n    fn m(&self) {\n        let café = 1;\n        let змінна = 2;\n        let mut value = 3;\n\n        if true { println!(\"{}\", café + змінна + value); }\n        crate::foo();\n        super::bar();\n        let _ = self;\n    }\n}\n";
+    fn assert_rust_and_python_symbols(cx: &mut TestAppContext) {
+        let rust_text = "struct S;\nimpl S {\n    fn m(&self) {\n        let café = 1;\n        let змінна = 2;\n        let mut value = 3;\n        let r#type = 4;\n        let quoted = \"single\";\n        let count = 42;\n\n        if true { println!(\"{}\", café + змінна + value); }\n        crate::foo();\n        super::bar();\n        let _ = self;\n    }\n}\n";
         let rust_buffer = cx.new(|cx| Buffer::local(rust_text, cx).with_language(rust_lang(), cx));
         let rust_snapshot = rust_buffer.update(cx, |buffer, _| buffer.snapshot());
         let rust_cases = [
             ("identifier", offset_in(rust_text, "value", 1), true),
             (
                 "identifier starting with a multi-byte character",
-                offset_in(rust_text, "змінна", 1),
+                offset_in(rust_text, "змінна", 0),
                 true,
             ),
             (
@@ -543,6 +640,7 @@ mod tests {
                 offset_in(rust_text, "café", 3),
                 true,
             ),
+            ("raw identifier", offset_in(rust_text, "r#type", 3), true),
             ("self", offset_in(rust_text, "self", 1), true),
             ("super", offset_in(rust_text, "super", 1), true),
             (
@@ -552,14 +650,45 @@ mod tests {
             ),
             ("keyword if", offset_in(rust_text, "if", 1), false),
             ("true", offset_in(rust_text, "true", 1), false),
+            (
+                "word in a single-word string",
+                offset_in(rust_text, "single", 1),
+                false,
+            ),
+            ("number", offset_in(rust_text, "42", 0), false),
         ];
-        for (place, offset, expected) in rust_cases {
-            assert_eq!(
-                has_symbol_at(&rust_snapshot, offset),
-                expected,
-                "Rust: {place}"
-            );
-        }
+        assert_symbol_cases("Rust", &rust_snapshot, &rust_cases);
+
+        let python_text = "value = 1\ntext = f\"hello {value} world\"\nplain = \"single\"\n";
+        let python = std::sync::Arc::new(Language::new(
+            LanguageConfig {
+                name: "Python".into(),
+                ..Default::default()
+            },
+            Some(tree_sitter_python::LANGUAGE.into()),
+        ));
+        let python_buffer = cx.new(|cx| Buffer::local(python_text, cx).with_language(python, cx));
+        cx.run_until_parked();
+        let python_snapshot = python_buffer.update(cx, |buffer, _| buffer.snapshot());
+        let python_cases = [
+            ("identifier", offset_in(python_text, "value = 1", 1), true),
+            (
+                "identifier in an f-string interpolation",
+                offset_in(python_text, "{value}", 2),
+                true,
+            ),
+            (
+                "word in an f-string's plain text",
+                offset_in(python_text, "hello", 1),
+                false,
+            ),
+            (
+                "word in a plain string",
+                offset_in(python_text, "single", 1),
+                false,
+            ),
+        ];
+        assert_symbol_cases("Python", &python_snapshot, &python_cases);
     }
 
     #[test]
