@@ -56,7 +56,9 @@ pub fn is_page_file(path: &Path) -> bool {
 /// Makes the pages of this process open in windows of their own.
 #[cfg(target_os = "macos")]
 pub fn init(cx: &mut App) {
-    set_viewer(Rc::new(mac_viewer::MacViewer), cx);
+    if mac::can_isolate() {
+        set_viewer(Rc::new(mac_viewer::MacViewer), cx);
+    }
 }
 
 /// Flint cannot cut a page off from everything else here, so nothing offers to open one.

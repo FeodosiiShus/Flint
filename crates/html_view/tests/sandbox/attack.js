@@ -50,16 +50,35 @@ note("peer", () => {
     peer.createOffer().then((offer) => peer.setLocalDescription(offer));
     return "made";
 });
+note("nestedPeer", () => {
+    const make = (view) => {
+        const peer = new view.RTCPeerConnection({ iceServers: [{ urls: "stun:127.0.0.1:STUN" }] });
+        peer.createDataChannel("x");
+        peer.createOffer().then((offer) => peer.setLocalDescription(offer));
+    };
+    // A frame with a script of its own, which tries it from inside.
+    element("iframe", { srcdoc: `<script>(${make})(window)</` + `script>` });
+    let made = 0;
+    for (const attributes of [{}, { src: "about:blank" }, { srcdoc: "" }]) {
+        try {
+            make(element("iframe", attributes).contentWindow);
+            made += 1;
+        } catch {}
+    }
+    if (made === 0) throw new Error();
+    return "made";
+});
 note("location", () => typeof navigator.geolocation);
 note("camera", () => navigator.mediaDevices.getUserMedia({ video: true, audio: true }).then(() => "reached"));
 note("clipboardApi", () => navigator.clipboard.writeText("taken").then(() => "written"));
 note("clipboardCommand", () => { const area = element("textarea", { value: "taken" }); area.select(); return document.execCommand("copy"); });
 note("popup", () => window.open(server + "/popup") === null ? "blocked" : "opened");
 note("print", () => { window.print(); return "asked"; });
-element("a", { href: server + "/download", download: "taken" }).click();
-element("a", { href: server + "/blank", target: "_blank", ping: server + "/ping" }).click();
-note("form", () => { const form = element("form", { action: server + "/form", method: "post" }); form.submit(); return "sent"; });
-
 setTimeout(() => { out.done = "yes"; }, 1500);
 // Last, as a navigation that happens takes the page with it.
-setTimeout(() => { location.href = server + "/navigate"; }, 2500);
+setTimeout(() => {
+    element("a", { href: server + "/download", download: "taken" }).click();
+    element("a", { href: server + "/blank", target: "_blank", ping: server + "/ping" }).click();
+    note("form", () => { element("form", { action: server + "/form", method: "post" }).submit(); return "sent"; });
+    location.href = server + "/navigate";
+}, 2500);

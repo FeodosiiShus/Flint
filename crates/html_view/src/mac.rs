@@ -17,6 +17,7 @@ mod web_view;
 
 pub use delegate::Delegate;
 pub use open::{PageSettings, PageWindow, open};
+pub(crate) use web_view::can_isolate;
 
 const ESCAPE_KEY: u16 = 53;
 /// How long after a press a link that is followed counts as pressed by the user.
@@ -47,7 +48,7 @@ define_class!(
         #[unsafe(method(performKeyEquivalent:))]
         fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
             match self.shortcut(event) {
-                Some(taken) => taken.into(),
+                Some(taken) => taken,
                 // SAFETY: the superclass method takes the same event.
                 None => unsafe { msg_send![super(self), performKeyEquivalent: event] },
             }

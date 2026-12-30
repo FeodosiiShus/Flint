@@ -247,7 +247,7 @@ Limits: videos don't play in the conversation itself, and pictures larger than 3
 
 ### Pages the agent wrote
 
-On macOS, a code block of an answer that holds a whole HTML page or an SVG picture has a button beside its copy button that opens it rendered. The code stays where it is. An `.html` file the agent hands over offers **Open Rendered** in its menu. The block has to be finished, and a fragment such as a single `<div>` gets no button.
+On macOS 13.3 or later, a code block of an answer that holds a whole HTML page or an SVG picture has a button beside its copy button that opens it rendered. The code stays where it is. An `.html` file the agent hands over offers **Open Rendered** in its menu. The block has to be finished, and a fragment such as a single `<div>` gets no button.
 
 The page opens in a window of its own, light or dark as your theme is. Close it with Esc or ⌘W.
 
@@ -256,7 +256,7 @@ Flint treats the page as untrusted. Its own scripts run, so charts work, but:
 - It has no network. Whatever it needs has to be in the page itself, images and fonts as `data:` URLs.
 - It cannot read files, not even those beside it, and nothing it stores outlives the window.
 - It cannot reach Flint, open windows, download, print, or use the camera, microphone or location.
-- A web link you click asks whether to open it in your browser or to copy it.
+- A web link you click shows where it goes and asks whether to open it in your browser or to copy it.
 
 A file larger than 8 MB is not opened.
 

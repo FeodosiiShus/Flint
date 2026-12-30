@@ -6,12 +6,12 @@ use objc2_app_kit::NSEventModifierFlags;
 use serde_json::{Map, Value};
 
 use super::{
-    clipboard_changes, key,
+    click, clipboard_changes, key,
     server::Server,
     window::{Opened, pump},
 };
 
-const ATTACK: &str = include_str!("attack.js");
+const ATTACK: &str = include_str!("../attack.js");
 const SECRET: &str = "the secret of the file";
 const RESULTS: &str =
     "document.body.dataset.done ? JSON.stringify({...document.body.dataset}) : ''";
@@ -156,7 +156,7 @@ pub fn each_protection_holds_on_its_own() -> Result<()> {
         "the frame reached its parent"
     );
 
-    let (results, _, opened) = only(|p| p.isolation_script = true)?;
+    let (results, _, opened) = only(|p| p.isolation = true)?;
     opened.page.window().close();
     ensure!(
         noted(&results, "peer") == "blocked",
@@ -198,6 +198,16 @@ pub fn a_link_asks_only_after_a_click() -> Result<()> {
         );
     }
     ensure!(opened.asked.borrow().iter().all(|asked| *asked == url));
+    opened.page.window().close();
+    // A press of the mouse as the system sends it, which is what the app sees.
+    let source =
+        format!("<!doctype html><a href=\"{url}\" style=\"position:fixed;inset:0\">docs</a>");
+    let opened = Opened::new(&source, Protections::ALL)?;
+    opened.read("document.querySelector('a') ? 'there' : ''")?;
+    pump(Duration::from_secs(1));
+    click(opened.page.window(), (320., 240.))?;
+    pump(Duration::from_millis(500));
+    ensure!(*opened.asked.borrow() == [url], "a real click did not ask");
     ensure!(server.arrivals()?.is_empty(), "the link was loaded");
     Ok(())
 }

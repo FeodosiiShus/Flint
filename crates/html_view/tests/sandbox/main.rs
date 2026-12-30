@@ -16,7 +16,6 @@
 use std::process::ExitCode;
 
 #[cfg(target_os = "macos")]
-#[path = "sandbox/macos.rs"]
 mod macos;
 
 fn main() -> ExitCode {

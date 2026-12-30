@@ -15,8 +15,9 @@ pub struct Protections {
     pub navigation_guard: bool,
     /// Cookies and storage live only as long as the window.
     pub private_data_store: bool,
-    /// The connections that no policy covers are taken away before the page runs.
-    pub isolation_script: bool,
+    /// The connections that no policy and no rule covers are switched off: peer connections
+    /// and connections opened ahead of a load.
+    pub isolation: bool,
 }
 
 impl Protections {
@@ -26,7 +27,7 @@ impl Protections {
         content_rules: true,
         navigation_guard: true,
         private_data_store: true,
-        isolation_script: true,
+        isolation: true,
     };
 
     pub const NONE: Self = Self {
@@ -35,7 +36,7 @@ impl Protections {
         content_rules: false,
         navigation_guard: false,
         private_data_store: false,
-        isolation_script: false,
+        isolation: false,
     };
 }
 
@@ -53,24 +54,52 @@ pub const CONTENT_RULES: &str = r#"[
     {"trigger": {"url-filter": "^blob:"}, "action": {"type": "ignore-previous-rules"}}
 ]"#;
 
-/// Runs in every frame before the page does. It takes away what no other layer covers, and
-/// scrolls to the target of a link within the page, which in a frame would load another document.
-pub const ISOLATION_SCRIPT: &str = r##"(() => {
+/// Runs in every frame before the page does and takes away what no other layer covers.
+///
+/// WebKit does not run it in the empty document a new frame starts with. That document has an
+/// origin of its own in a sandboxed frame, and the preference for peer connections holds in it.
+pub const ISOLATION_SCRIPT: &str = r#"(() => {
     for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel",
         "RTCSessionDescription", "RTCIceCandidate"]) {
         Object.defineProperty(window, name, { value: undefined, configurable: false });
     }
     Object.defineProperty(Navigator.prototype, "geolocation",
         { value: undefined, configurable: false });
-    addEventListener("click", (event) => {
-        const link = event.target.closest?.('a[href^="#"]');
-        if (!link) return;
+})();"#;
+
+/// Runs in every frame so that a click on a link does what it should in a frame.
+///
+/// A link within the page would load another document there, so it scrolls instead. A web link
+/// is sent to a new window: the policy refuses to load one into the frame before anyone is asked,
+/// while a new window is asked about first, and is never made.
+pub const LINK_SCRIPT: &str = r##"addEventListener("click", (event) => {
+    const link = event.target.closest?.("a[href], area[href]");
+    if (!link) return;
+    const href = link.getAttribute("href");
+    if (href.startsWith("#")) {
         event.preventDefault();
-        const name = link.getAttribute("href").slice(1);
+        const name = href.slice(1);
         const target = document.getElementById(name) ?? document.getElementsByName(name)[0];
         (target ?? document.documentElement).scrollIntoView();
-    }, true);
-})();"##;
+    } else if (["http:", "https:", "mailto:", "tel:"].includes(link.protocol)) {
+        link.target = "_blank";
+    }
+}, true);"##;
+
+/// The most of an address the menu about a link shows.
+const SHOWN_ADDRESS: usize = 60;
+
+/// `url` with its middle left out if it is long, so that where it starts and ends shows.
+pub fn shown_address(url: &str) -> String {
+    let length = url.chars().count();
+    if length <= SHOWN_ADDRESS {
+        return url.to_string();
+    }
+    let half = SHOWN_ADDRESS / 2;
+    let start: String = url.chars().take(half).collect();
+    let end: String = url.chars().skip(length - half + 1).collect();
+    format!("{start}…{end}")
+}
 
 /// The page's own title, if it names one.
 pub fn title(source: &str) -> Option<&str> {

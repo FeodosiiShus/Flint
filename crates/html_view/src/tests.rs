@@ -94,3 +94,14 @@ fn only_the_first_loads_happen_and_only_a_click_asks() {
         );
     }
 }
+
+#[test]
+fn a_long_address_keeps_its_start_and_end() {
+    let short = "https://example.com/docs";
+    assert_eq!(sandbox::shown_address(short), short);
+    let long = format!("https://example.com/{}/end", "a".repeat(100));
+    let shown = sandbox::shown_address(&long);
+    assert_eq!(shown.chars().count(), 60);
+    assert!(shown.starts_with("https://example.com/"), "{shown}");
+    assert!(shown.ends_with("/end"), "{shown}");
+}

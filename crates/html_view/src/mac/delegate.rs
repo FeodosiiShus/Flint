@@ -28,7 +28,7 @@ use objc2_web_kit::{
 };
 
 use super::{CLICK_PATIENCE, PageSettings, Window, open::forget, web_view};
-use crate::sandbox::{CONTENT_RULES, Frame, Navigation, Verdict};
+use crate::sandbox::{CONTENT_RULES, Frame, Navigation, Verdict, shown_address};
 
 /// How long a page that has not finished loading stays out of sight.
 const REVEAL_AFTER_SECONDS: f64 = 1.;
@@ -244,13 +244,19 @@ impl Delegate {
         let Some(content) = state.window.contentView() else {
             return;
         };
-        let view = web_view::make(
+        let Some(view) = web_view::make(
             content.bounds(),
             &state.settings.protections,
             rules,
             state.clicked_at.clone(),
             self.mtm(),
-        );
+        ) else {
+            log::error!("connections of a page cannot be switched off");
+            state
+                .window
+                .setTitle(&NSString::from_str("The page cannot be shown safely"));
+            return;
+        };
         view.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewWidthSizable
                 | NSAutoresizingMaskOptions::ViewHeightSizable,
@@ -342,6 +348,18 @@ impl Delegate {
             return;
         }
         let menu = NSMenu::new(self.mtm());
+        // The text of a link in the page can say anything, so the menu says where it goes. An
+        // item without an action is disabled.
+        // SAFETY: an item with no action and no target.
+        let address = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(self.mtm()),
+                &NSString::from_str(&shown_address(&url.to_string())),
+                None,
+                &NSString::new(),
+            )
+        };
+        menu.addItem(&address);
         for (title, action) in [
             ("Open in Browser", sel!(openLink:)),
             ("Copy Link", sel!(copyLink:)),

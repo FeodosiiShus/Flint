@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context as _, Result, anyhow, ensure};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType,
-    NSPasteboard,
+    NSPasteboard, NSWindow,
 };
 use objc2_foundation::{MainThreadMarker, NSPoint, NSString};
 
@@ -88,6 +88,9 @@ fn run_test(name: &str) -> Result<()> {
     });
     let mtm = MainThreadMarker::new().context("not on the main thread")?;
     let application = NSApplication::sharedApplication(mtm);
+    // The one way that works on every system the app runs on.
+    #[allow(deprecated)]
+    application.activateIgnoringOtherApps(true);
     ensure!(
         application.setActivationPolicy(NSApplicationActivationPolicy::Regular),
         "the test could not become an application"
@@ -116,6 +119,26 @@ pub fn key(
         code,
     )
     .context("the key could not be made")
+}
+
+/// Presses and releases the mouse at `at` in `window`, as the system would.
+pub fn click(window: &NSWindow, at: (f64, f64)) -> Result<()> {
+    for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            NSPoint::new(at.0, at.1),
+            NSEventModifierFlags::empty(),
+            0.,
+            window.windowNumber(),
+            None,
+            0,
+            1,
+            1.,
+        )
+        .context("the press could not be made")?;
+        window.sendEvent(&event);
+    }
+    Ok(())
 }
 
 pub fn clipboard_changes() -> isize {
