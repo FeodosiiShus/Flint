@@ -8,7 +8,9 @@ use markdown::{Markdown, MarkdownElement};
 use settings::SettingsStore;
 use std::path::{Path, PathBuf};
 
+mod fitted_tables;
 mod numbered_list_markers;
+mod task_markers;
 mod wide_tables;
 
 struct EmptyWindow;

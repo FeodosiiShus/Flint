@@ -655,7 +655,7 @@ impl TextLayout {
             let element_state = self.clone();
 
             move |known_dimensions, available_space, window, cx| {
-                let wrap_width = if text_style.white_space == WhiteSpace::Normal {
+                let wrap_width = if text_style.white_space != WhiteSpace::Nowrap {
                     known_dimensions.width.or(match available_space.width {
                         crate::AvailableSpace::Definite(x) => Some(x),
                         _ => None,
@@ -741,8 +741,7 @@ impl TextLayout {
                     (text.clone(), Cow::Borrowed(&*runs))
                 };
                 let len = text.len();
-
-                let Some(lines) = window
+                let Some(mut lines) = window
                     .text_system()
                     .shape_text(
                         text,
@@ -766,7 +765,8 @@ impl TextLayout {
                 };
 
                 let mut size: Size<Pixels> = Size::default();
-                for line in &lines {
+                for line in &mut lines {
+                    line.keep_tokens_whole(&text_style);
                     let line_size = line.size(line_height);
                     size.height += line_size.height;
                     size.width = size.width.max(line_size.width).ceil();
