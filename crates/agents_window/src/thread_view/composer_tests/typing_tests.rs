@@ -239,7 +239,8 @@ async fn nothing_is_offered_where_text_follows_on_the_line(cx: &mut TestAppConte
     assert!(!text.contains("refactor"), "tab took an offer: {text:?}");
 }
 
-#[gpui::test]
+// Which of the two tasks runs first differs between seeds.
+#[gpui::test(iterations = 20)]
 async fn every_prompt_is_learned_when_one_follows_at_once(cx: &mut TestAppContext) {
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open_chat(&launcher, cx);
