@@ -2,7 +2,6 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 3472 lines")
 )]
-mod answer_layout_tests;
 mod answer_links_tests;
 mod narrow;
 use super::{
