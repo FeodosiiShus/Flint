@@ -537,6 +537,43 @@ async fn an_offer_starts_at_the_cursor_with_pictures_attached(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn an_offer_starts_at_the_cursor_after_a_picture_was_removed(cx: &mut TestAppContext) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_chat(&launcher, cx);
+    for prompt in ["перевір будь ласка", "please refactor the parser"] {
+        say(prompt, cx);
+        say(prompt, cx);
+    }
+
+    for (typed, offer) in [("переві", "р"), ("please refa", "ctor")] {
+        type_text(typed, cx);
+        let without_picture = lines_of(&view.read_with(cx, |view, _| view.composer.clone()), cx);
+        assert_eq!(without_picture[0].text, offer);
+        clear(&view, cx);
+
+        for removed_with in ["backspace", "clearing the field"] {
+            paste_picture(cx, b"one");
+            assert_ne!(composer_text(&view, cx), "", "the picture is attached");
+            if removed_with == "backspace" {
+                press("backspace", cx);
+            } else {
+                clear(&view, cx);
+            }
+            assert_eq!(composer_text(&view, cx), "");
+
+            type_text(typed, cx);
+            let lines = lines_of(&view.read_with(cx, |view, _| view.composer.clone()), cx);
+            assert_eq!(lines[0].text, offer);
+            assert_eq!(
+                lines[0].origin.x, without_picture[0].origin.x,
+                "{typed:?} after {removed_with}"
+            );
+            clear(&view, cx);
+        }
+    }
+}
+
+#[gpui::test]
 async fn selecting_all_and_typing_keeps_the_attached_pictures(cx: &mut TestAppContext) {
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open_chat(&launcher, cx);
