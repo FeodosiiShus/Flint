@@ -3872,7 +3872,7 @@ impl Element for RenderedLineElement {
         let layout = self.text.layout();
         self.line.paint_code_chips(window);
         layout.paint_background(window, cx).log_err();
-        self.line.paint_formulas(window);
+        self.line.paint_formulas(window, cx);
         self.line.paint_highlights(window);
         layout.paint_foreground(window, cx).log_err();
     }

@@ -7,9 +7,9 @@ use std::{ops::Range, rc::Rc, sync::Arc, time::Duration};
 use collections::{HashMap, HashSet};
 use futures::{FutureExt as _, select_biased};
 use gpui::{
-    App, AppContext as _, Context, Div, Entity, Image, ImageFormat, IntoElement, ObjectFit,
-    RenderImage, SharedString, Size, StyledImage as _, Subscription, Task, TextStyle, WeakEntity,
-    Window, img,
+    App, AppContext as _, Context, DevicePixels, Div, Entity, Image, ImageFormat, IntoElement,
+    ObjectFit, RenderImage, SharedString, Size, StyledImage as _, Subscription, SvgSize, Task,
+    TextStyle, WeakEntity, Window, img,
 };
 use mermaid_render::{MermaidTheme, RenderError, on_background, render_to_svg};
 use settings::Settings as _;
@@ -27,8 +27,8 @@ use crate::{
 pub type OpenDiagram = Rc<dyn Fn(Arc<Image>, &mut Window, &mut App)>;
 
 const TIME_LIMIT: Duration = Duration::from_secs(10);
-/// Wider than any column a diagram is shown in, so its pixels are enough for every window.
-const MAX_DRAWN_WIDTH: f32 = 768.;
+/// The text of the widest column: a diagram wider than that is drawn for it.
+const MAX_DRAWN_WIDTH: f32 = 736.;
 const MAX_DRAWN_AREA: f32 = 2048. * 2048.;
 /// How far the large picture of a diagram may be from its natural size.
 const OPENED_SCALE: f32 = 4.;
@@ -44,6 +44,8 @@ pub(crate) struct Diagrams {
 struct Diagram {
     source: SharedString,
     theme: MermaidTheme,
+    /// The pixels of a point on the display it was drawn for.
+    device_scale: f32,
     state: DiagramState,
     _drawing: Task<()>,
     _release: Subscription,
@@ -60,6 +62,8 @@ enum DiagramState {
 struct Drawn {
     picture: Arc<RenderImage>,
     size: Size<f32>,
+    /// The size it is laid out in where there is room for it.
+    shown: Size<f32>,
     svg: Arc<str>,
     background: gpui::Hsla,
 }
@@ -68,13 +72,15 @@ impl Diagram {
     fn new(
         source: SharedString,
         theme: MermaidTheme,
+        device_scale: f32,
         markdown: WeakEntity<Markdown>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let drawing = Self::draw(source.clone(), theme.clone(), markdown, cx);
+        let drawing = Self::draw(source.clone(), theme.clone(), device_scale, markdown, cx);
         Self {
             source,
             theme,
+            device_scale,
             state: DiagramState::Drawing,
             _drawing: drawing,
             _release: cx.on_release(|this, cx| {
@@ -89,16 +95,19 @@ impl Diagram {
     fn redraw(
         &mut self,
         theme: MermaidTheme,
+        device_scale: f32,
         markdown: WeakEntity<Markdown>,
         cx: &mut Context<Self>,
     ) {
         self.theme = theme.clone();
-        self._drawing = Self::draw(self.source.clone(), theme, markdown, cx);
+        self.device_scale = device_scale;
+        self._drawing = Self::draw(self.source.clone(), theme, device_scale, markdown, cx);
     }
 
     fn draw(
         source: SharedString,
         theme: MermaidTheme,
+        device_scale: f32,
         markdown: WeakEntity<Markdown>,
         cx: &mut Context<Self>,
     ) -> Task<()> {
@@ -114,12 +123,22 @@ impl Diagram {
                 let scale = (MAX_DRAWN_WIDTH / size.width)
                     .min((MAX_DRAWN_AREA / (size.width * size.height)).sqrt())
                     .min(1.);
+                // Exactly the pixels it is shown with: resampled, thin lines break up.
+                let pixels = gpui::size(size.width, size.height).map(|length| {
+                    DevicePixels((length * scale * device_scale).round().max(1.) as i32)
+                });
+                let shown = if scale < 1. {
+                    size
+                } else {
+                    pixels.map(|length| length.0 as f32 / device_scale)
+                };
                 let picture = svg_renderer
-                    .render_parsed(&tree, scale)
+                    .render_parsed(&tree, SvgSize::ExactSize(pixels))
                     .map_err(|error| RenderError::Failed(error.into()))?;
                 Ok::<_, RenderError>(Drawn {
                     picture,
                     size,
+                    shown,
                     svg: svg.into(),
                     background,
                 })
@@ -215,6 +234,7 @@ impl MarkdownElement {
             return DiagramBlock::Code;
         }
         let theme = theme(&self.style.base_text_style, window, cx);
+        let device_scale = window.scale_factor();
         let markdown = self.markdown.downgrade();
         let start = range.start;
         let (diagram, source, is_found) = self.markdown.update(cx, |this, cx| {
@@ -226,7 +246,8 @@ impl MarkdownElement {
                 .by_source
                 .entry(source.clone())
                 .or_insert_with(|| {
-                    cx.new(|cx| Diagram::new(source.clone(), theme.clone(), markdown.clone(), cx))
+                    let (theme, markdown) = (theme.clone(), markdown.clone());
+                    cx.new(|cx| Diagram::new(source.clone(), theme, device_scale, markdown, cx))
                 })
                 .clone();
             // A match of the search has to be seen, and it is in the source.
@@ -236,8 +257,11 @@ impl MarkdownElement {
                 .any(|found| found.start < range.end && range.start < found.end);
             (diagram, source, is_found)
         });
-        if diagram.read(cx).theme != theme {
-            diagram.update(cx, |diagram, cx| diagram.redraw(theme, markdown, cx));
+        let drawn_for = diagram.read(cx);
+        if drawn_for.theme != theme || drawn_for.device_scale != device_scale {
+            diagram.update(cx, |diagram, cx| {
+                diagram.redraw(theme, device_scale, markdown, cx)
+            });
         }
         let DiagramState::Drawn(drawn) = diagram.read(cx).state.clone() else {
             return DiagramBlock::Code;
@@ -263,7 +287,7 @@ impl MarkdownElement {
         open: OpenDiagram,
     ) -> Div {
         let start = range.start;
-        let Size { width, height } = drawn.size;
+        let Size { width, height } = drawn.shown;
         // The picture takes the width of the column when the diagram is wider than that.
         let picture = div()
             .id(("markdown-diagram", start))
