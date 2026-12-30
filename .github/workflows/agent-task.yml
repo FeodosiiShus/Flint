@@ -53,6 +53,9 @@ defaults:
 jobs:
   work:
     name: Write the code
+    # Only the owner spends the model's limits. A Claude session runs under the owner's name,
+    # and a re-run counts as its author's, not as the first one's.
+    if: github.triggering_actor == github.repository_owner
     # The machine that saves the build restored below.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
