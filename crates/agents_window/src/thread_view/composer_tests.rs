@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 mod code_blocks_tests;
 mod controls_tests;
 mod deep_ui;
+mod fence_tests;
 mod file_card_tests;
 mod hook_steps_tests;
 mod kiro_hook_command_runs_tests;
