@@ -16,6 +16,8 @@ use gpui::SharedString;
 pub(crate) mod kiro_hooks;
 
 #[cfg(test)]
+mod pending_tests;
+#[cfg(test)]
 mod wrapper_tests;
 
 const BACKGROUND_JOB_PREFIX: &str = "Background job ";
