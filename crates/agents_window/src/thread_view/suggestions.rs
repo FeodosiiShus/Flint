@@ -14,7 +14,7 @@ use command_options::{command_argument_suggestions, command_suggestion};
 use editor::{Editor, MultiBufferOffset};
 use gpui::{
     AnyElement, AnyWindowHandle, App, Context, Entity, Focusable as _, Pixels, ScrollStrategy,
-    SharedString, Task, TextRun, UniformListScrollHandle, Window, px, uniform_list,
+    SharedString, Task, UniformListScrollHandle, Window, px, uniform_list,
 };
 use ui::{
     LIST_ROW_HEIGHT, LoadingGate, ScrollAxes, Scrollbars, Spinner, WithScrollbar as _, prelude::*,
@@ -23,9 +23,7 @@ use workspace::AppState;
 
 use super::composer::ComposerArea;
 use crate::{
-    design::COLUMN_WIDTH,
     harness::Harness,
-    text_style::AgentText,
     thread::{
         OptionCategory, SlashCommand, ThreadOption,
         mentions::{self, FileIndex},
@@ -49,69 +47,8 @@ fn suggestion_rows_height(count: usize) -> Pixels {
     LIST_ROW_HEIGHT * count.min(MAX_VISIBLE_SUGGESTIONS) as f32
 }
 
-fn suggestion_surface_height(count: usize, hint_height: Pixels) -> Pixels {
-    suggestion_rows_height(count) + hint_height + SUGGESTION_LIST_PADDING * 2.
-}
-
-fn selected_hint(items: &[Suggestion], selected: usize) -> Option<SharedString> {
-    match items.get(selected) {
-        Some(Suggestion::Command(command) | Suggestion::CommandHint(command)) => {
-            command.hint.clone().filter(|hint| !hint.trim().is_empty())
-        }
-        _ => None,
-    }
-}
-
-fn hint_texts(items: &[Suggestion]) -> Vec<SharedString> {
-    items
-        .iter()
-        .filter_map(|item| match item {
-            Suggestion::Command(command) | Suggestion::CommandHint(command) => {
-                command.hint.clone().filter(|hint| !hint.trim().is_empty())
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-fn hint_measure_width(window: &Window) -> Pixels {
-    let width = COLUMN_WIDTH.min(window.viewport_size().width);
-    (width - px(32.)).max(px(96.))
-}
-
-fn tallest_hint_height(hints: &[SharedString], window: &Window, cx: &App) -> Pixels {
-    let width = hint_measure_width(window);
-    let font_size = AgentText::Caption.size(cx);
-    let line_height = AgentText::Caption.row_height(cx);
-    let font = AgentText::Caption.font(cx);
-    let mut tallest = px(0.);
-    for hint in hints {
-        let run = TextRun {
-            len: hint.len(),
-            font: font.clone(),
-            ..TextRun::default()
-        };
-        let lines = window
-            .text_system()
-            .shape_text(hint.clone(), font_size, &[run], Some(width), None)
-            .map(|lines| lines.len())
-            .unwrap_or(1)
-            .max(1);
-        let height = line_height * lines as f32;
-        if height > tallest {
-            tallest = height;
-        }
-    }
-    tallest
-}
-
-fn hint_area_height(hints: &[SharedString], window: &Window, cx: &App) -> Pixels {
-    let tallest = tallest_hint_height(hints, window, cx);
-    if tallest > px(0.) {
-        tallest + px(8.)
-    } else {
-        tallest
-    }
+fn suggestion_surface_height(count: usize) -> Pixels {
+    suggestion_rows_height(count) + SUGGESTION_LIST_PADDING * 2.
 }
 
 /// What the composer can complete at the cursor.
@@ -298,19 +235,13 @@ pub(crate) trait Completes: Sized + 'static {
     fn completion_commands<'a>(&'a self, cx: &'a App) -> &'a [SlashCommand];
     /// The folder whose files `@` lists.
     fn completion_root(&self, cx: &App) -> Option<PathBuf>;
-    fn suggestion_list_height(&self, window: &Window, cx: &App) -> Pixels {
+    fn suggestion_list_height(&self) -> Pixels {
         let suggestions = self.completion().suggestions.as_ref();
         let count = suggestions.map_or(1, |suggestions| suggestions.items.len().max(1));
-        let hint_height = suggestions.map_or(px(0.), |suggestions| {
-            hint_area_height(&hint_texts(&suggestions.items), window, cx)
-        });
-        suggestion_surface_height(count, hint_height)
+        suggestion_surface_height(count)
     }
     fn suggestion_list_max_height(&self, _: &Window, _: &App) -> Option<Pixels> {
         None
-    }
-    fn suggestion_hint_below(&self, _: &Window, _: &App) -> bool {
-        false
     }
     /// The models omp's `^` lists.
     fn completion_models<'a>(&'a self, _: &'a App) -> Option<&'a ThreadOption> {
@@ -844,7 +775,6 @@ pub(crate) trait Completes: Sized + 'static {
                         .px(SUGGESTION_LIST_PADDING)
                         .py(SUGGESTION_LIST_PADDING)
                         .min_h_0()
-                        .when_some(max_height, |this, max_height| this.max_h(max_height))
                         .child(
                             div()
                                 .debug_selector(|| "composer-suggestion-list".into())
@@ -856,13 +786,9 @@ pub(crate) trait Completes: Sized + 'static {
                 );
             }
         }
-        let hints = hint_texts(&items);
-        let selected_hint_text = selected_hint(&items, selected);
-        let hint_height = hint_area_height(&hints, window, cx);
-        let hint_below_rows = self.suggestion_hint_below(window, cx);
-        let desired_rows = suggestion_rows_height(count);
-        let rows_height = max_height.map_or(desired_rows, |max_height| {
-            desired_rows.min((max_height - SUGGESTION_LIST_PADDING * 2.).max(px(0.)))
+        let desired_height = suggestion_rows_height(count);
+        let height = max_height.map_or(desired_height, |max_height| {
+            desired_height.min((max_height - SUGGESTION_LIST_PADDING * 2.).max(px(0.)))
         });
         let list = uniform_list(
             "composer-suggestion-list",
@@ -884,43 +810,8 @@ pub(crate) trait Completes: Sized + 'static {
         )
         .debug_selector(|| "composer-suggestion-list".into())
         .track_scroll(&self.completion().suggestion_scroll)
-        .h(rows_height)
+        .h(height)
         .min_h_0();
-        let rows = div()
-            .w_full()
-            .min_h_0()
-            .custom_scrollbars(
-                Scrollbars::new(ScrollAxes::Vertical)
-                    .tracked_scroll_handle(&self.completion().suggestion_scroll),
-                window,
-                cx,
-            )
-            .child(list)
-            .into_any_element();
-        let hint_area = (!hints.is_empty()).then(|| {
-            div()
-                .debug_selector(|| "suggestion-hint".into())
-                .flex_none()
-                .h(hint_height)
-                .px(px(8.))
-                .pb(px(8.))
-                .when_some(selected_hint_text, |this, hint| {
-                    this.child(
-                        Label::new(hint)
-                            .size(LabelSize::Small)
-                            .color(Color::Placeholder),
-                    )
-                })
-                .into_any_element()
-        });
-        let mut children: Vec<AnyElement> = Vec::new();
-        if hint_below_rows {
-            children.push(rows);
-            children.extend(hint_area);
-        } else {
-            children.extend(hint_area);
-            children.push(rows);
-        }
         Some(
             v_flex()
                 .id("composer-suggestions")
@@ -928,8 +819,18 @@ pub(crate) trait Completes: Sized + 'static {
                 .px(SUGGESTION_LIST_PADDING)
                 .py(SUGGESTION_LIST_PADDING)
                 .min_h_0()
-                .when_some(max_height, |this, max_height| this.max_h(max_height))
-                .children(children)
+                .child(
+                    div()
+                        .w_full()
+                        .min_h_0()
+                        .custom_scrollbars(
+                            Scrollbars::new(ScrollAxes::Vertical)
+                                .tracked_scroll_handle(&self.completion().suggestion_scroll),
+                            window,
+                            cx,
+                        )
+                        .child(list),
+                )
                 .into_any_element(),
         )
     }

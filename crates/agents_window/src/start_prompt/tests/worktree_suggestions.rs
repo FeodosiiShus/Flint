@@ -226,12 +226,6 @@ async fn the_slash_list_with_hints_stays_inside_the_window_with_the_new_worktree
         suggested(&window.view, &mut window.cx).len() >= 8,
         "the command list fills the visible height"
     );
-    let viewport = window.cx.update(|window, _| window.viewport_size());
-    let hint = window.expect_bounds("suggestion-hint");
-    assert!(
-        hint.top() >= px(0.) && hint.bottom() <= viewport.height,
-        "the hint area stays inside the window: {hint:?} in {viewport:?}"
-    );
     assert_list_stays_in_window(&mut window, "command with hints");
 }
 

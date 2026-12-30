@@ -73,7 +73,11 @@ pub(super) fn render_suggestion<T: Completes>(
             None,
         ),
     };
-    let hint_on_line = (!selected).then(|| hint.clone()).flatten();
+    let hint_on_line = if selected && hint_inside_row {
+        None
+    } else {
+        hint.clone()
+    };
     let line = h_flex()
         .h(LIST_ROW_HEIGHT)
         .w_full()
