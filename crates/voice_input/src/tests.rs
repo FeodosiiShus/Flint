@@ -86,32 +86,6 @@ async fn the_model_is_loaded_once_and_unloaded_after_a_while(cx: &mut TestAppCon
     assert_eq!(recognizer.loads(), 2);
 }
 
-// Metal aborts a process that ends while a model is still on the GPU.
-#[gpui::test]
-async fn quitting_frees_a_loaded_model(cx: &mut TestAppContext) {
-    let folder = tempfile::tempdir().expect("a folder");
-    let model = model_file(folder.path(), b"model");
-    fs::write(&model.path, "model").expect("a model");
-    let recognizer = FakeRecognizer::default();
-    let voice = cx.update(|cx| {
-        let backends = Backends {
-            microphone: Arc::new(FakeMicrophone::default()),
-            recognizer: Arc::new(recognizer.clone()),
-        };
-        VoiceInput::install(backends, model, cx)
-    });
-    let field = voice.entity_id();
-    // Cancelled, so nobody ever waited for the model.
-    voice.update(cx, |voice, cx| voice.start(field, cx));
-    cx.run_until_parked();
-    voice.update(cx, |voice, cx| voice.cancel(field, cx));
-    assert_eq!(recognizer.releases(), 0);
-
-    cx.quit();
-
-    assert_eq!(recognizer.releases(), 1);
-}
-
 // The model loses words and takes gigabytes when it gets minutes at once.
 #[gpui::test]
 async fn a_long_recording_is_recognized_in_pieces_cut_at_pauses(cx: &mut TestAppContext) {

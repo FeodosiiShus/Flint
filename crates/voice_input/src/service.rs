@@ -110,14 +110,6 @@ impl VoiceInput {
             ticking: None,
         });
         cx.observe(&voice, |_, cx| cx.refresh_windows()).detach();
-        cx.on_app_quit({
-            let voice = voice.clone();
-            move |cx| {
-                voice.update(cx, |voice, _| voice.release());
-                std::future::ready(())
-            }
-        })
-        .detach();
         cx.set_global(GlobalVoiceInput(voice.clone()));
         voice
     }
@@ -326,20 +318,6 @@ impl VoiceInput {
             .map(|error| (field, Err(VoiceError::Model(format!("{error:#}")))));
         self.downloaded = self.model.is_downloaded();
         cx.notify();
-    }
-
-    /// Metal aborts a process that ends while a model is still on the GPU, so it is freed before
-    /// the app quits.
-    fn release(&mut self) {
-        self.active = None;
-        self.unload = None;
-        if let Some(Ok(model)) = self
-            .loading
-            .take()
-            .and_then(|loading| loading.now_or_never())
-        {
-            model.release();
-        }
     }
 
     fn load(&mut self, cx: &mut Context<Self>) -> Loading {
