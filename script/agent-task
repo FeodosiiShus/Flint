@@ -56,6 +56,8 @@ test_passes() {
 }
 
 commit() {
+    # The job sets the nightly toolchain of the tests, which has no formatter.
+    env -u RUSTUP_TOOLCHAIN cargo fmt --all || echo "The code can't be formatted." >&2
     git add --all
     git diff --cached --quiet ||
         git -c user.name="agent task" -c user.email="agent@localhost" commit --quiet --message "$1"
