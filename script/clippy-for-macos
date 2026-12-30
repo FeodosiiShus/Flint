@@ -61,8 +61,17 @@ let_ffmpeg_build_for_macos() {
   done
 }
 
+# Building transcribe.cpp for macOS needs Apple's SDK. Clippy links nothing, so its build script gets
+# an installation that is empty.
+let_transcribe_skip_its_build() {
+  mkdir -p "${tools}/transcribe/lib"
+  echo '{}' >"${tools}/transcribe/lib/transcribe-link.json"
+  export TRANSCRIBE_DIR="${tools}/transcribe"
+}
+
 install_tools
 let_ffmpeg_build_for_macos
+let_transcribe_skip_its_build
 export PATH="${tools}/bin:${tools}/python/bin:${PATH}"
 export CARGO_ZIGBUILD_PYTHON_PATH="${python}"
 export CFLAGS_aarch64_apple_darwin=-UNDEBUG CXXFLAGS_aarch64_apple_darwin=-UNDEBUG

@@ -175,6 +175,7 @@ dependencies = [
  "ui_input",
  "url",
  "util",
+ "voice_input",
  "vte",
  "which",
  "workspace",
@@ -12359,6 +12360,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "transcribe-cpp"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed958c9cb5e615db6d234747d45c02d20dafd7f61a67a89fde9c4cba4523ebba"
+dependencies = [
+ "log",
+ "thiserror 2.0.24",
+ "transcribe-cpp-sys",
+ "transcribe-cpp-types",
+]
+
+[[package]]
+name = "transcribe-cpp-sys"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f20aca77f01e07a7080ee850286b03518e65514b7478348287d2c7a7c69473e"
+dependencies = [
+ "cmake",
+ "serde_json",
+]
+
+[[package]]
+name = "transcribe-cpp-types"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e7f97482b15eaef61f3233de7ddbf6b0fcef437e87df2f714408c4b79112d91"
+
+[[package]]
 name = "trash"
 version = "5.2.5"
 source = "git+https://github.com/zed-industries/trash-rs?rev=41c6c800d884a89351f3b8856d12894cccee261d#41c6c800d884a89351f3b8856d12894cccee261d"
@@ -13073,6 +13102,25 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "settings",
+]
+
+[[package]]
+name = "voice_input"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cpal",
+ "futures",
+ "gpui",
+ "http_client",
+ "log",
+ "objc2-av-foundation",
+ "objc2-foundation 0.3.2",
+ "parking_lot",
+ "paths",
+ "sha2 0.10.9",
+ "tempfile",
+ "transcribe-cpp",
 ]
 
 [[package]]
