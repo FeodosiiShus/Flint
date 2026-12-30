@@ -1357,7 +1357,6 @@ mod tests {
             }
         });
     }
-
     #[gpui::test]
     fn test_underline_handler_matches_wrapped_paint(cx: &mut TestAppContext) {
         test_underline_handler_at_scales(cx, |window, cx| {
@@ -1396,6 +1395,7 @@ mod tests {
                             glyph_ix: 2,
                         }]),
                         wrap_width: Some(px(16.)),
+                        kept_tokens: Default::default(),
                     }),
                     text: line.text,
                     decoration_runs: line.decoration_runs.into_vec(),

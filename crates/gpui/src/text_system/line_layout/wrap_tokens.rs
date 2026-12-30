@@ -1,26 +1,35 @@
 use super::{LineLayout, WrapBoundary, WrappedLineLayout};
 use crate::{LineWrapper, Pixels, TextStyle, WhiteSpace, WrappedLine, px};
 use smallvec::SmallVec;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 impl WrappedLine {
     /// Wraps the line again for text styled with [`WhiteSpace::KeepTokens`]. Shaped lines are
-    /// cached for every kind of text, so this kind is wrapped on top of the cache.
+    /// cached for every kind of text, so this kind is wrapped on top of the cache, once for each
+    /// cached line: a long answer is measured again for every piece that is written.
     pub(crate) fn keep_tokens_whole(&mut self, style: &TextStyle) {
+        // A line that fits has no place to move.
+        if style.white_space != WhiteSpace::KeepTokens
+            || style.line_clamp.is_some()
+            || self.layout.wrap_boundaries.is_empty()
+        {
+            return;
+        }
         let Some(wrap_width) = self.layout.wrap_width else {
             return;
         };
-        if style.white_space != WhiteSpace::KeepTokens || style.line_clamp.is_some() {
-            return;
-        }
-        let unwrapped_layout = self.layout.unwrapped_layout.clone();
-        let wrap_boundaries =
-            unwrapped_layout.compute_wrap_boundaries(&self.text, wrap_width, None, true);
-        self.layout = Arc::new(WrappedLineLayout {
-            unwrapped_layout,
-            wrap_boundaries,
-            wrap_width: Some(wrap_width),
+        let kept_tokens = self.layout.kept_tokens.get_or_init(|| {
+            let unwrapped_layout = self.layout.unwrapped_layout.clone();
+            let wrap_boundaries =
+                unwrapped_layout.compute_wrap_boundaries(&self.text, wrap_width, None, true);
+            Arc::new(WrappedLineLayout {
+                unwrapped_layout,
+                wrap_boundaries,
+                wrap_width: Some(wrap_width),
+                kept_tokens: OnceLock::new(),
+            })
         });
+        self.layout = kept_tokens.clone();
     }
 }
 
