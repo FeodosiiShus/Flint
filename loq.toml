@@ -144,7 +144,7 @@ max_lines = 2355
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/composer_tests.rs"
-max_lines = 3340
+max_lines = 3318
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/composer_tests/controls_tests.rs"
@@ -172,7 +172,7 @@ max_lines = 1558
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/timeline.rs"
-max_lines = 2256
+max_lines = 2228
 
 [[rules]]
 path = "crates/agents_window/src/usage.rs"
@@ -660,7 +660,7 @@ max_lines = 1620
 
 [[rules]]
 path = "crates/gpui/src/style.rs"
-max_lines = 1630
+max_lines = 1622
 
 [[rules]]
 path = "crates/gpui/src/text_system.rs"
@@ -672,7 +672,7 @@ max_lines = 2051
 
 [[rules]]
 path = "crates/gpui/src/text_system/line_layout.rs"
-max_lines = 1195
+max_lines = 1122
 
 [[rules]]
 path = "crates/gpui/src/text_system/line_wrapper.rs"
@@ -820,11 +820,11 @@ max_lines = 1014
 
 [[rules]]
 path = "crates/markdown/src/markdown.rs"
-max_lines = 8275
+max_lines = 8262
 
 [[rules]]
 path = "crates/markdown/src/parser.rs"
-max_lines = 1896
+max_lines = 1894
 
 [[rules]]
 path = "crates/markdown_preview/src/markdown_preview_view.rs"
@@ -1016,7 +1016,7 @@ max_lines = 3453
 
 [[rules]]
 path = "crates/settings/src/vscode_import.rs"
-max_lines = 1553
+max_lines = 1552
 
 [[rules]]
 path = "crates/settings_content/src/editor.rs"
