@@ -6,8 +6,7 @@
 # Usage: script/agent-task <task file> <work folder outside the repository>
 # ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN say where Claude Code sends its requests.
 # MODEL picks the model; TEST_FIRST=false skips the new test, for a follow-up of a change.
-# EFFORT is how long the model thinks while it writes, REVIEW_EFFORT while it reviews: the
-# review is the gate, so it thinks longest.
+# EFFORT is how long the model thinks while it writes, REVIEW_EFFORT while it reviews.
 set -euo pipefail
 
 task="$1"
@@ -37,11 +36,11 @@ show='
 
 ask() {
     local prompt
-    local effort="${EFFORT:-high}"
+    local effort="${EFFORT:-xhigh}"
     if [ "$1" = "review" ]; then
         effort="${REVIEW_EFFORT:-xhigh}"
     fi
-    prompt="$(printf 'Stage: %s\n\nYou are one stage of a task that another agent gave out. Do only your stage. Do not commit, push, open a pull request or publish. Follow AGENTS.md otherwise.\n\n%s\n\nThe task:\n%s' "$1" "$2" "$(cat "$task")")"
+    prompt="$(printf 'Stage: %s\n\nYou are one stage of a task that another agent gave out. Do only your stage. Do not commit, push, open a pull request or publish. Follow AGENTS.md otherwise. Tokens are cheap here: use several subagents at the same time to explore and to check.\n\n%s\n\nThe task:\n%s' "$1" "$2" "$(cat "$task")")"
     local call=(claude -p "$prompt" --model "$model" --effort "$effort" --dangerously-skip-permissions --output-format stream-json --verbose)
     echo "=== $1 (effort $effort)"
     # The service fails now and then, and the same call works a moment later.
@@ -106,7 +105,7 @@ for round in 1 2 3; do
         fi
     fi
     rm -f "$review"
-    ask review "Review the change, don't edit any file: \`git diff ${base}\`. ${tests} Check that it solves the task, that the test proves it and wasn't weakened, and that it breaks no rule of AGENTS.md. Write ${review}: the first line is exactly PASS or FAIL, then what has to be fixed."
+    ask review "Review the change, don't edit any file: \`git diff ${base}\`. ${tests} Start one subagent for each of these questions, all at the same time: does it solve everything the task asks for; does the test prove it, and was no test weakened; does it break other code that uses what it changed; does it break a rule of AGENTS.md. Check yourself what they find. Write ${review}: the first line is exactly PASS or FAIL, then what has to be fixed."
     if [ "$passed" = "true" ] && [ "$(head -n 1 "$review" 2> /dev/null)" = "PASS" ]; then
         save
         exit 0

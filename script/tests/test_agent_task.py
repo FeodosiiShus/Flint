@@ -167,7 +167,7 @@ class AgentTaskTest(unittest.TestCase):
 
     def test_every_stage_runs_at_the_effort_chosen_for_it(self):
         cases = [
-            ("by default", {}, "test=high code=high review=xhigh fix=high review=xhigh"),
+            ("by default", {}, "test=xhigh code=xhigh review=xhigh fix=xhigh review=xhigh"),
             (
                 "as chosen",
                 {"EFFORT": "low", "REVIEW_EFFORT": "medium"},
