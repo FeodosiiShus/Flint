@@ -290,7 +290,8 @@ mod tests {
     fn shown(source: &str, is_streaming: bool) -> String {
         let parsed = parse_markdown_with_options(source, false, false, false);
         let mut html_blocks = BTreeMap::default();
-        read_html(parsed.events, &mut html_blocks, source, is_streaming)
+        let events = read_html(parsed.events, &mut html_blocks, source, is_streaming);
+        events
             .into_iter()
             .map(|(range, event)| match event {
                 MarkdownEvent::Text | MarkdownEvent::InlineHtml | MarkdownEvent::Html => {
@@ -298,7 +299,13 @@ mod tests {
                 }
                 MarkdownEvent::Code => format!("`{}`", &source[range]),
                 MarkdownEvent::HardBreak => "\n".to_string(),
-                MarkdownEvent::Start(MarkdownTag::HtmlBlock) => "¶".to_string(),
+                MarkdownEvent::Start(MarkdownTag::HtmlBlock) => {
+                    if html_blocks.contains_key(&range.start) {
+                        "¶".to_string()
+                    } else {
+                        String::new()
+                    }
+                }
                 MarkdownEvent::Start(MarkdownTag::Paragraph) => String::new(),
                 MarkdownEvent::Start(_) => "*".to_string(),
                 MarkdownEvent::End(MarkdownTagEnd::Paragraph | MarkdownTagEnd::HtmlBlock) => {
