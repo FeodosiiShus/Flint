@@ -22,7 +22,6 @@ const EXAMPLE_WIDTH: Pixels = px(200.);
 const LIST_ITEM_SIDE_PADDING: Pixels = px(8.);
 const LIST_ITEM_GAP: Pixels = px(8.);
 const SPARSE_ROW_HEIGHT: Pixels = px(44.);
-pub const TALL_ROW_HEIGHT: Pixels = px(64.);
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy, Default)]
 pub enum ListItemSpacing {
