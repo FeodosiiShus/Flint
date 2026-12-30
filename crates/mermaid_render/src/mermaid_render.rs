@@ -83,7 +83,7 @@ impl MermaidTheme {
                 },
             },
             "overrides": [{
-                "families": ["flowchart", "state", "mindmap", "block", "architecture", "kanban"],
+                "families": ["mindmap", "kanban"],
                 "node_ordinal_palette": true,
             }],
         });

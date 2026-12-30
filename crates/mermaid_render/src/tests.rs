@@ -126,3 +126,36 @@ fn a_diagram_has_no_background_of_its_own() {
     let corner = picture.as_bytes(0).map(|pixels| pixels[3]);
     assert_eq!(corner, Some(0), "{svg}");
 }
+
+#[test]
+fn nodes_are_not_colored_by_their_order_and_an_authors_color_stays() {
+    let renderer = renderer();
+    let drawn = |source: &str, accent: u32| {
+        let theme = MermaidTheme {
+            accents: [rgb(accent).into(); 8],
+            ..theme()
+        };
+        let svg = render_to_svg(source, &theme, &renderer).expect(source);
+        // Every drawing has an id of its own.
+        let id = svg
+            .split_once("id=\"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(id, _)| id.to_string())
+            .expect("the SVG has an id");
+        svg.replace(&id, "diagram")
+    };
+    // Without the style sheet, which also tints tooltips and composite states with the accent.
+    let elements = |svg: &str| match (svg.find("<style>"), svg.find("</style>")) {
+        (Some(start), Some(end)) => format!("{}{}", &svg[..start], &svg[end..]),
+        _ => svg.to_string(),
+    };
+    for source in [
+        "flowchart LR\n A[Start] --> B[End]",
+        "stateDiagram-v2\n [*] --> Waiting\n Waiting --> Done",
+    ] {
+        let orange = drawn(source, 0xff8800);
+        let green = drawn(source, 0x00aa44);
+        assert_eq!(elements(&orange), elements(&green), "{source}");
+    }
+    assert!(drawn("flowchart LR\n A --> B\n style A fill:#ff0000", 0).contains("#ff0000"));
+}
