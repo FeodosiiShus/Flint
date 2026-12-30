@@ -27,6 +27,8 @@ pub trait Microphone: Send + Sync {
 pub trait Recording {
     /// The loudness of the last moment, between 0 and 1.
     fn level(&self) -> f32;
+    /// Whether audio arrives; a device takes a moment to open, and what is said before is lost.
+    fn is_live(&self) -> bool;
     fn failure(&self) -> Option<VoiceError>;
     fn finish(self: Box<Self>) -> Result<Captured, VoiceError>;
 }
@@ -79,6 +81,10 @@ struct SystemRecording {
 impl Recording for SystemRecording {
     fn level(&self) -> f32 {
         self.buffer.lock().level
+    }
+
+    fn is_live(&self) -> bool {
+        !self.buffer.lock().samples.is_empty()
     }
 
     fn failure(&self) -> Option<VoiceError> {

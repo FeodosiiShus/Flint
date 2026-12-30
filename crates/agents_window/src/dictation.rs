@@ -283,7 +283,12 @@ fn status_line(field: EntityId, cx: &App) -> Option<AnyElement> {
     let status = status(field, cx);
     let (name, content) = match status {
         Status::Idle => return None,
-        Status::Recording { level, seconds } => ("recording", recording_line(level, seconds, cx)),
+        Status::Recording { live: false, .. } => {
+            ("starting", h_flex().child(note("Starting the microphone…")))
+        }
+        Status::Recording { level, seconds, .. } => {
+            ("recording", recording_line(level, seconds, cx))
+        }
         Status::Transcribing => ("transcribing", h_flex().child(note("Transcribing…"))),
         Status::Downloading { received, total } => ("downloading", download_line(received, total)),
         Status::Downloaded => (
@@ -313,8 +318,8 @@ fn note(text: impl Into<SharedString>) -> Label {
 }
 
 fn recording_line(level: f32, seconds: u64, cx: &App) -> Div {
-    // Speech rarely passes a third of the scale.
-    let filled = LEVEL_WIDTH * (level * 3.).clamp(0., 1.);
+    // Speech stays in the lowest tenth of the scale, so its root is drawn.
+    let filled = LEVEL_WIDTH * (level.sqrt() * 2.).clamp(0., 1.);
     h_flex()
         .gap(CONTROL_GAP)
         .child(Indicator::dot().color(Color::Error))
@@ -330,7 +335,7 @@ fn recording_line(level: f32, seconds: u64, cx: &App) -> Div {
                 .w(LEVEL_WIDTH)
                 .h(px(4.))
                 .rounded_full()
-                .bg(cx.theme().colors().border_variant)
+                .bg(cx.theme().colors().element_selected)
                 .child(
                     div()
                         .h_full()

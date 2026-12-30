@@ -67,6 +67,10 @@ impl Recording for FakeRecording {
         0.2
     }
 
+    fn is_live(&self) -> bool {
+        !self.0.lock().opening
+    }
+
     fn failure(&self) -> Option<VoiceError> {
         self.0.lock().failure.clone()
     }

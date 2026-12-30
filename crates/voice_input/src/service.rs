@@ -24,9 +24,17 @@ const UNLOAD_AFTER: Duration = Duration::from_secs(5 * 60);
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
     Idle,
-    Downloading { received: u64, total: u64 },
+    Downloading {
+        received: u64,
+        total: u64,
+    },
     Downloaded,
-    Recording { level: f32, seconds: u64 },
+    /// `live` is false while the device still opens.
+    Recording {
+        live: bool,
+        level: f32,
+        seconds: u64,
+    },
     Transcribing,
     Failed(VoiceError),
 }
@@ -120,6 +128,7 @@ impl VoiceInput {
             Some((owner, Activity::Recording { recording, started })) if *owner == field => {
                 let now = cx.background_executor().now();
                 return Status::Recording {
+                    live: recording.is_live(),
                     level: recording.level(),
                     seconds: now.saturating_duration_since(*started).as_secs(),
                 };
@@ -253,7 +262,11 @@ impl VoiceInput {
                     .await;
                 this.update(cx, |this, cx| {
                     this.download = None;
-                    let result = result.map_err(|error| VoiceError::Download(format!("{error:#}")));
+                    let result = result.map_err(|error| {
+                        // The chain names the whole address; the log keeps it.
+                        log::warn!("downloading the speech model: {error:#}");
+                        VoiceError::Download(error.root_cause().to_string())
+                    });
                     this.notice = Some((field, result));
                     cx.notify();
                 })
