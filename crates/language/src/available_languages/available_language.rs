@@ -38,6 +38,11 @@ impl AvailableLanguage {
         &self.matcher
     }
 
+    /// The grammar that highlights this language; without one its code stays plain.
+    pub fn grammar(&self) -> Option<&str> {
+        self.grammar.as_deref()
+    }
+
     pub fn hidden(&self) -> bool {
         self.hidden
     }
