@@ -233,7 +233,41 @@ async fn the_start_page_branch_follows_a_checkout_made_elsewhere(cx: &mut TestAp
 }
 
 #[gpui::test]
-async fn enter_in_the_task_box_opens_a_code_block_and_starts_nothing(cx: &mut TestAppContext) {
+async fn enter_starts_the_session_with_what_the_task_box_holds(cx: &mut TestAppContext) {
+    let app_state = folders(cx).await;
+    app_state.languages.add(language::rust_lang());
+    for (keys, task) in [
+        (&["Fix this ```"][..], "Fix this ```"),
+        (&["```rs"], "```rs"),
+        (&["```", "shift-enter", "a = 1"], "```\na = 1\n```"),
+    ] {
+        let launcher = attaching_agent();
+        let (view, mut cx) = open(
+            app_state.clone(),
+            vec![PathBuf::from("/code/app")],
+            launcher.clone(),
+            cx,
+        );
+        cx.run_until_parked();
+        choose_harness(&view, Harness::ClaudeCode, &mut cx);
+        for key in keys {
+            if *key == "shift-enter" {
+                cx.simulate_keystrokes(key);
+            } else {
+                cx.simulate_input(key);
+            }
+            cx.run_until_parked();
+        }
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let sent = sent_prompts(&launcher);
+        assert_eq!(sent.len(), 1, "{keys:?}");
+        assert_eq!(sent[0][0]["text"], task);
+    }
+}
+
+#[gpui::test]
+async fn shift_enter_in_the_task_box_opens_a_code_block(cx: &mut TestAppContext) {
     let app_state = folders(cx).await;
     let (view, mut cx) = open(
         app_state,
@@ -246,10 +280,10 @@ async fn enter_in_the_task_box_opens_a_code_block_and_starts_nothing(cx: &mut Te
 
     cx.simulate_input("Fix this ```");
     cx.run_until_parked();
-    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("shift-enter");
     cx.run_until_parked();
     cx.simulate_input("a = 1");
-    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("shift-enter");
     cx.simulate_input("b = 2");
     cx.run_until_parked();
     assert_eq!(
@@ -257,7 +291,4 @@ async fn enter_in_the_task_box_opens_a_code_block_and_starts_nothing(cx: &mut Te
         "Fix this\n```\na = 1\nb = 2\n```"
     );
     assert_eq!(session_count(&view, &mut cx), 0);
-    cx.simulate_keystrokes("cmd-enter");
-    cx.run_until_parked();
-    assert_eq!(session_count(&view, &mut cx), 1);
 }

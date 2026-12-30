@@ -9,8 +9,6 @@ pub(crate) struct FenceLanguage {
     pub(crate) name: SharedString,
     /// What is written after the fence.
     pub(crate) word: SharedString,
-    /// What is typed is already a name of this language, so Enter keeps it.
-    pub(crate) is_typed: bool,
 }
 
 /// The words taken from the list, the latest first.
@@ -79,7 +77,6 @@ pub(crate) fn matching(query: &str, cx: &App) -> Vec<FenceLanguage> {
             let language = FenceLanguage {
                 name: name.as_ref().to_string().into(),
                 word,
-                is_typed,
             };
             Some(((!is_typed, !starts, used), language))
         })

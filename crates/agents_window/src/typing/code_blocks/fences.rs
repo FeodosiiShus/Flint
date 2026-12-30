@@ -267,22 +267,21 @@ fn open_block(lines: &Lines, row: usize, fence: &Fence, behind: Option<Behind>) 
     Change { edits, cursor }
 }
 
-/// Goes to the line under the block, which is made if it is not there. `edits` only remove
-/// text before the block's end.
-fn leave(lines: &Lines, block: &Block, mut edits: Vec<(Range<usize>, String)>) -> Change {
-    let removed: usize = edits.iter().map(|(range, _)| range.len()).sum();
+/// Goes to the line under the block, which is made if it is not there.
+fn leave(lines: &Lines, block: &Block) -> Change {
+    let mut edits = Vec::new();
     let cursor = match block.closing {
         Some(closing) => {
             let end = lines.range(closing).end;
             if lines.is_last(closing) || !lines.line(closing + 1).is_empty() {
                 edits.push((end..end, "\n".to_string()));
             }
-            end + 1 - removed
+            end + 1
         }
         None => {
             let end = lines.text.len();
             let closing = format!("\n{}\n", block.fence.repeated(block.fence.run));
-            let cursor = end + closing.len() - removed;
+            let cursor = end + closing.len();
             edits.push((end..end, closing));
             cursor
         }
@@ -298,44 +297,32 @@ fn is_list_marker(words: &str) -> bool {
             .is_some_and(|number| number.parse::<u32>().is_ok())
 }
 
-/// What Enter does at the cursor: `None` where it sends, `Some(None)` for a plain new line.
-pub(super) fn enter(text: &str, selection: Range<usize>) -> Option<Option<Change>> {
+/// The block that a new line at the cursor opens: after its opening fence, also one typed
+/// behind other words.
+pub(super) fn open_at(text: &str, selection: Range<usize>) -> Option<Change> {
     let cursor = selection.end;
     let lines = Lines::new(text);
     let row = lines.row_at(cursor);
     let line = lines.line(row);
     let range = lines.range(row);
-    let at_end = selection.is_empty() && cursor == range.end;
-    let Some(block) = block_at(&lines, row) else {
-        let (start, fence) = fence_after_text(line).filter(|_| at_end)?;
-        let words = line.get(..start)?.trim_end();
-        let words_end = if is_list_marker(words) {
-            range.start
-        } else {
-            range.start + words.len()
-        };
-        let behind = Behind {
-            words_end,
-            fence_start: range.start + start,
-        };
-        return Some(Some(open_block(&lines, row, &fence, Some(behind))));
-    };
-    if block.opening == row {
-        return at_end.then(|| Some(open_block(&lines, row, &block.fence, None)));
-    }
-    if block.closing == Some(row) {
+    if !selection.is_empty() || cursor != range.end {
         return None;
     }
-    if !selection.is_empty() || !block.is_last_code_row(&lines, row) || !line.trim().is_empty() {
-        return Some(None);
+    if let Some(block) = block_at(&lines, row) {
+        return (block.opening == row).then(|| open_block(&lines, row, &block.fence, None));
     }
-    // The only line of a block stays, so that the block is not left without one.
-    let edits = if row == block.opening + 1 {
-        Vec::new()
+    let (start, fence) = fence_after_text(line)?;
+    let words = line.get(..start)?.trim_end();
+    let words_end = if is_list_marker(words) {
+        range.start
     } else {
-        vec![(range.start - 1..range.end, String::new())]
+        range.start + words.len()
     };
-    Some(Some(leave(&lines, &block, edits)))
+    let behind = Behind {
+        words_end,
+        fence_start: range.start + start,
+    };
+    Some(open_block(&lines, row, &fence, Some(behind)))
 }
 
 /// What Down does in the last line of a block with nothing under it.
@@ -345,7 +332,7 @@ pub(super) fn leave_downwards(text: &str, cursor: usize) -> Option<Change> {
     let block = block_at(&lines, row)?;
     let has_nothing_below = block.closing.is_none_or(|closing| lines.is_last(closing));
     (block.is_code_row(row) && block.is_last_code_row(&lines, row) && has_nothing_below)
-        .then(|| leave(&lines, &block, Vec::new()))
+        .then(|| leave(&lines, &block))
 }
 
 /// The fences of the block a paste goes into, which have to stay longer than any pasted one.

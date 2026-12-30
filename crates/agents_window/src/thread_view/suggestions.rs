@@ -436,19 +436,7 @@ pub(crate) trait Completes: Sized + 'static {
                 .suggestion_scroll
                 .scroll_to_item(suggestions.selected, ScrollStrategy::Nearest);
         }
-        self.tell_field_about_enter(cx);
         cx.notify();
-    }
-
-    /// A language of the list is taken by Enter before the code block opens without one.
-    fn tell_field_about_enter(&self, cx: &mut Context<Self>) {
-        let takes = self
-            .completion()
-            .suggestions
-            .as_ref()
-            .is_some_and(|suggestions| suggestions.kind == SuggestionKind::Languages)
-            && self.enter_takes_suggestion();
-        code_blocks::set_list_takes_enter(self.completion_editor(), takes, cx);
     }
 
     /// Searches the folder's files off the main thread. A newer query
@@ -605,7 +593,6 @@ pub(crate) trait Completes: Sized + 'static {
             return false;
         };
         cx.notify();
-        self.tell_field_about_enter(cx);
         suggestions.early_key.is_some() || self.shows(&suggestions)
     }
 
@@ -633,7 +620,6 @@ pub(crate) trait Completes: Sized + 'static {
         completion
             .suggestion_scroll
             .scroll_to_item(suggestions.selected, ScrollStrategy::Nearest);
-        self.tell_field_about_enter(cx);
         cx.notify();
         true
     }
@@ -659,9 +645,8 @@ pub(crate) trait Completes: Sized + 'static {
             }
             Some(Suggestion::CommandHint(_)) => false,
             Some(Suggestion::File { .. } | Suggestion::Model { .. }) => true,
-            Some(Suggestion::Language(language)) => {
-                suggestions.moved || (!suggestions.query.is_empty() && !language.is_typed)
-            }
+            // Enter sends; Tab or a click takes a language.
+            Some(Suggestion::Language(_)) => false,
             None => false,
         }
     }
@@ -740,7 +725,7 @@ pub(crate) trait Completes: Sized + 'static {
                     selections.select_ranges([cursor..cursor])
                 });
                 if language.is_some() {
-                    code_blocks::press_enter(editor, window, cx);
+                    code_blocks::new_line(editor, window, cx);
                 }
             });
         });
