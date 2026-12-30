@@ -1,9 +1,10 @@
-use std::{env, path::PathBuf, process::Command, time::Duration};
+use std::{env, path::PathBuf, time::Duration};
 
 use anyhow::{Context as _, Result, ensure};
 use html_view::{mac::PageWindow, sandbox::Protections};
 use objc2_app_kit::NSEventModifierFlags;
 use serde_json::{Map, Value};
+use smol::process::Command;
 
 use super::{
     click, clipboard_changes, key,
@@ -207,7 +208,8 @@ pub fn a_link_asks_only_after_a_click() -> Result<()> {
     let opened = Opened::new(&source, Protections::ALL)?;
     opened.read("document.querySelector('a') ? 'there' : ''")?;
     pump(Duration::from_secs(1));
-    click(opened.page.window(), (320., 240.))?;
+    let view = opened.page.web_view().context("no web view")?;
+    click(opened.page.window(), &view, (320., 240.))?;
     pump(Duration::from_millis(500));
     let clicked = opened.read("document.body.dataset.clicked ?? 'no'")?;
     ensure!(
@@ -256,14 +258,19 @@ pub fn a_picture_of_the_window() -> Result<()> {
         <p><a href=\"https://example.com\">A web link</a></p><script>\
         chart.innerHTML=[60,110,90,160,130,180].map((h,i)=>\
         `<rect x=${i*60} y=${200-h} width=40 height=${h}></rect>`).join('')</script>";
-    let opened = Opened::new(source, Protections::ALL)?;
-    opened.read("document.querySelector('rect') ? 'drawn' : ''")?;
-    pump(Duration::from_secs(2));
-    let status = Command::new("screencapture")
-        .arg("-x")
-        .arg(format!("-l{}", opened.page.window().windowNumber()))
-        .arg(folder.join("page-window.png"))
-        .status()?;
-    ensure!(status.success(), "screencapture failed");
+    for (theme, dark) in [("light", false), ("dark", true)] {
+        let opened = Opened::themed(source, dark, Protections::ALL)?;
+        opened.read("document.querySelector('rect') ? 'drawn' : ''")?;
+        pump(Duration::from_secs(2));
+        let status = smol::block_on(
+            Command::new("screencapture")
+                .arg("-x")
+                .arg(format!("-l{}", opened.page.window().windowNumber()))
+                .arg(folder.join(format!("page-window-{theme}.png")))
+                .status(),
+        )?;
+        ensure!(status.success(), "screencapture failed");
+        opened.page.window().close();
+    }
     Ok(())
 }

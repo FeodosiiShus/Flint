@@ -5313,6 +5313,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-web-kit",
  "serde_json",
+ "smol",
  "tempfile",
  "theme",
 ]

@@ -1,6 +1,6 @@
 use std::{
     env,
-    process::{self, Command, ExitCode},
+    process::{self, ExitCode},
     thread,
     time::Duration,
 };
@@ -8,9 +8,10 @@ use std::{
 use anyhow::{Context as _, Result, anyhow, ensure};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType,
-    NSPasteboard, NSWindow,
+    NSPasteboard, NSView, NSWindow,
 };
 use objc2_foundation::{MainThreadMarker, NSPoint, NSProcessInfo, NSString};
+use smol::process::Command;
 
 mod attacks;
 mod server;
@@ -67,8 +68,8 @@ pub fn run() -> ExitCode {
         if !filters.is_empty() && !filters.iter().any(|filter| name.contains(filter.as_str())) {
             continue;
         }
-        let status =
-            env::current_exe().and_then(|test| Command::new(test).args([name, "--exact"]).status());
+        let status = env::current_exe()
+            .and_then(|test| smol::block_on(Command::new(test).args([name, "--exact"]).status()));
         let passed = status.is_ok_and(|status| status.success());
         println!("test {name} ... {}", if passed { "ok" } else { "FAILED" });
         failed |= !passed;
@@ -121,8 +122,9 @@ pub fn key(
     .context("the key could not be made")
 }
 
-/// Presses and releases the mouse at `at` in `window`, as the system would.
-pub fn click(window: &NSWindow, at: (f64, f64)) -> Result<()> {
+/// Presses and releases the mouse at `at`: through `window`, where the app notes the press, and
+/// at `view`, as a test on a runner is not the active app, whose window would pass the press on.
+pub fn click(window: &NSWindow, view: &NSView, at: (f64, f64)) -> Result<()> {
     for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
         let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
             kind,
@@ -137,6 +139,11 @@ pub fn click(window: &NSWindow, at: (f64, f64)) -> Result<()> {
         )
         .context("the press could not be made")?;
         window.sendEvent(&event);
+        if kind == NSEventType::LeftMouseDown {
+            view.mouseDown(&event);
+        } else {
+            view.mouseUp(&event);
+        }
     }
     Ok(())
 }

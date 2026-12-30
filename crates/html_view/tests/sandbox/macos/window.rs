@@ -33,13 +33,26 @@ pub struct Opened {
 
 impl Opened {
     pub fn new(source: &str, protections: Protections) -> Result<Self> {
+        Self::themed(source, true, protections)
+    }
+
+    pub fn themed(source: &str, dark: bool, protections: Protections) -> Result<Self> {
         let mtm = MainThreadMarker::new().context("not on the main thread")?;
         let asked: Rc<RefCell<Vec<String>>> = Rc::default();
         let settings = PageSettings {
             title: "Test".to_string(),
-            document: sandbox::document(source, true, "rgb(30 30 30)", protections),
-            dark: true,
-            background: [0.12, 0.12, 0.12],
+            document: sandbox::document(
+                source,
+                dark,
+                if dark {
+                    "rgb(30 30 30)"
+                } else {
+                    "rgb(250 250 250)"
+                },
+                protections,
+            ),
+            dark,
+            background: if dark { [0.12; 3] } else { [0.98; 3] },
             size: (640., 480.),
             protections,
         };

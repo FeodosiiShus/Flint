@@ -54,8 +54,9 @@ harness = false
 anyhow.workspace = true
 block2 = "0.6"
 objc2.workspace = true
-objc2-app-kit = { workspace = true, features = ["NSApplication", "NSEvent", "NSGraphicsContext", "NSPasteboard", "NSRunningApplication"] }
+objc2-app-kit = { workspace = true, features = ["NSApplication", "NSEvent", "NSGraphicsContext", "NSPasteboard", "NSResponder", "NSRunningApplication", "NSView", "NSWindow"] }
 objc2-foundation = { workspace = true, features = ["NSDate", "NSProcessInfo", "NSRunLoop"] }
 serde_json.workspace = true
+smol.workspace = true
 tempfile.workspace = true
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKContentWorld"] }
