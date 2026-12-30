@@ -32,6 +32,7 @@ use super::*;
 use crate::branch_operations::integrate;
 
 mod opening;
+mod ref_menu_keyboard;
 mod toggle_favorite;
 
 fn init_test(cx: &mut TestAppContext) {
@@ -2201,20 +2202,6 @@ async fn the_drag_area_moves_the_popup(cx: &mut TestAppContext) {
     assert_eq!(offset, gpui::point(px(30.), px(20.)));
     let after = bounds_of(&mut fixture.cx, DEBUG_SELECTOR.to_string());
     assert_eq!(after.origin, before.origin + offset);
-}
-
-#[gpui::test]
-async fn a_ref_menu_opens_four_pixels_beside_the_popup_right_edge(cx: &mut TestAppContext) {
-    let mut fixture =
-        Fixture::open(cx, path!("/branches-popup-submenu"), standard_repository).await;
-    fixture.open_in_modal_layer();
-    fixture.select("  ref:topic");
-    draw_window(&mut fixture);
-    let index = fixture.index_of("  ref:topic");
-    let popup = bounds_of(&mut fixture.cx, DEBUG_SELECTOR.to_string());
-    let arrow = bounds_of(&mut fixture.cx, format!("branches-popup-ref-arrow-{index}"));
-    let offset = delegate::ref_menu_offset();
-    assert_eq!(arrow.right() + offset.x, popup.right() + px(4.));
 }
 
 fn move_popup_by(fixture: &mut Fixture, horizontal_distance: Pixels) {

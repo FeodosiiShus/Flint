@@ -1992,7 +1992,7 @@ impl PickerDelegate for BranchesDelegate {
                     self.refresh_later(window, cx);
                 }
             }
-            PopupRow::Ref(entry) => entry.menu_handle.show(window, cx),
+            PopupRow::Ref(entry) => self.open_ref_menu(&entry.menu_handle, window, cx),
         }
     }
 
@@ -2016,7 +2016,7 @@ impl PickerDelegate for BranchesDelegate {
                     self.refresh_later(window, cx);
                 }
             }
-            PopupRow::Ref(entry) => entry.menu_handle.show(window, cx),
+            PopupRow::Ref(entry) => self.open_ref_menu(&entry.menu_handle, window, cx),
             PopupRow::Separator | PopupRow::Action { .. } | PopupRow::Repository(_) => {}
         }
         None
