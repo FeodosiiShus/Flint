@@ -140,6 +140,21 @@ fn is_readable_block(html: &str) -> bool {
     found
 }
 
+/// A `div` with only text in it is read as a paragraph, as the parser would otherwise put each
+/// styled part of it on a line of its own.
+fn as_paragraph(html: &str) -> Cow<'_, str> {
+    let is_text_only = html.trim_start().starts_with("<div")
+        && BLOCK_TAGS
+            .iter()
+            .filter(|name| !matches!(**name, "div" | "code"))
+            .all(|name| !html.contains(&format!("<{name}")));
+    if is_text_only {
+        html.replace("<div", "<p").replace("</div>", "</p>").into()
+    } else {
+        html.into()
+    }
+}
+
 /// Turns the known tags of `events` into what they stand for.
 pub(crate) fn read_html(
     events: Events,
@@ -163,7 +178,8 @@ fn read_blocks(
         match &event {
             MarkdownEvent::Start(MarkdownTag::HtmlBlock) => {
                 if is_readable_block(&source[range.clone()])
-                    && let Some(block) = parse_html_block(&source[range.clone()], range.clone())
+                    && let Some(block) =
+                        parse_html_block(&as_paragraph(&source[range.clone()]), range.clone())
                 {
                     html_blocks.insert(range.start, block);
                     skipping = true;
