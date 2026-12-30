@@ -47,7 +47,7 @@ fn sent(launcher: &Arc<FakeLauncher>) -> Vec<String> {
 }
 
 #[gpui::test]
-async fn enter_opens_a_code_block_instead_of_sending(cx: &mut TestAppContext) {
+async fn shift_enter_opens_a_code_block(cx: &mut TestAppContext) {
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open_field(&launcher, cx);
     for (typed, opened) in [
@@ -55,6 +55,7 @@ async fn enter_opens_a_code_block_instead_of_sending(cx: &mut TestAppContext) {
         ("~~~", "~~~\nx\n~~~"),
         ("````", "````\nx\n````"),
         ("```rs", "```rs\nx\n```"),
+        ("```nonsense", "```nonsense\nx\n```"),
         ("- a list\n```", "- a list\n```\nx\n```"),
         ("Look at this ```", "Look at this\n```\nx\n```"),
         ("Look at this ```py", "Look at this\n```py\nx\n```"),
@@ -66,75 +67,88 @@ async fn enter_opens_a_code_block_instead_of_sending(cx: &mut TestAppContext) {
             }
             type_text(line, cx);
         }
-        press("enter", cx);
+        press("shift-enter", cx);
         type_text("x", cx);
-        assert_eq!(
-            composer_text(&view, cx),
-            opened,
-            "after {typed:?} and Enter"
-        );
+        assert_eq!(composer_text(&view, cx), opened, "after {typed:?}");
     }
     assert_eq!(sent(&launcher), Vec::<String>::new());
 }
 
-#[gpui::test]
-async fn enter_writes_lines_inside_a_code_block_and_cmd_enter_sends_them(cx: &mut TestAppContext) {
-    let launcher = agent(json!([]), json!([]));
-    let (view, cx) = open_field(&launcher, cx);
-    type_text("```", cx);
-    press("enter", cx);
-    type_text("    let a = 1;", cx);
-    press("enter", cx);
-    type_text("@Override", cx);
-    assert_eq!(suggested(&view, cx), Vec::<String>::new());
-    assert_eq!(sent(&launcher), Vec::<String>::new());
-    press("cmd-enter", cx);
-    assert_eq!(sent(&launcher), ["```\n    let a = 1;\n    @Override\n```"]);
+/// Types `steps`, in which "shift-enter" is that key.
+fn write(steps: &[&str], cx: &mut VisualTestContext) {
+    for step in steps {
+        if *step == "shift-enter" {
+            press(step, cx);
+        } else {
+            type_text(step, cx);
+        }
+    }
 }
 
 #[gpui::test]
-async fn enter_on_an_empty_last_line_or_down_leaves_the_block(cx: &mut TestAppContext) {
+async fn enter_sends_what_is_in_the_field_also_in_and_around_code(cx: &mut TestAppContext) {
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open_field(&launcher, cx);
-    type_text("```", cx);
-    press("enter", cx);
-    type_text("a", cx);
-    press("enter", cx);
-    press("enter", cx);
-    type_text("after", cx);
-    assert_eq!(composer_text(&view, cx), "```\na\n```\nafter");
-    press("enter", cx);
-    assert_eq!(sent(&launcher), ["```\na\n```\nafter"]);
+    let cases: [(&[&str], &str); 6] = [
+        (&["```"], "```"),
+        (&["see ```"], "see ```"),
+        // The list of languages is open here.
+        (&["```rs"], "```rs"),
+        (&["```typ"], "```typ"),
+        (&["```", "shift-enter", "a"], "```\na\n```"),
+        (&["```", "shift-enter", "a", "shift-enter"], "```\na\n\n```"),
+    ];
+    for key in ["enter", "cmd-enter"] {
+        for (steps, text) in cases {
+            write(steps, cx);
+            press(key, cx);
+            assert_eq!(
+                sent(&launcher).last().map(String::as_str),
+                Some(text),
+                "{key}"
+            );
+            assert_eq!(composer_text(&view, cx), "", "{key} after {steps:?}");
+        }
+    }
+}
+
+#[gpui::test]
+async fn shift_enter_writes_indented_lines_and_code_completes_nothing(cx: &mut TestAppContext) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_field(&launcher, cx);
+    write(
+        &["```", "shift-enter", "    x", "shift-enter", "@Override"],
+        cx,
+    );
+    assert_eq!(suggested(&view, cx), Vec::<String>::new());
+    assert_eq!(composer_text(&view, cx), "```\n    x\n    @Override\n```");
 
     clear(&view, cx);
-    type_text("```", cx);
-    press("enter", cx);
-    type_text("b", cx);
+    write(
+        &["```", "shift-enter", "a", "shift-enter", "shift-enter", "b"],
+        cx,
+    );
+    assert_eq!(composer_text(&view, cx), "```\na\n\nb\n```");
+}
+
+#[gpui::test]
+async fn down_in_the_last_line_leaves_the_block(cx: &mut TestAppContext) {
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open_field(&launcher, cx);
+    write(&["```", "shift-enter", "b"], cx);
     press("down", cx);
     type_text("below", cx);
     assert_eq!(composer_text(&view, cx), "```\nb\n```\nbelow");
 }
 
 #[gpui::test]
-async fn a_closing_fence_that_is_there_is_not_added_again_and_enter_after_it_sends(
-    cx: &mut TestAppContext,
-) {
+async fn a_closing_fence_that_is_there_is_not_added_again(cx: &mut TestAppContext) {
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open_field(&launcher, cx);
-    type_text("```", cx);
-    press("shift-enter", cx);
-    press("shift-enter", cx);
-    type_text("```", cx);
-    press("enter", cx);
-    assert_eq!(sent(&launcher), ["```\n\n```"]);
-
-    clear(&view, cx);
-    type_text("```", cx);
-    press("enter", cx);
-    type_text("a", cx);
+    write(&["```", "shift-enter", "a"], cx);
     press("up", cx);
     press("end", cx);
-    press("enter", cx);
+    press("shift-enter", cx);
     assert_eq!(composer_text(&view, cx), "```\n\na\n```");
 }
 
@@ -142,8 +156,7 @@ async fn a_closing_fence_that_is_there_is_not_added_again_and_enter_after_it_sen
 async fn undo_takes_an_opened_block_back_in_one_step(cx: &mut TestAppContext) {
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open_field(&launcher, cx);
-    type_text("see ```", cx);
-    press("enter", cx);
+    write(&["see ```", "shift-enter"], cx);
     assert_eq!(composer_text(&view, cx), "see\n```\n\n```");
     press("cmd-z", cx);
     assert_eq!(composer_text(&view, cx), "see ```");
@@ -156,7 +169,7 @@ async fn pasted_code_stays_as_it_is_and_fences_in_it_lengthen_the_outer_ones(
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open_field(&launcher, cx);
     type_text("```", cx);
-    press("enter", cx);
+    press("shift-enter", cx);
     type_text("    ", cx);
     cx.write_to_clipboard(ClipboardItem::new_string("if a:\n  b()\nc()".into()));
     press("cmd-v", cx);
@@ -164,7 +177,7 @@ async fn pasted_code_stays_as_it_is_and_fences_in_it_lengthen_the_outer_ones(
 
     clear(&view, cx);
     type_text("```", cx);
-    press("enter", cx);
+    press("shift-enter", cx);
     cx.write_to_clipboard(ClipboardItem::new_string("```sh\nls\n```".into()));
     press("cmd-v", cx);
     assert_eq!(composer_text(&view, cx), "````\n```sh\nls\n```\n````");
@@ -176,7 +189,7 @@ async fn pasted_code_stays_as_it_is_and_fences_in_it_lengthen_the_outer_ones(
 }
 
 #[gpui::test]
-async fn a_language_is_offered_after_an_opening_fence(cx: &mut TestAppContext) {
+async fn a_language_is_taken_with_tab_or_a_click(cx: &mut TestAppContext) {
     let launcher = agent(json!([]), json!([]));
     let (view, cx) = open_field(&launcher, cx);
     type_text("```", cx);
@@ -187,30 +200,17 @@ async fn a_language_is_offered_after_an_opening_fence(cx: &mut TestAppContext) {
     type_text("x", cx);
     assert_eq!(composer_text(&view, cx), "```python\nx\n```");
 
-    // A name that is not finished is completed by Enter; a short name and an unknown word stay.
-    for (typed, opened) in [
-        ("```typ", "```typescript\nx\n```"),
-        ("```ts", "```ts\nx\n```"),
-        ("```nonsense", "```nonsense\nx\n```"),
-    ] {
-        clear(&view, cx);
-        type_text(typed, cx);
-        press("enter", cx);
-        type_text("x", cx);
-        assert_eq!(
-            composer_text(&view, cx),
-            opened,
-            "after {typed:?} and Enter"
-        );
-    }
+    clear(&view, cx);
+    type_text("```typ", cx);
+    draw(cx);
+    click_at(cx, "suggestion-0");
+    cx.run_until_parked();
+    type_text("x", cx);
+    assert_eq!(composer_text(&view, cx), "```typescript\nx\n```");
 
     // Nothing pops up for the closing fence, and nothing was sent.
     clear(&view, cx);
-    type_text("```", cx);
-    press("enter", cx);
-    type_text("a", cx);
-    press("shift-enter", cx);
-    type_text("```", cx);
+    write(&["```", "shift-enter", "a", "shift-enter", "```"], cx);
     assert_eq!(suggested(&view, cx), Vec::<String>::new());
     assert_eq!(sent(&launcher), Vec::<String>::new());
 }
@@ -228,7 +228,7 @@ async fn no_text_is_offered_inside_a_code_block(cx: &mut TestAppContext) {
     assert!(offered.is_some(), "outside code the word is offered");
     clear(&view, cx);
     type_text("```", cx);
-    press("enter", cx);
+    press("shift-enter", cx);
     type_text("please refa", cx);
     let offered = view.read_with(cx, |view, cx| crate::typing::painted(&view.composer, cx));
     assert_eq!(offered, None);
@@ -247,7 +247,7 @@ async fn the_code_of_a_block_has_the_colours_of_its_language(cx: &mut TestAppCon
         })
     };
     type_text("fn outside ```rust", cx);
-    press("enter", cx);
+    press("shift-enter", cx);
     assert_eq!(colored(cx), Vec::<String>::new());
     type_text("fn main() {}", cx);
     let words = colored(cx);
