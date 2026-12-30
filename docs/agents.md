@@ -252,6 +252,10 @@ A ```` ```mermaid ```` block of the agent, in an answer, a thought, a plan or a 
 
 Limits: a source over 32 KB, a diagram that takes too long and one with a mistake stay code, with a short note. Diagrams are drawn on your Mac: nothing is loaded from the network or from files, links in them don't open, and pictures inside a diagram are left out. A diagram can't change its colours or font with an `init` directive. Not every feature of Mermaid looks exactly as on mermaid.live.
 
+### Formulas
+
+Formulas in TeX that the agent writes are drawn: `$…$` and `\(…\)` within a line, `$$…$$`, `\[…\]` and ```` ```math ```` or ```` ```latex ```` blocks on lines of their own, in the colour of the text. A wide one scrolls sideways. When in doubt it stays text, so prices such as `$5 and $10`, `$HOME` and code are not touched; what can't be drawn, and your own messages, stay as typed. Copying gives the source with its dollar signs.
+
 ### Files from the agent
 
 A file that the agent hands over shows below its answer or step. A picture, including an SVG, shows as it is and a video as its first frame, several of them side by side; point at one for its name and size. Anything else is a line with an icon, its name and its size. This covers files the agent's tools send, such as Claude Code's file sending, and pictures, videos, sound, documents and archives that an answer links to or names by path. Links to source files stay plain links.
