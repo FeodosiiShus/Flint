@@ -59,6 +59,12 @@ esac
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"working on %s"},{"type":"tool_use","name":"Bash","input":{"command":"ls crates"}}]}}\\n' "$stage"
 """
 
+# Stands in for cargo: a formatter that belongs to the toolchain of the repository, not to the
+# one that the job sets for the tests.
+FAKE_CARGO = """#!/usr/bin/env bash
+if [ "$*" = "fmt --all" ] && [ -z "${RUSTUP_TOOLCHAIN:-}" ]; then echo formatted > format; fi
+"""
+
 
 class AgentTaskTest(unittest.TestCase):
     def run_task(self, code="broken", written="fixed", reviews="PASS", test_first="true", **settings):
@@ -70,6 +76,8 @@ class AgentTaskTest(unittest.TestCase):
             path.mkdir()
         (tools / "claude").write_text(FAKE_CLAUDE)
         (tools / "claude").chmod(0o755)
+        (tools / "cargo").write_text(FAKE_CARGO)
+        (tools / "cargo").chmod(0o755)
         (repository / "code").write_text(code + "\n")
         # As the workflow writes it for an issue, after an empty line for a task without one.
         (root / "task.md").write_text("\n# Fix the code.\nMore about it.\n")
@@ -96,6 +104,7 @@ class AgentTaskTest(unittest.TestCase):
             FAKE_REVIEWS=reviews,
             TEST_FIRST=test_first,
             RETRY_SECONDS="0",
+            RUSTUP_TOOLCHAIN="nightly",
             FAKE_EFFORTS=str(root / "efforts"),
             **settings,
         )
@@ -158,7 +167,7 @@ class AgentTaskTest(unittest.TestCase):
 
     def test_every_stage_runs_at_the_effort_chosen_for_it(self):
         cases = [
-            ("by default", {}, "test=high code=high review=xhigh fix=high review=xhigh"),
+            ("by default", {}, "test=xhigh code=xhigh review=xhigh fix=xhigh review=xhigh"),
             (
                 "as chosen",
                 {"EFFORT": "low", "REVIEW_EFFORT": "medium"},
@@ -181,6 +190,10 @@ class AgentTaskTest(unittest.TestCase):
         # The commits end up in main, so they are named after the task.
         test = patch.index("Subject: [PATCH 1/2] Test: Fix the code.\n")
         self.assertLess(test, patch.index("Subject: [PATCH 2/2] Fix the code.\n"))
+
+    def test_the_result_is_formatted(self):
+        result, _, patch = self.run_task()
+        self.assertIn("\n+formatted\n", patch, result.stderr)
 
     def test_a_test_that_passes_without_the_change_is_written_once_more(self):
         cases = [

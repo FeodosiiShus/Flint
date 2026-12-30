@@ -64,16 +64,15 @@ gh api -X POST repos/FeodosiiShus/Flint/actions/workflows/agent-task.yml/dispatc
 - A finding of yours: `-f 'inputs[test_first]=false' -f 'inputs[task]=<what is wrong>'`.
 - A conflict with `main`, or two follow-ups that didn't help: take the branch and fix it yourself.
 
-A red run of "Agent task" opened nothing. Read why with `gh run view <run id> --log-failed | tail -n 40`. When the reviews rejected the change, hand it out once more with a stronger setting. After that, take the patch from the artifact `agent-task-result` and finish it with `git am`. Do the same for a patch that changes a workflow, which a run can't push.
+A red run of "Agent task" opened nothing. Read why with `gh run view <run id> --log-failed | tail -n 40`. When the reviews rejected the change, hand it out once more with the other model. After that, take the patch from the artifact `agent-task-result` and finish it with `git am`. Do the same for a patch that changes a workflow, which a run can't push.
 
 ## Model and effort
 
-The defaults are `muse-ember-1.1`, `inputs[effort]=high` for writing and `inputs[review_effort]=xhigh` for the review. Muse doesn't think longer at `max` than at `xhigh`.
+The default is `muse-ember-1.1` at `xhigh`, for writing (`inputs[effort]`) and for the review (`inputs[review_effort]`). The tokens of the worker don't have to be saved. Muse doesn't think longer at `max` than at `xhigh`.
 
-| Task                                     | Add                                        |
-| ---------------------------------------- | ------------------------------------------ |
-| Mechanical, such as a rename or a doc    | `-f 'inputs[effort]=low'`                  |
-| Hard bug, or rejected by the reviews     | `-f 'inputs[effort]=xhigh'`                |
-| Muse didn't solve it at `xhigh`          | `-f 'inputs[model]=deepseek-v4.1-flash'`   |
+| Task                                      | Add                                      |
+| ----------------------------------------- | ---------------------------------------- |
+| Mechanical, such as a rename or a doc     | `-f 'inputs[effort]=low'`                |
+| Muse's change was rejected by the reviews | `-f 'inputs[model]=deepseek-v4.1-flash'` |
 
 The repository secret `OPENCODE_API_KEY` pays for the runs. Never ask for the key in the chat.

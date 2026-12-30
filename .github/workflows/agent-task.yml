@@ -36,7 +36,7 @@ on:
         type: string
       effort:
         description: How long the model thinks while it writes
-        default: high
+        default: xhigh
         type: choice
         options: [low, medium, high, xhigh, max]
       review_effort:
