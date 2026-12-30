@@ -389,12 +389,13 @@ pub(crate) fn insert_written(
 pub(crate) fn hide_image_markers(
     editor: &Entity<Editor>,
     images: &[PastedImage],
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut App,
 ) {
     if images.is_empty() {
         return;
     }
+    markers::attach(editor, images, window, cx);
     let type_id = TypeId::of::<ImageMarkerPlaceholder>();
     let placeholder = FoldPlaceholder {
         render: Arc::new(|_, _, _| gpui::Empty.into_any_element()),
