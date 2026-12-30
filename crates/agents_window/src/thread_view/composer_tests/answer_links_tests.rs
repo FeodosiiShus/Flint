@@ -239,9 +239,9 @@ async fn an_answer_has_bare_paths_and_a_fence_after_text(cx: &mut TestAppContext
     let block = cx.debug_bounds_with_prefix("markdown-code-block-");
     let block = block.first().expect("a code block is painted").1;
     assert!(block.size.height >= px(20.), "the code is in it: {block:?}");
-    let row = assert_bounds(cx, "timeline-row-content-0");
     let windows = cx.windows().len();
-    let position = gpui::point(row.left() + px(24.), row.top() + px(11.));
+    // The line above the block: its padding, the paragraph's spacing and half a line.
+    let position = gpui::point(block.left() + px(12.), block.top() - px(33.));
     cx.simulate_mouse_move(position, None::<gpui::MouseButton>, gpui::Modifiers::none());
     cx.simulate_click(position, gpui::Modifiers::none());
     cx.run_until_parked();
