@@ -203,6 +203,8 @@ fn reviewed_lines_offer_a_line_language_ending_or_nothing() {
         ("я не бачу функц", Some("ії")),
         ("я не працю", Some("є")),
         ("не потр", Some("ібно")),
+        ("я не потр", Some("ібно")),
+        ("я не мож", Some("е")),
         ("мені каж", Some("у")),
         ("мені пот", Some("рібно")),
         ("ці настро", Some("ї")),
@@ -210,6 +212,13 @@ fn reviewed_lines_offer_a_line_language_ending_or_nothing() {
             "переведи слово привіт на русский и добавь функц",
             Some("ии"),
         ),
+        ("для нас функц", Some("ії")),
+        ("просто так функц", Some("ії")),
+        ("це просто", None),
+        ("він там", None),
+        ("він один", None),
+        ("цей план", None),
+        ("цей код", None),
         ("knowledge base", None),
         ("cash advance", None),
         ("cvs commit", None),
@@ -242,6 +251,31 @@ fn reviewed_lines_offer_a_line_language_ending_or_nothing() {
         first(&mut taught, "ця функц").as_deref(),
         Some("ії"),
         "a Russian word taught in an earlier prompt does not win in a Ukrainian line"
+    );
+    let mut taught = predictor();
+    for _ in 0..20 {
+        taught.learn("файл");
+    }
+    assert_eq!(
+        first(&mut taught, "цей фай").as_deref(),
+        Some("л"),
+        "a shared word learned often still completes"
+    );
+    let mut taught = predictor();
+    taught.learn("функціонал не працює");
+    taught.learn("функціонал не працює");
+    assert_eq!(
+        first(&mut taught, "эта функц").as_deref(),
+        Some("ии"),
+        "a learned Ukrainian-spelled word does not win in a Russian line"
+    );
+    let mut taught = predictor();
+    taught.learn("функционал не работает");
+    taught.learn("функционал не работает");
+    assert_eq!(
+        first(&mut taught, "ця функц").as_deref(),
+        Some("ії"),
+        "a learned Russian-spelled word does not win in a Ukrainian line when a listed Ukrainian word exists"
     );
 }
 
