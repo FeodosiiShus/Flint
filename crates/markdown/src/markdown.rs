@@ -69,10 +69,12 @@ use ui::{Checkbox, ScrollAxes, Scrollbars, WithScrollbar, prelude::*};
 use util::ResultExt;
 
 use crate::code_buttons::{
-    render_code_block_fold_row, render_copy_code_block_button, render_wrap_code_block_button,
+    CodeBlockButton, render_code_block_fold_row, render_copy_code_block_button,
+    render_wrap_code_block_button,
 };
 use crate::heading::{apply_heading_style, heading_level_index, heading_level_style};
 use crate::parser::CodeBlockKind;
+pub use code_buttons::{CopyButtonVisibility, WrapButtonVisibility};
 
 /// A callback function that can be used to customize the style of links based on the destination URL.
 /// If the callback returns `None`, the default link style will be used.
@@ -151,20 +153,6 @@ pub struct MarkdownOptions {
     pub parse_html: bool,
     pub parse_heading_slugs: bool,
     pub render_metadata_blocks: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum CopyButtonVisibility {
-    Hidden,
-    AlwaysVisible,
-    VisibleOnHover,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WrapButtonVisibility {
-    Hidden,
-    AlwaysVisible,
-    VisibleOnHover,
 }
 
 pub enum CodeBlockRenderer {
@@ -1257,9 +1245,6 @@ pub enum AutoscrollBehavior {
     Controlled(ScrollHandle),
 }
 
-/// A button of the view's own for a code block, given where the block starts and its Markdown.
-type CodeBlockButton = Box<dyn Fn(usize, &str, &App) -> Option<AnyElement>>;
-
 pub struct MarkdownElement {
     markdown: Entity<Markdown>,
     style: MarkdownStyle,
@@ -1326,15 +1311,6 @@ impl MarkdownElement {
 
     pub fn code_block_renderer(mut self, variant: CodeBlockRenderer) -> Self {
         self.code_block_renderer = variant;
-        self
-    }
-
-    /// Puts what `button` makes beside the copy button of each code block.
-    pub fn code_block_button(
-        mut self,
-        button: impl Fn(usize, &str, &App) -> Option<AnyElement> + 'static,
-    ) -> Self {
-        self.code_block_button = Some(Box::new(button));
         self
     }
 

@@ -1,7 +1,7 @@
 //! The files an agent sent, as cards below its answer or its step. What a card shows of its file is
 //! read in the background, and only while the card is in sight.
 
-use super::{ThreadView, html_pages};
+use super::ThreadView;
 use crate::AgentSession;
 use gpui::WindowVisibility;
 use std::time::Instant;
@@ -26,6 +26,7 @@ use ui::{ContextMenu, GLASS_RADIUS_MEDIUM, ListItem, Tooltip, prelude::*, right_
 use util::ResultExt as _;
 use workspace::AppState;
 
+pub(super) mod html_pages;
 mod preview;
 mod remembered;
 

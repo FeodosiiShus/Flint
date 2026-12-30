@@ -15231,7 +15231,6 @@ dependencies = [
  "gpui_platform",
  "gpui_tokio",
  "hdrhistogram",
- "html_view",
  "image",
  "install_cli",
  "itertools 0.14.0",

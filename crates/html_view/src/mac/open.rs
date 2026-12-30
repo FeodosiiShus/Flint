@@ -5,8 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 use objc2::{MainThreadOnly as _, rc::Retained, runtime::ProtocolObject};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization as _, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSApplication, NSBackingStoreType, NSColor, NSView, NSWindow, NSWindowStyleMask,
-    NSWindowTabbingMode,
+    NSBackingStoreType, NSColor, NSView, NSWindow, NSWindowStyleMask, NSWindowTabbingMode,
 };
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize, NSString};
 use objc2_web_kit::{WKFrameInfo, WKWebView};
@@ -93,7 +92,6 @@ pub fn open(
     let page = PageWindow { window, delegate };
     OPEN.with_borrow_mut(|open| open.push(page.clone()));
     page.window.makeKeyAndOrderFront(None);
-    NSApplication::sharedApplication(mtm).activate();
     page.delegate.prepare();
     page
 }

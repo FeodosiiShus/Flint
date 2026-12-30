@@ -6,7 +6,7 @@ use anyhow::Result;
 use gpui::{App, Modifiers, MouseButton, Window};
 use html_view::{Page, PageViewer};
 
-use super::*;
+use super::super::*;
 
 #[derive(Default)]
 struct FakeViewer(RefCell<Vec<Page>>);

@@ -39,7 +39,6 @@ pub(crate) use elicitation_card::attachments::delete_answer_pictures;
 mod file_cards;
 mod find;
 mod format;
-mod html_pages;
 mod kiro_panel;
 mod kiro_tools;
 mod links;

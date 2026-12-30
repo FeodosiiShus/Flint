@@ -215,6 +215,21 @@ Click a picture, one you attached or sent too, to see it large over the window: 
 
 Limits: videos don't play in the conversation itself, and pictures larger than 32 MB show as a line. A path written as plain text has to start with `/`, `~/`, `./` or `../` to show as a file.
 
+### Pages the agent wrote
+
+On macOS, a code block of an answer that holds a whole HTML page or an SVG picture has a button beside its copy button that opens it rendered. The code stays where it is. An `.html` file the agent hands over offers **Open Rendered** in its menu. The block has to be finished, and a fragment such as a single `<div>` gets no button.
+
+The page opens in a window of its own, light or dark as your theme is. Close it with Esc or ⌘W.
+
+Flint treats the page as untrusted. Its own scripts run, so charts work, but:
+
+- It has no network. Whatever it needs has to be in the page itself, images and fonts as `data:` URLs.
+- It cannot read files, not even those beside it, and nothing it stores outlives the window.
+- It cannot reach Flint, open windows, download, print, or use the camera, microphone or location.
+- A web link you click asks whether to open it in your browser or to copy it.
+
+A file larger than 8 MB is not opened.
+
 ### Review the changes
 
 `⇧⌘R` opens a panel with the changed files and the files of the session's folder. The **Changes** tab at the top shows how many changed files it lists, and chooses the range: **Uncommitted** lists every uncommitted file of the folders Flint follows, the same as in the editor's Changes panel, including files that you or another session changed, with the files of the session's folder first; **Branch** lists everything the branch changed since it left its base, committed or not, with those files' line counts in the header, the strip above the message field and the review count in the title row. Outside a repository it says "No Git repository"; with nothing uncommitted but commits on the branch it says "No uncommitted changes" and names how many commits are on the branch, with **Show Branch Changes** to show them; with no commits and nothing uncommitted it says "No uncommitted changes". It shows the changes in the editor's own diff view: select and copy text, fold a file by its header, show more context, and choose **Unified** or **Split** above the diff to show one column or two side by side when the panel is wide enough (Split waits for its minimum width; `⌘`-click its button to change that width, and **Collapse All** above the diff folds every file and becomes **Expand All**). Where there are no lines to show, the file's row says why: it is not a text file, is too large, is empty or still compared, only its line endings changed, or has no text changes. Click a file's name or **Open File** to show the whole file in a tab of the panel with its changes in place and **Previous Change** and **Next Change** at the top. **Uncommitted Changes** opens those files in the editor. In the tree, `A` stands for an added file, `M` for a changed one and `D` for a deleted one. While the panel is on screen, its open files and folders follow the disk, whichever program changes them. A file with unsaved changes in the editor shows the text that the editor has. A file that was renamed or moved within the session's folder stays open under its new name, unless it went deep into a folder of more than 20,000 files. The name of a deleted one is crossed out.

@@ -501,7 +501,6 @@ fn main() {
         });
         terminal_view::init(cx);
         terminal_view::terminal_panel::use_ghostty_when_installed(cx);
-        html_view::init(cx);
         agents_window::init(cx);
         agents_window::wait_for_shell_environment(
             async move {
