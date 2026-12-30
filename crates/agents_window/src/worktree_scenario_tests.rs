@@ -184,7 +184,7 @@ impl Fixture {
     fn remote_behind_a_gate(&self, then: &str) {
         let root = self.root.display();
         self.remote_through_script(&format!(
-            "attempt=0\nwhile [ ! -e '{root}/gate' ] && [ $attempt -lt 2000 ]; do\n  sleep 0.05\n  attempt=$((attempt+1))\ndone\necho run >> '{root}/attempts'\n{then}\n"
+            "attempt=0\nwhile [ ! -e '{root}/gate' ] && [ $attempt -lt 200 ]; do\n  sleep 0.05\n  attempt=$((attempt+1))\ndone\necho run >> '{root}/attempts'\n{then}\n"
         ));
     }
 

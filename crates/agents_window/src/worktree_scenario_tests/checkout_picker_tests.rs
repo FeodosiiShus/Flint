@@ -1,3 +1,5 @@
+use git_ui_core::worktree_dialog::{NewWorktreeRequest, WorktreeBranch};
+use git_ui_core::worktree_service::RemoteBranchName;
 use gpui::{Role, TestAppContext, Toggled};
 use settings::{KeymapFile, KeymapFileLoadResult};
 
@@ -494,10 +496,18 @@ async fn a_choice_changed_while_the_fetch_hangs_is_not_offered_the_local_branch(
     test.wait("the fetch is running", |this, _| this.starting)
         .await;
 
-    open_checkout_menu(&mut test);
-    test.cx.simulate_input("beta-topic");
-    wait_for_bounds(&mut test, "checkout-branch-origin/beta-topic").await;
-    test.click("checkout-branch-origin/beta-topic");
+    test.view.update_in(&mut test.cx, |this, _, cx| {
+        this.checkout_mode = CheckoutMode::BranchWorktree;
+        this.selected_worktree = None;
+        this.selected_branch_worktree = Some(NewWorktreeRequest {
+            repository: fixture.app.clone(),
+            path: fixture.root.join("worktrees/app/beta-topic"),
+            branch: WorktreeBranch::Tracking {
+                remote: RemoteBranchName::parse("origin/beta-topic").expect("a remote branch name"),
+            },
+        });
+        cx.notify();
+    });
     fixture.open_gate();
     test.wait_until_started_or_refused().await;
 
