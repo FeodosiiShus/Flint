@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Runs one task through OpenCode in the repository of the current folder: a test that fails, the
+# code that makes it pass, and a review, until the review passes or three reviews rejected it.
+# Every stage is a run of its own, so the review doesn't know what the writer thought.
+#
+# Usage: script/agent-task <task file> <work folder outside the repository>
+# MODEL picks the model; TEST_FIRST=false skips the new test, for a follow-up of a change.
+set -euo pipefail
+
+task="$1"
+export AGENT_TASK_WORK="$2"
+model="${MODEL:-opencode-go/muse-ember-1.1}"
+command="${AGENT_TASK_WORK}/test-command"
+log="${AGENT_TASK_WORK}/test.log"
+review="${AGENT_TASK_WORK}/review.md"
+base="$(git rev-parse HEAD)"
+
+ask() {
+    local prompt
+    prompt="$(printf 'Stage: %s\n\nYou are one stage of a task that another agent gave out. Do only your stage. Do not commit, push, open a pull request or publish. Follow AGENTS.md otherwise.\n\n%s\n\nThe task:\n%s' "$1" "$2" "$(cat "$task")")"
+    opencode run --auto --model "$model" "$prompt"
+}
+
+test_passes() {
+    # The command comes from the model, which gets no key outside its own runs.
+    env -u OPENCODE_API_KEY bash "$command" > "$log" 2>&1
+}
+
+commit() {
+    git add --all
+    git diff --cached --quiet ||
+        git -c user.name="agent task" -c user.email="agent@localhost" commit --quiet --message "$1"
+}
+
+save() {
+    commit "Change"
+    git format-patch --binary --stdout "$base" > "${AGENT_TASK_WORK}/agent-task.patch"
+}
+
+rm -f "$command" "$review"
+
+if [ "${TEST_FIRST:-true}" = "true" ]; then
+    ask test "Write only a test that reproduces the task: it must fail now, for the reason the task gives. Don't write the change. Write the one shell command that runs only this test into ${command}."
+    if [ ! -s "$command" ]; then
+        echo "No command to run the test was written." >&2
+        exit 1
+    fi
+    if test_passes; then
+        echo "The test passes without a change, so it doesn't reproduce the task." >&2
+        cat "$log" >&2
+        exit 1
+    fi
+    commit "Test"
+    ask code "Make the change that solves the task. The last commit is a test that fails now; its command is in ${command} and its output in ${log}. The test has to pass unchanged."
+else
+    ask code "Make the change that solves the task."
+fi
+
+for round in 1 2 3; do
+    tests="No test was written for this stage."
+    passed=true
+    if [ -s "$command" ]; then
+        if test_passes; then
+            tests="The test passes. Its output is in ${log}."
+        else
+            tests="The test FAILS. Its output is in ${log}."
+            passed=false
+        fi
+    fi
+    rm -f "$review"
+    ask review "Review the change, don't edit any file: \`git diff ${base}\`. ${tests} Check that it solves the task, that the test proves it and wasn't weakened, and that it breaks no rule of AGENTS.md. Write ${review}: the first line is exactly PASS or FAIL, then what has to be fixed."
+    if [ "$passed" = "true" ] && [ "$(head -n 1 "$review" 2> /dev/null)" = "PASS" ]; then
+        save
+        exit 0
+    fi
+    if [ "$round" -lt 3 ]; then
+        ask fix "Fix what the review found. ${tests} The review:
+$(cat "$review" 2> /dev/null || echo "none was written")"
+    fi
+done
+
+save
+echo "Three reviews rejected the change. It is saved for the agent that gave out the task." >&2
+exit 1
