@@ -2,17 +2,17 @@ use editor::actions::Newline;
 use gpui::{Context, Window};
 
 use super::ComposerArea;
+use crate::typing::code_blocks;
 
 impl ComposerArea {
     pub(super) fn newline_in_message_field(
         &mut self,
-        action: &Newline,
+        _: &Newline,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.composer.update(cx, |editor, cx| {
-            editor.newline(action, window, cx);
-            editor.clear_indent_after_closing_fence(window, cx);
+            code_blocks::new_line(editor, window, cx);
         });
         cx.stop_propagation();
     }

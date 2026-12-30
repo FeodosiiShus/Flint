@@ -1873,14 +1873,7 @@
     }
   },
   {
-    // In a code block of a prompt, and on its opening fence.
-    "context": "AgentsWindow > (AgentComposer || AgentPrompt) > Editor && code_enter",
-    "use_key_equivalents": true,
-    "bindings": {
-      "enter": "agents_window::EnterInCodeBlock"
-    }
-  },
-  {
+    // In the last line of a code block of a prompt.
     "context": "AgentsWindow > (AgentComposer || AgentPrompt) > Editor && code_exit_down",
     "use_key_equivalents": true,
     "bindings": {
