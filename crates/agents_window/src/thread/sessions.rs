@@ -9,7 +9,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::Rc,
     sync::Arc,
     time::Duration,
@@ -18,7 +18,6 @@ use std::{
 use agent_client_protocol_schema::v1::{self as schema, AGENT_METHOD_NAMES};
 use anyhow::{Context as _, Result, anyhow};
 use futures::{
-    FutureExt as _,
     channel::oneshot,
     future::{Either, LocalBoxFuture},
 };
@@ -34,14 +33,22 @@ use super::{
     kiro::commands::APPROVE_FOR_ME,
     legacy_models,
     message_queue::MessageQueue,
-    offers_yolo, retry, thread_options, working_folder,
+    offers_yolo, thread_options,
 };
 use crate::{
-    acp::{self, AcpConnection, RpcError},
+    acp::{self, AcpConnection},
     harness::Harness,
     session_titles,
     usage::CommandRunner,
 };
+
+mod delete_session;
+mod open_session;
+mod sign_in_command;
+pub(super) use delete_session::request_delete;
+use open_session::{request_new_session, request_stored_session};
+use sign_in_command::{SIGN_IN_FAILED, terminal_command};
+pub(crate) use sign_in_command::{is_auth_error, shell_quote};
 
 /// How many pages of `session/list` the picker reads at most.
 const MAX_LIST_PAGES: usize = 10;
@@ -54,6 +61,16 @@ const KIRO_RENAME_METHOD: &str = "_kiro/session/rename";
 /// How long setting a session's options may hold up its first prompt.
 const SET_UP_TIME: Duration = Duration::from_secs(20);
 const MODE_NOT_SET: &str = "The access mode could not be set, so the message was not sent.";
+const MODEL_NOT_SET: &str = "The model could not be set, so the message was not sent.";
+const MODEL_NOT_SET_QUIET: &str = "The model could not be set.";
+
+fn model_not_set_text(thread: &AgentThread) -> &'static str {
+    if thread.opening_prompt.is_some() || thread.lost_prompt.is_some() || !thread.queue.is_empty() {
+        MODEL_NOT_SET
+    } else {
+        MODEL_NOT_SET_QUIET
+    }
+}
 
 /// A session the agent opened, with the options it runs.
 pub(super) struct OpenedSession {
@@ -98,159 +115,6 @@ const KIRO_PRESETS: PresetChoices = &[
 /// For a session in which `approve-for-me` took effect before.
 const KIRO_REVIEWED_PRESETS: PresetChoices =
     &[&[APPROVE_FOR_ME], &["edit-workspace", "read-only-shell"]];
-
-/// Asks for a session with the first of `presets` that the agent takes, or else without any, and
-/// says which it took.
-fn request_session(
-    connection: &Rc<AcpConnection>,
-    method: &'static str,
-    params: serde_json::Result<Value>,
-    presets: PresetChoices,
-) -> impl Future<Output = Result<(Value, &'static [&'static str])>> + use<> {
-    let mut attempts = presets.iter().copied().chain([&[][..]]);
-    let send = move |connection: &AcpConnection, params: &Value, presets: &[&str]| {
-        let mut params = params.clone();
-        if !presets.is_empty() {
-            params["_meta"]["kiro"]["policyPreset"] = json!(presets);
-        }
-        connection.request::<_, Value>(method, params).boxed_local()
-    };
-    // Sent now, so that the answer is waited for without the connection.
-    let first = params.map(|params| {
-        let presets = attempts.next().unwrap_or_default();
-        (send(connection, &params, presets), params, presets)
-    });
-    let connection = Rc::downgrade(connection);
-    async move {
-        let (mut response, params, mut presets) = first?;
-        loop {
-            let error = match response.await {
-                Ok(answer) => return Ok((answer, presets)),
-                Err(error) => error,
-            };
-            let is_refused = error
-                .downcast_ref::<RpcError>()
-                .is_some_and(|error| error.code == INVALID_PARAMS);
-            let (Some(next), Some(connection)) =
-                (attempts.next().filter(|_| is_refused), connection.upgrade())
-            else {
-                return Err(error);
-            };
-            presets = next;
-            response = send(&connection, &params, presets);
-        }
-    }
-}
-
-fn request_new_session(
-    harness: Harness,
-    shell_folder_file: Option<&Path>,
-    connection: &Rc<AcpConnection>,
-    directory: &Path,
-    meta: Option<schema::Meta>,
-    presets: PresetChoices,
-) -> impl Future<Output = Result<OpenedSession>> + use<> {
-    let response = request_session(
-        connection,
-        AGENT_METHOD_NAMES.session_new,
-        serde_json::to_value(schema::NewSessionRequest::new(directory).meta(meta)).map(|params| {
-            working_folder::ask_for_shell_folder(
-                retry::ask_for_retries(harness, params),
-                shell_folder_file,
-            )
-        }),
-        presets,
-    );
-    async move {
-        let (raw, granted_presets) = response.await?;
-        let session: schema::NewSessionResponse =
-            serde_json::from_value(raw.clone()).context("reading the session/new response")?;
-        Ok(OpenedSession {
-            id: session.session_id,
-            config_options: session.config_options,
-            modes: session.modes,
-            raw,
-            granted_presets,
-        })
-    }
-}
-
-/// `session/load`, which replays the session, or else `session/resume`. An agent that offers
-/// neither, as Kiro without a login, gets the first.
-fn request_stored_session(
-    harness: Harness,
-    shell_folder_file: Option<&Path>,
-    connection: &Rc<AcpConnection>,
-    features: &AgentFeatures,
-    session: &PastSession,
-    presets: PresetChoices,
-) -> impl Future<Output = Result<OpenedSession>> + use<> {
-    let id = schema::SessionId::new(session.id.to_string());
-    let (method, params) = if features.load || !features.resume {
-        (
-            AGENT_METHOD_NAMES.session_load,
-            serde_json::to_value(schema::LoadSessionRequest::new(
-                id.clone(),
-                session.cwd.clone(),
-            )),
-        )
-    } else {
-        (
-            AGENT_METHOD_NAMES.session_resume,
-            serde_json::to_value(schema::ResumeSessionRequest::new(
-                id.clone(),
-                session.cwd.clone(),
-            )),
-        )
-    };
-    let params = params.map(|params| {
-        working_folder::ask_for_shell_folder(
-            retry::ask_for_retries(harness, params),
-            shell_folder_file,
-        )
-    });
-    let response = request_session(connection, method, params, presets);
-    async move {
-        let (raw, granted_presets) = response.await?;
-        let config_options = raw
-            .get("configOptions")
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()
-            .context("reading the session's options")?;
-        let modes = raw
-            .get("modes")
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()
-            .context("reading the session's modes")?;
-        Ok(OpenedSession {
-            id,
-            config_options,
-            modes,
-            raw,
-            granted_presets,
-        })
-    }
-}
-
-/// `session/delete`. A session the agent no longer has is as good as deleted.
-pub(super) fn request_delete(
-    connection: &AcpConnection,
-    session_id: &str,
-) -> impl Future<Output = Result<()>> + use<> {
-    let response = connection.request::<_, Value>(
-        AGENT_METHOD_NAMES.session_delete,
-        schema::DeleteSessionRequest::new(session_id.to_string()),
-    );
-    async move {
-        match response.await {
-            Ok(_) => Ok(()),
-            Err(error) if acp::is_resource_not_found(&error) => Ok(()),
-            Err(error) => Err(error),
-        }
-    }
-}
 
 /// The session methods an agent offers beyond the basic ones.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -310,49 +174,6 @@ impl AgentFeatures {
                 })
                 .collect(),
         }
-    }
-}
-
-/// The command line a terminal sign-in runs. claude-agent-acp names its own
-/// program in `_meta["terminal-auth"]`; otherwise only the arguments are
-/// known, which go to the agent's program.
-fn terminal_command(method: &schema::AuthMethodTerminal) -> String {
-    let named = method
-        .meta
-        .as_ref()
-        .and_then(|meta| meta.get("terminal-auth"))
-        .and_then(|terminal| {
-            let command = terminal.get("command")?.as_str()?;
-            let arguments = terminal
-                .get("args")?
-                .as_array()?
-                .iter()
-                .map(|argument| argument.as_str().map(str::to_string))
-                .collect::<Option<Vec<_>>>()?;
-            Some(
-                std::iter::once(command.to_string())
-                    .chain(arguments)
-                    .collect::<Vec<_>>(),
-            )
-        });
-    named
-        .unwrap_or_else(|| method.args.clone())
-        .iter()
-        .map(|part| shell_quote(&crate::adapter_install::lasting_path(part)))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// `part` as a POSIX shell reads it back.
-pub(crate) fn shell_quote(part: &str) -> String {
-    let plain = !part.is_empty()
-        && part
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || "_-./=:@%+,".contains(character));
-    if plain {
-        part.to_string()
-    } else {
-        format!("'{}'", part.replace('\'', r"'\''"))
     }
 }
 
@@ -957,6 +778,7 @@ impl AgentThread {
         let is_restored = is_first && self.restored_session.is_some();
         let sets_approval = !is_restored && !keeps_approval && (is_first || !kept.is_empty());
         let startup_model = self.startup_model.clone().filter(|_| is_first);
+        let start_model_pending = self.startup_model.is_some();
         let startup_effort = self.startup_effort.clone().filter(|_| is_first);
         let startup_mode = self.startup_mode.clone().filter(|_| is_first);
         // The first message must not reach an agent that is not in the mode picked for it. omp
@@ -975,6 +797,8 @@ impl AgentThread {
             is_first && options_to_come && (lacks_kept || lacks_approval && holds_for_mode);
         let holds_for_mode = Rc::new(Cell::new(holds_for_mode));
         let mode_is_missing = holds_for_mode.clone();
+        let holds_for_model = Rc::new(Cell::new(startup_model.is_some()));
+        let model_is_missing = holds_for_model.clone();
         // Kiro takes a model before it has loaded the list, and says nothing
         // when it turns out not to have it.
         let (early_model, startup_model) = if options_to_come {
@@ -991,6 +815,7 @@ impl AgentThread {
         if options_to_come {
             self.wait_for_kiro_models(early_model.clone(), cx);
         }
+        let early_chosen = early_model.clone();
         let early_change = early_model.and_then(|model| {
             self.option_request(OptionSource::ConfigOption, "model".into(), model)
         });
@@ -1000,6 +825,7 @@ impl AgentThread {
             .is_some()
             .then(|| SharedString::from(super::kiro::AUTOPILOT_OPTION));
         let options_at_start = arrival.is_some().then(|| self.options.clone());
+        let early_model_failed = Rc::new(Cell::new(false));
         cx.spawn(async move |this, cx| {
             let (done, finished) = oneshot::channel();
             let options_when_released = Rc::new(RefCell::new(options_at_start));
@@ -1010,21 +836,41 @@ impl AgentThread {
                 let is_late = arrival.is_some();
                 if let Some(change) = early_change {
                     let result = change.await;
+                    let failed = result.is_err();
                     set_up_this
                         .update(cx, |this, cx| {
                             if this.session_id != session_id {
                                 return;
                             }
                             match result {
-                                Ok(Some(options)) => this.replace_config_options(&options),
+                                Ok(Some(options)) => {
+                                    this.replace_config_options(&options);
+                                    if this.startup_model.as_deref() == early_chosen.as_deref() {
+                                        this.startup_model = None;
+                                    }
+                                }
                                 Ok(None) => {}
                                 Err(error) => {
-                                    this.push_notice(format!("choosing the model: {error:#}"), true)
+                                    this.push_notice(
+                                        format!("choosing the model: {error:#}"),
+                                        true,
+                                    );
+                                    if this.loading.is_some()
+                                        && this.startup_model.as_deref() == early_chosen.as_deref()
+                                    {
+                                        this.fail(model_not_set_text(this).into(), cx);
+                                    } else if this.loading.is_some() && this.startup_model.is_some()
+                                    {
+                                        early_model_failed.set(true);
+                                    }
                                 }
                             }
                             cx.notify();
                         })
                         .ok();
+                    if !failed {
+                        model_is_missing.set(false);
+                    }
                 }
                 if let Some((arrival, _observation)) = arrival {
                     if !holds_for_options
@@ -1052,6 +898,16 @@ impl AgentThread {
                         })
                 };
                 let result: anyhow::Result<()> = async {
+                    if early_model_failed.get()
+                        && !Self::wait_for_picked_model(&set_up_this, &session_id, cx).await
+                    {
+                        set_up_this.update(cx, |this, cx| {
+                            if this.session_id == session_id && this.loading.is_some() {
+                                this.fail(model_not_set_text(this).into(), cx);
+                            }
+                        })?;
+                        model_is_missing.set(false);
+                    }
                     if let Some(model) = startup_model {
                         let change = set_up_this.update(cx, |this, cx| {
                             if this.session_id != session_id {
@@ -1059,8 +915,52 @@ impl AgentThread {
                             }
                             this.model_request(&model, cx)
                         })?;
-                        if let Some(change) = change {
-                            change.await;
+                        match change {
+                            Some(change) => {
+                                if change.await {
+                                    model_is_missing.set(false);
+                                    set_up_this.update(cx, |this, _cx| {
+                                        if this.session_id == session_id
+                                            && this.startup_model.as_deref() == Some(model.as_ref())
+                                        {
+                                            this.startup_model = None;
+                                        }
+                                    })?;
+                                } else {
+                                    let current = set_up_this.update(cx, |this, _cx| {
+                                        (this.session_id == session_id)
+                                            .then(|| this.startup_model.clone())
+                                            .flatten()
+                                    })?;
+                                    if current.as_deref() == Some(model.as_ref()) {
+                                        set_up_this.update(cx, |this, cx| {
+                                            this.fail_if_start_model_unapplied(cx, &session_id);
+                                        })?;
+                                    } else if current.is_some()
+                                        && !Self::wait_for_picked_model(
+                                            &set_up_this,
+                                            &session_id,
+                                            cx,
+                                        )
+                                        .await
+                                    {
+                                        set_up_this.update(cx, |this, cx| {
+                                            this.fail_if_start_model_unapplied(cx, &session_id);
+                                        })?;
+                                    }
+                                    model_is_missing.set(false);
+                                }
+                            }
+                            None => {
+                                model_is_missing.set(false);
+                                set_up_this.update(cx, |this, _cx| {
+                                    if this.session_id == session_id
+                                        && this.startup_model.as_deref() == Some(model.as_ref())
+                                    {
+                                        this.startup_model = None;
+                                    }
+                                })?;
+                            }
                         }
                     }
                     if let Some(effort) = startup_effort {
@@ -1075,6 +975,9 @@ impl AgentThread {
                         }
                     }
                     for choice in kept {
+                        if start_model_pending && choice.category == OptionCategory::Model {
+                            continue;
+                        }
                         let change = set_up_this.update(cx, |this, cx| {
                             if !may_choose(this, Some(&choice.option_id)) {
                                 return None;
@@ -1142,6 +1045,13 @@ impl AgentThread {
                         this.fail(MODE_NOT_SET.into(), cx);
                         return;
                     }
+                    if holds_for_model.get()
+                        && this.startup_model.is_some()
+                        && this.loading.is_some()
+                    {
+                        this.fail(model_not_set_text(this).into(), cx);
+                        return;
+                    }
                     options_when_released
                         .borrow_mut()
                         .get_or_insert_with(|| this.options.clone());
@@ -1153,6 +1063,59 @@ impl AgentThread {
                 .ok();
             }
         })
+    }
+
+    fn fail_if_start_model_unapplied(
+        &mut self,
+        cx: &mut Context<Self>,
+        session_id: &Option<schema::SessionId>,
+    ) {
+        if self.session_id == *session_id && self.loading.is_some() {
+            self.fail(model_not_set_text(self).into(), cx);
+        }
+    }
+
+    async fn wait_for_picked_model(
+        this: &WeakEntity<AgentThread>,
+        session_id: &Option<schema::SessionId>,
+        cx: &mut AsyncApp,
+    ) -> bool {
+        loop {
+            let (arrived, arrival) = oneshot::channel();
+            let mut arrived = Some(arrived);
+            let observation = this.update(cx, |_this, cx| {
+                cx.observe_self(move |_, _| {
+                    if let Some(arrived) = arrived.take()
+                        && arrived.send(()).is_err()
+                    {}
+                })
+            });
+            if observation.is_err() {
+                return false;
+            }
+            let decided = this.update(cx, |this, _cx| {
+                if this.session_id != *session_id || this.loading.is_none() {
+                    return Some(true);
+                }
+                match &this.startup_model {
+                    None => Some(true),
+                    Some(wanted) => {
+                        let pending = this.pending_choices.iter().any(|choice| {
+                            choice.value == *wanted && this.is_model_option(&choice.option_id)
+                        });
+                        (!pending).then_some(false)
+                    }
+                }
+            });
+            match decided {
+                Ok(Some(taken)) => return taken,
+                Ok(None) => {}
+                Err(_) => return false,
+            }
+            if arrival.await.is_err() {
+                return false;
+            }
+        }
     }
 
     fn options_are_to_come(&self) -> bool {
@@ -1205,6 +1168,22 @@ impl AgentThread {
 
     pub fn chosen_options(&self) -> Vec<ChosenOption> {
         self.chosen(|_| true)
+    }
+
+    pub(crate) fn unapplied_model(&self) -> Option<SharedString> {
+        self.startup_model.clone()
+    }
+
+    pub(crate) fn restoring_options(&self) -> bool {
+        matches!(self.loading, Some(Loading::Restored)) && !self.reattaching
+    }
+
+    pub(crate) fn shown_options(&self) -> &[ThreadOption] {
+        if self.reattaching {
+            self.waking_options.as_deref().unwrap_or(&self.options)
+        } else {
+            &self.options
+        }
     }
 
     /// How the session asks for approval, for one that takes its place.
@@ -1456,6 +1435,7 @@ impl AgentThread {
             title: (self.title != UNTITLED).then(|| self.title.clone()),
             updated_at: None,
         });
+        self.waking_options = (!self.options.is_empty()).then(|| self.options.clone());
         let chosen = self.chosen_options();
         self.restore_options(chosen);
         self.loading = Some(Loading::Restored);
@@ -1832,23 +1812,6 @@ impl AgentThread {
             kiro.restore_session(snapshot);
         }
     }
-}
-
-/// Starts the reason a sign-in failed, so its buttons stay to try again.
-const SIGN_IN_FAILED: &str = "Sign-in failed";
-
-/// ACP's `auth_required` error, or the words agents use for it.
-pub(crate) fn is_auth_error(reason: &str) -> bool {
-    if reason.starts_with(SIGN_IN_FAILED) {
-        return true;
-    }
-    let reason = reason.to_ascii_lowercase();
-    reason.contains("auth_required")
-        || reason.contains("authentication required")
-        || reason.contains("not logged in")
-        // omp without an account, which it reports as an internal error.
-        || reason.contains("use /login, set an api key")
-        || reason.contains("(-32000)") && reason.contains("auth")
 }
 
 #[cfg(test)]

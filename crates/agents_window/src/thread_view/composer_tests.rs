@@ -45,10 +45,13 @@ mod link_menu_tests;
 mod omp_task_approval_tests;
 mod option_names;
 mod rejected_omp_command;
+mod session_open_tests;
 mod single_step_names_tests;
 mod steps_tests;
 mod strip_tests;
 mod subagent_tests;
+mod tool_entries;
+use tool_entries::tool_entry;
 mod typing_tests;
 mod view_tests;
 use code_blocks_tests::suggested;
@@ -1343,30 +1346,6 @@ fn scroll_wheel(
         touch_phase: gpui::TouchPhase::Moved,
     });
     cx.run_until_parked();
-}
-
-fn tool_entry(
-    id: &str,
-    title: &str,
-    kind: ToolKind,
-    status: ToolCallStatus,
-    tool_name: Option<&str>,
-    raw_input: Option<Value>,
-    raw_output: Option<Value>,
-) -> ToolEntry {
-    ToolEntry {
-        id: id.to_string().into(),
-        title: title.to_string().into(),
-        kind,
-        status,
-        paths: Vec::new(),
-        diffs: Vec::new(),
-        output: None,
-        raw_output,
-        raw_input,
-        tool_name: tool_name.map(|name| name.to_string().into()),
-        ..crate::tests::simple_tool()
-    }
 }
 
 fn push_entries(view: &Entity<ThreadView>, cx: &mut VisualTestContext, entries: Vec<ThreadEntry>) {

@@ -10,6 +10,8 @@ use parking_lot::Mutex;
 use serde_json::json;
 
 mod notices;
+mod session_start_tests;
+use session_start_tests::options_with_thinking;
 
 fn config_options(model: &str) -> Value {
     json!([
@@ -1472,23 +1474,6 @@ fn a_session_without_usable_legacy_models_has_none() {
     );
 }
 
-/// Config options where each model brings its own thinking levels, as
-/// Claude Code's and Codex's do.
-fn options_with_thinking(model: &str) -> Value {
-    let levels = if model == "opus" {
-        json!([{"value": "low", "name": "Low"}, {"value": "max", "name": "Max"}])
-    } else {
-        json!([{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}])
-    };
-    json!([
-        {"id": "model", "name": "Model", "category": "model", "type": "select",
-            "currentValue": model, "options": [
-                {"value": "sonnet", "name": "Sonnet"}, {"value": "opus", "name": "Opus"}]},
-        {"id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
-            "currentValue": "low", "options": levels},
-    ])
-}
-
 #[gpui::test]
 async fn the_start_model_brings_its_own_thinking_levels(cx: &mut TestAppContext) {
     let launcher = scripted_agent(
@@ -1561,6 +1546,19 @@ async fn a_start_model_the_agent_turns_down_is_undone(cx: &mut TestAppContext) {
                 .map(|model| model.current.clone()),
             Some("sonnet".into())
         );
+        assert_eq!(
+            thread.status,
+            ThreadStatus::Failed("The model could not be set, so the message was not sent.".into())
+        );
+        assert_eq!(
+            thread
+                .unanswered_messages()
+                .iter()
+                .map(|message| message.text.to_string())
+                .collect::<Vec<_>>(),
+            ["hi"],
+            "the message is kept"
+        );
         assert!(
             summary(thread)
                 .iter()
@@ -1569,10 +1567,9 @@ async fn a_start_model_the_agent_turns_down_is_undone(cx: &mut TestAppContext) {
                     && line.ends_with("(error: true)"))
         );
     });
-    assert_eq!(
-        requests(&launcher, "session/prompt").len(),
-        1,
-        "the prompt still runs"
+    assert!(
+        requests(&launcher, "session/prompt").is_empty(),
+        "the prompt is not sent to the model the session is on"
     );
     thread.read_with(cx, |thread, _| {
         assert_eq!(

@@ -63,6 +63,7 @@ pub mod sessions;
 mod steering;
 mod streaming_text;
 mod text_search;
+mod tool_text;
 mod transcript;
 pub(crate) mod transcript_tail;
 pub(crate) mod working_folder;
@@ -92,6 +93,7 @@ pub(crate) use printed_text::printed;
 use sessions::{AgentFeatures, PastSession};
 use streaming_text::StreamingText;
 use text_search::{as_claude_shows, only_place};
+use tool_text::{images_of, line_of, output_of};
 use transcript::{MIN_ESTIMATED_TOKENS, MIN_GENERATING, Transcript};
 use transcript_tail::TranscriptTail;
 
@@ -1644,6 +1646,7 @@ pub struct AgentThread {
     stored_tail: Option<Rc<[ThreadEntry]>>,
     /// The model the stored session ran, to show until the agent tells its options.
     stored_model: Option<ThreadOption>,
+    waking_options: Option<Vec<ThreadOption>>,
     pub plan: Vec<PlanItem>,
     pub options: Vec<ThreadOption>,
     /// The commands the agent offers, its own and those it lists through an
@@ -1913,6 +1916,7 @@ impl AgentThread {
             entries: Transcript::default(),
             stored_tail: None,
             stored_model: None,
+            waking_options: None,
             plan: Vec::new(),
             options: Vec::new(),
             commands: Vec::new(),
@@ -2956,12 +2960,22 @@ impl AgentThread {
             .is_some_and(|option| option.id == option_id)
         {
             self.startup_mode = None;
+        } else if self.is_model_option(&option_id) {
+            if self.loading.is_some() || matches!(self.status, ThreadStatus::Failed(_)) {
+                self.startup_model = Some(value.clone());
+            } else {
+                self.startup_model = None;
+            }
         }
         if let Some(change) = self.change_option(option_id, value.clone(), None, cx) {
             change.detach();
             self.auto_approve(cx);
             self.note_later_approval_mode();
             return;
+        }
+        if self.is_model_option(option_id) && self.startup_model.as_deref() == Some(value.as_ref())
+        {
+            self.startup_model = None;
         }
         if !self.is_model_option(option_id) {
             return;
@@ -3168,6 +3182,12 @@ impl AgentThread {
                 }
                 self.push_notice(format!("{error:#}"), true);
             }
+        }
+        if succeeded
+            && self.is_model_option(&choice.option_id)
+            && self.startup_model.as_deref() == Some(choice.value.as_ref())
+        {
+            self.startup_model = None;
         }
         cx.notify();
         succeeded
@@ -3405,9 +3425,10 @@ impl AgentThread {
 
     /// The model to show while the agent has not told its options yet.
     pub(crate) fn stored_model(&self) -> Option<&ThreadOption> {
-        self.stored_model
-            .as_ref()
-            .filter(|_| self.options.is_empty() && self.status == ThreadStatus::Starting)
+        self.stored_model.as_ref().filter(|_| {
+            self.restoring_options()
+                || self.options.is_empty() && self.status == ThreadStatus::Starting
+        })
     }
 
     pub(crate) fn stored_tail(&self) -> Option<&Rc<[ThreadEntry]>> {
@@ -4812,34 +4833,6 @@ pub(crate) fn without_code_fence(text: &str) -> &str {
         .split_once('\n')
         .and_then(|(_, rest)| rest.rsplit_once('\n').or(Some(("", rest))))
         .map_or(text, |(content, _)| content)
-}
-
-fn output_of(content: &[ToolCallContent]) -> Option<SharedString> {
-    let text = content
-        .iter()
-        .filter_map(|content| match content {
-            ToolCallContent::Content(content) => text_of(&content.content),
-            _ => None,
-        })
-        .map(|text| without_code_fence(&text).to_string())
-        .collect::<Vec<_>>()
-        .join("\n");
-    (!text.trim().is_empty()).then(|| text.into())
-}
-
-fn images_of(content: &[ToolCallContent], known: &[AgentImage]) -> Vec<AgentImage> {
-    content
-        .iter()
-        .filter_map(|content| match content {
-            ToolCallContent::Content(content) => AgentImage::of(&content.content, known),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The line to open a tool's file at. It is only used for a tool that is about one file.
-fn line_of(locations: &[schema::ToolCallLocation]) -> Option<u32> {
-    locations.iter().find_map(|location| location.line)
 }
 
 #[cfg(test)]
