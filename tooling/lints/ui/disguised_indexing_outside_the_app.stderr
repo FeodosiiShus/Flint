@@ -1,0 +1,44 @@
+error: this panics when the element is missing, like indexing does
+  --> $DIR/disguised_indexing_outside_the_app.rs:14:5
+   |
+LL |     items.first().expect("not empty");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
+   = note: `-D disguised-indexing` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(disguised_indexing)]`
+
+error: this panics when the element is missing, like indexing does
+  --> $DIR/disguised_indexing_outside_the_app.rs:19:5
+   |
+LL |     items.first().expect("not empty");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
+
+error: this panics when the element is missing, like indexing does
+  --> $DIR/disguised_indexing_outside_the_app.rs:24:5
+   |
+LL |     items.first().expect("not empty");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
+
+error: this panics when the element is missing, like indexing does
+  --> $DIR/disguised_indexing_outside_the_app.rs:29:5
+   |
+LL |     items.first().expect("not empty");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
+
+error: this panics when the element is missing, like indexing does
+  --> $DIR/disguised_indexing_outside_the_app.rs:35:5
+   |
+LL |     items.first().expect("not empty");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
+
+error: aborting due to 5 previous errors
+

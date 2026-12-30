@@ -11,29 +11,33 @@ LL |     text.get(1..3).expect("ascii");
 error: this panics when the element is missing, like indexing does
   --> $DIR/disguised_indexing.rs:76:5
    |
-LL |     owned.get(range.clone()).expect("computed from the same text");
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = help: handle the missing text with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or use `char_indices`, `strip_prefix` or `split_once` instead of cutting at a computed index
-
-error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:77:5
-   |
-LL |     shared.get(range.clone()).expect("computed from the same text");
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = help: handle the missing text with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or use `char_indices`, `strip_prefix` or `split_once` instead of cutting at a computed index
-
-error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:78:5
-   |
-LL |     arc.get(range).unwrap();
-   |     ^^^^^^^^^^^^^^^^^^^^^^^
+LL | /     owned
+LL | |         .get(range.clone())
+LL | |         .expect("computed from the same text");
+   | |______________________________________________^
    |
    = help: handle the missing text with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or use `char_indices`, `strip_prefix` or `split_once` instead of cutting at a computed index
 
 error: this panics when the element is missing, like indexing does
   --> $DIR/disguised_indexing.rs:79:5
+   |
+LL | /     shared
+LL | |         .get(range.clone())
+LL | |         .expect("computed from the same text");
+   | |______________________________________________^
+   |
+   = help: handle the missing text with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or use `char_indices`, `strip_prefix` or `split_once` instead of cutting at a computed index
+
+error: this panics when the element is missing, like indexing does
+  --> $DIR/disguised_indexing.rs:82:5
+   |
+LL |     arc.get(range).expect("computed from the same text");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: handle the missing text with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or use `char_indices`, `strip_prefix` or `split_once` instead of cutting at a computed index
+
+error: this panics when the element is missing, like indexing does
+  --> $DIR/disguised_indexing.rs:83:5
    |
 LL |     text.split_at_checked(3).expect("ascii");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -41,7 +45,7 @@ LL |     text.split_at_checked(3).expect("ascii");
    = help: handle the missing text with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or use `char_indices`, `strip_prefix` or `split_once` instead of cutting at a computed index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:80:5
+  --> $DIR/disguised_indexing.rs:84:5
    |
 LL |     text.as_bytes().first().expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -49,7 +53,7 @@ LL |     text.as_bytes().first().expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:84:5
+  --> $DIR/disguised_indexing.rs:88:5
    |
 LL |     items.get(index).expect("in bounds");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -57,7 +61,7 @@ LL |     items.get(index).expect("in bounds");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:85:5
+  --> $DIR/disguised_indexing.rs:89:5
    |
 LL |     items.get(1..index).expect("in bounds");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -65,7 +69,7 @@ LL |     items.get(1..index).expect("in bounds");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:86:5
+  --> $DIR/disguised_indexing.rs:90:5
    |
 LL |     items.first().expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -73,7 +77,7 @@ LL |     items.first().expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:87:5
+  --> $DIR/disguised_indexing.rs:91:5
    |
 LL |     items.last().expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -81,7 +85,7 @@ LL |     items.last().expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:88:5
+  --> $DIR/disguised_indexing.rs:92:5
    |
 LL |     items.split_first().expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -89,7 +93,7 @@ LL |     items.split_first().expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:89:5
+  --> $DIR/disguised_indexing.rs:93:5
    |
 LL |     items.split_last().expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -97,7 +101,7 @@ LL |     items.split_last().expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:90:5
+  --> $DIR/disguised_indexing.rs:94:5
    |
 LL |     items.split_at_checked(index).expect("in bounds");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -105,7 +109,7 @@ LL |     items.split_at_checked(index).expect("in bounds");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:91:6
+  --> $DIR/disguised_indexing.rs:95:6
    |
 LL |     *items.get_mut(index).expect("in bounds") = 1;
    |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -113,7 +117,7 @@ LL |     *items.get_mut(index).expect("in bounds") = 1;
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:92:6
+  --> $DIR/disguised_indexing.rs:96:6
    |
 LL |     *items.first_mut().expect("not empty") = 1;
    |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -121,7 +125,7 @@ LL |     *items.first_mut().expect("not empty") = 1;
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:93:6
+  --> $DIR/disguised_indexing.rs:97:6
    |
 LL |     *items.last_mut().expect("not empty") = 1;
    |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -129,7 +133,7 @@ LL |     *items.last_mut().expect("not empty") = 1;
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:94:6
+  --> $DIR/disguised_indexing.rs:98:6
    |
 LL |     *items.split_first_mut().expect("not empty").0 = 1;
    |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -137,7 +141,7 @@ LL |     *items.split_first_mut().expect("not empty").0 = 1;
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:95:6
+  --> $DIR/disguised_indexing.rs:99:6
    |
 LL |     *items.split_last_mut().expect("not empty").0 = 1;
    |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -145,7 +149,7 @@ LL |     *items.split_last_mut().expect("not empty").0 = 1;
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:96:5
+  --> $DIR/disguised_indexing.rs:100:5
    |
 LL |     items.split_at_mut_checked(index).expect("in bounds");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -153,15 +157,17 @@ LL |     items.split_at_mut_checked(index).expect("in bounds");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:97:5
+  --> $DIR/disguised_indexing.rs:101:5
    |
-LL |     items.get_disjoint_mut([0, index]).expect("different and in bounds");
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL | /     items
+LL | |         .get_disjoint_mut([0, index])
+LL | |         .expect("different and in bounds");
+   | |__________________________________________^
    |
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:98:5
+  --> $DIR/disguised_indexing.rs:104:5
    |
 LL |     items.first_chunk::<2>().expect("two items");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -169,7 +175,7 @@ LL |     items.first_chunk::<2>().expect("two items");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:99:5
+  --> $DIR/disguised_indexing.rs:105:5
    |
 LL |     array.get(index).expect("in bounds");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -177,7 +183,7 @@ LL |     array.get(index).expect("in bounds");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:113:5
+  --> $DIR/disguised_indexing.rs:119:5
    |
 LL |     list.get(0).expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -185,7 +191,7 @@ LL |     list.get(0).expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:114:5
+  --> $DIR/disguised_indexing.rs:120:5
    |
 LL |     queue.get(0).expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -193,7 +199,7 @@ LL |     queue.get(0).expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:115:5
+  --> $DIR/disguised_indexing.rs:121:5
    |
 LL |     queue.front().expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -201,7 +207,7 @@ LL |     queue.front().expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:116:5
+  --> $DIR/disguised_indexing.rs:122:5
    |
 LL |     queue.back().expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -209,7 +215,7 @@ LL |     queue.back().expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:117:6
+  --> $DIR/disguised_indexing.rs:123:6
    |
 LL |     *queue.front_mut().expect("not empty") = 1;
    |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -217,7 +223,7 @@ LL |     *queue.front_mut().expect("not empty") = 1;
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:118:6
+  --> $DIR/disguised_indexing.rs:124:6
    |
 LL |     *queue.back_mut().expect("not empty") = 1;
    |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -225,7 +231,7 @@ LL |     *queue.back_mut().expect("not empty") = 1;
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:119:5
+  --> $DIR/disguised_indexing.rs:125:5
    |
 LL |     hash_map.get(key).expect("inserted before");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -233,7 +239,7 @@ LL |     hash_map.get(key).expect("inserted before");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:120:5
+  --> $DIR/disguised_indexing.rs:126:5
    |
 LL |     hash_map.get_key_value(key).expect("inserted before");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -241,7 +247,7 @@ LL |     hash_map.get_key_value(key).expect("inserted before");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:121:6
+  --> $DIR/disguised_indexing.rs:127:6
    |
 LL |     *hash_map.get_mut(key).expect("inserted before") = 1;
    |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -249,7 +255,7 @@ LL |     *hash_map.get_mut(key).expect("inserted before") = 1;
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:122:5
+  --> $DIR/disguised_indexing.rs:128:5
    |
 LL |     btree_map.get(key).expect("inserted before");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -257,7 +263,7 @@ LL |     btree_map.get(key).expect("inserted before");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:123:5
+  --> $DIR/disguised_indexing.rs:129:5
    |
 LL |     btree_map.first_key_value().expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -265,7 +271,7 @@ LL |     btree_map.first_key_value().expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:124:5
+  --> $DIR/disguised_indexing.rs:130:5
    |
 LL |     btree_map.last_key_value().expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -273,7 +279,7 @@ LL |     btree_map.last_key_value().expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:125:5
+  --> $DIR/disguised_indexing.rs:131:5
    |
 LL |     hash_set.get(key).expect("inserted before");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -281,7 +287,7 @@ LL |     hash_set.get(key).expect("inserted before");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:126:5
+  --> $DIR/disguised_indexing.rs:132:5
    |
 LL |     btree_set.first().expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -289,7 +295,7 @@ LL |     btree_set.first().expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:127:5
+  --> $DIR/disguised_indexing.rs:133:5
    |
 LL |     linked.front().expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -297,7 +303,7 @@ LL |     linked.front().expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:128:5
+  --> $DIR/disguised_indexing.rs:134:5
    |
 LL |     table.get(0).expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -305,7 +311,7 @@ LL |     table.get(0).expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:129:5
+  --> $DIR/disguised_indexing.rs:135:5
    |
 LL |     table.get_index(0).expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -313,7 +319,7 @@ LL |     table.get_index(0).expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:135:5
+  --> $DIR/disguised_indexing.rs:141:5
    |
 LL |     items.get(0).unwrap_or_else(|| panic!("empty"));
    |     ^^^^^^^^^^^^                   ^^^^^^^^^^^^^^^
@@ -321,7 +327,7 @@ LL |     items.get(0).unwrap_or_else(|| panic!("empty"));
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:136:5
+  --> $DIR/disguised_indexing.rs:142:5
    |
 LL |     items.get(0).unwrap_or_else(|| {
    |     ^^^^^^^^^^^^
@@ -332,23 +338,27 @@ LL |         unreachable!("empty")
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:140:5
+  --> $DIR/disguised_indexing.rs:146:5
    |
-LL |     items.get(0).map_or_else(|| todo!(), |item| *item);
-   |     ^^^^^^^^^^^^                ^^^^^^^
-   |
-   = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
-
-error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:141:5
-   |
-LL |     items.get(0).ok_or("empty").unwrap_or_else(|error| panic!("{error}"));
-   |     ^^^^^^^^^^^^                                       ^^^^^^^^^^^^^^^^^
+LL |     items.get(0).map_or_else(|| unimplemented!(), |item| *item);
+   |     ^^^^^^^^^^^^                ^^^^^^^^^^^^^^^^
    |
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:145:23
+  --> $DIR/disguised_indexing.rs:147:5
+   |
+LL | /     items
+LL | |         .get(0)
+   | |_______________^
+LL |           .ok_or("empty")
+LL |           .unwrap_or_else(|error| panic!("{error}"));
+   |                                   ^^^^^^^^^^^^^^^^^
+   |
+   = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
+
+error: this panics when the element is missing, like indexing does
+  --> $DIR/disguised_indexing.rs:154:23
    |
 LL |     let Some(first) = items.first() else {
    |                       ^^^^^^^^^^^^^
@@ -358,15 +368,17 @@ LL |         panic!("empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:148:24
+  --> $DIR/disguised_indexing.rs:157:24
    |
-LL |     let Some(second) = items.get(1) else { unreachable!() };
-   |                        ^^^^^^^^^^^^        ^^^^^^^^^^^^^^
+LL |     let Some(second) = items.get(1) else {
+   |                        ^^^^^^^^^^^^
+LL |         unreachable!()
+   |         ^^^^^^^^^^^^^^
    |
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:149:23
+  --> $DIR/disguised_indexing.rs:160:23
    |
 LL |     let Some(third) = items.get(2) else {
    |                       ^^^^^^^^^^^^
@@ -377,7 +389,7 @@ LL |         unimplemented!("three items")
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:153:21
+  --> $DIR/disguised_indexing.rs:164:21
    |
 LL |     let Ok(start) = text.get(..3).ok_or("too short") else {
    |                     ^^^^^^^^^^^^^
@@ -387,7 +399,7 @@ LL |         assert!(false, "too short");
    = help: handle the missing text with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or use `char_indices`, `strip_prefix` or `split_once` instead of cutting at a computed index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:157:40
+  --> $DIR/disguised_indexing.rs:168:40
    |
 LL |     let (Some(first), Some(second)) = (items.first(), items.get(1)) else {
    |                                        ^^^^^^^^^^^^^
@@ -397,7 +409,7 @@ LL |         panic!("fewer than two items");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:163:11
+  --> $DIR/disguised_indexing.rs:174:11
    |
 LL |     match text.get(..2) {
    |           ^^^^^^^^^^^^^
@@ -408,7 +420,7 @@ LL |         _ => unreachable!("only these two"),
    = help: handle the missing text with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or use `char_indices`, `strip_prefix` or `split_once` instead of cutting at a computed index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:173:11
+  --> $DIR/disguised_indexing.rs:184:11
    |
 LL |     match items.get(0) {
    |           ^^^^^^^^^^^^
@@ -419,7 +431,7 @@ LL |         None => panic!("empty"),
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:180:38
+  --> $DIR/disguised_indexing.rs:191:38
    |
 LL |     let first = if let Some(first) = items.first() {
    |                                      ^^^^^^^^^^^^^
@@ -430,7 +442,7 @@ LL |         panic!("empty")
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:185:40
+  --> $DIR/disguised_indexing.rs:196:40
    |
 LL |     let second = if let Some(second) = items.get(1) {
    |                                        ^^^^^^^^^^^^
@@ -441,17 +453,17 @@ LL |         None.expect("only one item")
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:190:8
+  --> $DIR/disguised_indexing.rs:201:8
    |
 LL |     if items.get(2).is_none() {
    |        ^^^^^^^^^^^^
-LL |         todo!("only two items");
-   |         ^^^^^^^^^^^^^^^^^^^^^^^
+LL |         panic!("only two items");
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:193:8
+  --> $DIR/disguised_indexing.rs:204:8
    |
 LL |     if items.get(3).is_some() && strict {
    |        ^^^^^^^^^^^^
@@ -462,7 +474,7 @@ LL |         unreachable!();
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:205:5
+  --> $DIR/disguised_indexing.rs:216:5
    |
 LL |     numbers.first().copied().expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -470,7 +482,7 @@ LL |     numbers.first().copied().expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:206:5
+  --> $DIR/disguised_indexing.rs:217:5
    |
 LL |     items.first().cloned().expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -478,7 +490,7 @@ LL |     items.first().cloned().expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:207:5
+  --> $DIR/disguised_indexing.rs:218:5
    |
 LL |     items.first().as_ref().expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -486,7 +498,7 @@ LL |     items.first().as_ref().expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:208:5
+  --> $DIR/disguised_indexing.rs:219:5
    |
 LL |     items.first().map(String::as_str).expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -494,23 +506,30 @@ LL |     items.first().map(String::as_str).expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:209:5
+  --> $DIR/disguised_indexing.rs:220:5
    |
-LL |     items.first().map(|item| item.len()).filter(|length| *length > 0).expect("not empty");
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
-
-error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:210:5
-   |
-LL |     items.first().and_then(|item| item.parse::<u32>().ok()).expect("a number");
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL | /     items
+LL | |         .first()
+LL | |         .map(|item| item.len())
+LL | |         .filter(|length| *length > 0)
+LL | |         .expect("not empty");
+   | |____________________________^
    |
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:211:5
+  --> $DIR/disguised_indexing.rs:225:5
+   |
+LL | /     items
+LL | |         .first()
+LL | |         .and_then(|item| item.parse::<u32>().ok())
+LL | |         .expect("a number");
+   | |___________________________^
+   |
+   = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
+
+error: this panics when the element is missing, like indexing does
+  --> $DIR/disguised_indexing.rs:229:5
    |
 LL |     items.first().ok_or("empty").expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -518,15 +537,19 @@ LL |     items.first().ok_or("empty").expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:212:5
+  --> $DIR/disguised_indexing.rs:230:5
    |
-LL |     items.first().ok_or_else(|| "empty".to_string()).map_err(|error| error.len()).expect("not empty");
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL | /     items
+LL | |         .first()
+LL | |         .ok_or_else(|| "empty".to_string())
+LL | |         .map_err(|error| error.len())
+LL | |         .expect("not empty");
+   | |____________________________^
    |
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:213:5
+  --> $DIR/disguised_indexing.rs:235:5
    |
 LL |     items.first_mut().as_mut().expect("not empty").clear();
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -534,7 +557,7 @@ LL |     items.first_mut().as_mut().expect("not empty").clear();
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:214:5
+  --> $DIR/disguised_indexing.rs:236:5
    |
 LL |     items.first_mut().as_deref_mut().expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -542,15 +565,19 @@ LL |     items.first_mut().as_deref_mut().expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:215:5
+  --> $DIR/disguised_indexing.rs:237:5
    |
-LL |     items.first().map(|item| item).as_deref().expect("not empty");
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL | /     items
+LL | |         .first()
+LL | |         .map(|item| item)
+LL | |         .as_deref()
+LL | |         .expect("not empty");
+   | |____________________________^
    |
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:216:5
+  --> $DIR/disguised_indexing.rs:242:5
    |
 LL |     numbers.first().copied().flatten().expect("a number");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -558,15 +585,18 @@ LL |     numbers.first().copied().flatten().expect("a number");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:217:5
+  --> $DIR/disguised_indexing.rs:243:5
    |
-LL |     maps.iter().next().and_then(|map| map.get(&1)).expect("inserted before");
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL | /     maps.iter()
+LL | |         .next()
+LL | |         .and_then(|map| map.get(&1))
+LL | |         .expect("inserted before");
+   | |__________________________________^
    |
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:218:5
+  --> $DIR/disguised_indexing.rs:247:5
    |
 LL |     items.get(0).zip(items.get(1)).expect("two items");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -574,15 +604,19 @@ LL |     items.get(0).zip(items.get(1)).expect("two items");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:219:5
+  --> $DIR/disguised_indexing.rs:248:5
    |
-LL |     items.iter().find(|item| item.is_empty()).or_else(|| items.first()).expect("not empty");
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL | /     items
+LL | |         .iter()
+LL | |         .find(|item| item.is_empty())
+LL | |         .or_else(|| items.first())
+LL | |         .expect("not empty");
+   | |____________________________^
    |
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:220:5
+  --> $DIR/disguised_indexing.rs:253:5
    |
 LL |     { items.first() }.expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -590,7 +624,7 @@ LL |     { items.first() }.expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:224:17
+  --> $DIR/disguised_indexing.rs:257:17
    |
 LL |     let first = items.first();
    |                 ^^^^^^^^^^^^^
@@ -600,7 +634,7 @@ LL |     first.expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:227:18
+  --> $DIR/disguised_indexing.rs:260:18
    |
 LL |     let second = items.get(1);
    |                  ^^^^^^^^^^^^
@@ -611,7 +645,7 @@ LL |         None => panic!("only one item"),
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:234:17
+  --> $DIR/disguised_indexing.rs:267:17
    |
 LL |     let start = text.get(..3);
    |                 ^^^^^^^^^^^^^
@@ -622,17 +656,18 @@ LL |         panic!("too short");
    = help: handle the missing text with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or use `char_indices`, `strip_prefix` or `split_once` instead of cutting at a computed index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:239:30
+  --> $DIR/disguised_indexing.rs:273:9
    |
-LL |     let edge = if from_end { items.last() } else { items.first() };
-   |                              ^^^^^^^^^^^^
+LL |         items.last()
+   |         ^^^^^^^^^^^^
+...
 LL |     edge.expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: indexing panics when the element is missing
-  --> $DIR/disguised_indexing.rs:253:13
+  --> $DIR/disguised_indexing.rs:290:13
    |
 LL |     let _ = hash_map[key];
    |             ^^^^^^^^^^^^^
@@ -640,7 +675,7 @@ LL |     let _ = hash_map[key];
    = help: use `get` and handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: indexing panics when the element is missing
-  --> $DIR/disguised_indexing.rs:254:13
+  --> $DIR/disguised_indexing.rs:291:13
    |
 LL |     let _ = btree_map[&1];
    |             ^^^^^^^^^^^^^
@@ -648,7 +683,7 @@ LL |     let _ = btree_map[&1];
    = help: use `get` and handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: indexing panics when the element is missing
-  --> $DIR/disguised_indexing.rs:255:14
+  --> $DIR/disguised_indexing.rs:292:14
    |
 LL |     let _ = &queue[0];
    |              ^^^^^^^^
@@ -656,7 +691,7 @@ LL |     let _ = &queue[0];
    = help: use `get` and handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: indexing panics when the element is missing
-  --> $DIR/disguised_indexing.rs:256:5
+  --> $DIR/disguised_indexing.rs:293:5
    |
 LL |     queue[0] = 1;
    |     ^^^^^^^^
@@ -664,7 +699,7 @@ LL |     queue[0] = 1;
    = help: use `get` and handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: indexing panics when the element is missing
-  --> $DIR/disguised_indexing.rs:257:13
+  --> $DIR/disguised_indexing.rs:294:13
    |
 LL |     let _ = table[0];
    |             ^^^^^^^^
@@ -672,7 +707,7 @@ LL |     let _ = table[0];
    = help: use `get` and handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: indexing panics when the element is missing
-  --> $DIR/disguised_indexing.rs:258:5
+  --> $DIR/disguised_indexing.rs:295:5
    |
 LL |     table[0] += 1;
    |     ^^^^^^^^
@@ -680,7 +715,7 @@ LL |     table[0] += 1;
    = help: use `get` and handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: indexing panics when the element is missing
-  --> $DIR/disguised_indexing.rs:259:5
+  --> $DIR/disguised_indexing.rs:296:5
    |
 LL |     value["key"] = Value::Null;
    |     ^^^^^^^^^^^^
@@ -688,7 +723,7 @@ LL |     value["key"] = Value::Null;
    = help: use `get` and handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: indexing panics when the element is missing
-  --> $DIR/disguised_indexing.rs:263:5
+  --> $DIR/disguised_indexing.rs:300:5
    |
 LL |     items.index(0);
    |     ^^^^^^^^^^^^^^
@@ -696,7 +731,7 @@ LL |     items.index(0);
    = help: use `get` and handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: indexing panics when the element is missing
-  --> $DIR/disguised_indexing.rs:264:6
+  --> $DIR/disguised_indexing.rs:301:6
    |
 LL |     *items.index_mut(0) = 1;
    |      ^^^^^^^^^^^^^^^^^^
@@ -704,7 +739,7 @@ LL |     *items.index_mut(0) = 1;
    = help: use `get` and handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: indexing panics when the element is missing
-  --> $DIR/disguised_indexing.rs:265:5
+  --> $DIR/disguised_indexing.rs:302:5
    |
 LL |     Index::index(items, 1..2);
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -712,7 +747,7 @@ LL |     Index::index(items, 1..2);
    = help: use `get` and handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: indexing panics when the element is missing
-  --> $DIR/disguised_indexing.rs:266:5
+  --> $DIR/disguised_indexing.rs:303:5
    |
 LL |     <str as Index<Range<usize>>>::index(text, 1..2);
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -720,7 +755,7 @@ LL |     <str as Index<Range<usize>>>::index(text, 1..2);
    = help: use `get` and handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: `split_at` panics when the index is out of bounds or inside a character
-  --> $DIR/disguised_indexing.rs:270:5
+  --> $DIR/disguised_indexing.rs:307:5
    |
 LL |     text.split_at(1);
    |     ^^^^^^^^^^^^^^^^
@@ -728,7 +763,7 @@ LL |     text.split_at(1);
    = help: use `split_at_checked` and handle the missing text with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or use `char_indices`, `strip_prefix` or `split_once` instead of cutting at a computed index
 
 error: `split_at_mut` panics when the index is out of bounds or inside a character
-  --> $DIR/disguised_indexing.rs:271:5
+  --> $DIR/disguised_indexing.rs:308:5
    |
 LL |     text.split_at_mut(1);
    |     ^^^^^^^^^^^^^^^^^^^^
@@ -736,7 +771,7 @@ LL |     text.split_at_mut(1);
    = help: use `split_at_mut_checked` and handle the missing text with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or use `char_indices`, `strip_prefix` or `split_once` instead of cutting at a computed index
 
 error: `split_at` panics when the index is out of bounds or inside a character
-  --> $DIR/disguised_indexing.rs:272:5
+  --> $DIR/disguised_indexing.rs:309:5
    |
 LL |     shared.split_at(1);
    |     ^^^^^^^^^^^^^^^^^^
@@ -744,7 +779,7 @@ LL |     shared.split_at(1);
    = help: use `split_at_checked` and handle the missing text with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or use `char_indices`, `strip_prefix` or `split_once` instead of cutting at a computed index
 
 error: `split_at` panics when the index is out of bounds
-  --> $DIR/disguised_indexing.rs:273:5
+  --> $DIR/disguised_indexing.rs:310:5
    |
 LL |     items.split_at(1);
    |     ^^^^^^^^^^^^^^^^^
@@ -752,7 +787,7 @@ LL |     items.split_at(1);
    = help: use `split_at_checked` and handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: `split_at_mut` panics when the index is out of bounds
-  --> $DIR/disguised_indexing.rs:274:5
+  --> $DIR/disguised_indexing.rs:311:5
    |
 LL |     items.split_at_mut(1);
    |     ^^^^^^^^^^^^^^^^^^^^^
@@ -760,7 +795,7 @@ LL |     items.split_at_mut(1);
    = help: use `split_at_mut_checked` and handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: `split_at` panics when the index is out of bounds or inside a character
-  --> $DIR/disguised_indexing.rs:275:5
+  --> $DIR/disguised_indexing.rs:312:5
    |
 LL |     str::split_at(text, 1);
    |     ^^^^^^^^^^^^^^^^^^^^^^
@@ -768,7 +803,7 @@ LL |     str::split_at(text, 1);
    = help: use `split_at_checked` and handle the missing text with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or use `char_indices`, `strip_prefix` or `split_once` instead of cutting at a computed index
 
 error: `get_unchecked` accesses foreign memory when the index is wrong
-  --> $DIR/disguised_indexing.rs:280:9
+  --> $DIR/disguised_indexing.rs:317:9
    |
 LL |         text.get_unchecked(1..2);
    |         ^^^^^^^^^^^^^^^^^^^^^^^^
@@ -776,7 +811,7 @@ LL |         text.get_unchecked(1..2);
    = help: use `get` and handle the missing text with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or use `char_indices`, `strip_prefix` or `split_once` instead of cutting at a computed index
 
 error: `get_unchecked` accesses foreign memory when the index is wrong
-  --> $DIR/disguised_indexing.rs:281:9
+  --> $DIR/disguised_indexing.rs:318:9
    |
 LL |         items.get_unchecked(1);
    |         ^^^^^^^^^^^^^^^^^^^^^^
@@ -784,7 +819,7 @@ LL |         items.get_unchecked(1);
    = help: use `get` and handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: `get_unchecked_mut` accesses foreign memory when the index is wrong
-  --> $DIR/disguised_indexing.rs:282:9
+  --> $DIR/disguised_indexing.rs:319:9
    |
 LL |         items.get_unchecked_mut(1);
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -792,7 +827,7 @@ LL |         items.get_unchecked_mut(1);
    = help: use `get_mut` and handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: `split_at_unchecked` accesses foreign memory when the index is wrong
-  --> $DIR/disguised_indexing.rs:283:9
+  --> $DIR/disguised_indexing.rs:320:9
    |
 LL |         items.split_at_unchecked(1);
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -800,7 +835,7 @@ LL |         items.split_at_unchecked(1);
    = help: use `split_at_checked` and handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: `split_at_mut_unchecked` accesses foreign memory when the index is wrong
-  --> $DIR/disguised_indexing.rs:284:9
+  --> $DIR/disguised_indexing.rs:321:9
    |
 LL |         items.split_at_mut_unchecked(1);
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -808,7 +843,7 @@ LL |         items.split_at_mut_unchecked(1);
    = help: use `split_at_mut_checked` and handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:285:9
+  --> $DIR/disguised_indexing.rs:322:9
    |
 LL |         items.get(1).unwrap_unchecked();
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -816,7 +851,7 @@ LL |         items.get(1).unwrap_unchecked();
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:286:15
+  --> $DIR/disguised_indexing.rs:323:15
    |
 LL |         match items.get(2) {
    |               ^^^^^^^^^^^^
@@ -827,7 +862,7 @@ LL |             None => std::hint::unreachable_unchecked(),
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:296:5
+  --> $DIR/disguised_indexing.rs:333:5
    |
 LL |     items.iter().nth(2).expect("three items");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -835,7 +870,7 @@ LL |     items.iter().nth(2).expect("three items");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:297:5
+  --> $DIR/disguised_indexing.rs:334:5
    |
 LL |     text.chars().nth(2).expect("three letters");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -843,7 +878,7 @@ LL |     text.chars().nth(2).expect("three letters");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:298:5
+  --> $DIR/disguised_indexing.rs:335:5
    |
 LL |     text.chars().rev().nth_back(2).expect("three letters");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -851,7 +886,7 @@ LL |     text.chars().rev().nth_back(2).expect("three letters");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:299:5
+  --> $DIR/disguised_indexing.rs:336:5
    |
 LL |     items.iter().skip(2).next().expect("three items");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -859,7 +894,7 @@ LL |     items.iter().skip(2).next().expect("three items");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:303:23
+  --> $DIR/disguised_indexing.rs:340:23
    |
 LL |     let [first, ..] = items else {
    |                       ^^^^^
@@ -869,7 +904,7 @@ LL |         unreachable!("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:306:23
+  --> $DIR/disguised_indexing.rs:343:23
    |
 LL |     let [_, second] = words.as_slice() else {
    |                       ^^^^^^^^^^^^^^^^
@@ -879,15 +914,18 @@ LL |         panic!("two words");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:309:36
+  --> $DIR/disguised_indexing.rs:346:36
    |
-LL |     let last = if let [.., last] = items { last } else { panic!("empty") };
-   |                                    ^^^^^                 ^^^^^^^^^^^^^^^
+LL |     let last = if let [.., last] = items {
+   |                                    ^^^^^
+...
+LL |         panic!("empty")
+   |         ^^^^^^^^^^^^^^^
    |
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:310:28
+  --> $DIR/disguised_indexing.rs:351:28
    |
 LL |     let &[third, fourth] = items else {
    |                            ^^^^^
@@ -897,7 +935,7 @@ LL |         panic!("two items");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:313:11
+  --> $DIR/disguised_indexing.rs:354:11
    |
 LL |     match items {
    |           ^^^^^
@@ -908,7 +946,7 @@ LL |         [] => unreachable!("not empty"),
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:318:11
+  --> $DIR/disguised_indexing.rs:359:11
    |
 LL |     match words.as_slice() {
    |           ^^^^^^^^^^^^^^^^
@@ -919,7 +957,7 @@ LL |         _ => panic!("two words"),
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:330:5
+  --> $DIR/disguised_indexing.rs:371:5
    |
 LL |     items.get(1).unwrap_or_else(|| missing("two items"));
    |     ^^^^^^^^^^^^                   ^^^^^^^^^^^^^^^^^^^^
@@ -927,7 +965,7 @@ LL |     items.get(1).unwrap_or_else(|| missing("two items"));
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:331:23
+  --> $DIR/disguised_indexing.rs:372:23
    |
 LL |     let Some(third) = items.get(2) else {
    |                       ^^^^^^^^^^^^
@@ -937,23 +975,26 @@ LL |         missing("three items");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:337:5
+  --> $DIR/disguised_indexing.rs:378:5
    |
-LL |     items.get(1).context("two items").unwrap();
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
-
-error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:338:5
-   |
-LL |     items.get(2).with_context(|| "three items").expect("three items");
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL |     items.get(1).context("two items").expect("two items");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:342:5
+  --> $DIR/disguised_indexing.rs:379:5
+   |
+LL | /     items
+LL | |         .get(2)
+LL | |         .with_context(|| "three items")
+LL | |         .expect("three items");
+   | |______________________________^
+   |
+   = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
+
+error: this panics when the element is missing, like indexing does
+  --> $DIR/disguised_indexing.rs:386:5
    |
 LL |     Option::expect(items.get(0), "not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -961,7 +1002,7 @@ LL |     Option::expect(items.get(0), "not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:343:5
+  --> $DIR/disguised_indexing.rs:387:5
    |
 LL |     <[u32]>::first(items).expect("not empty");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -969,7 +1010,7 @@ LL |     <[u32]>::first(items).expect("not empty");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:344:5
+  --> $DIR/disguised_indexing.rs:388:5
    |
 LL |     HashMap::get(map, &1).expect("inserted before");
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -977,7 +1018,7 @@ LL |     HashMap::get(map, &1).expect("inserted before");
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:349:9
+  --> $DIR/disguised_indexing.rs:393:9
    |
 LL |         $items.get($index).expect("in bounds")
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -989,7 +1030,7 @@ LL |     item_at!(items, 3);
    = note: this error originates in the macro `item_at` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:358:5
+  --> $DIR/disguised_indexing.rs:402:5
    |
 LL |     items.first().expect("not empty")
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -997,7 +1038,7 @@ LL |     items.first().expect("not empty")
    = help: handle the missing element with `let Some(..) = .. else { return .. }`, `?` or `unwrap_or_default()`, or iterate instead of using an index
 
 error: this panics when the element is missing, like indexing does
-  --> $DIR/disguised_indexing.rs:363:6
+  --> $DIR/disguised_indexing.rs:407:6
    |
 LL |     *lengths.get(lengths.len() / 2).expect("three items")
    |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

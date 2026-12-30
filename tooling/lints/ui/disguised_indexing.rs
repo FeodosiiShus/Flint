@@ -73,9 +73,13 @@ impl<T> Context<T> for Option<T> {
 
 fn text(text: &str, owned: String, shared: SharedText, arc: Arc<str>, range: Range<usize>) {
     text.get(1..3).expect("ascii");
-    owned.get(range.clone()).expect("computed from the same text");
-    shared.get(range.clone()).expect("computed from the same text");
-    arc.get(range).unwrap();
+    owned
+        .get(range.clone())
+        .expect("computed from the same text");
+    shared
+        .get(range.clone())
+        .expect("computed from the same text");
+    arc.get(range).expect("computed from the same text");
     text.split_at_checked(3).expect("ascii");
     text.as_bytes().first().expect("not empty");
 }
@@ -94,7 +98,9 @@ fn slices(items: &mut [u32], array: &mut [u32; 4], index: usize) {
     *items.split_first_mut().expect("not empty").0 = 1;
     *items.split_last_mut().expect("not empty").0 = 1;
     items.split_at_mut_checked(index).expect("in bounds");
-    items.get_disjoint_mut([0, index]).expect("different and in bounds");
+    items
+        .get_disjoint_mut([0, index])
+        .expect("different and in bounds");
     items.first_chunk::<2>().expect("two items");
     array.get(index).expect("in bounds");
 }
@@ -137,15 +143,20 @@ fn closures(items: &[u32]) {
         println!("no items");
         unreachable!("empty")
     });
-    items.get(0).map_or_else(|| todo!(), |item| *item);
-    items.get(0).ok_or("empty").unwrap_or_else(|error| panic!("{error}"));
+    items.get(0).map_or_else(|| unimplemented!(), |item| *item);
+    items
+        .get(0)
+        .ok_or("empty")
+        .unwrap_or_else(|error| panic!("{error}"));
 }
 
 fn let_else(items: &[u32], text: &str) {
     let Some(first) = items.first() else {
         panic!("empty");
     };
-    let Some(second) = items.get(1) else { unreachable!() };
+    let Some(second) = items.get(1) else {
+        unreachable!()
+    };
     let Some(third) = items.get(2) else {
         println!("only two items");
         unimplemented!("three items")
@@ -188,7 +199,7 @@ fn if_let(items: &[u32], strict: bool) {
         None.expect("only one item")
     };
     if items.get(2).is_none() {
-        todo!("only two items");
+        panic!("only two items");
     }
     if items.get(3).is_some() && strict {
         println!("four items");
@@ -206,17 +217,39 @@ fn adapters(items: &mut [String], numbers: &[Option<u32>], maps: &[HashMap<u32, 
     items.first().cloned().expect("not empty");
     items.first().as_ref().expect("not empty");
     items.first().map(String::as_str).expect("not empty");
-    items.first().map(|item| item.len()).filter(|length| *length > 0).expect("not empty");
-    items.first().and_then(|item| item.parse::<u32>().ok()).expect("a number");
+    items
+        .first()
+        .map(|item| item.len())
+        .filter(|length| *length > 0)
+        .expect("not empty");
+    items
+        .first()
+        .and_then(|item| item.parse::<u32>().ok())
+        .expect("a number");
     items.first().ok_or("empty").expect("not empty");
-    items.first().ok_or_else(|| "empty".to_string()).map_err(|error| error.len()).expect("not empty");
+    items
+        .first()
+        .ok_or_else(|| "empty".to_string())
+        .map_err(|error| error.len())
+        .expect("not empty");
     items.first_mut().as_mut().expect("not empty").clear();
     items.first_mut().as_deref_mut().expect("not empty");
-    items.first().map(|item| item).as_deref().expect("not empty");
+    items
+        .first()
+        .map(|item| item)
+        .as_deref()
+        .expect("not empty");
     numbers.first().copied().flatten().expect("a number");
-    maps.iter().next().and_then(|map| map.get(&1)).expect("inserted before");
+    maps.iter()
+        .next()
+        .and_then(|map| map.get(&1))
+        .expect("inserted before");
     items.get(0).zip(items.get(1)).expect("two items");
-    items.iter().find(|item| item.is_empty()).or_else(|| items.first()).expect("not empty");
+    items
+        .iter()
+        .find(|item| item.is_empty())
+        .or_else(|| items.first())
+        .expect("not empty");
     { items.first() }.expect("not empty");
 }
 
@@ -236,7 +269,11 @@ fn bindings(items: &[u32], text: &str, from_end: bool) {
         panic!("too short");
     };
 
-    let edge = if from_end { items.last() } else { items.first() };
+    let edge = if from_end {
+        items.last()
+    } else {
+        items.first()
+    };
     edge.expect("not empty");
 }
 
@@ -306,7 +343,11 @@ fn slice_patterns(items: &[u32], words: Vec<&str>) {
     let [_, second] = words.as_slice() else {
         panic!("two words");
     };
-    let last = if let [.., last] = items { last } else { panic!("empty") };
+    let last = if let [.., last] = items {
+        last
+    } else {
+        panic!("empty")
+    };
     let &[third, fourth] = items else {
         panic!("two items");
     };
@@ -334,8 +375,11 @@ fn helper_that_panics(items: &[u32]) {
 }
 
 fn context_of_anyhow(items: &[u32]) {
-    items.get(1).context("two items").unwrap();
-    items.get(2).with_context(|| "three items").expect("three items");
+    items.get(1).context("two items").expect("two items");
+    items
+        .get(2)
+        .with_context(|| "three items")
+        .expect("three items");
 }
 
 fn called_as_functions(items: &[u32], map: &HashMap<u32, u32>) {
@@ -481,7 +525,10 @@ fn unrelated_methods(window: &Window, name: &OnceLock<String>, cell: &Cell<Optio
     cell.get().expect("set at the start");
     window.entities.get(1).expect("still open");
     window.entities.first().expect("still open");
-    COUNT.load(Ordering::Relaxed).checked_add(1).expect("no overflow");
+    COUNT
+        .load(Ordering::Relaxed)
+        .checked_add(1)
+        .expect("no overflow");
 }
 
 fn not_a_lookup(text: &str, items: &mut Vec<u32>, mutex: &Mutex<u32>) {
@@ -492,7 +539,7 @@ fn not_a_lookup(text: &str, items: &mut Vec<u32>, mutex: &Mutex<u32>) {
     text.lines().last().expect("not empty");
     items.iter().max().expect("not empty");
     items.pop().expect("not empty");
-    mutex.lock().unwrap();
+    mutex.lock().expect("not poisoned");
     mutex.lock().unwrap_or_else(|error| panic!("{error}"));
     let Some(position) = text.find('b') else {
         panic!("contains a b");
