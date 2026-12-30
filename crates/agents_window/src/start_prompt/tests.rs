@@ -257,4 +257,7 @@ async fn enter_in_the_task_box_opens_a_code_block_and_starts_nothing(cx: &mut Te
         "Fix this\n```\na = 1\nb = 2\n```"
     );
     assert_eq!(session_count(&view, &mut cx), 0);
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(session_count(&view, &mut cx), 1);
 }

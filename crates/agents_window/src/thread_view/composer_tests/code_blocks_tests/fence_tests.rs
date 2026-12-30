@@ -144,6 +144,7 @@ async fn undo_takes_an_opened_block_back_in_one_step(cx: &mut TestAppContext) {
     let (view, cx) = open_field(&launcher, cx);
     type_text("see ```", cx);
     press("enter", cx);
+    assert_eq!(composer_text(&view, cx), "see\n```\n\n```");
     press("cmd-z", cx);
     assert_eq!(composer_text(&view, cx), "see ```");
 }

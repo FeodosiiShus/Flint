@@ -285,6 +285,10 @@ def prompt(request_id, params, folders):
     session = params["sessionId"]
     cancelled.discard(session)
     text = " ".join(block.get("text", "") for block in params.get("prompt", [])).lower()
+    if text.strip().startswith("kit"):
+        say(session, (Path(__file__).resolve().parent / "kit" / f"{text.split()[1]}.md").read_text())
+        send({"id": request_id, "result": {"stopReason": "end_turn"}})
+        return
     if "fail" in text:
         send({"id": request_id, "error": {"code": INTERNAL_ERROR, "message": "The fake agent failed as asked"}})
         return
