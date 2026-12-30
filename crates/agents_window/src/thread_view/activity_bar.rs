@@ -882,7 +882,7 @@ impl ComposerArea {
         let subscription = cx.subscribe(&editor, |this, editor, event: &EditorEvent, cx| {
             if matches!(event, EditorEvent::BufferEdited) {
                 crate::thread_view::attachments::restore::restore_missing_markers(
-                    editor,
+                    &editor,
                     &this.queued_edit_images,
                     cx,
                 );

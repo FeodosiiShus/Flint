@@ -259,7 +259,7 @@ impl ElicitationCard {
         for field_index in 0..text_editors.len() {
             if let Some(editor) = text_editors.get(field_index).cloned().flatten() {
                 subscriptions.push(cx.subscribe(
-                    &editor,
+                    &editor.clone(),
                     move |this: &mut Self, _, event: &EditorEvent, cx| {
                         if matches!(event, EditorEvent::BufferEdited) {
                             this.restore_field_markers(field_index, &editor, cx);
