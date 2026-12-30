@@ -50,7 +50,7 @@ pub enum Status {
 type Model = Arc<dyn LoadedModel>;
 type Loading = Shared<Task<Result<TrackedModel, String>>>;
 
-struct ModelTracker {
+pub(crate) struct ModelTracker {
     held: Mutex<usize>,
     empty_waiters: Mutex<Vec<Waker>>,
     stop_waker: Mutex<Option<Waker>>,
@@ -58,7 +58,7 @@ struct ModelTracker {
 }
 
 impl ModelTracker {
-    fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             held: Mutex::new(0),
             empty_waiters: Mutex::new(Vec::new()),
@@ -67,23 +67,23 @@ impl ModelTracker {
         })
     }
 
-    fn hold(self: &Arc<Self>) -> ModelHold {
+    pub(crate) fn hold(self: &Arc<Self>) -> ModelHold {
         *self.held.lock() += 1;
         ModelHold(self.clone())
     }
 
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         *self.held.lock() == 0
     }
 
-    fn request_stop(&self) {
+    pub(crate) fn request_stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         if let Some(waker) = self.stop_waker.lock().take() {
             waker.wake();
         }
     }
 
-    async fn wait_stop(self: &Arc<Self>) {
+    pub(crate) async fn wait_stop(self: &Arc<Self>) {
         let tracker = self.clone();
         futures::future::poll_fn(move |cx| {
             if tracker.stopping() {
@@ -99,7 +99,7 @@ impl ModelTracker {
         .await;
     }
 
-    fn stopping(&self) -> bool {
+    pub(crate) fn stopping(&self) -> bool {
         self.stopping.load(Ordering::SeqCst)
     }
 
@@ -116,7 +116,7 @@ impl ModelTracker {
         }
     }
 
-    async fn wait_empty(self: &Arc<Self>) {
+    pub(crate) async fn wait_empty(self: &Arc<Self>) {
         let tracker = self.clone();
         futures::future::poll_fn(move |cx| {
             if tracker.is_empty() {
@@ -133,7 +133,7 @@ impl ModelTracker {
     }
 }
 
-struct ModelHold(Arc<ModelTracker>);
+pub(crate) struct ModelHold(Arc<ModelTracker>);
 
 impl Drop for ModelHold {
     fn drop(&mut self) {
@@ -189,6 +189,7 @@ struct RecordingSession {
     provisional: String,
     live: Option<Task<()>>,
     live_running: bool,
+    live_failed: bool,
     next_live: Instant,
 }
 
@@ -263,8 +264,6 @@ impl VoiceInput {
             futures::future::ready(())
         })
         .detach();
-        cx.on_app_restart(|cx| Self::free_model_on_quit(cx))
-            .detach();
         cx.set_global(GlobalVoiceInput(voice.clone()));
         voice
     }
@@ -274,7 +273,7 @@ impl VoiceInput {
             return;
         };
         let models = voice.read(cx).models.clone();
-        voice.update(cx, |voice, cx| voice.begin_quit(cx)).ok();
+        voice.update(cx, |voice, cx| voice.begin_quit(cx));
         if !models.is_empty() {
             cx.foreground_executor().block_on(models.wait_empty());
         }
@@ -362,6 +361,7 @@ impl VoiceInput {
                     provisional: String::new(),
                     live: None,
                     live_running: false,
+                    live_failed: false,
                     next_live: started + LIVE_INTERVAL,
                 };
                 self.active = Some((field, Activity::Recording { session }));
@@ -458,6 +458,7 @@ impl VoiceInput {
                             phrase,
                             sample_rate,
                             live_running: false,
+                            live_failed: false,
                             ..
                         },
                 },
@@ -519,6 +520,7 @@ impl VoiceInput {
                         provisional,
                         live,
                         live_running,
+                        live_failed,
                         ..
                     },
             },
@@ -531,16 +533,23 @@ impl VoiceInput {
         }
         *live_running = false;
         *live = None;
-        if let Ok(outcome) = outcome {
-            if outcome.cut > 0 {
-                let cut = outcome.cut.min(phrase.len());
-                phrase.drain(..cut);
-                if !outcome.text.is_empty() {
-                    push_word(fixed, &outcome.text);
+        match outcome {
+            Ok(outcome) => {
+                if outcome.cut > 0 {
+                    let cut = outcome.cut.min(phrase.len());
+                    phrase.drain(..cut);
+                    if !outcome.text.is_empty() {
+                        push_word(fixed, &outcome.text);
+                    }
+                    *provisional = outcome.provisional;
+                } else {
+                    *provisional = outcome.text;
                 }
-                provisional.clear();
-            } else {
-                *provisional = outcome.text;
+            }
+            Err(error) => {
+                *live_failed = true;
+                log::warn!("live dictation recognition failed: {error}");
+                self.notice = Some((field, Err(error)));
             }
         }
         cx.notify();
@@ -556,6 +565,13 @@ impl VoiceInput {
         self.active = None;
         match text {
             Ok(text) => {
+                if self
+                    .notice
+                    .as_ref()
+                    .is_some_and(|(owner, notice)| *owner == field && notice.is_err())
+                {
+                    self.notice = None;
+                }
                 sender.send(text).ok();
             }
             Err(error) => {
@@ -726,6 +742,7 @@ impl VoiceInput {
                         sample_rate,
                         phrase,
                         live_running,
+                        live_failed,
                         next_live,
                         ..
                     },
@@ -740,7 +757,7 @@ impl VoiceInput {
             }
             if now >= *next_live {
                 *next_live = now + LIVE_INTERVAL;
-                live_due = !*live_running && !stopping;
+                live_due = !*live_running && !*live_failed && !stopping;
             }
         }
         if live_due {
@@ -790,6 +807,7 @@ fn join_words(first: &str, second: &str) -> String {
 struct LiveOutcome {
     text: String,
     cut: usize,
+    provisional: String,
 }
 
 async fn recognize_final(
@@ -812,6 +830,7 @@ async fn recognize_live(
     let nothing = LiveOutcome {
         text: String::new(),
         cut: 0,
+        provisional: String::new(),
     };
     if sample_rate == 0
         || phrase.len() < (sample_rate / 3).max(1) as usize
@@ -820,13 +839,66 @@ async fn recognize_live(
         return Ok(nothing);
     }
     let samples = to_model_rate(phrase, sample_rate);
-    let (segment, cut_model) = match fix_cut(&samples) {
-        Some(cut) => (samples[..cut].to_vec(), cut),
-        None => (samples, 0),
+    let (segment, remainder, cut_model) = match fix_cut(&samples) {
+        Some(cut) => (samples[..cut].to_vec(), samples[cut..].to_vec(), cut),
+        None => (samples, Vec::new(), 0),
     };
-    let text = recognize_model_rate(loading, segment, lock, models).await?;
+    let _held = lock.lock().await;
+    if models.stopping() {
+        return Err(VoiceError::NothingRecognized);
+    }
+    let model = match until_stopping(&models, loading).await {
+        StoppedOr::Value(model) => model.map_err(VoiceError::Model)?,
+        StoppedOr::Stopped => return Err(VoiceError::NothingRecognized),
+    };
+    let segment_result = recognize_pieces(&model, segment, &models).await;
+    let text = match segment_result {
+        Ok(text) => text,
+        Err(error) if cut_model > 0 && matches!(error, VoiceError::NothingRecognized) => {
+            String::new()
+        }
+        Err(error) => return Err(error),
+    };
+    let provisional = if cut_model > 0 && !remainder.is_empty() {
+        recognize_pieces(&model, remainder, &models)
+            .await
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let cut = cut_model * sample_rate as usize / MODEL_RATE as usize;
-    Ok(LiveOutcome { text, cut })
+    Ok(LiveOutcome {
+        text,
+        cut,
+        provisional,
+    })
+}
+
+async fn recognize_pieces(
+    model: &TrackedModel,
+    samples: Vec<f32>,
+    models: &Arc<ModelTracker>,
+) -> Result<String, VoiceError> {
+    let mut texts = Vec::new();
+    for piece in split_at_pauses(samples) {
+        if models.stopping() {
+            return Err(VoiceError::NothingRecognized);
+        }
+        let transcribed = model.model().transcribe(piece);
+        let text = match until_stopping(models, transcribed).await {
+            StoppedOr::Value(text) => {
+                text.map_err(|error| VoiceError::Model(format!("{error:#}")))?
+            }
+            StoppedOr::Stopped => return Err(VoiceError::NothingRecognized),
+        };
+        texts.push(text);
+    }
+    texts.retain(|text| !text.is_empty());
+    let text = texts.join(" ");
+    if text.is_empty() {
+        return Err(VoiceError::NothingRecognized);
+    }
+    Ok(text)
 }
 
 enum StoppedOr<T> {
@@ -836,7 +908,7 @@ enum StoppedOr<T> {
 
 async fn until_stopping<T>(
     models: &Arc<ModelTracker>,
-    future: impl Future<Output = T>,
+    future: impl Future<Output = T> + Send,
 ) -> StoppedOr<T> {
     use futures::future::Either;
 
@@ -863,24 +935,5 @@ async fn recognize_model_rate(
         StoppedOr::Value(model) => model.map_err(VoiceError::Model)?,
         StoppedOr::Stopped => return Err(VoiceError::NothingRecognized),
     };
-    let mut texts = Vec::new();
-    for piece in split_at_pauses(samples) {
-        if models.stopping() {
-            return Err(VoiceError::NothingRecognized);
-        }
-        let transcribed = model.model().transcribe(piece);
-        let text = match until_stopping(&models, transcribed).await {
-            StoppedOr::Value(text) => {
-                text.map_err(|error| VoiceError::Model(format!("{error:#}")))?
-            }
-            StoppedOr::Stopped => return Err(VoiceError::NothingRecognized),
-        };
-        texts.push(text);
-    }
-    texts.retain(|text| !text.is_empty());
-    let text = texts.join(" ");
-    if text.is_empty() {
-        return Err(VoiceError::NothingRecognized);
-    }
-    Ok(text)
+    recognize_pieces(&model, samples, &models).await
 }

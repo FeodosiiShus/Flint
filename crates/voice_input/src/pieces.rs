@@ -39,7 +39,7 @@ pub(crate) fn fix_cut(samples: &[f32]) -> Option<usize> {
     let pause = (samples.len() > UNFIXED_TAIL + PAUSE).then(|| {
         let latest = samples.len() - UNFIXED_TAIL - PAUSE;
         let quiet = |start: usize| mean_square(&samples[start..start + PAUSE]) < QUIET_MEAN_SQUARE;
-        let first = (MODEL_RATE as usize..=latest)
+        let first = (LONGEST / 2..=latest)
             .step_by(PAUSE / 2)
             .find(|&start| quiet(start))?;
         let mut cut = first + PAUSE;
