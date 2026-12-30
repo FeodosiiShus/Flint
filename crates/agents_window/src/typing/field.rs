@@ -583,8 +583,8 @@ fn cursor_origin(
     editor: &Entity<Editor>,
     window: &mut Window,
     cx: &mut App,
-    font: &Font,
-    font_size: Pixels,
+    _font: &Font,
+    _font_size: Pixels,
 ) -> Option<(gpui::Point<Pixels>, Pixels, Bounds<Pixels>)> {
     editor.update(cx, |editor, cx| {
         let metrics = editor.last_text_metrics()?;
@@ -596,8 +596,8 @@ fn cursor_origin(
         let cursor_offset = cursor.to_offset(buffer_snapshot).0;
         let cursor_row = cursor.to_display_point(&snapshot).row();
         let text = editor.text(cx);
-        let mut placeholders = String::new();
-        let mut counted = std::collections::HashSet::new();
+        let display_point = cursor.to_display_point(&snapshot);
+        let mut columns = std::collections::BTreeMap::new();
         for fold in snapshot.folds_in_range(MultiBufferOffset(0)..MultiBufferOffset(cursor_offset))
         {
             if !crate::thread_view::attachments::restore::is_image_placeholder(&fold.placeholder) {
@@ -618,30 +618,50 @@ fn cursor_origin(
             {
                 continue;
             }
-            if !counted.insert((range_start, range_end)) {
+            let start_column = fold.range.start.to_display_point(&snapshot).column() as usize;
+            columns.entry(start_column).or_insert_with(|| {
+                fold.placeholder
+                    .collapsed_text
+                    .as_deref()
+                    .unwrap_or("⋯")
+                    .len()
+            });
+        }
+        let row_text: String = snapshot.text_chunks(display_point.row()).copied().collect();
+        let column = display_point.column() as usize;
+        let prefix = row_text.get(..column).unwrap_or(&row_text);
+        let mut visible = String::new();
+        let mut at = 0;
+        for (start, len) in &columns {
+            if *start < at || *start >= prefix.len() {
                 continue;
             }
-            placeholders.push_str(fold.placeholder.collapsed_text.as_deref().unwrap_or("⋯"));
+            visible.push_str(&prefix[at..*start]);
+            at = (*start + len).min(prefix.len());
         }
-        let hidden = if placeholders.is_empty() {
+        visible.push_str(&prefix[at..]);
+        let visible_width = if visible.is_empty() {
             px(0.)
         } else {
+            let style = editor.style(cx);
             let run = TextRun {
-                len: placeholders.len(),
-                font: font.clone(),
+                len: visible.len(),
+                font: style.text.font(),
                 color: gpui::transparent_black(),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
             };
+            let size = style.text.font_size.to_pixels(window.rem_size());
             window
                 .text_system()
-                .shape_line(placeholders.into(), font_size, &[run], None)
+                .shape_line(visible.into(), size, &[run], None)
                 .width
         };
-        let origin = metrics.content_origin + offset
-            - point(metrics.scroll_x, px(0.))
-            - point(hidden, px(0.));
+        let origin = point(
+            metrics.content_origin.x - metrics.scroll_x + visible_width,
+            metrics.content_origin.y + offset.y,
+        );
         Some((origin, metrics.line_height, bounds))
     })
 }

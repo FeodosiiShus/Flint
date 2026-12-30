@@ -4,7 +4,8 @@ use std::{
 };
 
 use editor::{
-    Addon, Editor, EditorEvent, MultiBufferOffset, ToOffset as _, display_map::FoldPlaceholder,
+    Addon, Editor, EditorEvent, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _,
+    display_map::FoldPlaceholder,
 };
 use gpui::{App, Entity};
 
@@ -19,6 +20,7 @@ struct LastText {
     numbers: RefCell<Vec<usize>>,
     begun: Cell<bool>,
     selection_restores: Cell<bool>,
+    snapshot: RefCell<Option<MultiBufferSnapshot>>,
 }
 
 impl Addon for LastText {
@@ -51,6 +53,10 @@ pub(crate) fn note_begun(editor: &Entity<Editor>, event: &EditorEvent, cx: &mut 
     if numbers.is_empty() {
         return;
     }
+    let (stored_snapshot, last_text) = match editor.read(cx).addon::<LastText>() {
+        Some(addon) => (addon.snapshot.borrow().clone(), addon.text.borrow().clone()),
+        None => (None, String::new()),
+    };
     let restores = editor.update(cx, |editor, cx| {
         let mut before = None;
         editor.modify_transaction_selection_history(transaction_id, |selections| {
@@ -59,9 +65,14 @@ pub(crate) fn note_begun(editor: &Entity<Editor>, event: &EditorEvent, cx: &mut 
         let Some(selections) = before else {
             return false;
         };
-        let snapshot = editor.display_snapshot(cx);
-        let buffer_snapshot = snapshot.buffer_snapshot();
-        let text = editor.text(cx);
+        let has_stored = stored_snapshot.is_some();
+        let buffer_snapshot =
+            stored_snapshot.unwrap_or_else(|| editor.display_snapshot(cx).buffer_snapshot());
+        let text = if has_stored {
+            last_text
+        } else {
+            editor.text(cx)
+        };
         selections.iter().any(|selection| {
             let start = selection.start.to_offset(&buffer_snapshot).0;
             let end = selection.end.to_offset(&buffer_snapshot).0;
@@ -144,21 +155,27 @@ fn tracked_text(
         *addon.numbers.borrow_mut() = images.iter().map(|image| image.number).collect();
         return addon.text.borrow().clone();
     }
-    editor.update(cx, |editor, _| {
+    editor.update(cx, |editor, cx| {
+        let snapshot = Some(editor.display_snapshot(cx).buffer_snapshot());
         editor.register_addon(LastText {
             text: RefCell::new(current.to_owned()),
             numbers: RefCell::new(images.iter().map(|image| image.number).collect()),
             begun: Cell::new(false),
             selection_restores: Cell::new(false),
+            snapshot: RefCell::new(snapshot),
         });
     });
     current.to_owned()
 }
 
 fn set_tracked(editor: &Entity<Editor>, cx: &mut App, text: &str, images: &[PastedImage]) {
+    let snapshot = editor.update(cx, |editor, cx| {
+        Some(editor.display_snapshot(cx).buffer_snapshot())
+    });
     if let Some(addon) = editor.read(cx).addon::<LastText>() {
         *addon.text.borrow_mut() = text.to_owned();
         *addon.numbers.borrow_mut() = images.iter().map(|image| image.number).collect();
+        *addon.snapshot.borrow_mut() = snapshot;
     }
 }
 
