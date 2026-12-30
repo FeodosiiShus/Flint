@@ -146,3 +146,40 @@ pub(super) async fn page(
     }
     Some(page)
 }
+
+#[cfg(test)]
+mod temporary_real_sites {
+    use super::*;
+    use reqwest_client::PublicOnlyClient;
+
+    /// Temporary, to be taken out again: fetches real sites, and fails to show what they gave.
+    #[gpui::test]
+    async fn temporary_real_sites_are_fetched(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let client: Arc<dyn HttpClient> =
+            Arc::new(PublicOnlyClient::new("Flint").expect("the client is built"));
+        let mut report = String::new();
+        for address in ["https://example.com/", "https://github.com/"] {
+            let url = allowed(address).expect("a public address");
+            let request = Request::get(address)
+                .body(AsyncBody::empty())
+                .expect("a request");
+            let status = match client.send(request).await {
+                Ok(response) => response.status().to_string(),
+                Err(error) => format!("{error:#}"),
+            };
+            let found = page(client.clone(), url, cx.executor()).await.map(|page| {
+                format!(
+                    "title {:?}, site {:?}, picture {}",
+                    page.title,
+                    page.site,
+                    page.picture.is_some()
+                )
+            });
+            report.push_str(&format!(
+                "\nREAL-SITE {address}: status {status}; {found:?}"
+            ));
+        }
+        panic!("{report}");
+    }
+}
