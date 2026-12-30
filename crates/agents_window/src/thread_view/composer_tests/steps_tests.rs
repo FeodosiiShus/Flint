@@ -327,6 +327,147 @@ async fn a_denied_edit_is_not_said_to_be_edited(cx: &mut TestAppContext) {
     assert_eq!(line.counts, None);
 }
 
+fn kiro_permission_agent() -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.ask(
+                "ask-1",
+                "session/request_permission",
+                json!({
+                    "sessionId": "session-1",
+                    "toolCall": {"toolCallId": "run-1",
+                        "title": "cd /private/tmp/flint-regression.bcqNgT && node --test",
+                        "kind": "execute", "status": "pending",
+                        "rawInput": {"command": "cd /private/tmp/flint-regression.bcqNgT && node --test"}},
+                    "options": [
+                        {"optionId": "yes", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "no", "name": "Deny", "kind": "reject_once"}
+                    ],
+                }),
+            ),
+            _ => {}
+        }
+    }))
+}
+
+fn command_row(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> usize {
+    view.read_with(cx, |view, cx| {
+        view.thread
+            .read(cx)
+            .shown_entries()
+            .iter()
+            .position(
+                |entry| matches!(entry, ThreadEntry::Tool(tool) if tool.id.as_ref() == "run-1"),
+            )
+            .expect("the command in the transcript")
+    })
+}
+
+#[gpui::test]
+async fn a_command_stopped_at_its_permission_request_is_not_said_to_have_run(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+
+    {
+        let launcher = kiro_permission_agent();
+        let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+        cx.simulate_input("run the tests");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        draw(cx);
+        assert!(
+            has_bounds(cx, "permission-option-0-0"),
+            "Kiro asks before running the command"
+        );
+
+        cx.dispatch_action(crate::StopTurn);
+        cx.run_until_parked();
+        answer_the_prompt(&launcher, json!({"stopReason": "cancelled"}), cx);
+        draw(cx);
+
+        let row = command_row(&view, cx);
+        assert!(
+            has_bounds(cx, &format!("thread-tool-detail-{row}")),
+            "the command stopped at its request says it stopped"
+        );
+        assert!(
+            !has_bounds(cx, "permission-option-0-0"),
+            "no permission card is left"
+        );
+        let line = run_words(&view, row..row + 1, cx);
+        assert!(
+            !line.text.starts_with("Ran"),
+            "a command stopped at its permission request was never run: {}",
+            line.text
+        );
+    }
+
+    {
+        let launcher = kiro_permission_agent();
+        let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+        cx.simulate_input("run the tests");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        click_at(cx, "permission-option-0-0");
+        launcher.agent().update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "run-1",
+                "status": "in_progress"}),
+        );
+        cx.run_until_parked();
+
+        cx.dispatch_action(crate::StopTurn);
+        cx.run_until_parked();
+        answer_the_prompt(&launcher, json!({"stopReason": "cancelled"}), cx);
+        draw(cx);
+
+        let row = command_row(&view, cx);
+        let line = run_words(&view, row..row + 1, cx);
+        assert!(
+            line.text.starts_with("Ran"),
+            "a command that was allowed and then stopped may still be said to have run: {}",
+            line.text
+        );
+    }
+
+    {
+        let launcher = kiro_permission_agent();
+        let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+        cx.simulate_input("run the tests");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        draw(cx);
+        assert!(
+            has_bounds(cx, "permission-option-0-0"),
+            "Kiro asks before running the command"
+        );
+
+        launcher.agent().exit();
+        cx.run_until_parked();
+        draw(cx);
+
+        let row = command_row(&view, cx);
+        assert!(
+            has_bounds(cx, &format!("thread-tool-detail-{row}")),
+            "the command stopped at its request says it stopped"
+        );
+        assert!(
+            !has_bounds(cx, "permission-option-0-0"),
+            "no permission card is left"
+        );
+        let line = run_words(&view, row..row + 1, cx);
+        assert!(
+            !line.text.starts_with("Ran"),
+            "a command whose agent vanished at its permission request was never run: {}",
+            line.text
+        );
+    }
+}
+
 #[gpui::test]
 async fn the_running_step_shows_its_words(cx: &mut TestAppContext) {
     let app_state = init(cx);
@@ -403,6 +544,94 @@ async fn a_user_message_is_a_right_aligned_bubble_without_image_markers(cx: &mut
         assert!(!source.contains("[Image #1]"), "{source}");
         assert!(source.contains("look"), "{source}");
     });
+}
+
+#[gpui::test]
+async fn a_short_user_message_bubble_shrinks_to_its_text_and_a_long_one_stops_at_eighty_percent(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    cx.run_until_parked();
+    let long_text = "the quick brown fox jumps over the lazy dog ".repeat(6);
+    push_entries(&view, cx, vec![user("hi"), user(&long_text)]);
+    draw(cx);
+
+    let row = assert_bounds(cx, "timeline-row-content-0");
+    let short = assert_bounds(cx, "thread-bubble-0");
+    let right = row.right() - px(16.);
+    assert!(
+        (short.right() - right).abs() <= px(1.5),
+        "{short:?} in {row:?}"
+    );
+    assert!(
+        short.size.width < px(294.),
+        "a short message must not span the whole 80 % column: {short:?}"
+    );
+
+    let row = assert_bounds(cx, "timeline-row-content-1");
+    let long = assert_bounds(cx, "thread-bubble-1");
+    let right = row.right() - px(16.);
+    assert!(
+        (long.right() - right).abs() <= px(1.5),
+        "{long:?} in {row:?}"
+    );
+    assert!(long.size.width <= px(736.) * 0.8 + px(1.), "{long:?}");
+    assert!(
+        long.size.width > short.size.width + px(100.),
+        "{long:?} beside {short:?}"
+    );
+
+    let with_code = format!("{long_text}\n\n```\n{}\n```", "x".repeat(160));
+    push_entries(
+        &view,
+        cx,
+        vec![
+            user("- fix the login\n- add a test"),
+            user(&with_code),
+            user("hi"),
+        ],
+    );
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.entries.set_user_images(
+                4,
+                (0..4)
+                    .map(|_| {
+                        Arc::new(gpui::Image::from_bytes(
+                            gpui::ImageFormat::Png,
+                            b"pixels".to_vec(),
+                        ))
+                    })
+                    .collect(),
+            );
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    draw(cx);
+
+    let listed = assert_bounds(cx, "thread-bubble-2");
+    assert!(listed.size.width > px(100.), "{listed:?}");
+    assert!(listed.size.height < px(120.), "{listed:?}");
+
+    let row = assert_bounds(cx, "timeline-row-3");
+    let coded = assert_bounds(cx, "thread-bubble-3");
+    assert!(coded.size.width <= px(736.) * 0.8 + px(1.), "{coded:?}");
+    assert!(
+        coded.bottom() <= row.bottom() + px(1.),
+        "{coded:?} in {row:?}"
+    );
+
+    let first = assert_bounds(cx, "sent-image-4-1");
+    let last = assert_bounds(cx, "sent-image-4-4");
+    let pictured = assert_bounds(cx, "thread-bubble-4");
+    assert!(
+        pictured.size.width < last.right() - first.left(),
+        "{pictured:?} beside {first:?}..{last:?}"
+    );
 }
 
 #[gpui::test]

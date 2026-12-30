@@ -74,9 +74,15 @@ pub fn push_succeeded_notice(
     let notice = BranchNotice::success(SharedString::default()).title(title);
     match extract_pull_request_link(output) {
         Some((label, url)) => notice.action(label, move |_window, cx| cx.open_url(&url)),
-        None if offer_pull_request => notice.action(CREATE_PULL_REQUEST, |window, cx| {
-            window.dispatch_action(Box::new(zed_actions::git::CreatePullRequest), cx);
-        }),
+        None if offer_pull_request => {
+            let action = zed_actions::git::CreatePullRequest {
+                remote_name: Some(target.remote.to_string()),
+                remote_branch: Some(target.remote_branch.to_string()),
+            };
+            notice.action(CREATE_PULL_REQUEST, move |window, cx| {
+                window.dispatch_action(Box::new(action.clone()), cx);
+            })
+        }
         None => notice,
     }
 }

@@ -13610,7 +13610,7 @@ fn assert_drag_state_cleared(panel: &ProjectPanel) {
     assert_eq!(panel.previous_drag_position, None);
 }
 
-async fn open_panel_with_tree(
+pub(crate) async fn open_panel_with_tree(
     tree: serde_json::Value,
     window_size: Size<Pixels>,
     cx: &mut TestAppContext,
@@ -13635,7 +13635,7 @@ async fn open_panel_with_tree(
     (panel, cx)
 }
 
-fn entry_row_bounds(panel: &ProjectPanel, entry_id: ProjectEntryId) -> Bounds<Pixels> {
+pub(crate) fn entry_row_bounds(panel: &ProjectPanel, entry_id: ProjectEntryId) -> Bounds<Pixels> {
     let row_index = panel
         .state
         .visible_entries

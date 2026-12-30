@@ -1,6 +1,8 @@
 use crate::thread::diff_place::SourcePlace;
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
+use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
+
 use gpui::{
     Bounds, Context, Entity, IntoElement, Modifiers, MouseButton, Render, ScrollDelta,
     ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, Window, point, size,
@@ -15,7 +17,7 @@ use crate::{
         tests::{FakeLauncher, method},
     },
     harness::Harness,
-    thread::{AgentThread, DiffLine, FileDiff, StartOptions, ThreadEntry},
+    thread::{AgentThread, DiffLine, FileDiff, StartOptions, ThreadEntry, ToolEntry},
     thread_view::ThreadView,
     usage::{UsageEnvironment, UsageMonitor, UsageSources, tests::FakeCommands},
 };
@@ -454,8 +456,14 @@ fn idle_launcher() -> Arc<FakeLauncher> {
 }
 
 fn open_answer(cx: &mut TestAppContext) -> (Entity<ThreadView>, &mut VisualTestContext) {
+    open_chat(cx, idle_launcher())
+}
+
+fn open_chat(
+    cx: &mut TestAppContext,
+    launcher: Arc<FakeLauncher>,
+) -> (Entity<ThreadView>, &mut VisualTestContext) {
     let app_state = init_app(cx);
-    let launcher = idle_launcher();
     let (chat, cx) = cx.add_window_view(move |window, cx| {
         let thread = cx.new(|cx| {
             AgentThread::start(
@@ -520,6 +528,27 @@ fn push_answer(view: &Entity<ThreadView>, source: &str, cx: &mut VisualTestConte
     cx.run_until_parked();
 }
 
+fn push_tool(view: &Entity<ThreadView>, tool: ToolEntry, cx: &mut VisualTestContext) {
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.entries.push(ThreadEntry::Tool(tool));
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+}
+
+fn plan_tool(source: &str) -> ToolEntry {
+    let mut tool = crate::tests::simple_tool();
+    tool.id = "plan".into();
+    tool.title = "Approve Plan".into();
+    tool.kind = ToolKind::SwitchMode;
+    tool.status = ToolCallStatus::Completed;
+    tool.raw_input = Some(json!({"plan": source}));
+    tool.output = Some("Refused.".into());
+    tool
+}
+
 fn code_blocks(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
     let mut blocks: Vec<_> = cx
         .debug_bounds_with_prefix("markdown-code-block-")
@@ -536,6 +565,8 @@ fn code_copy_button(cx: &mut VisualTestContext, block: Bounds<Pixels>) -> Bounds
         .debug_bounds_with_prefix("copy-answer-")
         .into_iter()
         .chain(cx.debug_bounds_with_prefix("copy-turn-"))
+        .chain(cx.debug_bounds_with_prefix("copy-card-text-"))
+        .chain(cx.debug_bounds_with_prefix("copy-report-"))
         .map(|(_, bounds)| bounds)
         .collect();
     cx.debug_bounds_with_prefix("ICON-Copy")
@@ -566,6 +597,24 @@ fn click_position(cx: &mut VisualTestContext, position: gpui::Point<Pixels>) {
     cx.run_until_parked();
     cx.simulate_click(position, Modifiers::none());
     cx.run_until_parked();
+}
+
+fn right_click_at(cx: &mut VisualTestContext, position: gpui::Point<Pixels>) {
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: MouseButton::Right,
+        position,
+        modifiers: Modifiers::none(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        button: MouseButton::Right,
+        position,
+        modifiers: Modifiers::none(),
+        click_count: 1,
+    });
+    cx.run_until_parked();
+    draw(cx);
 }
 
 fn clipboard_text(cx: &mut VisualTestContext) -> Option<String> {
@@ -677,5 +726,97 @@ async fn an_answer_starting_with_text_keeps_its_answer_copy_button(cx: &mut Test
         clipboard_text(cx).as_deref(),
         Some(source),
         "the answer copy button still copies the whole Markdown"
+    );
+}
+
+#[gpui::test]
+async fn code_blocks_at_the_start_of_a_plan_message_and_report_copy_only_code(
+    cx: &mut TestAppContext,
+) {
+    let plan_code = "const plan = 1;\n";
+    let plan_source = format!("```ts\n{plan_code}```\n\nThe plan explains it.");
+    let message_code = "const message = 1;\n";
+    let message_source = format!("```ts\n{message_code}```\n\nThe message explains it.");
+    let report_code = "const report = 1;\n";
+    let report_source = format!("```ts\n{report_code}```\n\nThe report explains it.");
+    let launcher = idle_launcher();
+    let (view, cx) = open_chat(cx, launcher.clone());
+    push_tool(&view, plan_tool(&plan_source), cx);
+    draw(cx);
+    click_at(cx, "thread-tool-header-0");
+    draw(cx);
+    assert!(
+        cx.debug_bounds("thread-plan-0").is_some(),
+        "the plan is shown"
+    );
+
+    let blocks = code_blocks(cx);
+    assert_eq!(blocks.len(), 1, "the plan shows its code block");
+    hover_block(cx, blocks[0]);
+    let button = code_copy_button(cx, blocks[0]);
+    click_position(cx, button.center());
+    assert_eq!(
+        clipboard_text(cx).as_deref(),
+        Some(plan_code),
+        "the plan's first code block copies only its code, not the whole plan"
+    );
+
+    let row = cx
+        .debug_bounds("timeline-row-content-0")
+        .expect("the plan row");
+    right_click_at(cx, row.center());
+    click_at(cx, "MENU_ITEM-Copy Output");
+    assert_eq!(
+        clipboard_text(cx).as_deref(),
+        Some(plan_source.as_str()),
+        "Copy Output still copies the whole plan"
+    );
+
+    let agent = launcher.agent();
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "subagent_update", "sessionId": "child-1", "title": "Scout",
+            "state": {"background": [], "state": "running"}}),
+    );
+    agent.update(
+        "child-1",
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": message_source}}),
+    );
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "session_message", "messageId": "report-1",
+            "senderSessionId": "child-1", "recipientSessionId": "session-1",
+            "content": [{"type": "text", "text": report_source}]}),
+    );
+    cx.run_until_parked();
+    click_at(cx, "thread-subagent-row-child-1");
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    assert!(
+        cx.debug_bounds("thread-child-report-text-child-1")
+            .is_some(),
+        "the report is shown"
+    );
+
+    let blocks = code_blocks(cx);
+    assert_eq!(blocks.len(), 2, "the subagent shows two code blocks");
+    hover_block(cx, blocks[0]);
+    let button = code_copy_button(cx, blocks[0]);
+    click_position(cx, button.center());
+    assert_eq!(
+        clipboard_text(cx).as_deref(),
+        Some(message_code),
+        "the subagent message's first code block copies only its code, not the whole message"
+    );
+
+    hover_block(cx, blocks[1]);
+    let button = code_copy_button(cx, blocks[1]);
+    click_position(cx, button.center());
+    assert_eq!(
+        clipboard_text(cx).as_deref(),
+        Some(report_code),
+        "the subagent report's first code block copies only its code, not the whole report"
     );
 }

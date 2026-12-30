@@ -12,9 +12,14 @@ use std::{
     time::Duration,
 };
 
+use agent_client_protocol_schema::v1 as schema;
 use gpui::SharedString;
+use serde_json::Value;
 
-use super::{AgentFile, AgentImage, NamedImage, ThreadEntry, ThreadEvent, ToolEntry};
+use super::{
+    AgentFile, AgentImage, NamedImage, PendingPermission, ThreadEntry, ThreadEvent, ToolEntry,
+    ToolFailure,
+};
 
 mod marks;
 
@@ -408,6 +413,42 @@ fn without_entry<Value>(beside: HashMap<usize, Value>, removed: usize) -> HashMa
         .filter(|(entry, _)| *entry != removed)
         .map(|(entry, value)| (if entry > removed { entry - 1 } else { entry }, value))
         .collect()
+}
+
+impl super::AgentThread {
+    /// Keeps why the tool fails until the agent reports that it did.
+    pub(super) fn note_tool_failure(&mut self, id: &str, failure: ToolFailure) {
+        if let Some(tool) = self.entries.tool_mut(id) {
+            tool.failure = Some(failure);
+            return;
+        }
+        let children = self.children.update_tools(|tool| {
+            let found = tool.id == id;
+            if found {
+                tool.failure = Some(failure);
+            }
+            found
+        });
+        self.note_child_updates(children);
+    }
+
+    pub(super) fn note_turned_down_permission(&mut self, permission: PendingPermission) {
+        self.note_tool_failure(&permission.tool_call_id, ToolFailure::StoppedBeforeAllowed);
+        self.note_permission_update(&permission);
+        self.cancel_permission(permission.request_id);
+    }
+
+    pub(super) fn turn_down_permission_request(
+        &mut self,
+        request: &schema::RequestPermissionRequest,
+        request_id: Value,
+    ) {
+        self.note_tool_failure(
+            &request.tool_call.tool_call_id.0,
+            ToolFailure::StoppedBeforeAllowed,
+        );
+        self.cancel_permission(request_id);
+    }
 }
 
 #[cfg(test)]

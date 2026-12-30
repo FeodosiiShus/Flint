@@ -17,7 +17,7 @@ use gpui::{
     SharedString, Task, UniformListScrollHandle, Window, px, uniform_list,
 };
 use ui::{
-    HighlightedLabel, LIST_ROW_HEIGHT, ListItem, LoadingGate, ScrollAxes, Scrollbars, Spinner,
+    LIST_ROW_HEIGHT, LoadingGate, ScrollAxes, Scrollbars, Spinner, TALL_ROW_HEIGHT,
     WithScrollbar as _, prelude::*,
 };
 use workspace::AppState;
@@ -32,6 +32,7 @@ use crate::{
 };
 
 mod command_options;
+mod row;
 
 /// Typing faster than this searches once, for the last query.
 pub(crate) const MENTION_SEARCH_DELAY: Duration = Duration::from_millis(40);
@@ -41,13 +42,31 @@ const MAX_FILE_SUGGESTIONS: usize = 50;
 const MAX_MODEL_SUGGESTIONS: usize = 50;
 const MAX_VISIBLE_SUGGESTIONS: usize = 8;
 const SUGGESTION_LIST_PADDING: Pixels = px(5.);
+const LONG_HINT_CHARACTERS: usize = 40;
 
-fn suggestion_rows_height(count: usize) -> Pixels {
-    LIST_ROW_HEIGHT * count.min(MAX_VISIBLE_SUGGESTIONS) as f32
+fn suggestion_rows_height(count: usize, row_height: Pixels) -> Pixels {
+    (row_height * count as f32).min(LIST_ROW_HEIGHT * MAX_VISIBLE_SUGGESTIONS as f32)
 }
 
-fn suggestion_surface_height(count: usize) -> Pixels {
-    suggestion_rows_height(count) + SUGGESTION_LIST_PADDING * 2.
+fn suggestion_surface_height(count: usize, row_height: Pixels) -> Pixels {
+    suggestion_rows_height(count, row_height) + SUGGESTION_LIST_PADDING * 2.
+}
+
+fn suggestion_row_height(items: &[Suggestion]) -> Pixels {
+    let any_long_hint = items.iter().any(|item| {
+        let (Suggestion::Command(command) | Suggestion::CommandHint(command)) = item else {
+            return false;
+        };
+        command
+            .hint
+            .as_ref()
+            .is_some_and(|hint| hint.chars().count() > LONG_HINT_CHARACTERS)
+    });
+    if any_long_hint {
+        TALL_ROW_HEIGHT
+    } else {
+        LIST_ROW_HEIGHT
+    }
 }
 
 /// What the composer can complete at the cursor.
@@ -232,12 +251,10 @@ pub(crate) trait Completes: Sized + 'static {
     /// The folder whose files `@` lists.
     fn completion_root(&self, cx: &App) -> Option<PathBuf>;
     fn suggestion_list_height(&self) -> Pixels {
-        let count = self
-            .completion()
-            .suggestions
-            .as_ref()
-            .map_or(1, |suggestions| suggestions.items.len().max(1));
-        suggestion_surface_height(count)
+        let suggestions = self.completion().suggestions.as_ref();
+        let count = suggestions.map_or(1, |suggestions| suggestions.items.len().max(1));
+        let row_height = suggestions.map_or(LIST_ROW_HEIGHT, |s| suggestion_row_height(&s.items));
+        suggestion_surface_height(count, row_height)
     }
     fn suggestion_list_max_height(&self, _: &Window, _: &App) -> Option<Pixels> {
         None
@@ -731,7 +748,8 @@ pub(crate) trait Completes: Sized + 'static {
         let items = suggestions.items.clone();
         let selected = suggestions.selected;
         let count = items.len();
-        let desired_height = suggestion_rows_height(count);
+        let row_height = suggestion_row_height(&items);
+        let desired_height = suggestion_rows_height(count, row_height);
         let height =
             self.suggestion_list_max_height(window, cx)
                 .map_or(desired_height, |max_height| {
@@ -744,7 +762,13 @@ pub(crate) trait Completes: Sized + 'static {
                 range
                     .filter_map(|index| {
                         let item = items.get(index)?;
-                        Some(render_suggestion(index, item, index == selected, cx))
+                        Some(row::render_suggestion(
+                            index,
+                            item,
+                            index == selected,
+                            row_height,
+                            cx,
+                        ))
                     })
                     .collect::<Vec<_>>()
             }),
@@ -856,86 +880,6 @@ fn model_tags(option: Option<&ThreadOption>, query: &str) -> Vec<Suggestion> {
             name: choice.name.clone(),
         })
         .collect()
-}
-
-fn render_suggestion<T: Completes>(
-    index: usize,
-    item: &Suggestion,
-    selected: bool,
-    cx: &mut Context<T>,
-) -> AnyElement {
-    let (icon, label, detail, hint): (
-        IconName,
-        AnyElement,
-        Option<SharedString>,
-        Option<SharedString>,
-    ) = match item {
-        Suggestion::Command(command) | Suggestion::CommandHint(command) => (
-            IconName::Terminal,
-            Label::new(command.invocation()).into_any_element(),
-            Some(command.description.clone()).filter(|description| !description.is_empty()),
-            command.hint.clone(),
-        ),
-        Suggestion::CommandOption(value) => (
-            IconName::Terminal,
-            Label::new(value.clone()).into_any_element(),
-            None,
-            None,
-        ),
-        Suggestion::File { path, positions } => {
-            let label = HighlightedLabel::new(path.clone(), positions.clone()).truncate_middle();
-            let icon = if path.ends_with('/') {
-                IconName::Folder
-            } else {
-                IconName::File
-            };
-            (icon, label.into_any_element(), None, None)
-        }
-        Suggestion::Model { value, name } => (
-            IconName::Sparkle,
-            Label::new(format!("^{value}")).into_any_element(),
-            Some(name.clone()),
-            None,
-        ),
-    };
-    let row = ListItem::new(("composer-suggestion", index))
-        .horizontal_padding(px(8.), px(8.))
-        .rounded()
-        .toggle_state(selected)
-        .start_slot(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
-        .child(
-            h_flex()
-                .h(LIST_ROW_HEIGHT)
-                .w_full()
-                .min_w_0()
-                .gap(px(8.))
-                .child(label)
-                .when_some(hint, |this, hint| {
-                    this.child(
-                        Label::new(hint)
-                            .size(LabelSize::Small)
-                            .color(Color::Placeholder),
-                    )
-                })
-                .when_some(detail, |this, detail| {
-                    this.child(
-                        div().flex_1().min_w_0().child(
-                            Label::new(detail)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted)
-                                .truncate(),
-                        ),
-                    )
-                }),
-        )
-        .on_click(
-            cx.listener(move |this, _, window, cx| this.choose_suggestion(index, window, cx)),
-        );
-    div()
-        .debug_selector(move || format!("suggestion-{index}"))
-        .w_full()
-        .child(row)
-        .into_any_element()
 }
 
 pub(crate) fn mention_index_is_fresh(built: Option<Instant>, now: Instant) -> bool {

@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use agent_client_protocol_schema::v1::ToolKind;
 use gpui::{App, ClipboardItem, Context, Entity, Window};
 use serde_json::Value;
 use ui::{ContextMenu, prelude::*};
@@ -79,6 +80,12 @@ fn row_text(entry: &ThreadEntry, look: ToolLook) -> Option<String> {
     let text = match entry {
         ThreadEntry::User { text } | ThreadEntry::Notice { text, .. } => text.to_string(),
         ThreadEntry::Assistant { text, .. } | ThreadEntry::Thought { text, .. } => text.clone(),
+        ThreadEntry::Tool(tool) if tool.kind == ToolKind::SwitchMode => {
+            return tool
+                .plan_text()
+                .map(|plan| plan.to_string())
+                .or_else(|| tool_text(tool, look));
+        }
         ThreadEntry::Tool(tool) => return tool_text(tool, look),
         ThreadEntry::TurnEnd(_) | ThreadEntry::Subagent(_) => return None,
     };

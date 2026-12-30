@@ -5694,6 +5694,7 @@ pub(crate) mod window {
 /// Drives the window with the shortcuts of the shipped keymap, so a binding
 /// that another one shadows fails here.
 mod keyboard {
+    mod agents_command;
     mod arrows_in_the_message;
     mod enter_in_a_new_worktree;
     use super::super::*;
@@ -6267,7 +6268,6 @@ mod keyboard {
             "the start page takes the lost keyboard back"
         );
         assert_cmd_i_round_trip(agents, code_window, "the keyboard lost", cx);
-
         install_kiro(agents, cx);
         type_text(agents.into(), "quick fix", cx);
         press(agents.into(), "cmd-enter", cx);

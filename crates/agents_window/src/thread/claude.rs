@@ -21,8 +21,12 @@ use agent_client_protocol_schema::v1::{self as schema, SessionUpdate};
 use gpui::{Context, SharedString};
 
 use super::{
-    AgentThread, OptionCategory, OptionSource, ThreadOption, ToolFailure, keywords,
+    AgentThread, OptionCategory, OptionChoice, OptionSource, ThreadEntry, ThreadOption,
+    ToolFailure,
+    activity::RunningTurn,
+    is_called, keywords,
     mentions::{mention_text, mentions},
+    omp::parse_command,
 };
 use crate::harness::Harness;
 
@@ -71,6 +75,37 @@ pub fn ultrathink_level(option: &ThreadOption) -> Option<SharedString> {
         Some(current) if current >= target => None,
         _ => levels.get(target).map(|level| (*level).clone()),
     }
+}
+
+fn effort_command_level(reply: &str) -> Option<&str> {
+    let reply = reply.trim_start();
+    if let Some(rest) = reply.strip_prefix("Set effort level to ") {
+        return rest.split_whitespace().next();
+    }
+    if let Some(rest) = reply.strip_prefix("Effort level set to ") {
+        return rest.split_whitespace().next();
+    }
+    let capped = reply.strip_prefix("Effort '")?;
+    capped
+        .split_once("' exceeds the cap for ")?
+        .1
+        .split_once(" set to ")?
+        .1
+        .strip_prefix('\'')
+        .and_then(|level| level.split('\'').next())
+}
+
+fn accepted_effort_choice<'a>(option: &'a ThreadOption, level: &str) -> Option<&'a OptionChoice> {
+    if level.eq_ignore_ascii_case("auto") || level.eq_ignore_ascii_case("unset") {
+        return option.choices.iter().find(|choice| {
+            choice.value.as_ref() == DEFAULT_EFFORT
+                || choice.name.as_ref().eq_ignore_ascii_case(DEFAULT_EFFORT)
+        });
+    }
+    option.choices.iter().find(|choice| {
+        choice.value.as_ref().eq_ignore_ascii_case(level)
+            || choice.name.as_ref().eq_ignore_ascii_case(level)
+    })
 }
 
 /// What Flint tells claude-agent-acp beyond the protocol: that it shows
@@ -302,6 +337,71 @@ impl AgentThread {
                 .map(|option| option.current.clone())
                 .or_else(|| self.startup_effort.clone()),
         }
+    }
+
+    pub(super) fn note_claude_effort_command(
+        &mut self,
+        turn: &RunningTurn,
+        failed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if failed || self.harness != Harness::ClaudeCode {
+            return;
+        }
+        let Some(message) = turn.message.as_ref() else {
+            return;
+        };
+        if parse_command(&message.text)
+            .is_none_or(|(name, arguments)| name != "effort" || arguments.is_empty())
+        {
+            return;
+        }
+        let Some(user) = self.entries.iter().rposition(
+            |entry| matches!(entry, ThreadEntry::User { text } if text == &message.text),
+        ) else {
+            return;
+        };
+        let Some(reply) = self.entries[user + 1..]
+            .iter()
+            .rev()
+            .find_map(|entry| match entry {
+                ThreadEntry::Assistant { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        let Some(level) = effort_command_level(reply) else {
+            return;
+        };
+        let Some(option) = self.option(OptionCategory::Thinking).cloned() else {
+            return;
+        };
+        if let Some(choice) = accepted_effort_choice(&option, level) {
+            let (option_id, value) = (option.id.clone(), choice.value.clone());
+            self.set_option(&option_id, value, cx);
+        }
+    }
+
+    /// The model in use, if it is the one that `/model` was sent with.
+    pub(super) fn current_model_if_called(&self, asked: &str) -> Option<SharedString> {
+        let option = self.option(OptionCategory::Model)?;
+        let is_called = is_called(&option.current, asked)
+            || option
+                .choices
+                .iter()
+                .any(|choice| choice.value == option.current && is_called(&choice.name, asked));
+        is_called.then(|| option.current.clone())
+    }
+
+    /// Whether one of the offered models is the one that `/model` was sent with.
+    pub(super) fn offers_model_called(&self, asked: &str) -> bool {
+        self.option(OptionCategory::Model).is_some_and(|option| {
+            option
+                .choices
+                .iter()
+                .any(|choice| is_called(&choice.value, asked) || is_called(&choice.name, asked))
+        })
     }
 }
 

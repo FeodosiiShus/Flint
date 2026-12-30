@@ -193,6 +193,35 @@ async fn a_folder_that_becomes_a_repository_shows_its_own_changes(cx: &mut TestA
 }
 
 #[gpui::test]
+async fn git_initialized_below_an_outer_repository_replaces_its_files_in_the_review(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let workspace = fixture.app.join("workspace");
+    std::fs::create_dir_all(workspace.join("src")).expect("the folders are made");
+    let readme = workspace.join("README.md");
+    let notes = workspace.join("notes.txt");
+    let app = workspace.join("src/app.ts");
+    std::fs::write(&readme, "# Flint regression workspace\n").expect("the file is written");
+    std::fs::write(&notes, "A short note.\n").expect("the file is written");
+    std::fs::write(&app, "export const greet = 1\n").expect("the file is written");
+    git(&fixture.app, &["add", "workspace"]);
+    let mut test = session_in(&workspace, cx).await;
+    test.expect_changes(&[&readme, &notes, &app]).await;
+
+    git(&workspace, &["init", "-b", "main"]);
+    git(&workspace, &["add", "--all"]);
+    git(&workspace, &["commit", "-m", "baseline"]);
+    refresh(&mut test);
+    test.expect_changes(&[]).await;
+
+    let calculator = workspace.join("src/calculator.js");
+    std::fs::write(&calculator, "export const answer = 42\n").expect("the file is written");
+    refresh(&mut test);
+    test.expect_changes(&[&calculator]).await;
+}
+
+#[gpui::test]
 async fn a_branch_switched_where_the_agent_works_is_shown(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let worktree = fixture.linked_worktree("agent");

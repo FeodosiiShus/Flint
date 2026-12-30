@@ -10,7 +10,7 @@ use crate::branch_operations::push_dialog::{PushRequest, push_and_report, push_t
 use crate::branch_operations::push_result::{
     PushTarget, commit_failed_notice, push_not_started_notice, upstream_ahead_count,
 };
-use crate::branch_operations::{BranchContext, BranchNotice};
+use crate::branch_operations::{BranchContext, BranchNotice, pull_request_target};
 use crate::commit_modal::{CommitModal, ForceMode};
 use crate::git_panel_settings::GitPanelSettings;
 use crate::git_tool_window::GitToolWindow;
@@ -1776,25 +1776,22 @@ impl GitPanel {
         });
     }
 
-    pub fn create_pull_request(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn create_pull_request(
+        &self,
+        action: &zed_actions::git::CreatePullRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let pushed_branch = (|| {
             let repo = self
                 .active_repository
                 .clone()
                 .ok_or_else(|| anyhow::anyhow!("No active repository"))?;
-
-            let branch = repo
-                .read(cx)
-                .branch
-                .clone()
-                .ok_or_else(|| anyhow::anyhow!("No active branch"))?;
-            let (remote_name, source_branch) = branch
-                .upstream
-                .as_ref()
-                .filter(|upstream| matches!(upstream.tracking, UpstreamTracking::Tracked(_)))
-                .and_then(|upstream| upstream.remote_name().zip(upstream.branch_name()))
-                .ok_or_else(|| anyhow::anyhow!("No remote configured for repository"))?;
-            anyhow::Ok((repo, remote_name.to_string(), source_branch.to_string()))
+            let requested = action.remote_name.clone().zip(action.remote_branch.clone());
+            let current_branch = repo.read(cx).branch.clone();
+            let (remote_name, source_branch) =
+                pull_request_target(requested, current_branch.as_ref())?;
+            anyhow::Ok((repo, remote_name, source_branch))
         })();
 
         cx.spawn_in(window, async move |panel, cx| {
@@ -3450,7 +3447,7 @@ mod tests {
         await_git_panel_entries(&panel, &mut cx).await;
         cx.run_until_parked();
 
-        cx.dispatch_action(zed_actions::git::CreatePullRequest);
+        cx.dispatch_action(zed_actions::git::CreatePullRequest::default());
         cx.run_until_parked();
 
         let url = cx.opened_url().expect("the pull request page is opened");

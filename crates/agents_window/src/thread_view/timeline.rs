@@ -54,7 +54,7 @@ use crate::{
     text_style::{AgentText, StyledAgentText as _, markdown_style},
     thread::{
         AgentFile, AgentThread, NoticeKind, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus,
-        ToolEntry, ToolOutput,
+        ToolEntry,
         keywords::{self, KeywordLetter},
     },
 };
@@ -862,17 +862,7 @@ impl Timeline {
         if tool.kind != ToolKind::SwitchMode {
             return;
         }
-        // The output of a refused plan is what the agent tells its model about the refusal.
-        let proposed = tool
-            .raw_input
-            .as_ref()
-            .and_then(|input| input.get("plan"))
-            .and_then(|plan| plan.as_str())
-            .map(|plan| SharedString::from(plan.to_string()));
-        let Some(plan) = proposed
-            .or_else(|| tool.output.as_ref().and_then(ToolOutput::as_ref).cloned())
-            .filter(|plan| !plan.trim().is_empty())
-        else {
+        let Some(plan) = tool.plan_text() else {
             return;
         };
         let key = (EntryKey::Tool(tool.id.clone()), CardPart::Plan);
@@ -981,6 +971,8 @@ impl Timeline {
             CardPart::Task => (&self.task_style, false),
             CardPart::Thought(_) => (&self.thought_style, false),
         };
+        let is_copyable =
+            is_copyable && !attached::starts_with_code_block(markdown.read(cx).source());
         let text = div()
             .w_full()
             .min_w_0()
@@ -1752,7 +1744,9 @@ impl Timeline {
                 } else {
                     body
                 };
-                let images = shown_images.map(|images| sent_images(index, images));
+                let images = shown_images.map(|images| {
+                    sent_images(index, images).max_w(relative(design::BUBBLE_MAX_FRACTION))
+                });
                 let key = self.row_key(index);
                 let toggle = is_long.then(|| {
                     let selector = if is_open {
@@ -1780,7 +1774,7 @@ impl Timeline {
                     let copied = text.clone();
                     div()
                         .relative()
-                        .w_full()
+                        .max_w(relative(design::BUBBLE_MAX_FRACTION))
                         .min_w_0()
                         .child(
                             ui::raised_card(design::BUBBLE_RADIUS, cx)
@@ -1806,17 +1800,11 @@ impl Timeline {
                     .w_full()
                     .min_w_0()
                     .items_end()
+                    .gap(px(8.))
                     .group(group)
                     .when(has_text, |this| this.pb(px(8.)))
-                    .child(
-                        v_flex()
-                            .items_end()
-                            .gap(px(8.))
-                            .w(relative(design::BUBBLE_MAX_FRACTION))
-                            .min_w_0()
-                            .children(images)
-                            .children(bubble),
-                    )
+                    .children(images)
+                    .children(bubble)
                     .into_any_element()
             }
             ThreadEntry::Assistant { text, markdown } => {

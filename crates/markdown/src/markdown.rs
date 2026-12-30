@@ -1830,8 +1830,8 @@ impl MarkdownElement {
             })
         };
         builder.push_div(item, range, markdown_end);
-        // Without `w_0`, text doesn't wrap to the width of the container.
-        builder.push_div(div().flex_1().w_0(), range, markdown_end);
+        // Without `min_w_0`, text doesn't wrap to the width of the container.
+        builder.push_div(div().flex_1().min_w_0(), range, markdown_end);
     }
 
     fn pop_markdown_list_item(&self, builder: &mut MarkdownElementBuilder) {
@@ -2669,7 +2669,7 @@ impl Element for MarkdownElement {
                                 range,
                                 markdown_end,
                             );
-                            builder.push_div(div().flex_1().w_0(), range, markdown_end);
+                            builder.push_div(div().flex_1().min_w_0(), range, markdown_end);
                         }
                         MarkdownTag::MetadataBlock(_) => {
                             if let Some(metadata_block) =

@@ -284,6 +284,17 @@ pub enum ToolFailure {
     Cancelled,
     /// The user or a rule did not allow it.
     Denied,
+    StoppedBeforeAllowed,
+}
+
+impl ToolFailure {
+    pub fn is_stopped(self) -> bool {
+        matches!(self, Self::Cancelled | Self::StoppedBeforeAllowed)
+    }
+
+    pub fn is_not_allowed(self) -> bool {
+        matches!(self, Self::Denied | Self::StoppedBeforeAllowed)
+    }
 }
 
 /// A tool's output as the agent streams it: pieces are appended to the printed text once and
@@ -2546,6 +2557,7 @@ impl AgentThread {
         self.flush_streamed_text(cx);
         self.end_thoughts();
         self.restore_effort(cx);
+        self.note_claude_effort_command(&turn, failed, cx);
         let was_cancelled = matches!(
             &response,
             Ok(response) if response.stop_reason == schema::StopReason::Cancelled
@@ -2898,7 +2910,7 @@ impl AgentThread {
                 )
         });
         if is_denied {
-            self.note_denied_tool(&permission.tool_call_id);
+            self.note_tool_failure(&permission.tool_call_id, ToolFailure::Denied);
         }
         let outcome = match option_id {
             Some(option_id) => schema::RequestPermissionOutcome::Selected(
@@ -2933,22 +2945,6 @@ impl AgentThread {
     fn is_model_option(&self, option_id: &str) -> bool {
         self.option(OptionCategory::Model)
             .is_some_and(|option| option.id == option_id)
-    }
-
-    /// Keeps why the tool fails until the agent reports that it did.
-    fn note_denied_tool(&mut self, id: &str) {
-        if let Some(tool) = self.entries.tool_mut(id) {
-            tool.failure = Some(ToolFailure::Denied);
-            return;
-        }
-        let children = self.children.update_tools(|tool| {
-            let is_denied = tool.id == id;
-            if is_denied {
-                tool.failure = Some(ToolFailure::Denied);
-            }
-            is_denied
-        });
-        self.note_child_updates(children);
     }
 
     pub fn set_option(&mut self, option_id: &str, value: SharedString, cx: &mut Context<Self>) {
@@ -3021,27 +3017,6 @@ impl AgentThread {
             this.update(cx, |this, cx| this.finish_option_change(change, result, cx))
                 .unwrap_or(false)
         }))
-    }
-
-    /// The model in use, if it is the one that `/model` was sent with.
-    fn current_model_if_called(&self, asked: &str) -> Option<SharedString> {
-        let option = self.option(OptionCategory::Model)?;
-        let is_called = is_called(&option.current, asked)
-            || option
-                .choices
-                .iter()
-                .any(|choice| choice.value == option.current && is_called(&choice.name, asked));
-        is_called.then(|| option.current.clone())
-    }
-
-    /// Whether one of the offered models is the one that `/model` was sent with.
-    fn offers_model_called(&self, asked: &str) -> bool {
-        self.option(OptionCategory::Model).is_some_and(|option| {
-            option
-                .choices
-                .iter()
-                .any(|choice| is_called(&choice.value, asked) || is_called(&choice.name, asked))
-        })
     }
 
     fn begin_option_change(
@@ -3535,7 +3510,7 @@ impl AgentThread {
                 mut request,
             } => {
                 if self.is_stopping() {
-                    self.cancel_permission(request_id);
+                    self.turn_down_permission_request(&request, request_id);
                     return;
                 }
                 self.prepare_kiro_permission(&mut request);

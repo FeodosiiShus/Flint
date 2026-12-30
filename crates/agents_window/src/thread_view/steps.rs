@@ -177,10 +177,10 @@ pub(super) fn line_text(entries: &[ThreadEntry], rows: Range<usize>, directory: 
         let mut background = 0;
         for entry in rows.clone().filter_map(|row| entries.get(row)) {
             if let ThreadEntry::Tool(tool) = entry {
-                match tool.failure {
-                    Some(ToolFailure::Cancelled) => stopped += 1,
-                    Some(ToolFailure::Denied) => denied += 1,
-                    None => {}
+                if tool.failure.is_some_and(ToolFailure::is_stopped) {
+                    stopped += 1;
+                } else if tool.failure == Some(ToolFailure::Denied) {
+                    denied += 1;
                 }
                 background += usize::from(tool.background);
             }
@@ -231,9 +231,9 @@ fn edit_text(
         })
         .collect::<Vec<_>>();
     // Calls the user denied changed nothing. They are named only when there is nothing else.
-    let all_denied = tools.iter().all(|tool| is_denied(tool));
-    if !all_denied {
-        tools.retain(|tool| !is_denied(tool));
+    let all_not_allowed = tools.iter().all(|tool| is_not_allowed(tool));
+    if !all_not_allowed {
+        tools.retain(|tool| !is_not_allowed(tool));
     }
     let mut files: Vec<PathBuf> = Vec::new();
     for tool in &tools {
@@ -248,7 +248,7 @@ fn edit_text(
             }
         }
     }
-    let counts = (!all_denied)
+    let counts = (!all_not_allowed)
         .then(|| {
             sum_of_counts(
                 tools
@@ -260,7 +260,7 @@ fn edit_text(
     let all_delete = !tools.is_empty() && tools.iter().all(|tool| tool.kind == ToolKind::Delete);
     let all_move = !tools.is_empty() && tools.iter().all(|tool| tool.kind == ToolKind::Move);
     let all_edit = !tools.is_empty() && tools.iter().all(|tool| tool.kind == ToolKind::Edit);
-    let verb = match (all_denied, all_delete, all_move, all_edit) {
+    let verb = match (all_not_allowed, all_delete, all_move, all_edit) {
         (false, true, _, _) => "Deleted",
         (false, false, true, _) => "Moved",
         (false, false, false, true) => "Edited",
@@ -279,8 +279,8 @@ fn edit_text(
     (text, counts)
 }
 
-fn is_denied(tool: &ToolEntry) -> bool {
-    tool.failure == Some(ToolFailure::Denied)
+fn is_not_allowed(tool: &ToolEntry) -> bool {
+    tool.failure.is_some_and(ToolFailure::is_not_allowed)
 }
 
 fn file_label(path: &Path, directory: &Path) -> String {
@@ -316,7 +316,7 @@ fn quiet_text(entries: &[ThreadEntry], rows: Range<usize>) -> String {
                     ToolKind::Fetch => QuietCategory::Fetch,
                     _ => QuietCategory::Other,
                 };
-                let denied = is_denied(tool);
+                let denied = is_not_allowed(tool);
                 note(&mut categories, (category, denied));
                 if category == QuietCategory::Read && !denied {
                     let mut has_path = false;
@@ -421,7 +421,7 @@ fn single_quiet_tool_text(entries: &[ThreadEntry], rows: Range<usize>) -> Option
 }
 
 fn single_tool_text(tool: &ToolEntry) -> Option<String> {
-    let denied = is_denied(tool);
+    let denied = is_not_allowed(tool);
     if denied && tool.kind != ToolKind::Execute {
         return None;
     }

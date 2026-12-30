@@ -248,7 +248,7 @@ struct FooterPart {
 pub(crate) struct ComposerArea {
     pub(super) thread: Entity<AgentThread>,
     pub(super) composer: Entity<Editor>,
-    width: Rc<Cell<Pixels>>,
+    pub(super) width: Rc<Cell<Pixels>>,
     pub(super) pulses: Pulses,
     placeholder_shortened: bool,
     placeholder_shown: &'static str,

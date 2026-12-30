@@ -60,6 +60,7 @@ const QUOTE_BAR_WIDTH: Pixels = px(2.);
 const QUOTE_TEXT_GAP: Pixels = px(12.);
 const TABLE_CELL_VERTICAL_PADDING: Pixels = px(6.);
 const TABLE_COLUMN_GAP: Pixels = px(24.);
+const TABLE_MIN_WRAP_WIDTH: Pixels = px(120.);
 const TABLE_HEADER_FONT_SIZE: Pixels = px(13.);
 const TABLE_HEADER_LINE_HEIGHT: Pixels = px(20.);
 const LIST_MARKER_WIDTH: Pixels = px(24.);
@@ -255,6 +256,7 @@ pub(crate) fn markdown_style(body: AgentText, window: &Window, cx: &App) -> Mark
         caution: ui::danger_color(cx),
     };
     style.table_columns_min_size = true;
+    style.table_min_wrap_width = Some(TABLE_MIN_WRAP_WIDTH);
     style.table_cell_padding = point(px(0.), TABLE_CELL_VERTICAL_PADDING);
     style.table_outline_width = px(0.);
     style.table_cell_borders = false;

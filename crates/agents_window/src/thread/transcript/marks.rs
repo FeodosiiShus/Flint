@@ -9,7 +9,7 @@ use super::Transcript;
 use crate::{
     harness::Harness,
     thread::{
-        AgentThread, NoticeKind, ThreadEntry,
+        AgentThread, NoticeKind, ThreadEntry, ToolCallStatus, ToolFailure,
         elicitation::{Elicitation, ElicitationKind, ElicitationResponse, FieldInput},
         notice::COMPACTING_NOTICE,
     },
@@ -301,6 +301,18 @@ impl AgentThread {
             return;
         };
         if self.has_conversation() {
+            for entry in tail.iter() {
+                let ThreadEntry::Tool(kept) = entry else {
+                    continue;
+                };
+                if kept.failure == Some(ToolFailure::StoppedBeforeAllowed)
+                    && let Some(tool) = self.entries.tool_mut(&kept.id)
+                    && tool.status == ToolCallStatus::Failed
+                    && tool.failure == Some(ToolFailure::Cancelled)
+                {
+                    tool.failure = Some(ToolFailure::StoppedBeforeAllowed);
+                }
+            }
             self.entries.keep_marks(&tail);
         } else {
             let replayed = self.entries.take();

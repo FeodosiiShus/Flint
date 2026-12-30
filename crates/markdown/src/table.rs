@@ -71,6 +71,38 @@ impl TableState {
 /// A cell with no more source characters than this is about 120 px wide at most.
 const SHORT_CELL_CHARS: usize = 18;
 
+fn can_break_at(character: char) -> bool {
+    matches!(
+        character,
+        '\u{2E80}'..='\u{9FFF}'
+            | '\u{A960}'..='\u{A97F}'
+            | '\u{AC00}'..='\u{D7A3}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FF00}'..='\u{FF60}'
+            | '\u{20000}'..='\u{2FA1F}'
+    )
+}
+
+fn cell_is_long(cell: &str) -> bool {
+    let mut visible_characters = 0usize;
+    let mut wrappable = false;
+    let mut characters = cell.chars();
+    while let Some(character) = characters.next() {
+        if character == ']' && characters.clone().next() == Some('(') {
+            characters.next();
+            for skipped in characters.by_ref() {
+                if skipped == ')' {
+                    break;
+                }
+            }
+            continue;
+        }
+        visible_characters += 1;
+        wrappable |= character.is_whitespace() || can_break_at(character);
+    }
+    visible_characters > SHORT_CELL_CHARS && wrappable
+}
+
 pub(crate) fn push_table(
     element: &MarkdownElement,
     builder: &mut MarkdownElementBuilder,
@@ -236,7 +268,8 @@ pub(crate) fn push_table_cell(
         .style
         .reading
         .as_ref()
-        .and_then(|reading| reading.table.min_wrap_width);
+        .and_then(|reading| reading.table.min_wrap_width)
+        .or(element.style.table_min_wrap_width);
     if let Some(reading) = element.style.reading.as_ref() {
         let table_style = &reading.table;
         cell_div = cell_div
@@ -311,9 +344,13 @@ pub(crate) fn push_table_cell(
     if let Some(min_width) = min_wrap_width {
         // A short cell stays on one line; a long one may wrap down to the minimum.
         // Characters, not bytes, of which a Cyrillic letter takes two. Stops at the limit.
-        let is_long = source
-            .get(range.clone())
-            .is_some_and(|cell| cell.chars().nth(SHORT_CELL_CHARS).is_some());
+        let is_long = source.get(range.clone()).is_some_and(|cell| {
+            if element.style.reading.is_some() {
+                cell.chars().nth(SHORT_CELL_CHARS).is_some()
+            } else {
+                cell_is_long(cell.trim())
+            }
+        });
         content_div = if is_long {
             content_div.min_w(min_width)
         } else {

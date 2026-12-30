@@ -25,7 +25,7 @@ use crate::{
     open_in_editor,
     thread::{
         AgentThread,
-        sessions::{FlintCommand, PastSession},
+        sessions::{ClaudeFile, FlintCommand, PastSession},
     },
 };
 
@@ -85,7 +85,20 @@ impl ComposerArea {
             FlintCommand::OpenFile(file) => {
                 let directory = self.working_directory(cx);
                 let path = directory.join(file.path());
-                open_in_editor::show_path_in_editor(path, Some(directory), None, window, cx);
+                match file {
+                    ClaudeFile::Agents => {
+                        open_in_editor::show_folder_in_editor(path, Some(directory), window, cx);
+                    }
+                    ClaudeFile::Memory | ClaudeFile::Settings => {
+                        open_in_editor::show_path_in_editor(
+                            path,
+                            Some(directory),
+                            None,
+                            window,
+                            cx,
+                        );
+                    }
+                }
             }
         }
         true

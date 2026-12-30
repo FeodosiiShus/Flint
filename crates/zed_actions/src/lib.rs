@@ -311,7 +311,9 @@ pub struct OpenWorktreeInNewWindow {
 }
 
 pub mod git {
-    use gpui::actions;
+    use gpui::{Action, actions};
+    use schemars::JsonSchema;
+    use serde::Deserialize;
 
     actions!(
         git,
@@ -338,11 +340,20 @@ pub mod git {
             /// Opens the git stash selector.
             ViewStash,
             /// Opens the git worktree selector.
-            Worktree,
-            /// Creates a pull request for the current branch.
-            CreatePullRequest
+            Worktree
         ]
     );
+
+    /// Creates a pull request for the current branch.
+    #[derive(PartialEq, Clone, Default, Debug, Deserialize, JsonSchema, Action)]
+    #[action(namespace = git)]
+    #[serde(deny_unknown_fields)]
+    pub struct CreatePullRequest {
+        #[serde(default)]
+        pub remote_name: Option<String>,
+        #[serde(default)]
+        pub remote_branch: Option<String>,
+    }
 }
 
 pub mod toast {

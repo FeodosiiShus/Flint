@@ -130,3 +130,89 @@ async fn narrow_subagent_view_keeps_its_header_inside_the_conversation(cx: &mut 
     }
     assert!(stats.size.width.as_f32() > 80.);
 }
+
+fn suggestion_text_bounds(
+    cx: &mut VisualTestContext,
+    text: &str,
+    row: gpui::Bounds<gpui::Pixels>,
+) -> Option<gpui::Bounds<gpui::Pixels>> {
+    cx.update(|window, cx| {
+        let scale = f64::from(window.scale_factor());
+        let mut best: Option<(f32, gpui::Bounds<gpui::Pixels>)> = None;
+        for node in window.read_accessibility_tree(cx) {
+            if node.value() != Some(text) {
+                continue;
+            }
+            let Some(rect) = node.bounds() else {
+                continue;
+            };
+            let bounds = gpui::Bounds {
+                origin: gpui::point(px((rect.x0 / scale) as f32), px((rect.y0 / scale) as f32)),
+                size: gpui::size(
+                    px(((rect.x1 - rect.x0) / scale) as f32),
+                    px(((rect.y1 - rect.y0) / scale) as f32),
+                ),
+            };
+            let left = bounds.left().as_f32().max(row.left().as_f32());
+            let right = bounds.right().as_f32().min(row.right().as_f32());
+            let top = bounds.top().as_f32().max(row.top().as_f32());
+            let bottom = bounds.bottom().as_f32().min(row.bottom().as_f32());
+            let overlap = (right - left).max(0.) * (bottom - top).max(0.);
+            if best.as_ref().map_or(true, |(area, _)| overlap > *area) {
+                best = Some((overlap, bounds));
+            }
+        }
+        best.map(|(_, bounds)| bounds)
+    })
+}
+
+#[gpui::test]
+async fn a_kiro_command_with_a_long_hint_keeps_its_description_in_a_narrow_window(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    cx.simulate_input("/permissions");
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(suggested(&view, cx), ["/permissions"]);
+    let wide_row = assert_bounds(cx, "suggestion-0");
+    let hint = "[policies [ask-for-approval|approve-for-me] | add <preset> | remove <preset>]";
+    let wide_hint =
+        suggestion_text_bounds(cx, hint, wide_row).expect("the hint is drawn when wide");
+
+    cx.simulate_resize(gpui::size(px(520.), px(800.)));
+    cx.run_until_parked();
+    draw(cx);
+    let row = assert_bounds(cx, "suggestion-0");
+    let list = assert_bounds(cx, "composer-suggestion-list");
+    let narrow_hint = suggestion_text_bounds(cx, hint, row).expect("the hint is drawn when narrow");
+    let description =
+        suggestion_text_bounds(cx, "Show or change how Kiro handles permissions", row)
+            .expect("the description is drawn when narrow");
+    assert!(
+        narrow_hint.right() <= row.right() + px(2.)
+            && narrow_hint.bottom() <= row.bottom() + px(2.)
+            && narrow_hint.top() >= list.top() - px(2.)
+            && narrow_hint.bottom() <= list.bottom() + px(2.),
+        "the hint is cut off: {narrow_hint:?} in {row:?} and {list:?}"
+    );
+    assert!(
+        narrow_hint.size.width >= wide_hint.size.width - px(2.)
+            || narrow_hint.size.height > wide_hint.size.height + px(2.),
+        "the hint is cut short: {narrow_hint:?} vs wide {wide_hint:?}"
+    );
+    assert!(
+        description.right() <= row.right() + px(2.)
+            && description.bottom() <= row.bottom() + px(2.)
+            && description.top() >= list.top() - px(2.)
+            && description.bottom() <= list.bottom() + px(2.),
+        "the description is outside the row: {description:?} in {row:?} and {list:?}"
+    );
+    assert!(
+        description.size.width >= px(28.),
+        "the description has no visible width: {description:?}"
+    );
+}
