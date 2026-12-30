@@ -854,9 +854,7 @@ async fn recognize_live(
     let segment_result = recognize_pieces(&model, segment, &models).await;
     let text = match segment_result {
         Ok(text) => text,
-        Err(error) if cut_model > 0 && matches!(error, VoiceError::NothingRecognized) => {
-            String::new()
-        }
+        Err(error) if matches!(error, VoiceError::NothingRecognized) => String::new(),
         Err(error) => return Err(error),
     };
     let provisional = if cut_model > 0 && !remainder.is_empty() {
