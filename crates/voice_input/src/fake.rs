@@ -106,6 +106,7 @@ pub struct FakeRecognizer {
     text: Arc<Mutex<String>>,
     gate: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
     loads: Arc<AtomicUsize>,
+    releases: Arc<AtomicUsize>,
     heard: Arc<Mutex<Vec<Vec<f32>>>>,
 }
 
@@ -124,6 +125,10 @@ impl FakeRecognizer {
     /// The audio of each recognition so far.
     pub fn heard(&self) -> Vec<Vec<f32>> {
         self.heard.lock().clone()
+    }
+
+    pub fn releases(&self) -> usize {
+        self.releases.load(Ordering::SeqCst)
     }
 
     pub fn loads(&self) -> usize {
@@ -153,6 +158,10 @@ impl LoadedModel for FakeRecognizer {
             Ok(text)
         }
         .boxed()
+    }
+
+    fn release(&self) {
+        self.releases.fetch_add(1, Ordering::SeqCst);
     }
 }
 
