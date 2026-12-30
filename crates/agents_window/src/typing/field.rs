@@ -17,10 +17,11 @@ use super::{
     AcceptNextWord, AcceptPrediction, DismissPrediction, ForgetWord, NextPrediction,
     PreviousPrediction, code_blocks,
     engine::{engine_of, is_enabled, learn_stored_history},
+    links,
 };
 use crate::{
     text_style::{AgentText, text_field},
-    thread_view::Completion,
+    thread_view::Completes,
 };
 
 /// The text before the cursor and behind it.
@@ -61,19 +62,28 @@ impl Addon for PredictionAddon {
 
 /// `editor` as a prompt field that offers what is typed next. While a list of `completion` is
 /// open over it, the list gets the keys.
-pub(crate) fn field(editor: &Entity<Editor>, completion: &Completion, cx: &App) -> AnyElement {
-    let covered = completion.suggestions.is_some();
+pub(crate) fn field<T: Completes>(owner: &T, cx: &App) -> AnyElement {
+    let editor = owner.completion_editor();
+    let covered = owner.completion().suggestions.is_some();
+    let root = owner.completion_root(cx);
     let text = text_field(editor, AgentText::Message, cx);
+    let menu = links::menu(editor, cx);
+    let clicked = editor.clone();
     let editor = editor.clone();
     div()
         .relative()
+        .capture_any_mouse_down(move |event, window, cx| {
+            links::click(&clicked, event, window, cx)
+        })
         .child(text)
+        .children(menu)
         // Painted after the field, when the field knows where its cursor is.
         .child(
             canvas(
                 |_, _, _| (),
                 move |_, (), window, cx| {
                     code_blocks::attach(&editor, window, cx);
+                    links::attach(&editor, root.clone(), window, cx);
                     let prediction = attach(&editor, window, cx);
                     prediction.read(cx).covered.set(covered);
                     paint(&prediction, &editor, window, cx);

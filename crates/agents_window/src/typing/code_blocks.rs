@@ -108,6 +108,14 @@ pub(crate) fn colored(editor: &Entity<Editor>, cx: &App) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Where the code of the blocks of `text` is.
+pub(super) fn code_ranges(text: &str) -> Vec<Range<usize>> {
+    fences::blocks(text)
+        .into_iter()
+        .map(|(_, code)| code)
+        .collect()
+}
+
 /// Whether the cursor is in a block's code or on its opening fence, and the language being
 /// written there when the cursor is at the end of that fence.
 pub(crate) fn at_cursor(text: &str, cursor: usize) -> Option<Option<(Range<usize>, &str)>> {
