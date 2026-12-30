@@ -5003,7 +5003,7 @@ impl AgentsWindow {
                 if let Err(error) = result {
                     this.error = Some(format!("{error:#}").into());
                     this.refused_worktree = if this.checkout_mode == CheckoutMode::BranchWorktree {
-                        requested_worktree.clone().map(Ok)
+                        this.selected_branch_worktree.clone().map(Ok)
                     } else {
                         this.worktree_form
                             .as_ref()

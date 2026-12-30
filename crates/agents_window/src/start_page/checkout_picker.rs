@@ -9,7 +9,9 @@ use fuzzy::{StringMatch, StringMatchCandidate};
 use git_ui_core::worktree_dialog::{
     PathStatus, check_worktree_path, default_location, remembered_choices,
 };
-use gpui::{App, Context, DismissEvent, Div, Entity, SharedString, Task, WeakEntity, Window, px};
+use gpui::{
+    App, Context, DismissEvent, Div, Entity, Role, SharedString, Task, WeakEntity, Window, px,
+};
 use picker::{ErasedEditor, Picker, PickerDelegate, RelativeHeight, RelativeWidth};
 use ui::{Button, ButtonStyle, Divider, HighlightedLabel, ListItem, Tooltip, separator_color};
 use util::ResultExt as _;
@@ -19,7 +21,6 @@ use super::*;
 
 const MAX_MATCHES: usize = 1000;
 const RECENT_BRANCHES: usize = 5;
-const HEAD_HEIGHT: Pixels = px(112.);
 
 #[derive(Clone)]
 enum CheckoutEntry {
@@ -97,6 +98,14 @@ impl CheckoutPickerDelegate {
             row,
             positions: Vec::new(),
         }));
+        if let Some(current_row) = self.rows.iter().position(|row| row.action == self.current)
+            && current_row >= recent
+        {
+            entries.push(CheckoutEntry::Row {
+                row: current_row,
+                positions: Vec::new(),
+            });
+        }
         entries
     }
 
@@ -181,6 +190,9 @@ impl CheckoutPickerDelegate {
         let is_current = self.is_current(&action);
         ListItem::new(index)
             .inset(true)
+            .aria_role(Role::MenuItemCheckBox)
+            .aria_label(name.clone())
+            .aria_checked(is_current)
             .toggle_state(self.selected_index == index)
             .start_slot(
                 div()
@@ -194,6 +206,12 @@ impl CheckoutPickerDelegate {
             .on_click(cx.listener(move |picker, _, window, cx| {
                 picker.delegate.selected_index = index;
                 picker.delegate.confirm(false, window, cx);
+            }))
+            .on_hover(cx.listener(move |picker, hovered, _, cx| {
+                if *hovered {
+                    picker.delegate.selected_index = index;
+                    cx.notify();
+                }
             }))
             .child(
                 h_flex()
@@ -405,7 +423,7 @@ impl PickerDelegate for CheckoutPickerDelegate {
         index: usize,
         selected: bool,
         _window: &mut Window,
-        _cx: &mut Context<Picker<Self>>,
+        cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         match self.entries.get(index)? {
             CheckoutEntry::Local | CheckoutEntry::NewWorktree => {
@@ -429,9 +447,16 @@ impl PickerDelegate for CheckoutPickerDelegate {
                 let row = self.rows.get(*row)?;
                 let is_current = self.is_current(&row.action);
                 let selector = row.selector.clone();
+                let aria_label: SharedString = match &row.detail {
+                    Some(detail) => format!("{}, {}", row.name, detail).into(),
+                    None => row.name.clone(),
+                };
                 Some(
                     ListItem::new(index)
                         .inset(true)
+                        .aria_role(Role::MenuItemCheckBox)
+                        .aria_label(aria_label)
+                        .aria_checked(is_current)
                         .toggle_state(selected)
                         .start_slot(
                             div()
@@ -442,6 +467,11 @@ impl PickerDelegate for CheckoutPickerDelegate {
                                 )
                                 .when(!is_current, |slot| slot.invisible()),
                         )
+                        .on_click(cx.listener(move |picker, _, window, cx| {
+                            picker.delegate.selected_index = index;
+                            picker.delegate.confirm(false, window, cx);
+                            cx.stop_propagation();
+                        }))
                         .child(
                             h_flex()
                                 .w_full()
@@ -618,7 +648,6 @@ impl AgentsWindow {
                     .popover()
                     .initial_width(RelativeWidth::pixels(px(416.)))
                     .max_height(RelativeHeight::pixels(px(448.)))
-                    .head_height(HEAD_HEIGHT)
             });
             weak_this
                 .update(cx, |this, _| {
