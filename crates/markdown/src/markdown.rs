@@ -827,6 +827,11 @@ impl Markdown {
         let fallback = self.fallback_code_block_language.clone();
 
         async move {
+            let source = if conversation {
+                conversation::source_as_parsed(source, is_streaming)
+            } else {
+                source
+            };
             let source = if is_streaming {
                 match streaming::complete(&source) {
                     completed if completed == source.as_ref() => source,
@@ -855,11 +860,6 @@ impl Markdown {
                 );
             }
 
-            let source = if conversation {
-                conversation::source_as_parsed(source, is_streaming)
-            } else {
-                source
-            };
             let parsed = parse_markdown_with_options(
                 &source,
                 should_parse_html,

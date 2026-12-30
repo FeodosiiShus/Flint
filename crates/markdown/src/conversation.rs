@@ -70,7 +70,8 @@ impl MarkdownElement {
     }
 }
 
-/// The source that is parsed, see [`source_to_parse`].
+/// The source that is parsed, see [`source_to_parse`]. It is made before the completion of text
+/// that is still being written, which takes a fence after text for inline code that goes on.
 pub(crate) fn source_as_parsed(source: SharedString, is_streaming: bool) -> SharedString {
     match source_to_parse(&source, is_streaming) {
         Cow::Owned(parsed) => parsed.into(),
