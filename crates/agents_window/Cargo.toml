@@ -35,6 +35,7 @@ fuzzy_nucleo.workspace = true
 git.workspace = true
 git_ui_core.workspace = true
 gpui.workspace = true
+html_view.workspace = true
 http_client.workspace = true
 image.workspace = true
 html5ever.workspace = true

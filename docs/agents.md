@@ -234,6 +234,8 @@ Work that goes on in the background is shown in its step and above the message f
 
 A path in an answer, such as `src/main.rs:12` or `package.json`, is a link if the file exists: click it to open the file at that line in the editor, which opens the session's folder as a project. A link to a heading in the same answer, such as `[Tables](#tables)`, scrolls the conversation to that heading.
 
+The same holds for what you send. A path needs no backticks, and `@` mentions, web addresses that start with `www.` and mail addresses are links too. A code block may also start after text on the same line, as in ``see this ```rust``, if a line of three backticks closes it. What the agent receives, and what you copy, is the text as written.
+
 Tables and code adjust to the width of the window. A table of up to four columns fits it: long paths and code in its cells wrap. A wider table scrolls sideways. A line of code that is wider than the column scrolls sideways too; the button next to the copy button wraps it. A link or a path that doesn't fit the rest of a line moves to the next one as a whole.
 
 A click on a web or mail link from the agent asks what to do: **Open in Browser**, which `Enter` picks, or **Copy Link**. `Esc` or a click elsewhere closes the menu. A right click on the link offers both too.
@@ -249,6 +251,21 @@ A file that the agent hands over shows below its answer or step. A picture, incl
 Click a picture, one you attached or sent too, to see it large over the window: `←` and `→` go through the pictures of that message, and `Esc`, the cross or a click anywhere outside the picture close it. A small picture is not enlarged. Pinch, `⌘`-scroll or `⌘+`/`⌘−` zooms around the pointer, a double click switches between fit and 100%, and dragging or scrolling moves a zoomed picture; the buttons and percentage at the top show and change the zoom, which resets on another picture. `⌥⇧⌘I` shows the pictures attached to the message you are writing. Click a video to open it beside the conversation, where it plays with sound. PDFs, office documents, archives and sound open in the app your system uses for them, other files in the editor. Flint looks at the file a link really leads to: if that is of another kind, it is only shown in its folder. Right-click a file to open it in the editor, show it in Finder or copy its path. Its line says when a file is gone or can't be read. In the viewer, a picture that came from a file shows that file's name, a pasted one says Image, and a picture that can't be shown says it is not a valid picture, can't be read or no longer exists. A file on the web is only opened when you click it.
 
 Limits: videos don't play in the conversation itself, and pictures larger than 32 MB show as a line. A path written as plain text has to start with `/`, `~/`, `./` or `../` to show as a file.
+
+### Pages the agent wrote
+
+On macOS 13.3 or later, a code block of an answer that holds a whole HTML page or an SVG picture has a button beside its copy button that opens it rendered. The code stays where it is. An `.html` file the agent hands over offers **Open Rendered** in its menu. The block has to be finished, and a fragment such as a single `<div>` gets no button.
+
+The page opens in a window of its own, light or dark as your theme is. Close it with Esc or ⌘W.
+
+Flint treats the page as untrusted. Its own scripts run, so charts work, but:
+
+- It has no network. Whatever it needs has to be in the page itself, images and fonts as `data:` URLs.
+- It cannot read files, not even those beside it, and nothing it stores outlives the window.
+- It cannot reach Flint, open windows, download, print, or use the camera, microphone or location.
+- A web link you click shows where it goes and asks whether to open it in your browser or to copy it.
+
+A file larger than 8 MB is not opened.
 
 ### Review the changes
 

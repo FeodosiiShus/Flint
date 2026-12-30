@@ -1,0 +1,62 @@
+[package]
+name = "html_view"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/html_view.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+gpui.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+log.workspace = true
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = ["std", "NSColor", "NSAppearance", "NSEvent", "NSMenu", "NSMenuItem"] }
+objc2-foundation = { workspace = true, features = ["NSThread", "NSURLRequest"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-app-kit",
+    "WKContentRuleList",
+    "WKContentRuleListStore",
+    "WKFrameInfo",
+    "WKNavigation",
+    "WKNavigationAction",
+    "WKNavigationDelegate",
+    "WKPreferences",
+    "WKSecurityOrigin",
+    "WKUIDelegate",
+    "WKUserContentController",
+    "WKUserScript",
+    "WKWebView",
+    "WKWebViewConfiguration",
+    "WKWebsiteDataStore",
+    "WKWindowFeatures",
+] }
+theme.workspace = true
+
+# The web view needs the main thread, so this test brings its own harness.
+[[test]]
+name = "sandbox"
+path = "tests/sandbox/main.rs"
+harness = false
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+anyhow.workspace = true
+block2 = "0.6"
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = ["NSApplication", "NSEvent", "NSGraphicsContext", "NSPasteboard", "NSResponder", "NSRunningApplication", "NSView", "NSWindow"] }
+objc2-foundation = { workspace = true, features = ["NSDate", "NSProcessInfo", "NSRunLoop"] }
+serde_json.workspace = true
+smol.workspace = true
+tempfile.workspace = true
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKContentWorld"] }

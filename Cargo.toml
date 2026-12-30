@@ -49,6 +49,7 @@ members = [
     "crates/gpui_util",
     "crates/gpui_wgpu",
     "crates/grammars",
+    "crates/html_view",
     "crates/http_client",
     "crates/http_client_tls",
     "crates/icons",
@@ -201,6 +202,7 @@ gpui_tokio = { path = "crates/gpui_tokio" }
 gpui_util = { path = "crates/gpui_util" }
 gpui_wgpu = { path = "crates/gpui_wgpu" }
 grammars = { path = "crates/grammars" }
+html_view = { path = "crates/html_view" }
 http_client = { path = "crates/http_client" }
 http_client_tls = { path = "crates/http_client_tls" }
 icons = { path = "crates/icons" }

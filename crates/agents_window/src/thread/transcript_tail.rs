@@ -202,7 +202,8 @@ impl TranscriptTail {
                 TailEntry::User { text } => ThreadEntry::User { text },
                 TailEntry::Assistant { text } => ThreadEntry::Assistant {
                     text: text.to_string(),
-                    markdown: cx.new(|cx| Markdown::new(text, language_registry.clone(), None, cx)),
+                    markdown: cx
+                        .new(|cx| Markdown::new_conversation(text, language_registry.clone(), cx)),
                 },
                 TailEntry::Thought { text, duration } => ThreadEntry::Thought {
                     text: text.to_string(),

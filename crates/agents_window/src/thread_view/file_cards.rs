@@ -26,6 +26,7 @@ use ui::{ContextMenu, GLASS_RADIUS_MEDIUM, ListItem, Tooltip, prelude::*, right_
 use util::ResultExt as _;
 use workspace::AppState;
 
+pub(super) mod html_pages;
 mod preview;
 mod remembered;
 
@@ -406,37 +407,38 @@ pub(super) fn file_menu(
             let revealed = path.clone();
             let copied = path.to_string_lossy().into_owned();
             let open_project = project.clone();
-            menu.item(
-                ui::ContextMenuEntry::new("Open in Editor")
-                    .disabled(is_missing)
-                    .handler(move |window, cx| {
-                        open_in_editor::show_file_in_editor(
-                            path.clone(),
-                            open_project.clone(),
-                            None,
-                            window,
-                            cx,
-                        )
-                    }),
-            )
-            .item(
-                ui::ContextMenuEntry::new(ui::utils::reveal_in_file_manager_label(false))
-                    .disabled(is_missing)
-                    .handler(move |window, cx| {
-                        if let Some(app_state) = AppState::try_global(cx) {
-                            inspector::reveal_in_file_manager(
-                                app_state.fs.clone(),
-                                revealed.clone(),
-                                open_in_editor::FILE_IS_MISSING,
+            html_pages::add_menu_entry(menu, &path, is_missing)
+                .item(
+                    ui::ContextMenuEntry::new("Open in Editor")
+                        .disabled(is_missing)
+                        .handler(move |window, cx| {
+                            open_in_editor::show_file_in_editor(
+                                path.clone(),
+                                open_project.clone(),
+                                None,
                                 window,
                                 cx,
-                            );
-                        }
-                    }),
-            )
-            .entry("Copy Path", None, move |_, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
-            })
+                            )
+                        }),
+                )
+                .item(
+                    ui::ContextMenuEntry::new(ui::utils::reveal_in_file_manager_label(false))
+                        .disabled(is_missing)
+                        .handler(move |window, cx| {
+                            if let Some(app_state) = AppState::try_global(cx) {
+                                inspector::reveal_in_file_manager(
+                                    app_state.fs.clone(),
+                                    revealed.clone(),
+                                    open_in_editor::FILE_IS_MISSING,
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }),
+                )
+                .entry("Copy Path", None, move |_, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
+                })
         }
         FileSource::Remote(url) => menu.entry("Copy Link", None, move |_, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()))

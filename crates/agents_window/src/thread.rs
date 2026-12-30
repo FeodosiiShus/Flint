@@ -4148,7 +4148,7 @@ impl AgentThread {
     fn push_assistant_text(&mut self, text: &str, cx: &mut Context<Self>) {
         let language_registry = self.language_registry.clone();
         let source = SharedString::from(text.to_string());
-        let markdown = cx.new(|cx| Markdown::new(source, language_registry, None, cx));
+        let markdown = cx.new(|cx| Markdown::new_conversation(source, language_registry, cx));
         self.entries.push(ThreadEntry::Assistant {
             text: text.to_string(),
             markdown,
