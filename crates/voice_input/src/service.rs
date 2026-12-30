@@ -163,7 +163,10 @@ impl VoiceInput {
                 drop(self.load(cx));
                 self.tick_while_busy(cx);
             }
-            Err(error) => self.notice = Some((field, Err(error))),
+            Err(error) => {
+                self.notice = Some((field, Err(error)));
+                self.unload_later(cx);
+            }
         }
         cx.notify();
     }
