@@ -3,7 +3,9 @@ use std::{
     cell::{Cell, RefCell},
 };
 
-use editor::{Addon, Editor, MultiBufferOffset, display_map::FoldPlaceholder};
+use editor::{
+    Addon, Editor, EditorEvent, MultiBufferOffset, ToOffset as _, display_map::FoldPlaceholder,
+};
 use gpui::{App, Entity};
 
 use super::{ImageMarkerPlaceholder, PastedImage, image_marker};
@@ -32,7 +34,11 @@ pub(crate) fn numbers_of(editor: &Entity<Editor>, cx: &App) -> Option<Vec<usize>
         .map(|addon| addon.numbers.borrow().clone())
 }
 
-pub(crate) fn note_begun(editor: &Entity<Editor>, cx: &mut App) {
+pub(crate) fn note_begun(editor: &Entity<Editor>, event: &EditorEvent, cx: &mut App) {
+    let EditorEvent::TransactionBegun { transaction_id } = event else {
+        return;
+    };
+    let transaction_id = *transaction_id;
     {
         if let Some(addon) = editor.read(cx).addon::<LastText>() {
             addon.begun.set(true);
@@ -46,27 +52,33 @@ pub(crate) fn note_begun(editor: &Entity<Editor>, cx: &mut App) {
         return;
     }
     let restores = editor.update(cx, |editor, cx| {
+        let mut before = None;
+        editor.modify_transaction_selection_history(transaction_id, |selections| {
+            before = Some(selections.undo.clone());
+        });
+        let Some(selections) = before else {
+            return false;
+        };
         let snapshot = editor.display_snapshot(cx);
+        let buffer_snapshot = snapshot.buffer_snapshot();
         let text = editor.text(cx);
-        editor
-            .selections
-            .all::<MultiBufferOffset>(&snapshot)
-            .iter()
-            .any(|selection| {
-                let Some(selected) = text.get(selection.start.0..selection.end.0) else {
-                    return false;
-                };
-                numbers
-                    .iter()
-                    .any(|number| selected.contains(&image_marker(*number)))
-                    && {
-                        let mut cleaned = selected.to_owned();
-                        for number in &numbers {
-                            cleaned = cleaned.replace(&image_marker(*number), "");
-                        }
-                        cleaned.chars().any(|character| !character.is_whitespace())
+        selections.iter().any(|selection| {
+            let start = selection.start.to_offset(&buffer_snapshot).0;
+            let end = selection.end.to_offset(&buffer_snapshot).0;
+            let Some(selected) = text.get(start..end) else {
+                return false;
+            };
+            numbers
+                .iter()
+                .any(|number| selected.contains(&image_marker(*number)))
+                && {
+                    let mut cleaned = selected.to_owned();
+                    for number in &numbers {
+                        cleaned = cleaned.replace(&image_marker(*number), "");
                     }
-            })
+                    cleaned.chars().any(|character| !character.is_whitespace())
+                }
+        })
     });
     if let Some(addon) = editor.read(cx).addon::<LastText>() {
         addon.selection_restores.set(restores);

@@ -262,7 +262,7 @@ impl ElicitationCard {
                     &editor.clone(),
                     move |this: &mut Self, _, event: &EditorEvent, cx| {
                         if matches!(event, EditorEvent::TransactionBegun { .. }) {
-                            this.note_field_begun(&editor, cx);
+                            this.note_field_begun(&editor, event, cx);
                         } else if matches!(event, EditorEvent::BufferEdited) {
                             this.restore_field_markers(field_index, &editor, cx);
                             this.clear_error(cx);
@@ -284,7 +284,7 @@ impl ElicitationCard {
                     &editor,
                     move |this: &mut Self, _, event: &EditorEvent, cx| {
                         if matches!(event, EditorEvent::TransactionBegun { .. }) {
-                            this.note_field_begun(&other, cx);
+                            this.note_field_begun(&other, event, cx);
                         } else if matches!(event, EditorEvent::BufferEdited) {
                             let has_text = !other.read(cx).text(cx).trim().is_empty();
                             if clears_choice

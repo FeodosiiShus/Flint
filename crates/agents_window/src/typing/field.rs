@@ -596,7 +596,8 @@ fn cursor_origin(
         let cursor_offset = cursor.to_offset(buffer_snapshot).0;
         let cursor_row = cursor.to_display_point(&snapshot).row();
         let text = editor.text(cx);
-        let mut hidden = px(0.);
+        let mut placeholders = String::new();
+        let mut counted = std::collections::HashSet::new();
         for fold in snapshot.folds_in_range(MultiBufferOffset(0)..MultiBufferOffset(cursor_offset))
         {
             if !crate::thread_view::attachments::restore::is_image_placeholder(&fold.placeholder) {
@@ -617,20 +618,27 @@ fn cursor_origin(
             {
                 continue;
             }
-            let placeholder = fold.placeholder.collapsed_text.as_deref().unwrap_or("⋯");
+            if !counted.insert((range_start, range_end)) {
+                continue;
+            }
+            placeholders.push_str(fold.placeholder.collapsed_text.as_deref().unwrap_or("⋯"));
+        }
+        let hidden = if placeholders.is_empty() {
+            px(0.)
+        } else {
             let run = TextRun {
-                len: placeholder.len(),
+                len: placeholders.len(),
                 font: font.clone(),
                 color: gpui::transparent_black(),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
             };
-            hidden += window
+            window
                 .text_system()
-                .shape_line(placeholder.to_owned().into(), font_size, &[run], None)
-                .width;
-        }
+                .shape_line(placeholders.into(), font_size, &[run], None)
+                .width
+        };
         let origin = metrics.content_origin + offset
             - point(metrics.scroll_x, px(0.))
             - point(hidden, px(0.));

@@ -366,7 +366,7 @@ impl ComposerArea {
                 &composer,
                 window,
                 |this, editor, event: &EditorEvent, window, cx| match event {
-                    EditorEvent::TransactionBegun { .. } => note_begun(&this.composer, cx),
+                    EditorEvent::TransactionBegun { .. } => note_begun(&this.composer, event, cx),
                     EditorEvent::BufferEdited => {
                         restore_missing_markers(&this.composer, &this.pasted_images, cx);
                         editor.update(cx, |editor, cx| editor.strip_typed_fence_indent(window, cx));

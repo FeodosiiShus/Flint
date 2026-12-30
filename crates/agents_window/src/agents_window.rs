@@ -1023,7 +1023,7 @@ impl AgentsWindow {
         let subscriptions = vec![
             cx.subscribe(&prompt_editor, |this, _, event: &EditorEvent, cx| {
                 if matches!(event, EditorEvent::TransactionBegun { .. }) {
-                    note_begun(&this.prompt_editor, cx);
+                    note_begun(&this.prompt_editor, event, cx);
                 } else if matches!(event, EditorEvent::BufferEdited) {
                     restore_missing_markers(&this.prompt_editor, &this.prompt_images, cx);
                     this.paint_prompt_keywords(cx);
