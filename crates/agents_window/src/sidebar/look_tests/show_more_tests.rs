@@ -25,7 +25,7 @@ fn add_finished(window: &mut TestWindow, count: u32) -> Vec<ThreadId> {
 impl TestWindow {
     pub(crate) fn focus_composer(&mut self) {
         self.view.update_in(&mut self.cx, |this, window, cx| {
-            window.focus(&this.focus_handle(cx), cx)
+            window.focus(&gpui::Focusable::focus_handle(this, cx), cx)
         });
         self.draw();
     }
