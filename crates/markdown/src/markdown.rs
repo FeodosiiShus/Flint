@@ -2380,7 +2380,10 @@ impl Element for MarkdownElement {
                                             .id(("markdown-code-block-scrollbar", range.start))
                                             .tracked_scroll_handle(scroll_handle)
                                             .notify_content();
-                                        let scrollbars = if self.style.reading.is_some() {
+                                        // A track would paint over the padding of a block in a conversation.
+                                        let scrollbars = if self.style.reading.is_some()
+                                            || self.style.table_fit_columns > 0
+                                        {
                                             scrollbars
                                         } else {
                                             scrollbars.with_track_along(
