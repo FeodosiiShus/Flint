@@ -11,6 +11,9 @@ use std::{
     sync::{Arc, LazyLock, OnceLock},
 };
 
+mod text_width;
+pub use text_width::SvgTextFont;
+
 #[cfg(target_os = "macos")]
 const EMOJI_FONT_FAMILIES: &[&str] = &["Apple Color Emoji", ".AppleColorEmojiUI"];
 
@@ -271,7 +274,11 @@ impl SvgRenderer {
             &usvg::Options::default(),
             &usvg::Resolvers {
                 font: self.font_resolver.as_ref(),
-                ..Default::default()
+                // An SVG may come from an agent, so it must not read files of the disk.
+                image_href: usvg::ImageHrefResolver {
+                    resolve_string: Box::new(|_, _, _| None),
+                    ..Default::default()
+                },
             },
         )
     }

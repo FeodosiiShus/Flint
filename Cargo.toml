@@ -69,6 +69,7 @@ members = [
     "crates/markdown_preview",
     "crates/media_viewer",
     "crates/menu",
+    "crates/mermaid_render",
     "crates/merge_diff",
     "crates/migrator",
     "crates/multi_buffer",
@@ -222,6 +223,7 @@ markdown_preview = { path = "crates/markdown_preview" }
 media_viewer = { path = "crates/media_viewer" }
 menu = { path = "crates/menu" }
 merge_diff = { path = "crates/merge_diff" }
+mermaid_render = { path = "crates/mermaid_render" }
 migrator = { path = "crates/migrator" }
 multi_buffer = { path = "crates/multi_buffer" }
 net = { path = "crates/net" }
@@ -585,6 +587,7 @@ quote = "1.0.9"
 rand = "0.9"
 raw-window-handle = "0.6"
 rayon = "1.8"
+merman = { version = "=0.14.0", default-features = false }
 regex = "1.5"
 # WARNING: If you change this, you must also publish a new version of zed-reqwest to crates.io
 reqwest = { git = "https://github.com/zed-industries/reqwest.git", rev = "33bc764aa15ff7b200bf7c93bd96e24878d53e14", default-features = false, features = [
@@ -624,6 +627,7 @@ slotmap = "1.0.6"
 smallvec = { version = "1.6", features = ["union", "const_new"] }
 smol = "2.0"
 sqlformat = "0.2"
+stacker = "0.1"
 stacksafe = "1.0"
 streaming-iterator = "0.1"
 strsim = "0.11"
