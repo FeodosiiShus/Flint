@@ -30,6 +30,7 @@ pub trait Recording {
     /// Whether audio arrives; a device takes a moment to open, and what is said before is lost.
     fn is_live(&self) -> bool;
     fn failure(&self) -> Option<VoiceError>;
+    fn captured_since(&self, offset: usize) -> Captured;
     fn finish(self: Box<Self>) -> Result<Captured, VoiceError>;
 }
 
@@ -89,6 +90,15 @@ impl Recording for SystemRecording {
 
     fn failure(&self) -> Option<VoiceError> {
         self.buffer.lock().failure.clone()
+    }
+
+    fn captured_since(&self, offset: usize) -> Captured {
+        let buffer = self.buffer.lock();
+        let from = offset.min(buffer.samples.len());
+        Captured {
+            samples: buffer.samples[from..].to_vec(),
+            sample_rate: buffer.sample_rate,
+        }
     }
 
     fn finish(self: Box<Self>) -> Result<Captured, VoiceError> {

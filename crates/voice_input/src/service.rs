@@ -1,13 +1,15 @@
 //! The one dictation of the app: who is recording, what is downloading and which model is loaded.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
 use futures::FutureExt as _;
 use futures::channel::oneshot;
 use futures::future::Shared;
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, EntityId, Global, Task};
+use parking_lot::Mutex;
 
 use crate::pieces::split_at_pauses;
 use crate::resample::to_model_rate;
@@ -37,6 +39,8 @@ pub enum Status {
         live: bool,
         level: f32,
         seconds: u64,
+        fixed: String,
+        provisional: String,
     },
     Transcribing,
     Failed(VoiceError),
@@ -44,6 +48,97 @@ pub enum Status {
 
 type Model = Arc<dyn LoadedModel>;
 type Loading = Shared<Task<Result<Model, String>>>;
+
+pub(crate) struct ModelTracker {
+    held: Mutex<usize>,
+    empty_waiters: Mutex<Vec<Waker>>,
+    stop_waker: Mutex<Option<Waker>>,
+    stopping: AtomicBool,
+}
+
+impl ModelTracker {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            held: Mutex::new(0),
+            empty_waiters: Mutex::new(Vec::new()),
+            stop_waker: Mutex::new(None),
+            stopping: AtomicBool::new(false),
+        })
+    }
+
+    pub(crate) fn hold(self: &Arc<Self>) -> ModelHold {
+        *self.held.lock() += 1;
+        ModelHold(self.clone())
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        *self.held.lock() == 0
+    }
+
+    pub(crate) fn request_stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        if let Some(waker) = self.stop_waker.lock().take() {
+            waker.wake();
+        }
+    }
+
+    pub(crate) async fn wait_stop(self: &Arc<Self>) {
+        let tracker = self.clone();
+        futures::future::poll_fn(move |cx| {
+            if tracker.stopping() {
+                return Poll::Ready(());
+            }
+            *tracker.stop_waker.lock() = Some(cx.waker().clone());
+            if tracker.stopping() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+
+    pub(crate) fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    fn released(&self) {
+        let emptied = {
+            let mut held = self.held.lock();
+            *held = held.saturating_sub(1);
+            *held == 0
+        };
+        if emptied {
+            for waker in self.empty_waiters.lock().drain(..) {
+                waker.wake();
+            }
+        }
+    }
+
+    pub(crate) async fn wait_empty(self: &Arc<Self>) {
+        let tracker = self.clone();
+        futures::future::poll_fn(move |cx| {
+            if tracker.is_empty() {
+                return Poll::Ready(());
+            }
+            tracker.empty_waiters.lock().push(cx.waker().clone());
+            if tracker.is_empty() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+}
+
+pub(crate) struct ModelHold(Arc<ModelTracker>);
+
+impl Drop for ModelHold {
+    fn drop(&mut self) {
+        self.0.released();
+    }
+}
 
 enum Activity {
     Recording {
@@ -141,6 +236,8 @@ impl VoiceInput {
                     live: recording.is_live(),
                     level: recording.level(),
                     seconds: now.saturating_duration_since(*started).as_secs(),
+                    fixed: String::new(),
+                    provisional: String::new(),
                 };
             }
             Some((owner, Activity::Transcribing { .. })) if *owner == field => {
@@ -328,6 +425,7 @@ impl VoiceInput {
                 cx.background_spawn(async move {
                     recognizer
                         .load(&path)
+                        .await
                         .map(Arc::from)
                         .map_err(|error| format!("{error:#}"))
                 })

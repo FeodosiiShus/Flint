@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use editor::MultiBufferOffset;
 use futures::channel::oneshot;
 use gpui::{KeyUpEvent, Keystroke, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use http_client::{FakeHttpClient, Response};
@@ -107,6 +108,57 @@ fn press(keys: &str, cx: &mut VisualTestContext) {
     cx.simulate_keystrokes(keys);
     cx.run_until_parked();
     draw(cx);
+}
+
+fn advance(cx: &mut VisualTestContext, duration: Duration) {
+    cx.executor().advance_clock(duration);
+    cx.run_until_parked();
+    draw(cx);
+}
+
+fn active_editor(dictation: &Dictation, cx: &mut VisualTestContext) -> Entity<Editor> {
+    dictation
+        .view
+        .read_with(cx, |this, cx| match this.active_session() {
+            Some(session) => session.view.read(cx).composer().clone(),
+            None => this.prompt_editor.clone(),
+        })
+}
+
+fn live_text(dictation: &Dictation, cx: &mut VisualTestContext) -> String {
+    let editor = active_editor(dictation, cx);
+    editor.read_with(cx, |editor, cx| {
+        editor
+            .all_inlays(cx)
+            .iter()
+            .map(|inlay| inlay.text().chunks().collect::<String>())
+            .collect()
+    })
+}
+
+fn drawn_lines(dictation: &Dictation, cx: &mut VisualTestContext) -> Vec<String> {
+    let editor = active_editor(dictation, cx);
+    cx.update(|_, cx| {
+        let snapshot = editor.update(cx, |editor, cx| editor.display_snapshot(cx));
+        let last_row = snapshot.max_point().row().0;
+        (0..=last_row)
+            .map(|row| snapshot.line(editor::display_map::DisplayRow(row)))
+            .collect()
+    })
+}
+
+fn cursor_offset(dictation: &Dictation, cx: &mut VisualTestContext) -> usize {
+    let editor = active_editor(dictation, cx);
+    cx.update(|_, cx| {
+        editor.update(cx, |editor, cx| {
+            let display = editor.display_snapshot(cx);
+            editor
+                .selections
+                .newest::<MultiBufferOffset>(&display)
+                .head()
+                .0
+        })
+    })
 }
 
 #[gpui::test]
@@ -408,4 +460,374 @@ async fn escape_drops_the_recording_at_once_while_words_are_offered(cx: &mut Tes
     press("escape", &mut cx);
     assert!(!dictation.microphone.is_recording());
     assert_eq!(text(&dictation, &mut cx), "zorb");
+}
+
+#[gpui::test]
+async fn words_appear_while_speaking_in_both_fields_and_the_whole_phrase_is_replaced(
+    cx: &mut TestAppContext,
+) {
+    let (dictation, mut cx) = start(true, cx);
+    dictation.recognizer.hears_by_length(&[
+        (0, "to the card."),
+        (16_001, "to the cart, then run the test."),
+    ]);
+    for conversation in [false, true] {
+        if conversation {
+            open_conversation(&dictation, &mut cx);
+        }
+        let before = sent(&dictation, &mut cx);
+        cx.simulate_input("please ok");
+        press("left left", &mut cx);
+        dictation.microphone.records(vec![0.5; 16_000]);
+        click("voice-input", &mut cx);
+        advance(&mut cx, Duration::from_millis(900));
+        assert_eq!(
+            live_text(&dictation, &mut cx).trim(),
+            "to the card.",
+            "{conversation}"
+        );
+        assert_eq!(
+            text(&dictation, &mut cx),
+            "please ok",
+            "the shown words are not in the text yet"
+        );
+        dictation.microphone.append(&[0.5; 16_000]);
+        advance(&mut cx, Duration::from_millis(1_200));
+        assert_eq!(
+            live_text(&dictation, &mut cx).trim(),
+            "to the cart, then run the test.",
+            "every word of the running phrase may still change"
+        );
+        click("voice-input", &mut cx);
+        assert_eq!(
+            text(&dictation, &mut cx),
+            "please to the cart, then run the test. ok",
+            "{conversation}"
+        );
+        assert_eq!(live_text(&dictation, &mut cx), "");
+        assert_eq!(sent(&dictation, &mut cx), before, "{conversation}");
+    }
+}
+
+#[gpui::test]
+async fn escape_removes_the_live_words_and_keeps_the_draft(cx: &mut TestAppContext) {
+    let (dictation, mut cx) = start(true, cx);
+    cx.simulate_input("draft");
+    dictation.microphone.records(vec![0.5; 16_000]);
+    click("voice-input", &mut cx);
+    advance(&mut cx, Duration::from_millis(900));
+    assert_eq!(live_text(&dictation, &mut cx).trim(), "hello world");
+    press("escape", &mut cx);
+    assert!(!dictation.microphone.is_recording());
+    assert_eq!(live_text(&dictation, &mut cx), "");
+    assert_eq!(text(&dictation, &mut cx), "draft");
+    for _ in 0..10 {
+        if text(&dictation, &mut cx).is_empty() {
+            break;
+        }
+        press("cmd-z", &mut cx);
+        assert!(
+            !text(&dictation, &mut cx).contains("hello"),
+            "Esc left no undo step behind"
+        );
+    }
+    assert_eq!(text(&dictation, &mut cx), "");
+}
+
+#[gpui::test]
+async fn one_undo_removes_the_whole_dictation(cx: &mut TestAppContext) {
+    let (dictation, mut cx) = start(true, cx);
+    cx.simulate_input("draft ");
+    dictation.microphone.records(vec![0.5; 16_000]);
+    click("voice-input", &mut cx);
+    advance(&mut cx, Duration::from_millis(900));
+    assert_eq!(live_text(&dictation, &mut cx).trim(), "hello world");
+    click("voice-input", &mut cx);
+    assert_eq!(text(&dictation, &mut cx), "draft hello world");
+    press("cmd-z", &mut cx);
+    assert_eq!(text(&dictation, &mut cx), "draft ");
+}
+
+#[gpui::test]
+async fn enter_keeps_the_final_text_without_sending_while_words_are_live(cx: &mut TestAppContext) {
+    let (dictation, mut cx) = start(true, cx);
+    cx.simulate_input("draft");
+    dictation.microphone.records(vec![0.5; 16_000]);
+    click("voice-input", &mut cx);
+    advance(&mut cx, Duration::from_millis(900));
+    assert_eq!(live_text(&dictation, &mut cx).trim(), "hello world");
+    press("enter", &mut cx);
+    assert_eq!(sent(&dictation, &mut cx), 0);
+    assert_eq!(text(&dictation, &mut cx), "draft hello world");
+    assert_eq!(live_text(&dictation, &mut cx), "");
+}
+
+#[gpui::test]
+async fn the_shown_words_are_never_sent(cx: &mut TestAppContext) {
+    let (dictation, mut cx) = start(true, cx);
+    cx.simulate_input("draft");
+    dictation.microphone.records(vec![0.5; 16_000]);
+    click("voice-input", &mut cx);
+    advance(&mut cx, Duration::from_millis(900));
+    assert_eq!(live_text(&dictation, &mut cx).trim(), "hello world");
+    press("cmd-enter", &mut cx);
+    assert_eq!(
+        sent(&dictation, &mut cx),
+        0,
+        "sending ends the dictation instead"
+    );
+    assert_eq!(text(&dictation, &mut cx), "draft hello world");
+    assert_eq!(live_text(&dictation, &mut cx), "");
+}
+
+#[gpui::test]
+async fn typing_and_moving_the_cursor_elsewhere_keeps_the_place_of_the_dictation(
+    cx: &mut TestAppContext,
+) {
+    let (dictation, mut cx) = start(true, cx);
+    cx.simulate_input("please ok");
+    press("left left", &mut cx);
+    dictation.microphone.records(vec![0.5; 16_000]);
+    click("voice-input", &mut cx);
+    advance(&mut cx, Duration::from_millis(900));
+    assert_eq!(live_text(&dictation, &mut cx).trim(), "hello world");
+    cx.simulate_input("X ");
+    press("cmd-right", &mut cx);
+    advance(&mut cx, Duration::from_millis(600));
+    assert_eq!(live_text(&dictation, &mut cx).trim(), "hello world");
+    click("voice-input", &mut cx);
+    assert_eq!(text(&dictation, &mut cx), "please X hello world ok");
+}
+
+#[gpui::test]
+async fn predictive_typing_offers_nothing_while_speaking(cx: &mut TestAppContext) {
+    let (dictation, mut cx) = start(true, cx);
+    cx.update(|_, cx| {
+        crate::typing::learn("deploy to zorblax", cx);
+        crate::typing::learn("deploy to zorblax", cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input("zorb");
+    cx.run_until_parked();
+    draw(&mut cx);
+    let offer = dictation.view.read_with(&cx, |this, cx| {
+        crate::typing::painted(&this.prompt_editor, cx)
+    });
+    assert_eq!(offer.as_deref(), Some("lax"));
+    dictation.microphone.records(vec![0.5; 16_000]);
+    click("voice-input", &mut cx);
+    advance(&mut cx, Duration::from_millis(900));
+    let offer = dictation.view.read_with(&cx, |this, cx| {
+        crate::typing::painted(&this.prompt_editor, cx)
+    });
+    assert_eq!(offer, None);
+    cx.simulate_input("llo");
+    cx.run_until_parked();
+    draw(&mut cx);
+    let offer = dictation.view.read_with(&cx, |this, cx| {
+        crate::typing::painted(&this.prompt_editor, cx)
+    });
+    assert_eq!(offer, None);
+    assert_eq!(text(&dictation, &mut cx), "zorbllo");
+}
+
+#[gpui::test]
+async fn cmd_d_starts_stops_and_holds_in_the_prompt_fields(cx: &mut TestAppContext) {
+    let (dictation, mut cx) = start(true, cx);
+    let said = Modifiers {
+        platform: true,
+        ..Modifiers::none()
+    };
+    let held = Modifiers {
+        platform: true,
+        shift: true,
+        ..Modifiers::none()
+    };
+    for conversation in [false, true] {
+        if conversation {
+            open_conversation(&dictation, &mut cx);
+        }
+        for _ in 0..2 {
+            cx.simulate_modifiers_change(said);
+            press("cmd-d", &mut cx);
+            cx.simulate_modifiers_change(Modifiers::none());
+            cx.run_until_parked();
+        }
+        assert!(!dictation.microphone.is_recording(), "{conversation}");
+        cx.simulate_modifiers_change(said);
+        press("cmd-d", &mut cx);
+        cx.executor().advance_clock(Duration::from_secs(2));
+        assert!(dictation.microphone.is_recording(), "{conversation}");
+        cx.simulate_modifiers_change(Modifiers::none());
+        cx.run_until_parked();
+        draw(&mut cx);
+        assert!(!dictation.microphone.is_recording(), "{conversation}");
+        for _ in 0..2 {
+            cx.simulate_modifiers_change(held);
+            press("cmd-shift-d", &mut cx);
+            cx.simulate_modifiers_change(Modifiers::none());
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            text(&dictation, &mut cx),
+            "hello world hello world hello world",
+            "{conversation}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn cmd_d_keeps_its_other_jobs(cx: &mut TestAppContext) {
+    let (_dictation, mut cx) = start(true, cx);
+    let keymap = cx.update(|_, cx| {
+        let mut keymap = gpui::Keymap::default();
+        for asset in [
+            "keymaps/default-macos.json",
+            "keymaps/macos/jetbrains.json",
+            "keymaps/specific-overrides-macos.json",
+        ] {
+            let bindings =
+                settings::KeymapFile::load_asset_allow_partial_failure(asset, cx).unwrap();
+            keymap.add_bindings(bindings);
+        }
+        keymap
+    });
+    let cmd_d = Keystroke::parse("cmd-d").expect("a keystroke");
+    let resolved = |stack: &[&str]| {
+        let contexts: Vec<gpui::KeyContext> = stack
+            .iter()
+            .map(|name| gpui::KeyContext::parse(name).expect("a context"))
+            .collect();
+        keymap
+            .bindings_for_input(&[cmd_d.clone()], &contexts)
+            .0
+            .first()
+            .map(|binding| binding.action().name().to_string())
+    };
+    assert_eq!(
+        resolved(&["AgentsWindow", "Editor"]).as_deref(),
+        Some("agents_window::ToggleDictation")
+    );
+    assert_eq!(
+        resolved(&["Editor"]).as_deref(),
+        Some("editor::DuplicateSelection")
+    );
+    assert_eq!(
+        resolved(&["InspectorTree"]).as_deref(),
+        Some("agents_window::DuplicateTreeEntries")
+    );
+}
+
+#[gpui::test]
+async fn words_show_in_an_empty_field_in_both_fields(cx: &mut TestAppContext) {
+    let (dictation, mut cx) = start(true, cx);
+    for conversation in [false, true] {
+        if conversation {
+            open_conversation(&dictation, &mut cx);
+        }
+        dictation.microphone.records(vec![0.5; 16_000]);
+        click("voice-input", &mut cx);
+        advance(&mut cx, Duration::from_millis(900));
+        let lines = drawn_lines(&dictation, &mut cx);
+        assert!(
+            lines.iter().any(|line| line.contains("hello world")),
+            "the drawn words show in an empty field: {lines:?}"
+        );
+        assert_eq!(text(&dictation, &mut cx), "", "{conversation}");
+        click("voice-input", &mut cx);
+        assert_eq!(text(&dictation, &mut cx), "hello world", "{conversation}");
+    }
+}
+
+#[gpui::test]
+async fn long_words_wrap_over_more_than_one_row(cx: &mut TestAppContext) {
+    let (dictation, mut cx) = start(true, cx);
+    let long = "one two three four five six seven eight nine ten eleven twelve \
+                thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty \
+                twenty-one twenty-two twenty-three twenty-four twenty-five";
+    dictation.recognizer.hears(long);
+    dictation.microphone.records(vec![0.5; 16_000]);
+    click("voice-input", &mut cx);
+    advance(&mut cx, Duration::from_millis(900));
+    cx.run_until_parked();
+    draw(&mut cx);
+    cx.run_until_parked();
+    let lines = drawn_lines(&dictation, &mut cx);
+    assert!(lines.len() > 1, "the words wrap: {lines:?}");
+    assert!(
+        lines.iter().any(|line| line.contains("twenty-five")),
+        "the newest words are drawn, not cut off: {lines:?}"
+    );
+    assert_eq!(text(&dictation, &mut cx), "");
+    click("voice-input", &mut cx);
+    assert_eq!(text(&dictation, &mut cx), long);
+}
+
+#[gpui::test]
+async fn the_send_button_ends_the_dictation_instead_of_sending(cx: &mut TestAppContext) {
+    let (dictation, mut cx) = start(true, cx);
+    open_conversation(&dictation, &mut cx);
+    cx.simulate_input("draft");
+    dictation.microphone.records(vec![0.5; 16_000]);
+    click("voice-input", &mut cx);
+    advance(&mut cx, Duration::from_millis(900));
+    assert_eq!(live_text(&dictation, &mut cx).trim(), "hello world");
+    let before = sent(&dictation, &mut cx);
+    click("ICON-ArrowUp", &mut cx);
+    assert_eq!(sent(&dictation, &mut cx), before, "nothing was sent");
+    assert_eq!(text(&dictation, &mut cx), "draft hello world");
+    assert_eq!(live_text(&dictation, &mut cx), "");
+}
+
+#[gpui::test]
+async fn the_start_button_ends_the_dictation_instead_of_starting(cx: &mut TestAppContext) {
+    let (dictation, mut cx) = start(true, cx);
+    cx.simulate_input("draft");
+    dictation.microphone.records(vec![0.5; 16_000]);
+    click("voice-input", &mut cx);
+    advance(&mut cx, Duration::from_millis(900));
+    assert_eq!(live_text(&dictation, &mut cx).trim(), "hello world");
+    click("start-agent-session", &mut cx);
+    assert_eq!(sent(&dictation, &mut cx), 0, "no session started");
+    assert_eq!(text(&dictation, &mut cx), "draft hello world");
+    assert_eq!(live_text(&dictation, &mut cx), "");
+}
+
+#[gpui::test]
+async fn typing_after_stop_stays_put_when_the_final_text_arrives(cx: &mut TestAppContext) {
+    let (dictation, mut cx) = start(true, cx);
+    cx.simulate_input("draft ");
+    dictation.microphone.records(vec![0.5; 16_000]);
+    click("voice-input", &mut cx);
+    advance(&mut cx, Duration::from_millis(900));
+    assert_eq!(live_text(&dictation, &mut cx).trim(), "hello world");
+    let gate = dictation.recognizer.hold();
+    click("voice-input", &mut cx);
+    assert!(painted(&mut cx, "voice-status-transcribing"));
+    press("cmd-left", &mut cx);
+    cx.simulate_input("X");
+    assert_eq!(cursor_offset(&dictation, &mut cx), 1);
+    gate.send(()).expect("still recognizing");
+    cx.run_until_parked();
+    draw(&mut cx);
+    assert_eq!(text(&dictation, &mut cx), "Xdraft hello world");
+    assert_eq!(
+        cursor_offset(&dictation, &mut cx),
+        1,
+        "the cursor was not pulled away"
+    );
+}
+
+#[gpui::test]
+async fn dictating_over_a_selection_replaces_it(cx: &mut TestAppContext) {
+    let (dictation, mut cx) = start(true, cx);
+    cx.simulate_input("please ok");
+    press("left left", &mut cx);
+    press("alt-shift-right", &mut cx);
+    dictation.microphone.records(vec![0.5; 16_000]);
+    click("voice-input", &mut cx);
+    advance(&mut cx, Duration::from_millis(900));
+    assert_eq!(live_text(&dictation, &mut cx).trim(), "hello world");
+    click("voice-input", &mut cx);
+    assert_eq!(text(&dictation, &mut cx), "please hello world");
 }
