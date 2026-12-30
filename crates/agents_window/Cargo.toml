@@ -46,6 +46,7 @@ menu.workspace = true
 multi_buffer.workspace = true
 node_runtime.workspace = true
 parking_lot.workspace = true
+predictive_text.workspace = true
 paths.workspace = true
 picker.workspace = true
 platform_title_bar.workspace = true

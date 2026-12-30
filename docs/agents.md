@@ -139,6 +139,26 @@ The first time, Flint asks before it downloads the speech model (740 MB). After 
 
 Voice input needs macOS 13.3 or newer and permission to use the microphone, which you can change in System Settings › Privacy & Security › Microphone. One recording takes up to ten minutes. Leaving the field stops it.
 
+## Predictive typing
+
+While you write a prompt, Flint offers the rest of the word, the next word or a phrase you often write, in grey behind the cursor. Nothing is offered while text follows the cursor on its line, and nothing is inserted until you take it:
+
+| Key                  | What it does                                                      |
+| -------------------- | ----------------------------------------------------------------- |
+| `tab`                | Takes everything that is offered.                                 |
+| `alt-right`          | Takes the next word only.                                         |
+| `alt-]`, `alt-[`     | Offer something else.                                             |
+| `escape`             | Hides the offer. Press it again to do what `escape` usually does. |
+| `ctrl-alt-backspace` | Forgets the offered word, or the word you typed last.             |
+
+On macOS, a misspelled word is offered with its correction, taken with `tab`. The languages installed in macOS are used.
+
+It learns from the prompts you send, with any agent, and the first time from the sessions Flint has stored. English, Ukrainian and Russian have words built in, so they work from the start, also mixed in one prompt. It does not learn code, paths, pasted logs or anything that looks like a password or a token. What it learned stays on this computer.
+
+On the start page, where `tab` otherwise moves on to the buttons, press `escape` first when something is offered.
+
+To forget everything, run `predictive typing: clear learned words` from the command palette. To turn it off, turn off **Predictive Typing** in the settings, or set `"agents_window_predictive_typing": false`.
+
 ## Goals
 
 A goal is a condition the agent keeps working towards across turns. The agent itself checks it and decides when it is met; Flint sends your command to the agent as you typed it and shows what the agent prints. Flint doesn't show the state of a goal: there is no indicator above the message field.

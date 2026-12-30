@@ -17,11 +17,10 @@ use crate::{
 #[with_fallible_options]
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct WorkspaceSettingsContent {
-    /// Whether the Agents window shows a system notification when an agent you are not
-    /// looking at finishes, fails or waits for an answer.
-    ///
-    /// Default: true
+    /// Notify when an agent you are not looking at finishes, fails or waits. Default: true
     pub agents_window_notifications: Option<bool>,
+    /// Offer the next words in the prompt fields of the Agents window. Default: true
+    pub agents_window_predictive_typing: Option<bool>,
     /// Active pane styling settings.
     pub active_pane_modifiers: Option<ActivePaneModifiers>,
     /// The text rendering mode to use.
