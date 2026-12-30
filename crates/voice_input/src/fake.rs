@@ -19,6 +19,8 @@ struct MicrophoneState {
     failure: Option<VoiceError>,
     open: usize,
     opening: bool,
+    /// What the next recording holds; a second of sound if nothing was given.
+    samples: Option<Vec<f32>>,
 }
 
 #[derive(Clone, Default)]
@@ -33,6 +35,11 @@ impl FakeMicrophone {
     /// Makes the running recording fail, as when the microphone is unplugged.
     pub fn fail(&self, error: VoiceError) {
         self.0.lock().failure = Some(error);
+    }
+
+    /// Makes the next recording hold `samples`, at the rate of the model.
+    pub fn records(&self, samples: Vec<f32>) {
+        self.0.lock().samples = Some(samples);
     }
 
     /// Keeps the next recordings without audio until [`Self::deliver`], as a slow device does.
@@ -77,7 +84,12 @@ impl Recording for FakeRecording {
 
     fn finish(self: Box<Self>) -> Result<Captured, VoiceError> {
         Ok(Captured {
-            samples: vec![0.1; 16_000],
+            samples: self
+                .0
+                .lock()
+                .samples
+                .take()
+                .unwrap_or_else(|| vec![0.1; 16_000]),
             sample_rate: 16_000,
         })
     }
@@ -94,6 +106,7 @@ pub struct FakeRecognizer {
     text: Arc<Mutex<String>>,
     gate: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
     loads: Arc<AtomicUsize>,
+    heard: Arc<Mutex<Vec<Vec<f32>>>>,
 }
 
 impl FakeRecognizer {
@@ -106,6 +119,11 @@ impl FakeRecognizer {
         let (sender, receiver) = oneshot::channel();
         *self.gate.lock() = Some(receiver);
         sender
+    }
+
+    /// The audio of each recognition so far.
+    pub fn heard(&self) -> Vec<Vec<f32>> {
+        self.heard.lock().clone()
     }
 
     pub fn loads(&self) -> usize {
@@ -124,7 +142,8 @@ impl Recognizer for FakeRecognizer {
 }
 
 impl LoadedModel for FakeRecognizer {
-    fn transcribe(&self, _: Vec<f32>) -> BoxFuture<'static, Result<String>> {
+    fn transcribe(&self, samples: Vec<f32>) -> BoxFuture<'static, Result<String>> {
+        self.heard.lock().push(samples);
         let gate = self.gate.lock().take();
         let text = self.text.lock().clone();
         async move {

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures::channel::oneshot;
-use gpui::{KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{KeyUpEvent, Keystroke, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use http_client::{FakeHttpClient, Response};
 use voice_input::fake::{FakeMicrophone, FakeRecognizer, model_file};
 use voice_input::{Backends, VoiceError, VoiceInput};
@@ -348,4 +348,41 @@ async fn listening_is_said_only_once_the_microphone_delivers(cx: &mut TestAppCon
     cx.executor().advance_clock(Duration::from_millis(200));
     cx.run_until_parked();
     assert!(painted(&mut cx, "voice-status-recording"));
+}
+
+/// Right after a start of Flint nothing has recorded yet.
+#[gpui::test]
+async fn the_microphone_has_its_menu_before_it_was_used(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+    let (_view, mut cx) = open(app_state, Vec::new(), echo_agent(), cx);
+    right_click("voice-input", &mut cx);
+    // Whether this computer has the model decides which of the two it is.
+    assert!(
+        painted(&mut cx, "MENU_ITEM-Speech Model Not Downloaded")
+            || painted(&mut cx, "MENU_ITEM-Delete Speech Model (740 MB)")
+    );
+}
+
+#[gpui::test]
+async fn the_model_is_deleted_from_the_menu_of_the_microphone(cx: &mut TestAppContext) {
+    let (dictation, mut cx) = start(true, cx);
+    let model = dictation.folder.path().join("model.gguf");
+    right_click("voice-input", &mut cx);
+    click("MENU_ITEM-Delete Speech Model (0 MB)", &mut cx);
+    assert!(!model.exists());
+    click("voice-input", &mut cx);
+    assert!(cx.cx.has_pending_prompt(), "it asks again");
+}
+
+fn right_click(selector: &'static str, cx: &mut VisualTestContext) {
+    draw(cx);
+    let position = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is painted"))
+        .center();
+    cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    draw(cx);
 }

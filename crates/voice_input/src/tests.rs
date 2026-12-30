@@ -86,6 +86,48 @@ async fn the_model_is_loaded_once_and_unloaded_after_a_while(cx: &mut TestAppCon
     assert_eq!(recognizer.loads(), 2);
 }
 
+// The model loses words and takes gigabytes when it gets minutes at once.
+#[gpui::test]
+async fn a_long_recording_is_recognized_in_pieces_cut_at_pauses(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("a folder");
+    let model = model_file(folder.path(), b"model");
+    fs::write(&model.path, "model").expect("a model");
+    let recognizer = FakeRecognizer::default();
+    recognizer.hears("word");
+    let microphone = FakeMicrophone::default();
+    // 70 s of speech with a second of silence before the 24th and the 49th second.
+    let mut samples = vec![0.5; 70 * 16_000];
+    for pause in [23, 48] {
+        samples[pause * 16_000..(pause + 1) * 16_000].fill(0.);
+    }
+    microphone.records(samples.clone());
+    let voice = cx.update(|cx| {
+        let backends = Backends {
+            microphone: Arc::new(microphone),
+            recognizer: Arc::new(recognizer.clone()),
+        };
+        VoiceInput::install(backends, model, cx)
+    });
+    let field = voice.entity_id();
+    voice.update(cx, |voice, cx| voice.start(field, cx));
+    cx.run_until_parked();
+    let mut text = voice
+        .update(cx, |voice, cx| voice.finish(field, cx))
+        .expect("it was recording");
+    cx.run_until_parked();
+
+    assert_eq!(
+        text.try_recv().expect("not cancelled").as_deref(),
+        Some("word word word")
+    );
+    let pieces = recognizer.heard();
+    assert_eq!(pieces.concat(), samples, "nothing is lost or heard twice");
+    for piece in &pieces[..pieces.len() - 1] {
+        assert!(piece.len() <= 30 * 16_000, "{}", piece.len());
+        assert_eq!(piece.last(), Some(&0.), "cut in a pause");
+    }
+}
+
 #[test]
 fn a_tone_keeps_its_pitch_and_loudness_at_the_rate_of_the_model() {
     for sample_rate in [16_000_u32, 44_100, 48_000] {
