@@ -6991,6 +6991,7 @@ dependencies = [
  "linkify",
  "log",
  "markup5ever_rcdom",
+ "math_render",
  "mermaid_render",
  "node_runtime",
  "pulldown-cmark",

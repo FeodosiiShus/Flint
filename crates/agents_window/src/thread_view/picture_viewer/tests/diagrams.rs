@@ -143,7 +143,7 @@ async fn formulas_of_an_answer_are_drawn_and_what_only_looks_like_one_is_not(
     assert!(painted(cx, "markdown-formula-0"));
     assert!(painted(cx, "markdown-formula-17"));
     assert!(!painted(cx, "markdown-code-block-17"));
-    assert!(!painted(cx, "markdown-formula-45"));
+    assert!(!painted(cx, "markdown-formula-51"));
 }
 
 fn hover_painted(selector: &'static str, cx: &mut VisualTestContext) {

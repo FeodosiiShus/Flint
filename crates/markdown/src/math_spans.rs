@@ -5,6 +5,10 @@ use std::ops::Range;
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
+use crate::parser::{
+    MarkdownEvent, PARSE_OPTIONS, ParsedMarkdownData, parse_markdown_with_options,
+};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MathSpan {
     /// The formula with its delimiters.
@@ -12,6 +16,89 @@ pub(crate) struct MathSpan {
     /// What is between them.
     pub(crate) tex: Range<usize>,
     pub(crate) is_display: bool,
+}
+
+/// As [`parse_markdown_with_options`], with a [`MarkdownEvent::Math`] for every formula.
+///
+/// What a formula is made of means other things in Markdown, such as `_` and `\\[`, so the parser
+/// gets a text of the same length in which every formula is a word of letters.
+pub(crate) fn parse_with_formulas(
+    text: &str,
+    parse_html: bool,
+    parse_heading_slugs: bool,
+    parse_metadata_blocks: bool,
+) -> ParsedMarkdownData {
+    let spans = find(text, PARSE_OPTIONS);
+    let masked = mask(text, &spans);
+    let mut data = parse_markdown_with_options(
+        &masked,
+        parse_html,
+        parse_heading_slugs,
+        parse_metadata_blocks,
+    );
+    if !spans.is_empty() {
+        data.events = with_formulas(data.events, &spans);
+    }
+    data
+}
+
+fn mask(text: &str, spans: &[MathSpan]) -> String {
+    let mut masked = String::with_capacity(text.len());
+    let mut end = 0;
+    for span in spans {
+        masked.push_str(text.get(end..span.range.start).unwrap_or_default());
+        let formula = text.get(span.range.clone()).unwrap_or_default();
+        for byte in formula.bytes() {
+            masked.push(if byte == b'\n' { '\n' } else { 'x' });
+        }
+        end = span.range.end;
+    }
+    masked.push_str(text.get(end..).unwrap_or_default());
+    masked
+}
+
+fn with_formulas(
+    events: Vec<(Range<usize>, MarkdownEvent)>,
+    spans: &[MathSpan],
+) -> Vec<(Range<usize>, MarkdownEvent)> {
+    let mut result = Vec::with_capacity(events.len() + spans.len());
+    let mut spans = spans.iter().peekable();
+    let mut pushed_up_to = 0;
+    for (range, event) in events {
+        let is_in_line = matches!(
+            event,
+            MarkdownEvent::Text | MarkdownEvent::SoftBreak | MarkdownEvent::HardBreak
+        );
+        if !is_in_line {
+            result.push((range, event));
+            continue;
+        }
+        let mut start = range.start.max(pushed_up_to);
+        while let Some(span) = spans.peek()
+            && span.range.start < range.end
+        {
+            if start < span.range.start {
+                result.push((start..span.range.start, event.clone()));
+            }
+            if pushed_up_to <= span.range.start {
+                let formula = MarkdownEvent::Math {
+                    tex: span.tex.clone(),
+                    is_display: span.is_display,
+                };
+                result.push((span.range.clone(), formula));
+                pushed_up_to = span.range.end;
+            }
+            start = start.max(span.range.end);
+            if span.range.end > range.end {
+                break;
+            }
+            spans.next();
+        }
+        if start < range.end {
+            result.push((start..range.end, event));
+        }
+    }
+    result
 }
 
 /// The formulas of `text`, in their order.
@@ -181,7 +268,6 @@ fn is_formula(tex: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parser::PARSE_OPTIONS;
 
     fn formulas(text: &str) -> Vec<(&str, bool)> {
         find(text, PARSE_OPTIONS)
@@ -218,6 +304,21 @@ mod tests {
                 .collect();
             assert_eq!(found, expected, "{text}");
         }
+    }
+
+    #[test]
+    fn a_formula_is_one_event_among_the_text() {
+        let text = "a $x_1$ *b* $$\ny^2\n$$";
+        let events = parse_with_formulas(text, false, false, false).events;
+        let shown: Vec<_> = events
+            .iter()
+            .filter_map(|(range, event)| match event {
+                MarkdownEvent::Text => Some(text.get(range.clone()).unwrap_or_default()),
+                MarkdownEvent::Math { tex, .. } => text.get(tex.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, ["a ", "x_1", " ", "b", " ", "\ny^2\n"]);
     }
 
     #[test]
