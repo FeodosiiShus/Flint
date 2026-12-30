@@ -243,14 +243,12 @@ impl Editor {
         let original_range = start.to_offset(&snapshot)..end.to_offset(&snapshot);
         let version = snapshot.version().clone();
 
-        let buffer_for_validation = buffer;
-        let new_name_for_validation = new_name.clone();
         Some(cx.spawn_in(window, async move |editor, cx| {
             let reparsed = match reparsed_buffer(
-                &buffer_for_validation,
+                &buffer,
                 &version,
                 original_range.clone(),
-                new_name_for_validation.clone(),
+                new_name.clone(),
                 cx,
             ) {
                 Some(task) => task.await,
@@ -269,21 +267,11 @@ impl Editor {
                     };
                 }
             };
-            let valid = is_valid_rename_name(
-                &snapshot,
-                original_range,
-                &new_name_for_validation,
-                reparsed.snapshot(),
-            );
+            let valid =
+                is_valid_rename_name(&snapshot, original_range, &new_name, reparsed.snapshot());
             let confirmed: anyhow::Result<Option<Task<anyhow::Result<()>>>> =
                 editor.update_in(cx, |editor, window, cx| {
-                    editor.finish_validated_rename(
-                        valid,
-                        pending_block_id,
-                        &new_name_for_validation,
-                        window,
-                        cx,
-                    )
+                    editor.finish_validated_rename(valid, pending_block_id, &new_name, window, cx)
                 })?;
             match confirmed? {
                 Some(task) => task.await,
@@ -442,7 +430,7 @@ impl Editor {
                 Ok(())
             }
             .await;
-            let refused_rename = Some(refused_rename).filter(|_| result.is_err());
+            let refused_rename = result.is_err().then_some(refused_rename);
             editor
                 .update_in(cx, |editor, window, cx| {
                     editor.finish_pending_rename(pending_block_id, cx);
