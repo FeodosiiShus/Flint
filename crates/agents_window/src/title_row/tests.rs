@@ -458,9 +458,31 @@ async fn the_agent_name_stays_in_the_title_in_a_narrow_window(cx: &mut TestAppCo
         "the agent stands in the title: {agent:?} in {header:?}"
     );
     assert!(
+        agent.size.width > px(28.),
+        "the agent's name stays readable at 720px: {agent:?}"
+    );
+    assert!(
         actions.left() - agent.right() >= ui::TITLE_ROW_MIN_GAP,
         "the agent ends before the actions: {agent:?} vs {actions:?}"
     );
+}
+
+#[gpui::test]
+async fn the_agent_name_stays_readable_beside_a_long_title(cx: &mut TestAppContext) {
+    let mut window = active_window(cx);
+    window.add(
+        "/code/app",
+        "a session title long enough to push every control out of a narrow title row and keep going",
+    );
+    window.draw();
+
+    let agent = window.expect_bounds("agents-session-agent");
+    assert!(
+        agent.size.width > px(35.),
+        "the agent's name stays readable beside a long title: {agent:?}"
+    );
+    let labels = accessibility_labels(&mut window);
+    assert!(labels.contains("Kiro CLI"), "{labels}");
 }
 
 #[gpui::test]

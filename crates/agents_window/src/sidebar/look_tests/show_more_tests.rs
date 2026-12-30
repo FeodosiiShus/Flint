@@ -283,6 +283,8 @@ async fn a_working_waiting_or_failed_old_session_stays_visible(cx: &mut TestAppC
     fail_turn_of(&failed);
     window.cx.run_until_parked();
     drop(running);
+    window.click(&format!("agent-session-row-{}", ids[3]));
+    window.click(&format!("agent-session-row-{}", ids[8]));
     window.draw();
 
     assert_eq!(
@@ -454,7 +456,7 @@ async fn a_finished_session_with_an_unseen_result_stays_listed(cx: &mut TestAppC
     );
 }
 
-fn add_seven_with_second_running(window: &mut TestWindow) -> Vec<ThreadId> {
+fn add_seven_with_second_finished_watched(window: &mut TestWindow) -> Vec<ThreadId> {
     let mut ids = Vec::new();
     for number in 1..=7 {
         ids.push(window.add("/code/app", &format!("session {number}")));
@@ -462,11 +464,17 @@ fn add_seven_with_second_running(window: &mut TestWindow) -> Vec<ThreadId> {
     for index in [0, 2, 3, 4, 5, 6] {
         window.finish_turn(index);
     }
-    for index in [0, 2, 3, 4, 5, 6] {
-        let id = ids[index];
-        window.click(&format!("agent-session-row-{id}"));
-    }
+    activate(window, ids[1]);
+    window.finish_turn(1);
+    activate(window, ids[1]);
     ids
+}
+
+fn show(window: &mut TestWindow, id: ThreadId) {
+    window.view.update_in(&mut window.cx, |this, window, cx| {
+        this.show_session(Some(id), true, window, cx)
+    });
+    window.draw();
 }
 
 fn select_second_session(window: &mut TestWindow) {
@@ -477,13 +485,13 @@ fn select_second_session(window: &mut TestWindow) {
 }
 
 #[gpui::test]
-async fn the_selected_session_stays_listed_when_its_turn_ends(cx: &mut TestAppContext) {
+async fn the_selected_session_stays_listed_when_the_open_session_changes(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
-    let ids = add_seven_with_second_running(&mut window);
+    let ids = add_seven_with_second_finished_watched(&mut window);
     select_second_session(&mut window);
     assert_eq!(window.selected_row().as_deref(), Some("  session 2"));
 
-    window.finish_turn(1);
+    activate(&mut window, ids[6]);
     assert_eq!(
         window.selected_row().as_deref(),
         Some("  session 2"),
@@ -497,11 +505,10 @@ async fn the_selected_session_stays_listed_when_its_turn_ends(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-async fn renaming_a_session_survives_its_turn_ending(cx: &mut TestAppContext) {
+async fn renaming_a_session_survives_the_open_session_changing(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
-    let ids = add_seven_with_second_running(&mut window);
+    let ids = add_seven_with_second_finished_watched(&mut window);
     select_second_session(&mut window);
-    window.focus_composer();
     window.press("f2");
     let editor = window.expect_bounds("agent-session-title-editor");
     assert!(
@@ -510,7 +517,14 @@ async fn renaming_a_session_survives_its_turn_ending(cx: &mut TestAppContext) {
             .contains(&editor.center())
     );
 
-    window.finish_turn(1);
+    window
+        .sidebar()
+        .update_in(&mut window.cx, |this, _, _| this.selection = None);
+    show(&mut window, ids[6]);
+    assert!(
+        window.bounds("agent-session-title-editor").is_some(),
+        "the editor is not thrown away when another session opens"
+    );
     let editor = window.expect_bounds("agent-session-title-editor");
     assert!(
         window
@@ -524,6 +538,31 @@ async fn renaming_a_session_survives_its_turn_ending(cx: &mut TestAppContext) {
         rows.iter().any(|row| row == "  renamed two"),
         "the typed title is kept: {rows:?}"
     );
+}
+
+#[gpui::test]
+async fn show_less_stays_when_its_only_hidden_session_is_selected(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    let ids = add_finished(&mut window, 6);
+
+    window.press("cmd-alt-;");
+    for _ in 0..7 {
+        window.press("down");
+    }
+    assert_eq!(window.selected_row().as_deref(), Some("  Show more"));
+    window.press("enter");
+    assert_eq!(
+        window.selected_row().as_deref(),
+        Some("  session 1"),
+        "the cursor lands on the first newly shown row"
+    );
+
+    activate(&mut window, ids[4]);
+    assert!(
+        window.bounds("agent-project-show-less-/code/app").is_some(),
+        "Show less does not vanish while its only hidden row is selected"
+    );
+    assert_eq!(window.selected_row().as_deref(), Some("  session 1"));
 }
 
 #[gpui::test]
