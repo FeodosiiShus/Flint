@@ -286,7 +286,7 @@ pub(super) fn tool_sections(look: ToolLook, tool: &ToolEntry) -> Vec<ToolSection
             .map(|section| vec![section]),
     };
     let sections = special.unwrap_or_else(|| match untitled_command(tool) {
-        Some(command) => std::iter::once(command_section(command, tool))
+        Some(command) => std::iter::once(command_section(&command, tool))
             .chain(diff_sections(tool))
             .collect(),
         None => diff_sections(tool).chain(output_section(tool)).collect(),

@@ -5,12 +5,13 @@ use std::{
     time::Duration,
 };
 
+use super::format::{KnownCounts, format_duration, relative_path, sum_of_counts};
+use crate::thread::{
+    NoticeKind, ThreadEntry, ToolEntry, ToolFailure,
+    command_summary::{first_line, named_command, named_title},
+};
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::SharedString;
-use serde_json::Value;
-
-use super::format::{KnownCounts, format_duration, relative_path, sum_of_counts};
-use crate::thread::{NoticeKind, ThreadEntry, ToolEntry, ToolFailure, command_summary::first_line};
 
 pub(crate) mod kiro_hooks;
 
@@ -457,16 +458,8 @@ fn single_tool_text(tool: &ToolEntry) -> Option<String> {
 }
 
 fn raw_command_text(tool: &ToolEntry) -> Option<String> {
-    let command = tool.raw_input.as_ref()?.get("command")?;
-    let text = match command {
-        Value::String(text) => text.as_str(),
-        Value::Array(words) => match words.as_slice() {
-            [.., flag, script] if matches!(flag.as_str(), Some("-lc" | "-c")) => script.as_str()?,
-            _ => return None,
-        },
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => return None,
-    };
-    let line = first_line(text);
+    let text = named_command(tool.raw_input.as_ref()?.get("command")?)?;
+    let line = first_line(&text);
     (!line.is_empty()).then(|| line.to_string())
 }
 
@@ -480,7 +473,9 @@ fn raw_text(tool: &ToolEntry, keys: &[&str]) -> Option<String> {
 
 fn title_text(tool: &ToolEntry) -> Option<String> {
     let title = first_line(&tool.title);
-    (!title.is_empty()).then(|| title.to_string())
+    let named = (tool.kind == ToolKind::Execute).then(|| named_title(title));
+    let line = first_line(named.as_deref().unwrap_or(title));
+    (!line.is_empty()).then(|| line.to_string())
 }
 
 fn note(categories: &mut Vec<((QuietCategory, bool), usize)>, category: (QuietCategory, bool)) {
