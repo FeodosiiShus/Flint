@@ -4,6 +4,8 @@ use gpui::{Modifiers, MouseButton};
 
 use super::{view_tests::opened_editor, *};
 
+mod field_tests;
+
 const DOCS: &str = "https://example.com/docs";
 
 fn start<'a>(
