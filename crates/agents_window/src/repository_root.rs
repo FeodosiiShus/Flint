@@ -6,11 +6,11 @@ use std::{
 
 use fs::{Fs, linked_worktree_for_path};
 use git_ui_core::worktree_dialog::WorktreeFormRepository;
-use gpui::{AppContext as _, Context};
+use gpui::{AppContext as _, Context, SharedString};
 use util::ResultExt as _;
 
 use crate::{
-    AgentsWindow, checkout_watch::FolderCheckouts, folder_name, sidebar::SessionSummary,
+    AgentSession, AgentsWindow, checkout_watch::FolderCheckouts, sidebar::SessionSummary,
     thread_store::ThreadMetadata, worktree,
 };
 
@@ -194,4 +194,25 @@ fn push_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
     if !paths.contains(&path) {
         paths.push(path);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn session_subtitle(session: &AgentSession) -> String {
+    let (folder, branch) = session.shown_checkout();
+    folder_and_branch(folder, branch.as_ref())
+}
+
+pub(crate) fn folder_and_branch(project: &Path, branch: Option<&SharedString>) -> String {
+    let mut parts = vec![folder_name(project).to_string()];
+    if let Some(branch) = branch {
+        parts.push(branch.to_string());
+    }
+    parts.join(" · ")
+}
+
+pub(crate) fn folder_name(path: &Path) -> SharedString {
+    path.file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_string_lossy().to_string())
+        .into()
 }

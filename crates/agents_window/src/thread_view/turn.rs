@@ -38,6 +38,16 @@ fn answers_before(entries: &[ThreadEntry], end: usize) -> impl Iterator<Item = &
         .filter(|text| !text.is_empty())
 }
 
+fn last_turn_is_unfinished(thread: &AgentThread) -> bool {
+    let entries = thread.shown_entries();
+    let turn = prompt_before(entries, entries.len()).map_or(0, |prompt| prompt + 1);
+    !entries
+        .iter()
+        .skip(turn)
+        .any(|entry| matches!(entry, ThreadEntry::TurnEnd(_)))
+        && answers_before(entries, entries.len()).next().is_some()
+}
+
 /// Whether the transcript ends in a turn that is over, but whose agent said nothing about it.
 fn ends_without_numbers(thread: &AgentThread) -> bool {
     let is_over = match thread.status {
@@ -46,14 +56,7 @@ fn ends_without_numbers(thread: &AgentThread) -> bool {
             false
         }
     };
-    let turn = prompt_before(thread.shown_entries(), thread.shown_entries().len())
-        .map_or(0, |prompt| prompt + 1);
-    is_over
-        && !thread
-            .shown_entries()
-            .iter()
-            .skip(turn)
-            .any(|entry| matches!(entry, ThreadEntry::TurnEnd(_)))
+    is_over && last_turn_is_unfinished(thread)
 }
 
 impl Timeline {
@@ -135,10 +138,20 @@ impl Timeline {
     /// The footer of a turn that has no row of its own at its end.
     pub(super) fn render_last_turn_footer(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let thread = self.thread.read(cx);
-        if !ends_without_numbers(thread) {
+        if ends_without_numbers(thread) {
+            return self.render_turn_footer(thread.shown_entries().len(), None, cx);
+        }
+        if thread.status != ThreadStatus::Starting || !last_turn_is_unfinished(thread) {
             return None;
         }
-        self.render_turn_footer(thread.shown_entries().len(), None, cx)
+        let end = thread.shown_entries().len();
+        Some(
+            div()
+                .debug_selector(move || format!("turn-footer-{end}"))
+                .w_full()
+                .h(px(22.))
+                .into_any_element(),
+        )
     }
 
     pub(super) fn render_generating(&self, cx: &App) -> Option<AnyElement> {

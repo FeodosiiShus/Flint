@@ -18,6 +18,10 @@ mod open_in_editor;
 mod open_timer;
 mod opening;
 mod repository_root;
+pub(crate) use repository_root::folder_and_branch;
+pub(crate) use repository_root::folder_name;
+#[cfg(test)]
+pub(crate) use repository_root::session_subtitle;
 mod session_switcher;
 mod session_titles;
 mod shell_environment;
@@ -5701,12 +5705,13 @@ impl AgentsWindow {
         } else {
             Vec::new()
         };
-        let model = session.model.clone();
+        let unapplied_model = thread.unapplied_model();
+        let model = unapplied_model.clone().or_else(|| session.model.clone());
         let effort = thread.lasting_effort();
         let shown = TranscriptTail::of(thread.shown_entries());
         let approval = thread.chosen_approval();
         let unapplied_mode = thread.unapplied_mode();
-        let choices = match thread.chosen_options() {
+        let mut choices = match thread.chosen_options() {
             choices if choices.is_empty() => self
                 .store
                 .read(cx)
@@ -5715,6 +5720,12 @@ impl AgentsWindow {
                 .unwrap_or_default(),
             choices => choices,
         };
+        if unapplied_model.is_some() {
+            let model_option = thread
+                .option(OptionCategory::Model)
+                .map(|option| option.id.clone());
+            choices.retain(|chosen| Some(&chosen.option) != model_option.as_ref());
+        }
         // A stored conversation is never given up for a new session, even by an agent that does
         // not say that it can load it.
         // Except one the agent was never told of, as it did not get into its mode: going on in
@@ -6386,20 +6397,6 @@ fn missing_harness_message(harness: Harness) -> SharedString {
     .into()
 }
 
-#[cfg(test)]
-fn session_subtitle(session: &AgentSession) -> String {
-    let (folder, branch) = session.shown_checkout();
-    folder_and_branch(folder, branch.as_ref())
-}
-
-fn folder_and_branch(project: &Path, branch: Option<&SharedString>) -> String {
-    let mut parts = vec![folder_name(project).to_string()];
-    if let Some(branch) = branch {
-        parts.push(branch.to_string());
-    }
-    parts.join(" · ")
-}
-
 pub(crate) fn composer_card(cx: &App) -> Div {
     ui::raised_card(design::CARD_RADIUS, cx)
         .border_color(design::composer_border(cx))
@@ -6473,13 +6470,6 @@ fn lists_model(models: &ThreadOption, model: &str) -> bool {
         .choices
         .iter()
         .any(|choice| choice.value == model || choice.name == model)
-}
-
-fn folder_name(path: &Path) -> SharedString {
-    path.file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| path.to_string_lossy().to_string())
-        .into()
 }
 
 #[cfg(feature = "test-support")]

@@ -218,6 +218,17 @@ pub(crate) fn stored_model_trigger(thread: &AgentThread) -> Option<AnyElement> {
     )
 }
 
+pub(super) fn find_option<'a>(thread: &'a AgentThread, id: &str) -> Option<&'a ThreadOption> {
+    thread.options.iter().find(|option| option.id == id)
+}
+
+pub(super) fn without_claude_prefix(label: SharedString) -> SharedString {
+    match label.strip_prefix("Claude ") {
+        Some(rest) => rest.to_string().into(),
+        None => label,
+    }
+}
+
 fn trigger_width(option: &ThreadOption, window: &Window, cx: &App) -> Pixels {
     let label = option_trigger_label(option);
     let run = TextRun {

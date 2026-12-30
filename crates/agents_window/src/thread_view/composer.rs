@@ -20,6 +20,7 @@ mod usage_table;
 
 use column_edges::{footer_room, transcript_edge};
 use option_triggers::{Controls, OptionTriggers, option_trigger_label};
+use option_triggers::{find_option, without_claude_prefix};
 pub(crate) use option_triggers::{model_trigger, option_trigger_colored};
 use std::{
     cell::{Cell, RefCell},
@@ -992,8 +993,9 @@ impl ComposerArea {
 
     fn render_control_options(&self, window: &Window, cx: &App) -> Controls {
         let thread = self.thread.read(cx);
-        if let Some(stored) = option_triggers::stored_model_trigger(thread) {
-            return (Vec::new(), vec![stored]);
+        let stored = option_triggers::stored_model_trigger(thread);
+        if thread.restoring_options() || stored.is_some() {
+            return (Vec::new(), stored.into_iter().collect());
         }
         let is_kiro = thread.harness == Harness::KiroCli;
         let mut options = thread
@@ -2165,17 +2167,6 @@ impl Render for ComposerArea {
                         .child(footer_room(footer)),
                 ),
             )
-    }
-}
-
-fn find_option<'a>(thread: &'a AgentThread, id: &str) -> Option<&'a ThreadOption> {
-    thread.options.iter().find(|option| option.id == id)
-}
-
-fn without_claude_prefix(label: SharedString) -> SharedString {
-    match label.strip_prefix("Claude ") {
-        Some(rest) => rest.to_string().into(),
-        None => label,
     }
 }
 
