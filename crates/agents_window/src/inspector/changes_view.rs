@@ -30,6 +30,7 @@ use util::rel_path::RelPath;
 
 use super::{
     ChangedFile, Inspector, InspectorEvent,
+    diff_notes::DiffNotes,
     file_actions::{PathMenuAction, PathMenuActions, extend_path_menu, reveal_in_file_manager},
     text_diff::{NormalizedText, TextDiff, note_buffer, relative_path},
 };
@@ -42,24 +43,24 @@ pub(super) enum ChangesViewEvent {
     OpenFile { path: PathBuf, row: u32 },
 }
 
-struct NoteContent {
+pub(super) struct NoteContent {
     text: String,
     buffer: Entity<Buffer>,
     diff: Entity<BufferDiff>,
 }
 
-enum EntryContent {
+pub(super) enum EntryContent {
     Text(TextDiff),
     Note(NoteContent),
 }
 
-struct FileEntry {
-    path: PathBuf,
+pub(super) struct FileEntry {
+    pub(super) path: PathBuf,
     relative: Arc<RelPath>,
     key: PathKey,
     diff: Arc<FileDiff>,
     kind: ChangeKind,
-    content: Option<EntryContent>,
+    pub(super) content: Option<EntryContent>,
     renamed_from: Option<PathBuf>,
 }
 
@@ -127,16 +128,17 @@ enum Step {
 }
 
 pub(super) struct ChangesView {
-    directory: PathBuf,
+    pub(super) directory: PathBuf,
     language_registry: Option<Arc<LanguageRegistry>>,
     inspector: WeakEntity<Inspector>,
     editor: Entity<SplittableEditor>,
-    files: Vec<FileEntry>,
+    pub(super) files: Vec<FileEntry>,
     wanted: Vec<DesiredFile>,
     working: bool,
     _load_task: Option<Task<()>>,
     pending_reveal: Option<PathBuf>,
     is_cursor_placed: bool,
+    pub(super) diff_notes: DiffNotes,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -166,8 +168,15 @@ impl ChangesView {
             );
             let rhs = splittable.rhs_editor().clone();
             rhs.update(cx, |editor, cx| {
-                configure_editor(editor, window, cx, view.clone(), editor_inspector.clone());
-                editor.register_addon(ChangesAddon {
+                editor_setup::configure_editor(
+                    editor,
+                    window,
+                    cx,
+                    view.clone(),
+                    editor_inspector.clone(),
+                    true,
+                );
+                editor.register_addon(editor_setup::ChangesAddon {
                     changes_view: view.clone(),
                     inspector: editor_inspector.clone(),
                 });
@@ -176,6 +185,9 @@ impl ChangesView {
             splittable
         });
         let subscriptions = vec![
+            cx.observe(&editor, |this, _editor, cx| {
+                this.sync_note_blocks(cx);
+            }),
             cx.subscribe_in(
                 &editor,
                 window,
@@ -203,8 +215,15 @@ impl ChangesView {
                     let view = cx.weak_entity();
                     let inspector = this.inspector.clone();
                     lhs.update(cx, |editor, cx| {
-                        configure_editor(editor, window, cx, view.clone(), inspector.clone());
-                        editor.register_addon(ChangesAddon {
+                        editor_setup::configure_editor(
+                            editor,
+                            window,
+                            cx,
+                            view.clone(),
+                            inspector.clone(),
+                            false,
+                        );
+                        editor.register_addon(editor_setup::ChangesAddon {
                             changes_view: view,
                             inspector,
                         });
@@ -223,6 +242,7 @@ impl ChangesView {
             _load_task: None,
             pending_reveal: None,
             is_cursor_placed: false,
+            diff_notes: DiffNotes::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -275,6 +295,7 @@ impl ChangesView {
         {
             self.reveal(&pending, window, cx);
         }
+        self.sync_note_blocks(cx);
         cx.notify();
         self.start_work(window, cx);
     }
@@ -293,7 +314,30 @@ impl ChangesView {
                 false
             }
         });
+        if changed {
+            // Notes of a file that left the diff lose their block; the note
+            // itself stays and is shown again when its line comes back.
+            self.forget_blocks_for_missing_paths(paths, cx);
+        }
         changed
+    }
+
+    /// Removes the shown blocks of notes whose path is absent, so the note
+    /// can be shown again when its file comes back.
+    pub(super) fn forget_blocks_for_missing_paths(
+        &mut self,
+        paths: &HashSet<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.diff_notes
+            .remove_blocks_for(&|path| !paths.contains(path), cx);
+    }
+
+    /// Removes the shown blocks of notes of one path, for when its buffer
+    /// is replaced.
+    pub(super) fn forget_blocks_for_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.diff_notes
+            .remove_blocks_for(&|note_path| note_path == path, cx);
     }
 
     fn reconcile(&mut self, desired: &[DesiredFile], cx: &mut Context<Self>) -> bool {
@@ -339,9 +383,9 @@ impl ChangesView {
         let old_key =
             existing.and_then(|index| self.files.get(index).map(|entry| entry.key.clone()));
         let old_buffer_id = existing.and_then(|index| {
-            self.files[index]
-                .content
-                .as_ref()
+            self.files
+                .get(index)
+                .and_then(|entry| entry.content.as_ref())
                 .map(|content| content_buffer_id(content, cx))
         });
         let was_folded = old_buffer_id.is_some_and(|id| is_folded(&editor, id, cx));
@@ -388,14 +432,33 @@ impl ChangesView {
             kind: desired.kind,
             content: Some(EntryContent::Note(NoteContent {
                 text: note_text.to_string(),
-                buffer: note_buffer,
-                diff: note_diff,
+                buffer: note_buffer.clone(),
+                diff: note_diff.clone(),
             })),
             renamed_from: desired.renamed_from.clone(),
         };
-        match existing {
-            Some(index) => self.files[index] = entry,
-            None => self.files.push(entry),
+        let mut replaced = false;
+        if let Some(index) = existing {
+            self.forget_blocks_for_path(&desired.path, cx);
+            if let Some(slot) = self.files.get_mut(index) {
+                *slot = entry;
+                replaced = true;
+            }
+        }
+        if !replaced {
+            self.files.push(FileEntry {
+                path: desired.path.clone(),
+                relative: desired.relative.clone(),
+                key: desired.key.clone(),
+                diff: desired.diff.clone(),
+                kind: desired.kind,
+                content: Some(EntryContent::Note(NoteContent {
+                    text: note_text.to_string(),
+                    buffer: note_buffer,
+                    diff: note_diff,
+                })),
+                renamed_from: desired.renamed_from.clone(),
+            });
         }
         self.files.sort_by(|left, right| left.key.cmp(&right.key));
     }
@@ -506,6 +569,7 @@ impl ChangesView {
             if self.pending_reveal.as_deref() == Some(desired.path.as_path()) {
                 self.reveal(&desired.path, window, cx);
             }
+            self.sync_note_blocks(cx);
             cx.notify();
             return Step::Progressed;
         }
@@ -513,23 +577,34 @@ impl ChangesView {
             .files
             .iter()
             .position(|entry| entry.path == desired.path);
-        let existing_note = index.and_then(|index| match self.files[index].content.as_ref() {
-            Some(EntryContent::Note(note)) => Some(note.buffer.read(cx).remote_id()),
-            Some(EntryContent::Text(_)) | None => None,
+        let existing_note = index.and_then(|index| {
+            self.files
+                .get(index)
+                .and_then(|entry| match entry.content.as_ref() {
+                    Some(EntryContent::Note(note)) => Some(note.buffer.read(cx).remote_id()),
+                    Some(EntryContent::Text(_)) | None => None,
+                })
         });
-        let rename_changed =
-            index.is_some_and(|index| self.files[index].renamed_from != desired.renamed_from);
+        let rename_changed = index.is_some_and(|index| {
+            self.files
+                .get(index)
+                .is_some_and(|entry| entry.renamed_from != desired.renamed_from)
+        });
         let shown = if rename_changed {
             None
         } else {
-            index.and_then(|index| match self.files[index].content.as_ref() {
-                Some(EntryContent::Text(text)) => Some(text.clone()),
-                Some(EntryContent::Note(_)) | None => None,
+            index.and_then(|index| {
+                self.files
+                    .get(index)
+                    .and_then(|entry| match entry.content.as_ref() {
+                        Some(EntryContent::Text(text)) => Some(text.clone()),
+                        Some(EntryContent::Note(_)) | None => None,
+                    })
             })
         };
         let remove_old_excerpt = index
             .filter(|_| shown.is_none())
-            .map(|index| self.files[index].key.clone());
+            .and_then(|index| self.files.get(index).map(|entry| entry.key.clone()));
         Step::Text(TextUpdate {
             desired,
             shown,
@@ -564,6 +639,9 @@ impl ChangesView {
         let buffer = text_diff.buffer.clone();
         let diff = text_diff.diff.clone();
         let remove_old = update.remove_old_excerpt.clone();
+        if remove_old.is_some() {
+            self.forget_blocks_for_path(&update.desired.path, cx);
+        }
         editor.update(cx, |editor, cx| {
             if let Some(old_key) = remove_old {
                 editor.remove_excerpts_for_path(old_key, cx);
@@ -579,18 +657,23 @@ impl ChangesView {
             .rev()
             .find(|wanted| wanted.path == update.desired.path)
             .map_or(update.desired.kind, |wanted| wanted.kind);
-        if let Some(index) = self
+        let existing_index = self
             .files
             .iter()
-            .position(|entry| entry.path == update.desired.path)
+            .position(|entry| entry.path == update.desired.path);
+        let mut updated = false;
+        if let Some(index) = existing_index
+            && let Some(entry) = self.files.get_mut(index)
         {
-            self.files[index].relative = update.desired.relative.clone();
-            self.files[index].key = update.desired.key.clone();
-            self.files[index].diff = update.desired.diff.clone();
-            self.files[index].kind = kind;
-            self.files[index].renamed_from = update.desired.renamed_from.clone();
-            self.files[index].content = Some(EntryContent::Text(text_diff));
-        } else {
+            entry.relative = update.desired.relative.clone();
+            entry.key = update.desired.key.clone();
+            entry.diff = update.desired.diff.clone();
+            entry.kind = kind;
+            entry.renamed_from = update.desired.renamed_from.clone();
+            entry.content = Some(EntryContent::Text(text_diff.clone()));
+            updated = true;
+        }
+        if !updated {
             self.files.push(FileEntry {
                 path: update.desired.path.clone(),
                 relative: update.desired.relative.clone(),
@@ -607,6 +690,7 @@ impl ChangesView {
             self.reveal(&update.desired.path, window, cx);
         }
         self.after_editor_changed(window, cx);
+        self.sync_note_blocks(cx);
         cx.notify();
     }
 
@@ -770,7 +854,7 @@ impl ChangesView {
     }
 }
 
-fn content_buffer_id(content: &EntryContent, cx: &App) -> BufferId {
+pub(super) fn content_buffer_id(content: &EntryContent, cx: &App) -> BufferId {
     match content {
         EntryContent::Text(text_diff) => text_diff.buffer.read(cx).remote_id(),
         EntryContent::Note(note) => note.buffer.read(cx).remote_id(),
@@ -832,144 +916,10 @@ fn fold_buffer(editor: &Entity<SplittableEditor>, buffer_id: BufferId, cx: &mut 
     });
 }
 
-fn configure_editor(
-    editor: &mut Editor,
-    window: &mut Window,
-    cx: &mut Context<Editor>,
-    view: WeakEntity<ChangesView>,
-    inspector: WeakEntity<Inspector>,
-) {
-    editor.set_read_only(true);
-    editor.set_show_gutter(true, cx);
-    editor.set_show_line_numbers(true, cx);
-    editor.set_show_code_actions(false, cx);
-    editor.disable_inline_diagnostics();
-    editor.disable_diagnostics(cx);
-    editor.disable_code_lens(cx);
-    editor.disable_mouse_wheel_zoom();
-    editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
-    editor.set_show_wrap_guides(false, cx);
-    editor.set_show_indent_guides(false, cx);
-    editor.set_show_breakpoints(false, cx);
-    editor.set_show_bookmarks(false, cx);
-    editor.set_delegate_open_excerpts(true);
-    if editor.git_blame_inline_enabled() {
-        editor.toggle_git_blame_inline(&ToggleGitBlameInline, window, cx);
-    }
-    editor.set_custom_context_menu(move |editor, point, window, cx| {
-        custom_context_menu(editor, point, view.clone(), inspector.clone(), window, cx)
-    });
-}
-
-fn custom_context_menu(
-    editor: &mut Editor,
-    point: editor::DisplayPoint,
-    view: WeakEntity<ChangesView>,
-    inspector: WeakEntity<Inspector>,
-    window: &mut Window,
-    cx: &mut Context<Editor>,
-) -> Option<Entity<ContextMenu>> {
-    super::diff_comment::custom_context_menu(editor, point, view, inspector, window, cx)
-}
-
-pub(super) fn extend_inspector_path_menu(
-    menu: ContextMenu,
-    path: &Path,
-    inspector: &WeakEntity<Inspector>,
-    include_copy_path: bool,
-    row: Option<u32>,
-    cx: &mut App,
-) -> ContextMenu {
-    let Some(inspector_entity) = inspector.upgrade() else {
-        return menu;
-    };
-    let (deleted, directory, fs) = inspector_entity.read_with(cx, |inspector, _| {
-        (
-            inspector.file_tree.deleted_files.contains(path),
-            inspector.directory.clone(),
-            inspector.fs.clone(),
-        )
-    });
-    let actions = path_menu_actions(inspector.clone(), fs, row);
-    extend_path_menu(
-        menu,
-        path,
-        false,
-        deleted,
-        &directory,
-        actions,
-        include_copy_path,
-    )
-}
-
-fn path_menu_actions(
-    inspector: WeakEntity<Inspector>,
-    fs: Arc<dyn Fs>,
-    row: Option<u32>,
-) -> PathMenuActions {
-    let open_inspector = inspector.clone();
-    let open: PathMenuAction = Rc::new(move |path, window, cx| {
-        open_inspector
-            .update(cx, |this, cx| this.open_file(path, window, cx))
-            .ok();
-    });
-    let open_in_flint: PathMenuAction = Rc::new(move |path, _window, cx| {
-        inspector
-            .update(cx, |_, cx| cx.emit(InspectorEvent::OpenInFlint(path, row)))
-            .ok();
-    });
-    let reveal: Rc<dyn Fn(PathBuf, bool, &mut Window, &mut App)> =
-        Rc::new(move |path, is_directory, window, cx| {
-            let missing = if is_directory {
-                open_in_editor::FOLDER_IS_MISSING
-            } else {
-                open_in_editor::FILE_IS_MISSING
-            };
-            reveal_in_file_manager(fs.clone(), path, missing, window, cx);
-        });
-    PathMenuActions {
-        open,
-        open_in_flint,
-        reveal,
-    }
-}
-
-struct ChangesAddon {
-    changes_view: WeakEntity<ChangesView>,
-    inspector: WeakEntity<Inspector>,
-}
-
-impl Addon for ChangesAddon {
-    fn to_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn override_status_for_buffer_id(&self, buffer_id: BufferId, cx: &App) -> Option<FileStatus> {
-        self.changes_view
-            .upgrade()?
-            .read(cx)
-            .status_for_buffer(buffer_id, cx)
-    }
-
-    fn extend_buffer_header_context_menu(
-        &self,
-        menu: ContextMenu,
-        buffer: &language::BufferSnapshot,
-        _window: &mut Window,
-        cx: &mut App,
-    ) -> ContextMenu {
-        let Some(path) = buffer
-            .file()
-            .and_then(|file| file.as_local())
-            .map(|local| local.abs_path(cx))
-        else {
-            return menu;
-        };
-        extend_inspector_path_menu(menu, &path, &self.inspector, false, None, cx)
-    }
-}
-
 mod desired;
 mod directory;
+mod editor_setup;
+mod path_menu;
+pub(super) use path_menu::extend_inspector_path_menu;
 #[cfg(test)]
 mod tests;

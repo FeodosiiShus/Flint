@@ -2262,6 +2262,16 @@ impl AgentThread {
     /// Sends a message: it starts a turn, joins the running turn when the
     /// agent supports steering, or waits for the running turn to end.
     pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
+        self.send_message(text, false, cx);
+    }
+
+    /// Sends a message after the running turn, never into it: the notes of
+    /// the diff go out as one message of their own once the agent is ready.
+    pub(crate) fn send_after_turn(&mut self, text: String, cx: &mut Context<Self>) {
+        self.send_message(text, true, cx);
+    }
+
+    fn send_message(&mut self, text: String, after_turn_only: bool, cx: &mut Context<Self>) {
         if self.harness == Harness::Omp && self.omp.in_terminal {
             return;
         }
@@ -2269,7 +2279,8 @@ impl AgentThread {
         if text.is_empty() {
             return;
         }
-        if self.runs_command_itself(&text)
+        if !after_turn_only
+            && self.runs_command_itself(&text)
             && (self.run_kiro_command(&text, cx) || self.run_omp_local_command(&text, cx))
         {
             // A command that sends a message takes the images along.
@@ -2285,23 +2296,36 @@ impl AgentThread {
             self.wake(cx);
         }
         crate::typing::learn(&text, cx);
-        let refused = self.refuse_message_request(&text, cx);
-        if self.harness == Harness::Omp {
+        let refused = if after_turn_only {
+            false
+        } else {
+            self.refuse_message_request(&text, cx)
+        };
+        if !after_turn_only && self.harness == Harness::Omp {
             self.after_omp_message(&text);
         }
-        let message = self.message_with_images(text);
+        // The notes' own message carries no images: what the user attached
+        // to their draft stays with the draft.
+        let message = if after_turn_only {
+            UserMessage {
+                text: text.into(),
+                images: Vec::new(),
+            }
+        } else {
+            self.message_with_images(text)
+        };
         // A message says that the user goes on, after a Stop too. It goes first then, whether or
         // not the turn has ended by now.
         let goes_first = refused || (self.queue.waits_for_the_user() && self.is_stopping());
         self.queue.resume();
-        if self.can_start_turn() {
+        if self.can_start_turn() && !(after_turn_only && self.is_in_turn()) {
             self.start_turn(message, cx);
-        } else if self.queue.is_empty() && self.turn_can_take(&message) {
+        } else if !after_turn_only && self.queue.is_empty() && self.turn_can_take(&message) {
             self.join_turn(message, cx);
         } else if self.awaits_opening_prompt() {
             self.show_user_message(&message, cx);
             self.opening_prompt = Some(message);
-        } else if goes_first {
+        } else if goes_first && !after_turn_only {
             self.queue.push_front(message);
         } else {
             self.queue.push(message);

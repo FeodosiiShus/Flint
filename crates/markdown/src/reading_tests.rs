@@ -1474,3 +1474,25 @@ fn agent_answer_keeps_smart_punctuation(cx: &mut TestAppContext) {
     assert!(shown.contains('\u{2026}'), "shown: {shown:?}");
     assert!(!shown.contains("--"), "shown: {shown:?}");
 }
+
+#[test]
+fn test_highlights_for_line_tolerates_stale_index_after_highlights_shrink() {
+    let mut highlights = MarkdownHighlights {
+        search_highlights: vec![0..4, 5..8, 9..12].into(),
+        active_search_highlight: None,
+        search_match_color: gpui::red(),
+        active_search_match_color: gpui::blue(),
+        selection: None,
+        next_search_highlight_ix: 0,
+    };
+    let at_last = highlights.highlights_for_line(9..12);
+    assert_eq!(at_last.len(), 1);
+    assert_eq!(at_last[0].0, 9..12);
+    assert_eq!(highlights.next_search_highlight_ix, 2);
+    highlights.search_highlights = vec![0..4].into();
+    let found = highlights.highlights_for_line(0..4);
+    assert!(
+        found.is_empty(),
+        "stale index must not panic or resurrect old ranges"
+    );
+}
