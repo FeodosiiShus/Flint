@@ -23,9 +23,10 @@ Every change goes this way, on a Mac and in a cloud session. The `ship-change` s
 
 # Who writes the code
 
-In a Claude Code cloud session (`CLAUDE_CODE_REMOTE` is `true`), and only there, give every task that changes code to the cheap model with the skill `delegate`, without being asked. One run takes several issues at once. You write the task and check the result: waiting costs nothing, writing does. The workflow opens the pull request as a draft, the one exception to step 2 above: skim it, mark it ready, which starts the checks, and turn on auto-merge.
+In a Claude Code cloud session (`CLAUDE_CODE_REMOTE` is `true`), and only there, give every task that changes code to the workflow "Agent task" with the skill `delegate`, without being asked. A cheap model writes the change there, others review it, CI checks it, and the run merges it and closes the issue. You choose what is next, make the text of the task clear, watch, and improve the workflow when it makes a mistake. You don't write, fix or review the change.
 
-- Write the code yourself when the user says so, when the change is a few lines, when the worker failed twice, or when you can't start the workflow.
+- Take two or three issues at a time, bring them to the merge, then take the next ones.
+- Write the code yourself when the user says so, when the change is a few lines, when it is the workflow itself, or when you can't start it. If it failed twice at the same task, start a new session as the skill says.
 - A prompt that starts with `Stage:` is the worker itself: do the task, don't hand it on.
 
 # Tools before scripts
