@@ -34,6 +34,8 @@ in_copy() {
 without_noise() {
     awk '
         /^(error|warning)|^$|^===/ { skipped = /^warning: (unused dependency|`.*` \(manifest\))/ }
+        # The advice of the compiler to write an `allow`, which other checks reject.
+        /= help: to override `-D / { next }
         /^ *(Compiling|Checking|Fresh|Blocking|Finished) / { next }
         !skipped'
 }
