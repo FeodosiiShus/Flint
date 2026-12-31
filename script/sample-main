@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""The tests on the newest commit of main, to see whether changes that passed alone fail together.
+
+The workflow "Sample main" calls `check` before it runs the tests and `result` after them. A sample is the
+artifact main-sample-<commit>, which only exists when every test that was planned ran to its end. `window`
+prints the samples of a time span. Reads GitHub with gh.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ElementTree
+from pathlib import Path
+
+WORKFLOW = "sample-main.yml"
+SAMPLE_ARTIFACT = "main-sample-"
+NEXTEST_TESTS_FAILED = 100
+
+
+def gh(*arguments, **options):
+    finished = subprocess.run(["gh", *arguments], **({"stdout": subprocess.PIPE} | options))
+    if finished.returncode != 0:
+        sys.exit(f"error: gh {' '.join(arguments)} failed")
+    return finished.stdout
+
+
+def artifacts(query):
+    return json.loads(gh("api", f"repos/{{owner}}/{{repo}}/actions/{query}"))["artifacts"]
+
+
+def download_timings(output):
+    """How long the tests of each crate took last, which only balances the shards."""
+    try:
+        found = [artifact for artifact in artifacts("artifacts?name=test-timings&per_page=100")
+                 if not artifact["expired"]]
+        if not found:
+            return
+        newest = max(found, key=lambda artifact: artifact["created_at"])
+        archive = output.with_suffix(".zip")
+        with archive.open("wb") as file:
+            gh("api", f"repos/{{owner}}/{{repo}}/actions/artifacts/{newest['id']}/zip", stdout=file)
+        subprocess.run(["unzip", "-o", str(archive), "-d", str(output.parent)], check=True, stdout=sys.stderr)
+        archive.unlink()
+    except (SystemExit, OSError, subprocess.CalledProcessError) as error:
+        print(f"::warning::Planning the shards without previous test timings: {error}", file=sys.stderr)
+
+
+def check(commit, timings):
+    sampled = any(
+        not artifact["expired"] and artifact["workflow_run"]["head_branch"] == "main"
+        for artifact in artifacts(f"artifacts?name={SAMPLE_ARTIFACT}{commit}&per_page=100"))
+    if sampled:
+        print(f"::notice title=No new sample::{commit} already has a complete sample.", file=sys.stderr)
+    else:
+        timings.parent.mkdir(parents=True, exist_ok=True)
+        download_timings(timings)
+    print(f"needed={json.dumps(not sampled)}")
+
+
+def read_shard(index, reports):
+    """How many tests the shard executed, the failed ones, and why its result is incomplete."""
+    exit_code_file = next(reports.rglob(f"exit-code-{index}"), None)
+    if exit_code_file is None:
+        return 0, [], "uploaded no result: cancelled, timed out, or its machine failed"
+    exit_code = int(exit_code_file.read_text(encoding="utf-8"))
+    junit = exit_code_file.with_name(f"junit-{index}.xml")
+    if not junit.is_file():
+        return 0, [], f"ended with exit code {exit_code} and no test report"
+    executed, failed = 0, []
+    for case in ElementTree.parse(junit).getroot().iter("testcase"):
+        if case.find("skipped") is not None:
+            continue
+        executed += 1
+        if case.find("failure") is not None or case.find("error") is not None:
+            failed.append(f"{case.get('classname')} {case.get('name')}")
+    if exit_code not in (0, NEXTEST_TESTS_FAILED):
+        return executed, failed, f"ended with exit code {exit_code}: a build or a doctest failed, see its log"
+    if exit_code == NEXTEST_TESTS_FAILED and not failed:
+        return executed, failed, "failed, but its report names no failed test"
+    return executed, failed, None
+
+
+def job_links(run):
+    pages = json.loads(gh("api", "--paginate", "--slurp",
+                          f"repos/{{owner}}/{{repo}}/actions/runs/{run}/jobs?per_page=100"))
+    return {job["name"]: job["html_url"] for page in pages for job in page["jobs"]}
+
+
+def result(arguments):
+    shards = json.loads(arguments.plan.read_text(encoding="utf-8"))["shards"]
+    run_url = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{arguments.run}"
+    jobs = job_links(arguments.run)
+    executed, failures, broken = 0, [], []
+    for index, shard in enumerate(shards):
+        of_shard, failed, reason = read_shard(index, arguments.reports)
+        link = next((url for name, url in jobs.items() if name.endswith(f"Tests ({shard['name']})")), run_url)
+        executed += of_shard
+        failures += [{"test": test, "job": link} for test in failed]
+        if reason:
+            broken.append(f"- [Tests ({shard['name']})]({link}) {reason}")
+    if not executed:
+        broken.append("- No test was executed.")
+    seconds = int(time.time()) - arguments.started
+
+    if broken:
+        verdict = f"**Not a sample**: {executed} tests executed, but not all that were planned."
+    elif failures:
+        verdict = f"**Failed**: {len(failures)} of {executed} executed tests failed."
+    else:
+        verdict = f"**Passed**: {executed} tests executed."
+    lines = [verdict, "", f"Commit {arguments.commit}, {seconds // 60} min, [run]({run_url}). Linux tests only."]
+    if broken:
+        lines += ["", *broken]
+    if failures:
+        lines += ["", "Failed tests, not classified:", "",
+                  *(f"- {failure['test']} ([job]({failure['job']}))" for failure in failures)]
+    print("\n".join(lines))
+
+    if not broken:
+        record = {"commit": arguments.commit, "tests": executed, "seconds": seconds, "run": run_url,
+                  "failures": failures}
+        arguments.output.write_text(json.dumps(record, indent=2), encoding="utf-8")
+    if broken or failures:
+        sys.exit(1)
+
+
+def sample_of(run):
+    """The record of a run, or None when it took no sample."""
+    names = [artifact["name"] for artifact in artifacts(f"runs/{run}/artifacts?per_page=100")]
+    name = next((name for name in names if name.startswith(SAMPLE_ARTIFACT)), None)
+    if name is None:
+        return None
+    with tempfile.TemporaryDirectory() as folder:
+        gh("run", "download", str(run), "--name", name, "--dir", folder)
+        return json.loads((Path(folder) / "sample.json").read_text(encoding="utf-8"))
+
+
+def window(start, end):
+    runs = json.loads(gh("run", "list", "--workflow", WORKFLOW, "--branch", "main", "--created",
+                         f"{start}..{end}", "--limit", "1000", "--json",
+                         "conclusion,createdAt,databaseId,headSha,url"))
+    tested = ["| Revision | Tests executed | Duration | Result | Run |", "| --- | --- | --- | --- | --- |"]
+    without, unknown = [], []
+    for run in sorted(runs, key=lambda run: run["createdAt"]):
+        sample = sample_of(run["databaseId"])
+        if sample is None:
+            without.append(f"- {run['createdAt']} {run['headSha']}: [run]({run['url']}), "
+                           f"{run['conclusion'] or 'unfinished'}")
+            continue
+        failed = len(sample["failures"])
+        tested.append(f"| {sample['commit']} | {sample['tests']} | {sample['seconds'] // 60} min | "
+                      f"{f'{failed} failed' if failed else 'passed'} | [run]({sample['run']}) |")
+        unknown += [f"- {sample['commit'][:10]} {failure['test']} ([job]({failure['job']}))"
+                    for failure in sample["failures"]]
+    print("\n".join([
+        f"Sampled from {start} to {end}.", "", "## Tested revisions", "", *tested, "",
+        "## Runs without a sample", "", "Skipped because the commit had one, cancelled, or broken.", "",
+        *(without or ["None."]), "",
+        "## Confirmed to come from combining changes", "",
+        "A person moves a failure here, with evidence: the test passes on each of the two changes alone and "
+        "fails on their combination.", "",
+        "## Unrelated", "", "A person moves a failure here, with evidence.", "",
+        "## Unknown", "", *(unknown or ["None."]),
+    ]))
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="script/sample-main", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    check_parser = commands.add_parser("check")
+    check_parser.add_argument("--commit", required=True)
+    check_parser.add_argument("--timings", type=Path, required=True)
+    result_parser = commands.add_parser("result")
+    result_parser.add_argument("--commit", required=True)
+    result_parser.add_argument("--plan", type=Path, required=True)
+    result_parser.add_argument("--reports", type=Path, required=True)
+    result_parser.add_argument("--run", type=int, required=True)
+    result_parser.add_argument("--started", type=int, required=True)
+    result_parser.add_argument("--output", type=Path, required=True)
+    window_parser = commands.add_parser("window")
+    window_parser.add_argument("--from", dest="start", required=True)
+    window_parser.add_argument("--to", required=True)
+    arguments = parser.parse_args()
+    if arguments.command == "check":
+        check(arguments.commit, arguments.timings)
+    elif arguments.command == "result":
+        result(arguments)
+    else:
+        window(arguments.start, arguments.to)
+
+
+if __name__ == "__main__":
+    main()
