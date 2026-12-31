@@ -182,35 +182,35 @@ class SelectionTest(PlanTest):
 
     def test_shipped_code_retests_every_crate_built_on_it(self):
         self.append("crates/engine/src/gears.rs")
-        self.assertEqual(self.retested(), {"engine", "panel", "zed", "ui"})
+        self.assertEqual(self.retested(), {"engine", "panel", "zed"})
         self.assertEqual(self.rerun_jobs(), {"format", "check-app", "clippy"})
 
     def test_a_test_module_retests_only_its_crate(self):
         self.append("crates/engine/src/engine_tests.rs")
-        self.assertEqual(self.retested(), {"engine", "ui"})
+        self.assertEqual(self.retested(), {"engine"})
         self.assertEqual(self.rerun_jobs(), {"format", "clippy"})
 
     def test_a_module_inside_a_test_module_retests_only_its_crate(self):
         self.write("crates/engine/src/engine_tests.rs", "#[path = \"deep.rs\"]\nmod deep;\n")
         self.base = self.snapshot()
         self.append("crates/engine/src/deep.rs")
-        self.assertEqual(self.retested(), {"engine", "ui"})
+        self.assertEqual(self.retested(), {"engine"})
 
     def test_an_inline_test_module_retests_only_its_crate(self):
         self.replace("crates/engine/src/engine.rs", "fn starts() {}", "fn starts() { super::start() }")
-        self.assertEqual(self.retested(), {"engine", "ui"})
+        self.assertEqual(self.retested(), {"engine"})
 
     def test_code_beside_an_inline_test_module_retests_dependents(self):
         self.replace("crates/engine/src/engine.rs", "pub fn start() {}", "pub fn start() { }")
-        self.assertEqual(self.retested(), {"engine", "panel", "zed", "ui"})
+        self.assertEqual(self.retested(), {"engine", "panel", "zed"})
 
     def test_an_integration_test_retests_only_its_crate(self):
         self.append("crates/engine/tests/integration.rs")
-        self.assertEqual(self.retested(), {"engine", "ui"})
+        self.assertEqual(self.retested(), {"engine"})
 
     def test_a_test_support_module_retests_dependents(self):
         self.append("crates/engine/src/test.rs")
-        self.assertEqual(self.retested(), {"engine", "panel", "zed", "ui"})
+        self.assertEqual(self.retested(), {"engine", "panel", "zed"})
 
     def test_a_module_that_stops_being_test_only_retests_dependents(self):
         self.replace(
@@ -218,15 +218,15 @@ class SelectionTest(PlanTest):
             '#[cfg(test)]\n#[path = "engine_tests.rs"]',
             '#[path = "engine_tests.rs"]',
         )
-        self.assertEqual(self.retested(), {"engine", "panel", "zed", "ui"})
+        self.assertEqual(self.retested(), {"engine", "panel", "zed"})
 
     def test_a_dev_dependency_reaches_only_the_crate_that_tests_with_it(self):
         self.append("crates/helper/src/helper.rs")
-        self.assertEqual(self.retested(), {"helper", "testkit", "engine", "ui"})
+        self.assertEqual(self.retested(), {"helper", "testkit", "engine"})
 
     def test_a_deleted_file_retests_dependents(self):
         (self.root / "crates/engine/src/gears.rs").unlink()
-        self.assertEqual(self.retested(), {"engine", "panel", "zed", "ui"})
+        self.assertEqual(self.retested(), {"engine", "panel", "zed"})
 
     def test_without_lints_of_our_own_there_is_nothing_to_test(self):
         self.assertIsNone(self.base.job_key("lint-tests"))
@@ -347,7 +347,7 @@ class UnreadFileTest(PlanTest):
         self.append("crates/engine/src/engine.rs", '#![doc = include_str!("../README.md")]\n')
         self.base = self.snapshot()
         self.append("crates/engine/README.md", "```\nengine::start();\n```\n")
-        # Its examples are doctests, and `ui` scans only Rust files.
+        # Its examples are doctests.
         self.assertEqual(self.retested(), {"engine"})
         self.assertIn("clippy", self.pending_jobs())
         self.assertNotIn("check-app", self.pending_jobs())
@@ -451,17 +451,17 @@ class PassedKeysTest(PlanTest):
     def test_a_check_that_passed_for_the_same_code_is_skipped(self):
         self.append("crates/engine/src/gears.rs")
         first = self.pending(frozenset())
-        self.assertEqual(set(first.tests), {"engine", "panel", "zed", "ui"})
+        self.assertEqual(set(first.tests), {"engine", "panel", "zed"})
         self.assertIn("clippy", first.jobs)
 
         passed = frozenset({first.tests["panel"], first.tests["zed"], first.jobs["clippy"]})
         second = self.pending(passed)
-        self.assertEqual(set(second.tests), {"engine", "ui"})
+        self.assertEqual(set(second.tests), {"engine"})
         self.assertNotIn("clippy", second.jobs)
 
         self.append("crates/panel/src/panel.rs")
         third = self.pending(passed)
-        self.assertEqual(set(third.tests), {"engine", "panel", "zed", "ui"})
+        self.assertEqual(set(third.tests), {"engine", "panel", "zed"})
         self.assertIn("clippy", third.jobs)
 
     def test_without_a_base_everything_runs(self):

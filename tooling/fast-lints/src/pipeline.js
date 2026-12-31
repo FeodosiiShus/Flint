@@ -5,6 +5,7 @@ import { scanAstGrep } from "./tools/ast-grep.js";
 import { checkLengths } from "./tools/loq.js";
 import { MissingLinter, run } from "./tools/run.js";
 import { checkFormatting } from "./tools/rustfmt.js";
+import { uiSourceProblems } from "./ui-source-rules.js";
 
 // The tests of our Dylint lints: wrong code on purpose, which no part of the app contains.
 const SAMPLES_OF_LINTS = /^tooling\/lints\/(ui|test_fixture)\//;
@@ -62,8 +63,9 @@ export async function checkRepository(cwd = process.cwd(), against = undefined) 
   const base = await comparisonBase(root, against);
   const files = await changedFiles(root, base);
   if (files.length === 0) {
-    const problems = await toolFileProblems(root, base).catch(() => []);
-    return { problems, errors: [], notes: [] };
+    // A change of the rules, or one that only deletes files, has no changed Rust file.
+    const toolFiles = await toolFileProblems(root, base).catch(() => []);
+    return { problems: [...(await uiSourceProblems(root)), ...toolFiles], errors: [], notes: [] };
   }
   const isCi = against !== undefined;
   const sources = files.filter((file) => !SAMPLES_OF_LINTS.test(file));
@@ -72,6 +74,7 @@ export async function checkRepository(cwd = process.cwd(), against = undefined) 
     scanAstGrep(root, sources),
     sourceProblems(root, base, sources, isCi),
     toolFileProblems(root, base),
+    uiSourceProblems(root),
   ]);
   const problems = [];
   const errors = [];
