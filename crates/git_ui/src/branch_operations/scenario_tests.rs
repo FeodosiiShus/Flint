@@ -4,14 +4,14 @@
 )]
 mod branch_workspace;
 mod closing_conflicts;
+mod merge_stash_conflicts;
 mod rebase_update;
 mod smart_checkout_conflicts;
-use std::path::{Path, PathBuf};
-
 use gpui::{AnyWindowHandle, Entity, Modifiers, TestAppContext};
 use merge_diff::Side;
 use project::git_store::Repository;
 use serde_json::json;
+use std::path::{Path, PathBuf};
 use util::test::TempTree;
 use workspace::ModalView;
 
