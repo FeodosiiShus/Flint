@@ -154,7 +154,10 @@ impl CharClassifier {
 
         let mut left_len = 0;
         let mut pending_mark_len = 0;
-        let mut stopped_at_boundary = false;
+        // The non-mark character the backward scan stopped at. Pending
+        // marks at that point are this character's marks (or base-less
+        // marks when the scan ran out of text, leaving this `None`).
+        let mut stop_base: Option<char> = None;
         for ch in prev_prefix.into_iter().chain(prev_chars.by_ref()) {
             if Self::is_combining_mark(ch) {
                 pending_mark_len += ch.len_utf8();
@@ -164,16 +167,20 @@ impl CharClassifier {
                 left_len += pending_mark_len + ch.len_utf8();
                 pending_mark_len = 0;
             } else {
-                stopped_at_boundary = true;
+                stop_base = Some(ch);
                 break;
             }
         }
-        if word_kind == Some(CharKind::Punctuation) {
-            // Marks left pending when the scan stops belong to the run
-            // whenever their base is punctuation or no base at all: a
-            // stray mark after a space, or marks at the start of the
-            // text, are punctuation and join the cursor's punctuation run
-            // instead of being dropped with the boundary.
+        if word_kind == Some(CharKind::Punctuation)
+            && stop_base
+                .is_none_or(|base| base.is_whitespace() || self.kind(base) == CharKind::Punctuation)
+        {
+            // Marks left pending belong to the punctuation run only when
+            // their base classifies them as punctuation too: a stray
+            // mark after whitespace, or marks at the start of the text,
+            // join the run instead of being dropped. Marks whose base
+            // is a word character complete that word (e.g. the acute in
+            // `e\u{301}..`) and must not be stolen by the run after it.
             left_len += pending_mark_len;
         }
 

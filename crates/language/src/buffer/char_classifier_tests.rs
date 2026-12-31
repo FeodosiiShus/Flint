@@ -169,11 +169,16 @@ fn test_surrounding_word_stray_combining_marks(cx: &mut App) {
 
     // A combining mark with no letter to accent — after a space, after a
     // newline, or at the start of the text — is punctuation on its own
-    // and must never join the whitespace run before it.
+    // and must never join the whitespace run before it. And a mark that
+    // accents a letter must never be stolen by punctuation after it.
     let stray_after_space = "x \u{301} y\n";
     let stray_after_newline = "a\n\u{301}b\n";
     let stray_at_start = "\u{301}z\n";
-    let contents = format!("{stray_after_space}{stray_after_newline}{stray_at_start}");
+    // Punctuation right after a decomposed word letter: the letter's
+    // mark completes the word and must not be stolen by the dots.
+    let punct_after_word = "e\u{301}.. \n";
+    let contents =
+        format!("{stray_after_space}{stray_after_newline}{stray_at_start}{punct_after_word}");
 
     let buffer = cx.new(|cx| Buffer::local(&contents, cx));
     buffer.update(cx, |buffer, _| {
@@ -199,19 +204,17 @@ fn test_surrounding_word_stray_combining_marks(cx: &mut App) {
         // On the mark (just after the newline) it is punctuation alone;
         // just after the mark the neighbouring word wins, as it does at
         // any punctuation/word boundary.
-        for offset in [newline_mark_byte] {
-            let (range, kind) = snapshot.surrounding_word(offset, None);
-            assert_eq!(
-                kind,
-                Some(CharKind::Punctuation),
-                "stray-after-newline offset {offset}"
-            );
-            assert_eq!(
-                range,
-                newline_mark_byte..newline_mark_byte + '\u{301}'.len_utf8(),
-                "stray-after-newline offset {offset}"
-            );
-        }
+        let (range, kind) = snapshot.surrounding_word(newline_mark_byte, None);
+        assert_eq!(
+            kind,
+            Some(CharKind::Punctuation),
+            "stray-after-newline offset {newline_mark_byte}"
+        );
+        assert_eq!(
+            range,
+            newline_mark_byte..newline_mark_byte + '\u{301}'.len_utf8(),
+            "stray-after-newline offset {newline_mark_byte}"
+        );
         let (range, kind) =
             snapshot.surrounding_word(newline_mark_byte + '\u{301}'.len_utf8(), None);
         assert_eq!(kind, Some(CharKind::Word), "stray-after-newline after-mark");
@@ -224,18 +227,52 @@ fn test_surrounding_word_stray_combining_marks(cx: &mut App) {
         let start_stray_start = newline_stray_start + stray_after_newline.len();
         // On the mark it is punctuation; just after it the neighbouring
         // word wins, as at any punctuation/word boundary.
-        for offset in [start_stray_start] {
+        let (range, kind) = snapshot.surrounding_word(start_stray_start, None);
+        assert_eq!(
+            kind,
+            Some(CharKind::Punctuation),
+            "stray-at-start offset {start_stray_start}"
+        );
+        assert_eq!(
+            range,
+            start_stray_start..start_stray_start + '\u{301}'.len_utf8(),
+            "stray-at-start offset {start_stray_start}"
+        );
+
+        let punct_start = start_stray_start + stray_at_start.len() + "e\u{301}".len();
+        // The cursor sits on the first dot: the mark is still to its
+        // left, so the neighbouring word wins the run decision and the
+        // selection is the word whole — the acute is not stolen either
+        // way. Between and just after the dots the selection is the
+        // dots alone.
+        let (range, kind) = snapshot.surrounding_word(punct_start, None);
+        assert_eq!(kind, Some(CharKind::Word), "punct-after-word on-dot");
+        assert_eq!(
+            snapshot.text_for_range(range).collect::<String>(),
+            "e\u{301}",
+            "punct-after-word on-dot"
+        );
+        for offset in [punct_start + 1, punct_start + 2] {
             let (range, kind) = snapshot.surrounding_word(offset, None);
             assert_eq!(
                 kind,
                 Some(CharKind::Punctuation),
-                "stray-at-start offset {offset}"
+                "punct-after-word offset {offset}"
             );
+            assert_eq!(range, punct_start..punct_start + 2, "offset {offset}");
             assert_eq!(
-                range,
-                start_stray_start..start_stray_start + '\u{301}'.len_utf8(),
-                "stray-at-start offset {offset}"
+                snapshot.text_for_range(range).collect::<String>(),
+                "..",
+                "offset {offset}"
             );
         }
+        // The word itself still selects whole from the mark.
+        let (range, kind) = snapshot.surrounding_word(punct_start - '\u{301}'.len_utf8(), None);
+        assert_eq!(kind, Some(CharKind::Word), "punct-after-word word");
+        assert_eq!(
+            snapshot.text_for_range(range).collect::<String>(),
+            "e\u{301}",
+            "punct-after-word word"
+        );
     });
 }
