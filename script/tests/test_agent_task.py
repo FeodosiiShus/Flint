@@ -92,6 +92,16 @@ case "$stage" in
     ;;
 esac
 if [ -n "${FAKE_ANSWER:-}" ] && [ "${part:-}" = "${FAKE_SILENT:-}" ]; then jq --null-input --compact-output '{type: "result", result: env.FAKE_ANSWER}'; fi
+# It ends although its tests are red, and goes on when it is told so.
+while [ "$stage" != review ] && [ "${FAKE_RED:-0}" -gt 0 ]; do
+  mkdir -p "$AGENT_TASK_WORK/runs"
+  echo "test a_red_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
+  echo '{"type":"result"}'
+  if ! IFS= read -r line; then break; fi
+  jq --raw-output .message.content <<< "$line" >> "$FAKE_STAGES.message"
+  FAKE_RED=$((FAKE_RED - 1))
+  rm "$AGENT_TASK_WORK/runs/red"
+done
 # What "--output-format stream-json" prints, cut to what a reader needs.
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"working on %s"},{"type":"tool_use","name":"Bash","input":{"command":"ls crates"}}]}}\\n' "$stage"
 """
@@ -400,6 +410,19 @@ class AgentTaskTest(unittest.TestCase):
     def test_a_session_hears_that_its_time_ends(self):
         result, _, _ = self.run_task(FAKE_LISTENING_STAGE="write", WRITE_LIMIT="300")
         self.assertIn("This stage ends in 5 minutes.", self.received, result.stderr)
+
+    def test_a_session_that_ends_with_red_tests_goes_on(self):
+        cases = [
+            ("they are green", {}, 0),
+            ("they are red once", {"FAKE_RED": "1"}, 1),
+            ("they stay red", {"FAKE_RED": "9"}, 2),
+            ("there is no time left", {"FAKE_RED": "1", "WRITE_LIMIT": "100", "LAST_CALL": "0", "VERY_LAST_CALL": "0"}, 0),
+        ]
+        for name, settings, times in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(**settings)
+                self.assertEqual(self.received.count("test a_red_test ... FAILED"), times, result.stderr)
+                self.assertEqual(stages, f"write {WHOLE}".split(), "what is still red is for the tests of CI")
 
     def test_the_review_sees_new_files(self):
         result, _, _ = self.run_task()

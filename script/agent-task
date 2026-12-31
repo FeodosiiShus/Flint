@@ -113,11 +113,24 @@ message() {
     jq --raw-input --slurp --compact-output '{type: "user", message: {role: "user", content: .}}'
 }
 
-# say <prompt> <file that fills when the session has answered> <stage> <seconds>
+# say <prompt> <file that gets a line when the session has answered or is over> <stage> <seconds>
 say() {
-    local file end="$((SECONDS + $4))" called=0
+    local file end="$((SECONDS + $4))" called=0 answers=0 red="${AGENT_TASK_WORK}/runs/red"
     message <<< "$1"
-    until [ -s "$2" ]; do
+    while true; do
+        if [ "$(wc -l < "$2")" -gt "$answers" ]; then
+            answers=$((answers + 1))
+            # One ended with eight red tests, because an earlier stage had broken them. script/agent-test
+            # writes what is red. The last line of a session that is over is only a number.
+            if [ "$3" = "review" ] || [ ! -s "$red" ] || [ "$answers" -gt 2 ] ||
+                ((SECONDS >= end - 120)) || [[ "$(tail -n 1 "$2")" != "{"* ]]; then return; fi
+            echo "=== The session ended with red tests and goes on" >&2
+            message <<< "You aren't done: your last run of the tests was red.
+
+$(cat "$red")
+
+All tests pass on main, so this comes from the change, whichever stage it began in, and nobody repairs it after you. Read the code on the path from the action to the assertion, fix the cause, and run these tests again. If one is wrong itself, say so and why. Then correct what you wrote about the result, and end."
+        fi
         # A message is about the code, so the reviewer doesn't get it.
         if [ "$3" != "review" ]; then
             # A session doesn't see the clock. One wrote until its time was over without a build, another

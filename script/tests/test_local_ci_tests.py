@@ -123,6 +123,7 @@ class LocalCiTestsTest(unittest.TestCase):
             self.assertIn("error: a mistake", result.stdout)
             self.assertNotIn("Compiling", result.stdout)
             self.assertIn("markdown.rs is too long", result.stdout)
+            self.assertIn("error: a mistake", (root / "work/runs/red").read_text())
             return (tools / "compiler.calls").read_text().splitlines()
 
         self.assertEqual(len(run("a", "b")), 1)
@@ -165,6 +166,10 @@ class LocalCiTestsTest(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("timeout: sending signal", result.stdout)
+        environment.pop("FAKE_HANG")
+        environment["FAKE_EXIT"] = "0"
+        subprocess.run(["script/local-ci-tests", "-p", "markdown", "--", "green"], cwd=repository, env=environment, check=True)
+        self.assertFalse((root / "work/runs/red").exists(), "the last run was green")
 
 
 if __name__ == "__main__":
