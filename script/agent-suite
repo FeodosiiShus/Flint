@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # agent-suite <folder of the task>: runs the tests of the crates that a task changed while the reviewers
 # read its change, and says which fail. The session that writes runs only the tests it knows of, and each
-# old one that it broke cost a whole round of CI. It ends after some minutes, whatever is left: CI runs
-# everything again. After a fix only what failed runs once more, and what is near the change. With SIGTERM
-# it stops at once.
+# old one that it broke cost a whole round of CI. The tests end after some minutes, whatever is left: CI
+# runs everything again. After a fix only what failed runs once more, and what is near the change. With
+# SIGTERM it stops at once.
 set -euo pipefail
 
 log="$1/suite.log"
@@ -33,24 +33,36 @@ fi
 running=""
 trap 'if [ -n "$running" ]; then kill "$running" || true; fi; echo "The tests were stopped." >&2; exit' TERM
 : > "$log"
+
+# run <seconds> <options of cargo-nextest>...
+run() {
+    local limit="$1"
+    shift
+    RUST_BACKTRACE=0 timeout --kill-after=10 "$limit" env -u AGENT_TASK_WORK script/local-ci-tests nextest \
+        --profile ci --tests "${packages[@]}" --color never "$@" >> "$log" 2>&1 &
+    running="$!"
+    wait "$running"
+}
+
+# A crate that many others need takes minutes to build next to Clippy. The tests get their time after that.
 end=$((SECONDS + seconds))
+run "${SUITE_BUILD_LIMIT:-480}" --no-run && status=0 || status=$?
+if [ "$status" = 124 ]; then
+    echo "The tests of ${packages[*]} weren't built in time." >&2
+    exit
+elif [ "$status" != 0 ]; then
+    echo "The tests don't compile. Clippy names the errors." >&2
+    exit
+fi
+if ((end < SECONDS + 120)); then end=$((SECONDS + 120)); fi
 for filter in "${filters[@]}"; do
     left=$((end - SECONDS))
     if [ "$left" -le 0 ]; then break; fi
-    # The session that writes has built these tests the same way, so there is little left to compile.
     # The computer is busy with Clippy as well, so a test that waits gets a second try.
-    RUST_BACKTRACE=0 timeout --kill-after=10 "$left" env -u AGENT_TASK_WORK script/local-ci-tests nextest \
-        --profile ci --tests "${packages[@]}" --no-tests=pass --retries 1 --max-fail 30 --color never \
-        --status-level fail --final-status-level fail --failure-output immediate \
-        -E "$filter" >> "$log" 2>&1 &
-    running="$!"
-    wait "$running" || true
+    run "$left" --no-tests=pass --retries 1 --max-fail 30 --status-level fail --final-status-level fail \
+        --failure-output immediate -E "$filter" || true
 done
-if grep -qE '^error(\[|:)' "$log" && ! grep -qE '^ +Starting ' "$log"; then
-    echo "The tests don't compile. Clippy names the errors." >&2
-else
-    grep -E '^ +Summary ' "$log" >&2 || echo "No test of ${packages[*]} ran in ${seconds} seconds." >&2
-fi
+grep -E '^ +Summary ' "$log" >&2 || echo "No test of ${packages[*]} ran in time." >&2
 
 awk '/^ +TRY 2 / && !/ SIGTERM / && !seen[$NF]++ { print $NF }' "$log" > "$failed"
 if [ -s "$failed" ]; then

@@ -10,6 +10,7 @@ from script_loader import SCRIPT_DIRECTORY
 FAKE_TESTS = """#!/usr/bin/env bash
 # With this it would ask for the names of the tests.
 if [ -n "${AGENT_TASK_WORK:-}" ]; then exit 1; fi
+if [[ "$*" == *" --no-run" ]]; then exit "$(cat "$FAKE_CALLS.build" 2> /dev/null || echo 0)"; fi
 echo "$*" >> "$FAKE_CALLS"
 if [[ "$*" == *" -E not "* ]]; then exit; fi
 cat <<'END'
@@ -38,7 +39,8 @@ exit 100
 
 
 class AgentSuiteTest(unittest.TestCase):
-    def run_suite(self, *changed, times=1):
+    def run_suite(self, *changed, builds=(0,), **settings):
+        """Runs the suite once for each of the builds, which are the exit codes of cargo."""
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -67,8 +69,10 @@ class AgentSuiteTest(unittest.TestCase):
             AGENT_TASK_WORK=str(root),
             FAKE_CALLS=str(calls),
             AGENT_TASK_SINCE="HEAD",
+            **settings,
         )
-        for _ in range(times):
+        for build in builds:
+            (root / "calls.build").write_text(str(build))
             result = subprocess.run(
                 [str(SCRIPT_DIRECTORY / "agent-suite"), str(root)],
                 cwd=repository,
@@ -92,9 +96,18 @@ class AgentSuiteTest(unittest.TestCase):
         self.assertIn("слово 🔥", said)
 
     def test_after_a_fix_only_what_failed_runs_again(self):
-        _, calls = self.run_suite("crates/editor/src/movement.rs", times=2)
+        _, calls = self.run_suite("crates/editor/src/movement.rs", builds=(0, 0))
         self.assertEqual(len(calls), 3)
         self.assertTrue(calls[-1].endswith(" -E test(/^(movement)::/) or test(=movement::a_word)"), calls[-1])
+
+    def test_a_fix_that_does_not_compile_leaves_the_list_of_what_failed(self):
+        _, calls = self.run_suite("crates/editor/src/movement.rs", builds=(0, 100, 0))
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(calls[-1].endswith(" or test(=movement::a_word)"), calls[-1])
+
+    def test_the_tests_get_their_time_after_a_long_build(self):
+        said, _ = self.run_suite("crates/editor/src/movement.rs", SUITE_LIMIT="0")
+        self.assertIn("movement::a_word", said)
 
     def test_a_change_of_no_crate_or_only_of_the_app_runs_nothing(self):
         for changed in (["docs/agents.md"], ["crates/zed/src/zed.rs"]):
