@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs one task through Claude Code in the repository of the current folder: a test that fails, the
-# code that makes it pass, and a review, until the review passes or three reviews rejected it.
-# Every stage is a run of its own, so the review doesn't know what the writer thought.
+# code that makes it pass, and a review, until the review passes, eight reviews rejected it or the
+# time is over. Every stage is a run of its own, so the review doesn't know what the writer thought.
+# What the reviews found and what the fixes made of it is passed on in reviews.md.
 #
 # Usage: script/agent-task <task file> <work folder outside the repository>
 # ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN say where Claude Code sends its requests.
@@ -18,12 +19,16 @@ unset RUSTUP_TOOLCHAIN
 task="$1"
 export AGENT_TASK_WORK="$2"
 model="${MODEL:-muse-ember-1.1}"
+# For the stages that write code. Two writers in one file overwrite each other.
+in_parallel='If the work has parts that touch different files, split it: first decide yourself how the parts fit together and write the types and signatures that they share, then start a subagent for each part, up to five at the same time, all in one message. Tell each one its part, the shared signatures, the rules above, the files that only it may edit, and that it must not build. Tests in a file of their own are a part too. Then read what they wrote, join it, build and test yourself. Do small changes, and parts that need the same file, yourself.'
 command="${AGENT_TASK_WORK}/test-command"
 log="${AGENT_TASK_WORK}/test.log"
 checks_log="${AGENT_TASK_WORK}/checks.log"
 review="${AGENT_TASK_WORK}/review.md"
+history="${AGENT_TASK_WORK}/reviews.md"
+most_reviews=8
 base="$(git rev-parse HEAD)"
-limit="${TIME_LIMIT:-5400}"
+limit="${TIME_LIMIT:-14400}"
 # The commits are named after the task: they end up in main.
 title="$(grep -m 1 '[^[:space:]]' "$task" | sed 's/^#* *//' | cut -c 1-100)"
 
@@ -45,8 +50,8 @@ show='
 how_to_work='You are one stage of a task that another agent gave out. Do only your stage. Do not commit, push, open a pull request or publish. Follow AGENTS.md, except for this:
 
 - A build of main is restored here, but only for tests. Compile and test with nothing but `bash script/local-ci-tests -p <crate> <test>`, which takes about a minute after a change. `cargo check`, `cargo clippy` and `cargo build` start from nothing and take five minutes or more, so do not run them: Clippy and our lints run by themselves before the review.
-- Only one build can run at a time. Do not start one in a subagent.
-- Tokens are cheap: use several subagents at the same time to explore and to check, but never two that edit files.
+- Only one build can run at a time, and builds take almost half of the time. Do not start one in a subagent. Write everything that belongs together first, then build once and fix all errors of that build before the next one.
+- Tokens are cheap, time is not: use several subagents at the same time to explore, to write and to check. Start them all in one message, otherwise they run one after the other.
 - A task often asks for several things. List them all first, also what stands only under "Expected", "Actual" or "Tests", and leave none of them out.
 - Before you write or debug a GPUI test, read the skill `gpui-test`.
 - The formatter and the fast linters check the changed files when you finish. Fix what they report.
@@ -112,7 +117,7 @@ save() {
     git format-patch --binary --stdout "$base" > "${AGENT_TASK_WORK}/agent-task.patch"
 }
 
-rm -f "$command" "$review"
+rm -f "$command" "$review" "$history"
 # Whatever stops the task, the agent that gave it out can go on with what is there.
 trap save EXIT
 
@@ -135,12 +140,13 @@ $(tail -n 40 "$log")"
         exit 1
     fi
     commit "Test: $title"
-    ask code "Make the change that solves the task. The last commit is a test that fails now; its command is in ${command} and its output in ${log}. The test has to pass unchanged. Add tests for what the task asks for and that test does not cover."
+    ask code "Make the change that solves the task. The last commit is a test that fails now; its command is in ${command} and its output in ${log}. The test has to pass unchanged. Add tests for what the task asks for and that test does not cover. ${in_parallel}"
 else
-    ask code "Make the change that solves the task."
+    ask code "Make the change that solves the task. ${in_parallel}"
 fi
 
-for round in 1 2 3; do
+earlier=""
+for ((round = 1; round <= most_reviews; round++)); do
     tests="No test was written for this stage."
     passed=true
     linters=""
@@ -157,15 +163,17 @@ for round in 1 2 3; do
         fi
     fi
     rm -f "$review"
-    ask review "Review the change, don't edit any file: \`git diff ${base}\`. ${tests}${linters} Start one subagent for each of these questions, all at the same time: does it solve everything the task asks for; does the test prove it, and was no test weakened; does it break other code that uses what it changed; can a line it adds panic or lose an error, with whatever data; does it break a rule of AGENTS.md; does it get around a check instead of following it: a removed or weaker lint rule, a changed limit, list of exceptions, hook, workflow or script that checks code, a new \`allow\` or \`expect\`, or the forbidden code in other words. The last one is always a FAIL, however good the reason sounds, unless the task itself asks for that change of the rule. Check yourself what they find. Write ${review}: the first line is exactly PASS or FAIL, then what has to be fixed."
+    ask review "Review the change, don't edit any file: \`git diff ${base}\`. ${tests}${linters} Start one subagent for each of these questions, all at the same time: does it solve everything the task asks for; does the test prove it, and was no test weakened; does it break other code that uses what it changed; can a line it adds panic or lose an error, with whatever data; does it break a rule of AGENTS.md; does it get around a check instead of following it: a removed or weaker lint rule, a changed limit, list of exceptions, hook, workflow or script that checks code, a new \`allow\` or \`expect\`, or the forbidden code in other words. The last one is always a FAIL, however good the reason sounds, unless the task itself asks for that change of the rule. Check yourself what they find.${earlier} FAIL is for what a user, a caller or the checks would run into; what is only a matter of taste goes below a PASS. Name everything you find now: each further round costs half an hour. Write ${review}: the first line is exactly PASS or FAIL, then what has to be fixed."
     if [ "$passed" = "true" ] && [ "$(head -n 1 "$review" 2> /dev/null)" = "PASS" ]; then
         exit 0
     fi
-    if [ "$round" -lt 3 ]; then
-        ask fix "Fix what the review found. ${tests}${linters} The review:
+    printf '\n# Review %s\n\n%s\n' "$round" "$(cat "$review" 2> /dev/null || echo "none was written")" >> "$history"
+    if ((round < most_reviews)); then
+        ask fix "Fix what the review found, everywhere the same mistake occurs, not only where it was seen. ${tests}${linters} All reviews so far, with what came of them, are in ${history}: don't undo what an earlier one asked for. If a finding came back, the last fix didn't reach its cause: look for another way. Check each finding against the code first. If one is wrong, leave the code as it is. Before you end, append to ${history} one line for each finding: what you did, or why it is wrong. ${in_parallel} The last review:
 $(cat "$review" 2> /dev/null || echo "none was written")"
+        earlier=" The earlier reviews and what came of each finding are in ${history}: check that they are solved, and accept a finding that was refused for a good reason. Don't ask for the opposite of what an earlier review asked for, unless that was wrong."
     fi
 done
 
-echo "Three reviews rejected the change. It is saved for the agent that gave out the task." >&2
+echo "${most_reviews} reviews rejected the change. It is saved for the agent that gave out the task." >&2
 exit 1

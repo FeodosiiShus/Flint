@@ -3,6 +3,7 @@ mod agent_activity;
 mod autosave;
 mod background_image;
 mod background_tasks;
+mod branch_tree;
 pub mod dock;
 pub mod history_manager;
 pub mod invalid_item_view;

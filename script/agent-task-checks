@@ -18,6 +18,7 @@ in_copy() {
     local copy="${copies}/$1"
     shift
     rsync --archive --checksum --no-times --delete --exclude /target --exclude /tooling/lints/target \
+        --exclude /tooling/lints/Cargo.lock \
         ./ "${copy}/" || return 1
     # The nightly and the features of the tests stay outside.
     # shellcheck disable=SC2016

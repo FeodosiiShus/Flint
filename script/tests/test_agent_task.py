@@ -55,10 +55,15 @@ case "$stage" in
   # Only who sees what the linters said can follow them.
   lint) if grep -q "a finding of the linters" <<< "$prompt"; then echo clean > lint; fi ;;
   fix)
+    echo "the answer of the fix" >> "$AGENT_TASK_WORK/reviews.md"
     # Only a fix that was told what the review found gets the code right.
     if grep -q "the finding" <<< "$prompt"; then echo "$FAKE_FIX" > code; fi
     ;;
   review)
+    # A review that isn't told about the earlier ones can't take them into account.
+    if grep -qF "$AGENT_TASK_WORK/reviews.md" <<< "$prompt"; then
+      cp "$AGENT_TASK_WORK/reviews.md" "$FAKE_SEEN_REVIEWS"
+    fi
     read -ra reviews <<< "$FAKE_REVIEWS"
     printf '%s\nthe finding\n' "${reviews[$(grep -c review "$FAKE_STAGES") - 1]}" > "$AGENT_TASK_WORK/review.md"
     ;;
@@ -110,6 +115,7 @@ class AgentTaskTest(unittest.TestCase):
             ANTHROPIC_AUTH_TOKEN="the key",
             ANTHROPIC_BASE_URL="https://model.invalid",
             FAKE_REVIEWS=reviews,
+            FAKE_SEEN_REVIEWS=str(root / "seen-reviews"),
             TEST_FIRST=test_first,
             RETRY_SECONDS="0",
             RUSTUP_TOOLCHAIN="nightly",
@@ -128,6 +134,8 @@ class AgentTaskTest(unittest.TestCase):
         self.assertEqual(models, ["test/model"] * len(stages), result.stderr)
         efforts = root / "efforts"
         self.efforts = efforts.read_text().split() if efforts.exists() else []
+        seen = root / "seen-reviews"
+        self.seen_reviews = seen.read_text() if seen.exists() else ""
         patch = work / "agent-task.patch"
         return result, stages, patch.read_text() if patch.exists() else ""
 
@@ -136,10 +144,16 @@ class AgentTaskTest(unittest.TestCase):
             ("passes at once", {}, True, "test code review"),
             ("is fixed after a rejection", {"reviews": "FAIL PASS"}, True, "test code review fix review"),
             (
-                "is given up after three rejections",
-                {"reviews": "FAIL FAIL FAIL"},
+                "goes on after several rejections",
+                {"reviews": "FAIL FAIL FAIL FAIL PASS"},
+                True,
+                "test code review fix review fix review fix review fix review",
+            ),
+            (
+                "is given up after eight rejections",
+                {"reviews": "FAIL " * 8},
                 False,
-                "test code review fix review fix review",
+                "test code review" + " fix review" * 7,
             ),
             (
                 "tests again after a fix",
@@ -170,9 +184,9 @@ class AgentTaskTest(unittest.TestCase):
             (
                 "what can't be fixed rejects the change",
                 "false",
-                "PASS PASS PASS",
+                " ".join(["PASS"] * 8),
                 False,
-                "test code lint lint review fix lint lint review fix lint lint review",
+                " fix ".join(["test code lint lint review"] + ["lint lint review"] * 7),
             ),
         ]
         for name, checks, reviews, passes, expected in cases:
@@ -180,6 +194,11 @@ class AgentTaskTest(unittest.TestCase):
                 result, stages, _ = self.run_task(reviews=reviews, CHECKS=checks)
                 self.assertEqual(stages, expected.split(), result.stderr)
                 self.assertEqual(result.returncode == 0, passes, result.stderr)
+
+    def test_a_review_knows_what_earlier_ones_found_and_what_came_of_it(self):
+        result, _, _ = self.run_task(reviews="FAIL FAIL PASS")
+        seen = [line for line in self.seen_reviews.splitlines() if line.startswith("the ")]
+        self.assertEqual(seen, ["the finding", "the answer of the fix"] * 2, result.stderr)
 
     def test_a_call_that_fails_is_made_once_more(self):
         cases = [
