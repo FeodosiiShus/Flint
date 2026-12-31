@@ -266,6 +266,7 @@ fix() {
     errors="$(quick_checks)"
     git add --all
     errors+="$(build_errors)"
+    if compgen -G "${AGENT_TASK_WORK}/checks/*Dylint*" > /dev/null; then errors+="$(lint dylint)"; fi
     if [ -n "$errors" ]; then
         ask fix "${FIX_LIMIT:-1200}" "The change isn't right yet. Fix all of this, run the tests of the change, and end. ${AGENT_TASK_TOO_LONG}
 
