@@ -104,3 +104,72 @@ pub(crate) async fn discover_git_paths(
     };
     (repository_dir_abs_path, common_dir_abs_path)
 }
+
+/// Whether `path` is a git directory: either a directory named `.git`, or a
+/// directory holding `HEAD` and `config`, as the root of a bare repository
+/// does.
+pub(crate) async fn is_dot_git(path: &Path, fs: &dyn Fs) -> bool {
+    if let Some(file_name) = path.file_name()
+        && file_name == git::DOT_GIT
+    {
+        return true;
+    }
+    let head_metadata = fs.metadata(&path.join("HEAD")).await;
+    if !matches!(head_metadata, Ok(Some(_))) {
+        return false;
+    }
+    let config_metadata = fs.metadata(&path.join("config")).await;
+    matches!(config_metadata, Ok(Some(_)))
+}
+
+/// Whether `dot_git_abs_path` is the root of a bare repository. A gitfile
+/// (a regular file) is never bare. A real `.git` directory is read too: it
+/// is usually not bare, but a `.git` symlink to a bare remote is, and its
+/// config is read through the link. For any other directory the `config`
+/// is likewise read through the path it was found at — a symlink to a bare
+/// directory therefore counts. `core.bare` is parsed the way git does:
+/// `;` and `#` start comments anywhere on the line, a valueless `bare`
+/// means true, and the last occurrence wins. A missing or unreadable
+/// config is not bare.
+pub(crate) async fn is_bare_dot_git(dot_git_abs_path: &Path, fs: &dyn Fs) -> bool {
+    if fs.is_file(dot_git_abs_path).await {
+        return false;
+    }
+    let Ok(config) = fs.load(&dot_git_abs_path.join("config")).await else {
+        return false;
+    };
+    let mut in_core_section = false;
+    let mut bare: Option<bool> = None;
+    for raw_line in config.lines() {
+        let line = raw_line.trim();
+        let line = match line.find([';', '#']) {
+            Some(index) => line.get(..index).map_or("", str::trim_end),
+            None => line,
+        };
+        if line.starts_with('[') {
+            in_core_section = line.eq_ignore_ascii_case("[core]");
+            continue;
+        }
+        if !in_core_section {
+            continue;
+        }
+        if line.is_empty() {
+            continue;
+        }
+        let (key, value) = match line.split_once('=') {
+            Some((key, value)) => (key.trim(), Some(value.trim())),
+            None => (line, None),
+        };
+        if !key.eq_ignore_ascii_case("bare") {
+            continue;
+        }
+        bare = Some(match value {
+            None => true,
+            Some(value) => {
+                let value = value.to_ascii_lowercase();
+                matches!(value.as_str(), "true" | "yes" | "on" | "1")
+            }
+        });
+    }
+    bare.unwrap_or(false)
+}

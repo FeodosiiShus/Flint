@@ -7,9 +7,13 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 9311 lines")
 )]
+mod bare_repository;
 mod changed_ignore_rules;
 mod linked_git_dir;
+mod worktree_settings_read_only_tests;
 mod worktree_settings_tests;
+
+use bare_repository::stop_excluding_node_modules;
 
 use anyhow::Result;
 use encoding_rs;
@@ -7240,19 +7244,6 @@ fn init_test(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
-    });
-}
-
-/// The default settings exclude `node_modules`, which would hide the directory from the
-/// gitignore and scan tests that deliberately put their fixtures inside it.
-fn stop_excluding_node_modules(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |settings| {
-                settings.project.worktree.excluded_directories =
-                    Some(SplicingVec::from(Vec::new()));
-            });
-        });
     });
 }
 

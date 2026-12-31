@@ -5,6 +5,7 @@
 )]
 #![allow(clippy::format_collect)]
 
+mod bare_repository;
 mod bookmark_store;
 mod color_extractor;
 mod debugger;
@@ -20692,16 +20693,16 @@ async fn test_conflicted_cherry_pick(cx: &mut gpui::TestAppContext) {
     std::fs::write(root_path.join("project/a.txt"), "A").unwrap();
     git_add("a.txt", &repo);
     git_commit("capitalize", &repo);
-    let commit = git_rev_parse("HEAD", &repo);
+    let commit = bare_repository::git_rev_parse("HEAD", &repo);
     git_checkout("main", &repo);
     std::fs::write(root_path.join("project/a.txt"), "b").unwrap();
     git_add("a.txt", &repo);
     git_commit("improve letter", &repo);
-    git_cherry_pick_expect_conflict(&commit, &repo);
+    bare_repository::git_cherry_pick_expect_conflict(&commit, &repo);
     std::fs::read_to_string(root_path.join("project/.git/CHERRY_PICK_HEAD"))
         .expect("No CHERRY_PICK_HEAD");
     pretty_assertions::assert_eq!(
-        git_status(&repo),
+        bare_repository::git_status(&repo),
         collections::HashMap::from_iter([("a.txt".to_owned(), GIT_STATUS_CONFLICTED.to_owned())])
     );
     tree.flush_fs_events(cx).await;
@@ -20723,7 +20724,10 @@ async fn test_conflicted_cherry_pick(cx: &mut gpui::TestAppContext) {
     git_commit("whatevs", &repo);
     std::fs::remove_file(root.path().join("project/.git/CHERRY_PICK_HEAD"))
         .expect("Failed to remove CHERRY_PICK_HEAD");
-    pretty_assertions::assert_eq!(git_status(&repo), collections::HashMap::default());
+    pretty_assertions::assert_eq!(
+        bare_repository::git_status(&repo),
+        collections::HashMap::default()
+    );
     tree.flush_fs_events(cx).await;
     let conflicts = repository.update(cx, |repository, _| {
         repository
@@ -22875,61 +22879,6 @@ fn git_checkout(name: &str, work_dir: &Path) {
         "git checkout failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-}
-
-#[cfg(any())]
-#[allow(clippy::disallowed_methods)]
-#[track_caller]
-fn git_rev_parse(rev: &str, work_dir: &Path) -> String {
-    let output = git_cmd(work_dir)
-        .args(["rev-parse", rev])
-        .output()
-        .expect("Failed to run git rev-parse");
-    assert!(
-        output.status.success(),
-        "git rev-parse failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap().trim().to_string()
-}
-
-#[cfg(any())]
-#[allow(clippy::disallowed_methods)]
-#[track_caller]
-fn git_cherry_pick_expect_conflict(commit: &str, work_dir: &Path) {
-    let output = git_cmd(work_dir)
-        .args(["cherry-pick", "--no-commit", commit])
-        .output()
-        .expect("Failed to run git cherry-pick");
-    assert!(
-        !output.status.success(),
-        "git cherry-pick unexpectedly succeeded"
-    );
-}
-
-#[cfg(any())]
-#[allow(clippy::disallowed_methods)]
-#[track_caller]
-fn git_status(work_dir: &Path) -> collections::HashMap<String, String> {
-    let output = git_cmd(work_dir)
-        .args(["status", "--porcelain=v1"])
-        .output()
-        .expect("Failed to run git status");
-    assert!(
-        output.status.success(),
-        "git status failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    stdout
-        .lines()
-        .filter(|line| !line.is_empty())
-        .map(|line| {
-            let status = line[..2].to_string();
-            let path = line[3..].to_string();
-            (path, status)
-        })
-        .collect()
 }
 
 #[gpui::test]
