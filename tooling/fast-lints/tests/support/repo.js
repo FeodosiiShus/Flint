@@ -36,6 +36,8 @@ export function createRepo() {
   for (const path of COPIED) {
     cpSync(join(REPOSITORY, path), join(root, path), { recursive: true });
   }
+  // The rules for the sources of the app fail when they can't read this folder.
+  mkdirSync(join(root, "crates"), { recursive: true });
   git("init", "-q", "-b", "main");
   commit();
   return { root, write, git, commit, remove: () => rmSync(root, { recursive: true, force: true }) };

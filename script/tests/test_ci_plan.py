@@ -420,6 +420,29 @@ class ReadFileTest(PlanTest):
         self.assertEqual(head.test_key("panel"), self.base.test_key("panel"))
 
 
+class SourceRulesTest(PlanTest):
+    """The source rules of `ui` are a fast lint of the job "format", not one of its tests."""
+
+    def test_rust_files_of_other_crates_are_checked_without_the_ui_tests(self):
+        gears = "crates/engine/src/gears.rs"
+        changes = {
+            "edit": lambda: self.append(gears),
+            "addition": lambda: self.write("crates/engine/src/new.rs", "pub fn new() {}\n"),
+            "rename": lambda: (self.root / gears).rename(self.root / "crates/engine/src/cogs.rs"),
+            "deletion": lambda: (self.root / gears).unlink(),
+        }
+        for kind, change in changes.items():
+            with self.subTest(kind):
+                change()
+                self.assertNotIn("ui", self.retested())
+                self.assertIn("format", self.pending_jobs())
+            self.setUp()
+
+    def test_a_change_of_ui_still_retests_it(self):
+        self.append("crates/ui/src/ui.rs")
+        self.assertEqual(self.retested(), {"ui"})
+
+
 class PassedKeysTest(PlanTest):
     def pending(self, passed):
         head = self.snapshot()
