@@ -15,15 +15,15 @@ use git::{
     Oid, RunHook,
     blame::Blame,
     repository::{
-        AskPassDelegate, Branch, CherryPickOutcome, CommitData, CommitDataReader, CommitDetails,
-        CommitOptions, CommitSummary, ConflictSide, CreateWorktreeTarget, FetchOptions,
-        FileHistoryChangedFileSets, GRAPH_CHUNK_SIZE, GitFailure, GitFailureKind, GitRepository,
-        GitRepositoryCheckpoint, GitUser, InitialGraphCommitData, LogFilter, LogOrder, LogSource,
-        MergeOutcome, PushOptions, RebaseAction, RebaseOutcome, RefEdit, Remote,
-        RemoteCommandOutput, RemoteProgressSender, RemoteTagTarget, RepoPath, RepositoryOperation,
-        ResetMode, RevertOutcome, SearchCommitArgs, Tag, UnmergedEntry, UnmergedStagePresence,
-        Upstream, UpstreamTracking, UpstreamTrackingStatus, Worktree, commit_hash_search_query,
-        slashed_remote, visible_graph_commits,
+        AskPassDelegate, Branch, CheckpointFile, CherryPickOutcome, CommitData, CommitDataReader,
+        CommitDetails, CommitOptions, CommitSummary, ConflictSide, CreateWorktreeTarget,
+        FetchOptions, FileHistoryChangedFileSets, GRAPH_CHUNK_SIZE, GitFailure, GitFailureKind,
+        GitRepository, GitRepositoryCheckpoint, GitUser, InitialGraphCommitData, LogFilter,
+        LogOrder, LogSource, MergeOutcome, PushOptions, RebaseAction, RebaseOutcome, RefEdit,
+        Remote, RemoteCommandOutput, RemoteProgressSender, RemoteTagTarget, RepoPath,
+        RepositoryOperation, ResetMode, RevertOutcome, SearchCommitArgs, Tag, UnmergedEntry,
+        UnmergedStagePresence, Upstream, UpstreamTracking, UpstreamTrackingStatus, Worktree,
+        commit_hash_search_query, slashed_remote, visible_graph_commits,
     },
     stash::GitStash,
     status::{
@@ -41,6 +41,7 @@ use std::{
 };
 use text::LineEnding;
 use util::{ResultExt, paths::PathStyle, rel_path::RelPath};
+mod checkpoint_diff;
 mod default_branch;
 mod forced_checkout;
 
@@ -4070,46 +4071,16 @@ impl GitRepository for FakeGitRepository {
         async move {
             executor.simulate_random_delay().await;
             let checkpoints = checkpoints.lock();
-            let base = checkpoints
-                .get(&base_checkpoint.commit_sha)
-                .context(format!(
-                    "invalid base checkpoint: {}",
-                    base_checkpoint.commit_sha
-                ))?;
-            let target = checkpoints
-                .get(&target_checkpoint.commit_sha)
-                .context(format!(
-                    "invalid target checkpoint: {}",
-                    target_checkpoint.commit_sha
-                ))?;
-
-            fn collect_files(
-                entry: &FakeFsEntry,
-                prefix: String,
-                out: &mut std::collections::BTreeMap<String, String>,
-            ) {
-                match entry {
-                    FakeFsEntry::File { content, .. } => {
-                        out.insert(prefix, String::from_utf8_lossy(content).into_owned());
-                    }
-                    FakeFsEntry::Dir { entries, .. } => {
-                        for (name, child) in entries {
-                            let path = if prefix.is_empty() {
-                                name.clone()
-                            } else {
-                                format!("{prefix}/{name}")
-                            };
-                            collect_files(child, path, out);
-                        }
-                    }
-                    FakeFsEntry::Symlink { .. } => {}
-                }
-            }
+            let (base, target) = checkpoint_diff::checkpoint_pair(
+                &checkpoints,
+                &base_checkpoint,
+                &target_checkpoint,
+            )?;
 
             let mut base_files = std::collections::BTreeMap::new();
             let mut target_files = std::collections::BTreeMap::new();
-            collect_files(base, String::new(), &mut base_files);
-            collect_files(target, String::new(), &mut target_files);
+            checkpoint_diff::collect_checkpoint_files(base, String::new(), &mut base_files);
+            checkpoint_diff::collect_checkpoint_files(target, String::new(), &mut target_files);
 
             let all_paths: std::collections::BTreeSet<&String> =
                 base_files.keys().chain(target_files.keys()).collect();
@@ -4123,10 +4094,10 @@ impl GitRepository for FakeGitRepository {
                         diff.push_str(&format!("diff --git a/{path} b/{path}\n"));
                         diff.push_str(&format!("--- a/{path}\n"));
                         diff.push_str(&format!("+++ b/{path}\n"));
-                        for line in base_content.lines() {
+                        for line in String::from_utf8_lossy(base_content).lines() {
                             diff.push_str(&format!("-{line}\n"));
                         }
-                        for line in target_content.lines() {
+                        for line in String::from_utf8_lossy(target_content).lines() {
                             diff.push_str(&format!("+{line}\n"));
                         }
                     }
@@ -4142,6 +4113,26 @@ impl GitRepository for FakeGitRepository {
                 }
             }
             Ok(diff)
+        }
+        .boxed()
+    }
+
+    fn checkpoint_diff(
+        &self,
+        base_checkpoint: GitRepositoryCheckpoint,
+        target_checkpoint: GitRepositoryCheckpoint,
+    ) -> BoxFuture<'_, Result<Vec<CheckpointFile>>> {
+        let executor = self.executor.clone();
+        let checkpoints = self.checkpoints.clone();
+        async move {
+            executor.simulate_random_delay().await;
+            let checkpoints = checkpoints.lock();
+            let (base, target) = checkpoint_diff::checkpoint_pair(
+                &checkpoints,
+                &base_checkpoint,
+                &target_checkpoint,
+            )?;
+            checkpoint_diff::checkpoint_files(base, target)
         }
         .boxed()
     }

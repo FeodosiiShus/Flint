@@ -7,11 +7,14 @@
 
 mod activity;
 mod agent_text;
+mod cleanup;
+mod turn_files;
 pub(super) use activity::activity_line;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet, hash_map::Entry},
     ops::Range,
+    path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -120,11 +123,10 @@ pub(crate) enum EntryKey {
         ordinal: usize,
     },
     Steps(Box<EntryKey>),
-    /// A row of the card under a finished answer: the entry its turn ends
-    /// at and the file it changed.
+    /// A row of the card under a finished answer.
     TurnFile {
         turn_end: u64,
-        path: std::path::PathBuf,
+        path: PathBuf,
     },
 }
 
@@ -205,8 +207,8 @@ pub(crate) struct Timeline {
     /// changed.
     pub(crate) list: ListState,
     /// The key of each entry that can be opened, for as many entries as the thread told of.
-    keys: Vec<Option<EntryKey>>,
-    runs: Vec<steps::Run>,
+    pub(super) keys: Vec<Option<EntryKey>>,
+    pub(super) runs: Vec<steps::Run>,
     waited_tools: HashSet<SharedString>,
     pub(super) messages: Vec<Option<UserMessageText>>,
     report_texts: Vec<Option<Entity<Markdown>>>,
@@ -223,7 +225,7 @@ pub(crate) struct Timeline {
     notices_sent: HashMap<SharedString, usize>,
     /// Whether the user left an entry open or closed, for those that were clicked. The others are
     /// open only while they matter.
-    disclosed: HashMap<EntryKey, bool>,
+    pub(super) disclosed: HashMap<EntryKey, bool>,
     /// The finished thoughts that are or were open, as Markdown.
     pub(super) thoughts: HashMap<EntryKey, Entity<Markdown>>,
     pub(super) card_texts: HashMap<CardKey, Entity<Markdown>>,
@@ -237,6 +239,7 @@ pub(crate) struct Timeline {
     pub(super) link_menu: Option<LinkMenu>,
     this: WeakEntity<Self>,
     pub(super) subagent_focus: FocusHandle,
+    pub(super) turn_file_focus: RefCell<HashMap<EntryKey, (FocusHandle, FocusHandle)>>,
     pub(super) clocks: SubagentClocks,
     /// The height at the end of the timeline that other views float over; its last row scrolls
     /// clear of it.
@@ -348,6 +351,7 @@ impl Timeline {
             link_menu: None,
             this: cx.weak_entity(),
             subagent_focus: cx.focus_handle(),
+            turn_file_focus: RefCell::new(HashMap::new()),
             clocks,
             bottom_inset,
             markdown_style: MarkdownStyle::default(),
@@ -549,7 +553,7 @@ impl Timeline {
                     }
                 }
                 self.rebuild_runs_from_row(rows.start, cx);
-                self.forget_missing_entries();
+                self.forget_missing_entries(cx);
             }
             ThreadEvent::EntriesReset => {
                 let tail = self.stored_tail.take();
@@ -559,7 +563,7 @@ impl Timeline {
                 let thoughts = tail.map_or_else(Vec::new, |tail| self.disclosed_thoughts(&tail));
                 self.reset_rows(cx);
                 self.disclose_thoughts(thoughts, cx);
-                self.forget_missing_entries();
+                self.forget_missing_entries(cx);
                 if let Some(place) = place {
                     self.list.scroll_to(place);
                 }
@@ -728,32 +732,6 @@ impl Timeline {
         self.keys.push(key);
         self.messages.push(None);
         self.report_texts.push(None);
-    }
-
-    fn forget_missing_entries(&mut self) {
-        let keys = self.keys.iter().flatten().collect::<HashSet<_>>();
-        let run_keys = self
-            .runs
-            .iter()
-            .filter_map(|run| self.run_key(run))
-            .collect::<HashSet<_>>();
-        let is_present = |key: &EntryKey| match key {
-            EntryKey::Subagent { tool, .. } => keys.contains(&EntryKey::Tool(tool.clone())),
-            EntryKey::Steps(_) => run_keys.contains(key),
-            EntryKey::Tool(_)
-            | EntryKey::Thought { .. }
-            | EntryKey::ChildSession(_)
-            | EntryKey::User { .. }
-            | EntryKey::Notice { .. }
-            | EntryKey::TurnFile { .. } => true,
-        };
-        self.disclosed.retain(|key, _| is_present(key));
-        self.thoughts.retain(|key, _| is_present(key));
-        self.card_texts.retain(|(card, _), _| is_present(card));
-        self.tool_texts
-            .retain(|tool| is_present(&EntryKey::Tool(tool.clone())));
-        self.tools
-            .retain(|tool| is_present(&EntryKey::Tool(tool.clone())));
     }
 
     /// Prepares the Markdown a row shows. A running thought shows as plain text: parsing it again
@@ -1178,8 +1156,7 @@ impl Timeline {
             return;
         }
         if let EntryKey::TurnFile { turn_end, .. } = key {
-            // The card hangs on its turn's end row, or on the trailing row
-            // when the turn has no end entry of its own.
+            // The card hangs on its turn's end row.
             let count = self.thread.read(cx).shown_entries().len();
             let rendered = (*turn_end as usize).min(count);
             if !is_open {
@@ -1305,31 +1282,12 @@ impl Timeline {
         let entries = thread.shown_entries();
         let row = match entries.get(index) {
             Some(entry) => self.render_entry(index, entry, window, cx),
-            None => {
-                // A turn that ends the transcript hangs its card on its own
-                // end entry; the trailing row only carries it when the last
-                // turn has no end entry.
-                let ends_with_turn_end = matches!(entries.last(), Some(ThreadEntry::TurnEnd(_)));
-                let turn_end = (!ends_with_turn_end)
-                    .then(|| {
-                        entries
-                            .iter()
-                            .rposition(|entry| matches!(entry, ThreadEntry::TurnEnd(_)))
-                    })
-                    .flatten();
-                let card = turn_end.and_then(|turn_end| {
-                    self.render_turn_files_card(turn_end, entries.len(), window, cx)
-                });
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .pb(px(24.))
-                    .children(self.render_start_state(cx))
-                    .children(self.render_generating(cx))
-                    .children(self.render_last_turn_footer(cx))
-                    .children(card)
-                    .into_any_element()
-            }
+            None => v_flex()
+                .pb(px(24.))
+                .children(self.render_start_state(cx))
+                .children(self.render_generating(cx))
+                .children(self.render_last_turn_footer(cx))
+                .into_any_element(),
         };
         let follows_subagent = index > 0
             && matches!(entries.get(index), Some(ThreadEntry::Subagent(_)))
@@ -1768,16 +1726,12 @@ impl Timeline {
             ThreadEntry::Thought { text, .. } => self.render_thought_single(index, text, cx),
             ThreadEntry::Tool(tool) => self.render_tool_and_files(index, tool, window, cx),
             ThreadEntry::Subagent(session_id) => self.render_child_session(index, session_id, cx),
-            ThreadEntry::TurnEnd(stats) => {
-                let footer = self.render_turn_footer(index, Some(stats), cx);
-                let card = self.render_turn_files_card(index, index, window, cx);
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .children(footer)
-                    .children(card)
-                    .into_any_element()
-            }
+            ThreadEntry::TurnEnd(stats) => v_flex()
+                .w_full()
+                .min_w_0()
+                .children(self.render_turn_footer(index, Some(stats), cx))
+                .children(self.render_turn_files_card(index, index, window, cx))
+                .into_any_element(),
             ThreadEntry::Notice { text, kind } => {
                 render_notice_row(index, text, *kind, &self.pulses, cx)
             }

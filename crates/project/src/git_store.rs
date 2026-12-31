@@ -2,6 +2,7 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 15777 lines")
 )]
+mod checkpoint_diff;
 mod conflict_set;
 mod console_content_type;
 pub mod diff_buffer_list;
@@ -1247,6 +1248,7 @@ impl GitStore {
         client.add_entity_request_handler(Self::handle_restore_archive_checkpoint);
         client.add_entity_request_handler(Self::handle_compare_checkpoints);
         client.add_entity_request_handler(Self::handle_diff_checkpoints);
+        client.add_entity_request_handler(Self::handle_checkpoint_diff);
         client.add_entity_request_handler(Self::handle_load_commit_diff);
         client.add_entity_request_handler(Self::handle_checkout_files);
         client.add_entity_request_handler(Self::handle_add_path_to_gitignore);

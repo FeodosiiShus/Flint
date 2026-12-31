@@ -116,6 +116,16 @@ fn row_is_open(test: &mut AgentsTest, row: usize) -> bool {
     })
 }
 
+/// Clicks the row at `row` of the card, as a person clicking it would.
+fn click_card_row(test: &mut AgentsTest, row: usize) {
+    let rows = card_row_bounds(test);
+    let bounds = rows.get(row).expect("a row of the card");
+    let position = bounds.left_center() + gpui::point(gpui::px(4.), gpui::px(0.));
+    test.cx.simulate_click(position, gpui::Modifiers::none());
+    test.cx.run_until_parked();
+    test.draw();
+}
+
 fn all_text(test: &mut AgentsTest) -> String {
     test.cx.update(|window, cx| {
         let mut pieces = Vec::new();
@@ -164,7 +174,7 @@ fn last_prompt(test: &mut AgentsTest) -> serde_json::Value {
 /// card is computed once when the turn ends, so its header appears once that work is done
 /// and the window answers again.
 async fn wait_for_card(test: &mut AgentsTest) {
-    for _ in 0..1000 {
+    for _ in 0..200 {
         test.cx.run_until_parked();
         if test.bounds(CARD).is_some() {
             return;
@@ -239,7 +249,7 @@ async fn wait_for_strip_files(test: &mut AgentsTest, expected: &[&Path]) {
         .map(|path| path.to_path_buf())
         .collect::<Vec<_>>();
     expected.sort();
-    for _ in 0..1000 {
+    for _ in 0..200 {
         test.cx.run_until_parked();
         let mut shown = thread_of(test).read_with(&test.cx, |thread, _| {
             thread
@@ -386,11 +396,36 @@ async fn a_turn_with_several_edits_and_kinds_of_change_lists_combined_rows(
     git(&directory, &["add", "already.txt"]);
     git(&directory, &["commit", "-m", "add a file changed before"]);
     std::fs::write(&already, "было до хода и ещё\n").expect("the file is written");
+    let back = directory.join("back.txt");
+    std::fs::write(&back, "old\n").expect("the file is written");
+    git(&directory, &["add", "back.txt"]);
+    git(&directory, &["commit", "-m", "add the unchanged file"]);
+    // Wait until the folder scan has settled on the pre-turn state, so the
+    // opening checkpoint of the turn sees the same files the strip counts.
+    wait_for_strip_files(&mut test, &[&already]).await;
 
     send_turn(&mut test, "several edits");
     // Several edits of one file, and back to its old text in between.
     std::fs::write(&multi, "промежуточная 🎉\n").expect("the file is written");
+    edit_tool(
+        &mut test,
+        "edit-multi-early",
+        &multi,
+        "старая строка\n",
+        "промежуточная 🎉\n",
+    );
     shell_tool(&mut test, "run-multi", "printf x > multi");
+    // A file changed by an edit tool and then by a shell command, and a file
+    // whose new text has lines that look like patch headers.
+    let shelled_after_edit = directory.join("shelled after edit.txt");
+    std::fs::write(&shelled_after_edit, "-- x\n++ y\n").expect("the file is written");
+    edit_tool(
+        &mut test,
+        "edit-shelled",
+        &shelled_after_edit,
+        "старое\n",
+        "-- промежуточное\n",
+    );
     std::fs::write(&multi, "старая строка\nновая строка 🎉\n").expect("the file is written");
     edit_tool(
         &mut test,
@@ -399,11 +434,8 @@ async fn a_turn_with_several_edits_and_kinds_of_change_lists_combined_rows(
         "старая строка\n",
         "старая строка\nновая строка 🎉\n",
     );
-    // A file back to its old text at the end is not listed.
-    let back = directory.join("back.txt");
-    std::fs::write(&back, "old\n").expect("the file is written");
-    git(&directory, &["add", "back.txt"]);
-    git(&directory, &["commit", "-m", "add the unchanged file"]);
+    // A file back to its old text at the end is not listed. It was committed
+    // before the turn, so the turn only ever changes it away and back.
     std::fs::write(&back, "temporary\n").expect("the file is written");
     std::fs::write(&back, "old\n").expect("the file is written");
     // Added, deleted and renamed.
@@ -430,13 +462,17 @@ async fn a_turn_with_several_edits_and_kinds_of_change_lists_combined_rows(
     let rows = card_row_bounds(&mut test);
     assert_eq!(
         rows.len(),
-        4,
-        "multi, added, deleted, already — renamed is one of them"
+        6,
+        "multi, added, deleted, already, the shelled file, the renamed file"
     );
     let joined = texts_in_card(&mut test).join(" ");
     assert!(
-        joined.contains("файл 🎉.txt") && joined.contains("новая строка 🎉"),
-        "the unicode file with its combined diff: {joined}"
+        joined.contains("файл 🎉.txt"),
+        "the unicode file is listed: {joined}"
+    );
+    assert!(
+        !joined.contains("новая строка 🎉"),
+        "a folded row does not read its diff aloud: {joined}"
     );
     assert!(joined.contains("added.txt"), "an added file: {joined}");
     assert!(joined.contains("deleted.txt"), "a deleted file: {joined}");
@@ -447,6 +483,37 @@ async fn a_turn_with_several_edits_and_kinds_of_change_lists_combined_rows(
     assert!(
         joined.contains("already.txt"),
         "the file changed before: {joined}"
+    );
+    assert!(
+        joined.contains("shelled after edit.txt"),
+        "a file changed by an edit tool and by a shell command, with a space in its name: {joined}"
+    );
+    // Unfold that row: the diff is the text on disk at the end of the turn
+    // (`-- x`, `++ y`), not the intermediate text the edit tool reported
+    // (`-- промежуточное`), and its numbers count the on-disk lines.
+    // Find the row by its accessibility label, then click it.
+    let nodes = row_nodes(&mut test);
+    let shelled_at = nodes
+        .iter()
+        .position(|(label, _, _)| label.contains("shelled after edit.txt"))
+        .expect("the shelled file's row");
+    click_card_row(&mut test, shelled_at);
+    assert!(
+        row_is_open(&mut test, shelled_at),
+        "the shelled row unfolds"
+    );
+    let unfolded = texts_in_card(&mut test).join(" ");
+    assert!(
+        unfolded.contains("-- x") && unfolded.contains("++ y"),
+        "the diff shows the on-disk text: {unfolded}"
+    );
+    assert!(
+        !unfolded.contains("промежуточное"),
+        "the reported intermediate text is not shown: {unfolded}"
+    );
+    assert!(
+        unfolded.contains("+2"),
+        "the on-disk lines are counted: {unfolded}"
     );
     assert!(
         !joined.contains("back.txt"),
@@ -519,7 +586,7 @@ async fn a_turn_without_changes_has_no_card(cx: &mut TestAppContext) {
     finish_turn(&mut test).await;
     // Git work for the end of the turn has to be able to finish; waiting for the card would
     // hang here, so wait until the turn is over and the window has answered.
-    for _ in 0..1000 {
+    for _ in 0..200 {
         test.cx.run_until_parked();
         let over = thread_of(&mut test).read_with(&test.cx, |thread, _| {
             matches!(thread.status, crate::thread::ThreadStatus::Idle)
@@ -562,42 +629,49 @@ async fn a_row_unfolds_and_opens_its_file_with_the_keyboard(cx: &mut TestAppCont
         "no diff is drawn while folded"
     );
 
-    // Tab through the window until the keyboard reaches a row of the card and Enter unfolds
-    // it, as a person tabbing through the conversation would.
-    let tabbed = tab_to_card_row(&mut test);
-    assert!(tabbed, "the keyboard reaches a row of the card");
+    // Put the keyboard on the row itself: Enter unfolds it, and again folds it.
+    let (row_focus, name_focus) = test.view.read_with(&test.cx, |window, cx| {
+        let view = window
+            .active_session()
+            .expect("a session is active")
+            .view
+            .read(cx);
+        let timeline = view.timeline.read(cx);
+        timeline
+            .turn_file_focuses()
+            .into_iter()
+            .next()
+            .expect("the card row has a focus handle")
+    });
+    test.cx.update(|window, cx| window.focus(&row_focus, cx));
+    test.cx.run_until_parked();
+    press_enter(&mut test);
     assert!(row_is_open(&mut test, 0), "Enter unfolds the row");
     assert!(
         test.bounds("diff-card").is_some(),
         "the diff is drawn inside the conversation"
     );
+    press_enter(&mut test);
+    assert!(
+        !row_is_open(&mut test, 0),
+        "Enter on the row folds it again"
+    );
+    assert!(
+        test.bounds("diff-card").is_none(),
+        "the diff is gone once folded"
+    );
 
-    // Enter again on the same row opens its file in the panel beside the conversation.
+    // The name is a control of its own: Enter on it opens the file beside
+    // the conversation.
+    test.cx.update(|window, cx| window.focus(&name_focus, cx));
+    test.cx.run_until_parked();
     press_enter(&mut test);
     test.cx.run_until_parked();
     test.draw();
-    // The panel beside the conversation shows the file's name and its text.
     test.expect_bounds("inspector-file-name");
     let panel = all_text(&mut test);
     assert!(
         panel.contains("keyboard.txt") && panel.contains("line two"),
-        "Enter on the unfolded row opens its file: {panel}"
+        "Enter on the name opens its file: {panel}"
     );
-}
-
-/// Tabs through the window, pressing Enter on each stop, until a row of the card unfolds.
-/// A focused disclosure row is pressed with Enter, so an unfolded row is the sign that the
-/// keyboard has reached it; the row stays focused for the next Enter. Returns false if no
-/// row unfolded.
-fn tab_to_card_row(test: &mut AgentsTest) -> bool {
-    for _ in 0..60 {
-        test.cx.simulate_keystrokes("tab");
-        test.cx.run_until_parked();
-        press_enter(test);
-        test.draw();
-        if row_is_open(test, 0) {
-            return true;
-        }
-    }
-    false
 }

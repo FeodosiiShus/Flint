@@ -4,7 +4,9 @@ use crate::{
 };
 use anyhow::{Context as _, Result};
 use collections::{HashMap, HashSet};
+use file_content::{ByteContent, decode_byte_header};
 use gpui::SharedString;
+use smol::io::{AsyncBufReadExt as _, AsyncReadExt as _};
 use std::{str::FromStr, sync::Arc};
 
 #[derive(Clone, Debug, Default)]
@@ -165,6 +167,17 @@ async fn get_messages_impl(git: &GitBinary, shas: &[Oid]) -> Result<Vec<String>>
         .collect::<Vec<_>>())
 }
 
+/// One file of a diff between two checkpoints, with the text it had at both.
+#[derive(Debug)]
+pub struct CheckpointFile {
+    pub path: crate::repository::RepoPath,
+    /// The path before a rename or a copy.
+    pub renamed_from: Option<crate::repository::RepoPath>,
+    pub old_content: Option<Vec<u8>>,
+    pub new_content: Option<Vec<u8>>,
+    pub is_binary: bool,
+}
+
 pub(crate) const GITLINK_MODE: &str = "160000";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,15 +192,105 @@ pub(crate) struct CommitDiffObject<'a> {
     pub kind: CommitDiffObjectKind,
 }
 
+/// One file of a raw diff, as it stands at the path after the change.
+/// A renamed or copied file lists its old path too, and git gives both paths
+/// as their own fields, so a path with a space or a line that looks like a
+/// patch header can never be mistaken for one.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct CommitDiffEntry<'a> {
     pub path: &'a str,
     pub status: StatusCode,
     pub old_object: Option<CommitDiffObject<'a>>,
     pub new_object: Option<CommitDiffObject<'a>>,
+    pub old_path: Option<&'a str>,
 }
 
-/// Parses the output of `git diff --raw --no-abbrev -z`.
+/// The files that differ between two checkpoints, with their texts. The
+/// listing comes from `git diff --raw -z`, so file text is never part of it.
+pub(crate) async fn read_checkpoint_files(
+    git: &GitBinary,
+    base: &crate::repository::GitRepositoryCheckpoint,
+    target: &crate::repository::GitRepositoryCheckpoint,
+) -> Result<Vec<CheckpointFile>> {
+    let listing = git
+        .build_command(&[
+            "diff",
+            "--raw",
+            "--no-abbrev",
+            "-z",
+            "--find-renames",
+            &base.commit_sha.to_string(),
+            &target.commit_sha.to_string(),
+            "--",
+        ])
+        .output()
+        .await?;
+    anyhow::ensure!(
+        listing.status.success(),
+        "git diff failed: {}",
+        String::from_utf8_lossy(&listing.stderr)
+    );
+    let listing =
+        String::from_utf8(listing.stdout).context("git diff returned a path that is not UTF-8")?;
+    let changes: Vec<_> = parse_git_diff_raw(&listing).collect::<Result<Vec<_>>>()?;
+    if changes.is_empty() {
+        return Ok(Vec::new());
+    }
+    use crate::repository::RepoPath;
+    use futures::AsyncWriteExt as _;
+    use futures::io::BufWriter;
+    use smol::io::BufReader;
+
+    let mut process = git
+        .build_command(&["cat-file", "--batch=%(objectsize)"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .context("starting git cat-file process")?;
+    let mut stdin = BufWriter::with_capacity(512, process.stdin.take().context("no stdin")?);
+    let mut stdout = BufReader::new(process.stdout.take().context("no stdout")?);
+    let mut info_line = String::new();
+    let mut newline = [b'\0'];
+    let mut files = Vec::with_capacity(changes.len());
+    for change in changes {
+        let path = RepoPath::new(change.path)?;
+        let renamed_from = change
+            .old_path
+            .filter(|old| *old != change.path)
+            .map(RepoPath::new)
+            .transpose()?;
+        let mut has_blobs = false;
+        for object in [change.old_object, change.new_object].into_iter().flatten() {
+            if object.kind == CommitDiffObjectKind::Blob {
+                stdin.write_all(object.oid.as_bytes()).await?;
+                stdin.write_all(b"\n").await?;
+                has_blobs = true;
+            }
+        }
+        if has_blobs {
+            stdin.flush().await?;
+        }
+        let old = load_commit_object(change.old_object, &mut stdout, &mut info_line, &mut newline)
+            .await?;
+        let new = load_commit_object(change.new_object, &mut stdout, &mut info_line, &mut newline)
+            .await?;
+        let is_binary =
+            old.as_ref().is_some_and(|o| o.is_binary) || new.as_ref().is_some_and(|o| o.is_binary);
+        files.push(CheckpointFile {
+            path,
+            renamed_from,
+            old_content: old.map(|o| o.content),
+            new_content: new.map(|o| o.content),
+            is_binary,
+        });
+    }
+    Ok(files)
+}
+
+/// Parses the output of `git diff --raw --no-abbrev -z [--find-renames]`.
+/// With `-z` git never quotes a path, and a rename or copy carries two path
+/// fields: the old one, then the new one.
 pub(crate) fn parse_git_diff_raw(
     content: &str,
 ) -> impl Iterator<Item = Result<CommitDiffEntry<'_>>> {
@@ -198,15 +301,19 @@ pub(crate) fn parse_git_diff_raw(
             return None;
         }
 
-        let path = match parts.next() {
+        let first_path = match parts.next() {
             Some(path) => path,
             None => return Some(Err(anyhow::anyhow!("raw diff is missing the path"))),
         };
-        Some(parse_git_diff_raw_entry(metadata, path))
+        Some(parse_git_diff_raw_entry(metadata, first_path, &mut parts))
     })
 }
 
-fn parse_git_diff_raw_entry<'a>(metadata: &'a str, path: &'a str) -> Result<CommitDiffEntry<'a>> {
+fn parse_git_diff_raw_entry<'a>(
+    metadata: &'a str,
+    first_path: &'a str,
+    rest: &mut impl Iterator<Item = &'a str>,
+) -> Result<CommitDiffEntry<'a>> {
     let mut fields = metadata
         .strip_prefix(':')
         .context("raw diff metadata is missing its ':' prefix")?
@@ -219,13 +326,29 @@ fn parse_git_diff_raw_entry<'a>(metadata: &'a str, path: &'a str) -> Result<Comm
     let new_oid = fields
         .next()
         .context("raw diff is missing the new object ID")?;
-    let status = match fields.next() {
-        Some("M") => StatusCode::Modified,
-        Some("T") => StatusCode::TypeChanged,
-        Some("A") => StatusCode::Added,
-        Some("D") => StatusCode::Deleted,
-        Some(status) => anyhow::bail!("unsupported raw diff status {status}"),
-        None => anyhow::bail!("raw diff is missing the status"),
+    let status = fields.next().context("raw diff is missing the status")?;
+    // A rename or a copy carries its similarity score: `R100`, `C75`.
+    let status = status.get(..1).unwrap_or(status);
+    let (status, old_path, path) = match status {
+        "M" => (StatusCode::Modified, None, first_path),
+        "T" => (StatusCode::TypeChanged, None, first_path),
+        "A" => (StatusCode::Added, None, first_path),
+        "D" => (StatusCode::Deleted, None, first_path),
+        "R" | "C" => {
+            let new_path = rest
+                .next()
+                .context("raw diff is missing the renamed path")?;
+            (
+                if status == "R" {
+                    StatusCode::Renamed
+                } else {
+                    StatusCode::Copied
+                },
+                Some(first_path),
+                new_path,
+            )
+        }
+        _ => anyhow::bail!("unsupported raw diff status {status}"),
     };
 
     Ok(CommitDiffEntry {
@@ -247,6 +370,7 @@ fn parse_git_diff_raw_entry<'a>(metadata: &'a str, path: &'a str) -> Result<Comm
                 CommitDiffObjectKind::Blob
             },
         }),
+        old_path,
     })
 }
 
@@ -343,10 +467,7 @@ mod tests {
             (":100644 100644", "old object ID"),
             (":100644 100644 1", "new object ID"),
             (":100644 100644 1 2", "missing the status"),
-            (
-                ":100644 100644 1 2 R100",
-                "unsupported raw diff status R100",
-            ),
+            (":100644 100644 1 2 X100", "unsupported raw diff status X"),
         ] {
             let input = format!("{metadata}\0bad\0:100644 100644 1 2 M\0good\0");
             let mut entries = parse_git_diff_raw(&input);
@@ -401,5 +522,81 @@ mod tests {
             HashMap::from_iter([(commit, vec![String::from("v1.0.0")])])
         );
         Ok(())
+    }
+
+    #[test]
+    fn raw_entries_keep_a_space_in_the_path_and_read_both_paths_of_a_rename() {
+        let input = concat!(
+            ":100644 100644 1111111111111111111111111111111111111111 2222222222222222222222222222222222222222 M\0a file with a space.txt\0",
+            ":100644 100644 3333333333333333333333333333333333333333 3333333333333333333333333333333333333333 R100\0старое имя.txt\0new name.txt\0",
+            ":100644 100644 4444444444444444444444444444444444444444 5555555555555555555555555555555555555555 M\0-- looks like a header\0",
+        );
+        let entries = parse_git_diff_raw(input)
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(
+            entries.get(0).map(|e| e.path),
+            Some("a file with a space.txt")
+        );
+        assert_eq!(entries.get(1).map(|e| e.path), Some("new name.txt"));
+        assert_eq!(
+            entries.get(1).and_then(|e| e.old_path),
+            Some("старое имя.txt")
+        );
+        assert_eq!(entries.get(1).map(|e| e.status), Some(StatusCode::Renamed));
+        assert_eq!(
+            entries.get(2).map(|e| e.path),
+            Some("-- looks like a header")
+        );
+    }
+}
+
+/// A blob read from `git cat-file`, with whether it is binary.
+pub(crate) struct LoadedCommitObject {
+    pub content: Vec<u8>,
+    pub is_binary: bool,
+}
+
+pub(crate) async fn read_commit_blob<R: smol::io::AsyncBufRead + Unpin>(
+    stdout: &mut R,
+    info_line: &mut String,
+    newline: &mut [u8; 1],
+) -> Result<LoadedCommitObject> {
+    info_line.clear();
+    stdout.read_line(info_line).await?;
+
+    let len = info_line
+        .trim_end()
+        .parse()
+        .with_context(|| format!("invalid object size output from cat-file {info_line}"))?;
+
+    let mut bytes = vec![0; len];
+    stdout.read_exact(&mut bytes).await?;
+    stdout.read_exact(newline).await?;
+
+    let is_binary = crate::repository::is_binary_content(&bytes)
+        || decode_byte_header(&bytes).1 == ByteContent::Binary;
+    Ok(LoadedCommitObject {
+        content: bytes,
+        is_binary,
+    })
+}
+
+pub(crate) async fn load_commit_object<R: smol::io::AsyncBufRead + Unpin>(
+    object: Option<CommitDiffObject<'_>>,
+    stdout: &mut R,
+    info_line: &mut String,
+    newline: &mut [u8; 1],
+) -> Result<Option<LoadedCommitObject>> {
+    match object {
+        Some(object) if object.kind == CommitDiffObjectKind::Gitlink => {
+            Ok(Some(LoadedCommitObject {
+                content: format!("Subproject commit {}\n", object.oid).into_bytes(),
+                is_binary: false,
+            }))
+        }
+        Some(_) => Ok(Some(read_commit_blob(stdout, info_line, newline).await?)),
+        None => Ok(None),
     }
 }

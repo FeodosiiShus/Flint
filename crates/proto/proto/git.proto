@@ -743,6 +743,25 @@ message GitDiffCheckpointsResponse {
   string diff = 1;
 }
 
+message CheckpointFileDiff {
+  string path = 1;
+  optional string renamed_from = 2;
+  optional bytes old_content = 3;
+  optional bytes new_content = 4;
+  bool is_binary = 5;
+}
+
+message GitCheckpointDiff {
+  uint64 project_id = 1;
+  uint64 repository_id = 2;
+  bytes base_commit_sha = 3;
+  bytes target_commit_sha = 4;
+}
+
+message GitCheckpointDiffResponse {
+  repeated CheckpointFileDiff files = 1;
+}
+
 message GitRemoveWorktree {
   uint64 project_id = 1;
   uint64 repository_id = 2;

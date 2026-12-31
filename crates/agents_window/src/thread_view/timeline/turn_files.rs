@@ -1,22 +1,26 @@
 //! The card below a finished answer: the files that turn changed, worked out
 //! once when the turn ended. Rows are folded at first; unfolding one draws its
-//! diff in the conversation, and pressing it again opens its file beside the
-//! conversation. The card is not kept when the session is opened again.
+//! diff in the conversation. The row itself folds and unfolds; its name is a
+//! control of its own that opens the file. The card is not kept when the
+//! session is opened again.
 
 use gpui::{AnyElement, Context, MouseButton, Role, SharedString, Window};
 use ui::{DiffStat, keyboard_focus_ring, prelude::*};
 
-use super::{
+use super::{EntryKey, Timeline, TimelineEvent};
+use crate::thread_view::{
     code_blocks::{PreparedDiff, render_diff_card},
-    format::{KnownCounts, change_name, files_changed_label, total_counts_if_known},
-    timeline::{EntryKey, Timeline, TimelineEvent},
+    format::{KnownCounts, change_name, total_counts_if_known},
 };
-use crate::{
-    inspector::file_icon,
-    thread::{ComputedDiff, DiffLine},
-};
+use crate::{inspector::file_icon, thread::ComputedDiff};
 
 impl Timeline {
+    /// The focus handles of the card rows, for tests that put the keyboard on a row.
+    #[cfg(test)]
+    pub(crate) fn turn_file_focuses(&self) -> Vec<(gpui::FocusHandle, gpui::FocusHandle)> {
+        self.turn_file_focus.borrow().values().cloned().collect()
+    }
+
     /// The card of the turn that ends at `turn_end`, below its answer. `end`
     /// names the row it hangs on, for the selectors.
     pub(super) fn render_turn_files_card(
@@ -52,7 +56,7 @@ impl Timeline {
             .gap(px(8.))
             .items_center()
             .child(
-                Label::new(files_changed_label(files.len()))
+                Label::new(changed_files_label(files.len()))
                     .size(LabelSize::Default)
                     .color(Color::Muted)
                     .truncate(),
@@ -91,16 +95,25 @@ impl Timeline {
         let name = change_name(&file.file.path, file.renamed_from.as_deref(), directory);
         let folder = parent_name(&file.file.path, directory);
         let counts = KnownCounts::of(file);
-        let label = row_label(file, &name, counts);
+        let label = row_label(&name, counts);
         let chevron = if is_open {
             IconName::ChevronDown
         } else {
             IconName::ChevronRight
         };
         let path = file.file.path.clone();
+        let (row_focus, name_focus) = self
+            .turn_file_focus
+            .borrow_mut()
+            .entry(key.clone())
+            .or_insert_with(|| (cx.focus_handle(), cx.focus_handle()))
+            .clone();
+        let toggle_key = key.clone();
+        let open_path = path.clone();
         let mut row = h_flex()
             .id(SharedString::from(format!("turn-files-row-{end}-{index}")))
             .debug_selector(move || format!("turn-files-row-{index}"))
+            .track_focus(&row_focus)
             .tab_index(0)
             .role(Role::DisclosureTriangle)
             .aria_label(label)
@@ -115,12 +128,14 @@ impl Timeline {
             .text_color(colors.text_muted)
             .hover(|style| style.text_color(colors.text))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(cx.listener({
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle(&toggle_key, is_open, cx);
+            }))
+            .on_key_down(cx.listener({
                 let key = key.clone();
-                move |this, _, _, cx| {
-                    if is_open {
-                        cx.emit(TimelineEvent::OpenFile(path.clone()));
-                    } else {
+                move |this, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "enter" || event.keystroke.key == "space" {
+                        cx.stop_propagation();
                         this.toggle(&key, is_open, cx);
                     }
                 }
@@ -132,8 +147,36 @@ impl Timeline {
             )
             .child(div().flex_none().child(file_icon(&file.file.path, cx)))
             .child(
+                // The name is a control of its own: it opens the file.
                 div()
+                    .id(SharedString::from(format!("turn-files-name-{end}-{index}")))
+                    .debug_selector(move || format!("turn-files-name-{index}"))
+                    .track_focus(&name_focus)
+                    .tab_index(0)
+                    .role(Role::Link)
+                    .aria_label(SharedString::from(name.clone()))
+                    .focus_visible(|style| {
+                        style.shadow(vec![keyboard_focus_ring(colors.border_focused)])
+                    })
                     .min_w_0()
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_event, window, cx| {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                    })
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(TimelineEvent::OpenFile(open_path.clone()));
+                    }))
+                    .on_key_down(cx.listener({
+                        let path = path.clone();
+                        move |_, event: &gpui::KeyDownEvent, _, cx| {
+                            if event.keystroke.key == "enter" || event.keystroke.key == "space" {
+                                cx.stop_propagation();
+                                cx.emit(TimelineEvent::OpenFile(path.clone()));
+                            }
+                        }
+                    }))
                     .child(Label::new(name.clone()).size(LabelSize::Default).truncate()),
             );
         if let Some(folder) = folder {
@@ -173,29 +216,24 @@ impl Timeline {
     }
 }
 
-/// What a screen reader reads for a row while it is folded: the file, its
-/// lines, and the lines it adds, so that the content is there without
-/// unfolding.
-fn row_label(file: &ComputedDiff, name: &str, counts: KnownCounts) -> SharedString {
+/// The card says only what is known: how many files changed in the turn.
+fn changed_files_label(count: usize) -> String {
+    if count == 1 {
+        "1 changed file".to_string()
+    } else {
+        format!("{count} changed files")
+    }
+}
+
+/// What a screen reader reads for a row: the file, what happened to it and
+/// its numbers. The lines of the diff are read by unfolding the row.
+fn row_label(name: &str, counts: KnownCounts) -> SharedString {
     let mut label = name.to_string();
     if let Some((added, removed)) = counts.lines() {
         if added == 0 && removed == 0 {
             label.push_str(", renamed");
         } else {
             label.push_str(&format!(", +{added} −{removed}"));
-        }
-    }
-    for line in file.lines.iter() {
-        match line {
-            DiffLine::Added(text) => {
-                label.push_str(", added: ");
-                label.push_str(text);
-            }
-            DiffLine::Removed(text) => {
-                label.push_str(", removed: ");
-                label.push_str(text);
-            }
-            DiffLine::Hunk(_) | DiffLine::Context(_) => {}
         }
     }
     label.into()

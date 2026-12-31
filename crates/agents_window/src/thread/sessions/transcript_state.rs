@@ -5,8 +5,9 @@ impl AgentThread {
     /// entries.
     pub(in crate::thread) fn reset_transcript(&mut self) -> TranscriptState {
         self.changes.revision += 1;
-        self.turn_files_start = None;
-        self.turn_files_pending = None;
+        // Tasks of this session's turns go on: each reaches its own entry,
+        // in the kept state if this session is no longer shown.
+
         let kiro = self.kiro.as_ref().map(|kiro| kiro.session_snapshot());
         self.reset_kiro_session();
         self.joining_messages.clear();
@@ -15,6 +16,8 @@ impl AgentThread {
             user_image_numbers: self.entries.take_user_image_numbers(),
             attachments: self.entries.take_attachments(),
             turn_files: self.entries.take_turn_files(),
+            turn_files_waiting: std::mem::take(&mut self.turn_files_waiting),
+            turn_files_ends: std::mem::take(&mut self.turn_files_ends),
             entries: self.entries.take(),
             plan: std::mem::take(&mut self.plan),
             permissions: std::mem::take(&mut self.permissions),
@@ -49,6 +52,16 @@ impl AgentThread {
             .replace_user_image_numbers(state.user_image_numbers);
         self.entries.replace_attachments(state.attachments);
         self.entries.replace_turn_files(state.turn_files);
+        // Cards of other sessions that arrived meanwhile stay waiting; this
+        // session's saved waiting joins them without replacing any.
+        for (generation, card) in state.turn_files_waiting {
+            self.turn_files_waiting.entry(generation).or_insert(card);
+        }
+        for (generation, end) in state.turn_files_ends {
+            self.turn_files_ends.entry(generation).or_insert(end);
+        }
+        // Cards worked out while this session was away now reach it.
+        self.take_waiting_turn_files();
         self.plan = state.plan;
         self.permissions = state.permissions;
         self.elicitations = state.elicitations;

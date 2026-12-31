@@ -10,10 +10,7 @@
 //! the checkpoint, as documented.
 //!
 //! Outside a Git repository, and when a checkpoint fails, the files come from
-//! the edits the agent reported. The reported edits are also used to check
-//! the checkpoint rows: a report whose old text is not the text a file had at
-//! the turn's start means the agent believed in a text that was never on disk,
-//! and for that file the reports replace the checkpoint row.
+//! the edits the agent reported. A failed checkpoint is logged.
 
 use std::{
     collections::HashMap,
@@ -21,14 +18,15 @@ use std::{
     sync::Arc,
 };
 
+use agent_client_protocol_schema::v1 as schema;
 use anyhow::Result;
 use fs::Fs;
-use git::repository::{GitRepository, GitRepositoryCheckpoint};
+use git::repository::{CheckpointFile, GitRepository, GitRepositoryCheckpoint};
 use gpui::{AppContext as _, Context, Task};
 use project::git_store::decode_git_text;
 use util::ResultExt as _;
 
-use super::{AgentThread, ComputedDiff, FileDiff, ThreadEntry, git_diff};
+use super::{AgentThread, ComputedDiff, DiffLine, FileDiff, ThreadEntry, git_diff};
 use crate::worktree::repository_for_folder;
 
 /// The opening checkpoint of a turn, and the repository it belongs to.
@@ -72,36 +70,18 @@ impl TurnStart {
     }
 
     /// Every file that differs between the opening checkpoint and the working
-    /// folder now, as one combined row per file.
+    /// folder now, as one combined row per file. In a Git repository only the
+    /// two checkpoints decide: a file edited by a shell command after an edit
+    /// tool is part of it, and a file back to its old text is not.
     async fn finish(&self) -> Result<Vec<ComputedDiff>> {
         let end = self.repository.checkpoint().await?;
-        let patch = self
+        let files = self
             .repository
-            .diff_checkpoints(self.checkpoint.clone(), end.clone())
+            .checkpoint_diff(self.checkpoint.clone(), end)
             .await?;
-        let changes = parse_patch(&patch, &self.work_directory);
-        if changes.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut revisions: Vec<String> = Vec::new();
-        for change in &changes {
-            revisions.push(format!(
-                "{}:{}",
-                self.checkpoint.commit_sha,
-                repo_path_of(&change.before_path, &self.work_directory)
-            ));
-            revisions.push(format!(
-                "{}:{}",
-                end.commit_sha,
-                repo_path_of(&change.after_path, &self.work_directory)
-            ));
-        }
-        let texts = self.repository.load_revisions(revisions).await?;
         let mut rows = Vec::new();
-        for (change, pair) in changes.iter().zip(texts.chunks_exact(2)) {
-            let old_bytes = pair.first().and_then(Option::as_deref);
-            let new_bytes = pair.get(1).and_then(Option::as_deref);
-            if let Some(row) = change.row(old_bytes, new_bytes) {
+        for file in &files {
+            if let Some(row) = checkpoint_row(file, &self.work_directory) {
                 rows.push(row);
             }
         }
@@ -112,27 +92,26 @@ impl TurnStart {
 impl AgentThread {
     /// Starts watching what the turn changes. The opening checkpoint runs in
     /// the background, so the message goes out without waiting for it.
-    pub(super) fn begin_turn_files(&mut self, cx: &mut Context<Self>) {
-        self.turn_files_start = None;
+    /// `generation` is the running turn's, so that the work of this turn
+    /// reaches its own entry even if the thread opens another session or the
+    /// next turn ends before it is done.
+    pub(super) fn begin_turn_files(&mut self, generation: u64, cx: &mut Context<Self>) {
         // The thread's file system comes from the app state. Where there is
-        // none, the global one serves; a fake one cannot see a real
-        // repository, so then the real file system is used.
-        let fs = self
-            .fs
-            .clone()
-            .or_else(|| workspace::AppState::try_global(cx).map(|state| state.fs.clone()))
-            .or_else(|| <dyn fs::Fs>::try_global(cx))
-            .filter(|fs| !fs.is_fake())
-            .unwrap_or_else(|| fs::RealFs::new(None, cx.background_executor().clone()));
+        // none, there is no folder to look at either.
+        self.turn_files_pending = generation;
+        self.turn_files_pending_task = None;
+        let Some(fs) = self.fs.clone() else {
+            return;
+        };
         let folder = self.working_directory().to_path_buf();
-        self.turn_files_pending = Some(TurnStart::begin(fs, folder, cx));
+        self.turn_files_pending_task = Some(TurnStart::begin(fs, folder, cx));
     }
 
     /// The files the turn changed, combined from what the agent reported.
     /// Used when there is no repository or a checkpoint failed.
     fn reported_files(&self, prompt: usize) -> Vec<ComputedDiff> {
         let mut reported: Vec<ComputedDiff> = Vec::new();
-        for entry in &self.entries[prompt..] {
+        for entry in self.entries.iter().skip(prompt) {
             let ThreadEntry::Tool(tool) = entry else {
                 continue;
             };
@@ -142,56 +121,118 @@ impl AgentThread {
     }
 
     /// Works out the files of the turn that just ended, once, and stores them
-    /// under its end entry. Runs in the background; the card appears when it
-    /// is done. `prompt` is the entry the turn began at, for the reports.
+    /// under its end entry. Each turn keeps its own task until it reaches its
+    /// entry: a later turn, or another session opened meanwhile, neither takes
+    /// it away nor receives it. `generation` is the finished turn's, and
+    /// `end` the entry it ends at, taken when the turn ends. `prompt` is the
+    /// entry the turn began at, for the reports.
     pub(super) fn finish_turn_files(&mut self, prompt: Option<usize>, cx: &mut Context<Self>) {
         let Some(prompt) = prompt else {
             return;
         };
-        let Some(end) = self
-            .entries
-            .iter()
-            .rposition(|entry| matches!(entry, ThreadEntry::TurnEnd(_)))
-        else {
+        let Some((end, (generation, pending))) = self.turn_files_end() else {
             return;
         };
         let reported = self.reported_files(prompt);
-        let start = self.turn_files_start.take();
-        let pending = self.turn_files_pending.take();
-        self._turn_files = cx.spawn(async move |this, cx| {
-            let rows = compute_files(start, pending, reported).await;
+        let turn = FinishedTurnFiles { pending };
+        let session = self.session_id.clone();
+        self.turn_files_ends.insert(generation, end);
+        let task = cx.spawn(async move |this, cx| {
+            let rows = compute_files(turn, reported).await;
             if rows.is_empty() {
+                this.update(cx, |this, _| {
+                    this.turn_files_ends.remove(&generation);
+                })
+                .log_err();
                 return;
             }
             this.update(cx, |this, cx| {
-                this.entries.set_turn_files(end, rows);
+                this.deliver_turn_files(generation, session.clone(), end, rows);
                 cx.notify();
             })
             .log_err();
         });
+        self.turn_files_tasks.push(task);
+    }
+
+    /// Puts the files of a finished turn under that turn's end entry, if the
+    /// entry there is still that turn's end. A card whose session is no longer
+    /// shown waits with its session, tagged by the session it belongs to, so
+    /// that restoring another session neither claims it nor loses it.
+    pub(super) fn deliver_turn_files(
+        &mut self,
+        generation: u64,
+        session: Option<schema::SessionId>,
+        end: usize,
+        rows: Vec<ComputedDiff>,
+    ) {
+        if self.session_id == session {
+            if matches!(self.entries.get(end), Some(ThreadEntry::TurnEnd(_))) {
+                self.entries.set_turn_files(end, rows);
+            }
+            self.turn_files_ends.remove(&generation);
+        } else {
+            self.turn_files_waiting
+                .insert(generation, (session, end, rows));
+        }
+    }
+
+    /// The cards waiting for the session shown now.
+    pub(super) fn take_waiting_turn_files(&mut self) {
+        let session = self.session_id.clone();
+        let waiting = std::mem::take(&mut self.turn_files_waiting);
+        for (generation, (of_session, end, rows)) in waiting {
+            if of_session == session {
+                if matches!(self.entries.get(end), Some(ThreadEntry::TurnEnd(_))) {
+                    self.entries.set_turn_files(end, rows);
+                }
+                self.turn_files_ends.remove(&generation);
+            } else {
+                self.turn_files_waiting
+                    .insert(generation, (of_session, end, rows));
+            }
+        }
+    }
+
+    /// The end entry of the turn that just finished, with the checkpoint work
+    /// of that turn. Taken out of the running turn, so nothing of it is left
+    /// for the next one.
+    fn turn_files_end(&mut self) -> Option<(usize, (u64, Option<Task<Option<TurnStart>>>))> {
+        let end = self
+            .entries
+            .iter()
+            .rposition(|entry| matches!(entry, ThreadEntry::TurnEnd(_)))?;
+        let pending = self.turn_files_pending_task.take();
+        let generation = self.turn_files_pending;
+        Some((end, (generation, pending)))
+    }
+}
+
+/// What a finished turn still owes its card: its opening checkpoint, still
+/// being taken.
+pub(super) struct FinishedTurnFiles {
+    pending: Option<Task<Option<TurnStart>>>,
+}
+
+impl FinishedTurnFiles {
+    /// The opening checkpoint, waiting for the one still being taken if need be.
+    async fn opened(self) -> Option<TurnStart> {
+        match self.pending {
+            Some(task) => task.await,
+            None => None,
+        }
     }
 }
 
 /// The rows of a finished turn: the checkpoint comparison in a Git
-/// repository, reconciled with the reported edits; the reported edits alone
-/// everywhere else. A failed checkpoint is logged and falls back.
-async fn compute_files(
-    start: Option<TurnStart>,
-    pending: Option<Task<Option<TurnStart>>>,
-    reported: Vec<ComputedDiff>,
-) -> Vec<ComputedDiff> {
-    let start = match start {
-        Some(start) => Some(start),
-        None => match pending {
-            Some(task) => task.await,
-            None => None,
-        },
-    };
-    let Some(start) = start else {
+/// repository; the reported edits alone outside one, and when a checkpoint
+/// fails. A failed checkpoint is logged.
+async fn compute_files(turn: FinishedTurnFiles, reported: Vec<ComputedDiff>) -> Vec<ComputedDiff> {
+    let Some(start) = turn.opened().await else {
         return reported;
     };
     match start.finish().await {
-        Ok(rows) => reconcile(rows, &reported),
+        Ok(rows) => rows,
         Err(error) => {
             log::warn!("the closing checkpoint of a turn failed: {error:#}");
             reported
@@ -199,265 +240,75 @@ async fn compute_files(
     }
 }
 
-/// The path of a file relative to the repository root, for a revision spec.
-fn repo_path_of(path: &Path, work_directory: &Path) -> String {
-    path.strip_prefix(work_directory)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
-}
-
-/// One file of the patch between two checkpoints.
-struct CheckpointChange {
-    before_path: PathBuf,
-    after_path: PathBuf,
-    renamed_from: Option<PathBuf>,
-    binary: bool,
-}
-
-impl CheckpointChange {
-    fn row(&self, old_bytes: Option<&[u8]>, new_bytes: Option<&[u8]>) -> Option<ComputedDiff> {
-        if self.binary {
-            return Some(ComputedDiff::with_note(
-                self.after_path.clone(),
-                old_bytes.is_none(),
-                Default::default(),
-                "Not a text file".to_string(),
-            ));
-        }
-        let old_text = old_bytes
-            .map(|bytes| decode_git_text(bytes.to_vec()))
-            .transpose()
-            .ok()?;
-        let new_text = match new_bytes {
-            Some(bytes) => decode_git_text(bytes.to_vec()).ok()?,
-            None => String::new(),
-        };
-        if self.renamed_from.is_none()
-            && self.before_path == self.after_path
-            && old_text.as_deref() == Some(new_text.as_str())
-        {
-            return None;
-        }
-        let mut row = ComputedDiff::with_texts(
-            FileDiff {
-                path: self.after_path.clone(),
-                old_text,
-                new_text,
-            },
-            None,
-        );
-        row.renamed_from = self.renamed_from.clone();
-        Some(row)
+/// One row for a file that differs between the checkpoints. A file whose text
+/// cannot be decoded is shown with a note, as the other diffs in the
+/// conversation show one, instead of being dropped silently.
+fn checkpoint_row(file: &CheckpointFile, work_directory: &Path) -> Option<ComputedDiff> {
+    let path = work_directory.join(file.path.as_std_path());
+    let renamed_from = file
+        .renamed_from
+        .as_ref()
+        .map(|old| work_directory.join(old.as_std_path()));
+    if file.is_binary {
+        return Some(with_note(
+            path,
+            renamed_from,
+            file.old_content.is_none(),
+            "Not a text file".to_string(),
+        ));
     }
-}
-
-/// Splits the patch of two checkpoints into one change per file. Paths in a
-/// patch are quoted when they are not plain ASCII, so they are unquoted here.
-fn parse_patch(patch: &str, work_directory: &Path) -> Vec<CheckpointChange> {
-    let mut changes = Vec::new();
-    let mut current: Option<CheckpointChange> = None;
-    for line in patch.lines() {
-        if let Some(rest) = line.strip_prefix("diff --git ") {
-            if let Some(change) = current.take() {
-                changes.push(change);
+    let old_text = match file.old_content.as_deref() {
+        Some(bytes) => match decode_git_text(bytes.to_vec()) {
+            Ok(text) => Some(text),
+            Err(_) => {
+                return Some(with_note(
+                    path,
+                    renamed_from,
+                    false,
+                    "Not a text file".to_string(),
+                ));
             }
-            let paths = diff_git_paths(rest);
-            let before = paths
-                .first()
-                .map(|path| work_directory.join(path))
-                .unwrap_or_else(|| work_directory.to_path_buf());
-            let after = paths
-                .get(1)
-                .map(|path| work_directory.join(path))
-                .unwrap_or_else(|| before.clone());
-            current = Some(CheckpointChange {
-                before_path: before,
-                after_path: after,
-                renamed_from: None,
-                binary: false,
-            });
-            continue;
-        }
-        let Some(change) = current.as_mut() else {
-            continue;
-        };
-        if let Some(path) = line.strip_prefix("rename from ") {
-            let path = work_directory.join(Path::new(&unquote_path(path.trim())));
-            change.before_path = path.clone();
-            change.renamed_from = Some(path);
-        } else if let Some(path) = line.strip_prefix("rename to ") {
-            change.after_path = work_directory.join(Path::new(&unquote_path(path.trim())));
-        } else if line.starts_with("Binary files ") {
-            change.binary = true;
-        } else if let Some(path) = line.strip_prefix("--- ") {
-            if let Some(path) = patch_path(path) {
-                change.before_path = work_directory.join(path);
+        },
+        None => None,
+    };
+    let new_text = match file.new_content.as_deref() {
+        Some(bytes) => match decode_git_text(bytes.to_vec()) {
+            Ok(text) => text,
+            Err(_) => {
+                return Some(with_note(
+                    path,
+                    renamed_from,
+                    false,
+                    "Not a text file".to_string(),
+                ));
             }
-        } else if let Some(path) = line.strip_prefix("+++ ") {
-            if let Some(path) = patch_path(path) {
-                change.after_path = work_directory.join(path);
-            }
-        }
-    }
-    if let Some(change) = current.take() {
-        changes.push(change);
-    }
-    changes
-}
-
-/// The two paths of a `diff --git` line, each without its `a/` or `b/`
-/// prefix. Git quotes a path that holds a space or a non-ASCII byte, so an
-/// unquoted path holds neither; a quoted one is read to its closing quote.
-fn diff_git_paths(rest: &str) -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    let mut remaining = rest;
-    for _ in 0..2 {
-        let trimmed = remaining.trim_start();
-        if trimmed.is_empty() {
-            break;
-        }
-        if trimmed.starts_with('"') {
-            match trimmed[1..].find('"') {
-                Some(end) => {
-                    let quoted = &trimmed[..end + 2];
-                    paths.push(strip_patch_prefix(Path::new(&unquote_path(quoted))));
-                    remaining = trimmed.get(end + 2..).unwrap_or("");
-                }
-                None => {
-                    paths.push(strip_patch_prefix(Path::new(&unquote_path(trimmed))));
-                    break;
-                }
-            }
-        } else {
-            match trimmed.split_once(' ') {
-                Some((first, rest)) if paths.is_empty() => {
-                    paths.push(strip_patch_prefix(Path::new(first)));
-                    remaining = rest;
-                }
-                _ => {
-                    paths.push(strip_patch_prefix(Path::new(trimmed)));
-                    break;
-                }
-            }
-        }
-    }
-    paths
-}
-
-fn patch_path(text: &str) -> Option<PathBuf> {
-    let path = unquote_path(text.trim());
-    if path == "/dev/null" {
+        },
+        None => String::new(),
+    };
+    if renamed_from.is_none() && old_text.as_deref() == Some(new_text.as_str()) {
         return None;
     }
-    Some(strip_patch_prefix(Path::new(&path)))
+    let mut row = ComputedDiff::with_texts(
+        FileDiff {
+            path,
+            old_text,
+            new_text,
+        },
+        None,
+    );
+    row.renamed_from = renamed_from;
+    Some(row)
 }
 
-fn strip_patch_prefix(path: &Path) -> PathBuf {
-    if let Ok(stripped) = path.strip_prefix("a") {
-        return stripped.to_path_buf();
-    }
-    if let Ok(stripped) = path.strip_prefix("b") {
-        return stripped.to_path_buf();
-    }
-    path.to_path_buf()
-}
-
-/// Reads a path as git writes it in a patch: quoted with C escapes when it
-/// holds a byte outside plain ASCII.
-fn unquote_path(text: &str) -> String {
-    let Some(quoted) = text
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
-    else {
-        return text.to_string();
-    };
-    let bytes = quoted.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while let Some(byte) = bytes.get(index) {
-        if *byte != b'\\' {
-            out.push(*byte);
-            index += 1;
-            continue;
-        }
-        match bytes.get(index + 1) {
-            Some(b'n') => {
-                out.push(b'\n');
-                index += 2;
-            }
-            Some(b't') => {
-                out.push(b'\t');
-                index += 2;
-            }
-            Some(b'"') => {
-                out.push(b'"');
-                index += 2;
-            }
-            Some(b'\\') => {
-                out.push(b'\\');
-                index += 2;
-            }
-            Some(_) => {
-                let digits = bytes.get(index + 1..index + 4);
-                let value = digits
-                    .filter(|digits| {
-                        digits.len() == 3 && digits.iter().all(|digit| matches!(digit, b'0'..=b'7'))
-                    })
-                    .map(|digits| {
-                        digits
-                            .iter()
-                            .fold(0u32, |value, digit| value * 8 + u32::from(digit - b'0'))
-                    });
-                match value {
-                    Some(value) => {
-                        out.push(value as u8);
-                        index += 4;
-                    }
-                    None => {
-                        out.push(b'\\');
-                        index += 1;
-                    }
-                }
-            }
-            None => {
-                out.push(b'\\');
-                index += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// Checks the checkpoint rows against the edits the agent reported. A row
-/// whose file the agent reported from a different old text is rebuilt from
-/// the reports; a reported file the checkpoints did not find is added.
-fn reconcile(rows: Vec<ComputedDiff>, reported: &[ComputedDiff]) -> Vec<ComputedDiff> {
-    let mut combined = rows;
-    for report in reported {
-        let path = &report.file.path;
-        let index = combined.iter().position(|row| &row.file.path == path);
-        match index {
-            Some(index) => {
-                let agrees = combined.get(index).is_some_and(|row| {
-                    report.file.old_text.is_none()
-                        || row.file.old_text.as_deref() == report.file.old_text.as_deref()
-                });
-                if !agrees
-                    && let Some(slot) = combined.get_mut(index)
-                    && let Some(rebuilt) = combined_row(path, reported)
-                {
-                    *slot = rebuilt;
-                }
-            }
-            None => {
-                if let Some(row) = combined_row(path, reported) {
-                    combined.push(row);
-                }
-            }
-        }
-    }
-    combined
+fn with_note(
+    path: PathBuf,
+    renamed_from: Option<PathBuf>,
+    is_new: bool,
+    note: String,
+) -> ComputedDiff {
+    let mut row = ComputedDiff::with_note(path, is_new, Default::default(), note);
+    row.renamed_from = renamed_from;
+    row
 }
 
 /// One row for a file, from the edits the agent reported for it: from the
@@ -521,6 +372,8 @@ fn combine(reported: Vec<ComputedDiff>) -> Vec<ComputedDiff> {
 
 #[cfg(test)]
 mod tests {
+    use git::repository::{CheckpointFile, RepoPath};
+
     use super::*;
 
     fn reported(path: &str, old_text: Option<&str>, new_text: &str) -> ComputedDiff {
@@ -529,6 +382,22 @@ mod tests {
             old_text: old_text.map(ToOwned::to_owned),
             new_text: new_text.to_string(),
         })
+    }
+
+    fn checkpoint_file(
+        path: &str,
+        renamed_from: Option<&str>,
+        old: Option<&[u8]>,
+        new: Option<&[u8]>,
+        is_binary: bool,
+    ) -> CheckpointFile {
+        CheckpointFile {
+            path: RepoPath::new(path).expect("a repo path"),
+            renamed_from: renamed_from.map(|old| RepoPath::new(old).expect("a repo path")),
+            old_content: old.map(<[u8]>::to_vec),
+            new_content: new.map(<[u8]>::to_vec),
+            is_binary,
+        }
     }
 
     #[test]
@@ -557,6 +426,10 @@ mod tests {
             reported("/repo/a.txt", Some("new\n"), "old\n"),
         ]);
         assert!(rows.is_empty());
+        // And in a repository: the checkpoints of such a turn are equal, so
+        // the file is not in the listing at all.
+        let file = checkpoint_file("a.txt", None, Some(b"same\n"), Some(b"same\n"), false);
+        assert!(checkpoint_row(&file, Path::new("/repo")).is_none());
     }
 
     #[test]
@@ -580,103 +453,69 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_keeps_the_checkpoint_row_when_the_report_agrees() {
-        let checkpoint = vec![reported("/repo/a.txt", Some("было до хода\n"), "стало\n")];
-        let reports = vec![reported("/repo/a.txt", Some("было до хода\n"), "стало\n")];
-        let rows = reconcile(checkpoint, &reports);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows.first().map(|row| row.added), Some(1));
-    }
-
-    #[test]
-    fn reconcile_rebuilds_a_row_whose_report_disagrees_with_the_checkpoint() {
-        let checkpoint = vec![reported("/repo/a.txt", Some("на диске\n"), "другое\n")];
-        let reports = vec![reported(
-            "/repo/a.txt",
-            Some("в которую верил агент\n"),
-            "стало\n",
-        )];
-        let rows = reconcile(checkpoint, &reports);
-        assert_eq!(rows.len(), 1);
-        let Some(row) = rows.first() else {
-            panic!("a row");
-        };
-        assert_eq!(
-            row.file.old_text.as_deref(),
-            Some("в которую верил агент\n")
+    fn checkpoint_rows_name_added_deleted_renamed_and_space_paths() {
+        let work = Path::new("/repo");
+        let added = checkpoint_file(
+            "a file with a space.txt",
+            None,
+            None,
+            Some("-- x\n++ y\nдобавлено 🎉\n".as_bytes()),
+            false,
         );
-        assert_eq!(row.file.new_text, "стало\n");
-    }
-
-    #[test]
-    fn parsed_patch_names_added_deleted_and_renamed_files() {
-        let patch = "diff --git a/added.txt b/added.txt\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/added.txt\n@@ -0,0 +1 @@\n+добавлено\n\
-diff --git a/deleted.txt b/deleted.txt\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/deleted.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-удалить\n\
-diff --git a/old.txt b/new-name.txt\nsimilarity index 100%\nrename from old.txt\nrename to new-name.txt\n";
-        let changes = parse_patch(patch, Path::new("/repo"));
-        let names: Vec<String> = changes
-            .iter()
-            .map(|change| {
-                format!(
-                    "{} -> {}",
-                    change.before_path.display(),
-                    change.after_path.display()
-                )
-            })
-            .collect();
+        let row = checkpoint_row(&added, work).expect("an added file is a row");
         assert_eq!(
-            names,
-            vec![
-                "/repo/added.txt -> /repo/added.txt".to_string(),
-                "/repo/deleted.txt -> /repo/deleted.txt".to_string(),
-                "/repo/old.txt -> /repo/new-name.txt".to_string(),
-            ]
+            row.file.path,
+            PathBuf::from("/repo/a file with a space.txt")
         );
         assert_eq!(
-            changes
-                .get(2)
-                .and_then(|change| change.renamed_from.as_ref())
-                .map(|path| path.display().to_string()),
-            Some("/repo/old.txt".to_string())
+            row.lines
+                .iter()
+                .filter(|line| matches!(line, DiffLine::Added(_)))
+                .count(),
+            3,
+            "lines that look like patch headers stay file text: {:?}",
+            row.lines
         );
-    }
 
-    #[test]
-    fn a_pure_rename_is_a_row_and_a_reverted_file_is_none() {
-        let change = CheckpointChange {
-            before_path: PathBuf::from("/repo/старое.txt"),
-            after_path: PathBuf::from("/repo/new-name.txt"),
-            renamed_from: Some(PathBuf::from("/repo/старое.txt")),
-            binary: false,
-        };
-        let row = change
-            .row(
-                Some("переименовать\n".as_bytes()),
-                Some("переименовать\n".as_bytes()),
-            )
-            .expect("a pure rename is a row");
+        let deleted = checkpoint_file(
+            "deleted.txt",
+            None,
+            Some("удалить\n".as_bytes()),
+            None,
+            false,
+        );
+        let row = checkpoint_row(&deleted, work).expect("a deleted file is a row");
+        assert_eq!(row.file.new_text, "");
+        assert_eq!(row.file.old_text.as_deref(), Some("удалить\n"));
+
+        let renamed = checkpoint_file(
+            "new name.txt",
+            Some("старое.txt"),
+            Some("переименовать\n".as_bytes()),
+            Some("переименовать\n".as_bytes()),
+            false,
+        );
+        let row = checkpoint_row(&renamed, work).expect("a pure rename is a row");
         assert_eq!((row.added, row.removed), (0, 0));
-
-        let same = CheckpointChange {
-            before_path: PathBuf::from("/repo/a.txt"),
-            after_path: PathBuf::from("/repo/a.txt"),
-            renamed_from: None,
-            binary: false,
-        };
-        assert!(same.row(Some(b"same\n"), Some(b"same\n")).is_none());
+        assert_eq!(row.renamed_from, Some(PathBuf::from("/repo/старое.txt")));
     }
 
     #[test]
-    fn quoted_patch_paths_are_read_back() {
-        assert_eq!(
-            unquote_path("\"\\321\\204\\320\\260\\320\\271\\320\\273.txt\""),
-            "файл.txt"
+    fn a_file_that_cannot_be_decoded_is_shown_with_a_note() {
+        let file = checkpoint_file(
+            "бинарный.bin",
+            None,
+            Some(b"\x89PNG\r\n\x1a\n\0\0"),
+            Some(b"\x89PNG\r\n\x1a\n\0\x01"),
+            false,
         );
-        assert_eq!(unquote_path("plain.txt"), "plain.txt");
-        let paths = diff_git_paths("\"a/\\321\\204.txt\" \"b/new.txt\"");
-        assert_eq!(
-            paths,
-            vec![PathBuf::from("ф.txt"), PathBuf::from("new.txt")]
+        let row = checkpoint_row(&file, Path::new("/repo")).expect("the file is shown");
+        assert!(
+            row.lines
+                .iter()
+                .any(|line| matches!(line, DiffLine::Hunk(note) if note == "Not a text file")),
+            "shown as the other diffs show it: {:?}",
+            row.lines
         );
     }
 }

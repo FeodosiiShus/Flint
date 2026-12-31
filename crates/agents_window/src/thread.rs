@@ -1571,6 +1571,9 @@ pub(in crate::thread) struct TranscriptState {
     user_image_numbers: HashMap<usize, Vec<usize>>,
     attachments: transcript::AnswerAttachments,
     turn_files: HashMap<usize, Vec<ComputedDiff>>,
+    /// Cards worked out for this session while another one was shown.
+    turn_files_waiting: HashMap<u64, (Option<schema::SessionId>, usize, Vec<ComputedDiff>)>,
+    turn_files_ends: HashMap<u64, usize>,
     plan: Vec<PlanItem>,
     permissions: Vec<PendingPermission>,
     elicitations: Vec<elicitation::Elicitation>,
@@ -1652,12 +1655,18 @@ pub struct AgentThread {
     quota_unsupported: bool,
     /// The prompt the agent works on.
     turn: Option<RunningTurn>,
-    /// The opening checkpoint of the running turn, still being taken.
-    turn_files_pending: Option<Task<Option<turn_files::TurnStart>>>,
-    /// The opening checkpoint of the running turn, once taken.
-    turn_files_start: Option<turn_files::TurnStart>,
-    /// Works out the files the last ended turn changed.
-    _turn_files: Task<()>,
+    /// Works out the files of turns that ended, one task per turn, until each
+    /// has reached its own entry.
+    turn_files_tasks: Vec<Task<()>>,
+    /// Cards worked out while another session was shown, by turn generation.
+    turn_files_waiting: HashMap<u64, (Option<schema::SessionId>, usize, Vec<ComputedDiff>)>,
+    /// Which entry each waiting card belongs to, by turn generation.
+    turn_files_ends: HashMap<u64, usize>,
+    /// The generation of the last turn whose files were asked for.
+    turn_files_generation: u64,
+    /// The turn whose opening checkpoint is being taken, and that task.
+    turn_files_pending: u64,
+    turn_files_pending_task: Option<Task<Option<turn_files::TurnStart>>>,
     /// The session being opened, if one is.
     loading: Option<Loading>,
     /// Tells the answer to an abandoned request for a session from the one
@@ -2034,9 +2043,12 @@ impl AgentThread {
             session_id: None,
             language_registry,
             fs: workspace::AppState::try_global(cx).map(|app_state| app_state.fs.clone()),
-            turn_files_pending: None,
-            turn_files_start: None,
-            _turn_files: Task::ready(()),
+            turn_files_tasks: Vec::new(),
+            turn_files_waiting: HashMap::new(),
+            turn_files_ends: HashMap::new(),
+            turn_files_pending: 0,
+            turn_files_pending_task: None,
+            turn_files_generation: 0,
             _events: Task::ready(()),
             _title: Task::ready(()),
             _turn: Task::ready(()),
@@ -2508,7 +2520,8 @@ impl AgentThread {
         }
         self.turn = Some(turn);
         self.turn_credits = None;
-        self.begin_turn_files(cx);
+        self.turn_files_generation += 1;
+        self.begin_turn_files(self.turn_files_generation, cx);
         self.note_sent_message(&message.text);
         cx.emit(ThreadEvent::MessageSent);
         self.settle_status(cx);
@@ -2558,7 +2571,6 @@ impl AgentThread {
         }
     }
 
-    /// The pictures that follow the text of an answer.
     /// The files of the turn that ends at `end`, once worked out.
     pub(crate) fn turn_files(&self, end: usize) -> &[ComputedDiff] {
         if self.stored_tail.is_some() {
@@ -2567,11 +2579,29 @@ impl AgentThread {
         self.entries.turn_files(end)
     }
 
+    /// The pictures that follow the text of an answer.
     pub(crate) fn answer_images(&self, index: usize) -> &[AgentImage] {
         if self.stored_tail.is_some() {
             return &[];
         }
         self.entries.answer_images(index)
+    }
+
+    /// Pushes the end entry of a finished turn, with its numbers if the agent
+    /// reported any. Every ended turn gets one, so that the card of the files
+    /// it changed has a row to hang on; without numbers it shows no line.
+    fn push_turn_end(
+        &mut self,
+        turn: &RunningTurn,
+        usage: Option<&schema::Usage>,
+        generated: &Generated,
+    ) {
+        let stats = self.turn_stats(turn, usage, generated);
+        if let Some(stats) = &stats {
+            self.last_turn = Some(stats.clone());
+        }
+        self.entries
+            .push(ThreadEntry::TurnEnd(stats.unwrap_or_default()));
     }
 
     fn finish_turn(&mut self, response: Result<schema::PromptResponse>, cx: &mut Context<Self>) {
@@ -2674,19 +2704,11 @@ impl AgentThread {
                 if let Some(notice) = notice {
                     self.push_notice(notice, false);
                 }
-                let stats = self.turn_stats(
+                self.push_turn_end(
                     &turn,
                     response.usage.as_ref().or(kiro_usage.as_ref()),
                     &generated,
                 );
-                if let Some(stats) = &stats {
-                    self.last_turn = Some(stats.clone());
-                }
-                // Every ended turn gets its end entry, so that the card of
-                // the files it changed has a row to hang on. A turn without
-                // numbers shows no line for them.
-                self.entries
-                    .push(ThreadEntry::TurnEnd(stats.unwrap_or_default()));
             }
             Err(error) => {
                 let limit = self.limit_reached(&error);
@@ -3436,6 +3458,7 @@ impl AgentThread {
             self.replace_stored_tail();
         }
         self.apply_kept_refusals();
+        self.turn_files_tasks.retain(|task| !task.is_ready());
         if self.stored_tail.is_none() {
             for event in self.entries.take_events() {
                 cx.emit(event);

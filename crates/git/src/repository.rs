@@ -2,7 +2,10 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 16450 lines")
 )]
-use crate::commit::{CommitDiffObject, CommitDiffObjectKind};
+pub use crate::commit::CheckpointFile;
+#[cfg(test)]
+use crate::commit::read_commit_blob;
+use crate::commit::{CommitDiffObjectKind, load_commit_object, read_checkpoint_files};
 use crate::console::{GitConsoleRecorder, GitConsoleSink};
 use crate::remote_progress;
 use crate::stash::GitStash;
@@ -13,7 +16,6 @@ use crate::{Oid, RunHook, SHA256_HEX_LENGTH, SHORT_SHA_LENGTH};
 use anyhow::{Context as _, Result, anyhow, bail};
 use async_channel::Sender;
 use collections::HashMap;
-use file_content::{ByteContent, decode_byte_header};
 use futures::channel::oneshot;
 use futures::future::{BoxFuture, Either};
 use futures::io::BufWriter;
@@ -2515,54 +2517,6 @@ pub fn is_binary_content(content: &[u8]) -> bool {
     content.get(..8000).unwrap_or(content).contains(&0)
 }
 
-struct LoadedCommitObject {
-    content: Vec<u8>,
-    is_binary: bool,
-}
-
-async fn read_commit_blob<R: smol::io::AsyncBufRead + Unpin>(
-    stdout: &mut R,
-    info_line: &mut String,
-    newline: &mut [u8; 1],
-) -> Result<LoadedCommitObject> {
-    info_line.clear();
-    stdout.read_line(info_line).await?;
-
-    let len = info_line
-        .trim_end()
-        .parse()
-        .with_context(|| format!("invalid object size output from cat-file {info_line}"))?;
-
-    let mut bytes = vec![0; len];
-    stdout.read_exact(&mut bytes).await?;
-    stdout.read_exact(newline).await?;
-
-    let is_binary =
-        is_binary_content(&bytes) || decode_byte_header(&bytes).1 == ByteContent::Binary;
-    Ok(LoadedCommitObject {
-        content: bytes,
-        is_binary,
-    })
-}
-
-async fn load_commit_object<R: smol::io::AsyncBufRead + Unpin>(
-    object: Option<CommitDiffObject<'_>>,
-    stdout: &mut R,
-    info_line: &mut String,
-    newline: &mut [u8; 1],
-) -> Result<Option<LoadedCommitObject>> {
-    match object {
-        Some(object) if object.kind == CommitDiffObjectKind::Gitlink => {
-            Ok(Some(LoadedCommitObject {
-                content: format!("Subproject commit {}\n", object.oid).into_bytes(),
-                is_binary: false,
-            }))
-        }
-        Some(_) => Ok(Some(read_commit_blob(stdout, info_line, newline).await?)),
-        None => Ok(None),
-    }
-}
-
 async fn read_shallow_file(shallow_file_path: &Path) -> Result<Option<String>> {
     match smol::fs::read_to_string(shallow_file_path).await {
         Ok(contents) => Ok(Some(contents)),
@@ -3580,6 +3534,13 @@ pub trait GitRepository: ForcedCheckout {
         base_checkpoint: GitRepositoryCheckpoint,
         target_checkpoint: GitRepositoryCheckpoint,
     ) -> BoxFuture<'_, Result<String>>;
+
+    /// The files that differ between two checkpoints, with their texts at both.
+    fn checkpoint_diff(
+        &self,
+        base: GitRepositoryCheckpoint,
+        target: GitRepositoryCheckpoint,
+    ) -> BoxFuture<'_, Result<Vec<CheckpointFile>>>;
 
     fn load_commit_template(&self) -> BoxFuture<'_, Result<Option<GitCommitTemplate>>>;
 
@@ -6690,6 +6651,20 @@ impl GitRepository for RealGitRepository {
                     &target_checkpoint.commit_sha.to_string(),
                 ])
                 .await
+            })
+            .boxed()
+    }
+
+    fn checkpoint_diff(
+        &self,
+        base: GitRepositoryCheckpoint,
+        target: GitRepositoryCheckpoint,
+    ) -> BoxFuture<'_, Result<Vec<CheckpointFile>>> {
+        let git = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move {
+                let git = git?;
+                read_checkpoint_files(&git, &base, &target).await
             })
             .boxed()
     }

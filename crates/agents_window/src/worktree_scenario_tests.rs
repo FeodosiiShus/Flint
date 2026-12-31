@@ -318,22 +318,22 @@ impl AgentsTest {
             let app_state = AppState::test(cx);
             cx.set_global(db::AppDatabase::test_new());
             editor::init(cx);
+            let app_state = Arc::new(AppState {
+                fs: fs::RealFs::new(None, cx.executor()),
+                languages: app_state.languages.clone(),
+                client: app_state.client.clone(),
+                user_store: app_state.user_store.clone(),
+                workspace_store: app_state.workspace_store.clone(),
+                build_window_options: app_state.build_window_options,
+                node_runtime: app_state.node_runtime.clone(),
+                session: app_state.session.clone(),
+            });
+            workspace::AppState::set_global(app_state.clone(), cx);
             app_state
         });
-        let app_state = Arc::new(AppState {
-            fs: fs::RealFs::new(None, cx.executor()),
-            languages: app_state.languages.clone(),
-            client: app_state.client.clone(),
-            user_store: app_state.user_store.clone(),
-            workspace_store: app_state.workspace_store.clone(),
-            build_window_options: app_state.build_window_options,
-            node_runtime: app_state.node_runtime.clone(),
-            session: app_state.session.clone(),
-        });
-        let launcher = agent_that_accepts_sessions();
         let services = AgentsServices {
             commands: crate::usage::tests::FakeCommands::new([]),
-            launcher: launcher.clone(),
+            launcher: agent_that_accepts_sessions(),
             usage_environment: crate::usage::UsageEnvironment {
                 home: PathBuf::from("/home/nobody"),
                 claude_config_dir: None,
@@ -344,12 +344,11 @@ impl AgentsTest {
             search_path: Some(std::ffi::OsString::new()),
             git_binary: Some(which::which("git").expect("git is installed")),
         };
-        let folders = vec![folder.to_path_buf()];
-        let handle =
-            cx.add_window(|window, cx| AgentsWindow::new(app_state, services, folders, window, cx));
-        let view = handle
-            .update(cx, |_, _, cx| cx.entity())
-            .expect("the window is open");
+        let launcher = services.launcher.clone();
+        let handle = cx.add_window(|window, cx| {
+            AgentsWindow::new(app_state, services, vec![folder.to_path_buf()], window, cx)
+        });
+        let view = handle.update(cx, |_, _, cx| cx.entity()).unwrap();
         let cx = VisualTestContext::from_window(handle.into(), cx);
         let mut test = Self { view, cx, launcher };
         test.cx.run_until_parked();

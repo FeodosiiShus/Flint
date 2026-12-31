@@ -17,10 +17,7 @@ use markdown::Markdown;
 use ui::{ContextMenu, ListItem, Tooltip, prelude::*, right_click_menu};
 
 use super::{
-    format::{
-        format_duration, same_text, subagent_model_line, subagent_stats,
-        thought_body_repeats_preview, thought_preview,
-    },
+    format::{format_duration, same_text, subagent_model_line, subagent_stats},
     named,
     timeline::{
         CardPart, EntryKey, TIMELINE_OVERDRAW, Timeline, TimelineEvent, activity_line, on_rail,
@@ -1015,7 +1012,8 @@ impl Timeline {
             let link = markdown
                 .as_ref()
                 .and_then(|markdown| markdown.read(cx).context_menu_link().cloned());
-            let conversation = subagent_conversation_text(subject.as_ref(), opened, entries);
+            let conversation =
+                details::subagent_conversation_text(subject.as_ref(), opened, entries);
             (copy_label, text, selection, link, conversation)
         };
         let timeline = cx.weak_entity();
@@ -1129,7 +1127,7 @@ impl Timeline {
             return match entry {
                 ChildEntry::Message(_) => said(CardPart::Message(place)),
                 ChildEntry::Thought(thought) => text_of(CardPart::Thought(place), None)
-                    .map(|text| render_child_thought(&id, place, thought, text, cx)),
+                    .map(|text| details::render_child_thought(&id, place, thought, text, cx)),
                 ChildEntry::Received(text) => {
                     let selector = format!("thread-child-received-{id}-{place}");
                     Some(
@@ -1287,86 +1285,6 @@ impl Timeline {
             ))
             .into_any_element()
     }
-}
-
-fn render_child_thought(
-    id: &SharedString,
-    place: usize,
-    thought: &str,
-    text: AnyElement,
-    cx: &App,
-) -> AnyElement {
-    let selector = format!("thread-child-said-{id}-Thought({place})");
-    let preview = thought_preview(thought);
-    let repeats = preview
-        .as_deref()
-        .is_some_and(|preview| thought_body_repeats_preview(thought, preview));
-    let preview = preview.unwrap_or_else(|| "Thought".into());
-    let row = h_flex()
-        .w_full()
-        .min_w_0()
-        .min_h(px(28.))
-        .gap(px(8.))
-        .child(
-            Icon::new(IconName::ToolThink)
-                .size(IconSize::Medium)
-                .color(Color::Muted),
-        )
-        .child(
-            div().flex_1().min_w_0().child(
-                Label::new(preview)
-                    .size(LabelSize::Default)
-                    .color(Color::Muted)
-                    .when(!repeats, |label| label.truncate()),
-            ),
-        );
-    v_flex()
-        .debug_selector(move || selector)
-        .w_full()
-        .min_w_0()
-        .child(on_rail(
-            v_flex()
-                .w_full()
-                .min_w_0()
-                .child(row)
-                .when(!repeats, |this| {
-                    this.child(div().w_full().min_w_0().pb(px(8.)).child(text))
-                }),
-            ui::separator_color(cx),
-        ))
-        .into_any_element()
-}
-
-fn subagent_conversation_text(
-    subject: Option<&Subject<'_>>,
-    opened: &OpenedSubagent,
-    entries: &[ChildEntry],
-) -> String {
-    use std::fmt::Write as _;
-
-    let mut conversation = String::new();
-    if let Some(task) = subject.and_then(|subject| subject.task(&opened.transcript))
-        && !task.trim().is_empty()
-    {
-        write!(conversation, "## Task\n\n{}\n\n", task.trim()).ok();
-    }
-    for entry in entries {
-        let text = match entry {
-            ChildEntry::Message(text) | ChildEntry::Received(text) => text.trim(),
-            ChildEntry::Thought(_) | ChildEntry::Tool(_) | ChildEntry::Child(_) => continue,
-        };
-        if !text.is_empty() {
-            write!(conversation, "{text}\n\n").ok();
-        }
-    }
-    if let Some(report) = subject.and_then(|subject| subject.report(&opened.transcript))
-        && !report.trim().is_empty()
-        && !report_repeats_last_message(Some(report), entries)
-    {
-        write!(conversation, "## Report\n\n{}\n\n", report.trim()).ok();
-    }
-    conversation.truncate(conversation.trim_end().len());
-    conversation
 }
 
 #[cfg(test)]
