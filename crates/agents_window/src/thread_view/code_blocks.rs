@@ -759,6 +759,12 @@ fn scrolled_panel(
     }
 }
 
+/// The Markdown of a command and its output, when ⌘F searches them.
+pub(super) struct CommandTexts {
+    pub(super) command: Option<Entity<Markdown>>,
+    pub(super) output: Option<Entity<Markdown>>,
+}
+
 /// A command and what it printed, as a terminal shows them.
 pub(super) fn render_command(
     id: impl Into<SharedString>,
@@ -766,6 +772,7 @@ pub(super) fn render_command(
     command: &SharedString,
     show_command: bool,
     output: Option<&PreparedOutput>,
+    texts: Option<&CommandTexts>,
     running: bool,
     scroll: bool,
     cx: &App,
@@ -775,6 +782,9 @@ pub(super) fn render_command(
     let colors = cx.theme().colors();
     let copied = output.map_or(command, |output| &output.full).clone();
     let version = command.len() + output.map_or(0, |output| output.full.len() + output.skipped);
+    let handle_slot = scroll.then(Rc::<OnceCell<ScrollHandle>>::default);
+    let command_texts = texts.and_then(|texts| texts.command.clone());
+    let output_texts = texts.and_then(|texts| texts.output.clone());
     let content = output_body(cx)
         .when(show_command, |panel| {
             panel.child(
@@ -784,23 +794,33 @@ pub(super) fn render_command(
                     .min_w_0()
                     .whitespace_normal()
                     .text_color(colors.text)
-                    .child(SelectableText::new(
-                        format!("{id}-command"),
-                        command.clone(),
-                        colors.text,
-                    )),
+                    .child(
+                        SelectableText::new(format!("{id}-command"), command.clone(), colors.text)
+                            .with_markdown(command_texts)
+                            .with_scroll(handle_slot.clone()),
+                    ),
             )
         })
         .children(
             output
-                .map(|output| output_lines(&id, output, None, None, cx))
-                .unwrap_or_default(),
+                .map(|output| output_lines(&id, output, output_texts, handle_slot.clone(), cx))
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>(),
         )
         .into_any_element();
     copyable(
         id,
-        scrolled_panel(scroll_id, version, running, content, scroll, None, cx)
-            .debug_selector(|| selector.into()),
+        scrolled_panel(
+            scroll_id,
+            version,
+            running,
+            content,
+            scroll,
+            handle_slot,
+            cx,
+        )
+        .debug_selector(|| selector.into()),
         move |_| copied.to_string(),
         cx,
     )

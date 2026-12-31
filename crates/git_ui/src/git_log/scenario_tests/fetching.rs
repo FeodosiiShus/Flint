@@ -145,6 +145,14 @@ fn open_file_names(scenario: &mut Scenario) -> Vec<String> {
     })
 }
 
+fn known_branch(scenario: &Scenario) -> Option<String> {
+    scenario.project.read_with(&scenario.cx, |project, cx| {
+        let repository = project.active_repository(cx)?;
+        let branch = repository.read(cx).branch.as_ref()?;
+        Some(branch.name().to_string())
+    })
+}
+
 async fn checkout_branch_from_log(
     scenario: &mut Scenario,
     history: &History,
@@ -155,6 +163,14 @@ async fn checkout_branch_from_log(
     // open then, and a click on the log would only reach the dialog's backdrop.
     scenario
         .wait_for("the dialog to close", |scenario| !scenario.modal_is_open())
+        .await;
+    // Flint learns about the new branch from a scan after that. Until then the commit menu takes
+    // the branch that was left for the current one and doesn't offer to check it out.
+    let on_disk = checked_out_branch(&history.repository);
+    scenario
+        .wait_for("Flint to notice the current branch", |scenario| {
+            known_branch(scenario).as_deref().unwrap_or("HEAD") == on_disk
+        })
         .await;
     scenario.activate_log();
     scenario.right_click_commit(&history.third).await;

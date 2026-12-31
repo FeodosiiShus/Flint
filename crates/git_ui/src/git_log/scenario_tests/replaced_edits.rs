@@ -1,6 +1,7 @@
 //! Flint's own git commands take edits out of an open file without offering them back.
 
 use super::*;
+use std::{cell::Cell, rc::Rc};
 
 const ORIGINAL: &str = "one\ntwo\n";
 const EDITED: &str = "mine one\ntwo\n";
@@ -23,13 +24,22 @@ async fn edited_file(cx: &mut TestAppContext) -> (Scenario, PathBuf, Entity<Edit
         .expect("in an editor");
     scenario.cx.run_until_parked();
     scenario.cx.simulate_input("mine ");
+    // The file has the new text a moment before the buffer notes its save.
+    let saved = Rc::new(Cell::new(false));
+    let _subscription = scenario.cx.update(|_, cx| {
+        let buffer = editor.read(cx).buffer().clone();
+        let saved = saved.clone();
+        cx.subscribe(&buffer, move |_, event, _| {
+            if matches!(event, multi_buffer::Event::Saved) {
+                saved.set(true);
+            }
+        })
+    });
     scenario
         .cx
         .dispatch_action(workspace::Save { save_intent: None });
-    let saved = repository.clone();
-    scenario
-        .wait_for("the save", |_| read(&saved, "file.txt") == EDITED)
-        .await;
+    scenario.wait_for("the save", |_| saved.get()).await;
+    assert_eq!(read(&repository, "file.txt"), EDITED);
     (scenario, repository, editor)
 }
 

@@ -160,7 +160,7 @@ impl MarkdownElement {
         markdown_end: usize,
         cx: &mut App,
     ) {
-        let is_nested = !builder.list_stack.is_empty();
+        let is_nested = builder.is_nested_list();
         let reading_gap = self.style.reading.as_ref().and_then(|reading| {
             builder.reading_gap_before(
                 ReadingBlockKind::List,

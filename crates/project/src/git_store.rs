@@ -226,6 +226,7 @@ struct BufferGitState {
 
     head_text: Option<Arc<str>>,
     index_text: Option<Arc<str>>,
+    head_line_ending: Option<text::LineEnding>,
     index_line_ending: Option<text::LineEnding>,
     /// The optimistic, in-flight index state: the sole input to the index write,
     /// expressed relative to the currently-loaded index text (`I0`). Never shown
@@ -260,6 +261,14 @@ struct SharedHeadText {
     head_text_buffer_version: clock::Global,
 }
 
+fn normalized_text(text: Option<String>) -> (Option<Arc<str>>, Option<text::LineEnding>) {
+    let line_ending = text.as_deref().and_then(first_line_ending);
+    let text = text.map(|mut t| {
+        text::LineEnding::normalize(&mut t);
+        Arc::from(t.as_str())
+    });
+    (text, line_ending)
+}
 pub(crate) fn first_line_ending(text: &str) -> Option<text::LineEnding> {
     let (first_line, _) = text.split_once('\n')?;
     Some(if first_line.ends_with('\r') {
@@ -1887,6 +1896,11 @@ impl GitStore {
         Ok(self.prepare_optimistic_index_write(buffer_id, cx))
     }
 
+    /// Line endings of the committed and staged texts (see [`normalized_text`]).
+    pub fn base_line_endings(&self, id: BufferId, cx: &App) -> [Option<text::LineEnding>; 2] {
+        let state = self.diffs.get(&id).map(|d| d.read(cx));
+        state.map_or([None, None], |s| [s.head_line_ending, s.index_line_ending])
+    }
     fn index_line_ending(&self, buffer_id: BufferId, cx: &App) -> text::LineEnding {
         self.diffs
             .get(&buffer_id)
@@ -5922,6 +5936,7 @@ impl BufferGitState {
             index_written_since_load: false,
             head_text: Default::default(),
             index_text: Default::default(),
+            head_line_ending: None,
             index_line_ending: None,
             pending_index_edits: Some(Vec::new()),
             oid_texts: Default::default(),
@@ -6217,42 +6232,25 @@ impl BufferGitState {
         self.index_written_since_load = false;
         match diff_bases_change {
             Some(DiffBasesChange::SetIndex(index)) => {
-                self.index_line_ending = index.as_deref().and_then(first_line_ending);
-                self.index_text = index.map(|mut index| {
-                    text::LineEnding::normalize(&mut index);
-                    Arc::from(index.as_str())
-                });
+                (self.index_text, self.index_line_ending) = normalized_text(index);
                 self.index_changed = true;
             }
             Some(DiffBasesChange::SetHead(head)) => {
-                self.head_text = head.map(|mut head| {
-                    text::LineEnding::normalize(&mut head);
-                    Arc::from(head.as_str())
-                });
+                (self.head_text, self.head_line_ending) = normalized_text(head);
                 self.head_changed = true;
             }
             Some(DiffBasesChange::SetBoth(text)) => {
-                self.index_line_ending = text.as_deref().and_then(first_line_ending);
-                let text = text.map(|mut text| {
-                    text::LineEnding::normalize(&mut text);
-                    Arc::from(text.as_str())
-                });
-                self.head_text = text.clone();
-                self.index_text = text;
+                // Both share one text: `index_matches_head` compares the pointers.
+                (self.head_text, self.head_line_ending) = normalized_text(text);
+                self.index_text = self.head_text.clone();
+                self.index_line_ending = self.head_line_ending;
                 self.head_changed = true;
                 self.index_changed = true;
             }
             Some(DiffBasesChange::SetEach { index, head }) => {
-                self.index_line_ending = index.as_deref().and_then(first_line_ending);
-                self.index_text = index.map(|mut index| {
-                    text::LineEnding::normalize(&mut index);
-                    Arc::from(index.as_str())
-                });
+                (self.index_text, self.index_line_ending) = normalized_text(index);
                 self.index_changed = true;
-                self.head_text = head.map(|mut head| {
-                    text::LineEnding::normalize(&mut head);
-                    Arc::from(head.as_str())
-                });
+                (self.head_text, self.head_line_ending) = normalized_text(head);
                 self.head_changed = true;
             }
             None => {}

@@ -5,14 +5,14 @@ use std::{
 };
 
 use gpui::{
-    Anchor, AnyElement, AnyView, App, Axis, Bounds, DismissEvent, DispatchPhase, Element,
+    Anchor, AnyElement, AnyView, App, Axis, Bounds, DismissEvent, DispatchPhase, Edges, Element,
     ElementId, Entity, EntityId, FocusHandle, Focusable as _, GlobalElementId, HitboxBehavior,
     HitboxId, InteractiveElement, IntoElement, LayoutId, Length, ManagedView, MouseDownEvent,
     ParentElement, Pixels, Point, Style, Window, anchored, deferred, div, point,
     prelude::FluentBuilder, px, size,
 };
 
-use crate::prelude::*;
+use crate::{ContextMenu, prelude::*};
 
 pub trait PopoverTrigger: IntoElement + Clickable + Toggleable + 'static {}
 
@@ -148,6 +148,10 @@ impl<M: ManagedView> PopoverMenuHandle<M> {
     }
 }
 
+/// A trigger with a menu that opens below it. The menu stays below the title
+/// bar and inside the window: [`crate::utils::title_bar_extent`] needs no
+/// registered theme-settings provider, so laying a popover out never panics
+/// for want of one.
 pub struct PopoverMenu<M: ManagedView> {
     id: ElementId,
     child_builder: Option<
@@ -532,9 +536,22 @@ impl<M: ManagedView> Element for PopoverMenu<M> {
                     .map(|bounds| bounds.size.width)
                     .unwrap_or(px(0.));
                 let menu_element = element_state.menu.borrow().as_ref().map(|open_menu| {
+                    // A context menu hosted here stops at the title bar, not the
+                    // window edge, so its own height cap agrees with the snap.
+                    if let Ok(menu) =
+                        AnyView::from(open_menu.menu.clone()).downcast::<ContextMenu>()
+                    {
+                        menu.update(cx, |menu, _| menu.mark_below_title_bar());
+                    }
                     let offset = self.resolved_offset();
+                    let top_margin = crate::utils::title_bar_extent(window, cx);
                     let mut anchored = anchored()
-                        .snap_to_window_with_margin(px(8.))
+                        .snap_to_window_with_margin(Edges {
+                            top: top_margin,
+                            right: px(8.),
+                            bottom: px(8.),
+                            left: px(8.),
+                        })
                         .anchor(self.anchor)
                         .offset(offset);
                     let attach_point = element_state
@@ -543,8 +560,15 @@ impl<M: ManagedView> Element for PopoverMenu<M> {
                     if let Some(attach_point) = attach_point {
                         anchored = anchored.position(attach_point);
                     }
+                    // The anchored snap only moves the menu, it never shrinks it:
+                    // a menu taller than the room between the title bar and the
+                    // bottom margin would run past the lower edge for good. Cap
+                    // the container to that room so the menu scrolls inside it.
+                    let viewport = window.viewport_size();
                     let menu_container = div()
                         .occlude()
+                        .max_h((viewport.height - top_margin - px(8.)).max(px(0.)))
+                        .max_w((viewport.width - px(16.)).max(px(0.)))
                         .when(self.fits_trigger, |this| {
                             this.min_w(trigger_width.max(px(180.)))
                         })

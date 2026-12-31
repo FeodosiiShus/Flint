@@ -1,16 +1,15 @@
 mod commit_contents;
+mod render;
 
+use crate::git_panel::GitPanel;
 use crate::git_panel::commit_editor::configure_commit_message_editor;
-use crate::git_panel::{GitPanel, commit_title_exceeds_limit};
-use crate::git_panel_settings::GitPanelSettings;
 use git::{Amend, Commit, Signoff, SkipHooks};
 use git_ui_core::GitPickerPopover;
 use settings::{Settings, SettingsStore};
 use theme_settings::{GitCommitBufferFontSize, ThemeSettings};
 use ui::{
-    Banner, Button, ButtonLink, ButtonSize, ButtonStyle, CloseButton, CloseButtonSize, ContextMenu,
-    ContextMenuEntry, DIALOG_METRICS, DialogWidth, DocumentationSide, PopoverMenu,
-    PopoverMenuHandle, Severity, SurfaceKind, Tooltip, prelude::*, strong_text,
+    Button, ButtonSize, ButtonStyle, ContextMenu, ContextMenuEntry, DIALOG_METRICS, DialogWidth,
+    DocumentationSide, PopoverMenu, PopoverMenuHandle, SurfaceKind, Tooltip, prelude::*,
 };
 use zed_actions::{DecreaseBufferFontSize, IncreaseBufferFontSize, ResetBufferFontSize};
 
@@ -21,6 +20,17 @@ use workspace::{ModalView, Workspace};
 
 const COMMIT_MESSAGE_LINES: usize = 12;
 const COMMIT_MESSAGE_BANNER_LINES: usize = 10;
+/// The message field never shrinks below this many lines in a small window; the rest of the
+/// overflow scrolls.
+const COMMIT_MESSAGE_MIN_LINES: usize = 3;
+/// The title row: its top padding, the 21 px title and the close button, and its bottom padding.
+const HEADER_HEIGHT: Pixels = px(40.);
+/// The branch row is 28 px high, inside a middle section whose gap is 12 px.
+const BRANCH_ROW_HEIGHT: Pixels = px(28.);
+/// The footer's top padding, a medium button and its bottom padding.
+const FOOTER_HEIGHT: Pixels = px(51.);
+/// The gap between the branch row, the message field and the lists below them.
+const SECTION_GAP: Pixels = px(12.);
 
 pub struct CommitModal {
     git_panel: Entity<GitPanel>,
@@ -37,6 +47,7 @@ pub struct CommitModal {
     dismissed: bool,
     commit_error: Option<SharedString>,
     commit_error_output: Option<SharedString>,
+    body_scroll_handle: ScrollHandle,
     _message_subscription: Subscription,
     _text_style_subscription: Subscription,
 }
@@ -237,11 +248,16 @@ impl CommitModal {
         let focus_handle = cx.focus_handle();
 
         cx.on_focus(&focus_handle, window, |this, window, cx| {
-            this.message_field.focus_handle(cx).focus(window, cx);
+            // Without a repository the field is not painted; focusing it would leave the
+            // focus nowhere and dismiss the dialog again on the next frame.
+            if this.git_panel.read(cx).active_repository.is_some() {
+                this.message_field.focus_handle(cx).focus(window, cx);
+            }
         })
         .detach();
         cx.on_focus_out(&focus_handle, window, |this, _, window, cx| {
-            if !this.branch_list_handle.is_focused(window, cx)
+            if !this.focus_handle.is_focused(window)
+                && !this.branch_list_handle.is_focused(window, cx)
                 && !this.commit_menu_handle.is_focused(window, cx)
             {
                 cx.emit(DismissEvent);
@@ -255,7 +271,9 @@ impl CommitModal {
         // the next frame, and what is typed until then has to reach the message already.
         cx.defer_in(window, |_, window, cx| {
             cx.defer_in(window, |this, window, cx| {
-                this.message_field.focus_handle(cx).focus(window, cx);
+                if this.git_panel.read(cx).active_repository.is_some() {
+                    this.message_field.focus_handle(cx).focus(window, cx);
+                }
             });
         });
 
@@ -273,6 +291,7 @@ impl CommitModal {
             working: false,
             commit_error: None,
             commit_error_output: None,
+            body_scroll_handle: ScrollHandle::new(),
             _message_subscription: message_subscription,
             _text_style_subscription: text_style_subscription,
         }
@@ -344,6 +363,13 @@ impl CommitModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The dialog held the focus while no repository existed, so nothing passed it to the
+        // field then; pass it on once the field is painted, unless focus has moved meanwhile.
+        let dialog_had_focus = self.focus_handle.is_focused(window);
+        let was_focused = self
+            .message_field
+            .focus_handle(cx)
+            .contains_focused(window, cx);
         let panel_buffer = git_panel.read(cx).commit_message_buffer(cx);
         if self.field_editor.read(cx).buffer().read(cx).as_singleton() != Some(panel_buffer) {
             let (old_text, selections) = self.field_editor.update(cx, |editor, cx| {
@@ -356,10 +382,6 @@ impl CommitModal {
                     .collect::<Vec<_>>();
                 (editor.text(cx), selections)
             });
-            let was_focused = self
-                .message_field
-                .focus_handle(cx)
-                .contains_focused(window, cx);
             let suggested = git_panel.read(cx).suggest_commit_message(cx);
             let placeholder = suggested.as_deref().unwrap_or("Enter commit message");
             let (field_editor, message_field) =
@@ -377,11 +399,14 @@ impl CommitModal {
                     editor.move_to_end(&Default::default(), window, cx);
                 }
             });
-            if was_focused {
+            if was_focused || dialog_had_focus {
                 self.message_field.focus_handle(cx).focus(window, cx);
             }
         } else {
             self.update_placeholder(window, cx);
+            if dialog_had_focus && git_panel.read(cx).active_repository.is_some() {
+                self.message_field.focus_handle(cx).focus(window, cx);
+            }
         }
         if self.working {
             self.message_field
@@ -579,7 +604,8 @@ impl CommitModal {
     }
 
     pub fn render_footer(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let batch_commit = self.batch_commit;
+        let has_repository = self.git_panel.read(cx).active_repository.as_ref().is_some();
+        let batch_commit = self.batch_commit && has_repository;
         let focus_handle = self.message_field.focus_handle(cx);
         let (can_commit, tooltip, commit_label, commit_options) =
             self.git_panel.update(cx, |git_panel, cx| {
@@ -613,7 +639,7 @@ impl CommitModal {
                         this.close(cx);
                     })),
             )
-            .when(!batch_commit, |this| {
+            .when(has_repository && !batch_commit, |this| {
                 this.child(
                     div()
                         .debug_selector(|| "commit-modal-commit-and-push-button".into())
@@ -650,11 +676,15 @@ impl CommitModal {
                         ),
                 )
             })
-            .child(
-                div()
-                    .debug_selector(|| "commit-modal-commit-button".into())
-                    .child(
-                        Button::new(format!("commit-modal-commit-{commit_label}"), commit_label)
+            .when(has_repository, |this| {
+                this.child(
+                    div()
+                        .debug_selector(|| "commit-modal-commit-button".into())
+                        .child(
+                            Button::new(
+                                format!("commit-modal-commit-{commit_label}"),
+                                commit_label,
+                            )
                             .size(ButtonSize::Medium)
                             .style(ButtonStyle::Primary)
                             .key_binding(commit_key)
@@ -688,14 +718,22 @@ impl CommitModal {
                                     }
                                 }
                             })
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.submit(window, cx);
-                            })),
-                    ),
-            )
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, window, cx| {
+                                    this.submit(window, cx);
+                                },
+                            )),
+                        ),
+                )
+            })
     }
 
-    fn dismiss(&mut self, _: &menu::Cancel, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn dismiss(
+        &mut self,
+        _: &menu::Cancel,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.working {
             self.close(cx);
         } else if self.git_panel.read(cx).amend_pending() {
@@ -706,7 +744,7 @@ impl CommitModal {
         }
     }
 
-    fn close(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close(&mut self, cx: &mut Context<Self>) {
         if !self.working && self.git_panel.read(cx).amend_pending() {
             self.git_panel
                 .update(cx, |git_panel, cx| git_panel.set_amend_pending(false, cx));
@@ -724,7 +762,12 @@ impl CommitModal {
         }
     }
 
-    fn on_commit(&mut self, _: &git::Commit, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_commit(
+        &mut self,
+        _: &git::Commit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Closing the dialog would look like a commit, and in a batch would end it.
         if self.working || self.git_panel.read(cx).is_loading_commit_message() {
             return;
@@ -739,7 +782,7 @@ impl CommitModal {
         }
     }
 
-    fn on_toggle_skip_hooks(
+    pub(super) fn on_toggle_skip_hooks(
         &mut self,
         action: &git::SkipHooks,
         window: &mut Window,
@@ -753,7 +796,7 @@ impl CommitModal {
         });
     }
 
-    fn on_amend(&mut self, _: &git::Amend, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_amend(&mut self, _: &git::Amend, window: &mut Window, cx: &mut Context<Self>) {
         if self.batch_commit || self.working {
             return;
         }
@@ -773,7 +816,7 @@ impl CommitModal {
         }
     }
 
-    fn increase_font_size(
+    pub(super) fn increase_font_size(
         &mut self,
         action: &IncreaseBufferFontSize,
         window: &mut Window,
@@ -784,7 +827,7 @@ impl CommitModal {
         });
     }
 
-    fn decrease_font_size(
+    pub(super) fn decrease_font_size(
         &mut self,
         action: &DecreaseBufferFontSize,
         window: &mut Window,
@@ -795,7 +838,7 @@ impl CommitModal {
         });
     }
 
-    fn reset_font_size(
+    pub(super) fn reset_font_size(
         &mut self,
         action: &ResetBufferFontSize,
         window: &mut Window,
@@ -804,143 +847,6 @@ impl CommitModal {
         self.git_panel.update(cx, |git_panel, cx| {
             git_panel.reset_font_size(action, window, cx);
         });
-    }
-}
-
-impl Render for CommitModal {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let max_title_length = GitPanelSettings::get_global(cx).commit_title_max_length;
-        let title_exceeds_limit = if max_title_length > 0 {
-            let text = self.message_field.read(cx).text(cx);
-            text.lines()
-                .next()
-                .is_some_and(|title| commit_title_exceeds_limit(title, max_title_length))
-        } else {
-            false
-        };
-        let desired_lines = if title_exceeds_limit || self.commit_error.is_some() {
-            COMMIT_MESSAGE_BANNER_LINES
-        } else {
-            COMMIT_MESSAGE_LINES
-        };
-        let desired_line_range = Some((desired_lines, desired_lines));
-        let current_line_range = self.message_field.read(cx).line_range();
-        if current_line_range != desired_line_range {
-            self.message_field.update(cx, |field, cx| {
-                field.set_lines(desired_lines..=desired_lines, cx);
-            });
-        }
-        let title = if self.git_panel.read(cx).amend_pending() {
-            "Amend"
-        } else {
-            "Commit"
-        };
-
-        v_flex()
-            .id("commit-modal")
-            .key_context("GitCommit")
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::dismiss))
-            .on_action(cx.listener(Self::on_commit))
-            .on_action(cx.listener(Self::on_toggle_skip_hooks))
-            .on_action(cx.listener(Self::on_amend))
-            .on_action(cx.listener(Self::increase_font_size))
-            .on_action(cx.listener(Self::decrease_font_size))
-            .on_action(cx.listener(Self::reset_font_size))
-            .on_action(
-                cx.listener(|this, _: &zed_actions::git::Branch, window, cx| {
-                    this.toggle_branch_selector(window, cx);
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &zed_actions::git::CheckoutBranch, window, cx| {
-                    this.toggle_branch_selector(window, cx);
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &zed_actions::git::Switch, window, cx| {
-                    this.toggle_branch_selector(window, cx);
-                }),
-            )
-            .dialog_surface(DialogWidth::Medium, window, cx)
-            .flex_none()
-            .child(
-                h_flex()
-                    .flex_none()
-                    .min_w_0()
-                    .px(DIALOG_METRICS.padding_x)
-                    .pt(DIALOG_METRICS.header_padding_top)
-                    .pb(DIALOG_METRICS.header_padding_bottom)
-                    .gap(px(8.))
-                    .child(
-                        Label::new(title)
-                            .color(Color::Custom(strong_text(cx)))
-                            .weight(FontWeight::SEMIBOLD)
-                            .truncate(),
-                    )
-                    .child(h_flex().flex_1().min_w_0())
-                    .child(
-                        CloseButton::new("commit-modal-close", CloseButtonSize::Header).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.close(cx);
-                            }),
-                        ),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .min_w_0()
-                    .px(DIALOG_METRICS.padding_x)
-                    .gap(px(12.))
-                    .child(self.render_branch_row(window, cx))
-                    .child(self.message_field.clone())
-                    .when_some(
-                        commit_contents::render(&self.git_panel, self.batch_commit, cx),
-                        |this, contents| this.child(contents),
-                    )
-                    .when_some(self.commit_error.clone(), |this, error| {
-                        let workspace = self.git_panel.read(cx).workspace.clone();
-                        let output = self
-                            .commit_error_output
-                            .clone()
-                            .unwrap_or_else(|| error.clone());
-                        this.child(
-                            div()
-                                .debug_selector(|| "commit-modal-error-banner".into())
-                                .child(
-                                    Banner::new().severity(Severity::Error).child(
-                                        h_flex()
-                                            .min_w_0()
-                                            .gap(px(8.))
-                                            .child(Label::new(error).truncate())
-                                            .child(ButtonLink::action(
-                                                "commit-show-log",
-                                                "Show Log",
-                                                move |_, window, cx| {
-                                                    let output = output.clone();
-                                                    workspace
-                                                        .update(cx, |workspace, cx| {
-                                                            crate::git_panel::open_output(
-                                                                "commit", workspace, &output,
-                                                                window, cx,
-                                                            );
-                                                        })
-                                                        .ok();
-                                                },
-                                            )),
-                                    ),
-                                ),
-                        )
-                    })
-                    .when(self.commit_error.is_none() && title_exceeds_limit, |this| {
-                        this.child(Banner::new().severity(Severity::Warning).child(Label::new(
-                            format!(
-                                "Commit message title exceeds {max_title_length}-character limit."
-                            ),
-                        )))
-                    }),
-            )
-            .child(self.render_footer(window, cx))
     }
 }
 
