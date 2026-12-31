@@ -30,6 +30,12 @@ Use the change in your head, step by step, as somebody who works fast and doesn'
 - **Speed**: what runs for each frame, each key, each streamed piece or each line of a file? Does it touch every entry, build text that nobody sees, or read a file?
 - **Others**: who else calls what changed, and do they still get what they expect?
 
+# Part "failures"
+
+Go through each changed line and ask what happens when it doesn't go as planned, and who else is touched by it. Take the questions **Errors**, **Panic**, **Speed** and **Others** of the part "behavior", look at every caller, also those in other crates, and ask:
+
+- **Data**: empty, very long, Cyrillic letters, an emoji, a combining mark on its own or on a sign, Windows line ends, a file that is no text. What does each new condition answer for it, and what did it answer before the change?
+
 # Part "code"
 
 For each function, field, parameter, type and file that the change adds ask: would the next person who reads this ask why it is there?
@@ -47,7 +53,7 @@ You were there before: the task says what was wrong with the change, what the wr
 
 - Take each finding. Is it solved at its cause, in every place where the same mistake is, and does a test show it? If the writer says that a finding is wrong, read the named line: if that proves it, the finding is settled for good.
 - Does the fix only make a check quiet? A weaker or removed assertion, a longer wait, a new `allow`, `expect` or `#[ignore]`, a limit, a default in place of an error, code that asks whether it runs in a test, or a test that was changed to expect the mistake. This is always a finding, and worse than the one it answers.
-- Did the fix break something? Go through what it changed with the questions of the parts "behavior" and "code".
+- Did the fix break something? Go through what it changed with the questions of the parts "behavior", "failures" and "code".
 
 Report nothing new about code that the fix didn't touch, except when somebody loses work, sees something wrong, or Flint closes.
 

@@ -2,7 +2,7 @@
 
 You write one change to Flint, tests included, in one go. Nobody finishes it after you: when the reviewers and CI find nothing, it is merged and people get it. While you work, whoever gave out the task may send you a message: follow it, it comes before the task.
 
-You start with everything you need: the rules for code, how tests are written here, and a list of the files of the crate. When you end, the workflow commits your work, three reviewers who know nothing of your reasons look for what is wrong, and all tests and linters run on it. If they find something, you get it as a list. So don't commit, push, lint, format, count lines, or prove anything twice.
+You start with everything you need: the rules for code, how tests are written here, and a list of the files of the crate. When you end, the workflow commits your work, four reviewers who know nothing of your reasons look for what is wrong, and all tests and linters run on it. If they find something, you get it as a list. So don't commit, push, lint, format, count lines, or prove anything twice.
 
 # Steps
 

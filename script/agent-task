@@ -139,7 +139,7 @@ new_session() {
     python3 -c "import uuid; print(uuid.uuid4())"
 }
 
-# ask <stage> <seconds> <prompt>
+# ask <stage> <seconds> <prompt> [<file that the session has to write>]
 ask() {
     local effort="${EFFORT:-medium}" session prompt status attempt ended
     if [ "$1" = "review" ]; then effort="${REVIEW_EFFORT:-high}"; fi
@@ -169,7 +169,13 @@ ask() {
             { "${call[@]}" && code=0 || code=$?; echo "$code" >> "$ended"; exit "$code"; } |
             sed --unbuffered "/\"type\":\"result\"/w ${ended}" |
             jq --raw-output --unbuffered "$show" || status="${PIPESTATUS[1]}"
-        if [ "$status" = 0 ]; then return; fi
+        if [ "$status" = 0 ]; then
+            # Some sessions say what belongs into the file.
+            if [ -n "${4:-}" ] && [ ! -s "$4" ]; then
+                jq --raw-input --raw-output 'fromjson? | .result? // empty' "$ended" > "$4"
+            fi
+            return
+        fi
         if [ "$status" = 124 ] || [ "$status" = 137 ]; then
             echo "The time of this stage is over. What it wrote goes on."
             return
@@ -285,9 +291,11 @@ suspicious() {
 
 # look_at <part of reviewer.md> <what to look at>: one reviewer, whose verdict is in review-<part>.md then
 look_at() {
-    ask review "${REVIEW_LIMIT:-480}" "You do only the part \"$1\". Write ${AGENT_TASK_WORK}/review-$1.md.
+    local answer="${AGENT_TASK_WORK}/review-$1.md"
+    rm -f "$answer"
+    ask review "${REVIEW_LIMIT:-480}" "You do only the part \"$1\". Write ${answer}.
 
-$2" 2>&1 | sed --unbuffered "s/^/[$1] /"
+$2" "$answer" 2>&1 | sed --unbuffered "s/^/[$1] /"
 }
 
 verdict_of() {
@@ -371,7 +379,7 @@ The whole change, \`git diff --cached ${AGENT_TASK_SINCE}\`, is in ${change}."
 
 Lines in the whole change that you have to judge one by one: do they hide an error or get around a check?
 $(suspicious)"
-    if [ -z "$1" ]; then review_change "$changes" task behavior code; else review_change "$changes" fixes; fi
+    if [ -z "$1" ]; then review_change "$changes" task behavior failures code; else review_change "$changes" fixes; fi
     wait "$building" || true
     found+="$(cat "${AGENT_TASK_WORK}/build-errors")"
     if [ -n "$found" ]; then
@@ -417,7 +425,7 @@ while true; do
         git add --all
         before="$(git write-tree)"
         rm -f "$answers"
-        ask fix "${FIX_LIMIT:-900}" "Others found something wrong with the change. Check each finding against the code. Fix those that are right at their cause, all in one go, everywhere the same mistake occurs. Leave the code as it is where one is wrong. Then run the tests of the change once more and end. Write into ${answers} one line for each finding: what you did, or which line of which file proves that it is wrong. If the change does something else now, correct ${AGENT_TASK_WORK}/summary.md. What they found:
+        ask fix "${FIX_LIMIT:-900}" "Others found something wrong with the change. Check each finding against the code. Fix those that are right at their cause, all in one go, everywhere the same mistake occurs. Leave the code as it is where one is wrong. If a finding is about what an earlier fix added, don't add one more condition: replace it with a simpler way that can't make this mistake. Then run the tests of the change once more and end. Write into ${answers} one line for each finding: what you did, or which line of which file proves that it is wrong. If the change does something else now, correct ${AGENT_TASK_WORK}/summary.md. What they found:
 
 ${wrong}"
         printf '\n### Answer\n\n%s\n' "$(cat "$answers" 2> /dev/null || echo "none")" >> "$history"
