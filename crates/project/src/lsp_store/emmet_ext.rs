@@ -164,10 +164,10 @@ impl LspCommand for ExpandAbbreviation {
         _: PeerId,
         _: &clock::Global,
         _: &mut App,
-    ) -> proto::LspExtExpandAbbreviationResponse {
-        proto::LspExtExpandAbbreviationResponse {
+    ) -> Result<proto::LspExtExpandAbbreviationResponse> {
+        Ok(proto::LspExtExpandAbbreviationResponse {
             expansion: response,
-        }
+        })
     }
 
     async fn response_from_proto(
