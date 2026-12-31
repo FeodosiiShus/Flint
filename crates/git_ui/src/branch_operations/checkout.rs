@@ -50,6 +50,7 @@ use crate::merge_tool::conflict_resolution::{
 };
 
 const HEAD_REFERENCE: &str = "HEAD";
+const SHORT_HASH_LENGTH: usize = 8;
 const BRANCH_SWITCH_TIMEOUT: Duration = Duration::from_secs(5);
 const NEW_BRANCH_TITLE: &str = "Create New Branch";
 const CREATE_LABEL: &str = "Create";
@@ -255,7 +256,12 @@ impl CreateBranchRequest {
     }
 
     pub(crate) fn start_label(&self) -> &str {
-        display_ref_name(&self.start)
+        let name = display_ref_name(&self.start);
+        let is_full_hash = name.len() >= 40 && name.bytes().all(|byte| byte.is_ascii_hexdigit());
+        match name.get(..SHORT_HASH_LENGTH) {
+            Some(short) if is_full_hash => short,
+            _ => name,
+        }
     }
 
     fn progress_title(&self) -> String {
@@ -500,6 +506,23 @@ impl StepRun {
         self
     }
 
+    /// Answers the dialog that started the step, if one waits for it.
+    fn report_result(&self, outcome: Option<&StepOutcome>) {
+        match outcome {
+            Some(StepOutcome::RebaseStopped | StepOutcome::RebaseHalted { .. }) => {
+                self.complete_err(format!("The rebase of {} stopped", self.ref_name));
+            }
+            // The step before a rebase leaves the answer to the rebase.
+            Some(StepOutcome::Completed) if self.completion == Completion::Silent => {}
+            Some(StepOutcome::Completed) | None => self.complete_ok(),
+        }
+    }
+
+    fn sharing_completion(mut self, earlier: &StepRun) -> Self {
+        self.result_completion = earlier.result_completion.clone();
+        self
+    }
+
     fn complete_ok(&self) {
         if let Some(slot) = &self.result_completion
             && let Some(sender) = slot.borrow_mut().take()
@@ -642,7 +665,15 @@ async fn ask_local_commits(
 }
 
 async fn run_step_async(context: BranchContext, run: StepRun, cx: &mut AsyncWindowContext) -> bool {
-    let checked_out = run.checked_out_reference().map(str::to_string);
+    let head_before = cx
+        .update(|_, cx| current_head_name(&context.repository.read(cx)))
+        .log_err()
+        .flatten();
+    // A step that keeps the branch leaves no other branch's files to save or restore.
+    let checked_out = run
+        .checked_out_reference()
+        .filter(|reference| head_before.as_deref() != Some(*reference))
+        .map(str::to_string);
     let pending_switch = match &checked_out {
         Some(_) => cx
             .update(|_, cx| branch_workspace::branch_will_change(&context, cx))
@@ -650,66 +681,60 @@ async fn run_step_async(context: BranchContext, run: StepRun, cx: &mut AsyncWind
             .flatten(),
         None => None,
     };
-    let head_before = match checked_out {
-        Some(_) => cx
-            .update(|_, cx| current_head_name(&context.repository.read(cx)))
-            .log_err()
-            .flatten(),
-        None => None,
-    };
-    let completed = run_step(context.clone(), run.clone(), cx).await;
-    run.complete_ok();
-    if completed && let Some(reference) = checked_out {
-        if let Some(head_before) = head_before.as_deref() {
-            cx.update(|_, cx| remember_previous_branch(&context, head_before.to_string(), cx))
-                .log_err();
-        }
-        let has_pending_switch = pending_switch.is_some();
+    let outcome = run_step(context.clone(), run.clone(), cx).await;
+    run.report_result(outcome.as_ref());
+    // A stopped rebase has checked its branch out already.
+    let moved = outcome.is_some();
+    if moved
+        && run.checked_out_reference().is_some()
+        && let Some(head_before) = head_before.as_deref()
+    {
+        cx.update(|_, cx| remember_previous_branch(&context, head_before.to_string(), cx))
+            .log_err();
+    }
+    if moved && let Some(reference) = checked_out {
         branch_workspace::branch_has_changed(&context, pending_switch, &reference, cx)
             .await
             .log_err();
-        // A checkout that leaves HEAD where it was may never produce the
-        // scan that takes the mark away, so take it here; a moved head
-        // leaves the mark for that scan. The head is only known once the
-        // queued scans have run, so wait for them first.
-        if has_pending_switch {
-            let scanned = cx
-                .update(|_, cx| {
-                    context
-                        .repository
-                        .update(cx, |repository, _| repository.barrier())
-                })
-                .log_err();
-            let scanned = match scanned {
-                Some(scanned) => scanned.await.log_err().is_some(),
-                None => false,
-            };
-            if scanned {
-                let head_after = cx
-                    .update(|_, cx| current_head_name(&context.repository.read(cx)))
-                    .log_err()
-                    .flatten();
-                if head_after == head_before {
-                    let repository_path =
-                        cx.update(|_, app| context.repository_path(app)).log_err();
-                    if let Some(repository_path) = repository_path {
-                        cx.update(|_, app| {
-                            branch_workspace::clear_pending_switch(&repository_path, app)
-                        })
-                        .log_err();
-                    }
-                }
-            }
+        // A detached checkout of the commit that was checked out already changes no head.
+        if matches!(run.step, CheckoutStep::Detach { .. }) {
+            forget_switch_if_head_stayed(&context, head_before, cx).await;
         }
     } else if pending_switch.is_some() {
-        // The step never moved HEAD, so no scan will take the mark away.
-        let repository_path = cx.update(|_, app| context.repository_path(app)).log_err();
-        if let Some(repository_path) = repository_path {
-            cx.update(|_, app| branch_workspace::clear_pending_switch(&repository_path, app))
-                .log_err();
-        }
+        forget_switch(&context, cx);
     }
-    completed
+    outcome == Some(StepOutcome::Completed)
+}
+
+fn forget_switch(context: &BranchContext, cx: &mut AsyncWindowContext) {
+    cx.update(|_, cx| branch_workspace::clear_pending_switch(&context.repository_path(cx), cx))
+        .log_err();
+}
+
+/// The head is only known once the queued scans have run.
+async fn forget_switch_if_head_stayed(
+    context: &BranchContext,
+    head_before: Option<String>,
+    cx: &mut AsyncWindowContext,
+) {
+    let scanned = cx
+        .update(|_, cx| {
+            context
+                .repository
+                .update(cx, |repository, _| repository.barrier())
+        })
+        .log_err();
+    let scanned = match scanned {
+        Some(scanned) => scanned.await.log_err().is_some(),
+        None => false,
+    };
+    let head_after = cx
+        .update(|_, cx| current_head_name(&context.repository.read(cx)))
+        .log_err()
+        .flatten();
+    if !scanned || head_after == head_before {
+        forget_switch(context, cx);
+    }
 }
 
 /// HEAD before a checkout, as IntelliJ's `GitBranchOperation` records it: the branch, or the
@@ -735,14 +760,17 @@ fn remember_previous_branch(context: &BranchContext, head_before: String, cx: &m
     crate::branches_popup::state::record_previous_branch(key, head_before, cx).detach();
 }
 
-async fn run_step(context: BranchContext, run: StepRun, cx: &mut AsyncWindowContext) -> bool {
+/// How far a step got: `None` if it failed, so HEAD is where it was.
+async fn run_step(
+    context: BranchContext,
+    run: StepRun,
+    cx: &mut AsyncWindowContext,
+) -> Option<StepOutcome> {
     if stashes_local_changes_first(&run.step) {
         return stash_and_retry(&context, &run, cx).await;
     }
     match execute_step(&context.repository, &run.step, cx).await {
-        Ok(outcome) => {
-            announce(&context, &run, outcome, None, None, cx).await == StepOutcome::Completed
-        }
+        Ok(outcome) => Some(announce(&context, &run, outcome, None, None, cx).await),
         Err(error) => recover(context, run, error, cx).await,
     }
 }
@@ -923,7 +951,7 @@ async fn recover(
     run: StepRun,
     error: anyhow::Error,
     cx: &mut AsyncWindowContext,
-) -> bool {
+) -> Option<StepOutcome> {
     let overwritten_files = match git_failure(&error).map(|failure| &failure.kind) {
         Some(GitFailureKind::LocalChangesWouldBeOverwritten { files }) => files.clone(),
         Some(GitFailureKind::BranchCheckedOutInWorktree { path })
@@ -945,7 +973,7 @@ async fn recover(
         }
         _ => {
             report_failure(&context, &run, &error, cx);
-            return false;
+            return None;
         }
     };
     force::ask(context, run, overwritten_files, cx).await
@@ -977,7 +1005,7 @@ async fn resolve_worktree_conflict(
     run: StepRun,
     path: String,
     cx: &mut AsyncWindowContext,
-) -> bool {
+) -> Option<StepOutcome> {
     let presentable_path = std::path::Path::new(&path)
         .compact()
         .to_string_lossy()
@@ -1002,9 +1030,9 @@ async fn resolve_worktree_conflict(
                 context.open_worktree(std::path::PathBuf::from(path), window, cx)
             })
             .log_err();
-            false
+            None
         }
-        WorktreeConflictAnswer::Cancel => false,
+        WorktreeConflictAnswer::Cancel => None,
     }
 }
 
@@ -1012,17 +1040,17 @@ async fn stash_and_retry(
     context: &BranchContext,
     run: &StepRun,
     cx: &mut AsyncWindowContext,
-) -> bool {
+) -> Option<StepOutcome> {
     let message = run.operation.stash_message();
     let Ok(stashing) = cx.update(|_, cx| stash_local_changes(context, message, cx)) else {
-        return false;
+        return None;
     };
     let stash = match stashing.await {
         Ok(stash) => stash,
         Err(error) => {
             run.complete_err(failure_message(&error));
             integrate::notify_failure(context, stash_failure_title(run.operation), &error, cx);
-            return false;
+            return None;
         }
     };
     let initial_branch = cx
@@ -1045,7 +1073,7 @@ async fn stash_and_retry(
         }
     };
     if outcome == Some(StepOutcome::RebaseStopped) {
-        return false;
+        return outcome;
     }
     let completed = outcome == Some(StepOutcome::Completed);
     let labels = RestoreLabels::new(run.operation.verb(), run.ref_name.clone());
@@ -1053,7 +1081,7 @@ async fn stash_and_retry(
     if completed {
         notify_completion(context, run, cx);
     }
-    completed
+    outcome
 }
 
 fn stash_failure_title(operation: SmartOperation) -> String {

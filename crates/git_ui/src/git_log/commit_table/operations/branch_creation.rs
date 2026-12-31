@@ -23,7 +23,8 @@ pub(super) fn create_branch(
         peel_start: true,
     };
     // The shared flow saves documents first, which updates the workspace this
-    // call can already be inside.
+    // call can already be inside. The deferred call is only dropped with the window, and the
+    // dialog that waits for the result is gone with it.
     window.defer(cx, move |window, cx| {
         create_branch_from(context, request, window, cx, Some(completion));
     });
@@ -42,6 +43,8 @@ mod tests {
     use super::super::BatchNotices;
     use super::*;
     use crate::branch_operations::NoticeSeverity;
+
+    const HEAD_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
     async fn created_notice(
         checkout: bool,
@@ -64,7 +67,7 @@ mod tests {
         )
         .await;
         let dot_git = Path::new(path!("/root/project/.git"));
-        fs.set_head_for_repo(&dot_git, &[("file.txt", "content".to_string())], "deadbeef");
+        fs.set_head_for_repo(&dot_git, &[("file.txt", "content".to_string())], HEAD_SHA);
         fs.insert_branches(&dot_git, &["main"]);
         let project = Project::test(fs.clone(), [Path::new(path!("/root/project"))], cx).await;
         cx.run_until_parked();
@@ -125,8 +128,7 @@ mod tests {
 
     #[gpui::test]
     async fn creating_a_checked_out_branch_reports_success(cx: &mut TestAppContext) {
-        let (severity, message) =
-            created_notice(true, "0123456789abcdef0123456789abcdef01234567", cx).await;
+        let (severity, message) = created_notice(true, HEAD_SHA, cx).await;
         assert_eq!(severity, NoticeSeverity::Success);
         assert_eq!(message, "Checked out new branch feature from 01234567");
     }

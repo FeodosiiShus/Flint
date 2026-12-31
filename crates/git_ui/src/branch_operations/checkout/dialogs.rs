@@ -87,22 +87,16 @@ async fn rebase_remote_flow(
     let base = cx
         .update(|_, cx| current_base_label(&context, cx))
         .unwrap_or_else(|_| HEAD_REFERENCE.to_string());
-    let created = run_step_async(
-        context.clone(),
-        StepRun::create_branch_before_rebase(&local, &remote, reset)
-            .with_completion(completion.take()),
-        cx,
-    )
-    .await;
-    if !created {
-        return;
-    }
-    if !rebase_may_start(&context, &local, cx).await {
-        finish_ok(completion);
+    let create = StepRun::create_branch_before_rebase(&local, &remote, reset)
+        .with_completion(completion.take());
+    if !run_step_async(context.clone(), create.clone(), cx).await
+        || !rebase_may_start(&context, &local, cx).await
+    {
+        create.complete_ok();
         return;
     }
     let run = StepRun::rebase(&local, HEAD_REFERENCE, &base, CHECKOUT_AND_REBASE_FAILED)
-        .with_completion(completion.take());
+        .sharing_completion(&create);
     run_step_async(context, run, cx).await;
 }
 

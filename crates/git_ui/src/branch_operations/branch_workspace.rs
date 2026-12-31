@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use collections::{HashMap, HashSet};
 use db::kvp::KeyValueStore;
 use gpui::{App, AppContext as _, AsyncWindowContext, Context, Entity, EntityId};
@@ -33,52 +33,35 @@ pub struct PendingBranchSwitch {
     open_before: Vec<PathBuf>,
 }
 
-#[derive(Default)]
-struct PendingSwitches(HashMap<PathBuf, u32>);
+fn watchers(cx: &App) -> Vec<Entity<BranchWorkspaceWatcher>> {
+    cx.try_global::<Watchers>()
+        .map(|watchers| watchers.0.values().cloned().collect())
+        .unwrap_or_default()
+}
 
-impl gpui::Global for PendingSwitches {}
-
+/// Tells every window that has this repository open that Flint is switching it, so that none of
+/// them saves the change as one from outside. Each window takes its own mark away when it sees the
+/// new head.
 fn mark_internal_switch(repository_path: &Path, cx: &mut App) {
-    *cx.default_global::<PendingSwitches>()
-        .0
-        .entry(repository_path.to_path_buf())
-        .or_default() += 1;
-}
-
-fn clear_internal_switch(repository_path: &Path, cx: &mut App) {
-    let Some(pending) = cx.try_global::<PendingSwitches>() else {
-        return;
-    };
-    let Some(count) = pending.0.get(repository_path).copied() else {
-        return;
-    };
-    let switches = cx.default_global::<PendingSwitches>();
-    if count <= 1 {
-        switches.0.remove(repository_path);
-    } else if let Some(value) = switches.0.get_mut(repository_path) {
-        *value -= 1;
+    for watcher in watchers(cx) {
+        watcher.update(cx, |watcher, _| {
+            if watcher
+                .heads
+                .values()
+                .any(|(path, _)| path == repository_path)
+            {
+                watcher.switching.insert(repository_path.to_path_buf());
+            }
+        });
     }
-}
-
-fn has_pending_switch(repository_path: &Path, cx: &App) -> bool {
-    cx.try_global::<PendingSwitches>()
-        .and_then(|pending| pending.0.get(repository_path))
-        .is_some_and(|count| *count > 0)
-}
-
-/// Whether Flint itself is switching this repository, taking the mark away.
-/// The scan that reports the new head runs after the checkout, so the mark
-/// has to stay until that scan is seen, not until the restore has run.
-fn take_pending_switch(repository_path: &Path, cx: &mut App) -> bool {
-    if !has_pending_switch(repository_path, cx) {
-        return false;
-    }
-    clear_internal_switch(repository_path, cx);
-    true
 }
 
 pub fn clear_pending_switch(repository_path: &Path, cx: &mut App) {
-    clear_internal_switch(repository_path, cx);
+    for watcher in watchers(cx) {
+        watcher.update(cx, |watcher, _| {
+            watcher.switching.remove(repository_path);
+        });
+    }
 }
 
 #[derive(Default)]
@@ -93,6 +76,7 @@ pub struct BranchWorkspaceWatcher {
     workspace: gpui::WeakEntity<Workspace>,
     project: Entity<Project>,
     heads: HashMap<RepositoryId, (PathBuf, Option<String>)>,
+    switching: HashSet<PathBuf>,
     _subscription: Option<gpui::Subscription>,
 }
 
@@ -124,6 +108,7 @@ impl BranchWorkspaceWatcher {
             workspace: workspace_handle.clone(),
             project: project.clone(),
             heads,
+            switching: HashSet::default(),
             _subscription: None,
         });
         let subscription = watcher.update(cx, |_watcher, cx| {
@@ -168,7 +153,7 @@ impl BranchWorkspaceWatcher {
                 self.sync_heads(cx);
             }
             GitStoreEvent::RepositoryRemoved(id) => {
-                self.remove_head(*id, cx);
+                self.remove_head(*id);
             }
             GitStoreEvent::IndexWriteError(_)
             | GitStoreEvent::JobsUpdated
@@ -195,13 +180,13 @@ impl BranchWorkspaceWatcher {
                     head_name_of(&repo_ref),
                 )
             };
-            self.heads.insert(id, (path, name));
+            self.heads.entry(id).or_insert((path, name));
         }
     }
 
-    fn remove_head(&mut self, id: RepositoryId, cx: &mut Context<Self>) {
+    fn remove_head(&mut self, id: RepositoryId) {
         if let Some((path, _)) = self.heads.remove(&id) {
-            clear_pending_switch(&path, cx);
+            self.switching.remove(&path);
         }
     }
 
@@ -221,20 +206,12 @@ impl BranchWorkspaceWatcher {
             .heads
             .insert(id, (repo_path.clone(), new_head.clone()))
             .and_then(|(_, name)| name);
-        // Every scan takes the mark away, even one that reports the head the
-        // watcher already knew: a later outside scan must not be read as the
-        // internal switch it is not.
-        let internal = take_pending_switch(&repo_path, cx);
-        let Some(previous) = previous else {
+        let (Some(previous), Some(new_name)) = (previous, new_head) else {
             return;
         };
-        let Some(new_name) = &new_head else {
-            return;
-        };
-        if previous == *new_name {
-            return;
-        }
-        if internal {
+        // A scan with the same head, such as after a commit, leaves the mark for the one that
+        // reports the switch.
+        if previous == new_name || self.switching.remove(&repo_path) {
             return;
         }
         if !restore_enabled(cx) {
@@ -357,12 +334,22 @@ pub fn branch_will_change(context: &BranchContext, cx: &mut App) -> Option<Pendi
 }
 
 fn save(context: &BranchContext, branch: &str, snapshot: &BranchWorkspace, cx: &mut App) {
-    let key = storage_key(&context.repository.read(cx).work_directory_abs_path, branch);
-    let Some(value) = serde_json::to_string(snapshot).log_err() else {
+    let repository_path = context.repository_path(cx);
+    let key = storage_key(&repository_path, branch);
+    let failure = format!(
+        "could not save the open files of branch {branch} in {}",
+        repository_path.display()
+    );
+    let Some(value) = serde_json::to_string(snapshot)
+        .context(failure.clone())
+        .log_err()
+    else {
         return;
     };
     let store = KeyValueStore::global(cx);
-    db::write_and_log(cx, move || async move { store.write_kvp(key, value).await });
+    db::write_and_log(cx, move || async move {
+        store.write_kvp(key, value).await.context(failure)
+    });
 }
 
 fn load(context: &BranchContext, branch: &str, cx: &App) -> Option<BranchWorkspace> {
@@ -385,9 +372,7 @@ pub async fn branch_has_changed(
     let Some(pending) = pending else {
         return Ok(());
     };
-    // The mark stays until the watcher takes it when the scan reports the
-    // new head, which is after this restore; a checkout that did not move
-    // HEAD takes it in `run_step_async` instead.
+    // The mark stays until the watcher takes it when the scan reports the new head.
     restore_branch_workspace(context, &pending, branch, cx).await
 }
 
@@ -538,19 +523,27 @@ async fn is_removed(
     path: &Path,
     cx: &mut AsyncWindowContext,
 ) -> bool {
-    let Ok((is_open, fs)) = workspace.update_in(cx, |workspace, _, cx| {
-        let project = workspace.project().read(cx);
-        let is_open = workspace
-            .items(cx)
-            .any(|item| single_file_path(item.as_ref(), &project, cx).as_deref() == Some(path));
-        (is_open, workspace.app_state().fs.clone())
-    }) else {
+    let Some((is_open, fs)) = workspace
+        .update_in(cx, |workspace, _, cx| {
+            let project = workspace.project().read(cx);
+            let is_open = workspace
+                .items(cx)
+                .any(|item| single_file_path(item.as_ref(), &project, cx).as_deref() == Some(path));
+            (is_open, workspace.app_state().fs.clone())
+        })
+        .log_err()
+    else {
         return false;
     };
     if is_open {
         return false;
     }
-    !fs.path_exists(path)
+    // A path that can't be read is left to `open`, which reports why.
+    fs.metadata(path)
+        .await
+        .with_context(|| format!("could not look for {}", path.display()))
+        .log_err()
+        .is_some_and(|metadata| metadata.is_none())
 }
 
 async fn open(
