@@ -3,8 +3,13 @@
     expect(file_too_long, reason = "at most 2355 lines")
 )]
 mod listed_files;
+mod merge_notification;
 
 pub(super) use self::listed_files::{listed_files, untracked_files_message};
+pub(super) use self::merge_notification::{
+    resolve_unfinished_merge_action, unfinished_merge_conflict_params,
+    update_merge_conflict_params, user_merge_conflict_params,
+};
 
 use anyhow::Result;
 use collections::HashSet;
@@ -407,17 +412,7 @@ pub(super) fn resolve_unmerged_files(
 pub(super) fn resolve_unfinished_merge(
     context: BranchContext,
 ) -> impl Fn(&mut Window, &mut App) + 'static {
-    move |window, cx| {
-        context
-            .resolve_conflicts(
-                ConflictParams::for_unfinished_merge(),
-                ResolverBehavior::CommitMergeWhenFinishRequested,
-                ResolveMode::Initial,
-                window,
-                cx,
-            )
-            .detach();
-    }
+    resolve_unfinished_merge_action(context)
 }
 
 fn operation_name(operation: RepositoryOperation) -> &'static str {
@@ -850,7 +845,7 @@ fn stash_after_conflicts(stashed: bool, conflicts_resolved: bool) -> StashAfterC
     }
 }
 
-fn merge_restore_labels(reference: &str) -> RestoreLabels {
+pub(super) fn merge_restore_labels(reference: &str) -> RestoreLabels {
     RestoreLabels::new(MERGE_OPERATION_TITLE, reference.to_string())
 }
 
@@ -935,7 +930,7 @@ async fn resolve_merge_conflicts(
     Ok(resolution.await)
 }
 
-fn merged_notice(
+pub(super) fn merged_notice(
     context: &BranchContext,
     target: &RefTarget,
     current: &str,
@@ -976,7 +971,10 @@ fn merge_reference(context: &BranchContext, target: &RefTarget, cx: &App) -> Str
     }
 }
 
-async fn merge_is_unfinished(context: &BranchContext, cx: &mut AsyncWindowContext) -> Result<bool> {
+pub(super) async fn merge_is_unfinished(
+    context: &BranchContext,
+    cx: &mut AsyncWindowContext,
+) -> Result<bool> {
     Ok(operation_in_progress(context, cx).await? == Some(RepositoryOperation::Merge))
 }
 
@@ -1051,7 +1049,13 @@ async fn merge_flow(
             }
             MergeOutcome::Conflicted { .. } => {
                 keep_stash_for_operation(context, stash, cx).await;
-                let params = ConflictParams::for_user_merge(&reference);
+                let params = user_merge_conflict_params(
+                    context,
+                    reference.clone(),
+                    target.clone(),
+                    current.clone(),
+                    protected_branches.clone(),
+                );
                 let resolution = resolve_merge_conflicts(
                     context,
                     params,
@@ -1320,7 +1324,7 @@ async fn resolve_update_blockers(
     if unfinished_operation(context, cx).await == Some(RepositoryOperation::Merge) {
         let resolution = resolve_merge_conflicts(
             context,
-            ConflictParams::for_unfinished_merge(),
+            unfinished_merge_conflict_params(context),
             ResolverBehavior::CommitMergeWhenFinishRequested,
             cx,
         )
@@ -1516,7 +1520,12 @@ async fn merge_update(
             }
             MergeOutcome::Conflicted { .. } => {
                 keep_stash_for_operation(context, stash, cx).await;
-                let params = ConflictParams::for_update_by_merge();
+                let params = update_merge_conflict_params(
+                    context,
+                    request.branch.clone(),
+                    request.upstream.clone(),
+                    progress.clone(),
+                );
                 let resolution = resolve_merge_conflicts(
                     context,
                     params,

@@ -30,6 +30,10 @@ use super::{BranchContext, checkout, integrate, manage};
 use crate::branch_refs::RefTarget;
 use crate::branches_popup::ref_menu::{MenuAction, run_menu_action};
 use crate::merge_tool::conflicts_dialog::test_driver::{OpenConflictsDialog, find_open_dialog};
+use crate::merge_tool::dialog_window::DialogWindowShell;
+use crate::merge_tool::merge_viewer::MergeViewer;
+use crate::merge_tool::merge_viewer::actions::{ApplyNonConflictingAll, ResolveUsingLeft};
+use crate::merge_tool::merge_window::MergeWindow;
 
 const BASE: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
 const FIRST_LINE_CHANGED: &str = "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\n";

@@ -354,7 +354,16 @@ pub fn restore_local_changes(
                 // Git keeps the stash, but its changes are in the working tree now: a later Abort
                 // or Continue must not apply them again.
                 cx.update(|_, cx| forget_operation_stash(&context.repository, cx))?;
-                resolve_restore_conflicts(&context, &labels, cx).await
+                let resolved = resolve_restore_conflicts(&context, &labels, cx).await?;
+                if resolved {
+                    let drop = cx.update(|_, cx| {
+                        context
+                            .repository
+                            .update(cx, |repository, cx| repository.stash_drop(Some(oid), cx))
+                    })?;
+                    drop.await?;
+                }
+                Ok(())
             }
             Err(error) => Err(error),
         }
@@ -402,7 +411,7 @@ async fn resolve_restore_conflicts(
     context: &BranchContext,
     labels: &RestoreLabels,
     cx: &mut AsyncWindowContext,
-) -> Result<()> {
+) -> Result<bool> {
     let resolution = cx.update(|window, app| {
         context.resolve_conflicts(
             ConflictParams::for_smart_restore(
@@ -417,8 +426,7 @@ async fn resolve_restore_conflicts(
             app,
         )
     })?;
-    resolution.await;
-    Ok(())
+    Ok(resolution.await.all_resolved)
 }
 
 fn stash_index_does_not_apply(error: &anyhow::Error) -> bool {
