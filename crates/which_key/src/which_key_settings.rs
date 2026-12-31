@@ -7,13 +7,13 @@ pub struct WhichKeySettings {
 }
 
 impl Settings for WhichKeySettings {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &SettingsContent) -> Self {
-        let which_key: &WhichKeySettingsContent = content.which_key.as_ref().unwrap();
+        let which_key: &WhichKeySettingsContent =
+            content.which_key.as_ref().expect("set in default.json");
 
         Self {
-            enabled: which_key.enabled.unwrap(),
-            delay_ms: which_key.delay_ms.unwrap(),
+            enabled: which_key.enabled.expect("set in default.json"),
+            delay_ms: which_key.delay_ms.expect("set in default.json"),
         }
     }
 }

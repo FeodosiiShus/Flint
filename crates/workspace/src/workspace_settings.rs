@@ -168,7 +168,6 @@ pub struct TabBarSettings {
 }
 
 impl Settings for WorkspaceSettings {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let workspace = &content.workspace;
         Self {
@@ -176,53 +175,85 @@ impl Settings for WorkspaceSettings {
                 inactive_opacity: Some(
                     workspace
                         .active_pane_modifiers
-                        .unwrap()
+                        .expect("set in default.json")
                         .inactive_opacity
-                        .unwrap(),
+                        .expect("set in default.json"),
                 ),
             },
-            bottom_dock_layout: workspace.bottom_dock_layout.unwrap(),
-            pane_split_direction_horizontal: workspace.pane_split_direction_horizontal.unwrap(),
-            pane_split_direction_vertical: workspace.pane_split_direction_vertical.unwrap(),
-            centered_layout: workspace.centered_layout.unwrap(),
-            confirm_quit: workspace.confirm_quit.unwrap(),
-            autosave: workspace.autosave.unwrap(),
+            bottom_dock_layout: workspace.bottom_dock_layout.expect("set in default.json"),
+            pane_split_direction_horizontal: workspace
+                .pane_split_direction_horizontal
+                .expect("set in default.json"),
+            pane_split_direction_vertical: workspace
+                .pane_split_direction_vertical
+                .expect("set in default.json"),
+            centered_layout: workspace.centered_layout.expect("set in default.json"),
+            confirm_quit: workspace.confirm_quit.expect("set in default.json"),
+            autosave: workspace.autosave.expect("set in default.json"),
             autosave_when_idle: autosave_when_idle_delay(workspace.autosave_when_idle.as_ref()),
-            restore_on_startup: workspace.restore_on_startup.unwrap(),
-            cli_default_open_behavior: workspace.cli_default_open_behavior.unwrap(),
-            default_open_behavior: workspace.default_open_behavior.unwrap(),
-            restore_on_file_reopen: workspace.restore_on_file_reopen.unwrap(),
-            reveal_if_open: workspace.reveal_if_open.unwrap(),
-            drop_target_size: workspace.drop_target_size.unwrap(),
-            use_system_path_prompts: workspace.use_system_path_prompts.unwrap(),
-            use_system_prompts: workspace.use_system_prompts.unwrap(),
-            agents_window_notifications: workspace.agents_window_notifications.unwrap(),
-            agents_window_predictive_typing: workspace.agents_window_predictive_typing.unwrap(),
-            agents_window_link_preview: workspace.agents_window_link_preview.unwrap(),
-            accessible_mode: workspace.accessible_mode.unwrap(),
+            restore_on_startup: workspace.restore_on_startup.expect("set in default.json"),
+            cli_default_open_behavior: workspace
+                .cli_default_open_behavior
+                .expect("set in default.json"),
+            default_open_behavior: workspace
+                .default_open_behavior
+                .expect("set in default.json"),
+            restore_on_file_reopen: workspace
+                .restore_on_file_reopen
+                .expect("set in default.json"),
+            reveal_if_open: workspace.reveal_if_open.expect("set in default.json"),
+            drop_target_size: workspace.drop_target_size.expect("set in default.json"),
+            use_system_path_prompts: workspace
+                .use_system_path_prompts
+                .expect("set in default.json"),
+            use_system_prompts: workspace.use_system_prompts.expect("set in default.json"),
+            agents_window_notifications: workspace
+                .agents_window_notifications
+                .expect("set in default.json"),
+            agents_window_predictive_typing: workspace
+                .agents_window_predictive_typing
+                .expect("set in default.json"),
+            agents_window_link_preview: workspace
+                .agents_window_link_preview
+                .expect("set in default.json"),
+            accessible_mode: workspace.accessible_mode.expect("set in default.json"),
             command_aliases: workspace.command_aliases.clone(),
             max_tabs: workspace.max_tabs,
-            when_closing_with_no_tabs: workspace.when_closing_with_no_tabs.unwrap(),
-            on_new_window: workspace.on_new_window.unwrap(),
-            on_last_window_closed: workspace.on_last_window_closed.unwrap(),
-            text_rendering_mode: workspace.text_rendering_mode.unwrap(),
-            close_on_file_delete: workspace.close_on_file_delete.unwrap(),
-            close_panel_on_toggle: workspace.close_panel_on_toggle.unwrap(),
-            window_title_format: workspace.window_title_format.clone().unwrap(),
-            window_title_separator: workspace.window_title_separator.clone().unwrap(),
-            use_system_window_tabs: workspace.use_system_window_tabs.unwrap(),
-            fullscreen_mode: workspace.fullscreen_mode.unwrap(),
-            window_decorations: workspace.window_decorations.unwrap(),
+            when_closing_with_no_tabs: workspace
+                .when_closing_with_no_tabs
+                .expect("set in default.json"),
+            on_new_window: workspace.on_new_window.expect("set in default.json"),
+            on_last_window_closed: workspace
+                .on_last_window_closed
+                .expect("set in default.json"),
+            text_rendering_mode: workspace.text_rendering_mode.expect("set in default.json"),
+            close_on_file_delete: workspace.close_on_file_delete.expect("set in default.json"),
+            close_panel_on_toggle: workspace
+                .close_panel_on_toggle
+                .expect("set in default.json"),
+            window_title_format: workspace
+                .window_title_format
+                .clone()
+                .expect("set in default.json"),
+            window_title_separator: workspace
+                .window_title_separator
+                .clone()
+                .expect("set in default.json"),
+            use_system_window_tabs: workspace
+                .use_system_window_tabs
+                .expect("set in default.json"),
+            fullscreen_mode: workspace.fullscreen_mode.expect("set in default.json"),
+            window_decorations: workspace.window_decorations.expect("set in default.json"),
             focus_follows_mouse: FocusFollowsMouse {
                 enabled: workspace
                     .focus_follows_mouse
-                    .unwrap()
+                    .expect("set in default.json")
                     .enabled
                     .unwrap_or(false),
                 debounce: Duration::from_millis(
                     workspace
                         .focus_follows_mouse
-                        .unwrap()
+                        .expect("set in default.json")
                         .debounce_ms
                         .unwrap_or(250),
                 ),
@@ -272,14 +303,17 @@ pub fn observe_accessible_mode(
 }
 
 impl Settings for TabBarSettings {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
-        let tab_bar = content.tab_bar.clone().unwrap();
+        let tab_bar = content.tab_bar.clone().expect("set in default.json");
         TabBarSettings {
-            show: tab_bar.show.unwrap(),
-            show_nav_history_buttons: tab_bar.show_nav_history_buttons.unwrap(),
-            show_tab_bar_buttons: tab_bar.show_tab_bar_buttons.unwrap(),
-            show_pinned_tabs_in_separate_row: tab_bar.show_pinned_tabs_in_separate_row.unwrap(),
+            show: tab_bar.show.expect("set in default.json"),
+            show_nav_history_buttons: tab_bar
+                .show_nav_history_buttons
+                .expect("set in default.json"),
+            show_tab_bar_buttons: tab_bar.show_tab_bar_buttons.expect("set in default.json"),
+            show_pinned_tabs_in_separate_row: tab_bar
+                .show_pinned_tabs_in_separate_row
+                .expect("set in default.json"),
             show_hidden_tabs_button: tab_bar.show_hidden_tabs_button.unwrap_or(true),
         }
     }

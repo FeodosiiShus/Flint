@@ -34,19 +34,20 @@ pub struct DebuggerSettings {
 }
 
 impl Settings for DebuggerSettings {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &SettingsContent) -> Self {
-        let content = content.debugger.clone().unwrap();
+        let content = content.debugger.clone().expect("set in default.json");
         Self {
             stepping_granularity: dap_granularity_from_settings(
-                content.stepping_granularity.unwrap(),
+                content.stepping_granularity.expect("set in default.json"),
             ),
-            save_breakpoints: content.save_breakpoints.unwrap(),
-            button: content.button.unwrap(),
-            timeout: content.timeout.unwrap(),
-            log_dap_communications: content.log_dap_communications.unwrap(),
-            format_dap_log_messages: content.format_dap_log_messages.unwrap(),
-            dock: content.dock.unwrap(),
+            save_breakpoints: content.save_breakpoints.expect("set in default.json"),
+            button: content.button.expect("set in default.json"),
+            timeout: content.timeout.expect("set in default.json"),
+            log_dap_communications: content.log_dap_communications.expect("set in default.json"),
+            format_dap_log_messages: content
+                .format_dap_log_messages
+                .expect("set in default.json"),
+            dock: content.dock.expect("set in default.json"),
         }
     }
 }

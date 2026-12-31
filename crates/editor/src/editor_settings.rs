@@ -169,128 +169,161 @@ pub struct SearchSettings {
 }
 
 impl Settings for EditorSettings {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let editor = content.editor.clone();
-        let cursor_animation = editor.cursor_animation.unwrap();
-        let scrollbar = editor.scrollbar.unwrap();
-        let gutter = editor.gutter.unwrap();
-        let axes = scrollbar.axes.unwrap();
-        let toolbar = editor.toolbar.unwrap();
-        let search = editor.search.unwrap();
-        let drag_and_drop_selection = editor.drag_and_drop_selection.unwrap();
-        let sticky_scroll = editor.sticky_scroll.unwrap();
-        let file_diff = content.git.as_ref().unwrap().file_diff.unwrap();
+        let cursor_animation = editor.cursor_animation.expect("set in default.json");
+        let gutter = editor.gutter.expect("set in default.json");
+        let toolbar = editor.toolbar.expect("set in default.json");
+        let search = editor.search.expect("set in default.json");
+        let drag_and_drop_selection = editor.drag_and_drop_selection.expect("set in default.json");
+        let sticky_scroll = editor.sticky_scroll.expect("set in default.json");
+        let git = content.git.as_ref().expect("set in default.json");
+        let file_diff = git.file_diff.expect("set in default.json");
         Self {
-            cursor_blink: editor.cursor_blink.unwrap(),
+            cursor_blink: editor.cursor_blink.expect("set in default.json"),
             cursor_shape: editor.cursor_shape.map(Into::into),
             cursor_animation: CursorAnimationSettings {
-                enabled: cursor_animation.enabled.unwrap(),
+                enabled: cursor_animation.enabled.expect("set in default.json"),
             },
-            current_line_highlight: editor.current_line_highlight.unwrap(),
-            selection_highlight: editor.selection_highlight.unwrap(),
-            rounded_selection: editor.rounded_selection.unwrap(),
-            lsp_highlight_debounce: editor.lsp_highlight_debounce.unwrap(),
-            hover_popover_enabled: editor.hover_popover_enabled.unwrap(),
-            hover_popover_delay: editor.hover_popover_delay.unwrap(),
-            hover_popover_sticky: editor.hover_popover_sticky.unwrap(),
-            hover_popover_hiding_delay: editor.hover_popover_hiding_delay.unwrap(),
+            current_line_highlight: editor.current_line_highlight.expect("set in default.json"),
+            selection_highlight: editor.selection_highlight.expect("set in default.json"),
+            rounded_selection: editor.rounded_selection.expect("set in default.json"),
+            lsp_highlight_debounce: editor.lsp_highlight_debounce.expect("set in default.json"),
+            hover_popover_enabled: editor.hover_popover_enabled.expect("set in default.json"),
+            hover_popover_delay: editor.hover_popover_delay.expect("set in default.json"),
+            hover_popover_sticky: editor.hover_popover_sticky.expect("set in default.json"),
+            hover_popover_hiding_delay: editor
+                .hover_popover_hiding_delay
+                .expect("set in default.json"),
             toolbar: Toolbar {
-                breadcrumbs: toolbar.breadcrumbs.unwrap(),
-                quick_actions: toolbar.quick_actions.unwrap(),
-                selections_menu: toolbar.selections_menu.unwrap(),
-                code_actions: toolbar.code_actions.unwrap(),
+                breadcrumbs: toolbar.breadcrumbs.expect("set in default.json"),
+                quick_actions: toolbar.quick_actions.expect("set in default.json"),
+                selections_menu: toolbar.selections_menu.expect("set in default.json"),
+                code_actions: toolbar.code_actions.expect("set in default.json"),
                 breadcrumbs_placement: toolbar.breadcrumbs_placement.unwrap_or_default(),
                 breadcrumbs_file_path: toolbar.breadcrumbs_file_path.unwrap_or(false),
             },
-            scrollbar: Scrollbar {
-                show: scrollbar.show.map(ui_scrollbar_settings_from_raw).unwrap(),
-                git_diff: scrollbar.git_diff.unwrap()
-                    && content
-                        .git
-                        .as_ref()
-                        .unwrap()
-                        .enabled
-                        .unwrap()
-                        .is_git_diff_enabled(),
-                selected_text: scrollbar.selected_text.unwrap(),
-                selected_symbol: scrollbar.selected_symbol.unwrap(),
-                search_results: scrollbar.search_results.unwrap(),
-                diagnostics: scrollbar.diagnostics.unwrap(),
-                cursors: scrollbar.cursors.unwrap(),
-                axes: ScrollbarAxes {
-                    horizontal: axes.horizontal.unwrap(),
-                    vertical: axes.vertical.unwrap(),
-                },
-                rounded_thumb: scrollbar.rounded_thumb.unwrap_or(true),
-            },
+            scrollbar: scrollbar_from_settings(
+                editor.scrollbar.expect("set in default.json"),
+                git.enabled
+                    .expect("set in default.json")
+                    .is_git_diff_enabled(),
+            ),
             gutter: Gutter {
-                min_line_number_digits: gutter.min_line_number_digits.unwrap(),
-                line_numbers: gutter.line_numbers.unwrap(),
-                bookmarks: gutter.bookmarks.unwrap(),
-                breakpoints: gutter.breakpoints.unwrap(),
-                folds: gutter.folds.unwrap(),
-                git_gutter_width: gutter.git_gutter_width.unwrap(),
+                min_line_number_digits: gutter.min_line_number_digits.expect("set in default.json"),
+                line_numbers: gutter.line_numbers.expect("set in default.json"),
+                bookmarks: gutter.bookmarks.expect("set in default.json"),
+                breakpoints: gutter.breakpoints.expect("set in default.json"),
+                folds: gutter.folds.expect("set in default.json"),
+                git_gutter_width: gutter.git_gutter_width.expect("set in default.json"),
             },
-            scroll_beyond_last_line: editor.scroll_beyond_last_line.unwrap(),
-            vertical_scroll_margin: editor.vertical_scroll_margin.unwrap() as f64,
-            autoscroll_on_clicks: editor.autoscroll_on_clicks.unwrap(),
-            horizontal_scroll_margin: editor.horizontal_scroll_margin.unwrap(),
-            scroll_sensitivity: editor.scroll_sensitivity.unwrap(),
-            mouse_wheel_zoom: editor.mouse_wheel_zoom.unwrap(),
-            fast_scroll_sensitivity: editor.fast_scroll_sensitivity.unwrap(),
+            scroll_beyond_last_line: editor.scroll_beyond_last_line.expect("set in default.json"),
+            vertical_scroll_margin: editor.vertical_scroll_margin.expect("set in default.json")
+                as f64,
+            autoscroll_on_clicks: editor.autoscroll_on_clicks.expect("set in default.json"),
+            horizontal_scroll_margin: editor
+                .horizontal_scroll_margin
+                .expect("set in default.json"),
+            scroll_sensitivity: editor.scroll_sensitivity.expect("set in default.json"),
+            mouse_wheel_zoom: editor.mouse_wheel_zoom.expect("set in default.json"),
+            fast_scroll_sensitivity: editor.fast_scroll_sensitivity.expect("set in default.json"),
             sticky_scroll: StickyScroll {
-                enabled: sticky_scroll.enabled.unwrap(),
+                enabled: sticky_scroll.enabled.expect("set in default.json"),
             },
-            relative_line_numbers: editor.relative_line_numbers.unwrap(),
-            seed_search_query_from_cursor: editor.seed_search_query_from_cursor.unwrap(),
-            use_smartcase_search: editor.use_smartcase_search.unwrap(),
-            multi_cursor_modifier: editor.multi_cursor_modifier.unwrap(),
-            redact_private_values: editor.redact_private_values.unwrap(),
-            keep_file_history: content.keep_file_history.unwrap(),
-            expand_excerpt_lines: editor.expand_excerpt_lines.unwrap(),
-            excerpt_context_lines: editor.excerpt_context_lines.unwrap(),
-            middle_click_paste: editor.middle_click_paste.unwrap(),
-            double_click_in_multibuffer: editor.double_click_in_multibuffer.unwrap(),
-            search_wrap: editor.search_wrap.unwrap(),
+            relative_line_numbers: editor.relative_line_numbers.expect("set in default.json"),
+            seed_search_query_from_cursor: editor
+                .seed_search_query_from_cursor
+                .expect("set in default.json"),
+            use_smartcase_search: editor.use_smartcase_search.expect("set in default.json"),
+            multi_cursor_modifier: editor.multi_cursor_modifier.expect("set in default.json"),
+            redact_private_values: editor.redact_private_values.expect("set in default.json"),
+            keep_file_history: content.keep_file_history.expect("set in default.json"),
+            expand_excerpt_lines: editor.expand_excerpt_lines.expect("set in default.json"),
+            excerpt_context_lines: editor.excerpt_context_lines.expect("set in default.json"),
+            middle_click_paste: editor.middle_click_paste.expect("set in default.json"),
+            double_click_in_multibuffer: editor
+                .double_click_in_multibuffer
+                .expect("set in default.json"),
+            search_wrap: editor.search_wrap.expect("set in default.json"),
             search: SearchSettings {
-                whole_word: search.whole_word.unwrap(),
-                case_sensitive: search.case_sensitive.unwrap(),
-                include_ignored: search.include_ignored.unwrap(),
-                regex: search.regex.unwrap(),
-                center_on_match: search.center_on_match.unwrap(),
-                search_on_type: search.search_on_type.unwrap(),
+                whole_word: search.whole_word.expect("set in default.json"),
+                case_sensitive: search.case_sensitive.expect("set in default.json"),
+                include_ignored: search.include_ignored.expect("set in default.json"),
+                regex: search.regex.expect("set in default.json"),
+                center_on_match: search.center_on_match.expect("set in default.json"),
+                search_on_type: search.search_on_type.expect("set in default.json"),
             },
-            auto_signature_help: editor.auto_signature_help.unwrap(),
-            language_detection: editor.language_detection.unwrap(),
-            show_signature_help_after_edits: editor.show_signature_help_after_edits.unwrap(),
+            auto_signature_help: editor.auto_signature_help.expect("set in default.json"),
+            language_detection: editor.language_detection.expect("set in default.json"),
+            show_signature_help_after_edits: editor
+                .show_signature_help_after_edits
+                .expect("set in default.json"),
             show_inspection_widget: editor.show_inspection_widget.unwrap_or(true),
-            go_to_definition_fallback: editor.go_to_definition_fallback.unwrap(),
-            go_to_definition_scroll_strategy: editor.go_to_definition_scroll_strategy.unwrap(),
-            lsp_results_location: editor.lsp_results_location.unwrap(),
-            snippet_sort_order: editor.snippet_sort_order.unwrap(),
+            go_to_definition_fallback: editor
+                .go_to_definition_fallback
+                .expect("set in default.json"),
+            go_to_definition_scroll_strategy: editor
+                .go_to_definition_scroll_strategy
+                .expect("set in default.json"),
+            lsp_results_location: editor.lsp_results_location.expect("set in default.json"),
+            snippet_sort_order: editor.snippet_sort_order.expect("set in default.json"),
             diagnostics_max_severity: editor.diagnostics_max_severity.map(Into::into),
-            inline_code_actions: editor.inline_code_actions.unwrap(),
+            inline_code_actions: editor.inline_code_actions.expect("set in default.json"),
             drag_and_drop_selection: DragAndDropSelection {
-                enabled: drag_and_drop_selection.enabled.unwrap(),
-                delay: drag_and_drop_selection.delay.unwrap(),
+                enabled: drag_and_drop_selection
+                    .enabled
+                    .expect("set in default.json"),
+                delay: drag_and_drop_selection.delay.expect("set in default.json"),
             },
-            code_lens: editor.code_lens.unwrap(),
-            lsp_document_colors: editor.lsp_document_colors.unwrap(),
-            lsp_document_links: editor.lsp_document_links.unwrap(),
-            minimum_contrast_for_highlights: editor.minimum_contrast_for_highlights.unwrap().0,
+            code_lens: editor.code_lens.expect("set in default.json"),
+            lsp_document_colors: editor.lsp_document_colors.expect("set in default.json"),
+            lsp_document_links: editor.lsp_document_links.expect("set in default.json"),
+            minimum_contrast_for_highlights: editor
+                .minimum_contrast_for_highlights
+                .expect("set in default.json")
+                .0,
             completion_menu_scrollbar: editor
                 .completion_menu_scrollbar
                 .map(ui_scrollbar_settings_from_raw)
-                .unwrap(),
-            completion_detail_alignment: editor.completion_detail_alignment.unwrap(),
-            completion_menu_item_kind: editor.completion_menu_item_kind.unwrap(),
-            diff_view_style: editor.diff_view_style.unwrap(),
-            minimum_split_diff_width: editor.minimum_split_diff_width.unwrap(),
+                .expect("set in default.json"),
+            completion_detail_alignment: editor
+                .completion_detail_alignment
+                .expect("set in default.json"),
+            completion_menu_item_kind: editor
+                .completion_menu_item_kind
+                .expect("set in default.json"),
+            diff_view_style: editor.diff_view_style.expect("set in default.json"),
+            minimum_split_diff_width: editor
+                .minimum_split_diff_width
+                .expect("set in default.json"),
             file_diff: FileDiffSettings {
-                show_full_file: file_diff.show_full_file.unwrap(),
+                show_full_file: file_diff.show_full_file.expect("set in default.json"),
             },
         }
+    }
+}
+
+fn scrollbar_from_settings(
+    scrollbar: settings::ScrollbarContent,
+    git_diff_enabled: bool,
+) -> Scrollbar {
+    let axes = scrollbar.axes.expect("set in default.json");
+    Scrollbar {
+        show: scrollbar
+            .show
+            .map(ui_scrollbar_settings_from_raw)
+            .expect("set in default.json"),
+        git_diff: scrollbar.git_diff.expect("set in default.json") && git_diff_enabled,
+        selected_text: scrollbar.selected_text.expect("set in default.json"),
+        selected_symbol: scrollbar.selected_symbol.expect("set in default.json"),
+        search_results: scrollbar.search_results.expect("set in default.json"),
+        diagnostics: scrollbar.diagnostics.expect("set in default.json"),
+        cursors: scrollbar.cursors.expect("set in default.json"),
+        axes: ScrollbarAxes {
+            horizontal: axes.horizontal.expect("set in default.json"),
+            vertical: axes.vertical.expect("set in default.json"),
+        },
+        rounded_thumb: scrollbar.rounded_thumb.unwrap_or(true),
     }
 }
 

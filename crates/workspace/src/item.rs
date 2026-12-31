@@ -2,8 +2,10 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1951 lines")
 )]
+mod item_settings;
 mod save_options;
 mod tab_content;
+pub use item_settings::{ItemSettings, PreviewTabsSettings};
 pub use save_options::SaveOptions;
 pub use tab_content::TabContentParams;
 
@@ -39,75 +41,6 @@ use std::{
 };
 use ui::{ActivityIndicatorKind, Icon, IntoElement, Label, LabelCommon};
 use util::ResultExt;
-
-#[derive(RegisterSetting)]
-pub struct ItemSettings {
-    pub git_status: bool,
-    pub close_position: ClosePosition,
-    pub activate_on_close: ActivateOnClose,
-    pub file_icons: bool,
-    pub file_colors: bool,
-    pub show_diagnostics: ShowDiagnostics,
-    pub show_close_button: ShowCloseButton,
-}
-
-#[derive(RegisterSetting)]
-pub struct PreviewTabsSettings {
-    pub enabled: bool,
-    pub enable_preview_from_project_panel: bool,
-    pub enable_preview_from_file_finder: bool,
-    pub enable_preview_from_multibuffer: bool,
-    pub enable_preview_multibuffer_from_code_navigation: bool,
-    pub enable_preview_file_from_code_navigation: bool,
-    pub enable_keep_preview_on_code_navigation: bool,
-}
-
-impl Settings for ItemSettings {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    fn from_settings(content: &settings::SettingsContent) -> Self {
-        let tabs = content.tabs.as_ref().unwrap();
-        Self {
-            git_status: tabs.git_status.unwrap()
-                && content
-                    .git
-                    .as_ref()
-                    .unwrap()
-                    .enabled
-                    .unwrap()
-                    .is_git_status_enabled(),
-            close_position: tabs.close_position.unwrap(),
-            activate_on_close: tabs.activate_on_close.unwrap(),
-            file_icons: tabs.file_icons.unwrap(),
-            file_colors: tabs.file_colors.unwrap(),
-            show_diagnostics: tabs.show_diagnostics.unwrap(),
-            show_close_button: tabs.show_close_button.unwrap(),
-        }
-    }
-}
-
-impl Settings for PreviewTabsSettings {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    fn from_settings(content: &settings::SettingsContent) -> Self {
-        let preview_tabs = content.preview_tabs.as_ref().unwrap();
-        Self {
-            enabled: preview_tabs.enabled.unwrap(),
-            enable_preview_from_project_panel: preview_tabs
-                .enable_preview_from_project_panel
-                .unwrap(),
-            enable_preview_from_file_finder: preview_tabs.enable_preview_from_file_finder.unwrap(),
-            enable_preview_from_multibuffer: preview_tabs.enable_preview_from_multibuffer.unwrap(),
-            enable_preview_multibuffer_from_code_navigation: preview_tabs
-                .enable_preview_multibuffer_from_code_navigation
-                .unwrap(),
-            enable_preview_file_from_code_navigation: preview_tabs
-                .enable_preview_file_from_code_navigation
-                .unwrap(),
-            enable_keep_preview_on_code_navigation: preview_tabs
-                .enable_keep_preview_on_code_navigation
-                .unwrap(),
-        }
-    }
-}
 
 #[derive(Clone, Copy, Eq, PartialEq, Hash, Debug)]
 pub enum ItemEvent {

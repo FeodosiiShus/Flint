@@ -20,23 +20,32 @@ pub struct GitPanelSettings {
 }
 
 impl Settings for GitPanelSettings {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
-        let git_panel = content.git_panel.clone().unwrap();
+        let git_panel = content.git_panel.clone().expect("set in default.json");
         Self {
-            button: git_panel.button.unwrap(),
-            dock: git_panel.dock.unwrap().into(),
-            default_width: git_panel.default_width.unwrap().into_gpui(),
-            default_height: git_panel.default_height.unwrap().into_gpui(),
-            status_style: git_panel.status_style.unwrap(),
-            fallback_branch_name: git_panel.fallback_branch_name.unwrap(),
-            sort_by: git_panel.sort_by.unwrap(),
-            group_by: git_panel.group_by.unwrap(),
-            collapse_untracked_diff: git_panel.collapse_untracked_diff.unwrap(),
-            tree_view: git_panel.tree_view.unwrap(),
-            show_count_badge: git_panel.show_count_badge.unwrap(),
-            starts_open: git_panel.starts_open.unwrap(),
-            commit_title_max_length: git_panel.commit_title_max_length.unwrap(),
+            button: git_panel.button.expect("set in default.json"),
+            dock: git_panel.dock.expect("set in default.json").into(),
+            default_width: git_panel
+                .default_width
+                .expect("set in default.json")
+                .into_gpui(),
+            default_height: git_panel
+                .default_height
+                .expect("set in default.json")
+                .into_gpui(),
+            status_style: git_panel.status_style.expect("set in default.json"),
+            fallback_branch_name: git_panel.fallback_branch_name.expect("set in default.json"),
+            sort_by: git_panel.sort_by.expect("set in default.json"),
+            group_by: git_panel.group_by.expect("set in default.json"),
+            collapse_untracked_diff: git_panel
+                .collapse_untracked_diff
+                .expect("set in default.json"),
+            tree_view: git_panel.tree_view.expect("set in default.json"),
+            show_count_badge: git_panel.show_count_badge.expect("set in default.json"),
+            starts_open: git_panel.starts_open.expect("set in default.json"),
+            commit_title_max_length: git_panel
+                .commit_title_max_length
+                .expect("set in default.json"),
         }
     }
 }
