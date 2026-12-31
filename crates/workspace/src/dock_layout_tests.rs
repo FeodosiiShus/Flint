@@ -270,3 +270,237 @@ async fn the_resize_handle_is_accented_only_while_hovered_or_dragged(cx: &mut Te
         cx
     ));
 }
+
+#[gpui::test]
+async fn a_low_window_shrinks_the_bottom_tool_window_and_gives_it_back_its_height(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, cx) = workspace_window(cx).await;
+    let panel = add_test_panel(&workspace, DockPosition::Bottom, 100, cx);
+    let dock = workspace.read_with(cx, |workspace, _| workspace.bottom_dock().clone());
+    dock.update_in(cx, |dock, window, cx| {
+        dock.activate_panel(0, window, cx);
+        dock.set_open(true, window, cx);
+    });
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.resize_bottom_dock(px(300.), window, cx);
+    });
+    cx.run_until_parked();
+    let chosen_height = bounds_of("tool_window_bottom", cx).size.height;
+    assert!(chosen_height > px(80.), "{chosen_height:?}");
+
+    for window_height in [380., 240.] {
+        cx.simulate_resize(gpui::size(px(900.), px(window_height)));
+        cx.run_until_parked();
+        let center = bounds_of("center_island", cx);
+        let bottom = bounds_of("tool_window_bottom", cx);
+        assert!(
+            center.size.height >= px(80.),
+            "the editor keeps its tabs and some lines at a window height of \
+             {window_height}: the editor is {center:?}, the tool window {bottom:?}"
+        );
+    }
+
+    cx.simulate_resize(gpui::size(px(1100.), px(760.)));
+    cx.run_until_parked();
+    assert_eq!(
+        bounds_of("tool_window_bottom", cx).size.height,
+        chosen_height,
+        "the chosen height comes back when there is room again"
+    );
+    workspace.read_with(cx, |workspace, cx| {
+        let dock = workspace.bottom_dock().read(cx);
+        assert_eq!(
+            dock.stored_panel_size_state(&panel)
+                .and_then(|state| state.size),
+            Some(px(300.)),
+            "the smaller size in the low window must not overwrite the chosen height"
+        );
+    });
+}
+
+#[gpui::test]
+async fn a_bottom_tool_window_keeps_its_chosen_height_after_a_restart_in_a_low_window(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    let project = Project::test(fs, [], cx).await;
+
+    let (database_id, chosen_height) = {
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        workspace.update(cx, |workspace, _| workspace.set_random_database_id());
+        let database_id = workspace
+            .read_with(cx, |workspace, _| workspace.database_id())
+            .expect("the workspace has a database id");
+        add_test_panel(&workspace, DockPosition::Bottom, 100, cx);
+        let dock = workspace.read_with(cx, |workspace, _| workspace.bottom_dock().clone());
+        dock.update_in(cx, |dock, window, cx| {
+            dock.activate_panel(0, window, cx);
+            dock.set_open(true, window, cx);
+        });
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.resize_bottom_dock(px(300.), window, cx);
+        });
+        cx.run_until_parked();
+        let chosen_height = bounds_of("tool_window_bottom", cx).size.height;
+        assert!(chosen_height > px(80.), "{chosen_height:?}");
+        (database_id, chosen_height)
+    };
+
+    let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+    workspace.update(cx, |workspace, _| workspace.set_database_id(database_id));
+    let panel = add_test_panel(&workspace, DockPosition::Bottom, 100, cx);
+    let dock = workspace.read_with(cx, |workspace, _| workspace.bottom_dock().clone());
+    dock.update_in(cx, |dock, window, cx| {
+        dock.activate_panel(0, window, cx);
+        dock.set_open(true, window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_resize(gpui::size(px(360.), px(240.)));
+    cx.run_until_parked();
+
+    let center_height = cx
+        .debug_bounds("center_island")
+        .map(|bounds| bounds.size.height)
+        .unwrap_or(px(0.));
+    assert!(
+        center_height >= px(80.),
+        "the editor keeps its tabs and some lines after a restart in the smallest window: \
+         its height is {center_height:?}"
+    );
+
+    cx.simulate_resize(gpui::size(px(1100.), px(760.)));
+    cx.run_until_parked();
+    assert_eq!(
+        bounds_of("tool_window_bottom", cx).size.height,
+        chosen_height,
+        "the chosen height survives a restart in between"
+    );
+    workspace.read_with(cx, |workspace, cx| {
+        let dock = workspace.bottom_dock().read(cx);
+        assert_eq!(
+            dock.stored_panel_size_state(&panel)
+                .and_then(|state| state.size),
+            Some(px(300.))
+        );
+    });
+}
+
+#[gpui::test]
+async fn dragging_the_bottom_edge_to_the_top_keeps_the_editor_and_a_usable_tool_window(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, cx) = workspace_window(cx).await;
+    add_test_panel(&workspace, DockPosition::Bottom, 100, cx);
+    let dock = workspace.read_with(cx, |workspace, _| workspace.bottom_dock().clone());
+    dock.update_in(cx, |dock, window, cx| {
+        dock.activate_panel(0, window, cx);
+        dock.set_open(true, window, cx);
+    });
+    cx.run_until_parked();
+
+    let handle = bounds_of("dock_resize_handle_bottom", cx).center();
+    let target = point(handle.x, px(0.));
+    start_drag(handle, target, cx);
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+
+    let center_height = cx
+        .debug_bounds("center_island")
+        .map(|bounds| bounds.size.height)
+        .unwrap_or(px(0.));
+    assert!(
+        center_height >= px(80.),
+        "the editor tabs and some lines stay visible when the bottom edge is dragged to \
+         the top: the editor is {center_height:?} high"
+    );
+    let bottom = bounds_of("tool_window_bottom", cx);
+    assert!(
+        bottom.size.height > ui::TAB_ROW_HEIGHT,
+        "the tool window stays usable, more than its tab row: {bottom:?}"
+    );
+}
+
+#[gpui::test]
+async fn dragging_the_sidebar_edges_to_the_window_edges_keeps_them_usable(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace_window(cx).await;
+    add_test_panel(&workspace, DockPosition::Left, 100, cx);
+    add_test_panel(&workspace, DockPosition::Right, 100, cx);
+    show_left_panel(&workspace, 0, cx);
+    let right_dock = workspace.read_with(cx, |workspace, _| workspace.right_dock().clone());
+    right_dock.update_in(cx, |dock, window, cx| {
+        dock.activate_panel(0, window, cx);
+        dock.set_open(true, window, cx);
+    });
+    cx.run_until_parked();
+
+    let handle = bounds_of("dock_resize_handle_left", cx).center();
+    let target = point(px(0.), handle.y);
+    start_drag(handle, target, cx);
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let left = bounds_of("tool_window_left", cx);
+    assert!(
+        left.size.width >= px(160.),
+        "the sidebar dragged to the window edge stays usable: {left:?}"
+    );
+
+    let viewport_width = cx.update(|window, _| window.viewport_size().width);
+    let handle = bounds_of("dock_resize_handle_right", cx).center();
+    let target = point(viewport_width, handle.y);
+    start_drag(handle, target, cx);
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let right = bounds_of("tool_window_right", cx);
+    assert!(
+        right.size.width >= px(160.),
+        "the right side dragged to the window edge stays usable: {right:?}"
+    );
+    let center = bounds_of("center_island", cx);
+    assert!(
+        center.size.width >= px(160.),
+        "the editor keeps some room beside the side tool windows: {center:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_tiny_size_saved_by_an_older_version_is_corrected_when_the_tool_window_opens(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, cx) = workspace_window(cx).await;
+    add_test_panel(&workspace, DockPosition::Bottom, 100, cx);
+    let dock = workspace.read_with(cx, |workspace, _| workspace.bottom_dock().clone());
+    dock.update_in(cx, |dock, window, cx| {
+        dock.activate_panel(0, window, cx);
+        dock.set_open(true, window, cx);
+        dock.resize_panel_sizes(Some(px(1.)), None, window, cx);
+    });
+    cx.run_until_parked();
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_dock(DockPosition::Bottom, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        !workspace.read_with(cx, |workspace, cx| workspace
+            .bottom_dock()
+            .read(cx)
+            .is_open()),
+        "the tool window tool button closes it"
+    );
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_dock(DockPosition::Bottom, window, cx);
+    });
+    cx.run_until_parked();
+
+    let bottom = bounds_of("tool_window_bottom", cx);
+    assert!(
+        bottom.size.height > ui::TAB_ROW_HEIGHT,
+        "a tiny saved size is corrected on opening, so the tool window is usable again: \
+         {bottom:?}"
+    );
+}
