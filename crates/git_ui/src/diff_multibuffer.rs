@@ -578,7 +578,7 @@ impl DiffMultibuffer {
         // restored in this view like every other changed file.
         let registered = no_text_changes::RegisteredBuffer {
             display_buffer: display_buffer.clone(),
-            main_buffer: main_buffer.clone(),
+            main_buffer,
             diff: diff.clone(),
             conflict_set: conflict_set.clone(),
         };
