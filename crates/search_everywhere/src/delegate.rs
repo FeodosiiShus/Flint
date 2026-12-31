@@ -36,7 +36,7 @@ use zed_actions::search_everywhere::Tab;
 use crate::{
     SearchEverywhere, actions, files,
     results::Results,
-    symbols::{self},
+    symbols,
     text,
 };
 use query_field::query_row;
