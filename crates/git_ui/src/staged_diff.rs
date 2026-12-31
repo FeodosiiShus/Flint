@@ -188,6 +188,11 @@ impl StagedDiff {
             .diff_hunks_in_ranges(&ranges, &snapshot)
             .next()
             .is_some();
+        // A file shown whole behind a reason has no hunks; its Unstage
+        // button unstages the file.
+        let unstage = unstage
+            || diff.whole_file_stage_action_at_cursor(cx)
+                == Some(crate::diff_multibuffer::WholeFileStageAction::Unstage);
         ButtonStates {
             unstage,
             prev_next,

@@ -265,6 +265,77 @@ async fn clicking_a_file_row_opens_its_diff(cx: &mut TestAppContext) {
     );
 }
 
+fn selected_file(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+    workspace.read_with(cx, |workspace, cx| {
+        let panel = workspace.panel::<ChangesPanel>(cx)?;
+        panel
+            .read(cx)
+            .selected
+            .as_ref()
+            .map(|repo_path| repo_path.as_unix_str().to_string())
+    })
+}
+
+#[gpui::test]
+async fn clicking_a_file_without_changed_lines_goes_to_its_row_and_keeps_it_selected(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/project"),
+        json!({
+            ".git": {},
+            "crlf.txt": "one\ntwo\n",
+            "empty.txt": "new line\n",
+        }),
+    )
+    .await;
+    fs.set_head_and_index_for_repo(
+        Path::new(path!("/project/.git")),
+        &[
+            ("crlf.txt", "one\r\ntwo\r\n".to_string()),
+            ("empty.txt", String::new()),
+        ],
+    );
+    let project = Project::test(fs.clone(), [Path::new(path!("/project"))], cx).await;
+    project
+        .update(cx, |project, cx| project.git_scans_complete(cx))
+        .await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    workspace.update_in(cx, |workspace, window, cx| {
+        let panel = ChangesPanel::new(workspace, window, cx);
+        workspace.add_panel(panel, window, cx);
+        workspace.open_panel::<ChangesPanel>(window, cx);
+    });
+    cx.run_until_parked();
+
+    // crlf.txt has no lines to show, and empty.txt is the first file with
+    // changed lines, so a click that misses crlf.txt ends up there.
+    click_row("crlf.txt", cx);
+    assert_eq!(
+        file_shown_in_diff(&workspace, cx).as_deref(),
+        Some("crlf.txt"),
+        "a click on a file without changed lines goes to its row"
+    );
+    assert_eq!(
+        selected_file(&workspace, cx).as_deref(),
+        Some("crlf.txt"),
+        "the clicked file stays selected in the list"
+    );
+
+    // A second click on another file with lines to show still works.
+    click_row("empty.txt", cx);
+    assert_eq!(
+        file_shown_in_diff(&workspace, cx).as_deref(),
+        Some("empty.txt")
+    );
+    assert_eq!(selected_file(&workspace, cx).as_deref(), Some("empty.txt"));
+}
+
 #[gpui::test]
 async fn a_long_change_list_renders_only_the_rows_in_view_and_stays_clickable(
     cx: &mut TestAppContext,
