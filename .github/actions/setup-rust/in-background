@@ -15,6 +15,8 @@ case "${action}" in
   start)
     name="$1"
     shift
+    # A job that sets up two builds runs the same command twice.
+    rm -f "${state}/${name}.status"
     (
       status=0
       "$@" >"${state}/${name}.log" 2>&1 </dev/null || status=$?

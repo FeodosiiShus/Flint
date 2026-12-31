@@ -17,10 +17,12 @@ git add --all
 code="$(git write-tree)"
 rm -f "$GIT_INDEX_FILE"
 unset GIT_INDEX_FILE
-log="${runs}/$(printf '%s\n' "$code" "${SEED:-}" "${ITERATIONS:-}" "$@" | git hash-object --stdin | cut -c 1-12).log"
+# The variables of the skill gpui-test change what runs or what it prints.
+settings="$(env | grep -E '^(SEED|ITERATIONS|PENDING_TRACES|DEBUG_SCHEDULER|GPUI_RUN_UNTIL_PARKED_LOG|RUST_LOG|RUST_BACKTRACE)=' | sort || true)"
+log="${runs}/$(printf '%s\n' "$code" "$settings" "$@" | git hash-object --stdin | cut -c 1-12).log"
 
 if [ -s "${log}.status" ]; then
-    echo "Neither the code nor the arguments changed since these tests ran, so this is the result from then."
+    echo "Neither the code nor the arguments changed since these tests ran, so this is the result from then. To repeat them, for a test that fails only sometimes, delete ${log}.status first."
 else
     status=0
     env -u AGENT_TASK_WORK script/local-ci-tests "$@" > "$log" 2>&1 || status=$?

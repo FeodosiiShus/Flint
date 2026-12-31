@@ -41,6 +41,7 @@ jobs:
     name: Write the code
     outputs:
       base: ${{ steps.base.outputs.sha }}
+      main: ${{ steps.base.outputs.main }}
     # Only the owner spends the model's limits. A Claude session runs under the owner's name,
     # and a re-run counts as its author's, not as the first one's.
     if: github.triggering_actor == github.repository_owner
@@ -57,11 +58,57 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ inputs.ref }}
+          # The history says where a branch left main. Its files are fetched when git needs them.
+          fetch-depth: 0
+          filter: tree:0
           persist-credentials: false
 
-      - name: Remember where the work starts
+      # A second run on a branch works with the newest main. The job below repeats the merge.
+      - name: Remember where the work starts and merge main
         id: base
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          main="$(git rev-parse origin/main)"
+          if git -c user.name="agent task" -c user.email="agent@localhost" merge --no-edit "$main"; then
+            echo "main=${main}" >> "$GITHUB_OUTPUT"
+          else
+            git merge --abort
+            echo "::warning::The branch conflicts with main, so the work goes on without the newest main."
+          fi
+
+      # The linters of the pull request need the builds that their own jobs restore, see
+      # script/agent-task-checks. Each one stays in a copy of the repository.
+      - name: Restore the build for Clippy
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-check
+
+      - name: Put it aside
+        run: |
+          copy="${RUNNER_TEMP}/copies/clippy"
+          mkdir -p "${copy}/tooling/lints"
+          for folder in target tooling/lints/target; do
+            if [ -d "$folder" ]; then mv "$folder" "${copy}/${folder}"; fi
+          done
+          # With the times of the files, by which Cargo sees what is new.
+          cp --archive --no-clobber . "$copy"
+
+      - name: Restore the build for our lints
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-dylint
+          lint-toolchain: "true"
+
+      - name: Put it aside as well
+        run: |
+          script/install-dylint
+          copy="${RUNNER_TEMP}/copies/dylint"
+          mkdir -p "${copy}/tooling/lints"
+          for folder in target tooling/lints/target; do
+            if [ -d "$folder" ]; then mv "$folder" "${copy}/${folder}"; fi
+          done
+          # With the times of the files, by which Cargo sees what is new.
+          cp --archive --no-clobber . "$copy"
 
       - name: Set up Rust
         uses: ./.github/actions/setup-rust
@@ -129,8 +176,13 @@ jobs:
           REVIEW_EFFORT: ${{ inputs.review_effort }}
         # The script of this workflow, not the one that an older branch in ref still has.
         run: |
-          git fetch --quiet --depth 1 origin "$GITHUB_SHA"
-          git show "${GITHUB_SHA}:script/agent-task" > "${RUNNER_TEMP}/agent-task.sh"
+          git fetch --quiet origin "$GITHUB_SHA"
+          for script in agent-task agent-task-checks; do
+            git show "${GITHUB_SHA}:script/${script}" > "${RUNNER_TEMP}/${script}.sh"
+          done
+          COMPARE_WITH="$(git merge-base HEAD origin/main)"
+          export COMPARE_WITH
+          export CHECKS="bash '${RUNNER_TEMP}/agent-task-checks.sh' '${RUNNER_TEMP}/copies'"
           bash "${RUNNER_TEMP}/agent-task.sh" "${RUNNER_TEMP}/task.md" "${RUNNER_TEMP}/agent-task"
 
       - name: Upload the patch
@@ -155,6 +207,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.work.outputs.base }}
+          fetch-depth: 0
+          filter: tree:0
 
       - name: Fetch the patch
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -168,6 +222,7 @@ jobs:
           ISSUE: ${{ inputs.issue }}
           LABEL: ${{ inputs.label }}
           REF: ${{ inputs.ref }}
+          MAIN: ${{ needs.work.outputs.main }}
           RESULT: ${{ needs.work.result }}
         run: |
           patch="${RUNNER_TEMP}/agent-task/agent-task.patch"
@@ -177,6 +232,8 @@ jobs:
           fi
           git config user.name "agent task"
           git config user.email "agent@localhost"
+          # The patch was made on top of this merge.
+          if [ -n "$MAIN" ]; then git merge --no-edit "$MAIN"; fi
           git am --3way "$patch"
           if [ "$REF" != "main" ]; then
             git push origin "HEAD:refs/heads/${REF}"

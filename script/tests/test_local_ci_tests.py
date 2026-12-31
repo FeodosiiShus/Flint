@@ -119,6 +119,8 @@ class LocalCiTestsTest(unittest.TestCase):
         self.assertIn("profile.dev.package.markdown.incremental=true", calls[2])
         git("commit", "--quiet", "--all", "--message", "The same code")
         self.assertEqual(len(run("a", "b")), 3, "a commit changes no code")
+        environment["PENDING_TRACES"] = "1"
+        self.assertEqual(len(run("a", "b")), 4, "the output shows more now")
 
 
 if __name__ == "__main__":

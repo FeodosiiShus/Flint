@@ -179,6 +179,28 @@ class AgentTaskTest(unittest.TestCase):
         seen = [line for line in self.seen_reviews.splitlines() if line.startswith("the ")]
         self.assertEqual(seen, ["the finding", "the answer of the fix"] * 2, result.stderr)
 
+    def test_the_linters_run_before_the_review(self):
+        # They get no key, and are content after the first fix.
+        needs_fix = (
+            'test -z "${ANTHROPIC_AUTH_TOKEN:-}" && { grep -q "^fix$" "$FAKE_STAGES" || '
+            "{ echo 'the finding of the linters'; false; }; }"
+        )
+        cases = [
+            ("they find nothing", "true", True, "test code review"),
+            ("what they find is fixed without a review", needs_fix, True, "test code fix review"),
+            ("what can't be fixed rejects the change", "false", False, "test code" + " fix" * 7),
+        ]
+        for name, checks, passes, expected in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(CHECKS=checks)
+                self.assertEqual(stages, expected.split(), result.stderr)
+                self.assertEqual(result.returncode == 0, passes, result.stderr)
+
+    def test_a_linter_and_a_test_that_fail_are_fixed_together(self):
+        result, stages, _ = self.run_task(written="broken", CHECKS="echo the finding; grep -q fixed code")
+        self.assertEqual(stages, "test code fix review".split(), result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_a_call_that_fails_is_made_once_more(self):
         cases = [
             ("once", "1", True, "test code code review"),

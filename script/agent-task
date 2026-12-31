@@ -10,6 +10,7 @@
 # MODEL picks the model; TEST_FIRST=false skips the new test, for a follow-up of a change.
 # EFFORT is how long the model thinks while it writes, REVIEW_EFFORT while it reviews.
 # TIME_LIMIT is how many seconds the whole task may take.
+# CHECKS is a command that runs the linters of the pull request on the change; none without it.
 set -euo pipefail
 
 # The job sets the nightly toolchain of the tests, which has no formatter. script/local-ci-tests
@@ -23,6 +24,7 @@ model="${MODEL:-muse-ember-1.1}"
 in_parallel='If the work has parts that touch different files, split it: first decide yourself how the parts fit together and write the types and signatures that they share, then start a subagent for each part, up to five at the same time, all in one message. Tell each one its part, the shared signatures, the rules above, the files that only it may edit, and that it must not build. Tests in a file of their own are a part too. Then read what they wrote, join it, build and test yourself. Do small changes, and parts that need the same file, yourself.'
 command="${AGENT_TASK_WORK}/test-command"
 log="${AGENT_TASK_WORK}/test.log"
+checks_log="${AGENT_TASK_WORK}/checks.log"
 review="${AGENT_TASK_WORK}/review.md"
 history="${AGENT_TASK_WORK}/reviews.md"
 most_reviews=8
@@ -52,9 +54,10 @@ show='
 
 how_to_work='You are one stage of a task that another agent gave out. Do only your stage. Do not commit, push, open a pull request or publish. Follow AGENTS.md, except for this:
 
-- A build of main is restored here, but only for tests. Compile and test with nothing but `bash script/local-ci-tests -p <crate> -- <test> <test> ...`, which takes about a minute after a change. It takes any number of tests, or parts of their names. `cargo check`, `cargo clippy` and `cargo build` start from nothing and take five minutes or more: the checks of the pull request run them, so do not.
+- A build of main is restored here, but only for tests. Compile and test with nothing but `bash script/local-ci-tests -p <crate> -- <test> <test> ...`, which takes about a minute after a change. It takes any number of tests, or parts of their names. `cargo check`, `cargo clippy` and `cargo build` start from nothing and take five minutes or more, so do not run them: Clippy and our lints run by themselves before each review.
 - Builds take almost half of the time, and only one can run at a time. Work in this order: read, decide on the whole change, write all of it with its tests, and only then build, with all tests that matter in one command. Then fix every error and every failed test it shows before the next build. Never build after a single small edit, to see whether it compiles so far, or in a subagent.
 - The answer of a test run is short and names the file with the whole output. Read or search that file instead of running the tests again: without a change they are not run a second time. To find out why a test fails, read the code first; if you need debug output, add all of it at once.
+- Every step costs a few seconds, however little it does. Put all searches and reads that do not depend on each other into one message, and read a function or a type whole instead of in small pieces.
 - Tokens are cheap, time is not: use several subagents at the same time to explore, to write and to check. Start them all in one message, otherwise they run one after the other.
 - A task often asks for several things. List them all first, also what stands only under "Expected", "Actual" or "Tests", and leave none of them out.
 - Before you write or debug a GPUI test, read the skill `gpui-test`.
@@ -106,6 +109,11 @@ test_passes() {
     env -u ANTHROPIC_AUTH_TOKEN -u AGENT_TASK_WORK bash "$command" > "$log" 2>&1
 }
 
+checks_pass() {
+    [ -z "${CHECKS:-}" ] ||
+        env -u ANTHROPIC_AUTH_TOKEN -u AGENT_TASK_WORK bash -c "$CHECKS" > "$checks_log" 2>&1
+}
+
 commit() {
     cargo fmt --all || echo "The code can't be formatted." >&2
     git add --all
@@ -149,9 +157,21 @@ fi
 # What a review reads: at first everything, then what changed since the last one.
 scope="Review the change, don't edit any file: \`git diff ${base}\`. If it is longer than about a hundred lines, start one subagent for each of these questions, all at the same time, otherwise answer them yourself:"
 for ((round = 1; round <= most_reviews; round++)); do
-    passed=true
-    if [ -s "$command" ] && ! test_passes; then passed=false; fi
-    if [ "$passed" = "true" ]; then
+    # What a program finds, no review has to find out. The linters have builds of their own, so they
+    # run at the same time as the test.
+    found=""
+    checks_pass &
+    checks=$!
+    if [ -s "$command" ] && ! test_passes; then
+        found="The test fails. Its output is in ${log}. If no test ran there, the command in ${command} is wrong, not the change: then correct the command, and it has to run the same tests."
+    fi
+    if ! wait "$checks"; then
+        found="${found}
+
+The linters of the pull request found something. They run again by themselves after the fix. The end of their output, all of it is in ${checks_log}:
+$(tail -n 200 "$checks_log")"
+    fi
+    if [ -z "$found" ]; then
         rm -f "$review"
         # Also shows the review the files that are new.
         git add --all
@@ -161,8 +181,7 @@ for ((round = 1; round <= most_reviews; round++)); do
         fi
         scope="Earlier reviews rejected a change, \`git diff ${base}\`, and it was corrected. Their findings and what came of each are in ${history}. Don't edit any file. Check that each finding is solved, accept one that was refused for a good reason, and don't ask for the opposite of what an earlier review asked for, unless that was wrong. Then review only what changed since the last review, \`git diff $(git write-tree)\`. Use subagents only if that is long. The questions:"
     else
-        # No review has to find out what a test already shows.
-        printf 'FAIL\nThe test fails. Its output is in %s. If no test ran there, the command in %s is wrong, not the change: then correct the command, and it has to run the same tests.\n' "$log" "$command" > "$review"
+        printf 'FAIL\n%s\n' "$found" > "$review"
     fi
     printf '\n# Review %s\n\n%s\n' "$round" "$(cat "$review" 2> /dev/null || echo "none was written")" >> "$history"
     if ((round < most_reviews)); then

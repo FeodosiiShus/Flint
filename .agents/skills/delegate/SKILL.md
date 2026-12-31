@@ -7,7 +7,7 @@ description: Only in a Claude Code cloud session, where CLAUDE_CODE_REMOTE is tr
 
 Only in a Claude Code cloud session (`CLAUDE_CODE_REMOTE` is `true`). Anywhere else, do the task yourself as `ship-change` says. A prompt that starts with `Stage:` is the worker: do the task.
 
-The workflow "Agent task" does the work: a failing test, the code, a review by a fresh run, a draft pull request. Your part is to hand out and to check.
+The workflow "Agent task" does the work: a failing test, the code, a review by a fresh run, a draft pull request. Your part is to hand out and to check. Before each review the job runs loq, the fast lints, Clippy and Dylint for Linux, as the pull request does.
 
 ## Spend little
 
@@ -67,7 +67,7 @@ gh api -X POST repos/FeodosiiShus/Flint/actions/workflows/agent-task.yml/dispatc
 
 - Red checks: `-f 'inputs[fix_checks]=true'`. The job reads the failed log itself, so don't.
 - A finding of yours: `-f 'inputs[test_first]=false' -f 'inputs[task]=<what is wrong>'`.
-- `main` has moved on: merge it into the branch and push before you hand out the follow-up. Never ask the job to merge: its patch is made from the start of the branch and can't carry a merge.
+- `main` has moved on: a follow-up merges it into the branch by itself before the work starts. If they conflict, it goes on without the newest `main` and warns: merge it yourself first.
 - A conflict with `main` that isn't a matter of a few lines, or two follow-ups that didn't help: give the branch to a new cloud session with Sonnet, as below.
 
 A red run of "Agent task" that changed something opened a draft all the same, with "Rejected:" in front of its title and the last review in its description. Don't finish it yourself:

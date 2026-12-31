@@ -14,27 +14,28 @@ description: >-
 
 ## Run
 
-Tests run in the pull request's checks. The `ship-change` skill has the whole way to a merge.
-
-Run a test by hand only to see a new test fail when its crate is already built, or to debug a failure that CI reported and its log doesn't explain. Run just that test, and always through `script/local-ci-tests`. It sets the toolchain and features that plain cargo gets wrong here.
+Always through `script/local-ci-tests`, which sets the toolchain and features that plain cargo gets wrong here. For the app crate add `--bin flint` after `-p zed`. When to run tests by hand is in `AGENTS.md`.
 
 ```sh
-bash script/local-ci-tests -p <crate> <test_name> -- --nocapture
+bash script/local-ci-tests -p <crate> -- <test_name> <test_name> > <log file> 2>&1
 ```
 
-For the app crate add `--bin flint` after `-p zed`.
+- The build takes most of the time. Finish writing first, then run all the tests that matter in one command: it takes several names, or parts of them.
+- Keep the output in a file and search there. Don't run a test again to see another part of it.
+- A test that fails prints what it wrote. `--nocapture` after the names is only for one that passes or hangs.
+- If you need debug output, add all of it at once, and remove it at the end.
 
 ## Debug a failing or flaky test
 
 1. **Find a seed.** If the output says `failing seed: N`, use it. Otherwise look at the attribute first:
    - With `iterations`, `seeds(...)` or a `StdRng` parameter, sweep:
      ```sh
-     ITERATIONS=100 bash script/local-ci-tests -p <crate> <test_name> -- --nocapture
+     ITERATIONS=100 bash script/local-ci-tests -p <crate> -- <test_name>
      ```
    - A plain `#[gpui::test]` always runs with seed 0. If it fails only sometimes, the cause is something the seed doesn't control: a real thread, real I/O, another async runtime, or state shared with other tests. A sweep is still worth one try, but then repeat the same seed in a loop and look for that instead.
 2. **Fix the seed** for everything that follows:
    ```sh
-   SEED=<N> bash script/local-ci-tests -p <crate> <test_name> -- --nocapture
+   SEED=<N> bash script/local-ci-tests -p <crate> -- <test_name>
    ```
 3. **Read the failure:**
    - _"Parking forbidden"_: a task is still pending when the scheduler has nothing left to run. Run again with `PENDING_TRACES=1` before you change any code; it prints where the pending task was created. Typical causes are a dropped or never-completed task, a missing `cx.run_until_parked()`, debounced work that needs `cx.executor().advance_clock(...)`, or a timer the scheduler doesn't know.
@@ -42,7 +43,7 @@ For the app crate add `--bin flint` after `-p zed`.
    - _Activity on the wrong thread_: something escapes GPUI's executors, such as `std::thread::spawn` or another async runtime.
    - _Passes alone, fails with others_: look for globals and state that isn't reset.
 4. **Reduce the test** with the seed fixed. Keep its awaits, because removing one can hide the bug.
-5. **Check the fix** with the seed, then with `ITERATIONS=20` or more, and push it: only CI decides whether it is fixed.
+5. **Check the fix** with the seed, then with `ITERATIONS=20` or more. Only CI decides whether it is fixed.
 
 Don't add or raise `retries` to get a test green. It hides the bug.
 
@@ -92,4 +93,4 @@ A new test has to fail once without the code it is for: see step 1 of the `ship-
 
 ## Before you finish
 
-Push. The checks also test the crates that depend on your change. If the test needs macOS, add it to `[profile.macos]` in `.config/nextest.toml`. Otherwise nothing runs it.
+The checks of the pull request also test the crates that depend on your change, so don't do that here. If the test needs macOS, add it to `[profile.macos]` in `.config/nextest.toml`. Otherwise nothing runs it.
