@@ -6,7 +6,7 @@
 //! and carets back right after it, works for any formatter, `format_on_save`
 //! mode and line ending without teaching any of them about carets.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, ops::Range};
 
 use collections::HashSet;
 use gpui::{App, Context, Entity, Window};
