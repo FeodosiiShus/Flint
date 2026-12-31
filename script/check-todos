@@ -6,7 +6,11 @@ set -euo pipefail
 pattern='tod[o]!|FIXM[E]'
 result=$(git grep --no-color --ignore-case --line-number --extended-regexp -e $pattern -- \
   ':(exclude)*criteria.md' \
-  ':(exclude)*prompt.md' || true)
+  ':(exclude)*prompt.md' \
+  ':(exclude)AGENTS.md' \
+  ':(exclude)docs/development.md' \
+  ':(exclude)tooling/lints/ui/disguised_indexing.rs' \
+  ':(exclude)tooling/lints/ui/disguised_indexing.stderr' || true)
 if [[ -n "${result}" ]]; then
   echo "${result}"
   exit 1

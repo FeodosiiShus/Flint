@@ -109,7 +109,7 @@ async fn cmd_b_on_a_word_in_a_string_reports_missing_declaration(cx: &mut TestAp
     let (mut cx, references) = goto_definition_context(cx).await;
     cx.set_state(indoc! {"
         function run() {
-            const text = \"helˇlo world\";
+            const text = \"heˇllo world\";
         }
     "});
     cx.run_until_parked();
