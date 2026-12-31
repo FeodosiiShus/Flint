@@ -4098,23 +4098,26 @@ impl RenderedLine {
                     .map_or(0, |mapping| mapping.source_index);
             }
             Err(ix) => {
-                return self.source_mappings[ix - 1].source_index
-                    + (rendered_index - self.source_mappings[ix - 1].rendered_index);
+                return self.source_mappings.get(ix - 1).map_or(0, |mapping| {
+                    (mapping.source_index + (rendered_index - mapping.rendered_index))
+                        .min(mapping.source_end)
+                });
             }
         };
 
         // Exact match at the start of a segment. Check if there's a gap from the previous segment.
-        if ix > 0 {
-            let prev_mapping = &self.source_mappings[ix - 1];
-            let mapping = &self.source_mappings[ix];
-            let prev_segment_len = mapping.rendered_index - prev_mapping.rendered_index;
-            let prev_source_end = prev_mapping.source_index + prev_segment_len;
-            if prev_source_end < mapping.source_index {
-                return prev_source_end;
-            }
+        let Some(mapping) = self.source_mappings.get(ix) else {
+            return self.source_end;
+        };
+        // The previous segment says where its source ends itself: an entity
+        // is longer as written than as shown.
+        match ix
+            .checked_sub(1)
+            .and_then(|ix| self.source_mappings.get(ix))
+        {
+            Some(previous) if previous.source_end < mapping.source_index => previous.source_end,
+            _ => mapping.source_index,
         }
-
-        self.source_mappings[ix].source_index
     }
 
     fn alignment_offset_for_segment(
@@ -4334,24 +4337,6 @@ impl RenderedText {
             );
         }
         all_bounds
-    }
-
-    fn utf16_index_for_source_index(&self, source_index: usize) -> usize {
-        // An offset into the rendered text, as `text_for_utf16_range` and
-        // `source_index_for_utf16_index` define it. Counting the copied
-        // text instead would go backwards inside a substituted segment.
-        let mut utf16_index = 0;
-        for line in self.lines.iter() {
-            if source_index > line.source_end {
-                utf16_index += line.layout.text().encode_utf16().count() + 1;
-                continue;
-            }
-            let rendered_index = line.rendered_index_for_source_index(source_index);
-            let text = line.layout.text();
-            let prefix = text.get(..rendered_index).unwrap_or_default();
-            return utf16_index + prefix.encode_utf16().count();
-        }
-        utf16_index
     }
 
     fn utf16_range_for_source_range(&self, range: Range<usize>) -> Range<usize> {

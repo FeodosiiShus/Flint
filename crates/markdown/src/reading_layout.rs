@@ -349,6 +349,27 @@ impl RenderedText {
         source_index..source_index
     }
 
+    pub(crate) fn utf16_index_for_source_index(&self, source_index: usize) -> usize {
+        // An offset into the rendered text, as `text_for_utf16_range` and
+        // `source_index_for_utf16_index` define it. Counting the copied
+        // text instead would go backwards inside a substituted segment.
+        let mut utf16_index = 0;
+        for (line_index, line) in self.lines.iter().enumerate() {
+            if source_index > line.source_end {
+                utf16_index += line.layout.text().encode_utf16().count();
+                if line_index + 1 < self.lines.len() {
+                    utf16_index += 1;
+                }
+                continue;
+            }
+            let rendered_index = line.rendered_index_for_source_index(source_index);
+            let text = line.layout.text();
+            let prefix = text.get(..rendered_index).unwrap_or_default();
+            return utf16_index + prefix.encode_utf16().count();
+        }
+        utf16_index
+    }
+
     pub(crate) fn text_for_range(&self, range: Range<usize>) -> String {
         let mut accumulator = String::new();
 
