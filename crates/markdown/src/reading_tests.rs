@@ -3,9 +3,9 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Element, ElementId, GlobalElementId, Hitbox, IntoElement, Modifiers, Pixels,
-    Point, Render, SharedString, TestAppContext, VisualTestContext, WhiteSpace, Window, point, px,
-    size,
+    App, Bounds, Element, ElementId, GlobalElementId, Hitbox, IntoElement, Modifiers, MouseButton,
+    MouseDownEvent, Pixels, Point, Render, SharedString, TestAppContext, VisualTestContext,
+    WhiteSpace, Window, point, px, size,
 };
 
 use super::*;
@@ -1096,6 +1096,48 @@ fn copying_part_of_an_entity_copies_what_was_written(cx: &mut TestAppContext) {
     assert_eq!(rendered.text_for_range(6..8), "ea");
     assert_eq!(rendered.text_for_range(0..13), "wait \u{e9}");
     assert_eq!(rendered.text_for_range(5..16), "\u{e9} do");
+}
+
+#[gpui::test]
+fn double_clicking_an_entity_copies_the_whole_glyph(cx: &mut TestAppContext) {
+    let (markdown, rendered, cx) = render_conversation("wait &eacute; do", "", px(600.), false, cx);
+    let line = &rendered.lines[0];
+    let glyph = line
+        .layout
+        .position_for_index("wait ".len())
+        .expect("the glyph has a position");
+
+    cx.simulate_event(MouseDownEvent {
+        position: point(glyph.x + px(1.), glyph.y + line.layout.line_height() / 2.),
+        button: MouseButton::Left,
+        modifiers: Modifiers::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.update(|window, cx| {
+        markdown.update(cx, |markdown, cx| markdown.copy(&rendered, window, cx));
+    });
+
+    let copied = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("the selection is copied to the clipboard");
+    assert_eq!(copied, "\u{e9}");
+}
+
+#[gpui::test]
+fn utf16_index_past_the_last_line_stops_at_the_rendered_end(cx: &mut TestAppContext) {
+    let source = "готово \u{1F600}\n\nждём...";
+    let (_, rendered, _) = render_conversation(source, "", px(600.), false, cx);
+    assert_eq!(
+        rendered_lines_text(&rendered),
+        "готово \u{1F600}\nждём\u{2026}"
+    );
+
+    // 9 units, the line break and 5 units: a selection kept across a
+    // `replace` that shortened the answer reaches past the last line.
+    assert_eq!(rendered.utf16_index_for_source_index(source.len()), 15);
+    assert_eq!(rendered.utf16_index_for_source_index(source.len() + 20), 15);
 }
 
 #[gpui::test]
