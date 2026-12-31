@@ -31,7 +31,7 @@ use futures::{
 use gpui::{AsyncApp, BackgroundExecutor, Task};
 #[cfg(not(target_os = "windows"))]
 use smol::fs;
-use util::{ResultExt as _, debug_panic, maybe};
+use util::{ResultExt as _, debug_panic};
 
 #[cfg(not(target_os = "windows"))]
 use util::{paths::PathExt, shell::ShellKind};
@@ -293,6 +293,61 @@ impl AskPassSession {
     }
 }
 
+fn max_socket_path_len() -> usize {
+    // The `sun_path` limit: 104 bytes on the Apple platforms and the BSDs,
+    // 108 on Linux and Windows.
+    if cfg!(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "visionos",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+    )) {
+        104
+    } else {
+        108
+    }
+}
+
+/// Creates the askpass temp dir in the system temp dir, falling back to
+/// `/tmp` when the system temp dir would make the socket path too long for
+/// a Unix socket. The fallback stands in for `askpass_temp_dir` in tests,
+/// which cannot point the whole process at a long `TMPDIR`.
+fn askpass_temp_dir() -> Result<tempfile::TempDir> {
+    askpass_temp_dir_in(&std::env::temp_dir())
+}
+
+fn askpass_temp_dir_in(system_temp: &std::path::Path) -> Result<tempfile::TempDir> {
+    let make = || {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("zed-askpass");
+        builder
+    };
+    let temp_dir = make().tempdir_in(system_temp)?;
+    if temp_dir.path().join("askpass.sock").as_os_str().len() < max_socket_path_len() {
+        return Ok(temp_dir);
+    }
+    #[cfg(windows)]
+    {
+        // No short fallback on Windows; binding the socket in
+        // `new_with_temp_dir` reports the real cause to the caller.
+        Ok(temp_dir)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        make().tempdir_in("/tmp").with_context(|| {
+            format!(
+                "creating askpass temp dir in /tmp (system temp dir {} is too long for a Unix socket)",
+                temp_dir.path().display()
+            )
+        })
+    }
+}
+
 pub struct PasswordProxy {
     _task: Task<()>,
     /// On Unix: path to the generated .sh askpass script (set as SSH_ASKPASS).
@@ -308,7 +363,7 @@ pub struct PasswordProxy {
 
 impl PasswordProxy {
     pub async fn new(
-        mut get_password: Box<
+        get_password: Box<
             dyn FnMut(String) -> Task<ControlFlow<(), Result<EncryptedPassword>>>
                 + 'static
                 + Send
@@ -316,7 +371,33 @@ impl PasswordProxy {
         >,
         executor: BackgroundExecutor,
     ) -> Result<Self> {
-        let temp_dir = tempfile::Builder::new().prefix("zed-askpass").tempdir()?;
+        Self::new_with_temp_dir(get_password, executor, askpass_temp_dir()?).await
+    }
+
+    #[cfg(all(test, not(target_os = "windows")))]
+    async fn new_for_test(
+        get_password: Box<
+            dyn FnMut(String) -> Task<ControlFlow<(), Result<EncryptedPassword>>>
+                + 'static
+                + Send
+                + Sync,
+        >,
+        executor: BackgroundExecutor,
+        system_temp: &std::path::Path,
+    ) -> Result<Self> {
+        Self::new_with_temp_dir(get_password, executor, askpass_temp_dir_in(system_temp)?).await
+    }
+
+    async fn new_with_temp_dir(
+        mut get_password: Box<
+            dyn FnMut(String) -> Task<ControlFlow<(), Result<EncryptedPassword>>>
+                + 'static
+                + Send
+                + Sync,
+        >,
+        executor: BackgroundExecutor,
+        temp_dir: tempfile::TempDir,
+    ) -> Result<Self> {
         let askpass_socket = temp_dir.path().join("askpass.sock");
         let current_exec =
             std::env::current_exe().context("Failed to determine current zed executable path.")?;
@@ -350,42 +431,42 @@ impl PasswordProxy {
                 }
             };
 
-        let _task = executor.spawn(async move {
-            maybe!(async move {
-                let listener =
-                    UnixListener::bind(&askpass_socket).context("creating askpass socket")?;
+        let listener = UnixListener::bind(&askpass_socket)
+            .context("creating askpass socket")
+            .with_context(|| format!("at {askpass_socket:?}"))?;
 
-                while let Ok((mut stream, _)) = listener.accept().await {
-                    let mut buffer = Vec::new();
-                    let mut reader = BufReader::new(&mut stream);
-                    if reader.read_until(b'\0', &mut buffer).await.is_err() {
-                        buffer.clear();
+        // `temp_dir` moves into the listener future alongside `listener`, so
+        // both drop together when the future is destroyed; dropping the
+        // `Task` handle only cancels it, and on Windows removing the dir
+        // while the socket is still bound could leak it.
+        let _task = executor.spawn(async move {
+            let _temp_dir = temp_dir;
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buffer = Vec::new();
+                let mut reader = BufReader::new(&mut stream);
+                if reader.read_until(b'\0', &mut buffer).await.is_err() {
+                    buffer.clear();
+                }
+                let prompt = String::from_utf8_lossy(&buffer).into_owned();
+                let password = get_password(prompt).await;
+                match password {
+                    ControlFlow::Continue(password) => {
+                        if let Ok(password) = password
+                            && let Ok(decrypted) =
+                                password.decrypt(IKnowWhatIAmDoingAndIHaveReadTheDocs)
+                        {
+                            stream.write_all(decrypted.as_bytes()).await.log_err();
+                        }
                     }
-                    let prompt = String::from_utf8_lossy(&buffer).into_owned();
-                    let password = get_password(prompt).await;
-                    match password {
-                        ControlFlow::Continue(password) => {
-                            if let Ok(password) = password
-                                && let Ok(decrypted) =
-                                    password.decrypt(IKnowWhatIAmDoingAndIHaveReadTheDocs)
-                            {
-                                stream.write_all(decrypted.as_bytes()).await.log_err();
-                            }
-                        }
-                        ControlFlow::Break(()) => {
-                            // note: we expect the caller to drop this task when it's done.
-                            // We need to keep the stream open until the caller is done to avoid
-                            // spurious errors from ssh.
-                            std::future::pending::<()>().await;
-                            drop(stream);
-                        }
+                    ControlFlow::Break(()) => {
+                        // note: we expect the caller to drop this task when it's done.
+                        // We need to keep the stream open until the caller is done to avoid
+                        // spurious errors from ssh.
+                        std::future::pending::<()>().await;
+                        drop(stream);
                     }
                 }
-                drop(temp_dir);
-                Result::<_, anyhow::Error>::Ok(())
-            })
-            .await
-            .log_err();
+            }
         });
 
         // Unix only: write the shell script and mark it executable.
@@ -685,5 +766,97 @@ mod tests {
 
         assert!(cancellation.await.is_err());
         drop(response_sender);
+    }
+
+    #[gpui::test]
+    async fn password_proxy_reports_socket_instead_of_script_error(cx: &mut TestAppContext) {
+        // Cyrillic letters take two bytes each and the emoji four, so a
+        // socket path past the Unix limit arrives with few, short parts.
+        let base = tempfile::tempdir().expect("a temp dir can be created");
+        let mut long = base.path().to_path_buf();
+        while long.join("askpass.sock").as_os_str().len() <= max_socket_path_len() {
+            long = long.join("данные🙂");
+            std::fs::create_dir(&long).expect("a nested temp dir can be created");
+        }
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("zed-askpass");
+        let temp_dir = builder
+            .tempdir_in(&long)
+            .expect("a temp dir can be created in the long path");
+        let socket = temp_dir.path().join("askpass.sock");
+        assert!(
+            socket.as_os_str().len() > max_socket_path_len(),
+            "the socket path is too long for a Unix socket"
+        );
+
+        let result = PasswordProxy::new_with_temp_dir(
+            Box::new(|_| Task::ready(ControlFlow::Break(()))),
+            cx.background_executor.clone(),
+            temp_dir,
+        )
+        .await;
+        let error = format!(
+            "{:#}",
+            result.err().expect("binding a too-long socket fails")
+        );
+        assert!(
+            error.contains("creating askpass socket"),
+            "the user sees the socket cause, not a script error: {error}"
+        );
+        assert!(
+            !error.contains("marking askpass script executable"),
+            "the user does not see the misleading script error: {error}"
+        );
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[gpui::test]
+    async fn password_proxy_falls_back_to_a_short_socket_path(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        // A system temp dir long enough that a socket in it cannot be bound:
+        // Cyrillic letters take two bytes each and the emoji four, so the
+        // limit arrives with few, short parts.
+        let base = tempfile::tempdir().expect("a temp dir can be created");
+        let mut long = base.path().to_path_buf();
+        while long
+            .join("zed-askpassXXXXXX")
+            .join("askpass.sock")
+            .as_os_str()
+            .len()
+            < max_socket_path_len()
+        {
+            long = long.join("данные🙂");
+            std::fs::create_dir(&long).expect("a nested temp dir can be created");
+        }
+
+        let proxy = PasswordProxy::new_for_test(
+            Box::new(|_| Task::ready(ControlFlow::Break(()))),
+            cx.background_executor.clone(),
+            &long,
+        )
+        .await
+        .expect("a long system temp dir falls back to a short socket path");
+
+        let script = std::path::PathBuf::from(proxy.script_path().as_ref());
+        assert!(
+            script
+                .parent()
+                .expect("the script has a parent")
+                .starts_with("/tmp"),
+            "the askpass script stands in the short /tmp fallback: {}",
+            script.display()
+        );
+        assert!(
+            script
+                .parent()
+                .expect("the script has a parent")
+                .join("askpass.sock")
+                .as_os_str()
+                .len()
+                < max_socket_path_len(),
+            "the fallback socket path fits a Unix socket"
+        );
+        drop(proxy);
+        cx.run_until_parked();
     }
 }

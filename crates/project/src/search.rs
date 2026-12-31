@@ -2,6 +2,11 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1037 lines")
 )]
+pub mod detect;
+#[cfg(test)]
+pub(crate) use detect::CLEARED_BLOCKS;
+pub(crate) use detect::DetectBuffers;
+
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder};
 use anyhow::Result;
 use client::proto;
@@ -13,7 +18,7 @@ use smol::future::yield_now;
 use std::{
     borrow::Cow,
     collections::BTreeSet,
-    io::{self, Read},
+    io::Read,
     iter,
     ops::Range,
     sync::{
@@ -410,10 +415,10 @@ impl SearchQuery {
 
         match self {
             Self::Text { search, .. } if !query_str.contains('\n') => {
-                detect_single_line(search, reader, buffers).await
+                detect::detect_single_line(search, reader, buffers).await
             }
             Self::Text { search, .. } => {
-                let mut text = read_to_string(reader).await?;
+                let mut text = detect::read_to_string(reader).await?;
                 text::LineEnding::normalize(&mut text);
                 if search.is_match(&text) {
                     Ok(Some(MatchPositionHint::default()))
@@ -426,7 +431,7 @@ impl SearchQuery {
                 case_sensitive,
                 ..
             } => {
-                let mut text = read_to_string(reader).await?;
+                let mut text = detect::read_to_string(reader).await?;
                 text::LineEnding::normalize(&mut text);
                 let found = match regex.find(&text) {
                     Err(error) if is_backtrack_limit_error(&error) => {
@@ -505,7 +510,6 @@ impl SearchQuery {
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn search(
         &self,
         buffer: &BufferSnapshot,
@@ -534,7 +538,13 @@ impl SearchQuery {
                         yield_now().await;
                     }
 
-                    let mat = mat.unwrap();
+                    let mat = match mat {
+                        Ok(mat) => mat,
+                        Err(error) => {
+                            log::error!("A text search ended early: {error}");
+                            break;
+                        }
+                    };
                     if *whole_word {
                         let start = range_offset + mat.start();
                         let end = range_offset + mat.end();
@@ -545,11 +555,14 @@ impl SearchQuery {
                             .reversed_chars_at(start)
                             .next()
                             .map(|c| classifier.kind(c));
-                        let start_kind = classifier.kind(text.chars_at(start).next().unwrap());
-                        let end_kind = classifier.kind(text.reversed_chars_at(end).next().unwrap());
+                        let start_kind = text.chars_at(start).next().map(|c| classifier.kind(c));
+                        let end_kind = text
+                            .reversed_chars_at(end)
+                            .next()
+                            .map(|c| classifier.kind(c));
                         let next_kind = text.chars_at(end).next().map(|c| classifier.kind(c));
-                        if (Some(start_kind) == prev_kind && start_kind == CharKind::Word)
-                            || (Some(end_kind) == next_kind && end_kind == CharKind::Word)
+                        if (start_kind == prev_kind && start_kind == Some(CharKind::Word))
+                            || (end_kind == next_kind && end_kind == Some(CharKind::Word))
                         {
                             continue;
                         }
@@ -732,8 +745,8 @@ impl SearchQuery {
             } => {
                 for mat in search.find_iter(text.as_bytes()) {
                     if *whole_word {
-                        let prev_char = text[..mat.start()].chars().last();
-                        let next_char = text[mat.end()..].chars().next();
+                        let prev_char = text.get(..mat.start()).and_then(|s| s.chars().last());
+                        let next_char = text.get(mat.end()..).and_then(|s| s.chars().next());
                         if prev_char.is_some_and(&is_word_char)
                             || next_char.is_some_and(&is_word_char)
                         {
@@ -791,7 +804,9 @@ fn expand_replacement(replacement: &str, regex: &Regex, captures: &Captures<str>
     let mut expanded = String::new();
     let mut rest = replacement;
     while let Some(index) = rest.find(['\\', '$']) {
-        let (literal, sequence) = rest.split_at(index);
+        let Some((literal, sequence)) = rest.split_at_checked(index) else {
+            break;
+        };
         expanded.push_str(literal);
         let (value, sequence_len) = if sequence.starts_with(r"\\") {
             ("\\", 2)
@@ -804,10 +819,11 @@ fn expand_replacement(replacement: &str, regex: &Regex, captures: &Captures<str>
         } else if let Some(reference) = expand_group_reference(sequence, regex, captures) {
             reference
         } else {
-            (&sequence[..1], 1)
+            let first_char_len = sequence.chars().next().map_or(0, |c| c.len_utf8());
+            (sequence.get(..first_char_len).unwrap_or(""), first_char_len)
         };
         expanded.push_str(value);
-        rest = &sequence[sequence_len..];
+        rest = sequence.get(sequence_len..).unwrap_or("");
     }
     expanded.push_str(rest);
     expanded
@@ -851,187 +867,5 @@ fn expand_group_reference<'a>(
     // In `$1rem` and `$10` the reference ends where the pattern has a group for it.
     iter::once(name_len)
         .chain((1..=digit_count).rev())
-        .find_map(|len| Some((group_text(&reference[..len])?, len + "$".len())))
-}
-
-const DETECT_BLOCK_BYTES: usize = 64 * 1024;
-
-#[derive(Default)]
-pub(crate) struct DetectBuffers {
-    block: Vec<u8>,
-    window: Vec<u8>,
-}
-
-#[cfg(test)]
-thread_local! {
-    /// How many blocks of [`DETECT_BLOCK_BYTES`] were allocated and cleared.
-    pub(crate) static CLEARED_BLOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-async fn detect_single_line(
-    search: &AhoCorasick,
-    reader: &mut (dyn Read + Send),
-    buffers: &mut DetectBuffers,
-) -> Result<Option<MatchPositionHint>> {
-    const BLOCK_BYTES: usize = DETECT_BLOCK_BYTES;
-    let batch_size = search.max_pattern_len().max(BLOCK_BYTES);
-    let carry_len = search.max_pattern_len().saturating_sub(1).max(3);
-    let DetectBuffers {
-        block,
-        window: window_bytes,
-    } = buffers;
-    #[cfg(test)]
-    if block.is_empty() {
-        CLEARED_BLOCKS.with(|count| count.set(count.get() + 1));
-    }
-    block.resize(BLOCK_BYTES, 0);
-    window_bytes.clear();
-    let mut window = TextSearchWindow::new(window_bytes);
-    loop {
-        let batch_end = window.batch_start
-            + if window.first_match.is_some() {
-                BLOCK_BYTES
-            } else {
-                batch_size
-            };
-        let limit = (batch_end - window.bytes.len()).min(BLOCK_BYTES);
-        let read_result = match reader.read(&mut block[..limit]) {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            result => result,
-        };
-        if let std::result::Result::Ok(read) = read_result {
-            window.extend(&block[..read], batch_size + carry_len)?;
-            if read > 0 && window.bytes.len() < batch_end {
-                yield_now().await;
-                continue;
-            }
-        }
-        let line_end = window.find_matching_line_end(search);
-        window.validate_prefix(line_end, read_result.is_err())?;
-        if line_end.is_some() {
-            return Ok(window.first_match);
-        }
-        if read_result? == 0 {
-            if window.validated_len < window.bytes.len() {
-                return Err(invalid_data());
-            }
-            return Ok(window.first_match);
-        }
-        window.retain_suffix(if window.first_match.is_some() {
-            3
-        } else {
-            carry_len
-        });
-        yield_now().await;
-    }
-}
-
-struct TextSearchWindow<'a> {
-    bytes: &'a mut Vec<u8>,
-    batch_start: usize,
-    validated_len: usize,
-    lines_before_window: usize,
-    first_match: Option<MatchPositionHint>,
-}
-
-impl<'a> TextSearchWindow<'a> {
-    fn new(bytes: &'a mut Vec<u8>) -> Self {
-        Self {
-            bytes,
-            batch_start: 0,
-            validated_len: 0,
-            lines_before_window: 0,
-            first_match: None,
-        }
-    }
-
-    fn extend(&mut self, bytes: &[u8], max_capacity: usize) -> Result<()> {
-        if self.bytes.len() + bytes.len() > self.bytes.capacity() {
-            let capacity = self
-                .bytes
-                .capacity()
-                .saturating_mul(2)
-                .max(self.bytes.len() + bytes.len())
-                .min(max_capacity);
-            self.bytes.try_reserve_exact(capacity - self.bytes.len())?;
-        }
-        self.bytes.extend_from_slice(bytes);
-        Ok(())
-    }
-
-    fn find_matching_line_end(&mut self, search: &AhoCorasick) -> Option<usize> {
-        let start = if self.first_match.is_some() {
-            self.batch_start
-        } else {
-            let found = search.find(self.bytes.as_slice())?;
-            let line = self.lines_before_window + count_newlines(&self.bytes[..found.start()]);
-            self.first_match = Some(MatchPositionHint::Line(
-                u32::try_from(line).unwrap_or(u32::MAX),
-            ));
-            found.end()
-        };
-        self.bytes[start..]
-            .iter()
-            .position(|&byte| byte == b'\n')
-            .map(|offset| start + offset + 1)
-    }
-
-    fn validate_prefix(&mut self, line_end: Option<usize>, read_failed: bool) -> Result<()> {
-        let validation_end = line_end.unwrap_or_else(|| {
-            if read_failed {
-                self.bytes
-                    .iter()
-                    .rposition(|&byte| byte == b'\n')
-                    .map_or(self.validated_len, |offset| {
-                        (offset + 1).max(self.validated_len)
-                    })
-            } else {
-                self.bytes.len()
-            }
-        });
-        self.validated_len +=
-            match std::str::from_utf8(&self.bytes[self.validated_len..validation_end]) {
-                Err(error) if error.error_len().is_some() => return Err(invalid_data()),
-                Err(error) => error.valid_up_to(),
-                _ => validation_end - self.validated_len,
-            };
-        Ok(())
-    }
-
-    fn retain_suffix(&mut self, length: usize) {
-        let consumed = self.bytes.len().saturating_sub(length);
-        self.lines_before_window += count_newlines(&self.bytes[..consumed]);
-        self.bytes.drain(..consumed);
-        self.batch_start = self.bytes.len();
-        self.validated_len -= consumed;
-    }
-}
-
-async fn read_to_string(reader: &mut (dyn Read + Send)) -> Result<String> {
-    const BLOCK_BYTES: usize = 64 * 1024;
-    let mut bytes = Vec::new();
-    loop {
-        let bytes_read = (&mut *reader)
-            .take(BLOCK_BYTES as u64)
-            .read_to_end(&mut bytes)?;
-        if bytes_read < BLOCK_BYTES {
-            return String::from_utf8(bytes).map_err(|_| invalid_data());
-        }
-        yield_now().await;
-    }
-}
-
-fn count_newlines(bytes: &[u8]) -> usize {
-    // A block whose count fits into one byte is counted many bytes at a time.
-    bytes
-        .chunks(u8::MAX as usize)
-        .map(|block| {
-            let count: u8 = block.iter().map(|&byte| u8::from(byte == b'\n')).sum();
-            usize::from(count)
-        })
-        .sum()
-}
-
-fn invalid_data() -> anyhow::Error {
-    anyhow::Error::from(io::Error::from(io::ErrorKind::InvalidData))
+        .find_map(|len| Some((group_text(reference.get(..len)?)?, len + "$".len())))
 }

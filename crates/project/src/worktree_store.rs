@@ -2,6 +2,9 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1530 lines")
 )]
+pub mod worktree_paths;
+pub use worktree_paths::WorktreePaths;
+
 use std::{
     future::Future,
     path::{Path, PathBuf},
@@ -38,121 +41,6 @@ use worktree::{
 };
 
 use crate::{ProjectPath, trusted_worktrees::TrustedWorktrees};
-
-/// The current paths for a project's worktrees. Each folder path has a corresponding
-/// main worktree path at the same position. The two lists are always the
-/// same length and are modified together via `add_path` / `remove_main_path`.
-///
-/// For non-linked worktrees, the main path and folder path are identical.
-/// For linked worktrees, the main path is the original repo and the folder
-/// path is the linked worktree location.
-#[derive(Default, Debug, Clone)]
-pub struct WorktreePaths {
-    paths: PathList,
-    main_paths: PathList,
-}
-
-impl PartialEq for WorktreePaths {
-    fn eq(&self, other: &Self) -> bool {
-        self.ordered_pairs().eq(other.ordered_pairs())
-    }
-}
-
-impl WorktreePaths {
-    /// Build from two parallel `PathList`s that already share the same
-    /// insertion order. Used for deserialization from DB.
-    ///
-    /// Returns an error if the two lists have different lengths, which
-    /// indicates corrupted data from a prior migration bug.
-    pub fn from_path_lists(
-        main_worktree_paths: PathList,
-        folder_paths: PathList,
-    ) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            main_worktree_paths.paths().len() == folder_paths.paths().len(),
-            "main_worktree_paths has {} entries but folder_paths has {}",
-            main_worktree_paths.paths().len(),
-            folder_paths.paths().len(),
-        );
-        Ok(Self {
-            paths: folder_paths,
-            main_paths: main_worktree_paths,
-        })
-    }
-
-    /// Build for non-linked worktrees where main == folder for every path.
-    pub fn from_folder_paths(folder_paths: &PathList) -> Self {
-        Self {
-            paths: folder_paths.clone(),
-            main_paths: folder_paths.clone(),
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.paths.is_empty()
-    }
-
-    /// The folder paths (for workspace matching / `threads_by_paths` index).
-    pub fn folder_path_list(&self) -> &PathList {
-        &self.paths
-    }
-
-    /// The main worktree paths (for group key / `threads_by_main_paths` index).
-    pub fn main_worktree_path_list(&self) -> &PathList {
-        &self.main_paths
-    }
-
-    /// Iterate the (main_worktree_path, folder_path) pairs in insertion order.
-    pub fn ordered_pairs(&self) -> impl Iterator<Item = (&PathBuf, &PathBuf)> {
-        self.main_paths
-            .ordered_paths()
-            .zip(self.paths.ordered_paths())
-    }
-
-    /// Add a new path pair. If the exact (main, folder) pair already exists,
-    /// this is a no-op. Rebuilds both internal `PathList`s to maintain
-    /// consistent ordering.
-    pub fn add_path(&mut self, main_path: &Path, folder_path: &Path) {
-        let already_exists = self
-            .ordered_pairs()
-            .any(|(m, f)| m.as_path() == main_path && f.as_path() == folder_path);
-        if already_exists {
-            return;
-        }
-        let (mut mains, mut folders): (Vec<PathBuf>, Vec<PathBuf>) = self
-            .ordered_pairs()
-            .map(|(m, f)| (m.clone(), f.clone()))
-            .unzip();
-        mains.push(main_path.to_path_buf());
-        folders.push(folder_path.to_path_buf());
-        self.main_paths = PathList::new(&mains);
-        self.paths = PathList::new(&folders);
-    }
-
-    /// Remove all pairs whose main worktree path matches the given path.
-    /// This removes the corresponding entries from both lists.
-    pub fn remove_main_path(&mut self, main_path: &Path) {
-        let (mains, folders): (Vec<PathBuf>, Vec<PathBuf>) = self
-            .ordered_pairs()
-            .filter(|(m, _)| m.as_path() != main_path)
-            .map(|(m, f)| (m.clone(), f.clone()))
-            .unzip();
-        self.main_paths = PathList::new(&mains);
-        self.paths = PathList::new(&folders);
-    }
-
-    /// Remove all pairs whose folder path matches the given path.
-    /// This removes the corresponding entries from both lists.
-    pub fn remove_folder_path(&mut self, folder_path: &Path) {
-        let (mains, folders): (Vec<PathBuf>, Vec<PathBuf>) = self
-            .ordered_pairs()
-            .filter(|(_, f)| f.as_path() != folder_path)
-            .map(|(m, f)| (m.clone(), f.clone()))
-            .unzip();
-        self.main_paths = PathList::new(&mains);
-        self.paths = PathList::new(&folders);
-    }
-}
 
 enum WorktreeStoreState {
     Local {
@@ -540,7 +428,6 @@ impl WorktreeStore {
             .entry_for_path(&path.path)
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn copy_entry(
         &mut self,
         entry_id: ProjectEntryId,
@@ -575,12 +462,11 @@ impl WorktreeStore {
                 cx.spawn(async move |_, cx| {
                     copy.await?;
                     new_worktree
-                        .update(cx, |this, cx| {
-                            this.as_local_mut().unwrap().refresh_entry(
-                                new_project_path.path,
-                                None,
-                                cx,
-                            )
+                        .update(cx, |this, cx| match this.as_local_mut() {
+                            Some(local) => local.refresh_entry(new_project_path.path, None, cx),
+                            None => Task::ready(Err(anyhow!(
+                                "worktree is not local in local copy_entry"
+                            ))),
                         })
                         .await
                 })
@@ -600,12 +486,15 @@ impl WorktreeStore {
                     let response = response.await?;
                     match response.entry {
                         Some(entry) => new_worktree
-                            .update(cx, |worktree, cx| {
-                                worktree.as_remote_mut().unwrap().insert_entry(
+                            .update(cx, |worktree, cx| match worktree.as_remote_mut() {
+                                Some(remote) => remote.insert_entry(
                                     entry,
                                     response.worktree_scan_id as usize,
                                     cx,
-                                )
+                                ),
+                                None => Task::ready(Err(anyhow!(
+                                    "worktree is not remote in remote copy_entry"
+                                ))),
                             })
                             .await
                             .map(Some),
@@ -616,7 +505,6 @@ impl WorktreeStore {
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn rename_entry(
         &mut self,
         entry_id: ProjectEntryId,
@@ -651,11 +539,13 @@ impl WorktreeStore {
                 };
 
                 let fs = fs.clone();
-                let case_sensitive = new_worktree
+                let Some(case_sensitive) = new_worktree
                     .read(cx)
                     .as_local()
-                    .unwrap()
-                    .fs_is_case_sensitive();
+                    .map(|local| local.fs_is_case_sensitive())
+                else {
+                    return Task::ready(Err(anyhow!("worktree is not local")));
+                };
 
                 let do_rename =
                     async move |fs: &dyn Fs, old_path: &Path, new_path: &Path, overwrite| {
@@ -711,7 +601,11 @@ impl WorktreeStore {
                     rename.await?;
                     Ok(new_worktree
                         .update(cx, |this, cx| {
-                            let local = this.as_local_mut().unwrap();
+                            let Some(local) = this.as_local_mut() else {
+                                return Task::ready(Err(anyhow!(
+                                    "worktree is not local in local rename_entry"
+                                )));
+                            };
                             if is_root_entry {
                                 // We eagerly update `abs_path` and refresh this worktree.
                                 // Otherwise, the FS watcher would do it on the `RootUpdated` event,
@@ -756,12 +650,15 @@ impl WorktreeStore {
                     let response = response.await?;
                     match response.entry {
                         Some(entry) => new_worktree
-                            .update(cx, |worktree, cx| {
-                                worktree.as_remote_mut().unwrap().insert_entry(
+                            .update(cx, |worktree, cx| match worktree.as_remote_mut() {
+                                Some(remote) => remote.insert_entry(
                                     entry,
                                     response.worktree_scan_id as usize,
                                     cx,
-                                )
+                                ),
+                                None => Task::ready(Err(anyhow!(
+                                    "worktree is not remote in remote rename_entry"
+                                ))),
                             })
                             .await
                             .map(CreatedEntry::Included),
@@ -776,7 +673,6 @@ impl WorktreeStore {
             }
         }
     }
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn create_worktree(
         &mut self,
         abs_path: impl AsRef<Path>,
@@ -854,7 +750,9 @@ impl WorktreeStore {
                 *self.initial_scan_complete.0.borrow_mut() = false;
             }
         }
-        let task = self.loading_worktrees.get(&abs_path).unwrap().clone();
+        let Some(task) = self.loading_worktrees.get(&abs_path).cloned() else {
+            return Task::ready(Err(anyhow!("no loading worktree for {abs_path:?}")));
+        };
         cx.background_spawn(async move { task.await.map_err(|error| (*error).cloned()) })
     }
 
@@ -871,8 +769,10 @@ impl WorktreeStore {
         // in which case want to strip the leading the `/`.
         // On the host-side, the `~` will get expanded.
         // That's what git does too: https://github.com/libgit2/libgit2/issues/3345#issuecomment-127050850
-        if abs_path.starts_with("/~") {
-            abs_path = abs_path[1..].to_string();
+        if abs_path.starts_with("/~")
+            && let Some(stripped) = abs_path.strip_prefix('/')
+        {
+            abs_path = stripped.to_string();
         }
         if abs_path.is_empty() {
             abs_path = "~/".to_string();
@@ -1507,10 +1407,7 @@ impl WorktreeStore {
             })
             .unzip();
 
-        WorktreePaths {
-            paths: PathList::new(&folders),
-            main_paths: PathList::new(&mains),
-        }
+        WorktreePaths::from_parts(PathList::new(&folders), PathList::new(&mains))
     }
 }
 

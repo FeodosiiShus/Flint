@@ -620,6 +620,66 @@ async fn pasting_two_same_named_files_keeps_both(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn an_absolute_or_escaping_name_is_rejected_not_reinterpreted(cx: &mut TestAppContext) {
+    let (panel, fs, cx) = open_panel_with_tree(
+        json!({
+            "src": {},
+            "sentinel.ts": "known content\n",
+        }),
+        cx,
+    )
+    .await;
+
+    select_entry(&panel, "src", cx);
+    panel.update_in(cx, |panel, window, cx| panel.new_file(&NewFile, window, cx));
+    cx.run_until_parked();
+
+    for (typed, message) in [
+        (
+            "/root/sentinel.ts",
+            "File or directory name must not be an absolute path.",
+        ),
+        (
+            "../sentinel.ts",
+            "File or directory name must not leave its folder with “..”.",
+        ),
+    ] {
+        let confirmed = panel.update_in(cx, |panel, window, cx| {
+            panel
+                .filename_editor
+                .update(cx, |editor, cx| editor.set_text(typed, window, cx));
+            panel.populate_validation_error(cx);
+            panel.confirm_edit(true, window, cx)
+        });
+        assert!(confirmed.is_none(), "{typed:?} must not be confirmed");
+        panel.read_with(cx, |panel, _| {
+            let edit_state = panel.state.edit_state.as_ref().expect("still editing");
+            assert!(
+                matches!(&edit_state.validation_state, ValidationState::Error(shown) if shown == message),
+                "{typed:?}: {:?}",
+                edit_state.validation_state
+            );
+        });
+    }
+
+    cx.run_until_parked();
+    assert!(
+        !fs.is_file(Path::new(path!("/root/src/root/sentinel.ts")))
+            .await
+    );
+    assert!(!fs.is_file(Path::new(path!("/root/src/tmp"))).await);
+    assert_eq!(
+        fs.load(Path::new(path!("/root/sentinel.ts")))
+            .await
+            .expect("the sentinel is still there"),
+        "known content\n"
+    );
+    panel.update_in(cx, |panel, window, cx| {
+        panel.cancel(&menu::Cancel, window, cx)
+    });
+}
+
+#[gpui::test]
 async fn deleting_a_folder_warns_about_unsaved_files_inside_it(cx: &mut TestAppContext) {
     let (panel, _fs, cx) = open_panel_with_tree(simple_tree(), cx).await;
     let project = panel.read_with(cx, |panel, _| panel.project.clone());

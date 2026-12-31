@@ -129,11 +129,11 @@ impl LspCommand for ExpandMacro {
         _: PeerId,
         _: &clock::Global,
         _: &mut App,
-    ) -> proto::LspExtExpandMacroResponse {
-        proto::LspExtExpandMacroResponse {
+    ) -> Result<proto::LspExtExpandMacroResponse> {
+        Ok(proto::LspExtExpandMacroResponse {
             name: response.name,
             expansion: response.expansion,
-        }
+        })
     }
 
     async fn response_from_proto(
@@ -270,11 +270,11 @@ impl LspCommand for OpenDocs {
         _: PeerId,
         _: &clock::Global,
         _: &mut App,
-    ) -> proto::LspExtOpenDocsResponse {
-        proto::LspExtOpenDocsResponse {
+    ) -> Result<proto::LspExtOpenDocsResponse> {
+        Ok(proto::LspExtOpenDocsResponse {
             web: response.web,
             local: response.local,
-        }
+        })
     }
 
     async fn response_from_proto(
@@ -388,10 +388,10 @@ impl LspCommand for GoToParentModule {
         peer_id: PeerId,
         _: &clock::Global,
         cx: &mut App,
-    ) -> proto::LspExtGoToParentModuleResponse {
-        proto::LspExtGoToParentModuleResponse {
+    ) -> Result<proto::LspExtGoToParentModuleResponse> {
+        Ok(proto::LspExtGoToParentModuleResponse {
             links: location_links_to_proto(links, lsp_store, peer_id, cx),
-        }
+        })
     }
 
     async fn response_from_proto(

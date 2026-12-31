@@ -92,7 +92,6 @@ impl ManifestTree {
         })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn root_for_path(
         &mut self,
         ProjectPath { worktree_id, path }: &ProjectPath,
@@ -138,12 +137,8 @@ impl ManifestTree {
             // Some part of the path is unexplored.
             let depth = marked_path
                 .as_ref()
-                .map(|root_path| {
-                    path.strip_prefix(&root_path.path)
-                        .unwrap()
-                        .components()
-                        .count()
-                })
+                .and_then(|root_path| path.strip_prefix(&root_path.path).ok())
+                .map(|remainder| remainder.components().count())
                 .unwrap_or_else(|| path.components().count() + 1);
 
             if depth > 0

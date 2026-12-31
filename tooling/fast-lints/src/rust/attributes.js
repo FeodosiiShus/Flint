@@ -39,10 +39,10 @@ function ruleDirectiveAt(text, start, word) {
     .map((part) => part.trim())
     .filter((part) => /^\w+(::\w+)*$/.test(part))
     .map(withoutTool);
-  if (rules.length === 0 || (word !== "allow" && word !== "expect")) {
+  if (rules.length === 0 || (word !== "allow" && word !== "expect" && word !== "warn")) {
     return { closeIndex };
   }
-  return { closeIndex, directive: { level: word, rules: [...new Set(rules)] } };
+  return { closeIndex, directive: { level: word, rules: [...new Set(rules)], at: start } };
 }
 
 /** The rules that an attribute names in each `allow` and `expect`, also inside `cfg_attr`. */
@@ -109,6 +109,8 @@ function recordExemption(exemptions, testRanges, attributeText, targetRange, sta
     return;
   }
   for (const directive of scanRuleAttributes(attributeText)) {
+    // A #[warn(..)] turns a lint on; Clippy still emits it, so it exempts from nothing here.
+    if (directive.level === "warn") continue;
     for (const rule of directive.rules) {
       const ranges = exemptions.get(rule);
       if (ranges !== undefined) {

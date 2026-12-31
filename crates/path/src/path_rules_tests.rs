@@ -62,6 +62,35 @@ fn what_is_absolute_depends_on_the_path_style() {
 }
 
 #[test]
+fn a_typed_name_must_not_be_absolute_or_leave_its_folder() {
+    let absolute = "File or directory name must not be an absolute path.";
+    let escapes = "File or directory name must not leave its folder with “..”.";
+    let cases = [
+        (UNIX, "/tmp/flint-path-qa/sentinel.ts", Some(absolute)),
+        (UNIX, "/", Some(absolute)),
+        (UNIX, "//server/share", Some(absolute)),
+        (UNIX, "src/../sentinel.ts", None),
+        (UNIX, "../sentinel.ts", Some(escapes)),
+        (UNIX, "src/../../sentinel.ts", Some(escapes)),
+        (UNIX, "..", Some(escapes)),
+        (UNIX, "sentinel.ts", None),
+        (UNIX, "nested/deep/new.rs", None),
+        (UNIX, r"..\sentinel.ts", None),
+        (UNIX, "C:/sentinel.ts", None),
+        (WINDOWS, r"C:\sentinel.ts", Some(absolute)),
+        (WINDOWS, "c:/sentinel.ts", Some(absolute)),
+        (WINDOWS, r"\\server\share", Some(absolute)),
+        (WINDOWS, r"\sentinel.ts", Some(absolute)),
+        (WINDOWS, r"..\sentinel.ts", Some(escapes)),
+        (WINDOWS, "src/../sentinel.ts", None),
+        (WINDOWS, "C:sentinel.ts", None),
+    ];
+    for (style, name, expected) in cases {
+        assert_eq!(style.entry_name_error(name), expected, "{style:?} {name:?}");
+    }
+}
+
+#[test]
 fn only_a_relative_path_can_be_joined_to_another() {
     let cases = [
         (UNIX, "a/", "b", Some("a/b")),

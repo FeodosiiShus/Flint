@@ -77,7 +77,6 @@ fn migrate(text: &str, patterns: MigrationPatterns, query: &Query) -> Result<Opt
 
 /// Runs the provided migrations on the given text.
 /// Will automatically return `Ok(None)` if there's no content to migrate.
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run_migrations(text: &str, migrations: &[MigrationType]) -> Result<Option<String>> {
     if text.is_empty() {
         return Ok(None);
@@ -95,7 +94,7 @@ fn run_migrations(text: &str, migrations: &[MigrationType]) -> Result<Option<Str
                 }
                 let old_content: serde_json_lenient::Value =
                     parse_json_with_comments(&current_text)?;
-                let old_value = serde_json::to_value(&old_content).unwrap();
+                let old_value = serde_json::to_value(&old_content)?;
                 let mut new_value = old_value.clone();
                 callback(&mut new_value)?;
                 if new_value != old_value {
@@ -285,7 +284,7 @@ macro_rules! define_query {
                     .map(|pattern| pattern.0)
                     .collect::<String>(),
             )
-            .unwrap()
+            .expect("migration query patterns in this crate are valid tree-sitter queries")
         });
     };
 }
@@ -391,13 +390,12 @@ define_query!(
 );
 
 // custom query
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 static EDIT_PREDICTION_SETTINGS_MIGRATION_QUERY: LazyLock<Query> = LazyLock::new(|| {
     Query::new(
         &tree_sitter_json::LANGUAGE.into(),
         SETTINGS_NESTED_KEY_VALUE_PATTERN,
     )
-    .unwrap()
+    .expect("SETTINGS_NESTED_KEY_VALUE_PATTERN is a valid tree-sitter query")
 });
 
 #[cfg(test)]

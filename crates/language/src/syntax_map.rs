@@ -1,10 +1,8 @@
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2545 lines")
-)]
+mod included_ranges;
 #[cfg(test)]
 mod layer_range_tests;
 mod query_cursor;
+use included_ranges::{insert_newlines_between_ranges, join_ranges, splice_included_ranges};
 #[cfg(test)]
 mod syntax_map_tests;
 
@@ -59,7 +57,6 @@ pub struct SyntaxSnapshot {
 // Dropping deep treesitter Trees can be quite slow due to deallocating lots of memory.
 // To avoid blocking the main thread, we offload the drop operation to a background thread.
 impl Drop for SyntaxSnapshot {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn drop(&mut self) {
         static DROP_TX: LazyLock<std::sync::mpsc::Sender<SumTree<SyntaxLayerEntry>>> =
             LazyLock::new(|| {
@@ -71,6 +68,7 @@ impl Drop for SyntaxSnapshot {
                 tx
             });
         // This does allocate a new Arc, but it's cheap and avoids blocking the main thread without needing to use an `Option` or `MaybeUninit`.
+        let buffer_id = BufferId::from(std::num::NonZeroU64::new(1).expect("1 is nonzero"));
         #[expect(
             clippy::let_underscore_must_use,
             reason = "The error has to be handled"
@@ -81,8 +79,8 @@ impl Drop for SyntaxSnapshot {
                 min_depth: usize::MAX,
                 max_depth: Default::default(),
                 // Deliberately bogus anchors, doesn't matter in this context
-                range: Anchor::min_min_range_for_buffer(BufferId::new(1).unwrap()),
-                last_layer_range: Anchor::min_min_range_for_buffer(BufferId::new(1).unwrap()),
+                range: Anchor::min_min_range_for_buffer(buffer_id),
+                last_layer_range: Anchor::min_min_range_for_buffer(buffer_id),
                 last_layer_language: Default::default(),
                 contains_unknown_injections: Default::default(),
             }),
@@ -556,7 +554,7 @@ impl SyntaxSnapshot {
 
             let mut layer = layer.clone();
             if let SyntaxLayerContent::Parsed { tree, .. } = &mut layer.content {
-                for (edit, edit_range) in &edits[first_edit_ix_for_depth..] {
+                for (edit, edit_range) in edits.iter().skip(first_edit_ix_for_depth) {
                     // Ignore any edits that follow this layer.
                     if edit_range.start.cmp(&layer.range.end, text).is_ge() {
                         break;
@@ -662,7 +660,8 @@ impl SyntaxSnapshot {
             cursor.next();
             while let Some(layer) = cursor.item() {
                 let SyntaxLayerContent::Pending { language_name } = &layer.content else {
-                    unreachable!()
+                    cursor.next();
+                    continue;
                 };
                 if injection_languages.get(language_name).is_some() {
                     let range = layer.range.to_offset(text);
@@ -1075,7 +1074,7 @@ impl SyntaxSnapshot {
 
     #[cfg(debug_assertions)]
     fn check_invariants(&self, text: &BufferSnapshot) {
-        let out_of_order = |reason: &str| -> ! {
+        let out_of_order = |reason: &str| {
             let mut dump = format!("layers out of order: {reason}\nlayers:\n");
             for layer in self.layers.iter() {
                 dump.push_str(&format!(
@@ -1086,7 +1085,8 @@ impl SyntaxSnapshot {
                     layer.content.language_id(),
                 ));
             }
-            panic!("{dump}");
+            log::error!("{dump}");
+            debug_assert!(false, "{dump}");
         };
 
         let mut max_depth = 0;
@@ -1345,6 +1345,14 @@ impl SyntaxSnapshot {
     }
 }
 
+fn rotate_left<T>(layers: &mut [T], count: usize) {
+    if count > 0 && count <= layers.len() {
+        if let Some(slice) = layers.get_mut(..count) {
+            slice.rotate_left(1);
+        }
+    }
+}
+
 impl<'a> SyntaxMapCaptures<'a> {
     fn new(
         range: Range<usize>,
@@ -1401,11 +1409,12 @@ impl<'a> SyntaxMapCaptures<'a> {
             layer.advance();
             if layer.next_capture.is_some() {
                 let key = layer.sort_key();
-                let ix = match result.layers[..result.active_layer_count]
-                    .binary_search_by_key(&key, |layer| layer.sort_key())
-                {
-                    Ok(ix) | Err(ix) => ix,
-                };
+                let ix = result
+                    .layers
+                    .iter()
+                    .take(result.active_layer_count)
+                    .position(|layer| key <= layer.sort_key())
+                    .unwrap_or(result.active_layer_count);
                 result.layers.insert(ix, layer);
                 result.active_layer_count += 1;
             } else {
@@ -1421,7 +1430,7 @@ impl<'a> SyntaxMapCaptures<'a> {
     }
 
     pub fn peek(&self) -> Option<SyntaxMapCapture<'a>> {
-        let layer = self.layers[..self.active_layer_count].first()?;
+        let layer = self.layers.iter().take(self.active_layer_count).next()?;
         let capture = layer.next_capture?;
         Some(SyntaxMapCapture {
             grammar_index: layer.grammar_index,
@@ -1431,22 +1440,26 @@ impl<'a> SyntaxMapCaptures<'a> {
     }
 
     pub fn advance(&mut self) -> bool {
-        let layer = if let Some(layer) = self.layers[..self.active_layer_count].first_mut() {
-            layer
-        } else {
+        let Some(layer) = self.layers.first_mut() else {
             return false;
         };
+        if self.active_layer_count == 0 {
+            return false;
+        }
 
         layer.advance();
         if layer.next_capture.is_some() {
             let key = layer.sort_key();
-            let i = 1 + self.layers[1..self.active_layer_count]
+            let i = 1 + self
+                .layers
                 .iter()
+                .skip(1)
+                .take(self.active_layer_count.saturating_sub(1))
                 .position(|later_layer| key < later_layer.sort_key())
                 .unwrap_or(self.active_layer_count - 1);
-            self.layers[0..i].rotate_left(1);
+            rotate_left(&mut self.layers, i);
         } else {
-            self.layers[0..self.active_layer_count].rotate_left(1);
+            rotate_left(&mut self.layers, self.active_layer_count);
             self.active_layer_count -= 1;
         }
 
@@ -1553,11 +1566,12 @@ impl<'a> SyntaxMapMatches<'a> {
             layer.advance();
             if layer.has_next {
                 let key = layer.sort_key();
-                let ix = match result.layers[..result.active_layer_count]
-                    .binary_search_by_key(&key, |layer| layer.sort_key())
-                {
-                    Ok(ix) | Err(ix) => ix,
-                };
+                let ix = result
+                    .layers
+                    .iter()
+                    .take(result.active_layer_count)
+                    .position(|layer| key <= layer.sort_key())
+                    .unwrap_or(result.active_layer_count);
                 result.layers.insert(ix, layer);
                 result.active_layer_count += 1;
             } else {
@@ -1597,13 +1611,16 @@ impl<'a> SyntaxMapMatches<'a> {
         layer.advance();
         if layer.has_next {
             let key = layer.sort_key();
-            let i = 1 + self.layers[1..self.active_layer_count]
+            let i = 1 + self
+                .layers
                 .iter()
+                .skip(1)
+                .take(self.active_layer_count.saturating_sub(1))
                 .position(|later_layer| key < later_layer.sort_key())
                 .unwrap_or(self.active_layer_count - 1);
-            self.layers[0..i].rotate_left(1);
+            rotate_left(&mut self.layers, i);
         } else if self.active_layer_count != 0 {
-            self.layers[0..self.active_layer_count].rotate_left(1);
+            rotate_left(&mut self.layers, self.active_layer_count);
             self.active_layer_count -= 1;
         }
 
@@ -1626,7 +1643,10 @@ impl<'a> SyntaxMapMatches<'a> {
 
 impl SyntaxMapCapturesLayer<'_> {
     fn advance(&mut self) {
-        self.next_capture = self.captures.next().map(|(mat, ix)| mat.captures()[*ix]);
+        self.next_capture = self
+            .captures
+            .next()
+            .and_then(|(mat, ix)| mat.captures().get(*ix).copied());
     }
 
     fn sort_key(&self) -> (usize, Reverse<usize>, usize) {
@@ -1714,39 +1734,6 @@ fn has_parent(args: &[QueryPredicateArg], mat: &QueryMatch) -> bool {
         .node
         .parent()
         .is_some_and(|p| p.kind() == parent_kind.as_ref())
-}
-
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
-fn join_ranges(
-    a: impl Iterator<Item = Range<usize>>,
-    b: impl Iterator<Item = Range<usize>>,
-) -> Vec<Range<usize>> {
-    let mut result = Vec::<Range<usize>>::new();
-    let mut a = a.peekable();
-    let mut b = b.peekable();
-    loop {
-        let range = match (a.peek(), b.peek()) {
-            (Some(range_a), Some(range_b)) => {
-                if range_a.start < range_b.start {
-                    a.next().unwrap()
-                } else {
-                    b.next().unwrap()
-                }
-            }
-            (None, Some(_)) => b.next().unwrap(),
-            (Some(_), None) => a.next().unwrap(),
-            (None, None) => break,
-        };
-
-        if let Some(last) = result.last_mut()
-            && range.start <= last.end
-        {
-            last.end = last.end.max(range.end);
-            continue;
-        }
-        result.push(range);
-    }
-    result
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -1869,7 +1856,6 @@ impl<'a> InjectionLanguages<'a> {
 }
 
 #[ztracing::instrument(skip_all)]
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn get_injections(
     config: &InjectionConfig,
     text: &BufferSnapshot,
@@ -1910,8 +1896,10 @@ fn get_injections(
                 continue;
             }
 
-            let content_range =
-                content_ranges.first().unwrap().start_byte..content_ranges.last().unwrap().end_byte;
+            let (Some(first), Some(last)) = (content_ranges.first(), content_ranges.last()) else {
+                continue;
+            };
+            let content_range = first.start_byte..last.end_byte;
 
             // Avoid duplicate matches if two changed ranges intersect the same injection.
             if let Some((prev_pattern_ix, prev_range)) = &prev_match
@@ -1922,7 +1910,10 @@ fn get_injections(
             }
 
             prev_match = Some((mat.pattern_index, content_range.clone()));
-            let combined = config.patterns[mat.pattern_index].combined;
+            let Some(pattern) = config.patterns.get(mat.pattern_index) else {
+                continue;
+            };
+            let combined = pattern.combined;
 
             let host_range = config
                 .host_capture_ix
@@ -1930,27 +1921,29 @@ fn get_injections(
                 .map(|host_node| host_node.byte_range());
 
             let mut step_range = content_range.clone();
-            let language_name =
-                if let Some(name) = config.patterns[mat.pattern_index].language.as_ref() {
-                    Some(Cow::Borrowed(name.as_ref()))
-                } else if let Some(language_node) = config
-                    .language_capture_ix
-                    .and_then(|ix| mat.nodes_for_capture_index(ix).next())
-                {
-                    step_range.start = cmp::min(content_range.start, language_node.start_byte());
-                    step_range.end = cmp::max(content_range.end, language_node.end_byte());
-                    let language_name: String =
-                        text.text_for_range(language_node.byte_range()).collect();
+            let language_name = if let Some(name) = pattern.language.as_ref() {
+                Some(Cow::Borrowed(name.as_ref()))
+            } else if let Some(language_node) = config
+                .language_capture_ix
+                .and_then(|ix| mat.nodes_for_capture_index(ix).next())
+            {
+                step_range.start = cmp::min(content_range.start, language_node.start_byte());
+                step_range.end = cmp::max(content_range.end, language_node.end_byte());
+                let language_name: String =
+                    text.text_for_range(language_node.byte_range()).collect();
 
-                    // Enable paths ending in a language extension to represent a language name: e.g. "foo/bar/baz.rs"
-                    if let Some(last_dot_pos) = language_name.rfind('.') {
-                        Some(Cow::Owned(language_name[last_dot_pos + 1..].to_string()))
-                    } else {
-                        Some(Cow::Owned(language_name))
-                    }
+                // Enable paths ending in a language extension to represent a language name: e.g. "foo/bar/baz.rs"
+                if let Some(last_dot_pos) = language_name.rfind('.') {
+                    Some(Cow::Owned(match language_name.get(last_dot_pos + 1..) {
+                        Some(suffix) => suffix.to_string(),
+                        None => language_name.clone(),
+                    }))
                 } else {
-                    None
-                };
+                    Some(Cow::Owned(language_name))
+                }
+            } else {
+                None
+            };
 
             if let Some(language_name) = language_name {
                 let language = injection_languages.get(&language_name);
@@ -2027,151 +2020,6 @@ fn get_injections(
             included_ranges,
             mode,
         })
-    }
-}
-
-/// Updates the given list of included `ranges`, removing any ranges that intersect
-/// `removed_ranges`, and inserting the given `new_ranges`.
-///
-/// Returns a new vector of ranges, and the range of the vector that was changed,
-/// from the previous `ranges` vector.
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
-pub(crate) fn splice_included_ranges(
-    mut ranges: Vec<tree_sitter::Range>,
-    removed_ranges: &[Range<usize>],
-    new_ranges: &[tree_sitter::Range],
-) -> (Vec<tree_sitter::Range>, Range<usize>) {
-    let mut removed_ranges = removed_ranges.iter().cloned().peekable();
-    let mut new_ranges = new_ranges.iter().cloned().peekable();
-    let mut ranges_ix = 0;
-    let mut changed_portion: Option<Range<usize>> = None;
-    loop {
-        let next_new_range = new_ranges.peek();
-        let next_removed_range = removed_ranges.peek();
-
-        let (remove, insert) = match (next_removed_range, next_new_range) {
-            (None, None) => break,
-            (Some(_), None) => (removed_ranges.next().unwrap(), None),
-            (Some(next_removed_range), Some(next_new_range)) => {
-                if next_removed_range.end < next_new_range.start_byte {
-                    (removed_ranges.next().unwrap(), None)
-                } else {
-                    let mut start = next_new_range.start_byte;
-                    let mut end = next_new_range.end_byte;
-
-                    while let Some(next_removed_range) = removed_ranges.peek() {
-                        if next_removed_range.start > next_new_range.end_byte {
-                            break;
-                        }
-                        let next_removed_range = removed_ranges.next().unwrap();
-                        start = cmp::min(start, next_removed_range.start);
-                        end = cmp::max(end, next_removed_range.end);
-                    }
-
-                    (start..end, Some(new_ranges.next().unwrap()))
-                }
-            }
-            (None, Some(next_new_range)) => (
-                next_new_range.start_byte..next_new_range.end_byte,
-                Some(new_ranges.next().unwrap()),
-            ),
-        };
-
-        let mut start_ix = ranges_ix
-            + match ranges[ranges_ix..].binary_search_by_key(&remove.start, |r| r.end_byte) {
-                Ok(ix) => ix,
-                Err(ix) => ix,
-            };
-        let mut end_ix = ranges_ix
-            + match ranges[ranges_ix..].binary_search_by_key(&remove.end, |r| r.start_byte) {
-                Ok(ix) => ix + 1,
-                Err(ix) => ix,
-            };
-
-        // If there are empty ranges, then there may be multiple ranges with the same
-        // start or end. Expand the splice to include any adjacent ranges that touch
-        // the changed range.
-        while start_ix > 0 {
-            if ranges[start_ix - 1].end_byte == remove.start {
-                start_ix -= 1;
-            } else {
-                break;
-            }
-        }
-        while let Some(range) = ranges.get(end_ix) {
-            if range.start_byte == remove.end {
-                end_ix += 1;
-            } else {
-                break;
-            }
-        }
-        let changed_start = changed_portion
-            .as_ref()
-            .map_or(usize::MAX, |range| range.start)
-            .min(start_ix);
-        let changed_end =
-            changed_portion
-                .as_ref()
-                .map_or(0, |range| range.end)
-                .max(if insert.is_some() {
-                    start_ix + 1
-                } else {
-                    start_ix
-                });
-        changed_portion = Some(changed_start..changed_end);
-
-        ranges.splice(start_ix..end_ix, insert);
-        ranges_ix = start_ix;
-    }
-
-    (ranges, changed_portion.unwrap_or(0..0))
-}
-
-/// Ensure there are newline ranges in between content range that appear on
-/// different lines. For performance, only iterate through the given range of
-/// indices. All of the ranges in the array are relative to a given start byte
-/// and point.
-#[ztracing::instrument(skip_all)]
-fn insert_newlines_between_ranges(
-    indices: Range<usize>,
-    ranges: &mut Vec<tree_sitter::Range>,
-    text: &text::BufferSnapshot,
-    start_byte: usize,
-    start_point: Point,
-) {
-    let mut ix = indices.end + 1;
-    while ix > indices.start {
-        ix -= 1;
-        if 0 == ix || ix == ranges.len() {
-            continue;
-        }
-
-        let range_b = ranges[ix];
-        let range_a = &mut ranges[ix - 1];
-        if range_a.end_point.column == 0 {
-            continue;
-        }
-
-        if range_a.end_point.row < range_b.start_point.row {
-            let end_point = start_point + Point::from_ts_point(range_a.end_point);
-            let line_end = Point::new(end_point.row, text.line_len(end_point.row));
-            if end_point.column >= line_end.column {
-                range_a.end_byte += 1;
-                range_a.end_point.row += 1;
-                range_a.end_point.column = 0;
-            } else {
-                let newline_offset = text.point_to_offset(line_end);
-                ranges.insert(
-                    ix,
-                    tree_sitter::Range {
-                        start_byte: newline_offset - start_byte,
-                        end_byte: newline_offset - start_byte + 1,
-                        start_point: (line_end - start_point).to_ts_point(),
-                        end_point: ((line_end - start_point) + Point::new(1, 0)).to_ts_point(),
-                    },
-                )
-            }
-        }
     }
 }
 

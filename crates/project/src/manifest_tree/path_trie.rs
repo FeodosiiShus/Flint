@@ -52,7 +52,6 @@ impl<Label: Ord + Clone> RootPathTrie<Label> {
     }
 
     // Internal implementation of inner that allows one to visit descendants of insertion point for a node.
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn insert_inner(
         &mut self,
         path: &TriePath,
@@ -63,7 +62,11 @@ impl<Label: Ord + Clone> RootPathTrie<Label> {
 
         let mut path_so_far = RelPathBuf::new();
         for key in path.0.iter() {
-            path_so_far = path_so_far.join(RelPath::from_unix_str(key.as_ref()).unwrap());
+            // Components come from a normalized `RelPath`, so each one is a single
+            // valid component and `push_component` accepts it.
+            if let Err(error) = path_so_far.push_component(key) {
+                log::error!("skipping invalid path component {key:?} in trie path: {error}");
+            }
             current = match current.children.entry(key.clone()) {
                 Entry::Vacant(vacant_entry) => vacant_entry.insert(RootPathTrie::new_with_key(
                     Arc::from(path_so_far.as_rel_path()),

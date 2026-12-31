@@ -84,6 +84,39 @@ impl PathStyle {
                             .is_some_and(|path| path.starts_with('/') || path.starts_with('\\')))
     }
 
+    /// Why a typed file or directory name cannot be used as it is, if it cannot.
+    ///
+    /// A name typed into a new-entry or rename editor is relative to the
+    /// folder it is created in. An absolute path must not be reinterpreted
+    /// as a relative path under that folder, and `..` must not climb out
+    /// of it: renaming `src/a.txt` to `../b.txt` would otherwise land in
+    /// the folder above `src`, which the editor never promised.
+    pub fn entry_name_error(&self, filename: &str) -> Option<&'static str> {
+        let mut chars = filename.chars();
+        let windows_drive = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && chars.next() == Some(':')
+            && matches!(chars.next(), Some('/') | Some('\\'));
+        if filename.starts_with('/')
+            || *self == PathStyle::Windows && (filename.starts_with('\\') || windows_drive)
+        {
+            return Some("File or directory name must not be an absolute path.");
+        }
+        let mut depth = 0usize;
+        for component in filename.split(self.separators_ch()) {
+            match component {
+                "" | "." => {}
+                ".." => {
+                    if depth == 0 {
+                        return Some("File or directory name must not leave its folder with “..”.");
+                    }
+                    depth -= 1;
+                }
+                _ => depth += 1,
+            }
+        }
+        None
+    }
+
     pub fn is_windows(&self) -> bool {
         *self == PathStyle::Windows
     }

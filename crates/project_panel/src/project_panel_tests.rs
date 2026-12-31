@@ -1409,7 +1409,7 @@ async fn test_adding_directories_via_file(cx: &mut gpui::TestAppContext) {
 
     let confirm = panel.update_in(cx, |panel, window, cx| {
         panel.filename_editor.update(cx, |editor, cx| {
-            editor.set_text("/bdir1/dir2/the-new-filename", window, cx)
+            editor.set_text("bdir1/dir2/the-new-filename", window, cx)
         });
         panel.confirm_edit(true, window, cx).unwrap()
     });
