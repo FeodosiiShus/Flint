@@ -145,7 +145,6 @@ ask() {
     if [ "$1" = "review" ]; then effort="${REVIEW_EFFORT:-high}"; fi
     prompt="$(printf 'Stage: %s\n\nThis stage ends after %s minutes.\n\nYour stage:\n%s\n\nThe task:\n%s' \
         "$1" "$(($2 / 60))" "$3" "$(cat "$task")")"
-    if [ "$1" != "review" ]; then rm -f "${AGENT_TASK_WORK}/builds"; fi
     for attempt in 1 2; do
         echo "=== $1 (effort $effort)"
         local rules="${AGENT_TASK_WORK}/writer.md"

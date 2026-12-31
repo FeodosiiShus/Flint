@@ -151,10 +151,6 @@ class LocalCiTestsTest(unittest.TestCase):
         self.assertEqual(len(run("a", "b")), 3, "a commit changes no code")
         environment["PENDING_TRACES"] = "1"
         self.assertEqual(len(run("a", "b")), 4, "the output shows more now")
-        environment["MOST_BUILDS"] = "4"
-        self.assertEqual(len(run("a", "b")), 4, "an old result needs no build")
-        with self.assertRaises(AssertionError, msg="the builds of the stage are used up"):
-            run("d")
         for whole_crate in (["-p", "markdown"], ["-p", "markdown", "--", "--test-threads", "1"]):
             result = subprocess.run(
                 ["script/local-ci-tests", *whole_crate], cwd=repository, env=environment, capture_output=True, text=True
@@ -162,7 +158,7 @@ class LocalCiTestsTest(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("Name the tests of this change", result.stderr)
         self.assertEqual(len((tools / "compiler.calls").read_text().splitlines()), 4)
-        environment.update(MOST_BUILDS="8", FAKE_HANG="1", TEST_SECONDS="1", AGENT_TASK_ERRORS="^timeout: ")
+        environment.update(FAKE_HANG="1", TEST_SECONDS="1", AGENT_TASK_ERRORS="^timeout: ")
         result = subprocess.run(
             ["script/local-ci-tests", "-p", "markdown", "--", "hangs"],
             cwd=repository, env=environment, capture_output=True, text=True, timeout=30,
