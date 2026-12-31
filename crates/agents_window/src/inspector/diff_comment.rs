@@ -1,37 +1,53 @@
 use std::path::{Path, PathBuf};
 
 use editor::{Bias, Editor, display_map::DisplaySnapshot};
-use gpui::{App, Context, Entity, Focusable as _, WeakEntity, Window};
+use gpui::{App, Context, Entity, Focusable as _, WeakEntity, Window, actions};
 use language::{BufferSnapshot, Point};
+use multi_buffer::Anchor;
 use ui::{ContextMenu, ContextMenuEntry};
+
+use util::ResultExt as _;
 
 use super::Inspector;
 use super::changes_view::{ChangesView, extend_inspector_path_menu};
 use crate::thread_view::{attachments::Attachment, relative_path};
+
+actions!(
+    agents_window,
+    [
+        /// Writes a note at the cursor line of the diff.
+        AddDiffNote,
+    ]
+);
 
 pub(super) fn custom_context_menu(
     editor: &mut Editor,
     point: editor::DisplayPoint,
     view: WeakEntity<ChangesView>,
     inspector: WeakEntity<Inspector>,
+    is_new_version: bool,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Option<Entity<ContextMenu>> {
     let snapshot = editor.display_snapshot(cx);
     let point = snapshot.display_point_to_point(point, Bias::Right);
     let (buffer, _) = snapshot.buffer_snapshot().point_to_buffer_point(point)?;
-    let buffer_id = buffer.remote_id();
-    let path = buffer
-        .file()
-        .and_then(|file| file.as_local())
-        .map(|local| local.abs_path(cx))
-        .or_else(|| {
-            view.read_with(cx, |view, app| view.path_for_buffer(buffer_id, app))
-                .ok()
-                .flatten()
-        })?;
+    let path = buffer_path(buffer, &view, cx)?;
+    let directory = inspector
+        .upgrade()
+        .map(|inspector| inspector.read(cx).directory.clone());
     let (line, has_selection, comment) =
-        diff_comment(editor, &snapshot, point, &view, &inspector, cx);
+        diff_comment(editor, &snapshot, point, &view, directory.as_deref(), cx);
+    let anchor_point = if has_selection {
+        editor.selections.newest::<Point>(&snapshot).range().end
+    } else {
+        point
+    };
+    let (buffer_row, note_line) = anchor_line(&snapshot, anchor_point, has_selection);
+    let anchor: Anchor = snapshot
+        .buffer_snapshot()
+        .anchor_at(anchor_point, Bias::Right);
+    let editor_entity = cx.entity();
     let focus = editor.focus_handle(cx);
     Some(ContextMenu::build(window, cx, move |menu, _, cx| {
         let menu = menu.context(focus.clone()).action_disabled_when(
@@ -39,9 +55,80 @@ pub(super) fn custom_context_menu(
             "Copy",
             Box::new(editor::actions::Copy),
         );
-        let menu = add_to_message_item(menu, comment, inspector.clone());
+        let menu = add_to_message_item(menu, comment.clone(), inspector.clone());
+        let menu = if is_new_version {
+            add_note_item(
+                menu,
+                comment,
+                path.clone(),
+                anchor,
+                buffer_row,
+                note_line.clone(),
+                editor_entity,
+                view.clone(),
+            )
+        } else {
+            menu
+        };
         extend_inspector_path_menu(menu.separator(), &path, &inspector, true, Some(line), cx)
     }))
+}
+
+pub(super) fn add_note_at_cursor(
+    editor_entity: Entity<Editor>,
+    view: WeakEntity<ChangesView>,
+    inspector_entity: Option<Entity<Inspector>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(inspector) = inspector_entity else {
+        return;
+    };
+    let directory = inspector.read(cx).directory.clone();
+    // The editor is being updated by its own action dispatch: its display
+    // map is a separate entity, so snapshot that instead of the editor.
+    let display_map = editor_entity.read_with(cx, |editor, _app| editor.display_map.clone());
+    let snapshot = display_map.update(cx, move |map, cx| map.snapshot(cx));
+    let (comment, path, anchor, buffer_row, note_line) =
+        editor_entity.read_with(cx, |editor, cx| {
+            let range = editor.selections.newest::<Point>(&snapshot).range();
+            let has_selection = editor.has_non_empty_selection(&snapshot);
+            let (point, anchor_point) = if has_selection {
+                (range.start, range.end)
+            } else {
+                let cursor = editor.selections.newest::<Point>(&snapshot).head();
+                (cursor, cursor)
+            };
+            let (_, _, comment) =
+                diff_comment(editor, &snapshot, point, &view, Some(&directory), cx);
+            let found = snapshot.buffer_snapshot().point_to_buffer_point(point);
+            let path = found
+                .as_ref()
+                .and_then(|(buffer, _)| buffer_path(buffer, &view, cx));
+            let (buffer_row, note_line) = found.as_ref().map_or((0, String::new()), |_| {
+                anchor_line(&snapshot, anchor_point, has_selection)
+            });
+            let anchor = snapshot
+                .buffer_snapshot()
+                .anchor_at(anchor_point, Bias::Right);
+            (comment, path, anchor, buffer_row, note_line)
+        });
+    let (Some(comment), Some(path)) = (comment, path) else {
+        return;
+    };
+    view.update(cx, |view, cx| {
+        view.begin_diff_note(
+            comment,
+            path,
+            anchor,
+            buffer_row,
+            note_line,
+            &editor_entity,
+            window,
+            cx,
+        );
+    })
+    .log_err();
 }
 
 pub(super) fn diff_comment(
@@ -49,26 +136,22 @@ pub(super) fn diff_comment(
     snapshot: &DisplaySnapshot,
     point: Point,
     view: &WeakEntity<ChangesView>,
-    inspector: &WeakEntity<Inspector>,
-    cx: &mut Context<Editor>,
+    directory: Option<&Path>,
+    cx: &App,
 ) -> (u32, bool, Option<String>) {
     let line = snapshot
         .buffer_snapshot()
         .point_to_buffer_point(point)
         .map_or(1, |(_, buffer_point)| buffer_point.row + 1);
     let has_selection = editor.has_non_empty_selection(snapshot);
-    let comment = match inspector.upgrade() {
-        Some(inspector) => {
-            let directory = inspector.read_with(cx, |inspector, _| inspector.directory.clone());
-            let groups = if has_selection {
-                selected_groups(editor, snapshot, view, cx)
-            } else {
-                point_group(snapshot, point, view, cx).into_iter().collect()
-            };
-            format_groups(groups, &directory)
-        }
-        None => None,
-    };
+    let comment = directory.and_then(|directory| {
+        let groups = if has_selection {
+            selected_groups(editor, snapshot, view, cx)
+        } else {
+            point_group(snapshot, point, view, cx).into_iter().collect()
+        };
+        format_groups(groups, directory)
+    });
     (line, has_selection, comment)
 }
 
@@ -247,6 +330,27 @@ fn format_groups(groups: Vec<CommentGroup>, directory: &Path) -> Option<String> 
     Some(blocks.join("\n"))
 }
 
+/// The row and full text of the line holding the note's anchor. The anchor
+/// sits at the selection end (`Bias::Right`), so a selection ending at
+/// column 0 of a line anchors to the previous line, like `buffer_lines`.
+fn anchor_line(
+    snapshot: &DisplaySnapshot,
+    anchor_point: Point,
+    has_selection: bool,
+) -> (u32, String) {
+    let Some((buffer, buffer_point)) = snapshot
+        .buffer_snapshot()
+        .point_to_buffer_point(anchor_point)
+    else {
+        return (0, String::new());
+    };
+    let mut row = buffer_point.row;
+    if has_selection && buffer_point.column == 0 && row > 0 {
+        row -= 1;
+    }
+    (row, line_text(buffer, row, 0, buffer.line_len(row)))
+}
+
 fn line_text(buffer: &BufferSnapshot, row: u32, start: u32, end: u32) -> String {
     if end <= start {
         return String::new();
@@ -254,6 +358,34 @@ fn line_text(buffer: &BufferSnapshot, row: u32, start: u32, end: u32) -> String 
     buffer
         .text_for_range(Point::new(row, start)..Point::new(row, end))
         .collect()
+}
+
+fn add_note_item(
+    menu: ContextMenu,
+    comment: Option<String>,
+    path: PathBuf,
+    anchor: Anchor,
+    buffer_row: u32,
+    note_line: String,
+    editor: Entity<Editor>,
+    view: WeakEntity<ChangesView>,
+) -> ContextMenu {
+    let Some(comment) = comment else {
+        return menu;
+    };
+    menu.item(
+        ContextMenuEntry::new("Add Note").handler(move |window, cx| {
+            let formatted = comment.clone();
+            let path = path.clone();
+            let note_line = note_line.clone();
+            view.update(cx, |view, cx| {
+                view.begin_diff_note(
+                    formatted, path, anchor, buffer_row, note_line, &editor, window, cx,
+                );
+            })
+            .log_err();
+        }),
+    )
 }
 
 pub(super) fn add_to_message_item(
@@ -304,6 +436,70 @@ impl Inspector {
             };
             composer.insert_attachments(vec![Attachment::Text(written)], window, cx);
             window.focus(&composer.composer().focus_handle(cx), cx);
+        });
+    }
+
+    pub(super) fn send_diff_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let notes_count = {
+            let view = self.changes_view.read(cx);
+            let saved = view
+                .diff_notes
+                .notes
+                .iter()
+                .filter(|note| note.editor.is_none())
+                .count();
+            let editing_has_text = view.diff_notes.notes.iter().any(|note| {
+                note.editor
+                    .as_ref()
+                    .is_some_and(|editor| !editor.read(cx).text(cx).trim().is_empty())
+            });
+            saved + usize::from(editing_has_text)
+        };
+        if notes_count == 0 {
+            return;
+        }
+        let Some(composer) = self
+            .file_tree
+            .composer
+            .as_ref()
+            .and_then(|composer| composer.upgrade())
+        else {
+            self.thread.update(cx, |thread, _cx| {
+                thread.push_notice(
+                    "The notes were not sent: the message field is not available.",
+                    true,
+                );
+            });
+            return;
+        };
+        if !composer.read(cx).can_send(cx) {
+            self.thread.update(cx, |thread, _cx| {
+                thread.push_notice(
+                    "The notes were not sent: this session cannot take a message now.",
+                    true,
+                );
+            });
+            return;
+        }
+        // `take_diff_notes_for_send` must remove the note blocks from the diff
+        // before it drains them, so a sent note cannot linger or be sent twice.
+        let notes = self
+            .changes_view
+            .update(cx, |view, cx| view.take_diff_notes_for_send(cx));
+        if notes.is_empty() {
+            return;
+        }
+        let message = notes
+            .iter()
+            .map(|(formatted, text)| format!("{formatted}\n{text}"))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        // One message after the running turn (or at once when idle), through
+        // the thread's own send path; the draft in the field is not touched.
+        self.thread
+            .update(cx, |thread, cx| thread.send_after_turn(message, cx));
+        self.changes_view.update(cx, |view, cx| {
+            view.focus_diff_editor(window, cx);
         });
     }
 }
