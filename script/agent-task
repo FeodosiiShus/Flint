@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
 # Runs one task through Claude Code in the repository of the current folder: one session writes the
-# tests and the code, another one reviews them once, and the first one fixes what the review found.
-# Nothing here plays CI: the workflow opens the pull request, starts its checks, and comes back with
-# FIX_CHECKS=true and the logs of the failed jobs in <work folder>/checks if they are red.
+# tests and the code. Then the linters, Clippy and other sessions, which only read, look for what is
+# wrong, the first session fixes it, and they look again. The last word is always theirs, and
+# <work folder>/verdict says PASS only when none of them found anything.
+# Nothing here plays CI: the workflow does that, and comes back with GO_ON=true if CI is red.
 #
 # Usage: script/agent-task <task file> <work folder outside the repository>
 # ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN say where Claude Code sends its requests.
 # MODEL picks the model. EFFORT is how long it thinks while it writes, REVIEW_EFFORT while it reviews.
+# GO_ON=true starts with what the work folder says is wrong instead of writing the change: the logs of
+# the failed jobs of CI in checks, or else the open findings of the last review in review.md.
+# The files that conflict with main are named in the file conflicts, with the marks of git in the code.
 # CLIPPY_BUILD is a folder with a build for script/agent-clippy. Without it only the compiler checks the code.
 # WRITE_LIMIT, REVIEW_LIMIT and FIX_LIMIT are how many seconds a stage may take. What a stage has
-# written until then goes on to the next one.
+# written until then goes on to the next one. MOST_FIXES is how often the change goes back.
 # Whoever gave out the task can write to it while it works: each file in <work folder>/inbox reaches
 # the session that writes after its current step.
+# For the pull request it leaves summary.md, what the change does, and history.md, what each review said.
 set -euo pipefail
 
 # The job sets the nightly toolchain of the tests, which has no formatter. script/local-ci-tests
@@ -23,6 +28,7 @@ export AGENT_TASK_WORK="$2"
 model="${MODEL:-muse-ember-1.1}"
 review="${AGENT_TASK_WORK}/review.md"
 answers="${AGENT_TASK_WORK}/answers.md"
+history="${AGENT_TASK_WORK}/history.md"
 inbox="${AGENT_TASK_WORK}/inbox"
 mkdir -p "$inbox" "${AGENT_TASK_WORK}/read"
 base="$(git rev-parse HEAD)"
@@ -71,6 +77,9 @@ forbidden=("Bash(cargo build *)" "Bash(cargo check *)" "Bash(cargo clippy *)" "B
 code_rules() {
     awk '/^# / { wanted = /^# (Limits for code|Rust and GPUI traps|Changes and documentation)$/ } wanted' AGENTS.md
     cat crates/AGENTS.md
+    # They run only in CI, and what they find there costs a round.
+    printf '\n# Our own lints\n\nCI fails for what they find:\n\n'
+    awk '/^## / { wanted = $2 == "Lints" } wanted && /^\|/ && !/entity_update_in_render/' tooling/lints/README.md
 }
 
 # What the writer otherwise looks for first. It mostly reads files with the shell, and then Claude Code
@@ -103,13 +112,18 @@ message() {
     jq --raw-input --slurp --compact-output '{type: "user", message: {role: "user", content: .}}'
 }
 
-# say <prompt> <file that fills when the session has answered> <stage>
+# say <prompt> <file that fills when the session has answered> <stage> <seconds>
 say() {
-    local file
+    local file end="$((SECONDS + $4 - ${LAST_CALL:-300}))" called=false
     message <<< "$1"
     until [ -s "$2" ]; do
         # A message is about the code, so the reviewer doesn't get it.
         if [ "$3" != "review" ]; then
+            # A session doesn't see the clock, and one wrote until its time was over without a build.
+            if [ "$called" = false ] && ((SECONDS >= end)); then
+                called=true
+                message <<< "This stage ends in $((${LAST_CALL:-300} / 60)) minutes. Finish what you are writing, run the tests of the change, fix what they show, and end."
+            fi
             for file in "${inbox}"/*; do
                 if [ ! -f "$file" ]; then continue; fi
                 echo "=== A message for the session: $(cat "$file")" >&2
@@ -125,13 +139,12 @@ new_session() {
     python3 -c "import uuid; print(uuid.uuid4())"
 }
 
-# ask <stage> <seconds> <prompt>
+# ask <stage> <seconds> <prompt> [<file that the session has to write>]
 ask() {
     local effort="${EFFORT:-medium}" session prompt status attempt ended
     if [ "$1" = "review" ]; then effort="${REVIEW_EFFORT:-high}"; fi
     prompt="$(printf 'Stage: %s\n\nThis stage ends after %s minutes.\n\nYour stage:\n%s\n\nThe task:\n%s' \
         "$1" "$(($2 / 60))" "$3" "$(cat "$task")")"
-    rm -f "${AGENT_TASK_WORK}/builds"
     for attempt in 1 2; do
         echo "=== $1 (effort $effort)"
         local rules="${AGENT_TASK_WORK}/writer.md"
@@ -151,11 +164,17 @@ ask() {
         fi
         status=0
         ended="$(mktemp)"
-        say "$prompt" "$ended" "$1" |
+        say "$prompt" "$ended" "$1" "$2" |
             { "${call[@]}" && code=0 || code=$?; echo "$code" >> "$ended"; exit "$code"; } |
             sed --unbuffered "/\"type\":\"result\"/w ${ended}" |
             jq --raw-output --unbuffered "$show" || status="${PIPESTATUS[1]}"
-        if [ "$status" = 0 ]; then return; fi
+        if [ "$status" = 0 ]; then
+            # Some sessions say what belongs into the file.
+            if [ -n "${4:-}" ] && [ ! -s "$4" ]; then
+                jq --raw-input --raw-output 'fromjson? | .result? // empty' "$ended" > "$4"
+            fi
+            return
+        fi
         if [ "$status" = 124 ] || [ "$status" = 137 ]; then
             echo "The time of this stage is over. What it wrote goes on."
             return
@@ -229,7 +248,7 @@ task_crates() {
         while read -r crate; do if [ -f "crates/${crate}/Cargo.toml" ]; then echo "$crate"; fi; done
 }
 
-rm -f "$review" "$answers"
+rm -f "${AGENT_TASK_WORK}/verdict"
 # The first incremental build of a large crate takes minutes. This way it runs while the model still reads.
 AGENT_TASK_CRATES="$(task_crates | paste -sd ' ')"
 export AGENT_TASK_CRATES
@@ -252,49 +271,172 @@ finish() {
 # Whatever stops the task, the agent that gave it out can go on with what is there.
 trap finish EXIT
 
-
-# fix <prompt>, and once more if the result doesn't compile or breaks a rule that takes only seconds to check.
-fix() {
-    local errors
-    ask fix "${FIX_LIMIT:-1200}" "$1"
-    errors="$(quick_checks)"
-    git add --all
-    errors+="$(build_errors)"
-    if [ -n "$errors" ]; then
-        ask fix "${FIX_LIMIT:-1200}" "The change isn't right yet. Fix all of this, run the tests of the change, and end. ${AGENT_TASK_TOO_LONG}
-
-${errors}"
-    fi
+# Lines that often make a check quiet or an error disappear. They can be right, so a reviewer judges them.
+suspicious() {
+    git diff --cached --unified=0 "$AGENT_TASK_SINCE" -- '*.rs' | awk '
+        /^(---|\+\+\+) / { file = substr($2, 3); next }
+        /^[-+]/ {
+            text = substr($0, 2); sub(/^[ \t]+/, "", text)
+            if (/^\+/) { added[text] = file } else { removed[text] = file }
+        }
+        # What is in both only moved.
+        END {
+            for (text in added) if (!(text in removed) && text ~ /\.ok\(\)|Err\(_\)|unwrap_or_default\(\)|let _ =|#!?\[(allow|expect|ignore)/)
+                print "added to " added[text] ": " text
+            for (text in removed) if (!(text in added) && text ~ /assert|#\[(gpui::)?test/)
+                print "removed from " removed[text] ": " text
+        }' | sort | head -n 80
 }
 
-if [ "${FIX_CHECKS:-false}" = "true" ]; then
-    fix "The change for this task is on the branch already, \`git diff ${MAIN:-origin/main}...HEAD\`, and CI rejected it. Fix the cause of everything that failed, everywhere the same mistake occurs, in one go: each further round of CI costs five minutes. Run a failed test here before and after the fix, but not the linters. If a failure has nothing to do with this change, leave it and write why into ${answers}.
+# look_at <part of reviewer.md> <what to look at>: one reviewer, whose verdict is in review-<part>.md then
+look_at() {
+    local answer="${AGENT_TASK_WORK}/review-$1.md"
+    rm -f "$answer"
+    ask review "${REVIEW_LIMIT:-480}" "You do only the part \"$1\". Write ${answer}.
+
+$2" "$answer" 2>&1 | sed --unbuffered "s/^/[$1] /"
+}
+
+verdict_of() {
+    head -n 1 "${AGENT_TASK_WORK}/review-$1.md" 2> /dev/null | grep -oE 'PASS|FAIL' | head -n 1
+}
+
+# review_change <what to look at> <part>...: all parts at once, each by a session of its own, because one
+# that does everything finds half as much. Writes review.md, and FAIL is its first line if anything is wrong.
+review_change() {
+    local part changes="$1" verdict="PASS" running
+    shift
+    for part in "$@"; do rm -f "${AGENT_TASK_WORK}/review-${part}.md"; done
+    # A session can end without an answer. No answer is no PASS.
+    for _ in 1 2; do
+        running=()
+        for part in "$@"; do
+            if [ -n "$(verdict_of "$part")" ]; then continue; fi
+            look_at "$part" "$changes" &
+            running+=("$!")
+        done
+        if [ "${#running[@]}" -gt 0 ]; then wait "${running[@]}" || true; fi
+    done
+    # What a reviewer tried out in the code isn't part of the change. The index has all of it.
+    git restore --worktree .
+    git clean --force -d --quiet
+    : > "${review}.new"
+    for part in "$@"; do
+        case "$(verdict_of "$part")" in
+            PASS) ;;
+            FAIL)
+                verdict="FAIL"
+                tail -n +2 "${AGENT_TASK_WORK}/review-${part}.md" >> "${review}.new"
+                ;;
+            *)
+                echo "The reviewer of the part \"${part}\" gave no verdict." >&2
+                return 1
+                ;;
+        esac
+    done
+    { echo "$verdict"; cat "${review}.new"; } > "$review"
+}
+
+# check <tree before the fix> <what was wrong before>, both empty when the whole change is new to the reviewers.
+# Leaves everything that is wrong in review.md. The machine is asked at the same time as the reviewers,
+# so it costs no time. Only CI runs our own lints: here they check every crate again, which takes longer.
+check() {
+    local found building testing change="${AGENT_TASK_WORK}/change.diff" changes
+    found="$(quick_checks)"
+    # Also shows the reviewers and the build the files that are new.
+    git add --all
+    found+="$(git diff --cached --check "$AGENT_TASK_SINCE" | grep 'conflict marker' || true)"
+    build_errors > "${AGENT_TASK_WORK}/build-errors" &
+    building="$!"
+    "${pipeline}/agent-suite" "$AGENT_TASK_WORK" > "${AGENT_TASK_WORK}/failed-tests" &
+    testing="$!"
+    git diff --cached --unified=12 "$AGENT_TASK_SINCE" -- . ':!Cargo.lock' > "$change"
+    if [ -z "$1" ]; then
+        # The reviewers need all of it, so they don't have to ask.
+        changes="The change, \`git diff --cached ${AGENT_TASK_SINCE}\`, whole in ${change} if it is cut here:
+
+$(head -c 300000 "$change")"
+        if ! git diff --quiet "$AGENT_TASK_SINCE" "$base"; then
+            changes="A part of the change was on the branch before, and the task may be only about what came now, \`git diff --cached ${base}\`. Review all of it.
+
+${changes}"
+        fi
+    else
+        changes="What was wrong before:
+$2
+
+What the writer says about it:
+$(cat "$answers" 2> /dev/null || echo "nothing")
+
+What the fix changed, \`git diff --cached $1\`:
+
+$(git diff --cached --unified=12 "$1" -- . ':!Cargo.lock' | head -c 200000)
+
+The whole change, \`git diff --cached ${AGENT_TASK_SINCE}\`, is in ${change}."
+    fi
+    changes+="
+
+Lines in the whole change that you have to judge one by one: do they hide an error or get around a check?
+$(suspicious)"
+    if [ -z "$1" ]; then review_change "$changes" task behavior failures code; else review_change "$changes" fixes; fi
+    wait "$building" || true
+    found+="$(cat "${AGENT_TASK_WORK}/build-errors")"
+    if [ -n "$found" ]; then
+        found="$(printf 'The linters and the compiler say this. %s\n\n%s' "$AGENT_TASK_TOO_LONG" "$found")"
+    fi
+    # The next stage waits for no build: what was built until now is kept, and CI runs the tests anyway.
+    if ! grep -q '^ *Starting ' "${AGENT_TASK_WORK}/suite.log" 2> /dev/null; then kill "$testing" 2> /dev/null || true; fi
+    wait "$testing" || true
+    if [ -s "${AGENT_TASK_WORK}/failed-tests" ]; then found+=$'\n\n'"$(cat "${AGENT_TASK_WORK}/failed-tests")"; fi
+    if [ -n "$found" ]; then
+        { echo FAIL; tail -n +2 "$review"; printf '\n%s\n' "$found"; } > "${review}.new"
+        mv "${review}.new" "$review"
+    fi
+    printf '\n### Review: %s\n' "$(cat "$review")" >> "$history"
+}
+
+wrong=""
+if [ "${GO_ON:-false}" = "true" ]; then
+    if [ -d "${AGENT_TASK_WORK}/checks" ]; then
+        wrong="CI rejected the change, \`git diff ${AGENT_TASK_SINCE} HEAD\`. Run a failed test here before and after the fix, but not the linters. If a failure has nothing to do with this change, leave it and write the proof for that into your answer.
 $(failed_checks)"
-    exit 0
+    elif [ "$(head -n 1 "$review" 2> /dev/null)" = "FAIL" ]; then
+        wrong="$(tail -n +2 "$review")"
+    fi
+fi
+conflicts=""
+if [ -s "${AGENT_TASK_WORK}/conflicts" ]; then
+    conflicts="The branch conflicts with main, and the marks of git are in the code. Keep what both sides want, \`git diff ${AGENT_TASK_SINCE}\` shows yours. The files:
+$(cat "${AGENT_TASK_WORK}/conflicts")"
+    if [ "${GO_ON:-false}" = "true" ]; then wrong="${conflicts}"$'\n\n'"${wrong}"; fi
 fi
 
-ask write "${WRITE_LIMIT:-1500}" "Write the change with its tests."
+before=""
+if [ "${GO_ON:-false}" != "true" ]; then
+    ask write "${WRITE_LIMIT:-1500}" "Write the change with its tests, and ${AGENT_TASK_WORK}/summary.md.
 
-found="$(quick_checks)"
-# Also shows the review and the build the files that are new.
-git add --all
-# The review only reads, so this costs no time. Only CI runs our own lints: here they check every crate
-# again, which takes longer than the review. If they are red, the fix doesn't wait for the tests.
-build_errors > "${AGENT_TASK_WORK}/build-errors" &
-building="$!"
-# The reviewer needs all of it, so it doesn't have to ask.
-git diff --cached --unified=12 "$base" -- . ':!Cargo.lock' > "${AGENT_TASK_WORK}/change.diff"
-ask review "${REVIEW_LIMIT:-600}" "Review the change below, \`git diff --cached ${base}\`, and write ${review}. The change, whole in ${AGENT_TASK_WORK}/change.diff if it is cut here:
-
-$(head -c 100000 "${AGENT_TASK_WORK}/change.diff")"
-
-wait "$building" || true
-found+="$(cat "${AGENT_TASK_WORK}/build-errors")"
-if [ -n "$found" ] || [ "$(head -n 1 "$review" 2> /dev/null)" = "FAIL" ]; then
-    fix "Somebody else reviewed your change. Check each finding against the code. Fix those that are right in one go, everywhere the same mistake occurs, and leave the code as it is where one is wrong. Then run the tests of the change once more and end. Write into ${answers} one line for each finding: what you did, or why it is wrong. The review:
-$(cat "$review" 2> /dev/null || echo "none was written")
-
-What the linters and the compiler say, nothing if this is empty. ${AGENT_TASK_TOO_LONG}
-
-${found}"
+${conflicts}"
 fi
+fixes=0
+while true; do
+    if [ -n "$wrong" ]; then
+        fixes=$((fixes + 1))
+        git add --all
+        before="$(git write-tree)"
+        rm -f "$answers"
+        ask fix "${FIX_LIMIT:-900}" "Others found something wrong with the change. Check each finding against the code. Fix those that are right at their cause, all in one go, everywhere the same mistake occurs. Leave the code as it is where one is wrong. If a finding is about what an earlier fix added, don't add one more condition: replace it with a simpler way that can't make this mistake. Then run the tests of the change once more and end. Write into ${answers} one line for each finding: what you did, or which line of which file proves that it is wrong. If the change does something else now, correct ${AGENT_TASK_WORK}/summary.md. What they found:
+
+${wrong}"
+        printf '\n### Answer\n\n%s\n' "$(cat "$answers" 2> /dev/null || echo "none")" >> "$history"
+    fi
+    check "$before" "$wrong"
+    if [ "$(head -n 1 "$review")" = "PASS" ]; then break; fi
+    if [ "$fixes" -ge "${MOST_FIXES:-2}" ]; then
+        echo "=== Still not right after ${fixes} fixes"
+        echo FAIL > "${AGENT_TASK_WORK}/verdict"
+        exit 0
+    fi
+    wrong="$(tail -n +2 "$review")"
+done
+echo "=== Nothing is wrong any more"
+echo PASS > "${AGENT_TASK_WORK}/verdict"
