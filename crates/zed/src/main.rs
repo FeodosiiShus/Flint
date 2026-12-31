@@ -50,7 +50,7 @@ use assets::Assets;
 use node_runtime::{NodeBinaryOptions, NodeRuntime};
 use parking_lot::Mutex;
 use project::{project_settings::ProjectSettings, trusted_worktrees};
-use release_channel::{AppCommitSha, AppVersion, ReleaseChannel};
+use release_channel::{AppCommitSha, AppVersion};
 use session::{AppSession, Session};
 use settings::{Settings, SettingsStore, watch_config_file};
 use std::{
@@ -74,6 +74,8 @@ use workspace::{
     },
     restore_multiworkspace,
 };
+#[cfg(unix)]
+use zed::cli_socket::listen_for_cli_connections;
 use zed::{
     OpenListener, OpenRequest, RawOpenRequest, app_menus, build_window_options,
     derive_paths_with_position, handle_cli_connection, handle_keymap_file_changes,
@@ -228,15 +230,11 @@ fn main() {
 
     let (open_listener, mut open_rx) = OpenListener::new();
 
-    let failed_single_instance_check = if *zed_env_vars::ZED_STATELESS
-        || *release_channel::RELEASE_CHANNEL == ReleaseChannel::Dev
-    {
-        false
-    } else {
+    let failed_single_instance_check = {
         #[cfg(target_os = "macos")]
         {
             use zed::mac_only_instance::*;
-            ensure_only_instance() != IsOnlyInstance::Yes
+            ensure_only_instance_for_current_build() != IsOnlyInstance::Yes
         }
         // The Linux build only runs in development containers, one copy at a time.
         #[cfg(not(target_os = "macos"))]
@@ -320,6 +318,8 @@ fn main() {
     });
 
     app.run(move |cx| {
+        #[cfg(unix)]
+        listen_for_cli_connections(open_listener.clone()).log_err();
         cx.set_global(app_db);
         let db_trusted_paths = match workspace::WorkspaceDb::global(cx).fetch_trusted_worktrees() {
             Ok(trusted_paths) => trusted_paths,

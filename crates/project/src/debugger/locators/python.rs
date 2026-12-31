@@ -74,11 +74,10 @@ impl DapLocator for PythonLocator {
             if let Some(module) = mod_name {
                 config_obj.insert("module".to_string(), module.clone().into());
             }
-            if let Some(program) = program_position {
-                config_obj.insert(
-                    "program".to_string(),
-                    build_config.args[program].clone().into(),
-                );
+            if let Some(program) =
+                program_position.and_then(|position| build_config.args.get(position))
+            {
+                config_obj.insert("program".to_string(), program.clone().into());
             }
         }
 

@@ -150,6 +150,34 @@ fn settings_parse_result_unchanged_is_success() {
     assert_eq!(result.parse_error(), None);
 }
 
+#[derive(Debug, PartialEq)]
+struct NeverRegistered(u32);
+
+impl Settings for NeverRegistered {
+    fn from_settings(_content: &SettingsContent) -> Self {
+        Self(0)
+    }
+}
+
+#[gpui::test]
+fn settings_store_unregistered_setting_type_does_not_panic(cx: &mut App) {
+    let mut store = SettingsStore::new(cx, &default_settings());
+    // A caller that never registered the type: `try_get` and `get_all_locals`
+    // report nothing found, and `override_global` leaves the store unchanged.
+    assert_eq!(store.try_get::<NeverRegistered>(None), None);
+    assert!(store.get_all_locals::<NeverRegistered>().is_empty());
+    store.override_global(NeverRegistered(42));
+    assert_eq!(store.try_get::<NeverRegistered>(None), None);
+}
+
+#[gpui::test]
+fn settings_store_override_global_after_registration(cx: &mut App) {
+    let mut store = SettingsStore::new(cx, &default_settings());
+    store.register_setting::<LineLength>();
+    store.override_global(LineLength(42));
+    assert_eq!(store.get::<LineLength>(None).0, 42);
+}
+
 #[gpui::test]
 fn settings_store_removing_local_settings_clears_stale_local_values(cx: &mut App) {
     let mut store = SettingsStore::new(cx, &default_settings());

@@ -47,7 +47,8 @@ how_to_work='You are one stage of a task that another agent gave out. Do only yo
 - Tokens are cheap: use several subagents at the same time to explore and to check, but never two that edit files.
 - A task often asks for several things. List them all first, also what stands only under "Expected", "Actual" or "Tests", and leave none of them out.
 - Before you write or debug a GPUI test, read the skill `gpui-test`.
-- The formatter and the fast linters check the changed files when you finish. Fix what they report.'
+- The formatter and the fast linters check the changed files when you finish. Fix what they report.
+- When a check rejects your code, change the code. Never remove or weaken a rule, a limit or a check, and never write the same thing in a way that it does not see: the review rejects all of it for that alone.'
 
 claude_until_the_limit() {
     # 0 would mean no limit.
@@ -95,7 +96,7 @@ rm -f "$command" "$review"
 trap save EXIT
 
 if [ "${TEST_FIRST:-true}" = "true" ]; then
-    write_test="Write only a test that reproduces the task: it must fail now, for the reason the task gives. Don't write the change. The checks run on Linux, so the test has to run on this machine: no \`cfg(target_os = \"macos\")\`, on the test or on what it uses. Write the one shell command that runs only this test into ${command}, run it and see the test fail."
+    write_test="Write only a test that reproduces the task: it must fail now, for the reason the task gives. Don't write the change. The checks run on Linux, so the test has to run on this machine: no \`cfg(target_os = \"macos\")\`, on the test or on what it uses. Write the shell command that runs only this test into ${command}, run exactly that file with bash and see the test fail in its output. Cargo takes one test name: for several tests join one command for each with \`&&\`."
     ask test "$write_test"
     if [ -s "$command" ] && test_passes; then
         ask test "${write_test}
@@ -125,12 +126,12 @@ for round in 1 2 3; do
         if test_passes; then
             tests="The test passes. Its output is in ${log}."
         else
-            tests="The test FAILS. Its output is in ${log}."
+            tests="The test FAILS. Its output is in ${log}. If no test ran there, the command in ${command} is wrong, not the change: then the fix corrects the command, and it has to run the same tests."
             passed=false
         fi
     fi
     rm -f "$review"
-    ask review "Review the change, don't edit any file: \`git diff ${base}\`. ${tests} Start one subagent for each of these questions, all at the same time: does it solve everything the task asks for; does the test prove it, and was no test weakened; does it break other code that uses what it changed; can a line it adds panic or lose an error, with whatever data; does it break a rule of AGENTS.md, or get around a check instead of following it. Check yourself what they find. Write ${review}: the first line is exactly PASS or FAIL, then what has to be fixed."
+    ask review "Review the change, don't edit any file: \`git diff ${base}\`. ${tests} Start one subagent for each of these questions, all at the same time: does it solve everything the task asks for; does the test prove it, and was no test weakened; does it break other code that uses what it changed; can a line it adds panic or lose an error, with whatever data; does it break a rule of AGENTS.md; does it get around a check instead of following it: a removed or weaker lint rule, a changed limit, list of exceptions, hook, workflow or script that checks code, a new \`allow\` or \`expect\`, or the forbidden code in other words. The last one is always a FAIL, however good the reason sounds, unless the task itself asks for that change of the rule. Check yourself what they find. Write ${review}: the first line is exactly PASS or FAIL, then what has to be fixed."
     if [ "$passed" = "true" ] && [ "$(head -n 1 "$review" 2> /dev/null)" = "PASS" ]; then
         exit 0
     fi

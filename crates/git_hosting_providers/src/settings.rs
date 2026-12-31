@@ -21,6 +21,43 @@ fn init_git_hosting_provider_settings(cx: &mut App) {
         .detach();
 }
 
+fn provider_from_config(
+    provider: &GitHostingProviderConfig,
+) -> Option<Arc<dyn git::GitHostingProvider + Send + Sync>> {
+    let url = Url::parse(&provider.base_url).log_err()?;
+
+    let built: Option<Arc<dyn git::GitHostingProvider + Send + Sync>> = match provider.provider {
+        GitHostingProviderKind::Bitbucket => {
+            Bitbucket::new(&provider.name, url).map(|p| Arc::new(p) as _)
+        }
+        GitHostingProviderKind::Github => {
+            Github::new(&provider.name, url).map(|p| Arc::new(p) as _)
+        }
+        GitHostingProviderKind::Gitlab => {
+            Gitlab::new(&provider.name, url).map(|p| Arc::new(p) as _)
+        }
+        GitHostingProviderKind::Gitea => Gitea::new(&provider.name, url).map(|p| Arc::new(p) as _),
+        GitHostingProviderKind::Forgejo => {
+            Forgejo::new(&provider.name, url).map(|p| Arc::new(p) as _)
+        }
+        GitHostingProviderKind::SourceHut => {
+            SourceHut::new(&provider.name, url).map(|p| Arc::new(p) as _)
+        }
+        GitHostingProviderKind::Tangled => {
+            Tangled::new(&provider.name, url).map(|p| Arc::new(p) as _)
+        }
+    };
+    if built.is_none() {
+        // Permalinks are built with `Url::join`, which always fails on such a base.
+        log::error!(
+            "skipping git hosting provider {}: {:?} cannot be a base URL",
+            provider.name,
+            provider.base_url
+        );
+    }
+    built
+}
+
 fn update_git_hosting_providers_from_settings(cx: &mut App) {
     let settings_store = cx.global::<SettingsStore>();
     let settings = GitHostingProviderSettings::get_global(cx);
@@ -37,23 +74,7 @@ fn update_git_hosting_providers_from_settings(cx: &mut App) {
         .clone()
         .into_iter()
         .chain(local_values)
-        .filter_map(|provider| {
-            let url = Url::parse(&provider.base_url).log_err()?;
-
-            Some(match provider.provider {
-                GitHostingProviderKind::Bitbucket => {
-                    Arc::new(Bitbucket::new(&provider.name, url)) as _
-                }
-                GitHostingProviderKind::Github => Arc::new(Github::new(&provider.name, url)) as _,
-                GitHostingProviderKind::Gitlab => Arc::new(Gitlab::new(&provider.name, url)) as _,
-                GitHostingProviderKind::Gitea => Arc::new(Gitea::new(&provider.name, url)) as _,
-                GitHostingProviderKind::Forgejo => Arc::new(Forgejo::new(&provider.name, url)) as _,
-                GitHostingProviderKind::SourceHut => {
-                    Arc::new(SourceHut::new(&provider.name, url)) as _
-                }
-                GitHostingProviderKind::Tangled => Arc::new(Tangled::new(&provider.name, url)) as _,
-            })
-        });
+        .filter_map(|provider| provider_from_config(&provider));
 
     provider_registry.set_setting_providers(iter);
 }
@@ -73,5 +94,30 @@ impl Settings for GitHostingProviderSettings {
                 .expect("set in default.json")
                 .into(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_with_cannot_be_a_base_url_is_skipped() {
+        // User settings are outside data: a base_url like `did:plc:…` parses
+        // as a URL but cannot be a base for `Url::join`, so building a
+        // permalink from it would fail. Such a provider is skipped instead.
+        let provider = GitHostingProviderConfig {
+            provider: GitHostingProviderKind::Github,
+            base_url: "did:plc:z72i7hdynmk6r22z27h6tvur".into(),
+            name: "Bad Provider и 🎉".into(),
+        };
+        assert!(provider_from_config(&provider).is_none());
+
+        let provider = GitHostingProviderConfig {
+            provider: GitHostingProviderKind::Github,
+            base_url: "https://github.example.com".into(),
+            name: "Good Provider".into(),
+        };
+        assert!(provider_from_config(&provider).is_some());
     }
 }

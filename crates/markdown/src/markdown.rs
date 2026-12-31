@@ -2174,6 +2174,7 @@ impl Element for MarkdownElement {
             self.text_highlights.clone(),
         );
         builder.code_chip_outset = self.style.inline_code_outset;
+        builder.source = parsed_markdown.source().clone();
         builder.hovered_link_range = self.markdown.read(cx).hovered_link_range.clone();
         if let Some(reading) = self.style.reading.as_ref() {
             builder.code_chip_height = Some(reading.inline_code_height);
@@ -3126,6 +3127,7 @@ struct MarkdownElementBuilder {
     highlights: MarkdownHighlights,
     code_chip_outset: Pixels,
     code_chip_height: Option<Pixels>,
+    source: SharedString,
     block_quote_box_depth: usize,
     footnote_definition_depth: usize,
     last_reading_block: Option<ReadingBlockKind>,
@@ -3279,6 +3281,7 @@ impl MarkdownElementBuilder {
             highlights,
             code_chip_outset: px(1.),
             code_chip_height: None,
+            source: SharedString::default(),
             block_quote_box_depth: 0,
             footnote_definition_depth: 0,
             last_reading_block: None,
@@ -3516,6 +3519,8 @@ impl MarkdownElementBuilder {
         self.pending_line.source_mappings.push(SourceMapping {
             rendered_index: self.pending_line.text.len(),
             source_index: source_range.start,
+            rendered_end: self.pending_line.text.len() + text.len(),
+            source_end: source_range.end,
         });
         self.pending_line.text.push_str(text);
         self.current_source_index = source_range.end;
@@ -3759,6 +3764,7 @@ impl MarkdownElementBuilder {
                 links: self.rendered_links.into(),
                 image_links: self.rendered_image_links.into(),
                 footnote_refs: self.rendered_footnote_refs.into(),
+                source: self.source,
             },
         }
     }
@@ -4003,20 +4009,36 @@ impl RenderedLine {
             return self.layout.len();
         }
 
-        let mapping = match self
+        let ix = match self
             .source_mappings
             .binary_search_by_key(&source_index, |probe| probe.source_index)
         {
-            Ok(ix) => &self.source_mappings[ix],
+            Ok(ix) => ix,
             Err(0) => {
                 return self
                     .source_mappings
                     .first()
                     .map_or(0, |mapping| mapping.rendered_index);
             }
-            Err(ix) => &self.source_mappings[ix - 1],
+            Err(ix) => ix - 1,
         };
-        (mapping.rendered_index + (source_index - mapping.source_index)).min(self.layout.len())
+        let Some(mapping) = self.source_mappings.get(ix) else {
+            return self.layout.len();
+        };
+        // The candidate is clamped to this segment's own rendered end:
+        // past it is unrendered syntax or code padding. A source index
+        // inside the segment has no counterpart inside a glyph (`...`
+        // shown as `…`, a dash run as several glyphs): it belongs to the
+        // end of the glyph it falls in. At a glyph boundary the candidate
+        // is exact, so mouse-made indices stay proportional.
+        let candidate = (mapping.rendered_index + (source_index - mapping.source_index))
+            .min(mapping.rendered_end);
+        let text = self.layout.text();
+        let mut rendered_index = candidate.min(text.len());
+        while rendered_index < text.len() && !text.is_char_boundary(rendered_index) {
+            rendered_index += 1;
+        }
+        rendered_index
     }
 
     fn code_padding_source_index(&self, rendered_index: usize) -> Option<usize> {
@@ -4076,23 +4098,26 @@ impl RenderedLine {
                     .map_or(0, |mapping| mapping.source_index);
             }
             Err(ix) => {
-                return self.source_mappings[ix - 1].source_index
-                    + (rendered_index - self.source_mappings[ix - 1].rendered_index);
+                return self.source_mappings.get(ix - 1).map_or(0, |mapping| {
+                    (mapping.source_index + (rendered_index - mapping.rendered_index))
+                        .min(mapping.source_end)
+                });
             }
         };
 
         // Exact match at the start of a segment. Check if there's a gap from the previous segment.
-        if ix > 0 {
-            let prev_mapping = &self.source_mappings[ix - 1];
-            let mapping = &self.source_mappings[ix];
-            let prev_segment_len = mapping.rendered_index - prev_mapping.rendered_index;
-            let prev_source_end = prev_mapping.source_index + prev_segment_len;
-            if prev_source_end < mapping.source_index {
-                return prev_source_end;
-            }
+        let Some(mapping) = self.source_mappings.get(ix) else {
+            return self.source_end;
+        };
+        // The previous segment says where its source ends itself: an entity
+        // is longer as written than as shown.
+        match ix
+            .checked_sub(1)
+            .and_then(|ix| self.source_mappings.get(ix))
+        {
+            Some(previous) if previous.source_end < mapping.source_index => previous.source_end,
+            _ => mapping.source_index,
         }
-
-        self.source_mappings[ix].source_index
     }
 
     fn alignment_offset_for_segment(
@@ -4216,6 +4241,11 @@ impl RenderedLine {
 struct SourceMapping {
     rendered_index: usize,
     source_index: usize,
+    /// End of this event's own rendered and source spans. The next mapping
+    /// can be further away: the gap is unrendered syntax (a backtick) or
+    /// code padding added after the text.
+    rendered_end: usize,
+    source_end: usize,
 }
 
 fn source_range_for_rendered(
@@ -4253,6 +4283,9 @@ struct RenderedText {
     links: Rc<[RenderedLink]>,
     image_links: Rc<[RenderedImageLink]>,
     footnote_refs: Rc<[RenderedFootnoteRef]>,
+    /// The text as written, for the part of a substituted segment (smart
+    /// punctuation) that a range covers only in part.
+    source: SharedString,
 }
 
 struct WrappedLineSegment {
@@ -4304,10 +4337,6 @@ impl RenderedText {
             );
         }
         all_bounds
-    }
-
-    fn utf16_index_for_source_index(&self, source_index: usize) -> usize {
-        self.text_for_range(0..source_index).encode_utf16().count()
     }
 
     fn utf16_range_for_source_range(&self, range: Range<usize>) -> Range<usize> {
@@ -4464,61 +4493,6 @@ impl RenderedText {
         }
 
         source_index..source_index
-    }
-
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    fn text_for_range(&self, range: Range<usize>) -> String {
-        let mut accumulator = String::new();
-
-        for line in self.lines.iter() {
-            if range.start > line.source_end {
-                continue;
-            }
-            let line_source_start = line.source_mappings.first().unwrap().source_index;
-            if range.end < line_source_start {
-                break;
-            }
-
-            let text = line.layout.text();
-
-            let start = if range.start < line_source_start {
-                0
-            } else {
-                line.rendered_index_for_source_index(range.start)
-            };
-            let end = if range.end > line.source_end {
-                line.rendered_index_for_source_index(line.source_end)
-            } else {
-                line.rendered_index_for_source_index(range.end)
-            }
-            .min(text.len());
-
-            if line.code_padding.is_empty() {
-                accumulator.push_str(&text[start..end]);
-            } else {
-                let mut cursor = start;
-                for padding in &line.code_padding {
-                    let padding_range = &padding.rendered;
-                    if padding_range.end <= start || padding_range.start >= end {
-                        continue;
-                    }
-                    let pad_start = padding_range.start.max(start);
-                    let pad_end = padding_range.end.min(end);
-                    if pad_start > cursor {
-                        accumulator.push_str(&text[cursor..pad_start]);
-                    }
-                    cursor = pad_end.max(cursor);
-                    accumulator.extend(padding.copied_as.as_deref());
-                }
-                if cursor < end {
-                    accumulator.push_str(&text[cursor..end]);
-                }
-            }
-            accumulator.push('\n');
-        }
-        // Remove trailing newline
-        accumulator.pop();
-        accumulator
     }
 
     fn link_for_source_index(&self, source_index: usize) -> Option<&RenderedLink> {
@@ -6457,6 +6431,8 @@ pub(crate) mod tests {
                     mappings.push(SourceMapping {
                         rendered_index: pending_text.len(),
                         source_index: range.start,
+                        rendered_end: pending_text.len() + range.len(),
+                        source_end: range.end,
                     });
                     pending_text.push_str(&md[range.clone()]);
                 }
@@ -6507,14 +6483,20 @@ pub(crate) mod tests {
             SourceMapping {
                 rendered_index: 0,
                 source_index: 20,
+                rendered_end: 1,
+                source_end: 21,
             },
             SourceMapping {
                 rendered_index: 1,
                 source_index: 21,
+                rendered_end: 2,
+                source_end: 22,
             },
             SourceMapping {
                 rendered_index: 2,
                 source_index: 22,
+                rendered_end: 3,
+                source_end: 23,
             },
         ];
 

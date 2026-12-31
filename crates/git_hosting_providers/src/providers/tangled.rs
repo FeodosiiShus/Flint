@@ -12,16 +12,25 @@ pub struct Tangled {
 }
 
 impl Tangled {
-    pub fn new(name: &str, base_url: Url) -> Self {
-        Self {
+    /// Returns `None` when `base_url` cannot be a base URL, which `Url::join`
+    /// always fails on. Permalinks are built with `join`, so such a provider
+    /// could never build one.
+    pub fn new(name: &str, base_url: Url) -> Option<Self> {
+        if base_url.cannot_be_a_base() {
+            return None;
+        }
+        Some(Self {
             name: name.to_string(),
             base_url,
-        }
+        })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn public_instance() -> Self {
-        Self::new("Tangled", Url::parse("https://tangled.org").unwrap())
+        Self::new(
+            "Tangled",
+            Url::parse("https://tangled.org").expect("constant URL"),
+        )
+        .expect("constant URL, which can be a base URL")
     }
 
     /// Joins the given path to the base URL.
@@ -29,10 +38,12 @@ impl Tangled {
     /// The path is rooted with a leading `/`, as Tangled owners may be AT
     /// Protocol DIDs (e.g., `did:plc:abc123`). Passing a path starting with
     /// `did:` to `Url::join` would otherwise be interpreted as an absolute URL
-    /// with a `did:` scheme.
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
+    /// with a `did:` scheme. The `./` after it keeps an empty owner from making
+    /// the next name a host.
     fn join_path(&self, path: &str) -> Url {
-        self.base_url().join(&format!("/{path}")).unwrap()
+        self.base_url()
+            .join(&format!("/./{path}"))
+            .expect("a path that starts with /./ has no scheme or host, and the base can be a base")
     }
 }
 

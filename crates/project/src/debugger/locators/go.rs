@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Result, bail};
 use async_trait::async_trait;
 use collections::HashMap;
 use dap::{DapLocator, DebugRequest, adapters::DebugAdapterName};
@@ -28,9 +28,9 @@ fn is_debug_flag(arg: &str) -> Option<bool> {
         arg
     };
     let mut might_have_arg = true;
-    if let Some(idx) = part.find('=') {
+    if let Some((before, _)) = part.split_once('=') {
         might_have_arg = false;
-        part = &part[..idx];
+        part = before;
     }
     match part {
         "benchmem" | "failfast" | "fullpath" | "fuzzworker" | "json" | "short" | "v"
@@ -66,11 +66,25 @@ fn is_debug_flag(arg: &str) -> Option<bool> {
     }
 }
 
+fn unescape_test_arg(arg: &str) -> String {
+    fn strip_anchors(value: &str) -> Option<String> {
+        let inner = value.strip_prefix("\\^")?.strip_suffix("\\$")?;
+        Some(format!("^{inner}$"))
+    }
+
+    if let Some((left, right)) = arg.split_once('/')
+        && let (Some(left), Some(right)) = (strip_anchors(left), strip_anchors(right))
+    {
+        return format!("{left}/{right}");
+    }
+    strip_anchors(arg).unwrap_or_else(|| arg.to_string())
+}
+
 fn is_build_flag(mut arg: &str) -> Option<bool> {
     let mut might_have_arg = true;
-    if let Some(idx) = arg.find('=') {
+    if let Some((before, _)) = arg.split_once('=') {
         might_have_arg = false;
-        arg = &arg[..idx];
+        arg = before;
     }
     match arg {
         "a" | "n" | "race" | "msan" | "asan" | "cover" | "work" | "x" | "v" | "buildvcs"
@@ -89,7 +103,6 @@ impl DapLocator for GoLocator {
         SharedString::new_static("go-debug-locator")
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn create_scenario(
         &self,
         build_config: &TaskTemplate,
@@ -118,26 +131,7 @@ impl DapLocator for GoLocator {
                         // HACK: tasks assume that they are run in a shell context,
                         // so the -run regex has escaped specials. Delve correctly
                         // handles escaping, so we undo that here.
-                        if let Some((left, right)) = arg.split_once("/")
-                            && left.starts_with("\\^")
-                            && left.ends_with("\\$")
-                            && right.starts_with("\\^")
-                            && right.ends_with("\\$")
-                        {
-                            let mut left = left[1..left.len() - 2].to_string();
-                            left.push('$');
-
-                            let mut right = right[1..right.len() - 2].to_string();
-                            right.push('$');
-
-                            args.push(format!("{left}/{right}"));
-                        } else if arg.starts_with("\\^") && arg.ends_with("\\$") {
-                            let mut arg = arg[1..arg.len() - 2].to_string();
-                            arg.push('$');
-                            args.push(arg);
-                        } else {
-                            args.push(arg.clone());
-                        }
+                        args.push(unescape_test_arg(arg));
                         next_arg_is_test = false;
                     } else if next_arg_is_build {
                         build_flags.push(arg.clone());
@@ -171,7 +165,7 @@ impl DapLocator for GoLocator {
                     args.push("-test.v".to_string());
                 }
 
-                let config: serde_json::Value = serde_json::to_value(DelveLaunchRequest {
+                let config: serde_json::Value = match serde_json::to_value(DelveLaunchRequest {
                     request: "launch".to_string(),
                     mode: "test".to_string(),
                     program,
@@ -179,8 +173,13 @@ impl DapLocator for GoLocator {
                     build_flags,
                     cwd: build_config.cwd.clone(),
                     env: build_config.env.clone(),
-                })
-                .unwrap();
+                }) {
+                    Ok(config) => config,
+                    Err(error) => {
+                        log::warn!("failed to build Go debug scenario: {error}");
+                        return None;
+                    }
+                };
 
                 Some(DebugScenario {
                     label: resolved_label.to_string().into(),
@@ -215,7 +214,7 @@ impl DapLocator for GoLocator {
                     }
                 }
 
-                let config: serde_json::Value = serde_json::to_value(DelveLaunchRequest {
+                let config: serde_json::Value = match serde_json::to_value(DelveLaunchRequest {
                     cwd: build_config.cwd.clone(),
                     env: build_config.env.clone(),
                     request: "launch".to_string(),
@@ -223,8 +222,13 @@ impl DapLocator for GoLocator {
                     program,
                     args,
                     build_flags,
-                })
-                .unwrap();
+                }) {
+                    Ok(config) => config,
+                    Err(error) => {
+                        log::warn!("failed to build Go debug scenario: {error}");
+                        return None;
+                    }
+                };
 
                 Some(DebugScenario {
                     label: resolved_label.to_string().into(),
@@ -243,6 +247,6 @@ impl DapLocator for GoLocator {
         _build_config: SpawnInTerminal,
         _executor: BackgroundExecutor,
     ) -> Result<DebugRequest> {
-        unreachable!()
+        bail!("Go locator should not require DapLocator::run to be ran")
     }
 }

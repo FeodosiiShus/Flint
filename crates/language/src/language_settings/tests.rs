@@ -26,6 +26,7 @@ fn test_file_types_preserves_valid_patterns(cx: &mut TestAppContext) {
                     .to_string(),
                     cx,
                 )
+                .result()
                 .unwrap();
 
             let settings = store.get::<AllLanguageSettings>(None);
@@ -151,6 +152,7 @@ fn test_language_servers_across_settings_files(cx: &mut TestAppContext) {
 
         store
             .set_user_settings(r#"{"language_servers": ["!server-b", "..."]}"#, cx)
+            .result()
             .unwrap();
         assert_eq!(
             resolved_language_servers(&store, None, "Svelte"),
@@ -255,6 +257,7 @@ fn test_language_servers_across_settings_files(cx: &mut TestAppContext) {
                     }"#,
                 cx,
             )
+            .result()
             .unwrap();
         assert_eq!(
             resolved_language_servers(&store, None, "Svelte"),
@@ -291,6 +294,7 @@ fn test_language_servers_across_settings_files(cx: &mut TestAppContext) {
                 r#"{"languages": {"JavaScript": {"language_servers": ["!server-b", "..."]}}}"#,
                 cx,
             )
+            .result()
             .unwrap();
         store
             .set_local_settings(
@@ -329,6 +333,7 @@ fn test_language_servers_combined_restrictions(cx: &mut TestAppContext) {
 
         store
             .set_user_settings(r#"{"language_servers": ["!server-b", "..."]}"#, cx)
+            .result()
             .unwrap();
         store
             .set_local_settings(
@@ -357,6 +362,7 @@ fn test_language_servers_combined_restrictions(cx: &mut TestAppContext) {
 
         store
             .set_user_settings(r#"{"language_servers": ["...", "!server-b"]}"#, cx)
+            .result()
             .unwrap();
         assert_eq!(
             resolved_language_servers(&store, None, "Rust"),
@@ -366,6 +372,7 @@ fn test_language_servers_combined_restrictions(cx: &mut TestAppContext) {
 
         store
             .set_user_settings(r#"{"language_servers": ["eslint", "..."]}"#, cx)
+            .result()
             .unwrap();
         assert_eq!(
             resolved_language_servers(&store, None, "Rust"),
@@ -375,6 +382,7 @@ fn test_language_servers_combined_restrictions(cx: &mut TestAppContext) {
 
         store
             .set_user_settings(r#"{"language_servers": ["eslint"]}"#, cx)
+            .result()
             .unwrap();
         assert_eq!(
             resolved_language_servers(&store, None, "Rust"),
@@ -395,6 +403,7 @@ fn test_language_servers_combined_restrictions(cx: &mut TestAppContext) {
                     }"#,
                 cx,
             )
+            .result()
             .unwrap();
         assert_eq!(
             resolved_language_servers(&store, None, "Svelte"),
@@ -411,6 +420,7 @@ fn test_language_servers_combined_restrictions(cx: &mut TestAppContext) {
                 r#"{"languages": {"Svelte": {"language_servers": ["!svelte-language-server", "..."]}}}"#,
                 cx,
             )
+            .result()
             .unwrap();
         assert_eq!(
             resolved_language_servers(&store, None, "Svelte"),
@@ -422,6 +432,7 @@ fn test_language_servers_combined_restrictions(cx: &mut TestAppContext) {
                 r#"{"languages": {"Svelte": {"language_servers": ["!server-b", "..."]}}}"#,
                 cx,
             )
+            .result()
             .unwrap();
         assert_eq!(
             resolved_language_servers(&store, None, "Svelte"),
@@ -434,6 +445,7 @@ fn test_language_servers_combined_restrictions(cx: &mut TestAppContext) {
                 r#"{"languages": {"Svelte": {"language_servers": ["eslint"]}}}"#,
                 cx,
             )
+            .result()
             .unwrap();
         assert_eq!(
             resolved_language_servers(&store, None, "Svelte"),

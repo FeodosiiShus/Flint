@@ -7,7 +7,7 @@ use ui::prelude::*;
 
 use crate::{
     CodePadding, MarkdownElementBuilder, MarkdownStyle, ReadingBlockKind, ReadingStyle,
-    RenderedText,
+    RenderedLine, RenderedText,
 };
 
 thread_local! {
@@ -248,6 +248,58 @@ fn invisible_run(run: &TextRun, length: usize) -> TextRun {
     }
 }
 
+impl RenderedLine {
+    /// The substituted segment (shown differently than written, smart
+    /// punctuation like `...` for `…`) containing `source_index` strictly
+    /// inside it, as source range, if any. A segment shown as written maps
+    /// its interior one to one, so it is no substituted segment.
+    pub(crate) fn substituted_segment_containing(
+        &self,
+        source: &str,
+        source_index: usize,
+    ) -> Option<(usize, usize, usize)> {
+        let ix = match self
+            .source_mappings
+            .binary_search_by_key(&source_index, |probe| probe.source_index)
+        {
+            Ok(_) | Err(0) => return None,
+            Err(ix) => ix - 1,
+        };
+        let mapping = *self.source_mappings.get(ix)?;
+        // The event's own spans, not the next mapping's starts: the gap
+        // between them is unrendered syntax or code padding, which would
+        // make plain and code segments look substituted.
+        let (source_end, rendered_end) = (mapping.source_end, mapping.rendered_end);
+        if !(mapping.source_index < source_index && source_index < source_end) {
+            return None;
+        }
+        let shown = self.layout.text();
+        let shown_part = shown.get(mapping.rendered_index..rendered_end)?;
+        let written_part = source.get(mapping.source_index..source_end)?;
+        (shown_part != written_part).then_some((mapping.source_index, source_end, rendered_end))
+    }
+
+    /// What a range starting inside a substituted segment covers of it, as written.
+    pub(crate) fn written_before_range_start<'a>(
+        &self,
+        source: &'a str,
+        range_start: usize,
+    ) -> Option<&'a str> {
+        let (_, end, _) = self.substituted_segment_containing(source, range_start)?;
+        source.get(range_start..end)
+    }
+
+    /// What a range ending inside a substituted segment covers of it, as written.
+    pub(crate) fn written_after_range_end<'a>(
+        &self,
+        source: &'a str,
+        range_end: usize,
+    ) -> Option<&'a str> {
+        let (start, _, _) = self.substituted_segment_containing(source, range_end)?;
+        source.get(start..range_end)
+    }
+}
+
 impl RenderedText {
     pub(crate) fn surrounding_word_range(&self, source_index: usize) -> Range<usize> {
         for line in self.lines.iter() {
@@ -295,6 +347,120 @@ impl RenderedText {
         }
 
         source_index..source_index
+    }
+
+    pub(crate) fn utf16_index_for_source_index(&self, source_index: usize) -> usize {
+        // An offset into the rendered text, as `text_for_utf16_range` and
+        // `source_index_for_utf16_index` define it. Counting the copied
+        // text instead would go backwards inside a substituted segment.
+        let mut utf16_index = 0;
+        for (line_index, line) in self.lines.iter().enumerate() {
+            if source_index > line.source_end {
+                utf16_index += line.layout.text().encode_utf16().count();
+                if line_index + 1 < self.lines.len() {
+                    utf16_index += 1;
+                }
+                continue;
+            }
+            let rendered_index = line.rendered_index_for_source_index(source_index);
+            let text = line.layout.text();
+            let prefix = text.get(..rendered_index).unwrap_or_default();
+            return utf16_index + prefix.encode_utf16().count();
+        }
+        utf16_index
+    }
+
+    pub(crate) fn text_for_range(&self, range: Range<usize>) -> String {
+        let mut accumulator = String::new();
+
+        for line in self.lines.iter() {
+            if range.start > line.source_end {
+                continue;
+            }
+            let Some(first_mapping) = line.source_mappings.first() else {
+                continue;
+            };
+            let line_source_start = first_mapping.source_index;
+            if range.end < line_source_start {
+                break;
+            }
+
+            let text = line.layout.text();
+
+            let start = if range.start < line_source_start {
+                0
+            } else {
+                line.rendered_index_for_source_index(range.start)
+            };
+            let mut end = if range.end > line.source_end {
+                line.rendered_index_for_source_index(line.source_end)
+            } else {
+                line.rendered_index_for_source_index(range.end)
+            }
+            .min(text.len());
+
+            // A boundary strictly inside one mapping's segment (smart
+            // punctuation) covers only part of what is shown there, so the
+            // covered part is copied as written instead of the whole glyph
+            // or nothing. The written part stands in for the glyphs it
+            // covers, so the rendered part excludes them: at the end it
+            // stops at the segment's rendered start, at the start it begins
+            // at the segment's rendered end.
+            let written_at_start = line.written_before_range_start(&self.source, range.start);
+            let start_segment = line.substituted_segment_containing(&self.source, range.start);
+            let end_segment = line.substituted_segment_containing(&self.source, range.end);
+            let written_at_end = line.written_after_range_end(&self.source, range.end);
+            // Both ends inside one segment: only the covered part is copied,
+            // as written, and the glyphs contribute nothing rendered.
+            let single_segment = start_segment.is_some() && start_segment == end_segment;
+            let written_at_start = if single_segment {
+                self.source.get(range.start..range.end)
+            } else {
+                written_at_start
+            };
+            let written_at_end = if single_segment { None } else { written_at_end };
+            if written_at_end.is_some()
+                && let Some((source_start, _, _)) = end_segment
+            {
+                end = end.min(line.rendered_index_for_source_index(source_start));
+            }
+            let mut start = start;
+            if let Some((_, _, rendered_end)) = start_segment {
+                start = rendered_end.min(text.len());
+            }
+
+            if let Some(partial) = written_at_start {
+                accumulator.push_str(partial);
+            }
+            if line.code_padding.is_empty() {
+                accumulator.push_str(text.get(start..end).unwrap_or_default());
+            } else {
+                let mut cursor = start;
+                for padding in &line.code_padding {
+                    let padding_range = &padding.rendered;
+                    if padding_range.end <= start || padding_range.start >= end {
+                        continue;
+                    }
+                    let pad_start = padding_range.start.max(start);
+                    let pad_end = padding_range.end.min(end);
+                    if pad_start > cursor {
+                        accumulator.push_str(text.get(cursor..pad_start).unwrap_or_default());
+                    }
+                    cursor = pad_end.max(cursor);
+                    accumulator.extend(padding.copied_as.as_deref());
+                }
+                if cursor < end {
+                    accumulator.push_str(text.get(cursor..end).unwrap_or_default());
+                }
+            }
+            if let Some(partial) = written_at_end {
+                accumulator.push_str(partial);
+            }
+            accumulator.push('\n');
+        }
+        // Remove trailing newline
+        accumulator.pop();
+        accumulator
     }
 }
 

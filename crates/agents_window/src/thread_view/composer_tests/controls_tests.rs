@@ -4,6 +4,7 @@
     expect(file_too_long, reason = "at most 6375 lines")
 )]
 
+mod find_keys_tests;
 mod narrow_options;
 mod omp_approval_command_once;
 mod omp_terminal_command;
@@ -12,6 +13,7 @@ mod panel_keyboard_tests;
 mod question_answers;
 mod review_focus;
 mod search_sources;
+use find_keys_tests::find_count;
 use std::collections::HashMap;
 
 use agent_client_protocol_schema::v1::PermissionOptionId;
@@ -61,7 +63,7 @@ fn answers_to(launcher: &Arc<FakeLauncher>, id: &str) -> Vec<Value> {
         .collect()
 }
 
-fn idle_agent() -> Arc<FakeLauncher> {
+pub(super) fn idle_agent() -> Arc<FakeLauncher> {
     agent(json!([]), json!([]))
 }
 
@@ -1651,16 +1653,6 @@ async fn a_message_sent_twice_is_opened_on_its_own(cx: &mut TestAppContext) {
     assert_bounds(cx, "show-more-0");
     let opened = assert_bounds(cx, "timeline-row-content-1").size.height;
     assert!(opened > px(1200.), "{opened:?}");
-}
-
-/// `2/3` as the find bar says it: the match the user is at, and how many there are.
-fn find_count(cx: &mut VisualTestContext) -> Option<String> {
-    draw(cx);
-    draw(cx);
-    cx.debug_bounds_with_prefix("thread-find-count-")
-        .into_iter()
-        .map(|(name, _)| name.trim_start_matches("thread-find-count-").to_string())
-        .next()
 }
 
 /// Gives the marks of the matches colours that nothing else has.

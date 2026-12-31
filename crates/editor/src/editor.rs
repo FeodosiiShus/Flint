@@ -19,6 +19,7 @@
 pub mod actions;
 pub mod blink_manager;
 mod bracket_colorization;
+mod code_author;
 pub mod code_context_menus;
 mod code_lens;
 pub mod disk_banner;
@@ -92,6 +93,8 @@ mod selection;
 mod signature_help;
 #[cfg(test)]
 mod signature_help_narrow_tests;
+#[cfg(test)]
+mod single_line_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
 
@@ -3318,6 +3321,25 @@ impl Editor {
 
     pub fn read_only(&self, cx: &App) -> bool {
         self.read_only || self.buffer.read(cx).read_only()
+    }
+
+    /// Whether inserting `text` is refused: the editor is read-only, or the text
+    /// carries a line break into a single-line field.
+    pub(crate) fn input_refused(&self, text: &str, cx: &App) -> bool {
+        self.read_only(cx) || (self.mode.is_single_line() && text.contains('\n'))
+    }
+
+    /// Refuses an editing action in a read-only or single-line editor. A single-line
+    /// field propagates the key so a parent handler (a picker, a menu) can take it.
+    pub(crate) fn refuse_editing(&self, cx: &mut Context<Self>) -> bool {
+        if self.read_only(cx) {
+            return true;
+        }
+        if self.mode.is_single_line() {
+            cx.propagate();
+            return true;
+        }
+        false
     }
 
     pub fn set_read_only(&mut self, read_only: bool) {
@@ -7255,6 +7277,18 @@ impl Editor {
         let display_map = self.display_map.update(cx, |map, cx| map.snapshot(cx));
         let buffer = display_map.buffer_snapshot();
         let selections = self.selections.all::<Point>(&display_map);
+
+        // Duplicating whole lines, or the line at an empty selection, would put a
+        // line break into a single-line field.
+        if self.mode.is_single_line()
+            && (whole_lines
+                || selections
+                    .iter()
+                    .any(|selection| selection.start == selection.end))
+        {
+            cx.propagate();
+            return;
+        }
 
         let mut edits = Vec::new();
         let mut selections_iter = selections.iter().peekable();
