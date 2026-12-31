@@ -788,6 +788,47 @@ mod tests {
 
     use crate::WrapButtonVisibility;
 
+    fn render_html_markdown_text(markdown: &str, cx: &mut TestAppContext) -> crate::RenderedText {
+        struct TestWindow;
+
+        impl Render for TestWindow {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+
+        ensure_theme_initialized(cx);
+
+        let (_, cx) = cx.add_window_view(|_, _| TestWindow);
+        let markdown = cx.new(|cx| {
+            Markdown::new_with_options(
+                markdown.to_string().into(),
+                None,
+                None,
+                MarkdownOptions {
+                    parse_html: true,
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let (rendered, _) = cx.draw(
+            Default::default(),
+            size(px(600.0), px(600.0)),
+            |_window, _cx| {
+                MarkdownElement::new(markdown, MarkdownStyle::default()).code_block_renderer(
+                    CodeBlockRenderer::Default {
+                        copy_button_visibility: CopyButtonVisibility::Hidden,
+                        wrap_button_visibility: WrapButtonVisibility::Hidden,
+                        border: false,
+                    },
+                )
+            },
+        );
+        rendered.text
+    }
+
     fn render_markdown_text(markdown: &str, cx: &mut TestAppContext) -> crate::RenderedText {
         struct TestWindow;
 
@@ -887,5 +928,34 @@ mod tests {
         assert_eq!(rendered_lines[0], "Hello");
         assert_eq!(rendered_lines[1], "world");
         assert!(rendered_lines.iter().any(|line| line.contains("item")));
+    }
+
+    #[gpui::test]
+    fn test_html_table_with_maximal_spans_still_renders_cell_text(cx: &mut TestAppContext) {
+        for html in [
+            format!(
+                "<table><tr><td colspan=\"{}\">a</td></tr></table>",
+                usize::MAX
+            ),
+            format!(
+                "<table><tr><td rowspan=\"{}\">a</td></tr></table>",
+                usize::MAX
+            ),
+            format!(
+                "<table><tr><td colspan=\"{0}\">a</td><td colspan=\"{0}\">b</td></tr></table>",
+                usize::MAX
+            ),
+        ] {
+            let rendered = render_html_markdown_text(&html, cx);
+            let text: String = rendered
+                .lines
+                .iter()
+                .map(|line| line.layout.wrapped_text())
+                .collect();
+            assert!(
+                text.contains('a'),
+                "cell text should render for {html:?}; got: {text:?}"
+            );
+        }
     }
 }
