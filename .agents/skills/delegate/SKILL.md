@@ -26,6 +26,7 @@ gh api -X POST repos/FeodosiiShus/Flint/actions/workflows/agent-task.yml/dispatc
 ```
 
 - One number or several. Three at a time are tried. Issues that change the same files go into different runs, the second after the first is merged: otherwise their pull requests conflict.
+- A task that names its files as `crates/<crate>/...`, or whose title begins with the crate, such as `Agents window: ...`, is faster: that crate is built while the model still reads.
 - `-f 'inputs[task]=<hint>'` adds a hint. It goes to every issue of the run.
 
 Without an issue, write the task into a file and pass `-F 'inputs[task]=@<file>'` and `-f 'inputs[label]=<short name>'`: the goal, where to start and how to see that it works. The worker knows nothing of your conversation.
@@ -37,7 +38,7 @@ gh run list --workflow agent-task.yml --limit 5 --json databaseId,displayTitle
 gh run watch <run id> --exit-status > /dev/null
 ```
 
-The run ends when its last issue does. Writing may take 25 minutes, the review 10, a fix 20, each round of the checks about 10. So a task has to be small: give one behavior or one part of a feature to a run. What isn't finished when the time of a stage is over goes on to the next stage as it is.
+The run ends when its last issue does. A small task takes about 20 minutes with its checks. The limits are 25 minutes for writing, 10 for the review and 20 for a fix, so a task has to be small: give one behavior or one part of a feature to a run. What isn't finished when the time of a stage is over goes on to the next stage as it is.
 
 ## 2. Check
 

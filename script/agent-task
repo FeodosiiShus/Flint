@@ -48,7 +48,7 @@ show='
 
 how_to_work='You are one stage of a task that another agent gave out. Do only your stage. Do not commit, push, open a pull request or publish: the workflow does that when you end, and CI then runs all tests, Clippy, our lints and the formatter. If something is red there, you get its log. So write the change quickly and well, prove it with its own tests, and end. Follow AGENTS.md, except for this:
 
-- Run only the tests of this change, with `bash script/local-ci-tests -p <crate> -- <test> <test> ...`. It takes any number of tests, or parts of their names, and half a minute to two minutes. Only this has a build here: `cargo check`, `cargo clippy` and `cargo build` would start from nothing, so do not run them. Do not run whole suites or linters either.
+- Run only the tests of this change, with `bash script/local-ci-tests -p <crate> -- <test> <test> ...`. It takes any number of tests, or parts of their names, and half a minute after a change. Only this has a build here: `cargo check`, `cargo clippy` and `cargo build` would start from nothing, so do not run them. Do not run whole suites or linters either.
 - Work in this order: read, decide on the whole change, write all of it, build once, then fix every error and every failed test it shows before the next build. Never build after a single small edit or in a subagent. The number of builds is limited.
 - The answer of a test run is short and names the file with the whole output. Read or search that file instead of running the tests again.
 - Every step costs a few seconds, however little it does. Put all searches and reads that do not depend on each other into one message, and read a function or a type whole instead of in small pieces.
