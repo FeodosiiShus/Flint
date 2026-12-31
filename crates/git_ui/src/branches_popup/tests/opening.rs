@@ -122,7 +122,7 @@ async fn in_the_smallest_window_the_popup_stays_below_the_title_bar(cx: &mut Tes
         last_painted_index, 48,
         "SelectLast paints the last entry: {painted_labels:?}"
     );
-    let last_label = bounds_of(visual_cx, format!("branches-popup-ref-label-48"));
+    let last_label = bounds_of(visual_cx, "branches-popup-ref-label-48".to_string());
     let popup = bounds_of(visual_cx, DEBUG_SELECTOR.to_string());
     assert!(
         popup.top() >= title_bar_height
@@ -196,7 +196,7 @@ async fn in_the_smallest_window_the_modal_popup_stays_inside_the_window(cx: &mut
         last_painted_index, 48,
         "SelectLast paints the last entry: {painted_labels:?}"
     );
-    let last_label = bounds_of(&mut fixture.cx, format!("branches-popup-ref-label-48"));
+    let last_label = bounds_of(&mut fixture.cx, "branches-popup-ref-label-48".to_string());
     let popup = bounds_of(&mut fixture.cx, DEBUG_SELECTOR.to_string());
     assert!(
         popup.top() >= ui::DIALOG_TOP_OFFSET
