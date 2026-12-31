@@ -24,7 +24,7 @@ use git::{
     status::{DiffStat, FileStatus},
 };
 use gpui::{
-    AppContext as _, AsyncApp, Context, Entity, SharedString, Subscription, Task, WeakEntity,
+    App, AppContext as _, AsyncApp, Context, Entity, SharedString, Subscription, Task, WeakEntity,
 };
 use project::git_store::{Repository, RepositoryEvent, RepositorySnapshot, decode_git_text};
 use util::{ResultExt as _, rel_path::RelPath};
@@ -112,6 +112,11 @@ impl FolderChanges {
         cx: &mut Context<Self>,
     ) -> Self {
         let backend = found.repository;
+        // Only a folder the user has trusted may run hooks or repo config here,
+        // exactly as in the editor: ask the same store, by this folder's path.
+        let is_trusted = project::trusted_worktrees::TrustedWorktrees::try_get_global(cx)
+            .is_some_and(|trusted| trusted.read(cx).can_trust_path(&found.work_directory, cx));
+        backend.set_trusted(is_trusted);
         let repository = cx.new(|cx| {
             Repository::for_folder(backend.clone(), found.work_directory.into(), fs.clone(), cx)
         });
@@ -185,6 +190,18 @@ impl FolderChanges {
 
     pub(crate) fn branch(&self) -> Option<&SharedString> {
         self.branch.as_ref()
+    }
+
+    /// Re-derives trust from the store, for a folder trusted or restricted
+    /// after this scan began.
+    pub(crate) fn refresh_trust(&self, cx: &mut App) {
+        let is_trusted = project::trusted_worktrees::TrustedWorktrees::try_get_global(cx)
+            .is_some_and(|trusted| {
+                trusted
+                    .read(cx)
+                    .can_trust_path(&self.real_work_directory, cx)
+            });
+        self.backend.set_trusted(is_trusted);
     }
 
     pub(crate) fn repository(&self) -> &Entity<Repository> {

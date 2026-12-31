@@ -54,10 +54,20 @@ async fn commit_and_push_from_changes_pushes_the_linked_worktree_branch(cx: &mut
     bind_default_keymap(cx);
     let fixture = Fixture::new();
     fixture.publish("topic-branch");
+    // The worktree starts from the published tip, as a branch another clone
+    // published would: pushing its commit then fast-forwards the remote.
     let worktree = fixture.root.join("wt-push");
+    git(&fixture.app, &["fetch", "origin"]);
     git(
         &fixture.app,
-        &["worktree", "add", "-b", "topic-branch", text(&worktree)],
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "topic-branch",
+            text(&worktree),
+            "origin/topic-branch",
+        ],
     );
     let file = worktree.join("packages/web/index.ts");
     write_file(&file, "export {}\nexport const one = 1\n");
@@ -66,6 +76,10 @@ async fn commit_and_push_from_changes_pushes_the_linked_worktree_branch(cx: &mut
     let (_project, _editor_cx, _workspace, _panel) = open_editor_window(cx, &fixture.app);
     let mut test = session_with_changes_shown(&worktree, cx).await;
     test.expect_changes(&[file.as_path()]).await;
+    // The editor was opened last; the user is in the Agents window here.
+    test.cx.deactivate_window();
+    test.cx.update(|window, _| window.activate_window());
+    assert!(agents_window_is_active(&mut test));
 
     open_commit_dialog_from_changes(&mut test).await;
     assert!(

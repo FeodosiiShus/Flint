@@ -89,7 +89,11 @@ pub(crate) fn forget_idle_hosted_in(layer: &Entity<ModalLayer>, cx: &mut App) {
 
 /// Clears any stashed draft for `work_directory` (on commit and on failed load).
 pub(crate) fn clear_draft(work_directory: &str, cx: &mut App) {
-    let _ = take_draft(work_directory, cx);
+    if cx.try_global::<DetachedPanels>().is_some() {
+        cx.global_mut::<DetachedPanels>()
+            .drafts
+            .remove(work_directory);
+    }
 }
 
 /// Drops the panel from the holder if it is idle, for a caller that already

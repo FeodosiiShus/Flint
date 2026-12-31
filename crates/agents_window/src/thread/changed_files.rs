@@ -38,6 +38,9 @@ pub(crate) struct FileChanges {
     pub(crate) folder: FolderChangeSet,
     pub(crate) branch: BranchChangeSet,
     pub(crate) range: ChangesRange,
+    /// State and uncommitted count of the folder the session works in now,
+    /// alone: the aggregate above spans every followed repository.
+    pub(crate) working: (ChangesState, usize),
     pub(crate) revision: u64,
 }
 
@@ -74,6 +77,19 @@ impl AgentThread {
             return;
         }
         self.changes.folder = changes;
+        self.changes.revision += 1;
+        cx.notify();
+    }
+
+    pub(crate) fn set_working_changes(
+        &mut self,
+        working: (ChangesState, usize),
+        cx: &mut Context<Self>,
+    ) {
+        if self.changes.working == working {
+            return;
+        }
+        self.changes.working = working;
         self.changes.revision += 1;
         cx.notify();
     }
@@ -150,6 +166,11 @@ impl AgentThread {
 
     pub(crate) fn changes_range(&self) -> ChangesRange {
         self.changes.range
+    }
+
+    /// State and uncommitted count of the folder the session works in now.
+    pub(crate) fn working_changes(&self) -> (ChangesState, usize) {
+        self.changes.working.clone()
     }
 
     #[cfg(test)]

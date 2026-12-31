@@ -47,20 +47,26 @@ pub(crate) async fn update_after_rejection(
     let message = push_rejected_message(&target.branch);
     let answer = match remote_host {
         Some((_, host_window)) => {
-            let outcome = host_window
-                .update(cx, |_, window, cx| {
-                    window.prompt(
-                        PromptLevel::Warning,
-                        PUSH_REJECTED_TITLE,
-                        Some(&message),
-                        &answers,
-                        cx,
-                    )
-                })
-                .log_err();
+            // The prompt must stand on the window that opened the dialog. That
+            // window is hidden in the editor's place, so `Window::prompt` on it
+            // would swap the editor back to the front; activate it first, which
+            // swaps this window into its place instead.
+            let outcome = host_window.update(cx, |_, window, cx| {
+                window.activate_window();
+                window.prompt(
+                    PromptLevel::Warning,
+                    PUSH_REJECTED_TITLE,
+                    Some(&message),
+                    &answers,
+                    cx,
+                )
+            });
             match outcome {
-                Some(prompt) => prompt.await.log_err(),
-                None => None,
+                Ok(prompt) => prompt.await.log_err(),
+                Err(error) => {
+                    log::error!("could not prompt over the hosting window: {error:#}");
+                    None
+                }
             }
         }
         None => cx

@@ -269,19 +269,6 @@ impl AgentsWindow {
         let repository = changes.read(cx).repository().clone();
         Some((repository, folder))
     }
-
-    /// The reading state and uncommitted count of the folder `thread` works in
-    /// now, for the inspector's commit button. `None` when no session of
-    /// `thread` is open here.
-    pub(crate) fn commit_state_of(
-        &self,
-        thread: &Entity<crate::thread::AgentThread>,
-        cx: &App,
-    ) -> Option<(crate::thread::ChangesState, usize)> {
-        let session = self.sessions.iter().find(|s| &s.thread == thread)?;
-        let folder = thread.read(cx).working_directory();
-        Some(session.followed.commit_state_of(folder, cx))
-    }
 }
 
 /// Opens the commit dialog for the session's folder over the Agents window, in the

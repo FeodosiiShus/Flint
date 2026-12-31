@@ -2,7 +2,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use gpui::{
     AnyWindowHandle, SystemNotification, SystemNotificationResponse, TestAppContext,
-    VisualTestContext,
+    VisualTestContext, WindowHandle,
 };
 use parking_lot::Mutex;
 use project::Project;
