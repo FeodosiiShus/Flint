@@ -251,8 +251,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ steps.push.outputs.branch }}
         run: |
-          run="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/workflows/checks.yml/dispatches" \
-            -f "ref=${BRANCH}" -f 'inputs[only-changes]=true' --jq .workflow_run_id)"
+          # Without the last field this version of the API doesn't say which run it started.
+          run="$(gh api -X POST -H "X-GitHub-Api-Version: 2022-11-28" \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/checks.yml/dispatches" \
+            -f "ref=${BRANCH}" -f 'inputs[only-changes]=true' -F return_run_details=true --jq .workflow_run_id)"
+          test -n "$run"
           echo "The checks: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${run}" | tee -a "$GITHUB_STEP_SUMMARY"
           gh run watch "$run" --interval 20 > /dev/null
           result="$(gh run view "$run" --json conclusion --jq .conclusion)"
