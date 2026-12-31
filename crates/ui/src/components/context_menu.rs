@@ -2338,7 +2338,6 @@ fn reserves_icon_column(items: &[ContextMenuItem]) -> bool {
 }
 
 impl Render for ContextMenu {
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme_settings = theme::theme_settings(cx);
         let ui_font_size = theme_settings.ui_font_size(cx);

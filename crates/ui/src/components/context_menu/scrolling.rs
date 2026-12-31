@@ -74,7 +74,7 @@ impl ContextMenu {
 
         WithRemSize::new(ui_font_size)
             .occlude()
-            .font_family(ui_font_family.clone())
+            .font_family(ui_font_family)
             .line_height(line_height)
             .popup_surface(cx)
             .flex()
