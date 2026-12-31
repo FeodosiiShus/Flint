@@ -15,11 +15,12 @@ use missing_file::{UnsavedEditsWithoutFile, refuse_removed_file};
 
 use crate::{
     ActiveDebugLine, Anchor, Autoscroll, BufferSerialization, Capability, Editor, EditorEvent,
-    EditorSettings, ExcerptRange, FormatTarget, MultiBuffer, MultiBufferSnapshot, NavigationData,
+    EditorSettings, ExcerptRange, MultiBuffer, MultiBufferSnapshot, NavigationData,
     SelectionEffects, ToOffset as _, ToPoint as _,
     display_map::HighlightKey,
     editor_settings::{BreadcrumbsPlacement, SeedQuerySetting},
     persistence::{EditorDb, SerializedEditor},
+    save_caret::SaveCaretProtection,
     scroll::{ScrollAnchor, ScrollOffset},
 };
 use anyhow::{Context as _, Result, anyhow};
@@ -33,14 +34,11 @@ use gpui::{
 };
 use language::{
     Bias, Buffer, BufferRow, CharKind, CharScopeContext, DiskState, HighlightedText, LocalFile,
-    PLAIN_TEXT, Point, SelectionGoal,
-    language_settings::{FormatOnSave, LanguageSettings},
-    proto::serialize_anchor as serialize_text_anchor,
+    PLAIN_TEXT, Point, SelectionGoal, proto::serialize_anchor as serialize_text_anchor,
 };
 use multi_buffer::{BufferOffset, MultiBufferOffset, PathKey};
 use project::{
     File, Project, ProjectItem as _, ProjectPath,
-    git_store::GitStore,
     lsp_store::{FormatTrigger, LanguageServerShowDocumentRequest},
     project_settings::ProjectSettings,
     search::SearchQuery,
@@ -61,7 +59,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use text::{BufferId, BufferSnapshot, OffsetRangeExt, Selection, ToPoint as _};
+use text::{BufferId, BufferSnapshot, OffsetRangeExt, Selection};
 use ui::prelude::*;
 use util::{
     ResultExt, TryFutureExt, debug_panic,
@@ -1029,10 +1027,12 @@ impl Item for Editor {
             FormatTrigger::Save
         };
 
+        let caret_protection =
+            SaveCaretProtection::for_save(self, options.format, options.autosave, cx);
         cx.spawn_in(window, async move |this, cx| {
             if options.format {
                 let format_task = this.update_in(cx, |editor, window, cx| {
-                    let format_target = compute_format_target(
+                    let format_target = crate::save_caret::compute_format_target(
                         &buffers_to_save,
                         format_trigger,
                         editor.buffer(),
@@ -1046,6 +1046,10 @@ impl Item for Editor {
                 if let Some(format_task) = format_task {
                     format_task.await?;
                 }
+                // Put spaces and end-of-file carets back before the write.
+                this.update_in(cx, |editor, window, cx| {
+                    caret_protection.restore(editor, window, cx);
+                })?;
             }
 
             if options.autosave && options.format {
@@ -2549,115 +2553,6 @@ fn chunk_search_range(
     }))
 }
 
-/// Decides what to format based on the `format_on_save` settings of the saved buffers.
-///
-/// In the modifications modes, only lines with unstaged changes are formatted.
-/// When no git diff is available for a buffer, `modifications` skips formatting while `modifications_if_available`
-/// falls back to formatting entire buffers.
-/// When a diff is available but empty, nothing is formatted in either mode.
-fn compute_format_target(
-    buffers: &HashSet<Entity<Buffer>>,
-    trigger: FormatTrigger,
-    multi_buffer: &Entity<MultiBuffer>,
-    git_store: &Entity<GitStore>,
-    cx: &App,
-) -> Option<FormatTarget> {
-    if trigger == FormatTrigger::Manual {
-        return Some(FormatTarget::Buffers(buffers.clone()));
-    }
-
-    let multi_buffer_snapshot = multi_buffer.read(cx).snapshot(cx);
-    let git_store = git_store.read(cx);
-
-    let mut fall_back_to_full_format = false;
-    let mut modified_ranges: Vec<Range<Point>> = Vec::new();
-
-    for buffer_entity in buffers.iter() {
-        let buffer = buffer_entity.read(cx);
-        let settings = LanguageSettings::for_buffer(buffer, cx);
-        match settings.format_on_save {
-            FormatOnSave::On | FormatOnSave::Off => {
-                return Some(FormatTarget::Buffers(buffers.clone()));
-            }
-            FormatOnSave::Modifications | FormatOnSave::ModificationsIfAvailable => {}
-        }
-
-        let Some(diff_snapshot) = git_store
-            .get_unstaged_diff(buffer.remote_id(), cx)
-            .map(|diff| diff.read(cx).snapshot(cx))
-        else {
-            if settings.format_on_save == FormatOnSave::ModificationsIfAvailable {
-                fall_back_to_full_format = true;
-            }
-            continue;
-        };
-
-        let anchor_ranges = compute_modified_ranges(&buffer.snapshot(), &diff_snapshot);
-        let flat_anchors = anchor_ranges
-            .iter()
-            .flat_map(|range| [range.start, range.end])
-            .collect::<Vec<_>>();
-        let multi_buffer_anchors =
-            multi_buffer_snapshot.text_anchors_to_visible_anchors(flat_anchors);
-        for pair in multi_buffer_anchors.chunks_exact(2) {
-            let (Some(start), Some(end)) = (&pair[0], &pair[1]) else {
-                continue;
-            };
-            modified_ranges
-                .push(start.to_point(&multi_buffer_snapshot)..end.to_point(&multi_buffer_snapshot));
-        }
-    }
-
-    if fall_back_to_full_format {
-        Some(FormatTarget::Buffers(buffers.clone()))
-    } else if modified_ranges.is_empty() {
-        None
-    } else {
-        Some(FormatTarget::Ranges(modified_ranges))
-    }
-}
-
-/// Computes the buffer ranges that have unstaged changes, expanded to full lines and
-/// with adjacent hunks merged, for use with format-on-save. An empty result means the
-/// buffer has no formattable modifications.
-fn compute_modified_ranges(
-    buffer_snapshot: &language::BufferSnapshot,
-    diff_snapshot: &buffer_diff::BufferDiffSnapshot,
-) -> Vec<Range<text::Anchor>> {
-    let mut merged: Vec<Range<text::Anchor>> = Vec::new();
-    for hunk in diff_snapshot.hunks(buffer_snapshot) {
-        let range = hunk.buffer_range;
-        if range.start.cmp(&range.end, buffer_snapshot).is_eq() {
-            // Deletion-only hunks produce no buffer content to format.
-            continue;
-        }
-        let start_point = range.start.to_point(buffer_snapshot);
-        let end_point = range.end.to_point(buffer_snapshot);
-        let start_row = start_point.row;
-        let end_row = if end_point.column == 0 && end_point.row > start_point.row {
-            end_point.row - 1
-        } else {
-            end_point.row
-        };
-        let line_start = text::Point::new(start_row, 0);
-        let line_end = text::Point::new(end_row, buffer_snapshot.line_len(end_row));
-        let expanded =
-            buffer_snapshot.anchor_before(line_start)..buffer_snapshot.anchor_after(line_end);
-
-        if let Some(last) = merged.last_mut() {
-            let last_end_point = last.end.to_point(buffer_snapshot);
-            if start_row <= last_end_point.row + 1 {
-                if expanded.end.to_point(buffer_snapshot) > last_end_point {
-                    last.end = expanded.end;
-                }
-                continue;
-            }
-        }
-        merged.push(expanded);
-    }
-    merged
-}
-
 pub(crate) fn handle_lsp_show_document(
     workspace: &mut Workspace,
     request: &LanguageServerShowDocumentRequest,
@@ -2725,6 +2620,7 @@ mod tests {
     mod agent_write_tests;
     use super::*;
     use crate::editor_tests::init_test;
+    use crate::save_caret::compute_modified_ranges;
     use fs::Fs;
     use fs::MTime;
     use gpui::{App, UpdateGlobal as _, VisualTestContext};
@@ -2735,6 +2631,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
     use std::time::Duration;
+    use text::ToPoint as _;
     use util::{
         path,
         paths::PathWithPosition,
