@@ -490,17 +490,17 @@ impl PrettierStore {
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn update_prettier_settings(
         &self,
         worktree: &Entity<Worktree>,
         changes: &[(Arc<RelPath>, ProjectEntryId, PathChange)],
         cx: &mut Context<Self>,
     ) {
-        let prettier_config_files = Prettier::CONFIG_FILE_NAMES
+        // The names are constants in this crate, so each one is a valid relative path.
+        let prettier_config_files: HashSet<&RelPath> = Prettier::CONFIG_FILE_NAMES
             .iter()
-            .map(|name| RelPath::from_unix_str(name).unwrap())
-            .collect::<HashSet<_>>();
+            .filter_map(|name| RelPath::from_unix_str(name).ok())
+            .collect();
 
         let prettier_config_file_changed = changes
             .iter()
