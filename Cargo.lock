@@ -4578,6 +4578,7 @@ dependencies = [
  "askpass",
  "async-channel 2.5.0",
  "buffer_diff",
+ "clock",
  "collections",
  "component",
  "ctor",

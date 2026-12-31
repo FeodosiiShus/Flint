@@ -254,7 +254,7 @@ impl ProjectDiff {
         cx: &mut Context<Self>,
     ) -> Self {
         let diff_event_subscription = cx.subscribe(&diff, |_, _, event: &EditorEvent, cx| {
-            if event == &(EditorEvent::SelectionsChanged { local: true }) {
+            if DiffMultibuffer::forwards_editor_event(event) {
                 cx.emit(event.clone())
             }
         });
@@ -280,6 +280,11 @@ impl ProjectDiff {
     pub(crate) fn set_repo(&mut self, repo: Option<Entity<Repository>>, cx: &mut Context<Self>) {
         self.diff
             .update(cx, |diff, cx| diff.set_repo(repo.clone(), cx));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn workspace_clone_for_test(&self, _cx: &App) -> Option<Entity<Workspace>> {
+        self.workspace.upgrade()
     }
 
     pub fn move_to_project_path(

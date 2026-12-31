@@ -180,6 +180,14 @@ impl History {
         }
     }
 
+    fn peek_undo(&self) -> Option<&Transaction> {
+        self.undo_stack.last()
+    }
+
+    fn peek_redo(&self) -> Option<&Transaction> {
+        self.redo_stack.last()
+    }
+
     fn remove_from_undo(&mut self, transaction_id: TransactionId) -> Option<&Transaction> {
         let ix = self
             .undo_stack
@@ -295,6 +303,42 @@ impl MultiBuffer {
             let last_transaction = self.history.redo_stack.last()?;
             Some(last_transaction.id)
         }
+    }
+
+    /// Buffers edited by the next undo transaction that are no longer
+    /// excerpted here, with that transaction's id. `None` when the next undo
+    /// is not blocked this way (including singleton multibuffers, whose
+    /// history lives in their buffer).
+    pub fn next_undo_missing_buffer_ids(&self) -> Option<(TransactionId, Vec<BufferId>)> {
+        if self.as_singleton().is_some() {
+            return None;
+        }
+        let transaction = self.history.peek_undo()?;
+        let missing: Vec<BufferId> = transaction
+            .buffer_transactions
+            .keys()
+            .copied()
+            .filter(|buffer_id| !self.buffers.contains_key(buffer_id))
+            .collect();
+        (!missing.is_empty()).then_some((transaction.id, missing))
+    }
+
+    /// Buffers edited by the next redo transaction that are no longer
+    /// excerpted here, with that transaction's id. `None` when the next redo
+    /// is not blocked this way (including singleton multibuffers, whose
+    /// history lives in their buffer).
+    pub fn next_redo_missing_buffer_ids(&self) -> Option<(TransactionId, Vec<BufferId>)> {
+        if self.as_singleton().is_some() {
+            return None;
+        }
+        let transaction = self.history.peek_redo()?;
+        let missing: Vec<BufferId> = transaction
+            .buffer_transactions
+            .keys()
+            .copied()
+            .filter(|buffer_id| !self.buffers.contains_key(buffer_id))
+            .collect();
+        (!missing.is_empty()).then_some((transaction.id, missing))
     }
 
     pub fn end_transaction(&mut self, cx: &mut Context<Self>) -> Option<TransactionId> {
@@ -470,21 +514,41 @@ impl MultiBuffer {
         }
     }
     pub fn undo(&mut self, cx: &mut Context<Self>) -> Option<TransactionId> {
+        eprintln!(
+            "DIAG MB undo start, buffers={:?}",
+            self.buffers.keys().collect::<Vec<_>>()
+        );
         let mut transaction_id = None;
         if let Some(buffer) = self.as_singleton() {
             transaction_id = buffer.update(cx, |buffer, cx| buffer.undo(cx));
         } else {
             while let Some(transaction) = self.history.pop_undo() {
+                eprintln!(
+                    "DIAG MB undo popped {:?} buffers={:?}",
+                    transaction.id,
+                    transaction.buffer_transactions.keys().collect::<Vec<_>>()
+                );
                 let mut undone = false;
                 for (buffer_id, buffer_transaction_id) in &mut transaction.buffer_transactions {
                     if let Some(BufferState { buffer, .. }) = self.buffers.get(buffer_id) {
-                        undone |= buffer.update(cx, |buffer, cx| {
+                        let result = buffer.update(cx, |buffer, cx| {
                             let undo_to = *buffer_transaction_id;
                             if let Some(entry) = buffer.peek_undo_stack() {
                                 *buffer_transaction_id = entry.transaction_id();
                             }
+                            eprintln!(
+                                "DIAG MB undo buffer {:?} undo_to {:?} stored {:?} text={:?}",
+                                buffer_id,
+                                undo_to,
+                                *buffer_transaction_id,
+                                buffer.text()
+                            );
                             buffer.undo_to_transaction(undo_to, cx)
                         });
+                        eprintln!("DIAG MB undo buffer {:?} result {}", buffer_id, result);
+                        undone |= result;
+                    } else {
+                        eprintln!("DIAG MB undo buffer {:?} NOT in buffers", buffer_id);
                     }
                 }
 
@@ -557,5 +621,123 @@ impl MultiBuffer {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PathKey;
+    use gpui::AppContext as _;
+    use language::{Capability, Point};
+    use settings::SettingsStore;
+
+    #[gpui::test]
+    fn test_next_undo_reports_buffers_in_a_removed_excerpt(cx: &mut App) {
+        let test_settings = SettingsStore::test(cx);
+        cx.set_global(test_settings);
+
+        let group_interval: Duration = Duration::from_millis(1);
+        let buffer_1 = cx.new(|cx| {
+            let mut buffer = Buffer::local("1111", cx);
+            buffer.set_group_interval(group_interval);
+            buffer
+        });
+        let buffer_2 = cx.new(|cx| {
+            let mut buffer = Buffer::local("2222", cx);
+            buffer.set_group_interval(group_interval);
+            buffer
+        });
+        let buffer_2_id = buffer_2.read(cx).remote_id();
+        let multibuffer = cx.new(|_| MultiBuffer::new(Capability::ReadWrite));
+        multibuffer.update(cx, |this, cx| {
+            this.set_group_interval(group_interval, cx);
+        });
+        multibuffer.update(cx, |multibuffer, cx| {
+            multibuffer.set_excerpts_for_path(
+                PathKey::sorted(0),
+                buffer_1.clone(),
+                [Point::zero()..buffer_1.read(cx).max_point()],
+                0,
+                cx,
+            );
+            multibuffer.set_excerpts_for_path(
+                PathKey::sorted(1),
+                buffer_2.clone(),
+                [Point::zero()..buffer_2.read(cx).max_point()],
+                0,
+                cx,
+            );
+        });
+
+        let mut now = Instant::now();
+
+        // An older edit in the first file, then a later edit in the second.
+        multibuffer.update(cx, |multibuffer, cx| {
+            multibuffer.start_transaction_at(now, cx);
+            multibuffer.edit(
+                [(MultiBufferOffset(0)..MultiBufferOffset(0), "A")],
+                None,
+                cx,
+            );
+            multibuffer.end_transaction_at(now, cx);
+
+            now += 2 * group_interval;
+            multibuffer.start_transaction_at(now, cx);
+            multibuffer.edit(
+                [(MultiBufferOffset(6)..MultiBufferOffset(6), "B")],
+                None,
+                cx,
+            );
+            multibuffer.end_transaction_at(now, cx);
+            assert_eq!(multibuffer.read(cx).text(), "A1111\nB2222");
+
+            // The second file leaves the multibuffer, e.g. because it was
+            // saved and no longer differs. The next undo transaction names
+            // the missing buffer, so a caller that can bring it back (the
+            // git diff view) can match it; nothing has been popped.
+            multibuffer.remove_excerpts(PathKey::sorted(1), cx);
+            let (transaction_id, missing) = multibuffer
+                .next_undo_missing_buffer_ids()
+                .expect("the next undo is blocked by the removed excerpt");
+            assert_eq!(missing, vec![buffer_2_id]);
+            assert_eq!(
+                multibuffer.last_transaction_id(cx),
+                Some(transaction_id),
+                "peeking does not pop the transaction"
+            );
+
+            // Once the file is excerpted again, the block clears and undo
+            // reaches its edit.
+            multibuffer.set_excerpts_for_path(
+                PathKey::sorted(1),
+                buffer_2.clone(),
+                [Point::zero()..buffer_2.read(cx).max_point()],
+                0,
+                cx,
+            );
+            assert!(multibuffer.next_undo_missing_buffer_ids().is_none());
+            multibuffer.undo(cx);
+            assert_eq!(buffer_2.read(cx).text(), "2222");
+            assert_eq!(buffer_1.read(cx).text(), "A1111");
+
+            // Redo reports the same way when the file leaves again.
+            multibuffer.remove_excerpts(PathKey::sorted(1), cx);
+            let (_, missing) = multibuffer
+                .next_redo_missing_buffer_ids()
+                .expect("the next redo is blocked by the removed excerpt");
+            assert_eq!(missing, vec![buffer_2_id]);
+
+            multibuffer.set_excerpts_for_path(
+                PathKey::sorted(1),
+                buffer_2.clone(),
+                [Point::zero()..buffer_2.read(cx).max_point()],
+                0,
+                cx,
+            );
+            multibuffer.redo(cx);
+            assert_eq!(buffer_2.read(cx).text(), "B2222");
+            assert_eq!(buffer_1.read(cx).text(), "A1111");
+        });
     }
 }

@@ -4,7 +4,10 @@
 )]
 mod empty_state;
 pub(crate) mod hunk_controls;
+mod retained;
 mod scroll_reset;
+mod sorting;
+
 use crate::{
     commit_modal::ForceMode, conflict_view, git_panel::GitPanel,
     git_panel_settings::GitPanelSettings,
@@ -13,8 +16,10 @@ use anyhow::Result;
 use buffer_diff::BufferDiff;
 use collections::{HashMap, HashSet};
 use editor::{
-    EditorEvent, EditorSettings, SelectionEffects, SplittableEditor, actions::GoToHunk,
-    multibuffer_context_lines, scroll::Autoscroll,
+    EditorEvent, EditorSettings, SelectionEffects, SplittableEditor,
+    actions::{GoToHunk, Redo, Undo},
+    multibuffer_context_lines,
+    scroll::Autoscroll,
 };
 use futures::{FutureExt as _, StreamExt as _, stream};
 use futures_lite::future::yield_now;
@@ -32,7 +37,9 @@ use project::{
         diff_buffer_list::{self, BranchDiffEvent, DiffBase},
     },
 };
+use retained::RetainedBuffer;
 use settings::{GitPanelGroupBy, GitPanelSortBy, Settings, SettingsStore};
+use sorting::{CONFLICT_SORT_PREFIX, project_diff_path_key};
 use std::{collections::BTreeMap, sync::Arc};
 use theme::ActiveTheme;
 use ui::{Spinner, prelude::*};
@@ -49,15 +56,25 @@ const MAX_CONCURRENT_BUFFER_LOADS: usize = 16;
 struct BufferSubscriptions {
     _diff: Entity<BufferDiff>,
     display_buffer: Entity<Buffer>,
+    main_buffer: Entity<Buffer>,
+    file_status: FileStatus,
+    path_key: PathKey,
     _diff_subscription: Subscription,
     _conflict_set: Option<Entity<ConflictSet>>,
     _conflict_set_subscription: Option<Subscription>,
 }
+
 pub struct DiffMultibuffer {
     multibuffer: Entity<MultiBuffer>,
     branch_diff: Entity<diff_buffer_list::DiffBufferList>,
     editor: Entity<SplittableEditor>,
     buffer_subscriptions: HashMap<RepoPath, BufferSubscriptions>,
+    /// Files removed from the view whose edits are still undoable, in the
+    /// order they left, so the most recent removal can be evicted last.
+    retained_buffers: Vec<(RepoPath, RetainedBuffer)>,
+    /// While greater than zero the diff is reshaping its excerpts (a refresh),
+    /// so editor events from that are not edits by the user.
+    suppress_edit_events: u32,
     workspace: WeakEntity<Workspace>,
     focus_handle: FocusHandle,
     pending_scroll: Option<PathKey>,
@@ -164,6 +181,8 @@ impl DiffMultibuffer {
             editor,
             multibuffer,
             buffer_subscriptions: Default::default(),
+            retained_buffers: Vec::new(),
+            suppress_edit_events: 0,
             pending_scroll: None,
             auto_anchor: None,
             empty_label: empty_label.into(),
@@ -187,6 +206,9 @@ impl DiffMultibuffer {
     }
 
     pub(crate) fn set_repo(&mut self, repo: Option<Entity<Repository>>, cx: &mut Context<Self>) {
+        // Buffers retained from another repository must not be readmitted
+        // (or saved) in this one.
+        self.retained_buffers.clear();
         self.branch_diff.update(cx, |branch_diff, cx| {
             branch_diff.set_repo(repo, cx);
         });
@@ -241,6 +263,10 @@ impl DiffMultibuffer {
 
     pub(crate) fn is_dirty(&self, cx: &App) -> bool {
         self.multibuffer.read(cx).is_dirty(cx)
+            || self
+                .retained_buffers
+                .iter()
+                .any(|(_, buffer)| buffer.can_save(cx))
     }
 
     pub(crate) fn has_conflict(&self, cx: &App) -> bool {
@@ -429,6 +455,11 @@ impl DiffMultibuffer {
             } => {
                 self.auto_anchor = None;
             }
+            EditorEvent::BufferEdited => {
+                if self.should_forward_edit(cx) {
+                    cx.emit(event.clone());
+                }
+            }
             EditorEvent::Saved => {
                 self._task =
                     cx.spawn_in(window, async move |this, cx| Self::refresh(this, cx).await);
@@ -508,6 +539,9 @@ impl DiffMultibuffer {
             BufferSubscriptions {
                 _diff: diff.clone(),
                 display_buffer: display_buffer.clone(),
+                main_buffer: main_buffer.clone(),
+                file_status,
+                path_key: path_key.clone(),
                 _diff_subscription: diff_subscription,
                 _conflict_set: conflict_set.clone(),
                 _conflict_set_subscription: conflict_set_subscription,
@@ -540,6 +574,7 @@ impl DiffMultibuffer {
         let buffer_id = snapshot.text.remote_id();
         let mut needs_fold = false;
 
+        self.suppress_edit_events += 1;
         let (was_empty, is_excerpt_newly_added) = self.editor.update(cx, |editor, cx| {
             let was_empty = editor.rhs_editor().read(cx).buffer().read(cx).is_empty();
             let is_newly_added = editor.update_excerpts_for_path(
@@ -557,6 +592,7 @@ impl DiffMultibuffer {
             }
             (was_empty, is_newly_added)
         });
+        self.suppress_edit_events -= 1;
 
         let new_conflict =
             is_excerpt_newly_added && path_key.sort_prefix == Some(CONFLICT_SORT_PREFIX);
@@ -658,10 +694,20 @@ impl DiffMultibuffer {
                 })
                 .collect::<HashMap<_, _>>();
 
+            // Files that are back in the diff are shown from their live
+            // buffers again, so they no longer need retaining.
+            this.retained_buffers
+                .retain(|(repo_path, _)| !live_repo_paths.contains(repo_path));
+
+            this.suppress_edit_events += 1;
+            let mut to_retain: Vec<(RepoPath, BufferSubscriptions)> = Vec::new();
             this.editor.update(cx, |editor, cx| {
                 for (path, buffer_id) in previous_paths {
-                    if let Some(repo_path) = repo_path_by_display_id.get(&buffer_id) {
-                        this.buffer_subscriptions.remove(repo_path);
+                    if let Some(repo_path) = repo_path_by_display_id.get(&buffer_id)
+                        && let Some(subscription) = this.buffer_subscriptions.remove(repo_path)
+                        && !live_repo_paths.contains(repo_path)
+                    {
+                        to_retain.push((repo_path.clone(), subscription));
                     }
                     editor.rhs_editor().update(cx, |editor, cx| {
                         conflict_view::buffers_removed(editor, &[buffer_id], cx);
@@ -671,9 +717,26 @@ impl DiffMultibuffer {
                     editor.remove_excerpts_for_path(path, cx);
                 }
             });
+            this.suppress_edit_events -= 1;
+            for (repo_path, subscription) in to_retain {
+                this.retain_buffer(repo_path, subscription);
+            }
 
-            this.buffer_subscriptions
-                .retain(|repo_path, _| live_repo_paths.contains(repo_path));
+            // An excerpt can also disappear by being re-registered with no
+            // hunks (after a save the file matches the base again), without
+            // the removal loop above seeing it. Retain those buffers too, so
+            // their last edit stays undoable.
+            let no_longer_live: Vec<RepoPath> = this
+                .buffer_subscriptions
+                .keys()
+                .filter(|repo_path| !live_repo_paths.contains(*repo_path))
+                .cloned()
+                .collect();
+            for repo_path in no_longer_live {
+                if let Some(subscription) = this.buffer_subscriptions.remove(&repo_path) {
+                    this.retain_buffer(repo_path, subscription);
+                }
+            }
 
             entries
         })?;
@@ -721,11 +784,13 @@ impl DiffMultibuffer {
         }
         this.update(cx, |this, cx| {
             if !buffers_to_fold.is_empty() {
+                this.suppress_edit_events += 1;
                 this.editor.update(cx, |editor, cx| {
                     editor
                         .rhs_editor()
                         .update(cx, |editor, cx| editor.fold_buffers(buffers_to_fold, cx));
                 });
+                this.suppress_edit_events -= 1;
             }
             this.pending_scroll.take();
             this.not_shown = not_shown;
@@ -815,11 +880,14 @@ impl DiffMultibuffer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        self.editor.update(cx, |editor, cx| {
+        let editor_save = self.editor.update(cx, |editor, cx| {
             editor.rhs_editor().update(cx, |primary_editor, cx| {
-                primary_editor.save(options, project, window, cx)
+                primary_editor.save(options, project.clone(), window, cx)
             })
-        })
+        });
+        // Retained buffers have no excerpt, so the editor's save does not
+        // reach them; save dirty ones after it.
+        self.save_after(editor_save, project, cx)
     }
 
     pub(crate) fn reload(
@@ -915,7 +983,14 @@ impl Render for DiffMultibuffer {
         };
         div()
             .track_focus(&self.focus_handle)
-            .key_context(if is_empty { "EmptyPane" } else { "GitDiff" })
+            // Keep the GitDiff context even when empty, so cmd-z still
+            // reaches the retained-buffer undo below when the editor (and
+            // its Editor context) is not rendered.
+            .key_context(if is_empty {
+                "GitDiff EmptyPane"
+            } else {
+                "GitDiff"
+            })
             .on_action(cx.listener(|this, _: &StageAll, _, cx| {
                 this.change_all_files_stage(true, cx);
             }))
@@ -927,6 +1002,20 @@ impl Render for DiffMultibuffer {
             }))
             .on_action(cx.listener(|this, _: &Amend, window, cx| {
                 this.commit_in_shown_repository(ForceMode::Amend, window, cx);
+            }))
+            // Only the retained case is intercepted: a blocked transaction
+            // is readmitted and undone here (or swallowed rather than
+            // undoing an older edit). Everything else bubbles to the editor,
+            // whose BufferEdited event starts the usual delayed autosave.
+            .capture_action(cx.listener(|this, _: &Undo, window, cx| {
+                if this.undo_or_redo_retained(false, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Redo, window, cx| {
+                if this.undo_or_redo_retained(true, window, cx) {
+                    cx.stop_propagation();
+                }
             }))
             .bg(cx.theme().colors().editor_background)
             .child(ui::background_image_layer(
@@ -971,93 +1060,4 @@ impl Render for DiffMultibuffer {
             })
             .when(!is_empty, |el| el.child(self.editor.clone()))
     }
-}
-
-const CONFLICT_SORT_PREFIX: u64 = 1;
-const TRACKED_SORT_PREFIX: u64 = 2;
-const NEW_SORT_PREFIX: u64 = 3;
-
-/// Computes a stable [`PathKey`] for a buffer in the project diff.
-///
-/// The key is an intrinsic function of the file's own repo path and status; it
-/// never depends on which other buffers happen to be present in the
-/// multibuffer. This is required because the multibuffer uses the path key both
-/// to order excerpts and to identify which excerpts belong to a given buffer, so
-/// a key that shifted as files were added or removed would break that identity.
-///
-/// Status grouping is encoded in the `sort_prefix`, and the within-group order
-/// is encoded in the (possibly synthetic) path so that `PathKey`'s natural
-/// ordering reproduces the git panel's order. The path here is only ever used
-/// for sorting and multibuffer identity; the path shown in the UI comes from the
-/// buffer's own `File`.
-pub(crate) fn project_diff_path_key(
-    repo: &Repository,
-    repo_path: &RepoPath,
-    status: FileStatus,
-    cx: &App,
-) -> PathKey {
-    let settings = GitPanelSettings::get_global(cx);
-    let sort_prefix = if settings.group_by != GitPanelGroupBy::Status {
-        TRACKED_SORT_PREFIX
-    } else if repo.had_conflict_on_last_merge_head_change(repo_path) {
-        CONFLICT_SORT_PREFIX
-    } else if status.is_created() {
-        NEW_SORT_PREFIX
-    } else {
-        TRACKED_SORT_PREFIX
-    };
-    let path = project_diff_sort_path(repo_path, settings.tree_view, settings.sort_by);
-    PathKey::with_sort_prefix(sort_prefix, path)
-}
-
-fn project_diff_sort_path(
-    repo_path: &RelPath,
-    tree_view: bool,
-    sort_by: GitPanelSortBy,
-) -> Arc<RelPath> {
-    if tree_view {
-        tree_sort_path(repo_path)
-    } else {
-        match sort_by {
-            GitPanelSortBy::Path => repo_path.into_arc(),
-            GitPanelSortBy::Name => name_sort_path(repo_path),
-        }
-    }
-}
-
-/// Builds a synthetic path that sorts by file name first, falling back to the
-/// full path to keep the key unique per file.
-fn name_sort_path(repo_path: &RelPath) -> Arc<RelPath> {
-    let Some(file_name) = repo_path.file_name() else {
-        return repo_path.into_arc();
-    };
-    let synthetic = format!("{}/{}", file_name, repo_path.as_unix_str());
-    RelPath::from_unix_str(&synthetic)
-        .map(|path| path.into_arc())
-        .unwrap_or_else(|_| repo_path.into_arc())
-}
-
-/// Builds a synthetic path whose natural component-wise ordering reproduces a
-/// folder-first tree order. Each directory component is prefixed with a NUL
-/// byte, which can never appear in a real path component and sorts before every
-/// printable character, so at each level directories sort before files.
-fn tree_sort_path(repo_path: &RelPath) -> Arc<RelPath> {
-    let components: Vec<&str> = repo_path.components().collect();
-    if components.len() <= 1 {
-        return repo_path.into_arc();
-    }
-    let last = components.len() - 1;
-    let mut synthetic = String::new();
-    for (index, component) in components.into_iter().enumerate() {
-        if index > 0 {
-            synthetic.push('/');
-        }
-        if index < last {
-            synthetic.push('\0');
-        }
-        synthetic.push_str(component);
-    }
-    RelPath::from_unix_str(&synthetic)
-        .map(|path| path.into_arc())
-        .unwrap_or_else(|_| repo_path.into_arc())
 }
