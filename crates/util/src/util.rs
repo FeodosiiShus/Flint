@@ -3,10 +3,6 @@
     clippy::let_underscore_must_use,
     clippy::mod_module_files
 )]
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1551 lines")
-)]
 #[cfg(test)]
 extern crate self as util;
 
@@ -26,8 +22,11 @@ pub mod shell;
 pub mod shell_builder;
 #[cfg(not(target_family = "wasm"))]
 pub mod shell_env;
+#[cfg(not(target_family = "wasm"))]
+mod shell_quote;
 
 pub mod disambiguate;
+pub mod embed;
 pub mod markdown;
 pub mod path_list;
 pub mod paths;
@@ -64,6 +63,16 @@ pub use self::shell::{
     get_default_system_shell, get_default_system_shell_preferring_bash, get_system_shell,
 };
 
+pub use embed::dev_repo_root;
+
+/// Re-exports that back [`fs_embed!`] so a caller only needs to depend on `util`,
+/// not on `rust_embed` directly (the macro's dependency is an implementation
+/// detail). Hidden from the public API.
+#[doc(hidden)]
+pub mod __rust_embed {
+    pub use rust_embed::{EmbeddedFile, Filenames, Metadata, RustEmbed, utils};
+}
+
 #[inline]
 pub const fn is_utf8_char_boundary(u8: u8) -> bool {
     // This is bit magic equivalent to: b < 128 || b >= 192
@@ -73,7 +82,12 @@ pub const fn is_utf8_char_boundary(u8: u8) -> bool {
 pub fn truncate(s: &str, max_chars: usize) -> &str {
     match s.char_indices().nth(max_chars) {
         None => s,
-        Some((idx, _)) => &s[..idx],
+        // `idx` comes from `char_indices` on this same string, so it is
+        // always a valid char boundary and `..idx` always slices.
+        Some((idx, _)) => match s.get(..idx) {
+            Some(truncated) => truncated,
+            None => s,
+        },
     }
 }
 
@@ -112,7 +126,12 @@ pub fn truncate_and_trailoff(s: &str, max_chars: usize) -> String {
     }
     let truncation_ix = s.char_indices().map(|(i, _)| i).nth(max_chars);
     match truncation_ix {
-        Some(index) => s[..index].to_string() + "…",
+        // `index` comes from `char_indices` on this same string, so it is
+        // always a valid char boundary and `..index` always slices.
+        Some(index) => match s.get(..index) {
+            Some(truncated) => truncated.to_string() + "…",
+            None => s.to_string() + "…",
+        },
         _ => s.to_string(),
     }
 }
@@ -133,7 +152,12 @@ pub fn truncate_and_remove_front(s: &str, max_chars: usize) -> String {
         .map(|(i, _)| i)
         .nth_back(suffix_char_length);
     match truncation_ix {
-        Some(index) if index > 0 => "…".to_string() + &s[index..],
+        // `index` comes from `char_indices` on this same string, so it is
+        // always a valid char boundary and `index..` always slices.
+        Some(index) if index > 0 => match s.get(index..) {
+            Some(suffix) => "…".to_string() + suffix,
+            None => "…".to_string(),
+        },
         _ => s.to_string(),
     }
 }
@@ -159,8 +183,10 @@ pub fn truncate_to_byte_limit(s: &str, max_bytes: usize) -> &str {
     }
 
     for i in (0..max_bytes).rev() {
-        if s.is_char_boundary(i) {
-            return &s[..i];
+        if s.is_char_boundary(i)
+            && let Some(prefix) = s.get(..i)
+        {
+            return prefix;
         }
     }
 
@@ -175,9 +201,11 @@ pub fn truncate_lines_to_byte_limit(s: &str, max_bytes: usize) -> &str {
     }
 
     for i in (0..max_bytes).rev() {
-        if s.is_char_boundary(i) && s.as_bytes()[i] == b'\n' {
-            // Since the i-th character is \n, valid to slice at i + 1.
-            return &s[..i + 1];
+        if s.as_bytes().get(i) == Some(&b'\n')
+            && let Some(prefix) = s.get(..i + 1)
+        {
+            // Since the i-th byte is \n, valid to slice at i + 1.
+            return prefix;
         }
     }
 
@@ -219,7 +247,10 @@ where
 {
     let mut start_index = 0;
     for new_item in new_items {
-        if let Err(i) = vec[start_index..].binary_search_by(|m| cmp(m, &new_item)) {
+        let Some(rest) = vec.get(start_index..) else {
+            continue;
+        };
+        if let Err(i) = rest.binary_search_by(|m| cmp(m, &new_item)) {
             let index = start_index + i;
             if vec.len() < limit {
                 vec.insert(index, new_item);
@@ -287,8 +318,19 @@ pub fn increase_open_file_limit() -> Result<()> {
     Ok(())
 }
 
+/// Converts the `pw_shell` field of a passwd entry to `&str`.
+///
+/// The shell path comes from the passwd database, which is outside data:
+/// a non-UTF-8 entry must be an error the caller logs, not a panic. Callers
+/// fall back to the `$SHELL` capture when this fails.
 #[cfg(unix)]
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
+fn passwd_shell_to_str(shell: &std::ffi::CStr) -> Result<&str> {
+    shell
+        .to_str()
+        .map_err(|error| anyhow::anyhow!("shell from passwd entry is not UTF-8: {error}"))
+}
+
+#[cfg(unix)]
 fn load_shell_from_passwd() -> Result<()> {
     // SAFETY: `sysconf` has no preconditions.
     let buflen = match unsafe { libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) } {
@@ -333,7 +375,7 @@ fn load_shell_from_passwd() -> Result<()> {
 
     // SAFETY: `getpwuid_r` succeeded, so `pw_shell` points to a NUL-terminated string
     // it stored in `buffer`, which outlives `shell`.
-    let shell = unsafe { std::ffi::CStr::from_ptr(entry.pw_shell).to_str().unwrap() };
+    let shell = passwd_shell_to_str(unsafe { std::ffi::CStr::from_ptr(entry.pw_shell) })?;
     let should_set_shell = std::env::var("SHELL").map_or(true, |shell_env| {
         shell_env != shell && !std::path::Path::new(&shell_env).exists()
     });
@@ -558,15 +600,14 @@ pub fn union_json_value_into(source: serde_json::Value, target: &mut serde_json:
     }
 }
 
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn merge_non_null_json_value_into(source: serde_json::Value, target: &mut serde_json::Value) {
     use serde_json::Value;
     if let Value::Object(source_object) = source {
-        let target_object = if let Value::Object(target) = target {
-            target
-        } else {
+        if !matches!(target, Value::Object(_)) {
             *target = Value::Object(Default::default());
-            target.as_object_mut().unwrap()
+        }
+        let Some(target_object) = target.as_object_mut() else {
+            return;
         };
         for (key, value) in source_object {
             match target_object.entry(key) {
@@ -706,239 +747,20 @@ mod rng {
 #[cfg(any(test, feature = "test-support"))]
 pub use rng::RandomCharIter;
 
-/// Get an embedded file as a string.
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
+/// The text of a file that is part of the program.
+///
+/// `path` has to be a name that is written in the code, such as `keymaps/initial.json`. The file is
+/// then missing or not text only if the program was built wrong. For a name from anywhere else use
+/// `A::get`.
 pub fn asset_str<A: rust_embed::RustEmbed>(path: &str) -> Cow<'static, str> {
     match A::get(path).expect(path).data {
-        Cow::Borrowed(bytes) => Cow::Borrowed(std::str::from_utf8(bytes).unwrap()),
-        Cow::Owned(bytes) => Cow::Owned(String::from_utf8(bytes).unwrap()),
-    }
-}
-
-/// The checkout that produced this binary, resolved at runtime by walking up to
-/// the first ancestor that contains a `.git` entry (a directory in a normal
-/// clone, a file in a git worktree or submodule). Cargo and corgi both place
-/// built binaries under `<repo>/target/<profile>/`, so the repository root is
-/// always an ancestor of the executable.
-///
-/// Dev-only affordances use this instead of baking a build-time path into the
-/// artifact: such a path points at the wrong checkout from any other worktree
-/// and, under corgi, is rejected because artifacts must be checkout-independent
-/// to be shared across worktrees.
-///
-/// The executable's launch path is tried first, then its canonical form, then
-/// the working directory. In CI, `target/` (or the checkout root) can be a
-/// symlink onto another volume, so canonicalizing the executable alone can walk
-/// off the checkout and miss `.git`; the launch path and the test runner's cwd
-/// (a crate dir under the checkout) stay inside it.
-pub fn dev_repo_root() -> Option<&'static std::path::Path> {
-    use std::path::PathBuf;
-    static ROOT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    ROOT.get_or_init(|| {
-        let exe = std::env::current_exe().ok();
-        let candidates = [
-            exe.clone(),
-            exe.and_then(|exe| exe.canonicalize().ok()),
-            std::env::current_dir().ok(),
-        ];
-        candidates.into_iter().flatten().find_map(|start| {
-            Some(
-                start
-                    .ancestors()
-                    .find(|dir| dir.join(".git").exists())?
-                    .to_path_buf(),
-            )
-        })
-    })
-    .as_deref()
-}
-
-/// Re-exports that back [`fs_embed!`] so a caller only needs to depend on `util`,
-/// not on `rust_embed` directly (the macro's dependency is an implementation
-/// detail). Hidden from the public API.
-#[doc(hidden)]
-pub mod __rust_embed {
-    pub use rust_embed::{EmbeddedFile, Filenames, Metadata, RustEmbed, utils};
-}
-
-/// Backs the dev arm of [`fs_embed!`]'s `iter`: every file under the root-relative
-/// directory that passes the same rust_embed include/exclude globs the
-/// release derive uses, so the dev and release file sets are identical. Reuses
-/// rust_embed's own matcher rather than reimplementing glob semantics.
-#[cfg(all(debug_assertions, not(feature = "debug-embed")))]
-#[doc(hidden)]
-pub fn __fs_embed_iter(
-    root_relative: &str,
-    includes: &[&str],
-    excludes: &[&str],
-) -> impl Iterator<Item = std::borrow::Cow<'static, str>> + 'static {
-    fs_embed_file_names(root_relative, includes, excludes)
-        .into_iter()
-        .map(std::borrow::Cow::Owned)
-}
-
-#[cfg(all(debug_assertions, not(feature = "debug-embed")))]
-fn fs_embed_file_names(root_relative: &str, includes: &[&str], excludes: &[&str]) -> Vec<String> {
-    let Some(root) = dev_repo_root().map(|root| root.join(root_relative)) else {
-        return Vec::new();
-    };
-    let matcher = rust_embed::utils::PathMatcher::new(includes, excludes);
-    rust_embed::utils::get_files(root.to_string_lossy().into_owned(), matcher)
-        .map(|entry| entry.rel_path)
-        .collect()
-}
-
-/// Backs the dev arm of [`fs_embed!`]'s `get`: reads a single file from the
-/// checkout, returning `None` when the include/exclude globs filter it out so
-/// `get` matches release's embedded set exactly.
-#[cfg(all(debug_assertions, not(feature = "debug-embed")))]
-#[doc(hidden)]
-pub fn __fs_embed_get(
-    root_relative: &str,
-    file_path: &str,
-    includes: &[&str],
-    excludes: &[&str],
-) -> Option<rust_embed::EmbeddedFile> {
-    let matcher = rust_embed::utils::PathMatcher::new(includes, excludes);
-    if !matcher.is_path_included(file_path) {
-        return None;
-    }
-    let root = dev_repo_root()
-        .expect("dev asset loading requires running from within the checkout")
-        .join(root_relative);
-    rust_embed::utils::read_file_from_fs(&root.join(file_path)).ok()
-}
-
-#[cfg(test)]
-mod rules_tests;
-
-#[cfg(feature = "debug-embed")]
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __fs_embed {
-    (
-        $vis:vis struct $name:ident,
-        crate_relative = $crate_relative:literal,
-        root_relative = $root_relative:literal
-        $(, include = [$($include:literal),* $(,)?])?
-        $(, exclude = [$($exclude:literal),* $(,)?])?
-        $(,)?
-    ) => {
-        #[derive($crate::__rust_embed::RustEmbed)]
-        #[crate_path = "::util::__rust_embed"]
-        #[folder = $crate_relative]
-        $($(#[include = $include])*)?
-        $($(#[exclude = $exclude])*)?
-        $vis struct $name;
-    };
-}
-
-#[cfg(not(feature = "debug-embed"))]
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __fs_embed {
-    (
-        $vis:vis struct $name:ident,
-        crate_relative = $crate_relative:literal,
-        root_relative = $root_relative:literal
-        $(, include = [$($include:literal),* $(,)?])?
-        $(, exclude = [$($exclude:literal),* $(,)?])?
-        $(,)?
-    ) => {
-        // `crate_path` points the derive's generated code at util's re-export so
-        // the caller needs no direct `rust_embed` dependency.
-        #[cfg(not(debug_assertions))]
-        #[derive($crate::__rust_embed::RustEmbed)]
-        #[crate_path = "::util::__rust_embed"]
-        #[folder = $crate_relative]
-        $($(#[include = $include])*)?
-        $($(#[exclude = $exclude])*)?
-        $vis struct $name;
-
-        #[cfg(debug_assertions)]
-        $vis struct $name;
-
-        // Mirror the derive's public surface: inherent `get`/`iter` (callable
-        // without the trait in scope) plus the trait impl (for generic bounds
-        // like `util::asset_str` and `handlebars::register_embed_templates`), so
-        // the two arms are interchangeable at call sites.
-        #[cfg(debug_assertions)]
-        impl $name {
-            pub fn get(
-                file_path: &str,
-            ) -> ::core::option::Option<$crate::__rust_embed::EmbeddedFile> {
-                $crate::__fs_embed_get(
-                    $root_relative,
-                    file_path,
-                    &[$($($include),*)?],
-                    &[$($($exclude),*)?],
-                )
-            }
-
-            pub fn iter(
-            ) -> impl ::core::iter::Iterator<Item = ::std::borrow::Cow<'static, str>> + 'static
-            {
-                $crate::__fs_embed_iter(
-                    $root_relative,
-                    &[$($($include),*)?],
-                    &[$($($exclude),*)?],
-                )
-            }
+        Cow::Borrowed(bytes) => {
+            Cow::Borrowed(std::str::from_utf8(bytes).expect("a text file of the program"))
         }
-
-        #[cfg(debug_assertions)]
-        impl $crate::__rust_embed::RustEmbed for $name {
-            fn get(
-                file_path: &str,
-            ) -> ::core::option::Option<$crate::__rust_embed::EmbeddedFile> {
-                <$name>::get(file_path)
-            }
-
-            fn iter(
-            ) -> impl ::core::iter::Iterator<Item = ::std::borrow::Cow<'static, str>> + 'static
-            {
-                $crate::__fs_embed_iter(
-                    $root_relative,
-                    &[$($($include),*)?],
-                    &[$($($exclude),*)?],
-                )
-            }
+        Cow::Owned(bytes) => {
+            Cow::Owned(String::from_utf8(bytes).expect("a text file of the program"))
         }
-    };
-}
-
-/// A `rust_embed` asset source that embeds files in release builds. Dev builds
-/// read from the checkout at runtime unless the `debug-embed` feature is enabled,
-/// in which case they embed the files too.
-///
-/// It expands to one of these arms:
-/// * Release (`not(debug_assertions)`): `#[derive(RustEmbed)]` embedding
-///   `crate_relative` at build time, with the given `include`/`exclude` globs.
-/// * Dev with `debug-embed`: the same compile-time embedding as release.
-/// * Dev without `debug-embed`: a runtime filesystem source rooted at
-///   `root_relative`; edits appear on the next launch without a rebuild.
-///
-/// Two paths are required because the arms resolve from different bases: the
-/// derive reads `crate_relative` relative to the crate's `Cargo.toml`, while the
-/// runtime dev arm resolves `root_relative` relative to the repository root via
-/// [`dev_repo_root`]. Baking the build-time path into that arm would point at the
-/// wrong checkout from another worktree and is rejected by corgi, whose sandbox
-/// requires checkout-independent output.
-///
-/// ```ignore
-/// util::fs_embed! {
-///     pub struct Assets,
-///     crate_relative = "../../assets",
-///     root_relative = "assets",
-///     include = ["fonts/**/*", "themes/**/*", "*.md"],
-///     exclude = ["themes/src/*", "*.DS_Store"],
-/// }
-/// ```
-#[macro_export]
-macro_rules! fs_embed {
-    ($($tokens:tt)*) => {
-        $crate::__fs_embed!($($tokens)*);
-    };
+    }
 }
 
 pub trait RangeExt<T> {
@@ -1027,10 +849,10 @@ impl PartialOrd for NumericPrefixWithSuffix<'_> {
     }
 }
 
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn emoji_regex() -> &'static Regex {
-    static EMOJI_REGEX: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new("(\\p{Emoji}|\u{200D})").unwrap());
+    static EMOJI_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new("(\\p{Emoji}|\u{200D})").expect("constant emoji regex is valid")
+    });
     &EMOJI_REGEX
 }
 
@@ -1058,15 +880,19 @@ pub fn split_str_with_ranges<'s>(
 
     for (i, ch) in s.char_indices() {
         if pat(ch) {
-            if i > start {
-                result.push((start..i, &s[start..i]));
+            if i > start
+                && let Some(segment) = s.get(start..i)
+            {
+                result.push((start..i, segment));
             }
             start = i + ch.len_utf8();
         }
     }
 
-    if s.len() > start {
-        result.push((start..s.len(), &s[start..s.len()]));
+    if s.len() > start
+        && let Some(segment) = s.get(start..s.len())
+    {
+        result.push((start..s.len(), segment));
     }
 
     result
@@ -1100,57 +926,11 @@ impl<O> From<anyhow::Result<O>> for ConnectionResult<O> {
 }
 
 #[cfg(test)]
+mod rules_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_fs_embed_iter_and_get() {
-        let inherent_names: Vec<_> = FsEmbedTestAssets::iter().collect();
-        assert!(
-            inherent_names.iter().any(|name| name == "util.rs"),
-            "iter should list files matching the include globs, got {inherent_names:?}"
-        );
-        assert!(
-            !inherent_names.iter().any(|name| name.ends_with(".toml")),
-            "iter should filter files excluded by the globs, got {inherent_names:?}"
-        );
-
-        let trait_names: Vec<_> =
-            <FsEmbedTestAssets as crate::__rust_embed::RustEmbed>::iter().collect();
-        assert_eq!(inherent_names, trait_names);
-
-        let file = FsEmbedTestAssets::get("util.rs").expect("util.rs should be readable");
-        assert!(
-            std::str::from_utf8(&file.data)
-                .expect("util.rs should be utf-8")
-                .contains("fs_embed"),
-            "get should read the real file contents"
-        );
-        assert!(
-            FsEmbedTestAssets::get("Cargo.toml").is_none(),
-            "get should filter files excluded by the globs"
-        );
-    }
-
-    #[cfg(not(feature = "debug-embed"))]
-    crate::fs_embed! {
-        struct FsEmbedTestAssets,
-        crate_relative = "src",
-        root_relative = "crates/util/src",
-        include = ["*.rs"],
-        exclude = ["test/**/*"],
-    }
-
-    // A consuming workspace does not contain a git dependency's files at this
-    // repository-relative path, so `debug-embed` must not consult it.
-    #[cfg(feature = "debug-embed")]
-    crate::fs_embed! {
-        struct FsEmbedTestAssets,
-        crate_relative = "src",
-        root_relative = "this-path-must-not-be-read",
-        include = ["*.rs"],
-        exclude = ["test/**/*"],
-    }
 
     #[test]
     fn test_parse_os_release() {
@@ -1167,6 +947,27 @@ mod tests {
         // Without an ID there is nothing usable to report.
         assert_eq!(parse_os_release("VERSION_ID=1\n"), None);
         assert_eq!(parse_os_release(""), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_passwd_shell_non_utf8_is_an_error_not_a_panic() {
+        // The passwd database is outside data: a shell path with bytes that
+        // are not UTF-8 (here: a lone `\xff`, as left by a corrupted or
+        // non-UTF-8 locale entry) must come back as an error the caller
+        // logs, not as a panic that closes the app.
+        let invalid = std::ffi::CString::new(b"/bin/\xffshell".as_slice()).unwrap();
+        let error = passwd_shell_to_str(&invalid).unwrap_err();
+        assert!(
+            error.to_string().contains("not UTF-8"),
+            "unexpected error: {error}"
+        );
+
+        let valid = std::ffi::CString::new("/bin/файл🦀").unwrap();
+        assert_eq!(passwd_shell_to_str(&valid).unwrap(), "/bin/файл🦀");
+
+        let empty = std::ffi::CString::new("").unwrap();
+        assert_eq!(passwd_shell_to_str(&empty).unwrap(), "");
     }
 
     #[test]

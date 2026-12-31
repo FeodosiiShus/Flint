@@ -197,11 +197,8 @@ pub fn strip_path_suffix<'a>(base: &'a Path, suffix: &Path) -> Option<&'a Path> 
             // SAFETY: `remainder` is a prefix of `base`'s encoded bytes that is empty or
             // ends in an ASCII separator, so dropping that separator cuts right before an
             // ASCII character, which is a valid `OsStr` boundary.
-            let os_str = unsafe {
-                OsStr::from_encoded_bytes_unchecked(
-                    &remainder[0..remainder.len().saturating_sub(1)],
-                )
-            };
+            let trimmed = remainder.split_last().map_or(remainder, |(_, rest)| rest);
+            let os_str = unsafe { OsStr::from_encoded_bytes_unchecked(trimmed) };
             return Some(Path::new(os_str));
         }
     }
@@ -376,8 +373,9 @@ pub fn is_absolute(path_like: &str, path_style: PathStyle) -> bool {
                     .chars()
                     .next()
                     .is_some_and(|c| c.is_ascii_alphabetic())
-                    && path_like[1..]
-                        .strip_prefix(':')
+                    && path_like
+                        .get(1..)
+                        .and_then(|rest| rest.strip_prefix(':'))
                         .is_some_and(|path| path.starts_with('/') || path.starts_with('\\')))
 }
 
@@ -610,7 +608,6 @@ impl PathWithPosition {
     ///     column: Some(3),
     /// });
     /// ```
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn parse_str(s: &str) -> Self {
         let trimmed = s.trim();
         let path = Path::new(trimmed);
@@ -633,8 +630,9 @@ impl PathWithPosition {
         // Let's avoid repeated init cost on this. It is subject to thread contention, but
         // so far this code isn't called from multiple hot paths. Getting contention here
         // in the future seems unlikely.
-        static SUFFIX_RE: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(ROW_COL_CAPTURE_REGEX).unwrap());
+        static SUFFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(ROW_COL_CAPTURE_REGEX).expect("constant row/column regex is valid")
+        });
         match SUFFIX_RE.captures(maybe_file_name_with_row_col) {
             Some(captures) => {
                 let (_, [file_name, maybe_row, maybe_column]) = captures.extract();
@@ -662,9 +660,18 @@ impl PathWithPosition {
                 // The regex mentioned is not very extendable with "digit or random string" checks, so do this here instead.
                 let delimiter = ':';
                 // Only the file name can carry a position: colons in directory names are
-                // part of the path.
-                let file_name_start = s.rfind(maybe_file_name_with_row_col).unwrap_or_default();
-                let (directory, file_name) = s.split_at(file_name_start);
+                // part of the path. Work in the trimmed string the file name was taken
+                // from, so its offset is valid here.
+                let file_name_start = trimmed
+                    .rfind(maybe_file_name_with_row_col)
+                    .unwrap_or_default();
+                let (directory, file_name) = match trimmed
+                    .get(..file_name_start)
+                    .zip(trimmed.get(file_name_start..))
+                {
+                    Some(pair) => pair,
+                    None => (trimmed, ""),
+                };
                 let mut path_parts = file_name
                     .rsplitn(3, delimiter)
                     .collect::<Vec<_>>()
@@ -1352,10 +1359,11 @@ impl UrlExt for url::Url {
             }
 
             // A windows drive letter must end with a slash.
-            if bytes.len() > 2
-                && bytes[bytes.len() - 2].is_ascii_alphabetic()
-                && matches!(bytes[bytes.len() - 1], b':' | b'|')
-            {
+            let is_drive_letter = bytes
+                .get(bytes.len().saturating_sub(2))
+                .is_some_and(|letter| letter.is_ascii_alphabetic())
+                && bytes.last().is_some_and(|last| matches!(last, b':' | b'|'));
+            if bytes.len() > 2 && is_drive_letter {
                 bytes.push(b'/');
             }
 
@@ -1385,7 +1393,7 @@ impl UrlExt for url::Url {
                 match first.len() {
                     2 => {
                         if !first.starts_with(|c| char::is_ascii_alphabetic(&c))
-                            || first.as_bytes()[1] != b':'
+                            || first.as_bytes().get(1) != Some(&b':')
                         {
                             return Err(());
                         }
@@ -1398,14 +1406,17 @@ impl UrlExt for url::Url {
                             return Err(());
                         }
                         let bytes = first.as_bytes();
-                        if bytes[1] != b'%'
-                            || bytes[2] != b'3'
-                            || (bytes[3] != b'a' && bytes[3] != b'A')
+                        if bytes.get(1) != Some(&b'%')
+                            || bytes.get(2) != Some(&b'3')
+                            || !matches!(bytes.get(3), Some(b'a' | b'A'))
                         {
                             return Err(());
                         }
 
-                        string.push_str(&first[0..1]);
+                        let Some(letter) = first.get(..1) else {
+                            return Err(());
+                        };
+                        string.push_str(letter);
                         string.push(':');
                     }
 
@@ -1523,6 +1534,14 @@ mod tests {
             ("яя(a(5)", "яя(a", 5),
             ("отчёт (1)", "отчёт ", 1),
             ("отчёт (копия).rs:12", "отчёт (копия).rs", 12),
+            // Leading whitespace: the file name is found in the trimmed string, so
+            // an offset taken from it must not be applied to the untrimmed one.
+            (" яя(5)", "яя", 5),
+            ("  файл🦀.rs:12", "файл🦀.rs", 12),
+            // The regex rejects a non-numeric column (`:in`), so this takes the
+            // fallback arm, which must also work in the trimmed string: on the
+            // old code the path kept the leading whitespace.
+            ("  файл🦀.py:22:in", "файл🦀.py", 22),
         ] {
             let parsed = PathWithPosition::parse_str(input);
             assert_eq!(
