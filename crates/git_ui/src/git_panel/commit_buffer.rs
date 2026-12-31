@@ -271,7 +271,9 @@ impl GitPanel {
     pub(super) fn serialize(&mut self, cx: &mut Context<Self>) {
         // A detached panel borrowed a workspace only to open its dialog; its drafts
         // belong to no editor window, so they are not serialized under that workspace.
+        // They are kept by `commit_dialog` instead, keyed by work directory.
         if self.detached_repository.is_some() {
+            self.remember_detached_draft(cx);
             return;
         }
         let signoff_enabled = self.signoff_enabled;

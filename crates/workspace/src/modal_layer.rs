@@ -203,6 +203,34 @@ impl ModalLayer {
         cx.emit(ModalOpenedEvent);
     }
 
+    /// Shows a modal of type `V` without toggling: an active modal of the same type
+    /// keeps its place and the new one is not built. A different active modal is
+    /// replaced, like [`Self::toggle_modal`] does when it does not close.
+    pub fn show_modal_only<V, B>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        build_view: B,
+    ) where
+        V: ModalView,
+        B: FnOnce(&mut Window, &mut Context<V>) -> V,
+    {
+        self.reveal_stash_when_free = false;
+        if self.active_modal::<V>().is_some() {
+            return;
+        }
+        let mut previous_focus_handle = window.focused(cx);
+        if let Some(active_modal) = &self.active_modal {
+            previous_focus_handle = active_modal.previous_focus_handle.clone();
+            if !self.hide_modal(window, cx) {
+                return;
+            }
+        }
+        let new_modal = cx.new(|cx| build_view(window, cx));
+        self.show_modal(Box::new(new_modal), previous_focus_handle, window, cx);
+        cx.emit(ModalOpenedEvent);
+    }
+
     /// Shows a modal and sets up subscriptions for dismiss events and focus tracking.
     /// The modal is automatically focused after being shown.
     fn show_modal(

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 mod branch_review_tests;
 mod checkout_picker_tests;
+mod commit_from_changes_tests;
 mod delete_dirty_worktree_tests;
 mod external_git_tests;
 mod git_helpers;

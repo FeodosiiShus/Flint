@@ -144,12 +144,13 @@ pub fn init(cx: &mut App) {
     );
 
     git_ui_core::set_commit_dialog_opener(
-        |folder, agent_working, repository, modal_layer, window, cx| {
+        |folder, agent_working, repository, modal_layer, still_valid, window, cx| {
             match commit_dialog::open_dialog(
                 folder,
                 agent_working,
                 repository,
                 modal_layer,
+                still_valid,
                 window,
                 cx,
             ) {

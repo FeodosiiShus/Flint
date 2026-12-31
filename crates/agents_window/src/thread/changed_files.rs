@@ -144,6 +144,12 @@ impl AgentThread {
         self.changed_diffs().len()
     }
 
+    /// Files changed but not yet committed in the session's folder, whatever range
+    /// the panel happens to show.
+    pub(crate) fn uncommitted_file_count(&self) -> usize {
+        self.changes.folder.diffs.len()
+    }
+
     pub(crate) fn changes_state(&self) -> &ChangesState {
         &self.changes.folder.state
     }

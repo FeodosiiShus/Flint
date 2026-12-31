@@ -16,14 +16,18 @@ fn branch_commit_label(commits: usize, branch: Option<&str>) -> SharedString {
 
 impl Inspector {
     /// Why there is nothing to commit here, or `None` when the dialog can open. The
-    /// button says it, so it is never offered without a reason.
+    /// button says it, so it is never offered without a reason. The emptiness check
+    /// uses the uncommitted folder changes, not the displayed range: on the Branch
+    /// range the list shows commits, but there may be nothing to commit.
     fn commit_disabled_reason(&self, cx: &App) -> Option<&'static str> {
         let thread = self.thread.read(cx);
         match thread.changes_state() {
             ChangesState::NoRepository => Some("This folder is not in a Git repository"),
             ChangesState::Failed(_) => Some("Git could not read the changes"),
             ChangesState::Reading => Some("Git is still reading the changes"),
-            ChangesState::Read if self.changes.is_empty() => Some("No changes to commit"),
+            ChangesState::Read if thread.uncommitted_file_count() == 0 => {
+                Some("No changes to commit")
+            }
             ChangesState::Read => {
                 if !git_ui_core::has_commit_dialog_opener(cx) {
                     Some("Committing is not available here")

@@ -78,12 +78,12 @@ impl ModalView for CommitModal {
         self.dismissed = true;
         // A detached panel of another window's dialog is forgotten once nothing it
         // started still runs; while it runs, the holder in `commit_dialog` keeps it.
+        // Its draft is handed to that holder first, so cancelling keeps what was typed.
         if !self.working {
             let git_panel = self.git_panel.clone();
             git_panel.update(cx, |panel, cx| {
-                if panel.is_detached_idle() {
-                    crate::commit_dialog::forget_self_idle(panel, &cx.entity(), cx);
-                }
+                panel.remember_detached_draft(cx);
+                crate::commit_dialog::forget_self_idle(panel, &cx.entity(), cx);
             });
         }
         workspace::DismissDecision::Dismiss(true)
@@ -155,9 +155,7 @@ impl CommitModal {
                 this.working = false;
                 let git_panel = this.git_panel.clone();
                 git_panel.update(cx, |panel, cx| {
-                    if panel.is_detached_idle() {
-                        crate::commit_dialog::forget_self_idle(panel, &cx.entity(), cx);
-                    }
+                    crate::commit_dialog::forget_self_idle(panel, &cx.entity(), cx);
                 });
                 match error_message {
                     None => {
@@ -251,7 +249,9 @@ impl CommitModal {
 
     /// Opens the commit dialog for `git_panel` in `modal_layer`, naming `folder` and, when
     /// `agent_working`, saying that the agent may still change files. The caller keeps
-    /// `git_panel` alive for as long as the dialog and anything it started run.
+    /// `git_panel` alive for as long as the dialog and anything it started run. A show,
+    /// not a toggle: a second open while one is already shown does nothing, so the
+    /// second panel is forgotten instead of orphaned behind a closed dialog.
     pub fn open_in_layer(
         git_panel: Entity<GitPanel>,
         folder: std::path::PathBuf,
@@ -260,8 +260,12 @@ impl CommitModal {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if modal_layer.read(cx).has_active_modal_of::<CommitModal>() {
+            crate::commit_dialog::forget_when_idle(&git_panel, cx);
+            return;
+        }
         modal_layer.update(cx, |modal_layer, cx| {
-            modal_layer.toggle_modal(window, cx, move |window, cx| {
+            modal_layer.show_modal_only(window, cx, move |window, cx| {
                 let mut modal = CommitModal::new(git_panel, window, cx);
                 modal.commit_folder = Some(folder);
                 if agent_working {

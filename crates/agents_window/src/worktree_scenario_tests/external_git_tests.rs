@@ -18,12 +18,12 @@ use super::{AgentsTest, Fixture, git, rev, text};
 use crate::{AppState, ToggleReview};
 
 const CHANGED_FILE: &str = "file-head-file-name";
-const NO_CHANGES: &str = "inspector-changes-empty";
-const COMMIT_BUTTON: &str = "inspector-commit-changes";
-const COMMIT_MODAL_BODY: &str = "commit-modal-body";
-const COMMIT_MODAL_COMMIT: &str = "commit-modal-commit-button";
-const COMMIT_MODAL_BRANCH: &str = "commit-modal-branch";
-const COMMIT_MODAL_ERROR: &str = "commit-modal-error-banner";
+pub(super) const NO_CHANGES: &str = "inspector-changes-empty";
+pub(super) const COMMIT_BUTTON: &str = "inspector-commit-changes";
+pub(super) const COMMIT_MODAL_BODY: &str = "commit-modal-body";
+pub(super) const COMMIT_MODAL_COMMIT: &str = "commit-modal-commit-button";
+pub(super) const COMMIT_MODAL_BRANCH: &str = "commit-modal-branch";
+pub(super) const COMMIT_MODAL_ERROR: &str = "commit-modal-error-banner";
 
 pub(super) async fn session_with_changes_shown(
     folder: &Path,
@@ -428,7 +428,7 @@ async fn worktrees_made_in_a_terminal_show_on_the_start_page_of_a_linked_worktre
     worktrees_show_on_the_start_page(&linked, &added, &[main], cx).await;
 }
 
-fn write_file(path: &Path, content: &str) {
+pub(super) fn write_file(path: &Path, content: &str) {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).expect("the parent directory is created");
     }
@@ -462,7 +462,7 @@ fn install_failing_hook(root: &Path) {
         .expect("the hook is executable");
 }
 
-fn window_texts(test: &mut AgentsTest) -> Vec<String> {
+pub(super) fn window_texts(test: &mut AgentsTest) -> Vec<String> {
     test.draw();
     test.cx
         .update(|window, cx| window.read_accessibility_tree(cx))
@@ -471,7 +471,7 @@ fn window_texts(test: &mut AgentsTest) -> Vec<String> {
         .collect()
 }
 
-async fn wait_for_tooltip_text(test: &mut AgentsTest) -> Vec<String> {
+pub(super) async fn wait_for_tooltip_text(test: &mut AgentsTest) -> Vec<String> {
     for _ in 0..500 {
         test.draw();
         if test.cx.debug_bounds("SURFACE-Tooltip").is_some() {
@@ -482,7 +482,7 @@ async fn wait_for_tooltip_text(test: &mut AgentsTest) -> Vec<String> {
     panic!("no tooltip is shown for the disabled commit button");
 }
 
-fn dialog_texts(test: &mut AgentsTest) -> Vec<String> {
+pub(super) fn dialog_texts(test: &mut AgentsTest) -> Vec<String> {
     test.draw();
     let dialog = test
         .cx
@@ -510,7 +510,11 @@ fn dialog_texts(test: &mut AgentsTest) -> Vec<String> {
     })
 }
 
-async fn wait_for_painted(test: &mut AgentsTest, selector: &'static str, expectation: &str) {
+pub(super) async fn wait_for_painted(
+    test: &mut AgentsTest,
+    selector: &'static str,
+    expectation: &str,
+) {
     for _ in 0..500 {
         test.draw();
         if test.cx.debug_bounds(selector).is_some() {
@@ -521,7 +525,7 @@ async fn wait_for_painted(test: &mut AgentsTest, selector: &'static str, expecta
     panic!("never shown: {expectation}");
 }
 
-fn agents_window_is_active(test: &mut AgentsTest) -> bool {
+pub(super) fn agents_window_is_active(test: &mut AgentsTest) -> bool {
     let handle = test.cx.window_handle();
     test.cx.update(|_, cx| {
         let active = cx.active_window().expect("a window is active");
@@ -563,7 +567,7 @@ fn register_commit_languages(project: &Entity<Project>, cx: &mut TestAppContext)
 
 type GitPanelEntity = Entity<git_ui::git_panel::GitPanel>;
 
-fn open_editor_window(
+pub(super) fn open_editor_window(
     cx: &mut TestAppContext,
     folder: &Path,
 ) -> (
@@ -651,12 +655,12 @@ async fn wait_for_commit_buffer(cx: &mut TestAppContext, panel: &GitPanelEntity)
     panic!("the commit message buffer never loads");
 }
 
-async fn open_commit_dialog_from_changes(test: &mut AgentsTest) {
+pub(super) async fn open_commit_dialog_from_changes(test: &mut AgentsTest) {
     test.click(COMMIT_BUTTON);
     wait_for_painted(test, COMMIT_MODAL_BODY, "the commit dialog").await;
 }
 
-fn type_commit_message(test: &mut AgentsTest, message: &str) {
+pub(super) fn type_commit_message(test: &mut AgentsTest, message: &str) {
     test.cx.simulate_input(message);
     test.cx.run_until_parked();
     // The message field takes focus in a deferred call; typing costs a frame
@@ -670,7 +674,7 @@ fn type_commit_message(test: &mut AgentsTest, message: &str) {
     }
 }
 
-async fn wait_until_head_moves(test: &mut AgentsTest, root: &Path, head_before: &str) {
+pub(super) async fn wait_until_head_moves(test: &mut AgentsTest, root: &Path, head_before: &str) {
     for _ in 0..500 {
         if rev(root, "HEAD") != head_before {
             return;

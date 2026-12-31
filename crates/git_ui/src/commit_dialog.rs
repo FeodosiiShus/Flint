@@ -4,13 +4,47 @@
 //! so the editor's own panel keeps its repository while the dialog is open and after it.
 //! It lives as long as the dialog, and as long as the commit or push the dialog started
 //! still runs after the dialog closed.
+//!
+//! A detached panel's commit message draft is kept by [`GitPanel::forget_detached_draft`]
+//! under its work directory in a process-wide holder; the next detached panel for the
+//! same folder starts from it, and a successful commit clears it.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use gpui::{App, Entity, PromptLevel, Window};
+use gpui::{App, AsyncApp, Entity, PromptLevel, Task, Window};
 use project::git_store::Repository;
 use workspace::{ModalLayer, Workspace};
+
+/// Forgets a detached panel when dropped while still armed, so a spawn that
+/// ends before its dialog opened cannot leave the panel in the holder. The
+/// forget goes through the windowless [`AsyncApp`]: the window that asked may
+/// already be gone, which is exactly when the guard must still run.
+struct ForgotOnDrop {
+    panel: Entity<GitPanel>,
+    async_cx: AsyncApp,
+    armed: bool,
+}
+
+impl Drop for ForgotOnDrop {
+    fn drop(&mut self) {
+        if self.armed {
+            let panel = self.panel.clone();
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.async_cx.update(|cx| forget_when_idle(&panel, cx))
+            })) {
+                Ok(()) => {}
+                Err(error) => {
+                    log::error!(
+                        "could not forget a detached panel when its opening was dropped: {error:?}"
+                    );
+                }
+            }
+        }
+    }
+}
 
 use crate::commit_modal::CommitModal;
 use crate::git_panel::GitPanel;
@@ -22,6 +56,15 @@ struct DetachedPanels {
 }
 
 impl gpui::Global for DetachedPanels {}
+
+/// Drafts of detached panels, by work directory. A dialog cancelled or closed hands
+/// its draft here, so reopening it for the same folder finds what was typed.
+#[derive(Default)]
+struct DetachedDrafts {
+    by_work_directory: HashMap<std::sync::Arc<std::path::Path>, String>,
+}
+
+impl gpui::Global for DetachedDrafts {}
 
 /// Keeps `panel` in the holder until its commit and push have finished.
 pub(crate) fn remember(panel: &Entity<GitPanel>, cx: &mut App) {
@@ -50,13 +93,54 @@ pub(crate) fn forget_when_idle(panel: &Entity<GitPanel>, cx: &mut App) {
     forget_entity(panel, cx);
 }
 
-fn forget_entity(panel: &Entity<GitPanel>, cx: &mut App) {
+pub(crate) fn forget_entity(panel: &Entity<GitPanel>, cx: &mut App) {
     if cx.try_global::<DetachedPanels>().is_none() {
         return;
     }
     cx.global_mut::<DetachedPanels>()
         .alive
         .retain(|held| held != panel);
+}
+
+/// The draft a detached panel left for `work_directory`, if any.
+pub(crate) fn detached_draft(
+    work_directory: &std::sync::Arc<std::path::Path>,
+    cx: &App,
+) -> Option<String> {
+    cx.try_global::<DetachedDrafts>()
+        .and_then(|drafts| drafts.by_work_directory.get(work_directory))
+        .cloned()
+}
+
+/// Remembers `text` as the draft of a detached panel for `work_directory`, or
+/// forgets it when the field is blank.
+pub(crate) fn remember_detached_draft(
+    work_directory: std::sync::Arc<std::path::Path>,
+    text: String,
+    cx: &mut App,
+) {
+    if cx.try_global::<DetachedDrafts>().is_none() {
+        cx.set_global(DetachedDrafts::default());
+    }
+    let drafts = cx.global_mut::<DetachedDrafts>();
+    if text.trim().is_empty() {
+        drafts.by_work_directory.remove(&work_directory);
+    } else {
+        drafts.by_work_directory.insert(work_directory, text);
+    }
+}
+
+/// Clears the draft of `work_directory` after a successful commit.
+pub(crate) fn forget_detached_draft(
+    work_directory: &std::sync::Arc<std::path::Path>,
+    cx: &mut App,
+) {
+    if cx.try_global::<DetachedDrafts>().is_none() {
+        return;
+    }
+    cx.global_mut::<DetachedDrafts>()
+        .by_work_directory
+        .remove(work_directory);
 }
 
 /// Whether `panel` is still held, so its owner can keep mirroring its notes.
@@ -76,6 +160,7 @@ pub(crate) fn open_dialog(
     agent_working: bool,
     repository: Entity<Repository>,
     modal_layer: Entity<ModalLayer>,
+    still_valid: git_ui_core::CommitDialogStillValid,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<(Entity<Workspace>, Entity<GitPanel>)> {
@@ -97,56 +182,86 @@ pub(crate) fn open_dialog(
     let barrier = repository.update(cx, |repository, _cx| repository.barrier());
     let window_handle = window.window_handle();
     let panel_for_task = panel.clone();
-    window
-        .spawn(cx, async move |cx| {
-            let result: Result<()> = async {
-                barrier.await.map_err(|error| {
-                    anyhow::anyhow!("the repository scan was cancelled: {error}")
-                })?;
-                // A fresh panel loads its commit message buffer in the background;
-                // opening before it lands would make the first Commit a no-op.
-                while panel_for_task.read_with(cx, |panel, _cx| panel.is_detached_buffer_loading())
-                {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_millis(10))
-                        .await;
+    // Forgets the panel when the spawn ends without the dialog opening, so a
+    // window closed mid-load cannot leave it in the holder forever. The guard
+    // moves into the spawn; it is disarmed once the dialog opened.
+    let async_cx = cx.to_async();
+    let panel_for_drop = panel.clone();
+    let forget_on_drop = ForgotOnDrop {
+        panel: panel_for_drop,
+        async_cx,
+        armed: true,
+    };
+    let task: Task<anyhow::Result<()>> = window.spawn(cx, async move |cx| {
+        let mut forget_guard = forget_on_drop;
+        let result: Result<()> = async {
+            barrier
+                .await
+                .map_err(|error| anyhow::anyhow!("the repository scan was cancelled: {error}"))?;
+            // A fresh panel loads its commit message buffer in the background;
+            // opening before it lands would make the first Commit a no-op. The
+            // load itself is bounded: a superseded or cancelled load must not
+            // keep the panel in the holder forever.
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while panel_for_task.read_with(cx, |panel, _cx| panel.is_loading_commit_message()) {
+                if std::time::Instant::now() >= deadline {
+                    panel_for_task.update(cx, |panel, cx| panel.finish_loading_for_detached(cx));
+                    break;
                 }
-                cx.update(|window, cx| {
-                    CommitModal::open_in_layer(
-                        panel_for_task.clone(),
-                        folder.clone(),
-                        agent_working,
-                        &modal_layer,
-                        window,
-                        cx,
-                    );
-                })?;
-                anyhow::Ok(())
+                cx.background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
             }
-            .await;
-            if let Err(error) = result {
-                log::error!("could not open the commit dialog: {error:#}");
-                // Forget the panel first, then tell the user over the window that asked.
+            // Asked again after every wait, immediately before the modal is shown:
+            // the user may have switched sessions while the scan or the buffer
+            // load ran, and the dialog must not take the keyboard from there.
+            let still_valid_now = cx.update(|_window, cx| still_valid(cx)).unwrap_or(false);
+            if !still_valid_now {
                 if let Err(error) = cx.update(|_window, cx| forget_when_idle(&panel_for_task, cx)) {
                     log::error!(
-                        "could not forget a detached panel whose dialog did not open: {error:#}"
+                        "could not forget a detached panel whose opening was aborted: {error:#}"
                     );
                 }
-                if let Ok(prompt) = window_handle.update(cx, |_, window, cx| {
-                    window.prompt(
-                        PromptLevel::Critical,
-                        "Could not open the commit dialog",
-                        Some(&format!("{error:#}")),
-                        &["OK"],
-                        cx,
-                    )
-                }) {
-                    prompt.await.ok();
-                }
+                forget_guard.armed = false;
+                return anyhow::Ok(());
             }
+            cx.update(|window, cx| {
+                CommitModal::open_in_layer(
+                    panel_for_task.clone(),
+                    folder.clone(),
+                    agent_working,
+                    &modal_layer,
+                    window,
+                    cx,
+                );
+            })?;
+            forget_guard.armed = false;
             anyhow::Ok(())
-        })
-        .detach();
+        }
+        .await;
+        if let Err(error) = result {
+            log::error!("could not open the commit dialog: {error:#}");
+            // Forget the panel first, then tell the user over the window that asked.
+            if let Err(error) = cx.update(|_window, cx| forget_when_idle(&panel_for_task, cx)) {
+                log::error!(
+                    "could not forget a detached panel whose dialog did not open: {error:#}"
+                );
+            }
+            if let Ok(prompt) = window_handle.update(cx, |_, window, cx| {
+                window.prompt(
+                    PromptLevel::Critical,
+                    "Could not open the commit dialog",
+                    Some(&format!("{error:#}")),
+                    &["OK"],
+                    cx,
+                )
+            }) {
+                prompt.await.ok();
+            }
+        }
+        anyhow::Ok(())
+    });
+    task.detach();
     Ok((workspace, panel))
 }
 
