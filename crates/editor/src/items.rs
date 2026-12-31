@@ -59,7 +59,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use text::{BufferId, BufferSnapshot, OffsetRangeExt, Selection, ToPoint as _};
+use text::{BufferId, BufferSnapshot, OffsetRangeExt, Selection};
 use ui::prelude::*;
 use util::{
     ResultExt, TryFutureExt, debug_panic,
@@ -2631,6 +2631,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
     use std::time::Duration;
+    use text::ToPoint as _;
     use util::{
         path,
         paths::PathWithPosition,

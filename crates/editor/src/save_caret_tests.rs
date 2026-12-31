@@ -420,7 +420,7 @@ async fn test_text_typed_while_formatting_is_not_changed(cx: &mut TestAppContext
             let release_rx = release_rx.take();
             async move {
                 if let Some(release_rx) = release_rx {
-                    let _ = release_rx.await;
+                    release_rx.await.ok();
                 }
                 Ok(Some(vec![lsp::TextEdit::new(
                     lsp::Range::new(lsp::Position::new(0, 10), lsp::Position::new(0, 11)),
@@ -449,7 +449,7 @@ async fn test_text_typed_while_formatting_is_not_changed(cx: &mut TestAppContext
     cx.update_editor(|editor, window, cx| {
         editor.handle_input("!", window, cx);
     });
-    let _ = release_tx.send(());
+    assert!(release_tx.send(()).is_ok(), "the formatter still waits");
     cx.run_until_parked();
 
     cx.assert_editor_state("// one two !ˇ\nnext\n");
