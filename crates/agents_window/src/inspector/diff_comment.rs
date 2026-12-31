@@ -31,10 +31,8 @@ pub(super) fn custom_context_menu(
 ) -> Option<Entity<ContextMenu>> {
     let snapshot = editor.display_snapshot(cx);
     let point = snapshot.display_point_to_point(point, Bias::Right);
-    let (buffer, buffer_point) = snapshot.buffer_snapshot().point_to_buffer_point(point)?;
+    let (buffer, _) = snapshot.buffer_snapshot().point_to_buffer_point(point)?;
     let path = buffer_path(buffer, &view, cx)?;
-    let buffer_row = buffer_point.row;
-    let note_line = line_text(buffer, buffer_row, 0, buffer.line_len(buffer_row));
     let directory = inspector
         .upgrade()
         .map(|inspector| inspector.read(cx).directory.clone());
@@ -45,6 +43,7 @@ pub(super) fn custom_context_menu(
     } else {
         point
     };
+    let (buffer_row, note_line) = anchor_line(&snapshot, anchor_point, has_selection);
     let anchor: Anchor = snapshot
         .buffer_snapshot()
         .anchor_at(anchor_point, Bias::Right);
@@ -106,8 +105,8 @@ pub(super) fn add_note_at_cursor(
             let path = found
                 .as_ref()
                 .and_then(|(buffer, _)| buffer_path(buffer, &view, cx));
-            let (buffer_row, note_line) = found.map_or((0, String::new()), |(buffer, p)| {
-                (p.row, line_text(buffer, p.row, 0, buffer.line_len(p.row)))
+            let (buffer_row, note_line) = found.as_ref().map_or((0, String::new()), |_| {
+                anchor_line(&snapshot, anchor_point, has_selection)
             });
             let anchor = snapshot
                 .buffer_snapshot()
@@ -145,16 +144,14 @@ pub(super) fn diff_comment(
         .point_to_buffer_point(point)
         .map_or(1, |(_, buffer_point)| buffer_point.row + 1);
     let has_selection = editor.has_non_empty_selection(snapshot);
-    let comment = directory
-        .map(|directory| {
-            let groups = if has_selection {
-                selected_groups(editor, snapshot, view, cx)
-            } else {
-                point_group(snapshot, point, view, cx).into_iter().collect()
-            };
-            format_groups(groups, directory)
-        })
-        .flatten();
+    let comment = directory.and_then(|directory| {
+        let groups = if has_selection {
+            selected_groups(editor, snapshot, view, cx)
+        } else {
+            point_group(snapshot, point, view, cx).into_iter().collect()
+        };
+        format_groups(groups, directory)
+    });
     (line, has_selection, comment)
 }
 
@@ -331,6 +328,27 @@ fn format_groups(groups: Vec<CommentGroup>, directory: &Path) -> Option<String> 
         })
         .collect::<Vec<_>>();
     Some(blocks.join("\n"))
+}
+
+/// The row and full text of the line holding the note's anchor. The anchor
+/// sits at the selection end (`Bias::Right`), so a selection ending at
+/// column 0 of a line anchors to the previous line, like `buffer_lines`.
+fn anchor_line(
+    snapshot: &DisplaySnapshot,
+    anchor_point: Point,
+    has_selection: bool,
+) -> (u32, String) {
+    let Some((buffer, buffer_point)) = snapshot
+        .buffer_snapshot()
+        .point_to_buffer_point(anchor_point)
+    else {
+        return (0, String::new());
+    };
+    let mut row = buffer_point.row;
+    if has_selection && buffer_point.column == 0 && row > 0 {
+        row -= 1;
+    }
+    (row, line_text(buffer, row, 0, buffer.line_len(row)))
 }
 
 fn line_text(buffer: &BufferSnapshot, row: u32, start: u32, end: u32) -> String {

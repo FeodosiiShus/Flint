@@ -43,7 +43,7 @@ pub(super) enum ChangesViewEvent {
     OpenFile { path: PathBuf, row: u32 },
 }
 
-struct NoteContent {
+pub(super) struct NoteContent {
     text: String,
     buffer: Entity<Buffer>,
     diff: Entity<BufferDiff>,

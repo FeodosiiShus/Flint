@@ -13,6 +13,11 @@ impl ChangesView {
             return;
         }
         self.directory = directory;
+        // Removing every old excerpt below orphans every shown note block:
+        // forget their ids (an empty present set forgets all), so a note
+        // whose path appears again goes through the row-and-text guard in
+        // `sync_blocks` instead of looking already shown.
+        self.forget_blocks_for_missing_paths(&HashSet::default(), cx);
         let old_files = std::mem::take(&mut self.files);
         let editor = self.editor.clone();
         editor.update(cx, |editor, cx| {
