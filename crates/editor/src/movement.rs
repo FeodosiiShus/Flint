@@ -14,7 +14,6 @@ use gpui::{Font, Pixels, WindowTextSystem};
 use language::{CharClassifier, Point};
 use multi_buffer::{MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot};
 use serde::Deserialize;
-use workspace::searchable::Direction;
 
 use std::{ops::Range, sync::Arc};
 
@@ -26,6 +25,12 @@ pub enum FindRange {
     SingleLine,
     MultiLine,
 }
+
+pub mod paragraph;
+
+pub use paragraph::{
+    comment_paragraph, end_of_excerpt, end_of_paragraph, start_of_excerpt, start_of_paragraph,
+};
 
 /// TextLayoutDetails encompasses everything we need to move vertically
 /// taking into account variable width characters.
@@ -405,10 +410,7 @@ pub fn adjust_greedy_deletion(
 pub fn previous_subword_start(map: &DisplaySnapshot, point: DisplayPoint) -> DisplayPoint {
     let raw_point = point.to_point(map);
     let classifier = map.buffer_snapshot().char_classifier_at(raw_point);
-
-    find_preceding_boundary_display_point(map, point, FindRange::MultiLine, &mut |left, right| {
-        is_subword_start(left, right, &classifier) || left == '\n' || right == '\n'
-    })
+    subword_start_lookbehind(map, &classifier, point, &raw_point)
 }
 
 /// Returns a position of the previous subword boundary, where a subword is defined as a run of
@@ -420,18 +422,65 @@ pub fn previous_subword_start_or_newline(
 ) -> DisplayPoint {
     let raw_point = point.to_point(map);
     let classifier = map.buffer_snapshot().char_classifier_at(raw_point);
+    subword_start_lookbehind(map, &classifier, point, &raw_point)
+}
+
+/// Backward subword scan. The predicate sees pairs right-to-left, so at the
+/// pair `(left, right)` the candidate boundary is after `left`, and the case
+/// that matters is `left`'s: a lowercase letter (possibly carrying combining
+/// marks) before an uppercase `right`. The scan has not visited `left`'s
+/// predecessors yet, so the base letter of the mark run ending at `left` is
+/// looked up in the snapshot just before the run instead of being tracked.
+/// The first pair's left neighbour needs seeding from the char at the start
+/// point, which no pair reports as its right char first.
+fn subword_start_lookbehind(
+    map: &DisplaySnapshot,
+    classifier: &CharClassifier,
+    point: DisplayPoint,
+    raw_point: &Point,
+) -> DisplayPoint {
+    let snapshot = map.buffer_snapshot();
+    let start_offset = raw_point.to_offset(snapshot).0;
+    // Byte position just left of the pending `left`: the scan holds the
+    // char immediately left of the start point as `prev_ch` without calling
+    // the predicate, so seed past it before decrementing per pair.
+    let mut offset = match snapshot
+        .reversed_chars_at(MultiBufferOffset(start_offset))
+        .next()
+    {
+        Some(first) => start_offset.saturating_sub(first.len_utf8()),
+        None => start_offset,
+    };
 
     find_preceding_boundary_display_point(map, point, FindRange::MultiLine, &mut |left, right| {
-        (is_subword_start(left, right, &classifier)) || left == '\n' || right == '\n'
+        offset = offset.saturating_sub(left.len_utf8());
+        let base = if CharClassifier::is_combining_mark(left) {
+            // `offset` is the byte start of `left`; walk back over the
+            // rest of its mark run to the base letter.
+            snapshot
+                .reversed_chars_at(MultiBufferOffset(offset))
+                .find(|c| !CharClassifier::is_combining_mark(*c))
+        } else {
+            Some(left)
+        };
+        is_subword_start(left, right, classifier, base) || left == '\n' || right == '\n'
     })
 }
 
-pub fn is_subword_start(left: char, right: char, classifier: &CharClassifier) -> bool {
+/// `left_base` is the base letter of the combining-mark run ending at
+/// `left` (or `left` itself when it is not a mark), as computed by the
+/// scanning closures in the subword movement functions.
+pub fn is_subword_start(
+    left: char,
+    right: char,
+    classifier: &CharClassifier,
+    left_base: Option<char>,
+) -> bool {
     let is_word_start = classifier.kind(left) != classifier.kind(right) && !right.is_whitespace();
     let is_subword_start = classifier.is_word('-') && left == '-' && right != '-'
         || left == '_' && right != '_'
         || left != '_' && right == '_'
-        || left.is_lowercase() && right.is_uppercase();
+        || left_base.is_some_and(|base| base.is_lowercase()) && right.is_uppercase();
     is_word_start || is_subword_start
 }
 
@@ -486,9 +535,16 @@ pub fn next_word_end_or_newline(map: &DisplaySnapshot, point: DisplayPoint) -> D
 pub fn next_subword_end(map: &DisplaySnapshot, point: DisplayPoint) -> DisplayPoint {
     let raw_point = point.to_point(map);
     let classifier = map.buffer_snapshot().char_classifier_at(raw_point);
+    let mut prev_non_mark: Option<char> = None;
 
     find_boundary(map, point, FindRange::MultiLine, &mut |left, right| {
-        is_subword_end(left, right, &classifier) || left == '\n' || right == '\n'
+        // The scan visits pairs left-to-right, so `left` is the char just
+        // scanned. Remember the latest non-mark as the base of any mark run
+        // starting with `left`, so case is judged on the base letter.
+        if !CharClassifier::is_combining_mark(left) {
+            prev_non_mark = Some(left);
+        }
+        is_subword_end(left, right, &classifier, prev_non_mark) || left == '\n' || right == '\n'
     })
 }
 
@@ -500,265 +556,47 @@ pub fn next_subword_end_or_newline(map: &DisplaySnapshot, point: DisplayPoint) -
     let classifier = map.buffer_snapshot().char_classifier_at(raw_point);
 
     let mut on_starting_row = true;
+    let mut prev_non_mark: Option<char> = None;
     find_boundary(map, point, FindRange::MultiLine, &mut |left, right| {
+        if !CharClassifier::is_combining_mark(left) {
+            prev_non_mark = Some(left);
+        }
         if left == '\n' {
             on_starting_row = false;
         }
         ((classifier.kind(left) != classifier.kind(right)
-            || is_subword_boundary_end(left, right, &classifier))
+            || is_subword_boundary_end(left, right, &classifier, prev_non_mark))
             && ((on_starting_row && !left.is_whitespace())
                 || (!on_starting_row && !right.is_whitespace())))
             || right == '\n'
     })
 }
 
-pub fn is_subword_end(left: char, right: char, classifier: &CharClassifier) -> bool {
+/// `left_base` is as in [`is_subword_start`].
+pub fn is_subword_end(
+    left: char,
+    right: char,
+    classifier: &CharClassifier,
+    left_base: Option<char>,
+) -> bool {
     let is_word_end =
         (classifier.kind(left) != classifier.kind(right)) && !classifier.is_whitespace(left);
-    is_word_end || is_subword_boundary_end(left, right, classifier)
+    is_word_end || is_subword_boundary_end(left, right, classifier, left_base)
 }
 
 /// Returns true if the transition from `left` to `right` is a subword boundary,
 /// such as case changes, underscores, or dashes. Does not include word boundaries like whitespace.
-fn is_subword_boundary_end(left: char, right: char, classifier: &CharClassifier) -> bool {
+/// `left_base` is as in [`is_subword_start`].
+fn is_subword_boundary_end(
+    left: char,
+    right: char,
+    classifier: &CharClassifier,
+    left_base: Option<char>,
+) -> bool {
     classifier.is_word('-') && left != '-' && right == '-'
         || left != '_' && right == '_'
         || left == '_' && right != '_'
-        || left.is_lowercase() && right.is_uppercase()
-}
-
-/// Returns a position of the start of the current paragraph, where a paragraph
-/// is defined as a run of non-blank lines.
-pub fn start_of_paragraph(
-    map: &DisplaySnapshot,
-    display_point: DisplayPoint,
-    mut count: usize,
-) -> DisplayPoint {
-    let point = display_point.to_point(map);
-    if point.row == 0 {
-        return DisplayPoint::zero();
-    }
-
-    let mut found_non_blank_line = false;
-    for row in (0..point.row + 1).rev() {
-        let blank = map.buffer_snapshot().is_line_blank(MultiBufferRow(row));
-        if found_non_blank_line && blank {
-            if count <= 1 {
-                return Point::new(row, 0).to_display_point(map);
-            }
-            count -= 1;
-            found_non_blank_line = false;
-        }
-
-        found_non_blank_line |= !blank;
-    }
-
-    DisplayPoint::zero()
-}
-
-/// Returns a position of the end of the current paragraph, where a paragraph
-/// is defined as a run of non-blank lines.
-pub fn end_of_paragraph(
-    map: &DisplaySnapshot,
-    display_point: DisplayPoint,
-    mut count: usize,
-) -> DisplayPoint {
-    let point = display_point.to_point(map);
-    if point.row == map.buffer_snapshot().max_row().0 {
-        return map.max_point();
-    }
-
-    let mut found_non_blank_line = false;
-    for row in point.row..=map.buffer_snapshot().max_row().0 {
-        let blank = map.buffer_snapshot().is_line_blank(MultiBufferRow(row));
-        if found_non_blank_line && blank {
-            if count <= 1 {
-                return Point::new(row, 0).to_display_point(map);
-            }
-            count -= 1;
-            found_non_blank_line = false;
-        }
-
-        found_non_blank_line |= !blank;
-    }
-
-    map.max_point()
-}
-
-/// Returns whether `row` is part of a comment paragraph: a line whose first
-/// non-whitespace character lies within a comment scope and which contains at
-/// least one alphanumeric character.
-///
-/// This intentionally excludes:
-/// - blank lines and code lines,
-/// - end-of-line comments preceded by code (the first non-whitespace character
-///   is then code, not a comment),
-/// - "blank"/divider comment lines such as a bare `//` or `// -----` (no
-///   alphanumeric content), which act as paragraph separators.
-fn is_comment_paragraph_line(snapshot: &MultiBufferSnapshot, row: u32) -> bool {
-    let buffer_row = MultiBufferRow(row);
-    if snapshot.is_line_blank(buffer_row) {
-        return false;
-    }
-    let indent_len = snapshot.indent_size_for_line(buffer_row).len;
-    let indent_end = Point::new(row, indent_len);
-    let in_comment = snapshot.language_scope_at(indent_end).is_some_and(|scope| {
-        matches!(
-            scope.override_name(),
-            Some("comment") | Some("comment.inclusive")
-        )
-    });
-    if !in_comment {
-        return false;
-    }
-    let line_end = Point::new(row, snapshot.line_len(buffer_row));
-    snapshot
-        .text_for_range(indent_end..line_end)
-        .flat_map(|chunk| chunk.chars())
-        .any(|c| c.is_alphanumeric())
-}
-
-/// Returns the position of the first non-whitespace character of the next or
-/// previous comment paragraph, relative to `from`.
-///
-/// A comment paragraph is a run of consecutive comment lines (see
-/// [`is_comment_paragraph_line`]); paragraphs are separated by blank lines, code
-/// lines, and blank/divider comment lines. If no such paragraph exists in the
-/// requested direction, `from` is returned unchanged.
-///
-/// Both directions always move to a *different* paragraph than the one the
-/// caret is in: when the caret is inside a comment paragraph, the entire
-/// current paragraph is skipped, so `Prev` lands on the previous paragraph's
-/// start rather than the current paragraph's own start.
-pub fn comment_paragraph(
-    map: &DisplaySnapshot,
-    from: DisplayPoint,
-    direction: Direction,
-) -> DisplayPoint {
-    let snapshot = map.buffer_snapshot();
-    let from_point = from.to_point(map);
-    let max_row = snapshot.max_row().0;
-
-    let is_paragraph_start = |row: u32| {
-        is_comment_paragraph_line(snapshot, row)
-            && (row == 0 || !is_comment_paragraph_line(snapshot, row - 1))
-    };
-    let paragraph_start_point =
-        |row: u32| Point::new(row, snapshot.indent_size_for_line(MultiBufferRow(row)).len);
-
-    let target = match direction {
-        Direction::Next => (from_point.row..=max_row).find_map(|row| {
-            let point = paragraph_start_point(row);
-            (point > from_point && is_paragraph_start(row)).then_some(point)
-        }),
-        Direction::Prev => {
-            // If the caret is within a comment paragraph, skip over the whole
-            // current paragraph so we land on the *previous* paragraph rather
-            // than stopping at the current paragraph's own start.
-            let mut boundary_row = from_point.row;
-            if is_comment_paragraph_line(snapshot, boundary_row) {
-                while boundary_row > 0 && is_comment_paragraph_line(snapshot, boundary_row - 1) {
-                    boundary_row -= 1;
-                }
-                (0..boundary_row)
-                    .rev()
-                    .find_map(|row| is_paragraph_start(row).then(|| paragraph_start_point(row)))
-            } else {
-                (0..=from_point.row).rev().find_map(|row| {
-                    let point = paragraph_start_point(row);
-                    (point < from_point && is_paragraph_start(row)).then_some(point)
-                })
-            }
-        }
-    };
-
-    match target {
-        Some(point) => map.clip_point(point.to_display_point(map), Bias::Right),
-        None => from,
-    }
-}
-
-pub fn start_of_excerpt(
-    map: &DisplaySnapshot,
-    display_point: DisplayPoint,
-    direction: Direction,
-) -> DisplayPoint {
-    let point = map.display_point_to_point(display_point, Bias::Left);
-    let Some((_, excerpt_range)) = map.buffer_snapshot().excerpt_containing(point..point) else {
-        return display_point;
-    };
-    match direction {
-        Direction::Prev => {
-            let Some(start_anchor) = map.anchor_in_excerpt(excerpt_range.context.start) else {
-                return display_point;
-            };
-            let mut start = start_anchor.to_display_point(map);
-            if start >= display_point && start.row() > DisplayRow(0) {
-                let Some(excerpt) = map.buffer_snapshot().excerpt_before(start_anchor) else {
-                    return display_point;
-                };
-                if let Some(start_anchor) = map.anchor_in_excerpt(excerpt.context.start) {
-                    start = start_anchor.to_display_point(map);
-                }
-            }
-            start
-        }
-        Direction::Next => {
-            let Some(end_anchor) = map.anchor_in_excerpt(excerpt_range.context.end) else {
-                return display_point;
-            };
-            let mut end = end_anchor.to_display_point(map);
-            *end.row_mut() += 1;
-            map.clip_point(end, Bias::Right)
-        }
-    }
-}
-
-pub fn end_of_excerpt(
-    map: &DisplaySnapshot,
-    display_point: DisplayPoint,
-    direction: Direction,
-) -> DisplayPoint {
-    let point = map.display_point_to_point(display_point, Bias::Left);
-    let Some((_, excerpt_range)) = map.buffer_snapshot().excerpt_containing(point..point) else {
-        return display_point;
-    };
-    match direction {
-        Direction::Prev => {
-            let Some(start_anchor) = map.anchor_in_excerpt(excerpt_range.context.start) else {
-                return display_point;
-            };
-            let mut start = start_anchor.to_display_point(map);
-            if start.row() > DisplayRow(0) {
-                *start.row_mut() -= 1;
-            }
-            start = map.clip_point(start, Bias::Left);
-            *start.column_mut() = 0;
-            start
-        }
-        Direction::Next => {
-            let Some(end_anchor) = map.anchor_in_excerpt(excerpt_range.context.end) else {
-                return display_point;
-            };
-            let mut end = end_anchor.to_display_point(map);
-            *end.column_mut() = 0;
-            if end <= display_point {
-                *end.row_mut() += 1;
-                let point_end = map.display_point_to_point(end, Bias::Right);
-                let Some((_, excerpt_range)) = map
-                    .buffer_snapshot()
-                    .excerpt_containing(point_end..point_end)
-                else {
-                    return display_point;
-                };
-                if let Some(end_anchor) = map.anchor_in_excerpt(excerpt_range.context.end) {
-                    end = end_anchor.to_display_point(map);
-                }
-                *end.column_mut() = 0;
-            }
-            end
-        }
-    }
+        || left_base.is_some_and(|base| base.is_lowercase()) && right.is_uppercase()
 }
 
 /// Scans for a boundary preceding the given start point `from` until a boundary is found,
@@ -1171,7 +1009,8 @@ mod tests {
             let (snapshot, display_points) = marked_display_snapshot(marked_text, cx);
             assert_eq!(
                 previous_subword_start(&snapshot, display_points[1]),
-                display_points[0]
+                display_points[0],
+                "marked_text: {marked_text:?} markers: {display_points:?}"
             );
         }
 
@@ -1182,6 +1021,15 @@ mod tests {
         assert("lorem_ˇipsumˇ_dolor", cx);
         assert("loremˇIpˇsum", cx);
         assert("loremˇIpsumˇ", cx);
+        // A decomposed lowercase accented letter keeps its case boundary:
+        // the mark between `e` and `C` in `e\u{301}Camel` is transparent.
+        // From the end of `Camel` it stops at `C`, and from just after the
+        // mark it stops at the start of the text.
+        assert("e\u{301}ˇCamelˇ", cx);
+        assert("ˇe\u{301}ˇCamel", cx);
+        // Repeated uppercase letters are one subword: in `aBBx` the pair
+        // (B, B) must not become a boundary before the second `B`.
+        assert("aˇBBˇx", cx);
 
         // Word boundaries are still respected
         assert("\nˇ   ˇlorem", cx);
@@ -1328,6 +1176,12 @@ mod tests {
         assert("lorem_ˇipsumˇ_dolor", cx);
         assert("loˇremˇIpsum", cx);
         assert("loremˇIpsumˇDolor", cx);
+        // Decomposed `é` is one lowercase subword like precomposed `é`:
+        // next-subword-end stops after the mark, before `Camel`. Display
+        // columns count graphemes, so a marker between `e` and its mark
+        // lands on the same column as one after the mark.
+        assert("ˇe\u{301}ˇCamel", cx);
+        assert("e\u{301}ˇCamelˇ", cx);
 
         // Word boundaries are still respected
         assert("\nˇ   loremˇ", cx);

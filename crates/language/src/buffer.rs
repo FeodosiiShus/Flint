@@ -4,6 +4,8 @@
 )]
 mod autoindent_entry;
 mod bracket_ranges;
+#[cfg(test)]
+mod char_classifier_tests;
 mod decode;
 mod language_choice;
 #[cfg(test)]
@@ -6520,8 +6522,25 @@ impl CharClassifier {
         self.kind(c) == CharKind::Punctuation
     }
 
+    /// Whether `c` is a combining mark (Unicode General Category Mark)
+    /// that belongs to the letter it accents, such as U+0301 in decomposed
+    /// `é` or U+0306 in Cyrillic `й`. Variation selectors are excluded:
+    /// they only select the presentation of a symbol (e.g. U+FE0F in ❤️),
+    /// whose base is punctuation, so treating the selector as a word
+    /// character would split the symbol in two.
+    pub fn is_combining_mark(c: char) -> bool {
+        // Marks start at U+0300, which keeps the lookup off the ASCII path.
+        c >= '\u{300}'
+            && !matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
+            && unicode_normalization::char::is_combining_mark(c)
+    }
+
     pub fn kind_with(&self, c: char, ignore_punctuation: bool) -> CharKind {
-        if c.is_alphanumeric() || c == '_' {
+        // Combining marks are not alphanumeric, but they belong to the
+        // word they accent: in the decomposed form, `é` is `e` + U+0301
+        // and Cyrillic `й` is и + U+0306, so classifying the mark as
+        // punctuation would cut the word short and drop the accent on copy.
+        if c.is_alphanumeric() || c == '_' || Self::is_combining_mark(c) {
             return CharKind::Word;
         }
 
