@@ -213,16 +213,17 @@ impl Dock {
     }
 
     /// The drawn container size of this dock and the most it may take, beside
-    /// `opposite` and an editor keeping `editor_minimum` in a window whose size
-    /// is read from `window`. The stored size is left untouched, so the chosen
-    /// size comes back when the window grows. `None` while the dock is closed.
+    /// `opposite` and an editor keeping `editor_minimum`. The window's size is
+    /// read from `window`, not from the workspace bounds, which are those of the
+    /// previous frame while the window is being resized. The stored size is left
+    /// untouched, so the chosen size comes back when the window grows. `None`
+    /// while the dock is closed.
     pub(crate) fn drawn_sizes(
         &self,
         opposite: &Dock,
         center_columns: f32,
         editor_minimum: Pixels,
         gap: Pixels,
-        workspace_width: Pixels,
         window: &Window,
         cx: &App,
     ) -> Option<DrawnDockSize> {
@@ -245,7 +246,7 @@ impl Dock {
             self,
             opposite,
             center_columns,
-            workspace_width,
+            viewport.width,
             island_gap,
             window,
             cx,
@@ -257,7 +258,7 @@ impl Dock {
                 opposite,
                 self,
                 center_columns,
-                workspace_width,
+                viewport.width,
                 opposite.island_gap(gap),
                 window,
                 cx,
@@ -358,15 +359,8 @@ impl Dock {
         window: &Window,
         cx: &App,
     ) -> Option<(Pixels, Pixels)> {
-        let drawn = self.drawn_panel_size(
-            opposite,
-            center_columns,
-            editor_minimum,
-            gap,
-            workspace_width,
-            window,
-            cx,
-        )?;
+        let drawn =
+            self.drawn_panel_size(opposite, center_columns, editor_minimum, gap, window, cx)?;
         let chosen =
             self.natural_panel_size(opposite, center_columns, gap, workspace_width, window, cx)?;
         Some((drawn, chosen))
@@ -380,20 +374,11 @@ impl Dock {
         center_columns: f32,
         editor_minimum: Pixels,
         gap: Pixels,
-        workspace_width: Pixels,
         window: &Window,
         cx: &App,
     ) -> Option<Pixels> {
-        self.drawn_sizes(
-            opposite,
-            center_columns,
-            editor_minimum,
-            gap,
-            workspace_width,
-            window,
-            cx,
-        )
-        .map(|sizes| sizes.panel_sizes(self.island_gap(gap)).0)
+        self.drawn_sizes(opposite, center_columns, editor_minimum, gap, window, cx)
+            .map(|sizes| sizes.panel_sizes(self.island_gap(gap)).0)
     }
 
     /// Whether storing `size`, already kept between the usable minimum and

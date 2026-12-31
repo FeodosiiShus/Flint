@@ -2753,7 +2753,6 @@ impl Workspace {
             self.center.full_height_column_count().max(1) as f32,
             self.editor_minimum_size(position),
             ui::IslandMetrics::current(cx).gap,
-            self.bounds.size.width,
             window,
             cx,
         )
