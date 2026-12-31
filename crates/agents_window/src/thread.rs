@@ -1647,8 +1647,9 @@ pub struct AgentThread {
     /// The end of the stored conversation, which shows in the place of the entries until the
     /// agent has replayed them.
     stored_tail: Option<Rc<[ThreadEntry]>>,
-    /// What the kept end knows, kept until each tool, notice or turn numbers
-    /// has arrived: a replay in several parts hands the stored tail over early.
+    /// What the kept end knows, kept when a replay in several parts takes its
+    /// place early: the refusals until their tools arrive, the notices and
+    /// numbers until the load ends.
     kept_refusals: Vec<(SharedString, ToolFailure)>,
     kept_marks: Vec<ThreadEntry>,
     /// The model the stored session ran, to show until the agent tells its options.
@@ -3389,9 +3390,7 @@ impl AgentThread {
         if self.stored_tail.is_some() && self.loading.is_none() && !self.entries.is_empty() {
             self.replace_stored_tail();
         }
-        if !self.kept_refusals.is_empty() || !self.kept_marks.is_empty() {
-            self.apply_kept_tail();
-        }
+        self.apply_kept_refusals();
         if self.stored_tail.is_none() {
             for event in self.entries.take_events() {
                 cx.emit(event);
@@ -3426,10 +3425,9 @@ impl AgentThread {
 
     /// Shows the end of the stored conversation until the agent has loaded all of it.
     pub(crate) fn show_until_loaded(&mut self, tail: TranscriptTail, cx: &mut Context<Self>) {
+        // What an earlier kept end knew must not reach this conversation.
+        self.forget_kept_tail_for_new_session();
         if !tail.is_empty() {
-            // A new kept end: what an earlier one knew must not reach this
-            // conversation.
-            self.forget_kept_tail_for_new_session();
             let entries = tail.into_entries(self.language_registry.clone(), cx);
             self.stored_tail = Some(entries.into());
         }

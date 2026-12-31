@@ -351,10 +351,7 @@ async fn a_turn_older_than_the_kept_tail_has_no_numbers_line(cx: &mut TestAppCon
             .entries
             .iter()
             .enumerate()
-            .filter_map(|(index, entry)| match entry {
-                ThreadEntry::User { .. } => Some(index),
-                _ => None,
-            })
+            .filter_map(|(index, entry)| matches!(entry, ThreadEntry::User { .. }).then_some(index))
             .collect::<Vec<_>>();
         for index in prompts.into_iter().rev() {
             thread.entries.remove(index);
