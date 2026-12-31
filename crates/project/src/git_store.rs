@@ -1897,13 +1897,9 @@ impl GitStore {
     }
 
     /// Line endings of the committed and staged texts (see [`normalized_text`]).
-    pub fn base_line_endings(
-        &self,
-        buffer_id: BufferId,
-        cx: &App,
-    ) -> (Option<text::LineEnding>, Option<text::LineEnding>) {
-        let state = self.diffs.get(&buffer_id).map(|d| d.read(cx));
-        state.map_or((None, None), |s| (s.head_line_ending, s.index_line_ending))
+    pub fn base_line_endings(&self, id: BufferId, cx: &App) -> [Option<text::LineEnding>; 2] {
+        let state = self.diffs.get(&id).map(|d| d.read(cx));
+        state.map_or([None, None], |s| [s.head_line_ending, s.index_line_ending])
     }
     fn index_line_ending(&self, buffer_id: BufferId, cx: &App) -> text::LineEnding {
         self.diffs
@@ -6244,8 +6240,10 @@ impl BufferGitState {
                 self.head_changed = true;
             }
             Some(DiffBasesChange::SetBoth(text)) => {
-                (self.head_text, self.head_line_ending) = normalized_text(text.clone());
-                (self.index_text, self.index_line_ending) = normalized_text(text);
+                // Both share one text: `index_matches_head` compares the pointers.
+                (self.head_text, self.head_line_ending) = normalized_text(text);
+                self.index_text = self.head_text.clone();
+                self.index_line_ending = self.head_line_ending;
                 self.head_changed = true;
                 self.index_changed = true;
             }

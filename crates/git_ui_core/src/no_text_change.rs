@@ -2,9 +2,6 @@ use std::borrow::Cow;
 
 use language::LineEnding;
 
-/// Why a changed file has no lines to show, in the words the Changes tab of
-/// the Agents window uses. `None` when the texts differ in more than their
-/// line endings; the caller then shows the lines themselves.
 /// The words for a file whose texts are the same: only its permissions (or
 /// nothing visible in the text) changed.
 pub const NO_TEXT_CHANGES: &str = "No text changes";
@@ -12,6 +9,9 @@ pub const NO_TEXT_CHANGES: &str = "No text changes";
 /// The words for a file whose texts differ only in their line endings.
 pub const ONLY_LINE_ENDINGS_CHANGED: &str = "Only line endings changed";
 
+/// Why a changed file has no lines to show, in the words the Changes tab of
+/// the Agents window uses. `None` when the texts differ in more than their
+/// line endings; the caller then shows the lines themselves.
 pub fn no_text_change_reason(old_text: Option<&str>, new_text: &str) -> Option<&'static str> {
     let old_text = old_text?;
     if old_text == new_text {

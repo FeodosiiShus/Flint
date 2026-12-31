@@ -135,8 +135,22 @@ pub(super) fn clear_reason(
     });
 }
 
-/// The repo path of the file at the cursor, if that file is shown.
+/// The repo path of the file at the cursor, if that file is shown. `None` when
+/// the selection contains hunks: they belong to the editor's hunk actions, also
+/// when the selection ends in a file without changed lines.
 fn repo_path_at_cursor(diff: &DiffMultibuffer, cx: &App) -> Option<RepoPath> {
+    let (has_selection, ranges) = diff.selected_ranges(cx);
+    if has_selection {
+        let snapshot = diff.multibuffer.read(cx).snapshot(cx);
+        let editor = diff.editor().read(cx).rhs_editor().read(cx);
+        if editor
+            .diff_hunks_in_ranges(&ranges, &snapshot)
+            .next()
+            .is_some()
+        {
+            return None;
+        }
+    }
     diff.active_project_path(cx).and_then(|project_path| {
         diff.repo(cx)
             .and_then(|repo| repo.read(cx).project_path_to_repo_path(&project_path, cx))
@@ -290,9 +304,9 @@ pub(super) fn reason_for_file(
     let base_text = diff_snapshot.base_text_string();
     let git_store = diff.project.read(cx).git_store().clone();
     let buffer_id = main_buffer.read(cx).remote_id();
-    let (head_line_ending, index_line_ending) = git_store.read(cx).base_line_endings(buffer_id, cx);
+    let base_line_endings = git_store.read(cx).base_line_endings(buffer_id, cx);
     let buffer_line_ending = snapshot.text.line_ending();
-    let line_endings_changed = [head_line_ending, index_line_ending]
+    let line_endings_changed = base_line_endings
         .into_iter()
         .flatten()
         .any(|base| buffer_text.contains('\n') && base != buffer_line_ending);

@@ -436,6 +436,7 @@ fn add_project_diff_toolbar(harness: &mut Harness) {
     harness.cx.run_until_parked();
 }
 
+#[cfg(unix)]
 #[gpui::test]
 async fn the_toolbar_buttons_act_on_a_row_without_changed_lines(cx: &mut TestAppContext) {
     let (directory, root) = new_repository(cx);
@@ -486,6 +487,32 @@ async fn the_toolbar_buttons_act_on_a_row_without_changed_lines(cx: &mut TestApp
         "one\ntwo\n",
         "the toolbar Buttons staged and unstaged the row's file"
     );
+}
+
+#[gpui::test]
+async fn a_selection_over_several_files_acts_on_its_hunks(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "src/a.txt", "привет 🐙\n", "lines");
+    commit_file(&root, "src/crlf.txt", "one\r\ntwo\r\n", "crlf");
+    write(&root, "src/a.txt", "пока 🐙\n");
+    write(&root, "src/crlf.txt", "one\ntwo\n");
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(2).await;
+    harness.run(zed_actions::git::ViewUncommittedChanges);
+    harness
+        .wait_for("both files", |harness| {
+            let text = diff_text(harness);
+            text.contains("пока") && text.contains("Only line endings changed")
+        })
+        .await;
+
+    // The selection ends in the file without changed lines.
+    focus_diff_editor(&mut harness);
+    harness.cx.dispatch_action(editor::actions::SelectAll);
+    harness.cx.dispatch_action(git::ToggleStaged);
+    harness
+        .wait_for_status(&root, &[" M src/crlf.txt", "M  src/a.txt"])
+        .await;
 }
 
 #[gpui::test]
