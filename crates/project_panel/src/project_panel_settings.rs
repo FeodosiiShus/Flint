@@ -95,59 +95,77 @@ impl ScrollbarVisibility for ProjectPanelScrollbarProxy {
 }
 
 impl Settings for ProjectPanelSettings {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
-        let project_panel = content.project_panel.clone().unwrap();
+        let project_panel = content.project_panel.clone().expect("set in default.json");
         Self {
-            button: project_panel.button.unwrap(),
-            hide_gitignore: project_panel.hide_gitignore.unwrap(),
-            default_width: project_panel.default_width.unwrap().into_gpui(),
-            dock: project_panel.dock.unwrap(),
-            title_tooltip_delay: project_panel.title_tooltip_delay.unwrap(),
-            entry_spacing: project_panel.entry_spacing.unwrap(),
-            file_icons: project_panel.file_icons.unwrap(),
-            folder_indicator: project_panel.folder_indicator.unwrap(),
-            git_status: project_panel.git_status.unwrap()
+            button: project_panel.button.expect("set in default.json"),
+            hide_gitignore: project_panel.hide_gitignore.expect("set in default.json"),
+            default_width: project_panel
+                .default_width
+                .expect("set in default.json")
+                .into_gpui(),
+            dock: project_panel.dock.expect("set in default.json"),
+            title_tooltip_delay: project_panel
+                .title_tooltip_delay
+                .expect("set in default.json"),
+            entry_spacing: project_panel.entry_spacing.expect("set in default.json"),
+            file_icons: project_panel.file_icons.expect("set in default.json"),
+            folder_indicator: project_panel.folder_indicator.expect("set in default.json"),
+            git_status: project_panel.git_status.expect("set in default.json")
                 && content
                     .git
                     .as_ref()
-                    .unwrap()
+                    .expect("set in default.json")
                     .enabled
-                    .unwrap()
+                    .expect("set in default.json")
                     .is_git_status_enabled(),
-            indent_size: *project_panel.indent_size.unwrap(),
+            indent_size: *project_panel.indent_size.expect("set in default.json"),
             indent_guides: IndentGuidesSettings {
-                show: project_panel.indent_guides.unwrap().show.unwrap(),
+                show: project_panel
+                    .indent_guides
+                    .expect("set in default.json")
+                    .show
+                    .expect("set in default.json"),
             },
-            sticky_scroll: project_panel.sticky_scroll.unwrap(),
-            auto_reveal_entries: project_panel.auto_reveal_entries.unwrap(),
-            auto_fold_dirs: project_panel.auto_fold_dirs.unwrap(),
-            bold_folder_labels: project_panel.bold_folder_labels.unwrap(),
-            starts_open: project_panel.starts_open.unwrap(),
+            sticky_scroll: project_panel.sticky_scroll.expect("set in default.json"),
+            auto_reveal_entries: project_panel
+                .auto_reveal_entries
+                .expect("set in default.json"),
+            auto_fold_dirs: project_panel.auto_fold_dirs.expect("set in default.json"),
+            bold_folder_labels: project_panel
+                .bold_folder_labels
+                .expect("set in default.json"),
+            starts_open: project_panel.starts_open.expect("set in default.json"),
             scrollbar: {
-                let scrollbar = project_panel.scrollbar.unwrap();
+                let scrollbar = project_panel.scrollbar.expect("set in default.json");
                 ScrollbarSettings {
                     show: scrollbar.show.map(ui_scrollbar_settings_from_raw),
-                    horizontal_scroll: scrollbar.horizontal_scroll.unwrap(),
+                    horizontal_scroll: scrollbar.horizontal_scroll.expect("set in default.json"),
                 }
             },
-            show_diagnostics: project_panel.show_diagnostics.unwrap(),
-            hide_root: project_panel.hide_root.unwrap(),
-            hide_hidden: project_panel.hide_hidden.unwrap(),
-            drag_and_drop: project_panel.drag_and_drop.unwrap(),
+            show_diagnostics: project_panel.show_diagnostics.expect("set in default.json"),
+            hide_root: project_panel.hide_root.expect("set in default.json"),
+            hide_hidden: project_panel.hide_hidden.expect("set in default.json"),
+            drag_and_drop: project_panel.drag_and_drop.expect("set in default.json"),
             auto_open: {
-                let auto_open = project_panel.auto_open.unwrap();
+                let auto_open = project_panel.auto_open.expect("set in default.json");
                 AutoOpenSettings {
-                    on_create: auto_open.on_create.unwrap(),
-                    on_paste: auto_open.on_paste.unwrap(),
-                    on_drop: auto_open.on_drop.unwrap(),
+                    on_create: auto_open.on_create.expect("set in default.json"),
+                    on_paste: auto_open.on_paste.expect("set in default.json"),
+                    on_drop: auto_open.on_drop.expect("set in default.json"),
                 }
             },
-            sort_mode: project_panel.sort_mode.unwrap(),
-            sort_order: project_panel.sort_order.unwrap(),
-            diagnostic_badges: project_panel.diagnostic_badges.unwrap(),
-            folder_diagnostics: project_panel.folder_diagnostics.unwrap(),
-            git_status_indicator: project_panel.git_status_indicator.unwrap(),
+            sort_mode: project_panel.sort_mode.expect("set in default.json"),
+            sort_order: project_panel.sort_order.expect("set in default.json"),
+            diagnostic_badges: project_panel
+                .diagnostic_badges
+                .expect("set in default.json"),
+            folder_diagnostics: project_panel
+                .folder_diagnostics
+                .expect("set in default.json"),
+            git_status_indicator: project_panel
+                .git_status_indicator
+                .expect("set in default.json"),
         }
     }
 }

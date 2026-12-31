@@ -64,14 +64,13 @@ pub struct GitHostingProviderSettings {
 }
 
 impl Settings for GitHostingProviderSettings {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         Self {
             git_hosting_providers: content
                 .project
                 .git_hosting_providers
                 .clone()
-                .unwrap()
+                .expect("set in default.json")
                 .into(),
         }
     }

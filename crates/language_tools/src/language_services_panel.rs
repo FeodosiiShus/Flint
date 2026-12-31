@@ -49,14 +49,25 @@ pub struct LanguageServicesPanelSettings {
 }
 
 impl Settings for LanguageServicesPanelSettings {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
-        let language_services_panel = content.language_services_panel.clone().unwrap();
+        let language_services_panel = content
+            .language_services_panel
+            .clone()
+            .expect("set in default.json");
         Self {
-            button: language_services_panel.button.unwrap(),
-            dock: language_services_panel.dock.unwrap().into(),
-            default_width: language_services_panel.default_width.unwrap().into_gpui(),
-            default_height: language_services_panel.default_height.unwrap().into_gpui(),
+            button: language_services_panel.button.expect("set in default.json"),
+            dock: language_services_panel
+                .dock
+                .expect("set in default.json")
+                .into(),
+            default_width: language_services_panel
+                .default_width
+                .expect("set in default.json")
+                .into_gpui(),
+            default_height: language_services_panel
+                .default_height
+                .expect("set in default.json")
+                .into_gpui(),
         }
     }
 }

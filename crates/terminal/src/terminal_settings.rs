@@ -80,15 +80,18 @@ fn settings_shell_to_task_shell(shell: settings::Shell) -> Shell {
 }
 
 impl settings::Settings for TerminalSettings {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
-        let user_content = content.terminal.clone().unwrap();
+        let user_content = content.terminal.clone().expect("set in default.json");
         // Note: we allow a subset of "terminal" settings in the project files.
         let mut project_content = user_content.project.clone();
         project_content.merge_from_option(content.project.terminal.as_ref());
         TerminalSettings {
-            shell: settings_shell_to_task_shell(project_content.shell.unwrap()),
-            working_directory: project_content.working_directory.unwrap(),
+            shell: settings_shell_to_task_shell(
+                project_content.shell.expect("set in default.json"),
+            ),
+            working_directory: project_content
+                .working_directory
+                .expect("set in default.json"),
             font_size: user_content.font_size.map(|s| s.into_gpui()),
             font_family: user_content.font_family,
             font_fallbacks: user_content.font_fallbacks.map(|fallbacks| {
@@ -101,35 +104,52 @@ impl settings::Settings for TerminalSettings {
             }),
             font_features: user_content.font_features.map(|f| f.into_gpui()),
             font_weight: user_content.font_weight.map(|w| w.into_gpui()),
-            line_height: user_content.line_height.unwrap(),
-            env: project_content.env.unwrap(),
-            cursor_shape: user_content.cursor_shape.unwrap().into(),
-            blinking: user_content.blinking.unwrap(),
-            alternate_scroll: user_content.alternate_scroll.unwrap(),
-            option_as_meta: user_content.option_as_meta.unwrap(),
-            copy_on_select: user_content.copy_on_select.unwrap(),
-            keep_selection_on_copy: user_content.keep_selection_on_copy.unwrap(),
-            open_links_in_mouse_mode: user_content.open_links_in_mouse_mode.unwrap(),
-            button: user_content.button.unwrap(),
-            default_app: user_content.default_app.unwrap(),
-            dock: user_content.dock.unwrap(),
-            starts_open: user_content.starts_open.unwrap(),
-            default_width: user_content.default_width.unwrap().into_gpui(),
-            default_height: user_content.default_height.unwrap().into_gpui(),
-            flexible: user_content.flexible.unwrap(),
-            detect_venv: project_content.detect_venv.unwrap(),
-            scroll_multiplier: user_content.scroll_multiplier.unwrap(),
+            line_height: user_content.line_height.expect("set in default.json"),
+            env: project_content.env.expect("set in default.json"),
+            cursor_shape: user_content
+                .cursor_shape
+                .expect("set in default.json")
+                .into(),
+            blinking: user_content.blinking.expect("set in default.json"),
+            alternate_scroll: user_content.alternate_scroll.expect("set in default.json"),
+            option_as_meta: user_content.option_as_meta.expect("set in default.json"),
+            copy_on_select: user_content.copy_on_select.expect("set in default.json"),
+            keep_selection_on_copy: user_content
+                .keep_selection_on_copy
+                .expect("set in default.json"),
+            open_links_in_mouse_mode: user_content
+                .open_links_in_mouse_mode
+                .expect("set in default.json"),
+            button: user_content.button.expect("set in default.json"),
+            default_app: user_content.default_app.expect("set in default.json"),
+            dock: user_content.dock.expect("set in default.json"),
+            starts_open: user_content.starts_open.expect("set in default.json"),
+            default_width: user_content
+                .default_width
+                .expect("set in default.json")
+                .into_gpui(),
+            default_height: user_content
+                .default_height
+                .expect("set in default.json")
+                .into_gpui(),
+            flexible: user_content.flexible.expect("set in default.json"),
+            detect_venv: project_content.detect_venv.expect("set in default.json"),
+            scroll_multiplier: user_content.scroll_multiplier.expect("set in default.json"),
             max_scroll_history_lines: user_content.max_scroll_history_lines,
             toolbar: Toolbar {
-                breadcrumbs: user_content.toolbar.unwrap().breadcrumbs.unwrap(),
+                breadcrumbs: user_content
+                    .toolbar
+                    .expect("set in default.json")
+                    .breadcrumbs
+                    .expect("set in default.json"),
             },
             scrollbar: ScrollbarSettings {
-                show: user_content.scrollbar.unwrap().show,
+                show: user_content.scrollbar.expect("set in default.json").show,
             },
-            minimum_contrast: user_content.minimum_contrast.unwrap(),
+            minimum_contrast: user_content.minimum_contrast.expect("set in default.json"),
             path_hyperlink_regexes: project_content
                 .path_hyperlink_regexes
-                .unwrap()
+                .expect("set in default.json")
                 .0
                 .into_iter()
                 .map(|regex| match regex {
@@ -137,9 +157,11 @@ impl settings::Settings for TerminalSettings {
                     PathHyperlinkRegex::MultiLine(regex) => regex.join("\n"),
                 })
                 .collect(),
-            path_hyperlink_timeout_ms: project_content.path_hyperlink_timeout_ms.unwrap(),
-            show_count_badge: user_content.show_count_badge.unwrap(),
-            bell: user_content.bell.unwrap(),
+            path_hyperlink_timeout_ms: project_content
+                .path_hyperlink_timeout_ms
+                .expect("set in default.json"),
+            show_count_badge: user_content.show_count_badge.expect("set in default.json"),
+            bell: user_content.bell.expect("set in default.json"),
         }
     }
 }

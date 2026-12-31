@@ -131,16 +131,21 @@ impl WorktreeSettings {
 }
 
 impl Settings for WorktreeSettings {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let worktree = content.project.worktree.clone();
-        let file_scan_exclusions = worktree.file_scan_exclusions.unwrap().0;
-        let file_scan_inclusions = worktree.file_scan_inclusions.unwrap().0;
+        let file_scan_exclusions = worktree
+            .file_scan_exclusions
+            .expect("set in default.json")
+            .0;
+        let file_scan_inclusions = worktree
+            .file_scan_inclusions
+            .expect("set in default.json")
+            .0;
         let excluded_directories = worktree.excluded_directories.unwrap_or_default().0;
-        let private_files = worktree.private_files.unwrap().0;
-        let hidden_files = worktree.hidden_files.unwrap().0;
+        let private_files = worktree.private_files.expect("set in default.json").0;
+        let hidden_files = worktree.hidden_files.expect("set in default.json").0;
         let read_only_files = worktree.read_only_files.unwrap_or_default().0;
-        let scan_symlinks = worktree.scan_symlinks.unwrap();
+        let scan_symlinks = worktree.scan_symlinks.expect("set in default.json");
         let (file_scan_inclusions, parent_dir_scan_inclusions) =
             file_scan_inclusion_matchers(file_scan_inclusions);
 

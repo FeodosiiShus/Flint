@@ -407,7 +407,13 @@ impl MarkdownElement {
         let mut column_index = 0;
 
         for cell in &row.columns {
-            while column_index < layout.max_column_count && grid_occupied[row_index][column_index] {
+            while column_index < layout.max_column_count
+                && grid_occupied
+                    .get(row_index)
+                    .and_then(|row| row.get(column_index))
+                    .copied()
+                    .unwrap_or(false)
+            {
                 column_index += 1;
             }
 
@@ -543,7 +549,12 @@ impl MarkdownElement {
         cx: &App,
     ) {
         while column_index < layout.max_column_count {
-            if grid_occupied[row_index][column_index] {
+            if grid_occupied
+                .get(row_index)
+                .and_then(|row| row.get(column_index))
+                .copied()
+                .unwrap_or(false)
+            {
                 column_index += 1;
                 continue;
             }
@@ -661,7 +672,9 @@ impl MarkdownElement {
                 builder.push_text_style(refinement);
             }
 
-            builder.push_text(&text_contents[start..end], source_start..source_end);
+            if let Some(segment) = text_contents.get(start..end) {
+                builder.push_text(segment, source_start..source_end);
+            }
 
             if has_refinement {
                 builder.pop_text_style();
@@ -733,35 +746,33 @@ fn apply_html_highlight_style(refinement: &mut TextStyleRefinement, style: &Html
     }
 }
 
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn html_list_item_prefix(order: usize, ordered: bool, depth: usize) -> String {
     let index = order.saturating_sub(1);
-    const NUMBERED_PREFIXES_1: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    const NUMBERED_PREFIXES_2: &str = "abcdefghijklmnopqrstuvwxyz";
+    const NUMBERED_PREFIXES_1: &[u8; 26] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const NUMBERED_PREFIXES_2: &[u8; 26] = b"abcdefghijklmnopqrstuvwxyz";
     const BULLETS: [&str; 5] = ["•", "◦", "▪", "‣", "⁃"];
 
     if ordered {
         match depth {
             0 => format!("{}. ", order),
-            1 => format!(
-                "{}. ",
-                NUMBERED_PREFIXES_1
-                    .chars()
-                    .nth(index % NUMBERED_PREFIXES_1.len())
-                    .unwrap()
-            ),
-            _ => format!(
-                "{}. ",
-                NUMBERED_PREFIXES_2
-                    .chars()
-                    .nth(index % NUMBERED_PREFIXES_2.len())
-                    .unwrap()
-            ),
+            1 => format!("{}. ", letter_at(NUMBERED_PREFIXES_1, index)),
+            _ => format!("{}. ", letter_at(NUMBERED_PREFIXES_2, index)),
         }
     } else {
         let depth = depth.min(BULLETS.len() - 1);
-        format!("{} ", BULLETS[depth])
+        format!("{} ", BULLETS.get(depth).copied().unwrap_or("•"))
     }
+}
+
+// The fallback is unreachable: `index % alphabet.len()` is always a valid
+// position in the 26-letter alphabet.
+fn letter_at(alphabet: &[u8; 26], index: usize) -> char {
+    char::from(
+        alphabet
+            .get(index % alphabet.len())
+            .copied()
+            .unwrap_or(b'A'),
+    )
 }
 
 fn html_table_columns_count(rows: &[ParsedHtmlTableRow]) -> usize {
@@ -776,219 +787,4 @@ fn html_table_columns_count(rows: &[ParsedHtmlTableRow]) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
-    use gpui::{TestAppContext, size};
-    use ui::prelude::*;
-
-    use crate::{
-        CodeBlockRenderer, CopyButtonVisibility, Markdown, MarkdownElement, MarkdownOptions,
-        MarkdownStyle,
-    };
-
-    fn ensure_theme_initialized(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            if !cx.has_global::<settings::SettingsStore>() {
-                settings::init(cx);
-            }
-            if !cx.has_global::<theme::GlobalTheme>() {
-                theme_settings::init(theme::LoadThemes::JustBase, cx);
-            }
-        });
-    }
-
-    use crate::WrapButtonVisibility;
-
-    fn render_html_markdown_text(markdown: &str, cx: &mut TestAppContext) -> crate::RenderedText {
-        struct TestWindow;
-
-        impl Render for TestWindow {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div()
-            }
-        }
-
-        ensure_theme_initialized(cx);
-
-        let (_, cx) = cx.add_window_view(|_, _| TestWindow);
-        let markdown = cx.new(|cx| {
-            Markdown::new_with_options(
-                markdown.to_string().into(),
-                None,
-                None,
-                MarkdownOptions {
-                    parse_html: true,
-                    ..Default::default()
-                },
-                cx,
-            )
-        });
-        cx.run_until_parked();
-        let (rendered, _) = cx.draw(
-            Default::default(),
-            size(px(600.0), px(600.0)),
-            |_window, _cx| {
-                MarkdownElement::new(markdown, MarkdownStyle::default()).code_block_renderer(
-                    CodeBlockRenderer::Default {
-                        copy_button_visibility: CopyButtonVisibility::Hidden,
-                        wrap_button_visibility: WrapButtonVisibility::Hidden,
-                        border: false,
-                    },
-                )
-            },
-        );
-        rendered.text
-    }
-
-    fn render_markdown_text(markdown: &str, cx: &mut TestAppContext) -> crate::RenderedText {
-        struct TestWindow;
-
-        impl Render for TestWindow {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div()
-            }
-        }
-
-        ensure_theme_initialized(cx);
-
-        let (_, cx) = cx.add_window_view(|_, _| TestWindow);
-        let markdown = cx.new(|cx| Markdown::new(markdown.to_string().into(), None, None, cx));
-        cx.run_until_parked();
-        let (rendered, _) = cx.draw(
-            Default::default(),
-            size(px(600.0), px(600.0)),
-            |_window, _cx| {
-                MarkdownElement::new(markdown, MarkdownStyle::default()).code_block_renderer(
-                    CodeBlockRenderer::Default {
-                        copy_button_visibility: CopyButtonVisibility::Hidden,
-                        wrap_button_visibility: WrapButtonVisibility::Hidden,
-                        border: false,
-                    },
-                )
-            },
-        );
-        rendered.text
-    }
-
-    #[gpui::test]
-    fn test_html_block_rendering_smoke(cx: &mut TestAppContext) {
-        let rendered = render_markdown_text(
-            "<h1>Hello</h1><blockquote><p>world</p></blockquote><ul><li>item</li></ul>",
-            cx,
-        );
-
-        let rendered_lines = rendered
-            .lines
-            .iter()
-            .map(|line| line.layout.wrapped_text())
-            .collect::<Vec<_>>();
-
-        assert_eq!(
-            rendered_lines.concat().replace('\n', ""),
-            "<h1>Hello</h1><blockquote><p>world</p></blockquote><ul><li>item</li></ul>"
-        );
-    }
-
-    #[gpui::test]
-    fn test_html_block_rendering_can_be_enabled(cx: &mut TestAppContext) {
-        struct TestWindow;
-
-        impl Render for TestWindow {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div()
-            }
-        }
-
-        ensure_theme_initialized(cx);
-
-        let (_, cx) = cx.add_window_view(|_, _| TestWindow);
-        let markdown = cx.new(|cx| {
-            Markdown::new_with_options(
-                "<h1>Hello</h1><blockquote><p>world</p></blockquote><ul><li>item</li></ul>".into(),
-                None,
-                None,
-                MarkdownOptions {
-                    parse_html: true,
-                    ..Default::default()
-                },
-                cx,
-            )
-        });
-        cx.run_until_parked();
-        let (rendered, _) = cx.draw(
-            Default::default(),
-            size(px(600.0), px(600.0)),
-            |_window, _cx| {
-                MarkdownElement::new(markdown, MarkdownStyle::default()).code_block_renderer(
-                    CodeBlockRenderer::Default {
-                        copy_button_visibility: CopyButtonVisibility::Hidden,
-                        wrap_button_visibility: WrapButtonVisibility::Hidden,
-                        border: false,
-                    },
-                )
-            },
-        );
-
-        let rendered_lines = rendered
-            .text
-            .lines
-            .iter()
-            .map(|line| line.layout.wrapped_text())
-            .collect::<Vec<_>>();
-
-        assert_eq!(rendered_lines[0], "Hello");
-        assert_eq!(rendered_lines[1], "world");
-        assert!(rendered_lines.iter().any(|line| line.contains("item")));
-    }
-
-    #[gpui::test]
-    fn test_html_table_with_maximal_spans_still_renders_cell_text(cx: &mut TestAppContext) {
-        for html in [
-            format!(
-                "<table><tr><td colspan=\"{}\">a</td></tr></table>",
-                usize::MAX
-            ),
-            format!(
-                "<table><tr><td rowspan=\"{}\">a</td></tr></table>",
-                usize::MAX
-            ),
-            format!(
-                "<table><tr><td colspan=\"{0}\">a</td><td colspan=\"{0}\">b</td></tr></table>",
-                usize::MAX
-            ),
-        ] {
-            let rendered = render_html_markdown_text(&html, cx);
-            let text: String = rendered
-                .lines
-                .iter()
-                .map(|line| line.layout.wrapped_text())
-                .collect();
-            assert!(
-                text.contains('a'),
-                "cell text should render for {html:?}; got: {text:?}"
-            );
-        }
-    }
-
-    #[gpui::test]
-    fn test_html_table_with_maximal_spans_still_renders_following_cells(cx: &mut TestAppContext) {
-        let maximal = usize::MAX.to_string();
-        for html in [
-            format!("<table><tr><td colspan=\"{maximal}\">a</td><td>b</td></tr></table>"),
-            format!(
-                "<table><tr><td rowspan=\"{maximal}\">a</td><td>x</td></tr>\
-                 <tr><td>b</td></tr></table>"
-            ),
-        ] {
-            let rendered = render_html_markdown_text(&html, cx);
-            let text: String = rendered
-                .lines
-                .iter()
-                .map(|line| line.layout.wrapped_text())
-                .collect();
-            assert!(
-                text.contains('a') && text.contains('b'),
-                "cells around a maximal span should render for {html:?}; got: {text:?}"
-            );
-        }
-    }
-}
+mod tests;

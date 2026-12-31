@@ -10,15 +10,16 @@ pub struct FileFinderSettings {
 }
 
 impl Settings for FileFinderSettings {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
-        let file_finder = content.file_finder.as_ref().unwrap();
+        let file_finder = content.file_finder.as_ref().expect("set in default.json");
 
         Self {
-            file_icons: file_finder.file_icons.unwrap(),
-            modal_max_width: file_finder.modal_max_width.unwrap(),
-            skip_focus_for_active_in_search: file_finder.skip_focus_for_active_in_search.unwrap(),
-            include_ignored: match file_finder.include_ignored.unwrap() {
+            file_icons: file_finder.file_icons.expect("set in default.json"),
+            modal_max_width: file_finder.modal_max_width.expect("set in default.json"),
+            skip_focus_for_active_in_search: file_finder
+                .skip_focus_for_active_in_search
+                .expect("set in default.json"),
+            include_ignored: match file_finder.include_ignored.expect("set in default.json") {
                 settings::IncludeIgnoredContent::All => Some(true),
                 settings::IncludeIgnoredContent::Indexed => Some(false),
                 settings::IncludeIgnoredContent::Smart => None,
