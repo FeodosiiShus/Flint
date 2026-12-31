@@ -45,7 +45,7 @@ impl ExistingBranches {
     fn local_branch_containing<'a>(&self, name: &'a str) -> Option<&'a str> {
         // The ancestors are the prefixes ending at each slash; `split_once` on the remainder
         // at each step gives the next one without indexing the string.
-        fn ancestors<'a>(name: &'a str) -> impl Iterator<Item = &'a str> {
+        fn ancestors(name: &str) -> impl Iterator<Item = &str> {
             let mut rest = name;
             std::iter::from_fn(move || {
                 let (_, remainder) = rest.split_once('/')?;
