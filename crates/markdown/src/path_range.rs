@@ -61,7 +61,7 @@ impl PathWithRange {
         // e.g. "```rust zed/crates/markdown/src/markdown.rs#L1"
         // We just discard that.
         let str = match str.trim_end().rfind(' ') {
-            Some(space) => &str[space + 1..],
+            Some(space) => str.get(space.saturating_add(1)..).unwrap_or(""),
             None => str.trim_start(),
         };
 

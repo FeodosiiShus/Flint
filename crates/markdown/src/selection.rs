@@ -44,17 +44,21 @@ fn is_inline_span_tag_end(tag: &MarkdownTagEnd) -> bool {
 }
 
 fn inline_code_full_range(source: &str, content: &Range<usize>) -> Range<usize> {
-    let opening_ticks = source[..content.start]
+    let opening_ticks = source
+        .get(..content.start)
+        .unwrap_or("")
         .bytes()
         .rev()
         .take_while(|&byte| byte == b'`')
         .count();
-    let closing_ticks = source[content.end..]
+    let closing_ticks = source
+        .get(content.end..)
+        .unwrap_or("")
         .bytes()
         .take_while(|&byte| byte == b'`')
         .count();
     let ticks = opening_ticks.min(closing_ticks);
-    content.start - ticks..content.end + ticks
+    content.start.saturating_sub(ticks)..content.end.saturating_add(ticks)
 }
 
 fn collect_inline_spans(source: &str, events: &[(Range<usize>, MarkdownEvent)]) -> Vec<InlineSpan> {
@@ -120,7 +124,7 @@ pub(crate) fn rebalanced_markdown_for_selection(
     };
 
     if selection_is_only_inside_code_spans(&spans, &selection) {
-        return source[selection].to_string();
+        return source.get(selection.clone()).unwrap_or("").to_string();
     }
 
     rebalance_delimiters(source, &spans, &selection)
@@ -265,7 +269,7 @@ fn rebalance_delimiters(source: &str, spans: &[InlineSpan], selection: &Range<us
     for span in &open_at_start {
         result.push_str(span.opening(source));
     }
-    result.push_str(&source[selection.clone()]);
+    result.push_str(source.get(selection.clone()).unwrap_or(""));
     for span in open_at_end.iter().rev() {
         result.push_str(span.closing(source));
     }
