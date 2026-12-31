@@ -1,4 +1,5 @@
 use super::*;
+use crate::branch_operations::smart_operation::SmartOperationDialog;
 
 #[gpui::test]
 async fn fetching_from_the_branches_pane_shows_the_new_remote_commits(cx: &mut TestAppContext) {
@@ -150,6 +151,11 @@ async fn checkout_branch_from_log(
     name: &str,
     expected_tabs: &[&str],
 ) {
+    // The branch is on disk before the operation that made it has finished. Its dialog is still
+    // open then, and a click on the log would only reach the dialog's backdrop.
+    scenario
+        .wait_for("the dialog to close", |scenario| !scenario.modal_is_open())
+        .await;
     scenario.activate_log();
     scenario.right_click_commit(&history.third).await;
     scenario.hover_menu_entry("Checkout").await;
@@ -249,4 +255,16 @@ async fn branch_workspace_git_log_new_branch_with_checkout_saves_and_restores_op
         open_file_names(&mut scenario),
         vec!["a.txt".to_string(), "b.txt".to_string()]
     );
+}
+
+pub(super) async fn wait_for_stash_offer(scenario: &mut Scenario) {
+    scenario
+        .wait_for("the offer to stash", |scenario| {
+            scenario.workspace.read_with(&scenario.cx, |workspace, cx| {
+                workspace
+                    .active_modal::<SmartOperationDialog>(cx)
+                    .is_some()
+            })
+        })
+        .await;
 }

@@ -585,7 +585,7 @@ async fn a_checkout_that_would_overwrite_local_changes_keeps_them(cx: &mut TestA
     scenario.choose_starting_with("Checkout Revision").await;
 
     // The shared checkout step offers to stash a colliding change; declining keeps it.
-    scenario.wait_for_modal().await;
+    fetching::wait_for_stash_offer(&mut scenario).await;
     scenario.cx.dispatch_action(menu::Cancel);
     scenario.cx.run_until_parked();
     assert_eq!(head(&history.repository), history.third);
@@ -819,7 +819,7 @@ async fn cancelling_the_reset_dialog_changes_nothing(cx: &mut TestAppContext) {
 
     scenario.right_click_commit(&history.first).await;
     scenario.choose("Reset Current Branch to Here…").await;
-    scenario.wait_for_modal().await;
+    fetching::wait_for_stash_offer(&mut scenario).await;
     scenario.cx.dispatch_action(menu::Cancel);
     scenario.cx.run_until_parked();
 

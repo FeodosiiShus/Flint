@@ -822,4 +822,133 @@ mod tests {
             fixture.notice_texts()
         );
     }
+
+    fn watched(fixture: &mut Fixture) {
+        fixture.workspace.update(&mut fixture.cx, |workspace, cx| {
+            BranchWorkspaceWatcher::register(workspace, cx)
+        });
+    }
+
+    fn switch_outside(fixture: &mut Fixture, branch: &str) {
+        fixture
+            .fs
+            .set_branch_name(Path::new("/project/.git"), Some(branch));
+        fixture.cx.run_until_parked();
+    }
+
+    fn saved(fixture: &mut Fixture, branch: &str) -> Option<Vec<PathBuf>> {
+        let context = fixture.context.clone();
+        fixture
+            .cx
+            .update(|_, cx| load(&context, branch, cx))
+            .map(|saved| saved.open_paths)
+    }
+
+    fn project_files(names: &[&str]) -> Vec<PathBuf> {
+        names
+            .iter()
+            .map(|name| Path::new("/project").join(name))
+            .collect()
+    }
+
+    #[gpui::test]
+    async fn a_scan_with_an_unchanged_head_does_not_end_the_checkout_of_flint(
+        cx: &mut TestAppContext,
+    ) {
+        let mut fixture = Fixture::open(cx, |_, _| {}).await;
+        watched(&mut fixture);
+        fixture.open_file("a.txt");
+        let context = fixture.context.clone();
+        fixture
+            .cx
+            .update(|_, cx| branch_will_change(&context, cx))
+            .expect("the workspace is open");
+        fixture.fs.set_head_for_repo(
+            Path::new("/project/.git"),
+            &[("a.txt", "a".to_string())],
+            "another-commit",
+        );
+        fixture.cx.run_until_parked();
+        fixture.open_file("b.txt");
+
+        switch_outside(&mut fixture, "topic");
+
+        assert_eq!(saved(&mut fixture, "main"), Some(project_files(&["a.txt"])));
+    }
+
+    #[gpui::test]
+    async fn a_checkout_in_one_window_is_not_saved_again_by_another(cx: &mut TestAppContext) {
+        let mut fixture = Fixture::open(cx, |_, _| {}).await;
+        watched(&mut fixture);
+        let project = Project::test(
+            fixture.fs.clone(),
+            [Path::new("/project")],
+            &mut fixture.cx,
+        )
+        .await;
+        let second = fixture.cx.add_window(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let second = second
+            .read_with(&fixture.cx, |windows, _| windows.workspace().clone())
+            .expect("the second window is open");
+        second.update(&mut fixture.cx, |workspace, cx| {
+            BranchWorkspaceWatcher::register(workspace, cx)
+        });
+        fixture.cx.run_until_parked();
+        fixture.open_file("a.txt");
+
+        fixture.run(|context, window, cx| {
+            checkout::checkout(context, RefTarget::local("topic"), window, cx)
+        });
+
+        assert_eq!(saved(&mut fixture, "main"), Some(project_files(&["a.txt"])));
+    }
+
+    #[gpui::test]
+    async fn an_outside_checkout_saves_nothing_when_restoring_is_off(cx: &mut TestAppContext) {
+        let mut fixture = Fixture::open(cx, |_, _| {}).await;
+        fixture.update_settings(|settings| {
+            settings
+                .git
+                .get_or_insert_default()
+                .restore_workspace_on_branch_switch = Some(false);
+        });
+        watched(&mut fixture);
+        fixture.open_file("a.txt");
+
+        switch_outside(&mut fixture, "topic");
+
+        assert_eq!(saved(&mut fixture, "main"), None);
+        assert_eq!(fixture.open_file_names(), vec!["a.txt".to_string()]);
+    }
+
+    #[gpui::test]
+    async fn a_checkout_that_keeps_the_branch_shows_no_restored_notice(cx: &mut TestAppContext) {
+        let mut fixture = Fixture::open(cx, |_, _| {}).await;
+        fixture.open_file("a.txt");
+
+        fixture.run(|context, window, cx| {
+            let request = checkout::CreateBranchRequest {
+                name: "main".to_string(),
+                start: "main".to_string(),
+                checkout: true,
+                overwrite: true,
+                peel_start: false,
+            };
+            checkout::create_branch_from(context, request, window, cx, None);
+        });
+
+        let texts = fixture.notice_texts();
+        assert!(
+            texts
+                .iter()
+                .any(|(_, text)| text == "Checked out new branch main from main"),
+            "{texts:?}"
+        );
+        assert!(
+            !texts.contains(&(None, restored_message("main"))),
+            "{texts:?}"
+        );
+    }
 }

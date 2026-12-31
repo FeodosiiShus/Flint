@@ -43,7 +43,11 @@ mod tests {
     use super::*;
     use crate::branch_operations::NoticeSeverity;
 
-    async fn created_severity(checkout: bool, cx: &mut TestAppContext) -> NoticeSeverity {
+    async fn created_notice(
+        checkout: bool,
+        start_point: &str,
+        cx: &mut TestAppContext,
+    ) -> (NoticeSeverity, String) {
         cx.update(|cx| {
             let settings = SettingsStore::test(cx);
             cx.set_global(settings);
@@ -86,7 +90,7 @@ mod tests {
                     checkout,
                     overwrite: false,
                 },
-                "HEAD".to_string(),
+                start_point.to_string(),
                 window,
                 cx,
                 sender,
@@ -95,34 +99,42 @@ mod tests {
         cx.run_until_parked();
         // The shared checkout step reports through the workspace, not through
         // the log's BatchNotices, so read the notice the user would see.
-        let severities: Vec<NoticeSeverity> = workspace.read_with(&cx, |workspace, cx| {
+        let notices: Vec<(NoticeSeverity, String)> = workspace.read_with(&cx, |workspace, cx| {
             workspace
                 .notification_views()
                 .into_iter()
                 .filter_map(|view| view.downcast::<crate::branch_operations::branch_notification::BranchNotification>().ok())
                 .map(|notification| {
-                    notification.read_with(cx, |notification, _| notification.notice().severity)
+                    notification.read_with(cx, |notification, _| {
+                        let notice = notification.notice();
+                        (notice.severity, notice.message.to_string())
+                    })
                 })
                 .collect()
         });
         assert_eq!(
-            severities.len(),
+            notices.len(),
             1,
-            "exactly one branch notice is shown: {severities:?}"
+            "exactly one branch notice is shown: {notices:?}"
         );
-        severities
+        notices
             .first()
-            .copied()
+            .cloned()
             .expect("the branch creation is reported")
     }
 
     #[gpui::test]
     async fn creating_a_checked_out_branch_reports_success(cx: &mut TestAppContext) {
-        assert_eq!(created_severity(true, cx).await, NoticeSeverity::Success);
+        let (severity, message) =
+            created_notice(true, "0123456789abcdef0123456789abcdef01234567", cx).await;
+        assert_eq!(severity, NoticeSeverity::Success);
+        assert_eq!(message, "Checked out new branch feature from 01234567");
     }
 
     #[gpui::test]
     async fn creating_a_branch_without_checkout_reports_success(cx: &mut TestAppContext) {
-        assert_eq!(created_severity(false, cx).await, NoticeSeverity::Success);
+        let (severity, message) = created_notice(false, "HEAD", cx).await;
+        assert_eq!(severity, NoticeSeverity::Success);
+        assert_eq!(message, "Branch feature was created");
     }
 }

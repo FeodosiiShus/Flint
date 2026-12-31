@@ -351,3 +351,110 @@ async fn branch_workspace_same_head_checkout_then_external_switch_saves_the_bran
         ]
     );
 }
+
+async fn commit_conflicting_change(root: &Path) {
+    commit_content(root, "shared.txt", BASE, "shared").await;
+    git(root, &["switch", "-q", "topic"]).await;
+    commit_content(root, "shared.txt", FIRST_LINE_CHANGED, "theirs").await;
+    git(root, &["switch", "-q", "main"]).await;
+    commit_content(root, "shared.txt", FIRST_LINE_OTHER, "ours").await;
+}
+
+#[gpui::test]
+async fn branch_workspace_conflicting_checkout_and_rebase_restores_open_files(
+    cx: &mut TestAppContext,
+) {
+    let Sandbox { directory, root } = both_files_sandbox(cx).await;
+    commit_conflicting_change(&root).await;
+    let mut fixture = GitFixture::open(cx, directory).await;
+    remember_both_workspaces(&mut fixture, &root).await;
+    open_file(&mut fixture, &root, "main.txt").await;
+
+    menu(
+        &mut fixture,
+        MenuAction::CheckoutAndRebase,
+        RefTarget::local("topic"),
+    );
+    close_conflicts(&mut fixture).await;
+    wait_for_tabs(&mut fixture, &["topic.txt"]).await;
+
+    git(&root, &["rebase", "--abort"]).await;
+    wait_for_branch(&mut fixture, "topic").await;
+    git_jobs_finished(&mut fixture).await;
+    menu(&mut fixture, MenuAction::Checkout, RefTarget::local("main"));
+    reported(&mut fixture, "Checked out main").await;
+    wait_for_tabs(&mut fixture, &["file.txt", "main.txt"]).await;
+}
+
+#[gpui::test]
+async fn a_new_branch_dialog_stays_open_when_its_rebase_stops(cx: &mut TestAppContext) {
+    let Sandbox { directory, root } = both_files_sandbox(cx).await;
+    commit_conflicting_change(&root).await;
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    menu(
+        &mut fixture,
+        MenuAction::NewBranchFrom,
+        RefTarget::local("main"),
+    );
+    fixture.cx.simulate_input("topic");
+    fixture.cx.run_until_parked();
+    click(&mut fixture, "NEW_BRANCH_OVERWRITE");
+    fixture.cx.dispatch_action(menu::Confirm);
+    answer(&mut fixture, "Rebase onto Remote").await;
+    close_conflicts(&mut fixture).await;
+    git_jobs_finished(&mut fixture).await;
+
+    assert!(has_modal(&mut fixture), "the dialog closed as a success");
+}
+
+#[gpui::test]
+async fn branch_workspace_remote_checkout_and_rebase_saves_and_restores_open_files(
+    cx: &mut TestAppContext,
+) {
+    let sandbox = remote_sandbox(cx).await;
+    commit_file(&sandbox.root, "file_on_main.txt", "main").await;
+    git(&sandbox.root, &["push", "-q", "origin", "main"]).await;
+    git(&sandbox.other, &["pull", "-q"]).await;
+    publish_branch(&sandbox, "feature", "feature.txt").await;
+    let RemoteSandbox {
+        directory, root, ..
+    } = sandbox;
+    let mut fixture = GitFixture::open(cx, directory).await;
+    open_file(&mut fixture, &root, "file_on_main.txt").await;
+
+    menu(
+        &mut fixture,
+        MenuAction::CheckoutAndRebase,
+        RefTarget::remote("origin/feature"),
+    );
+    wait_for_branch(&mut fixture, "feature").await;
+    scans_complete(&mut fixture).await;
+    close_file(&mut fixture, "file_on_main.txt");
+    open_file(&mut fixture, &root, "feature.txt").await;
+
+    menu(&mut fixture, MenuAction::Checkout, RefTarget::local("main"));
+    reported(&mut fixture, "Checked out main").await;
+    wait_for_tabs(&mut fixture, &["file_on_main.txt"]).await;
+}
+
+#[gpui::test]
+async fn branch_workspace_external_rebase_closes_nothing(cx: &mut TestAppContext) {
+    let Sandbox { directory, root } = both_files_sandbox(cx).await;
+    let mut fixture = GitFixture::open(cx, directory).await;
+    remember_both_workspaces(&mut fixture, &root).await;
+    open_file(&mut fixture, &root, "main.txt").await;
+
+    git(&root, &["rebase", "-q", "main", "topic"]).await;
+    wait_for_branch(&mut fixture, "topic").await;
+    git_jobs_finished(&mut fixture).await;
+    assert_eq!(
+        open_file_names(&mut fixture),
+        vec!["file.txt".to_string(), "main.txt".to_string()]
+    );
+
+    close_file(&mut fixture, "main.txt");
+    menu(&mut fixture, MenuAction::Checkout, RefTarget::local("main"));
+    reported(&mut fixture, "Checked out main").await;
+    wait_for_tabs(&mut fixture, &["file.txt", "main.txt"]).await;
+}
