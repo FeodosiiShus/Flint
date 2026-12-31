@@ -1,0 +1,23 @@
+id: shared-string-from-literal
+valid:
+  - |
+    fn label() -> SharedString {
+        SharedString::new_static("This session has uncommitted changes")
+    }
+  - |
+    fn label() -> SharedString {
+        SharedString::from("Commit")
+    }
+  - |
+    fn label(text: &str) -> SharedString {
+        SharedString::from(format!("This session has {text} uncommitted changes"))
+    }
+invalid:
+  - |
+    fn label() -> SharedString {
+        SharedString::from("This session has uncommitted changes")
+    }
+  - |
+    fn label() -> SharedString {
+        gpui::SharedString::new("This session has uncommitted changes")
+    }
