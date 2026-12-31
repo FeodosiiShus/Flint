@@ -1,0 +1,259 @@
+name: Round of an agent task
+
+# One round of the workflow "Agent task": Claude Code on a cheap model of OpenCode Go writes the change
+# or fixes its red checks, see script/agent-task. Its job can't write to the repository, because the
+# model runs commands in it. A second job, which runs nothing that the model wrote, pushes the result,
+# opens the pull request, starts the checks and waits for them.
+on:
+  workflow_call:
+    inputs:
+      issue:
+        type: string
+      task:
+        type: string
+      round:
+        description: Tells the artifacts of the rounds apart
+        type: string
+      fix_checks:
+        type: boolean
+      label:
+        description: Names the branch and the artifact, so only letters, digits, dots and dashes
+        required: true
+        type: string
+      ref:
+        type: string
+      model:
+        type: string
+      effort:
+        type: string
+      review_effort:
+        type: string
+    secrets:
+      OPENCODE_API_KEY:
+        required: true
+    outputs:
+      branch:
+        description: The branch with the change, empty if there is none
+        value: ${{ jobs.publish.outputs.branch }}
+      checks:
+        description: How the checks of the change ended, success or failure
+        value: ${{ jobs.publish.outputs.checks }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  work:
+    name: Write the code
+    outputs:
+      base: ${{ steps.base.outputs.sha }}
+      main: ${{ steps.base.outputs.main }}
+    # Only the owner spends the model's limits. A Claude session runs under the owner's name,
+    # and a re-run counts as its author's, not as the first one's.
+    if: github.triggering_actor == github.repository_owner
+    permissions:
+      contents: read
+      issues: read
+      actions: read
+    # The machine that saves the build restored below.
+    runs-on: ubuntu-24.04-arm
+    # The script limits each stage, the longest way takes 55 minutes.
+    timeout-minutes: 75
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref }}
+          # The history says where a branch left main. Its files are fetched when git needs them.
+          fetch-depth: 0
+          filter: tree:0
+          persist-credentials: false
+
+      # A second run on a branch works with the newest main. The job below repeats the merge.
+      - name: Remember where the work starts and merge main
+        id: base
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          main="$(git rev-parse origin/main)"
+          if git -c user.name="agent task" -c user.email="agent@localhost" merge --no-edit "$main"; then
+            echo "main=${main}" >> "$GITHUB_OUTPUT"
+          else
+            git merge --abort
+            echo "::warning::The branch conflicts with main, so the work goes on without the newest main."
+          fi
+
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-tests
+          test-environment: "true"
+
+      - name: Install Claude Code and the linters that its hooks run
+        run: |
+          npm install --global @anthropic-ai/claude-code@2.1.358 bun@1.5.0 @ast-grep/cli@0.51.4 &
+          pipx install loq==0.2.0
+          wait $!
+          bun --version
+          ast-grep --version
+          loq --version
+
+      - name: Write down the task
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ inputs.issue }}
+          TASK: ${{ inputs.task }}
+          FIX_CHECKS: ${{ inputs.fix_checks }}
+          REF: ${{ inputs.ref }}
+          HEAD: ${{ steps.base.outputs.sha }}
+        run: |
+          mkdir "${RUNNER_TEMP}/agent-task"
+          if [ -n "$ISSUE" ]; then
+            gh api "repos/${GITHUB_REPOSITORY}/issues/${ISSUE}" --jq '"# \(.title)\n\n\(.body // "")"' > "${RUNNER_TEMP}/task.md"
+          fi
+          printf '\n%s\n' "$TASK" >> "${RUNNER_TEMP}/task.md"
+          if [ "$FIX_CHECKS" = "true" ]; then
+            if [ -z "$ISSUE$TASK" ]; then printf '# Fix the failing checks of %s\n' "$REF" >> "${RUNNER_TEMP}/task.md"; fi
+            run="$(gh run list --workflow checks.yml --commit "$HEAD" \
+              --status failure --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+            test -n "$run"
+            mkdir "${RUNNER_TEMP}/agent-task/checks"
+            # "Checks result" only repeats that another job failed.
+            gh run view "$run" --json jobs --jq '
+              .jobs[] | select(.conclusion == "failure" and .name != "Checks result") | "\(.databaseId) \(.name)"' |
+              while read -r job name; do
+                log="${RUNNER_TEMP}/agent-task/checks/${job}.log"
+                gh run view --job "$job" --log-failed < /dev/null | cut -f 3- |
+                  sed -E 's/^\S+Z //; s/\x1b\[[0-9;]*m//g' > "$log"
+                printf '\n# Failed: %s\n\nThe end of its log, all of it is in %s:\n\n' "$name" "$log"
+                tail -n 200 "$log"
+              done >> "${RUNNER_TEMP}/task.md"
+          fi
+          grep -q '[^[:space:]]' "${RUNNER_TEMP}/task.md"
+
+      - name: Write, review and fix
+        env:
+          # Claude Code sends its requests to OpenCode Go, not to Anthropic:
+          # https://opencode.ai/docs/console/harnesses/claude-code/
+          ANTHROPIC_BASE_URL: https://opencode.ai/inference/go/anthropic
+          ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENCODE_API_KEY }}
+          # Subagents and background work ask for these names, so they use the chosen model too.
+          ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ inputs.model }}
+          ANTHROPIC_DEFAULT_SONNET_MODEL: ${{ inputs.model }}
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: ${{ inputs.model }}
+          CLAUDE_CODE_SUBAGENT_MODEL: ${{ inputs.model }}
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+          # Both are for models that Claude Code doesn't know: always send the effort, and leave
+          # room for the reasoning, which counts as output.
+          CLAUDE_CODE_ALWAYS_ENABLE_EFFORT: "1"
+          CLAUDE_CODE_MAX_OUTPUT_TOKENS: "128000"
+          # A session ends with its answer and takes background commands with it, and a build
+          # of Flint can take longer than the default limit of a command.
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
+          BASH_DEFAULT_TIMEOUT_MS: "900000"
+          BASH_MAX_TIMEOUT_MS: "1800000"
+          MODEL: ${{ inputs.model }}
+          FIX_CHECKS: ${{ inputs.fix_checks }}
+          MAIN: ${{ steps.base.outputs.main }}
+          EFFORT: ${{ inputs.effort }}
+          REVIEW_EFFORT: ${{ inputs.review_effort }}
+        # The script of this workflow, not the one that an older branch in ref still has.
+        run: |
+          git fetch --quiet origin "$GITHUB_SHA"
+          git show "${GITHUB_SHA}:script/agent-task" > "${RUNNER_TEMP}/agent-task.sh"
+          bash "${RUNNER_TEMP}/agent-task.sh" "${RUNNER_TEMP}/task.md" "${RUNNER_TEMP}/agent-task"
+
+      - name: Upload the patch
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: agent-task-${{ inputs.label }}-${{ inputs.round }}
+          path: ${{ runner.temp }}/agent-task
+          retention-days: 3
+
+  publish:
+    name: Push it and wait for the checks
+    needs: work
+    if: ${{ !cancelled() && needs.work.outputs.base != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      pull-requests: write
+      # To start the checks.
+      actions: write
+    outputs:
+      branch: ${{ steps.push.outputs.branch }}
+      checks: ${{ steps.checks.outputs.result }}
+    steps:
+      - name: Check out where the work started
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.work.outputs.base }}
+          fetch-depth: 0
+          filter: tree:0
+
+      - name: Fetch the patch
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: agent-task-${{ inputs.label }}-${{ inputs.round }}
+          path: ${{ runner.temp }}/agent-task
+
+      - name: Push the change
+        id: push
+        env:
+          LABEL: ${{ inputs.label }}
+          REF: ${{ inputs.ref }}
+          MAIN: ${{ needs.work.outputs.main }}
+        run: |
+          patch="${RUNNER_TEMP}/agent-task/agent-task.patch"
+          if [ ! -s "$patch" ]; then
+            echo "::warning::The task changed nothing."
+            exit 0
+          fi
+          git config user.name "agent task"
+          git config user.email "agent@localhost"
+          # The patch was made on top of this merge.
+          if [ -n "$MAIN" ]; then git merge --no-edit "$MAIN"; fi
+          git am --3way "$patch"
+          branch="$REF"
+          if [ "$REF" = "main" ]; then branch="agent/${LABEL}-${GITHUB_RUN_ID}"; fi
+          git push origin "HEAD:refs/heads/${branch}"
+          echo "branch=${branch}" >> "$GITHUB_OUTPUT"
+
+      - name: Open a pull request
+        if: steps.push.outputs.branch != '' && inputs.ref == 'main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ inputs.issue }}
+          BRANCH: ${{ steps.push.outputs.branch }}
+        run: |
+          work="${RUNNER_TEMP}/agent-task"
+          {
+            if [ -n "$ISSUE" ]; then printf 'Closes #%s\n\n' "$ISSUE"; fi
+            printf 'Written by "Agent task": %s/%s/actions/runs/%s\n\nIts own review:\n\n' \
+              "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+            cat "${work}/review.md" 2> /dev/null || echo "It ended without one."
+            if [ -s "${work}/answers.md" ]; then
+              printf '\nWhat came of it:\n\n'
+              cat "${work}/answers.md"
+            fi
+          } > "${RUNNER_TEMP}/body.md"
+          gh pr create --base main --head "$BRANCH" \
+            --title "$(git log -1 --format=%s)" --body-file "${RUNNER_TEMP}/body.md"
+
+      # A push with the token of a workflow starts no checks, but this may start them:
+      # https://docs.github.com/en/actions/concepts/security/github_token
+      - name: Start the checks and wait for them
+        id: checks
+        if: steps.push.outputs.branch != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.push.outputs.branch }}
+        run: |
+          run="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/workflows/checks.yml/dispatches" \
+            -f "ref=${BRANCH}" -f 'inputs[only-changes]=true' --jq .workflow_run_id)"
+          echo "The checks: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${run}" | tee -a "$GITHUB_STEP_SUMMARY"
+          gh run watch "$run" --interval 20 > /dev/null
+          result="$(gh run view "$run" --json conclusion --jq .conclusion)"
+          echo "result=${result}" | tee -a "$GITHUB_OUTPUT"

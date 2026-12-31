@@ -121,6 +121,11 @@ class LocalCiTestsTest(unittest.TestCase):
         self.assertEqual(len(run("a", "b")), 3, "a commit changes no code")
         environment["PENDING_TRACES"] = "1"
         self.assertEqual(len(run("a", "b")), 4, "the output shows more now")
+        environment["MOST_BUILDS"] = "4"
+        self.assertEqual(len(run("a", "b")), 4, "an old result needs no build")
+        with self.assertRaises(AssertionError, msg="the builds of the stage are used up"):
+            run("d")
+        self.assertEqual(len((tools / "compiler.calls").read_text().splitlines()), 4)
 
 
 if __name__ == "__main__":
