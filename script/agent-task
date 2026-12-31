@@ -13,7 +13,7 @@
 # The files that conflict with main are named in the file conflicts, with the marks of git in the code.
 # CLIPPY_BUILD is a folder with a build for script/agent-clippy. Without it only the compiler checks the code.
 # WRITE_LIMIT, REVIEW_LIMIT and FIX_LIMIT are how many seconds a stage may take. What a stage has
-# written until then goes on to the next one. MOST_FIXES is how often the change goes back, and LAST_FIX
+# written until then goes on to the next one, after MORE_TIME more if tests are red. MOST_FIXES is how often the change goes back, and LAST_FIX
 # after how many seconds it doesn't any more.
 # Whoever gave out the task can write to it while it works: each file in <work folder>/inbox reaches
 # the session that writes after its current step.
@@ -28,6 +28,8 @@ task="$1"
 export AGENT_TASK_WORK="$2"
 model="${MODEL:-muse-ember-1.1}"
 review="${AGENT_TASK_WORK}/review.md"
+# What was red when a session ran its tests the last time, written by script/agent-test.
+red="${AGENT_TASK_WORK}/runs/red"
 answers="${AGENT_TASK_WORK}/answers.md"
 history="${AGENT_TASK_WORK}/history.md"
 inbox="${AGENT_TASK_WORK}/inbox"
@@ -115,13 +117,13 @@ message() {
 
 # say <prompt> <file that gets a line when the session has answered or is over> <stage> <seconds>
 say() {
-    local file end="$((SECONDS + $4))" called=0 answers=0 red="${AGENT_TASK_WORK}/runs/red"
+    local file end="$((SECONDS + $4))" called=0 answers=0
     message <<< "$1"
     while true; do
         if [ "$(wc -l < "$2")" -gt "$answers" ]; then
             answers=$((answers + 1))
-            # One ended with eight red tests, because an earlier stage had broken them. script/agent-test
-            # writes what is red. The last line of a session that is over is only a number.
+            # One ended with eight red tests, because an earlier stage had broken them. The last line of
+            # a session that is over is only a number.
             if [ "$3" = "review" ] || [ ! -s "$red" ] || [ "$answers" -gt 2 ] ||
                 ((SECONDS >= end - 120)) || [[ "$(tail -n 1 "$2")" != "{"* ]]; then return; fi
             echo "=== The session ended with red tests and goes on" >&2
@@ -194,6 +196,18 @@ ask() {
             return
         fi
         if [ "$status" = 124 ] || [ "$status" = 137 ]; then
+            # Four reviewers of a change that isn't finished cost more than the minutes that it lacks.
+            local more="${MORE_TIME:-600}"
+            if [ "$1" != "review" ] && [ -s "$red" ] && [ "$2" -gt "$more" ]; then
+                echo "=== The time is over with red tests and goes on once"
+                ask "$1" "$more" "Your time was over while tests were red. Go on where you stopped. This is the last time you get more, so take the simplest way that is right. Red were:
+
+$(cat "$red")
+
+What your stage was:
+$3"
+                return
+            fi
             echo "The time of this stage is over. What it wrote goes on."
             return
         fi
