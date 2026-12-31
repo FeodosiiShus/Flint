@@ -827,6 +827,10 @@ pub struct AgentsWindow {
     /// The width the user dragged the sidebar to, or `None` for the default.
     sidebar_width: Option<Pixels>,
     sidebar_hidden: bool,
+    /// Whether the list covers the session because the window is too narrow for both beside
+    /// each other. Never saved: `sidebar_hidden` says how the sidebar is left in a wide window.
+    sidebar_overlay_open: bool,
+    sidebar_width_at_last_frame: Pixels,
     sidebar_presence: SurfacePresence,
     /// Whether the hidden sidebar has a session that finished, failed or waits for the user.
     hidden_sidebar_wants_attention: bool,
@@ -1115,6 +1119,8 @@ impl AgentsWindow {
             title_row,
             sidebar_width: remembered_sidebar.width,
             sidebar_hidden: remembered_sidebar.hidden,
+            sidebar_overlay_open: false,
+            sidebar_width_at_last_frame: Pixels::MAX,
             sidebar_presence: SurfacePresence::new(),
             hidden_sidebar_wants_attention: false,
             traffic_light_y: None,
@@ -2874,7 +2880,7 @@ impl AgentsWindow {
     /// Hands the sidebar what it draws. It ignores a snapshot equal to its last one.
     fn sync_sidebar(&mut self, cx: &mut Context<Self>) {
         let snapshot = self.sidebar_snapshot(cx);
-        let wants_attention = self.sidebar_hidden
+        let wants_attention = !self.sidebar_shown_now(cx)
             && snapshot.sessions.iter().any(|session| {
                 self.active_session != Some(session.id)
                     && matches!(
@@ -2966,22 +2972,12 @@ impl AgentsWindow {
     }
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar_hidden = !self.sidebar_hidden;
-        if self.sidebar_hidden {
-            remember(SIDEBAR_HIDDEN_KEY.to_string(), "true".to_string(), cx);
-            if self.sidebar.focus_handle(cx).contains_focused(window, cx) {
-                window.focus(&self.focus_handle(cx), cx);
-            }
-        } else {
-            forget(SIDEBAR_HIDDEN_KEY.to_string(), cx);
-        }
-        self.sync_sidebar(cx);
-        cx.notify();
+        self.toggle_sidebar_for_width(window.viewport_size().width, window, cx);
     }
 
     fn toggle_history(&mut self, _: &ToggleHistory, window: &mut Window, cx: &mut Context<Self>) {
         let history_was_open = self.sidebar.read(cx).shows_history();
-        if self.sidebar_hidden {
+        if !self.sidebar_shown_at(window.viewport_size().width, cx) {
             self.toggle_sidebar(&ToggleSidebar, window, cx);
             if history_was_open {
                 self.sidebar
@@ -3013,7 +3009,7 @@ impl AgentsWindow {
             }
             self.toggle_history(&ToggleHistory, window, cx);
         }
-        if self.sidebar_hidden {
+        if !self.sidebar_shown_at(window.viewport_size().width, cx) {
             self.toggle_sidebar(&ToggleSidebar, window, cx);
         }
         self.sidebar
@@ -3026,39 +3022,11 @@ impl AgentsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sidebar_hidden {
+        if !self.sidebar_shown_at(window.viewport_size().width, cx) {
             self.toggle_sidebar(&ToggleSidebar, window, cx);
         }
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.focus_filter(window, cx));
-    }
-
-    /// The sidebar's width now: what the user chose, as long as the window has room for it.
-    fn fitted_sidebar_width(&self, window: &Window, cx: &App) -> Pixels {
-        let metrics = IslandMetrics::current(cx);
-        let room = window.viewport_size().width
-            - metrics.column_gap * 2.
-            - metrics.gap
-            - MIN_CONTENT_WIDTH;
-        self.sidebar_width
-            .unwrap_or(DEFAULT_SIDEBAR_WIDTH)
-            .min(MAX_SIDEBAR_WIDTH)
-            .min(room)
-            .max(MIN_SIDEBAR_WIDTH)
-    }
-
-    /// The width beside the sidebar.
-    fn content_width(&self, window: &Window, cx: &App) -> Pixels {
-        let metrics = IslandMetrics::current(cx);
-        let (left, beside_sidebar) = if self.sidebar_hidden {
-            (metrics.gap, px(0.))
-        } else {
-            (
-                metrics.column_gap,
-                self.fitted_sidebar_width(window, cx) + metrics.column_gap,
-            )
-        };
-        (window.viewport_size().width - left - metrics.gap - beside_sidebar).max(px(0.))
     }
 
     fn drag_sidebar_edge(
@@ -3215,6 +3183,9 @@ impl AgentsWindow {
     }
 
     fn visit_session(&mut self, id: Option<ThreadId>, window: &mut Window, cx: &mut Context<Self>) {
+        // Going to a session leads back to it, out from under the list that covers it in a
+        // narrow window. A preview stays under the list: it goes through `show_session`.
+        self.sidebar_overlay_open = false;
         if let Some(id) = id {
             if let Some(activity_id) = self.session(id).map(|session| session.activity_id) {
                 mark_visited(activity_id, cx);
@@ -4654,6 +4625,9 @@ impl AgentsWindow {
         }
         if self.active_session == Some(id) {
             if self.sidebar.focus_handle(cx).contains_focused(window, cx) {
+                // The keyboard stays in the list, but the session that takes this one's place
+                // is not hidden under it in a narrow window.
+                self.sidebar_overlay_open = false;
                 self.show_session(next, true, window, cx);
             } else {
                 self.activate_session(next, window, cx);
@@ -5852,7 +5826,7 @@ impl AgentsWindow {
                 session.view.update(cx, |view, cx| view.tick(cx));
             }
         }
-        if !self.sidebar_hidden {
+        if self.sidebar_shown_now(cx) {
             self.sidebar
                 .update(cx, |sidebar, cx| sidebar.refresh_timestamps(Utc::now(), cx));
         }
@@ -5895,7 +5869,10 @@ impl AgentsWindow {
             })
     }
 
-    fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if !self.sidebar_beside(window.viewport_size().width, cx) {
+            return self.render_sidebar_over(window, cx).into_any_element();
+        }
         let content =
             AnyView::from(self.sidebar.clone()).cached(StyleRefinement::default().size_full());
         let panel = self.sidebar_presence.present_side_panel(
@@ -5904,24 +5881,41 @@ impl AgentsWindow {
             content,
             cx,
         );
-        if self.sidebar_hidden {
-            // It fades out over the content, which has its room already.
-            let metrics = IslandMetrics::current(cx);
-            return div()
-                .absolute()
-                .top_0()
-                .bottom(metrics.gap)
-                .left(metrics.column_gap)
-                .child(panel);
-        }
         div()
             .debug_selector(|| "agents-window-sidebar".into())
             .relative()
             .flex_none()
-            .w(self.fitted_sidebar_width(window, cx))
+            .w(self.fitted_sidebar_width_at(window.viewport_size().width, cx))
             .h_full()
             .child(panel)
             .child(self.render_sidebar_resize_handle(cx))
+            .into_any_element()
+    }
+
+    /// The list over the session: while it fades out, and while the window is too narrow for
+    /// both beside each other. It takes the clicks it covers.
+    fn render_sidebar_over(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content =
+            AnyView::from(self.sidebar.clone()).cached(StyleRefinement::default().size_full());
+        let panel = self.sidebar_presence.present_side_panel(
+            "agents-sidebar",
+            PanelEdge::Left,
+            content,
+            cx,
+        );
+        let metrics = IslandMetrics::current(cx);
+        deferred(
+            div()
+                .debug_selector(|| "agents-window-sidebar".into())
+                .absolute()
+                .top_0()
+                .bottom(metrics.gap)
+                .left(metrics.gap)
+                .w(self.fitted_sidebar_width_at(window.viewport_size().width, cx))
+                .occlude()
+                .child(panel),
+        )
+        .with_priority(1)
     }
 
     /// Lies in the gap between the islands, so it takes no room from them.
@@ -6249,11 +6243,7 @@ impl Render for AgentsWindow {
             window,
         );
         let metrics = IslandMetrics::current(cx);
-        self.sidebar_presence.sync(
-            !self.sidebar_hidden,
-            SurfaceMotion::side_panel(PanelEdge::Left),
-            cx,
-        );
+        let beside_sidebar = self.sync_sidebar_showing(window.viewport_size().width, cx);
         let sidebar = self
             .sidebar_presence
             .is_mounted()
@@ -6325,10 +6315,10 @@ impl Render for AgentsWindow {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .pl(if self.sidebar_hidden {
-                        metrics.gap
-                    } else {
+                    .pl(if beside_sidebar {
                         metrics.column_gap
+                    } else {
+                        metrics.gap
                     })
                     .pr(metrics.gap)
                     .pb(metrics.gap)

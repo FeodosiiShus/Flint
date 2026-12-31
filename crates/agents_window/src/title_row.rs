@@ -28,8 +28,107 @@ fn named(name: &'static str, button: ActionGroupButton) -> gpui::Div {
 }
 
 impl AgentsWindow {
-    fn render_toggle_sidebar_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (name, icon, tooltip) = if self.sidebar_hidden {
+    /// Brings the sidebar's showing in line with the window's width, for the frame being drawn.
+    /// Returns whether it stands beside the session.
+    pub(super) fn sync_sidebar_showing(&mut self, width: Pixels, cx: &mut Context<Self>) -> bool {
+        let beside = self.sidebar_beside(width, cx);
+        if beside || width >= self.beside_width(cx) && self.sidebar_hidden {
+            // The window fits both beside each other: the list stands as it was left.
+            self.sidebar_overlay_open = false;
+        }
+        self.sidebar_width_at_last_frame = width;
+        self.sidebar_presence.sync(
+            beside || self.sidebar_overlay_open,
+            SurfaceMotion::side_panel(PanelEdge::Left),
+            cx,
+        );
+        beside
+    }
+
+    /// The narrowest window that holds the narrowest sidebar and the session beside each other.
+    fn beside_width(&self, cx: &App) -> Pixels {
+        let metrics = IslandMetrics::current(cx);
+        metrics.column_gap * 2. + metrics.gap + MIN_SIDEBAR_WIDTH + MIN_CONTENT_WIDTH
+    }
+
+    /// Whether the sidebar stands beside the session: turned on, and the window has room.
+    pub(super) fn sidebar_beside(&self, width: Pixels, cx: &App) -> bool {
+        !self.sidebar_hidden && width >= self.beside_width(cx)
+    }
+
+    /// Whether the list can be seen at this width: beside the session, or covering it in a
+    /// narrow window.
+    pub(super) fn sidebar_shown_at(&self, width: Pixels, cx: &App) -> bool {
+        self.sidebar_beside(width, cx) || self.sidebar_overlay_open
+    }
+
+    /// Whether the list can be seen at the width of the frame last drawn. For code that runs
+    /// between frames and has no window at hand.
+    pub(super) fn sidebar_shown_now(&self, cx: &App) -> bool {
+        self.sidebar_shown_at(self.sidebar_width_at_last_frame, cx)
+    }
+
+    /// The sidebar's width now: what the user chose, as long as the window has room for it.
+    pub(super) fn fitted_sidebar_width_at(&self, width: Pixels, cx: &App) -> Pixels {
+        let metrics = IslandMetrics::current(cx);
+        let room = width - metrics.column_gap * 2. - metrics.gap - MIN_CONTENT_WIDTH;
+        self.sidebar_width
+            .unwrap_or(DEFAULT_SIDEBAR_WIDTH)
+            .min(MAX_SIDEBAR_WIDTH)
+            .min(room)
+            .max(MIN_SIDEBAR_WIDTH)
+    }
+
+    pub(super) fn toggle_sidebar_for_width(
+        &mut self,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if width >= self.beside_width(cx) {
+            self.sidebar_hidden = !self.sidebar_hidden;
+            if self.sidebar_hidden {
+                remember(SIDEBAR_HIDDEN_KEY.to_string(), "true".to_string(), cx);
+                if self.sidebar.focus_handle(cx).contains_focused(window, cx) {
+                    window.focus(&self.focus_handle(cx), cx);
+                }
+            } else {
+                forget(SIDEBAR_HIDDEN_KEY.to_string(), cx);
+            }
+            self.sidebar_overlay_open = false;
+        } else {
+            self.sidebar_overlay_open = !self.sidebar_overlay_open;
+            if !self.sidebar_overlay_open
+                && self.sidebar.focus_handle(cx).contains_focused(window, cx)
+            {
+                window.focus(&self.focus_handle(cx), cx);
+            }
+        }
+        self.sync_sidebar(cx);
+        cx.notify();
+    }
+
+    /// The width beside the sidebar.
+    pub(super) fn content_width(&self, window: &Window, cx: &App) -> Pixels {
+        let metrics = IslandMetrics::current(cx);
+        let (left, beside_sidebar) = if !self.sidebar_beside(window.viewport_size().width, cx) {
+            (metrics.gap, px(0.))
+        } else {
+            (
+                metrics.column_gap,
+                self.fitted_sidebar_width_at(window.viewport_size().width, cx) + metrics.column_gap,
+            )
+        };
+        (window.viewport_size().width - left - metrics.gap - beside_sidebar).max(px(0.))
+    }
+
+    fn render_toggle_sidebar_button(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let hides = self.sidebar_beside(window.viewport_size().width, cx);
+        let (name, icon, tooltip) = if !hides {
             (
                 "show-agents-sidebar",
                 IconName::ThreadsSidebarLeftClosed,
@@ -42,7 +141,8 @@ impl AgentsWindow {
                 "Hide Sidebar",
             )
         };
-        let wants_attention = self.sidebar_hidden && self.hidden_sidebar_wants_attention;
+        let wants_attention = !self.sidebar_shown_at(window.viewport_size().width, cx)
+            && self.hidden_sidebar_wants_attention;
         div().debug_selector(move || name.into()).flex_none().child(
             sidebar_button(name, icon, cx)
                 .when(wants_attention, |this| {
@@ -78,8 +178,9 @@ impl AgentsWindow {
         let title = self.render_session_title(cx);
         let actions = self.render_session_actions(cx);
         let gap = IslandMetrics::current(cx).column_gap;
-        let sidebar_width =
-            (!self.sidebar_hidden).then(|| self.fitted_sidebar_width(window, cx) + gap * 2.);
+        let sidebar_width = self
+            .sidebar_beside(window.viewport_size().width, cx)
+            .then(|| self.fitted_sidebar_width_at(window.viewport_size().width, cx) + gap * 2.);
         h_flex()
             .debug_selector(|| "agents-title-row".into())
             .relative()
@@ -97,7 +198,7 @@ impl AgentsWindow {
                     .pr(gap * 2.)
                     .gap(ui::TITLE_ROW_BUTTON_GAP)
                     .when_some(sidebar_width, |this, width| this.w(width))
-                    .child(self.render_toggle_sidebar_button(cx))
+                    .child(self.render_toggle_sidebar_button(window, cx))
                     .child(Self::render_new_session_button(cx)),
             )
             .children(title.map(|title| {
