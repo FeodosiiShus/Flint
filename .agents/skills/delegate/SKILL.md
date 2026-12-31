@@ -37,7 +37,7 @@ gh run list --workflow agent-task.yml --limit 5 --json databaseId,displayTitle
 gh run watch <run id> --exit-status > /dev/null
 ```
 
-The run ends when its last issue does. It takes 10 to 40 minutes, and after 90 the script stops and saves what is there.
+The run ends when its last issue does. A small task takes 10 to 40 minutes. If the review rejects the change, the job fixes it and reviews it again by itself, up to eight reviews or four hours; then it stops and saves what is there.
 
 ## 2. Check
 
@@ -67,12 +67,13 @@ gh api -X POST repos/FeodosiiShus/Flint/actions/workflows/agent-task.yml/dispatc
 
 - Red checks: `-f 'inputs[fix_checks]=true'`. The job reads the failed log itself, so don't.
 - A finding of yours: `-f 'inputs[test_first]=false' -f 'inputs[task]=<what is wrong>'`.
-- A conflict with `main`, or two follow-ups that didn't help: give the branch to a new cloud session with Sonnet, as below.
+- `main` has moved on: merge it into the branch and push before you hand out the follow-up. Never ask the job to merge: its patch is made from the start of the branch and can't carry a merge.
+- A conflict with `main` that isn't a matter of a few lines, or two follow-ups that didn't help: give the branch to a new cloud session with Sonnet, as below.
 
 A red run of "Agent task" that changed something opened a draft all the same, with "Rejected:" in front of its title and the last review in its description. Don't finish it yourself:
 
 1. Check the findings against the code and hand those that are right to a second run on the branch of the draft: `-f 'inputs[ref]=<branch>' -f 'inputs[test_first]=false' -F 'inputs[task]=@<file with the findings>'`. If it is green, remove "Rejected:" from the title and go on as with any other draft.
-2. Only if the second run is rejected too, start a new cloud session with Sonnet: `create_session` with `model: sonnet`, the repository as `source_url` and the branch of the draft as `source_revision` and `outcome_branch`. It uses the limits of the user's Claude plan, the runs don't. The review of the second run is not in the description but in `review.md` of its artifact `agent-task-<label>`.
+2. Only if the second run is rejected too, start a new cloud session with Sonnet: `create_session` with `model: sonnet`, the repository as `source_url` and the branch of the draft as `source_revision` and `outcome_branch`. It uses the limits of the user's Claude plan, the runs don't. The review of the second run is not in the description but in `review.md` of its artifact `agent-task-<label>`; `reviews.md` there has all of them, with what the fixes made of each.
 
 Go on with handing out meanwhile. The prompt of the session has to say:
 

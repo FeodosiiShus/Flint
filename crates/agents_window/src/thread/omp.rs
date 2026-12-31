@@ -35,7 +35,7 @@ mod report;
 pub(crate) mod session_file;
 mod settled_subagents;
 pub(crate) mod subagent_transcript;
-pub(crate) use report::{CommandReport, command_report};
+pub(crate) use report::{CommandReport, command_report, refusal};
 #[cfg(test)]
 pub(crate) use report::{REPORT_COMMANDS, is_command_report};
 

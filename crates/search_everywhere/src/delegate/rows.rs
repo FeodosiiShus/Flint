@@ -26,7 +26,7 @@ const DIRECTORY_MIN_WIDTH: Pixels = px(80.);
 const FILE_LINE_HEIGHT: Pixels = px(20.);
 
 impl SearchEverywhereDelegate {
-    fn header_is_narrow(&self, window: &Window) -> bool {
+    pub(super) fn header_is_narrow(&self, window: &Window) -> bool {
         let viewport = window.viewport_size().width;
         let rem_size = window.rem_size();
         let guessed_narrow = match self.presentation {

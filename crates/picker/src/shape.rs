@@ -341,6 +341,10 @@ pub(crate) struct MinimumSize {
 pub struct SizeBounds {
     pub(crate) max_width: RelativeWidth,
     pub(crate) max_height: RelativeHeight,
+    /// The largest total height (`Search Everywhere`'s field, tabs, footer and results
+    /// together). A short window shrinks the results to this instead of running past
+    /// its lower edge.
+    pub(crate) max_total_height: Option<RelativeHeight>,
     pub(crate) min_results: MinimumSize,
     /// Minimum size of the preview pane. Along the split axis this only needs to
     /// be large enough to grab the divider and shrink it back.
@@ -354,6 +358,7 @@ impl Default for SizeBounds {
             // Modals are placed at 5 rems from the top we also do not want them to go
             // over the lower bar so clear another 5 rems there.
             max_height: (RelativeHeight::FULL - Rems(10.0)) * 0.95,
+            max_total_height: None,
             min_results: MinimumSize {
                 width: RelativeWidth::pixels(px(280.)),
                 height: RelativeHeight::pixels(px(320.)),
@@ -413,6 +418,25 @@ impl SizeBounds {
         height
             .max(self.min_height(layout, window))
             .min(self.max_height.as_pixels(window))
+    }
+
+    /// The room left for the results when the field, tabs and footer share a
+    /// total-height cap: the cap minus the chrome outside the results area.
+    /// The cap is a hard limit, so it can go below the results minimum — a
+    /// short window would otherwise push the whole picker past its lower edge.
+    /// Without a cap, the shape height.
+    pub(crate) fn results_room(
+        &self,
+        shape_height: Pixels,
+        chrome_height: Pixels,
+        window: &Window,
+    ) -> Pixels {
+        let Some(total) = self.max_total_height else {
+            return shape_height;
+        };
+        (total.as_pixels(window) - chrome_height)
+            .max(px(0.))
+            .min(shape_height)
     }
 
     /// Clamps the picker's width by moving its left edge back into bounds.
@@ -665,16 +689,6 @@ impl Shape {
     ) -> Pixels {
         let pos = self.clamped_position_and_size(layout, bounds, window);
         pos.bottom - pos.top
-    }
-
-    pub(crate) fn apply_height(
-        &self,
-        layout: Option<Layout>,
-        bounds: &SizeBounds,
-        div: Div,
-        window: &Window,
-    ) -> Div {
-        div.h(self.height(layout, bounds, window))
     }
 
     pub(crate) fn preview_width(

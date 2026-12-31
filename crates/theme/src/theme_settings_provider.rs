@@ -57,3 +57,10 @@ pub fn set_theme_settings_provider(provider: Box<dyn ThemeSettingsProvider>, cx:
 pub fn theme_settings(cx: &App) -> &dyn ThemeSettingsProvider {
     &*cx.global::<GlobalThemeSettingsProvider>().0
 }
+
+/// Returns the global [`ThemeSettingsProvider`], if one has been registered
+/// via [`set_theme_settings_provider`].
+pub fn try_theme_settings(cx: &App) -> Option<&dyn ThemeSettingsProvider> {
+    cx.try_global::<GlobalThemeSettingsProvider>()
+        .map(|provider| &*provider.0 as &dyn ThemeSettingsProvider)
+}

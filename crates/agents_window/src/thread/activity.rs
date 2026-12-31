@@ -1294,6 +1294,10 @@ impl AgentThread {
             return;
         }
         let Some(loading) = self.loading.take() else {
+            // The load was given up on while its replay was still coming in,
+            // which has ended now.
+            self.place_kept_marks();
+            cx.notify();
             return;
         };
         let was_reattaching = std::mem::replace(&mut self.reattaching, false);
@@ -1421,26 +1425,8 @@ impl AgentThread {
         }
         if was_reattaching {
             self.publish(cx);
+            self.place_kept_marks();
         }
         cx.notify();
-    }
-
-    fn return_to(&mut self, previous: PreviousSession, cx: &mut Context<Self>) {
-        self.session_id = previous.id;
-        self.title = previous.title;
-        self.title_source = previous.title_source;
-        self.options = previous.options;
-        self.picked_model = previous.picked_model;
-        self.cut_off_at = previous.cut_off_at;
-        self.options_have_changed = true;
-        self.pending_choices.clear();
-        self.restore_transcript(previous.transcript);
-        self.flush_streamed_text(cx);
-        self.queue.put_back(previous.queue);
-        self.opening_prompt = previous.opening_prompt;
-        self.session_is_new = previous.session_is_new;
-        self.cost = previous.cost;
-        self.credits = previous.credits;
-        cx.emit(ThreadEvent::TitleChanged);
     }
 }

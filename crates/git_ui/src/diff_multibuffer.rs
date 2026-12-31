@@ -4,6 +4,8 @@
 )]
 mod empty_state;
 pub(crate) mod hunk_controls;
+pub(crate) use no_text_changes::WholeFileStageAction;
+mod no_text_changes;
 mod retained;
 mod scroll_reset;
 mod sorting;
@@ -23,12 +25,15 @@ use editor::{
 };
 use futures::{FutureExt as _, StreamExt as _, stream};
 use futures_lite::future::yield_now;
-use git::{Amend, Commit, StageAll, UnstageAll, repository::RepoPath, status::FileStatus};
+use git::{
+    Amend, Commit, Restore, StageAll, StageAndNext, ToggleStaged, UnstageAll, UnstageAndNext,
+    repository::RepoPath, status::FileStatus,
+};
 use gpui::{
     App, AppContext as _, AsyncWindowContext, Entity, EventEmitter, FocusHandle, Focusable, Render,
     SharedString, Subscription, Task, WeakEntity,
 };
-use language::{Anchor, Buffer, BufferId, Capability, OffsetRangeExt};
+use language::{Buffer, BufferId, Capability};
 use multi_buffer::{MultiBuffer, PathKey};
 use project::{
     ConflictSet, Project, ProjectPath,
@@ -71,6 +76,7 @@ pub struct DiffMultibuffer {
     /// Files removed from the view whose edits are still undoable, in the
     /// order they left, so the most recent removal can be evicted last.
     retained_buffers: Vec<RetainedBuffer>,
+    project: Entity<Project>,
     workspace: WeakEntity<Workspace>,
     focus_handle: FocusHandle,
     pending_scroll: Option<PathKey>,
@@ -78,6 +84,9 @@ pub struct DiffMultibuffer {
     empty_label: SharedString,
     /// Changed files that couldn't be opened as text.
     not_shown: Vec<RepoPath>,
+    /// The fold or block carrying the reason for each file that has no lines
+    /// to show, by its display buffer, so a refresh can replace or remove it.
+    no_text_reasons: no_text_changes::ReasonsByBuffer,
     /// The task of the last refresh is still running when it asks for the last redraw.
     loaded: bool,
     _task: Task<Result<()>>,
@@ -175,6 +184,7 @@ impl DiffMultibuffer {
         });
 
         Self {
+            project,
             workspace: workspace.downgrade(),
             branch_diff,
             focus_handle,
@@ -186,6 +196,7 @@ impl DiffMultibuffer {
             auto_anchor: None,
             empty_label: empty_label.into(),
             not_shown: Vec::new(),
+            no_text_reasons: Default::default(),
             loaded: false,
             _task: task,
             _subscription: Subscription::join(
@@ -209,8 +220,9 @@ impl DiffMultibuffer {
 
     pub(crate) fn set_repo(&mut self, repo: Option<Entity<Repository>>, cx: &mut Context<Self>) {
         // Buffers retained from another repository must not be readmitted
-        // (or saved) in this one.
+        // (or saved) in this one, and neither must their reason rows.
         self.retained_buffers.clear();
+        self.no_text_reasons.clear();
         self.branch_diff.update(cx, |branch_diff, cx| {
             branch_diff.set_repo(repo, cx);
         });
@@ -334,7 +346,12 @@ impl DiffMultibuffer {
     }
 
     pub(crate) fn calculate_changed_lines(&self, cx: &App) -> (u32, u32) {
-        self.multibuffer.read(cx).snapshot(cx).total_changed_lines()
+        let (added, deleted) = self.multibuffer.read(cx).snapshot(cx).total_changed_lines();
+        let (no_text_added, no_text_deleted) = self.no_text_changed_lines_total(cx);
+        (
+            added.saturating_add(no_text_added),
+            deleted.saturating_add(no_text_deleted),
+        )
     }
 
     /// Returns a reference to the splittable editor.
@@ -392,6 +409,12 @@ impl DiffMultibuffer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A file shown whole behind a reason has no hunk for the toolbar to
+        // act on; its Stage/Unstage button stages or unstages the file.
+        if self.whole_file_stage_matches(stage, cx) && self.toggle_staged_file_at_cursor(window, cx)
+        {
+            return;
+        }
         let editor = self.editor.read(cx).rhs_editor().clone();
         let ranges = self.hunk_action_ranges(cx);
         // Route through the editor's delegated stage path, the same path taken
@@ -414,6 +437,11 @@ impl DiffMultibuffer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A file shown whole behind a reason has no hunk to restore; in
+        // Uncommitted Changes its Restore button restores the file to HEAD.
+        if self.restore_file_at_cursor(window, cx) {
+            return;
+        }
         let editor = self.editor.read(cx).rhs_editor().clone();
         let ranges = self.hunk_action_ranges(cx);
         editor.update(cx, |editor, cx| {
@@ -532,7 +560,7 @@ impl DiffMultibuffer {
             BufferSubscriptions {
                 _diff: diff.clone(),
                 display_buffer: display_buffer.clone(),
-                repo_path,
+                repo_path: repo_path.clone(),
                 path_key: path_key.clone(),
                 _diff_subscription: diff_subscription,
                 _conflict_set: conflict_set.clone(),
@@ -541,36 +569,28 @@ impl DiffMultibuffer {
         );
 
         let snapshot = display_buffer.read(cx).snapshot();
-        let diff_snapshot = diff.read(cx).snapshot(cx);
+        let buffer_id = snapshot.remote_id();
 
-        let excerpt_ranges = {
-            let diff_hunk_ranges = diff_snapshot
-                .hunks_intersecting_range(
-                    Anchor::min_max_range_for_buffer(snapshot.remote_id()),
-                    &snapshot,
-                )
-                .map(|diff_hunk| diff_hunk.buffer_range.to_point(&snapshot));
-            let conflict_ranges = conflict_set.as_ref().and_then(|conflict_set| {
-                let conflicts = conflict_set.read(cx).snapshot();
-                let conflicts = conflicts
-                    .conflicts
-                    .iter()
-                    .map(|conflict| conflict.range.to_point(&snapshot))
-                    .collect::<Vec<_>>();
-                (!conflicts.is_empty()).then_some(conflicts)
-            });
-
-            conflict_ranges.unwrap_or_else(|| diff_hunk_ranges.collect())
+        // A changed file can have no hunks to show, for example when only its
+        // line endings or its permissions changed, or when both sides were
+        // normalized to the same text. It still gets a row (the whole file,
+        // folded behind the reason) so that it can be seen, staged and
+        // restored in this view like every other changed file.
+        let registered = no_text_changes::RegisteredBuffer {
+            display_buffer: display_buffer.clone(),
+            main_buffer,
+            diff: diff.clone(),
+            conflict_set: conflict_set.clone(),
         };
-
-        let buffer_id = snapshot.text.remote_id();
+        let (excerpt_ranges, no_text_reason) =
+            no_text_changes::excerpt_ranges_and_reason(self, &registered, &repo_path, cx);
         let mut needs_fold = false;
 
         let (was_empty, is_excerpt_newly_added) = self.editor.update(cx, |editor, cx| {
             let was_empty = editor.rhs_editor().read(cx).buffer().read(cx).is_empty();
             let is_newly_added = editor.update_excerpts_for_path(
                 path_key.clone(),
-                display_buffer,
+                display_buffer.clone(),
                 excerpt_ranges,
                 multibuffer_context_lines(cx),
                 diff,
@@ -583,6 +603,7 @@ impl DiffMultibuffer {
             }
             (was_empty, is_newly_added)
         });
+        no_text_changes::apply_reason(self, &display_buffer, no_text_reason, window, cx);
 
         let new_conflict =
             is_excerpt_newly_added && path_key.sort_prefix == Some(CONFLICT_SORT_PREFIX);
@@ -594,7 +615,6 @@ impl DiffMultibuffer {
         {
             needs_fold = true;
         }
-
         if self.multibuffer.read(cx).is_empty()
             && self
                 .editor
@@ -609,6 +629,7 @@ impl DiffMultibuffer {
             });
         }
         if self.pending_scroll.as_ref() == Some(&path_key) {
+            self.pending_scroll.take();
             self.move_to_path(path_key, window, cx);
         }
 
@@ -791,6 +812,7 @@ impl DiffMultibuffer {
             // instead of being loaded as a new buffer with its own history.
             this.retained_buffers
                 .retain(|buffer| !this.buffer_subscriptions.contains_key(&buffer.repo_path));
+            this.prune_no_text_reasons(cx);
             this.pending_scroll.take();
             this.not_shown = not_shown;
             this.loaded = true;
@@ -898,60 +920,6 @@ impl DiffMultibuffer {
             })
         })
     }
-
-    #[cfg(any(test, feature = "test-support"))]
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    pub fn excerpt_paths(&self, cx: &App) -> Vec<std::sync::Arc<util::rel_path::RelPath>> {
-        let snapshot = self
-            .editor()
-            .read(cx)
-            .rhs_editor()
-            .read(cx)
-            .buffer()
-            .read(cx)
-            .snapshot(cx);
-        snapshot
-            .excerpts()
-            .map(|excerpt| {
-                snapshot
-                    .path_for_buffer(excerpt.context.start.buffer_id)
-                    .unwrap()
-                    .path
-                    .clone()
-            })
-            .collect()
-    }
-
-    /// Returns the real (worktree-relative) path of each excerpted buffer, in
-    /// the order the excerpts appear in the multibuffer. Unlike
-    /// [`Self::excerpt_paths`], this resolves the buffer's actual `File` rather
-    /// than the (possibly synthetic) `PathKey` path used for sorting.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn excerpt_file_paths(&self, cx: &App) -> Vec<String> {
-        let multibuffer = self
-            .editor()
-            .read(cx)
-            .rhs_editor()
-            .read(cx)
-            .buffer()
-            .clone();
-        let snapshot = multibuffer.read(cx).snapshot(cx);
-        let mut result = Vec::new();
-        let mut last_buffer_id = None;
-        for excerpt in snapshot.excerpts() {
-            let buffer_id = excerpt.context.start.buffer_id;
-            if last_buffer_id == Some(buffer_id) {
-                continue;
-            }
-            last_buffer_id = Some(buffer_id);
-            if let Some(buffer) = multibuffer.read(cx).buffer(buffer_id)
-                && let Some(file) = buffer.read(cx).file()
-            {
-                result.push(file.path().as_unix_str().to_string());
-            }
-        }
-        result
-    }
 }
 
 impl EventEmitter<EditorEvent> for DiffMultibuffer {}
@@ -995,6 +963,37 @@ impl Render for DiffMultibuffer {
             }))
             .on_action(cx.listener(|this, _: &Commit, window, cx| {
                 this.commit_in_shown_repository(ForceMode::Commit, window, cx);
+            }))
+            // A file without hunks has no hunk for the editor's Toggle Staged
+            // or Restore to act on; those actions stage or restore the whole
+            // file instead, from the view's own base. For a file with hunks
+            // they bubble to the editor, which stages the hunk at the cursor
+            // as before.
+            .capture_action(cx.listener(|this, _: &ToggleStaged, window, cx| {
+                if this.toggle_staged_file_at_cursor(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            // The toolbar's Stage and Unstage buttons dispatch these; on a
+            // row without hunks the editor would find nothing to stage, so
+            // take the whole file here, as Toggle Staged does. With hunks
+            // they bubble to the editor, which stages and moves on.
+            .capture_action(cx.listener(|this, _: &StageAndNext, window, cx| {
+                if this.whole_file_stage_matches(true, cx) {
+                    this.stage_or_unstage_selected_hunks(true, true, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &UnstageAndNext, window, cx| {
+                if this.whole_file_stage_matches(false, cx) {
+                    this.stage_or_unstage_selected_hunks(false, true, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Restore, window, cx| {
+                if this.restore_file_at_cursor(window, cx) {
+                    cx.stop_propagation();
+                }
             }))
             .on_action(cx.listener(|this, _: &Amend, window, cx| {
                 this.commit_in_shown_repository(ForceMode::Amend, window, cx);

@@ -87,7 +87,11 @@ use mentions::MentionDelivery;
 use message_queue::{MessageQueue, NamedImage, UserMessage};
 #[cfg(test)]
 use options::with_provider_groups;
-use options::{legacy_models, thread_options};
+use options::{
+    YOLO, access_option, asking_value, is_called, legacy_models, offer_yolo, offers_yolo,
+    permission_mode_option, thread_options,
+};
+pub(crate) use options::{default_modes, preferred_mode_choice};
 use printed_text::PrintedText;
 pub(crate) use printed_text::printed;
 use sessions::{AgentFeatures, PastSession};
@@ -475,7 +479,7 @@ impl ToolEntry {
 
     /// Whether `text` is not output but tells the model that the user turned the tool down.
     fn note_refusal(&mut self, text: &str) -> bool {
-        let refusal = claude::refusal(text).or_else(|| omp_refusal(text));
+        let refusal = claude::refusal(text).or_else(|| omp::refusal(text));
         self.failure = self.failure.or(refusal);
         refusal.is_some()
     }
@@ -589,13 +593,6 @@ impl ToolEntry {
             self.title = format!("Edit {}", names.join(", ")).into();
         }
     }
-}
-
-fn omp_refusal(text: &str) -> Option<ToolFailure> {
-    let rest = text
-        .trim_start()
-        .strip_prefix("Tool call rejected by user")?;
-    (rest.is_empty() || rest.starts_with(" (")).then_some(ToolFailure::Denied)
 }
 
 const NAMELESS_EDIT_TITLES: [&str; 2] = ["Edit files", "Editing files"];
@@ -1573,6 +1570,12 @@ pub(in crate::thread) struct TranscriptState {
     reported_message: Option<(usize, Option<String>)>,
     turn_credits: Option<f64>,
     kiro: Option<kiro::KiroSessionSnapshot>,
+    /// What the kept end of this session knows, kept until it arrived: it
+    /// belongs to this session alone, and goes back with it when a switch
+    /// fails.
+    kept_refusals: Vec<(SharedString, ToolFailure)>,
+    kept_marks: Vec<ThreadEntry>,
+    stored_tail: Option<Rc<[ThreadEntry]>>,
 }
 
 /// A message on its way into the running turn, which shows already.
@@ -1644,6 +1647,11 @@ pub struct AgentThread {
     /// The end of the stored conversation, which shows in the place of the entries until the
     /// agent has replayed them.
     stored_tail: Option<Rc<[ThreadEntry]>>,
+    /// What the kept end knows, kept when a replay in several parts takes its
+    /// place early: the refusals until their tools arrive, the notices and
+    /// numbers until the load ends.
+    kept_refusals: Vec<(SharedString, ToolFailure)>,
+    kept_marks: Vec<ThreadEntry>,
     /// The model the stored session ran, to show until the agent tells its options.
     stored_model: Option<ThreadOption>,
     waking_options: Option<Vec<ThreadOption>>,
@@ -1915,6 +1923,8 @@ impl AgentThread {
             status: ThreadStatus::Starting,
             entries: Transcript::default(),
             stored_tail: None,
+            kept_refusals: Vec::new(),
+            kept_marks: Vec::new(),
             stored_model: None,
             waking_options: None,
             plan: Vec::new(),
@@ -2312,6 +2322,7 @@ impl AgentThread {
     }
 
     fn push_user_message(&mut self, message: &UserMessage) {
+        self.forget_kept_tail();
         self.push_user_entry(message.text.clone());
         let index = self.entries.len().saturating_sub(1);
         self.entries
@@ -3379,6 +3390,7 @@ impl AgentThread {
         if self.stored_tail.is_some() && self.loading.is_none() && !self.entries.is_empty() {
             self.replace_stored_tail();
         }
+        self.apply_kept_refusals();
         if self.stored_tail.is_none() {
             for event in self.entries.take_events() {
                 cx.emit(event);
@@ -3413,6 +3425,8 @@ impl AgentThread {
 
     /// Shows the end of the stored conversation until the agent has loaded all of it.
     pub(crate) fn show_until_loaded(&mut self, tail: TranscriptTail, cx: &mut Context<Self>) {
+        // What an earlier kept end knew must not reach this conversation.
+        self.forget_kept_tail_for_new_session();
         if !tail.is_empty() {
             let entries = tail.into_entries(self.language_registry.clone(), cx);
             self.stored_tail = Some(entries.into());
@@ -4391,126 +4405,6 @@ fn filesystem_path(path: PathBuf) -> PathBuf {
         return path;
     };
     file_path
-}
-
-fn permission_mode_option(options: &[ThreadOption]) -> Option<&ThreadOption> {
-    options
-        .iter()
-        .find(|option| {
-            option.category == OptionCategory::Mode && option.source == OptionSource::ConfigOption
-        })
-        .or_else(|| {
-            options
-                .iter()
-                .find(|option| option.category == OptionCategory::Mode)
-        })
-}
-
-fn access_option(harness: Harness, options: &[ThreadOption]) -> Option<&ThreadOption> {
-    match harness {
-        Harness::ClaudeCode | Harness::Codex => permission_mode_option(options),
-        Harness::KiroCli => options
-            .iter()
-            .find(|option| option.id == kiro::AUTOPILOT_OPTION),
-        Harness::Omp => options.iter().find(|option| offers_yolo(option)),
-    }
-}
-
-/// The modes a new session is put into, the first the agent offers.
-pub(crate) fn default_modes(harness: Harness) -> &'static [&'static str] {
-    match harness {
-        Harness::ClaudeCode => &["bypassPermissions", "auto", "acceptEdits"],
-        Harness::Codex => &["agent-full-access", "agent", "workspace-write"],
-        Harness::KiroCli | Harness::Omp => &[YOLO],
-    }
-}
-
-/// The choice Flint adds for an agent that has no mode without questions while it runs: Flint
-/// answers yes to all of them.
-const YOLO: &str = "yolo";
-
-/// The value of the option with the [`YOLO`] choice under which the agent does the ordinary work
-/// by itself and asks about the rest. The agent runs under it in either case.
-fn asking_value(harness: Harness) -> Option<&'static str> {
-    match harness {
-        Harness::KiroCli => Some("on"),
-        Harness::Omp => Some("default"),
-        Harness::ClaudeCode | Harness::Codex => None,
-    }
-}
-
-/// Whether `asked` is the name of a model or whole words of it: `opus` is `claude-opus-5-6`, `op`
-/// is not.
-fn is_called(name: &str, asked: &str) -> bool {
-    let (name, asked) = (name.to_lowercase(), asked.to_lowercase());
-    let is_in_word = |next: Option<char>| next.is_some_and(char::is_alphanumeric);
-    !asked.is_empty()
-        && name.match_indices(&asked).any(|(start, found)| {
-            !is_in_word(name[..start].chars().next_back())
-                && !is_in_word(name[start + found.len()..].chars().next())
-        })
-}
-
-fn offers_yolo(option: &ThreadOption) -> bool {
-    option.choices.iter().any(|choice| choice.value == YOLO)
-}
-
-/// Names what the agent does under `asking_value`, and adds [`YOLO`] beside it.
-fn offer_yolo(
-    option: &mut ThreadOption,
-    asking_value: &str,
-    name: &'static str,
-    description: &'static str,
-) {
-    let mut group = None;
-    for choice in &mut option.choices {
-        if choice.value == asking_value {
-            choice.name = name.into();
-            choice.description = Some(description.into());
-            group = Some(choice.group.clone());
-        }
-    }
-    if let Some(group) = group
-        && !offers_yolo(option)
-    {
-        option.choices.push(OptionChoice {
-            value: YOLO.into(),
-            name: "YOLO".into(),
-            description: Some("Auto-approve all tools".into()),
-            group,
-        });
-    }
-}
-
-/// `replaced` are the modes the choice is made in place of.
-pub(crate) fn preferred_mode_choice(
-    option: &ThreadOption,
-    candidates: &[&str],
-    replaced: &[&str],
-) -> Option<SharedString> {
-    let matches = |choice: &OptionChoice, candidate: &str| {
-        choice.value.as_ref().eq_ignore_ascii_case(candidate)
-            || choice.name.as_ref().eq_ignore_ascii_case(candidate)
-    };
-    let current_is_replaced = replaced
-        .iter()
-        .copied()
-        .any(|value| option.current.eq_ignore_ascii_case(value))
-        || option
-            .choices
-            .iter()
-            .find(|choice| choice.value == option.current || choice.name == option.current)
-            .is_some_and(|choice| replaced.iter().copied().any(|value| matches(choice, value)));
-    if !current_is_replaced {
-        return None;
-    }
-    candidates.iter().copied().find_map(|candidate| {
-        option
-            .choices
-            .iter()
-            .find(|choice| matches(choice, candidate))
-            .map(|choice| choice.value.clone())
-    })
 }
 
 /// Whether the call is a command for the background. A subagent there has a row of its own.

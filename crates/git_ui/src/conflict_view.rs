@@ -294,8 +294,11 @@ fn update_conflict_highlighting(
     let ours_background = |cx: &App| cx.theme().colors().version_control_conflict_marker_ours;
     let theirs_background = |cx: &App| cx.theme().colors().version_control_conflict_marker_theirs;
 
+    // The colored blocks stay in the text: in the gutter they would lie behind
+    // the line numbers and the blame column, whose colors are not chosen for
+    // these saturated backgrounds.
     let options = RowHighlightOptions {
-        include_gutter: true,
+        include_gutter: false,
         ..Default::default()
     };
 
@@ -471,5 +474,182 @@ mod label_tests {
             label.ends_with('…') && label.chars().count() <= 33,
             "{label}"
         );
+    }
+}
+
+#[cfg(test)]
+mod conflict_highlight_tests {
+    use super::*;
+    use git::status::{FileStatus, UnmergedStatus, UnmergedStatusCode};
+    use gpui::TestAppContext;
+    use project::{FakeFs, Project};
+    use serde_json::json;
+    use settings::SettingsStore;
+    use theme::LoadThemes;
+    use util::path;
+
+    const CONFLICT_TEXT: &str = "\
+before
+<<<<<<< HEAD
+ours line
+||||||| base
+base line
+=======
+theirs line
+>>>>>>> feature
+after
+";
+
+    fn init_test(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(LoadThemes::JustBase, cx);
+            editor::init(cx);
+            crate::init(cx);
+        });
+    }
+
+    async fn assert_conflict_stays_out_of_the_gutter(
+        cx: &mut TestAppContext,
+        text: &str,
+        expected_lines: &[(&str, bool)],
+        expected_gutter_len: usize,
+    ) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/project"),
+            json!({ ".git": {}, "conflict.txt": text }),
+        )
+        .await;
+        fs.set_status_for_repo(
+            path!("/project/.git").as_ref(),
+            &[(
+                "conflict.txt",
+                FileStatus::Unmerged(UnmergedStatus {
+                    first_head: UnmergedStatusCode::Updated,
+                    second_head: UnmergedStatusCode::Updated,
+                }),
+            )],
+        );
+
+        let project = Project::test(fs.clone(), [path!("/project").as_ref()], cx).await;
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(path!("/project/conflict.txt"), cx)
+            })
+            .await
+            .unwrap();
+
+        let cx = cx.add_empty_window();
+        let editor = cx.new_window_entity(|window, cx| {
+            Editor::for_buffer(buffer, Some(project.clone()), window, cx)
+        });
+        cx.run_until_parked();
+
+        let (ours, theirs, editor_background) = cx.read(|cx| {
+            let colors = cx.theme().colors();
+            (
+                colors.version_control_conflict_marker_ours,
+                colors.version_control_conflict_marker_theirs,
+                colors.editor_background,
+            )
+        });
+        assert_ne!(ours, theirs);
+
+        let (rows, lines, gutter) = cx.update_window_entity(&editor, |editor, window, cx| {
+            let display_snapshot = editor.display_snapshot(cx);
+            let rows = editor.highlighted_display_rows(window, cx);
+            let lines = rows
+                .keys()
+                .map(|row| (*row, display_snapshot.line(*row)))
+                .collect::<Vec<_>>();
+            let gutter = editor.gutter_highlights_in_range(
+                editor::Anchor::Min..editor::Anchor::Max,
+                &display_snapshot,
+                cx,
+            );
+            (rows, lines, gutter)
+        });
+
+        let expected_rows: Vec<(&str, gpui::Hsla)> = expected_lines
+            .iter()
+            .map(|(line, is_ours)| (*line, if *is_ours { ours } else { theirs }))
+            .collect();
+
+        assert_eq!(
+            lines
+                .iter()
+                .map(|(_, line)| line.as_str())
+                .collect::<Vec<_>>(),
+            expected_rows
+                .iter()
+                .map(|(line, _)| *line)
+                .collect::<Vec<_>>(),
+            "highlighted rows should be exactly the conflict rows"
+        );
+        for ((row, line), (_, expected_color)) in lines.iter().zip(expected_rows.iter()) {
+            let highlight = rows.get(row).expect("highlighted row");
+            assert_eq!(
+                highlight.background.as_solid(),
+                Some(*expected_color),
+                "background of {line:?} should stay in the text"
+            );
+            assert!(
+                !highlight.include_gutter,
+                "{line:?} must stay out of the gutter; the colored block \
+                 would lie behind the line numbers and the blame column"
+            );
+        }
+
+        assert_eq!(
+            gutter.len(),
+            expected_gutter_len,
+            "the conflict should mask the gutter with its background strip"
+        );
+        for (range, color) in &gutter {
+            assert_eq!(
+                *color, editor_background,
+                "gutter highlight {range:?} must keep the normal gutter \
+                 background, not a conflict color"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn conflict_blocks_stay_out_of_the_gutter(cx: &mut TestAppContext) {
+        let cases: &[(&str, &[(&str, bool)], usize)] = &[
+            (
+                CONFLICT_TEXT,
+                &[
+                    ("<<<<<<< HEAD", true),
+                    ("ours line", true),
+                    ("||||||| base", false),
+                    ("base line", false),
+                    ("=======", false),
+                    ("theirs line", false),
+                    (">>>>>>> feature", false),
+                ],
+                1,
+            ),
+            (
+                "before\n<<<<<<< HEAD\nours line\n=======\ntheirs line\n>>>>>>> feature\nafter\n",
+                &[
+                    ("<<<<<<< HEAD", true),
+                    ("ours line", true),
+                    ("=======", false),
+                    ("theirs line", false),
+                    (">>>>>>> feature", false),
+                ],
+                1,
+            ),
+        ];
+
+        for &(text, expected_lines, expected_gutter_len) in cases {
+            assert_conflict_stays_out_of_the_gutter(cx, text, expected_lines, expected_gutter_len)
+                .await;
+        }
     }
 }

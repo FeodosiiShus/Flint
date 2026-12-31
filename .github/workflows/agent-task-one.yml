@@ -50,7 +50,8 @@ jobs:
       actions: read
     # The machine that saves the build restored below.
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 120
+    # The script stops after four hours; the rest is for setting up and for saving the work.
+    timeout-minutes: 270
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
