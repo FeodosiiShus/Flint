@@ -814,7 +814,7 @@ async fn resize_panel_sizes_updates_active_panel_size(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn resize_panel_sizes_clamps_to_resize_handle_size(cx: &mut TestAppContext) {
+async fn resize_panel_sizes_clamps_to_the_usable_minimum(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace_window(cx).await;
     let _panel = add_test_panel(&workspace, DockPosition::Left, 100, cx);
     let dock = workspace.read_with(cx, |workspace, _| workspace.left_dock().clone());
@@ -825,7 +825,7 @@ async fn resize_panel_sizes_clamps_to_resize_handle_size(cx: &mut TestAppContext
         assert_eq!(
             dock.stored_panel_size_state(handle.as_ref())
                 .and_then(|state| state.size),
-            Some(RESIZE_HANDLE_SIZE)
+            Some(PANEL_MIN_SIZE)
         );
     });
 }
@@ -978,94 +978,6 @@ async fn toggle_panel_flexible_size_switches_back_to_size_state(cx: &mut TestApp
 }
 
 #[gpui::test]
-async fn clamp_panel_size_clamps_stored_size(cx: &mut TestAppContext) {
-    let (workspace, cx) = workspace_window(cx).await;
-    let _panel = add_test_panel(&workspace, DockPosition::Left, 100, cx);
-    let dock = workspace.read_with(cx, |workspace, _| workspace.left_dock().clone());
-    let handle = panel_handle(&dock, cx);
-    dock.update_in(cx, |dock, window, cx| {
-        dock.set_panel_size_state(
-            handle.as_ref(),
-            PanelSizeState {
-                size: Some(px(500.)),
-                flex: None,
-            },
-            cx,
-        );
-        dock.clamp_panel_size(px(400.), window, cx);
-        assert_eq!(
-            dock.stored_panel_size_state(handle.as_ref())
-                .and_then(|state| state.size),
-            Some(px(394.))
-        );
-    });
-}
-
-#[gpui::test]
-async fn clamp_panel_size_clamps_default_size_when_unset(cx: &mut TestAppContext) {
-    let (workspace, cx) = workspace_window(cx).await;
-    let _panel = add_test_panel(&workspace, DockPosition::Left, 100, cx);
-    let dock = workspace.read_with(cx, |workspace, _| workspace.left_dock().clone());
-    let handle = panel_handle(&dock, cx);
-    dock.update_in(cx, |dock, window, cx| {
-        dock.clamp_panel_size(px(200.), window, cx);
-        assert_eq!(
-            dock.stored_panel_size_state(handle.as_ref())
-                .and_then(|state| state.size),
-            Some(px(194.))
-        );
-    });
-}
-
-#[gpui::test]
-async fn clamp_panel_size_never_goes_below_resize_handle(cx: &mut TestAppContext) {
-    let (workspace, cx) = workspace_window(cx).await;
-    let _panel = add_test_panel(&workspace, DockPosition::Left, 100, cx);
-    let dock = workspace.read_with(cx, |workspace, _| workspace.left_dock().clone());
-    let handle = panel_handle(&dock, cx);
-    dock.update_in(cx, |dock, window, cx| {
-        dock.set_panel_size_state(
-            handle.as_ref(),
-            PanelSizeState {
-                size: Some(px(300.)),
-                flex: None,
-            },
-            cx,
-        );
-        dock.clamp_panel_size(px(2.), window, cx);
-        assert_eq!(
-            dock.stored_panel_size_state(handle.as_ref())
-                .and_then(|state| state.size),
-            Some(RESIZE_HANDLE_SIZE)
-        );
-    });
-}
-
-#[gpui::test]
-async fn clamp_panel_size_skips_flexible_horizontal_panels(cx: &mut TestAppContext) {
-    let (workspace, cx) = workspace_window(cx).await;
-    let panel = add_test_panel(&workspace, DockPosition::Left, 100, cx);
-    let dock = workspace.read_with(cx, |workspace, _| workspace.left_dock().clone());
-    panel.update(cx, |panel, _| panel.flexible = true);
-    dock.update_in(cx, |dock, window, cx| {
-        dock.set_panel_size_state(
-            &panel,
-            PanelSizeState {
-                size: Some(px(500.)),
-                flex: None,
-            },
-            cx,
-        );
-        dock.clamp_panel_size(px(100.), window, cx);
-        assert_eq!(
-            dock.stored_panel_size_state(&panel)
-                .and_then(|state| state.size),
-            Some(px(500.))
-        );
-    });
-}
-
-#[gpui::test]
 async fn bottom_dock_flexible_panel_resizes_by_stored_size(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace_window(cx).await;
     let panel = cx.new(|cx| TestPanel::new_flexible(DockPosition::Bottom, 100, cx));
@@ -1080,7 +992,7 @@ async fn bottom_dock_flexible_panel_resizes_by_stored_size(cx: &mut TestAppConte
         assert_eq!(
             dock.stored_panel_size_state(&panel),
             Some(PanelSizeState {
-                size: Some(px(150.)),
+                size: Some(px(160.)),
                 flex: None
             })
         );

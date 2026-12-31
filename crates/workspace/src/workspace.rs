@@ -62,7 +62,10 @@ use client::{
     proto::{self, ErrorCode, PanelId, PeerId},
 };
 use collections::{HashMap, HashSet, TypeIdHashMap, hash_map};
-use dock::{Dock, DockPosition, PanelHandle, RESIZE_HANDLE_SIZE};
+use dock::{
+    Dock, DockPosition, EDITOR_MIN_SIZE, PANEL_MIN_SIZE, PanelHandle, RESIZE_HANDLE_SIZE,
+    panel_minimum_size,
+};
 use futures::{
     Future, FutureExt, StreamExt,
     channel::{
@@ -7773,6 +7776,60 @@ impl Workspace {
             )
     }
 
+    /// The width a side may take beside the other side and the editor in a window too narrow
+    /// for all of them: the editor keeps its minimum, and the side keeps at least its usable
+    /// minimum. Drawing only — the chosen width is stored untouched.
+    fn side_dock_max_width(&self, position: DockPosition, window: &Window, cx: &App) -> Pixels {
+        let metrics = ui::IslandMetrics::current(cx);
+        let editor_minimum = px(crate::pane_group::HORIZONTAL_MIN_SIZE).max(EDITOR_MIN_SIZE);
+        let (other_dock, own_minimum_panel) = match position {
+            DockPosition::Left => (&self.right_dock, self.left_dock.read(cx).visible_panel()),
+            DockPosition::Right => (&self.left_dock, self.right_dock.read(cx).visible_panel()),
+            DockPosition::Bottom => return window.viewport_size().width,
+        };
+        // The right side's island sits behind a gap inside its container, so the container
+        // floor is the usable minimum plus that gap; the left side lies on the frame.
+        let container_floor = |minimum: Pixels, side: DockPosition| {
+            minimum
+                + if side == DockPosition::Right {
+                    metrics.gap
+                } else {
+                    Pixels::ZERO
+                }
+        };
+        let own_minimum = container_floor(
+            own_minimum_panel
+                .as_ref()
+                .map(|panel| panel_minimum_size(panel.as_ref(), window, cx))
+                .unwrap_or(PANEL_MIN_SIZE),
+            position,
+        );
+        let other_position = match position {
+            DockPosition::Left => DockPosition::Right,
+            DockPosition::Right => DockPosition::Left,
+            DockPosition::Bottom => DockPosition::Bottom,
+        };
+        let other_panel_minimum = if other_dock.read(cx).is_open() {
+            container_floor(
+                other_dock
+                    .read(cx)
+                    .visible_panel()
+                    .map(|panel| panel_minimum_size(panel.as_ref(), window, cx))
+                    .unwrap_or(PANEL_MIN_SIZE),
+                other_position,
+            )
+        } else {
+            Pixels::ZERO
+        };
+        let other_width = other_dock
+            .read(cx)
+            .stored_active_panel_size(window, cx)
+            .unwrap_or(Pixels::ZERO);
+        let drawn_other = other_panel_minimum.max(other_width.min(window.viewport_size().width));
+        (window.viewport_size().width - editor_minimum - drawn_other - metrics.gap * 3.)
+            .max(own_minimum)
+    }
+
     fn render_dock(
         &self,
         position: DockPosition,
@@ -7830,6 +7887,9 @@ impl Workspace {
         // Apply sizing only when the dock is open. When closed the dock is still
         // included in the element tree so its focus handle remains mounted — without
         // this, toggle_panel_focus cannot focus the panel when the dock is closed.
+        if dock_is_open {
+            dock.update(cx, |dock, cx| dock.correct_tiny_panel_sizes(window, cx));
+        }
         let dock = dock.read(cx);
         if let Some(panel) = dock.visible_panel() {
             let size_state = dock.stored_panel_size_state(panel.as_ref());
@@ -7855,20 +7915,43 @@ impl Workspace {
                         .unwrap_or_else(|| panel.default_size(window, cx));
                     container = container.w(size);
                     // Allow the fixed-width dock to shrink when there isn't
-                    // enough space (e.g. when the sidebar is open). The
-                    // stored size is preserved so the dock expands back
-                    // when space becomes available.
+                    // enough space (e.g. when the sidebar is open), but not below
+                    // its usable width, and only so far that the editor keeps its
+                    // minimum beside the other side. The stored size is preserved
+                    // so the dock expands back when space becomes available.
+                    let metrics = ui::IslandMetrics::current(cx);
+                    let minimum = panel_minimum_size(panel.as_ref(), window, cx)
+                        + if position == DockPosition::Right {
+                            metrics.gap
+                        } else {
+                            Pixels::ZERO
+                        };
+                    container = container
+                        .w(size.min(self.side_dock_max_width(position, window, cx)))
+                        .min_w(minimum);
                     let style = container.style();
                     style.flex_shrink = Some(1.0);
+                    style.max_size.width =
+                        Some(self.side_dock_max_width(position, window, cx).into());
                 }
                 if let Some(min) = min_size {
-                    container = container.min_w(min);
+                    container = container.min_w(min.max(PANEL_MIN_SIZE));
                 }
             } else {
                 let size = size_state
                     .and_then(|state| state.size)
                     .unwrap_or_else(|| panel.default_size(window, cx));
                 container = container.h(size);
+                // Like the sides, the bottom side may shrink when drawing. The editor keeps
+                // its minimum height; the stored size is preserved, so the bottom side
+                // expands back when the window grows again.
+                let gap = ui::IslandMetrics::current(cx).gap;
+                let window_height = window.viewport_size().height;
+                let available = (window_height - gap - EDITOR_MIN_SIZE).max(PANEL_MIN_SIZE);
+                let shrink_to = available - gap;
+                let style = container.style();
+                style.flex_shrink = Some(1.0);
+                style.max_size.height = Some(shrink_to.into());
             }
         }
 
@@ -8138,17 +8221,12 @@ impl Workspace {
     }
 
     fn resize_left_dock(&mut self, new_size: Pixels, window: &mut Window, cx: &mut App) {
-        let workspace_width = self.bounds.size.width;
-        let mut size = new_size.min(workspace_width - RESIZE_HANDLE_SIZE);
-
-        self.right_dock.read_with(cx, |right_dock, cx| {
-            let right_dock_size = right_dock
-                .stored_active_panel_size(window, cx)
-                .unwrap_or(Pixels::ZERO);
-            if right_dock_size + size > workspace_width {
-                size = workspace_width - right_dock_size
-            }
-        });
+        let minimum = self
+            .left_dock
+            .read(cx)
+            .active_panel_minimum_size(window, cx);
+        let maximum = self.side_dock_max_width(DockPosition::Left, window, cx);
+        let size = new_size.min(maximum).max(minimum);
 
         let flex_grow = self.dock_flex_for_size(DockPosition::Left, size, window, cx);
         self.left_dock.update(cx, |left_dock, cx| {
@@ -8157,16 +8235,12 @@ impl Workspace {
     }
 
     fn resize_right_dock(&mut self, new_size: Pixels, window: &mut Window, cx: &mut App) {
-        let workspace_width = self.bounds.size.width;
-        let mut size = new_size.min(workspace_width - RESIZE_HANDLE_SIZE);
-        self.left_dock.read_with(cx, |left_dock, cx| {
-            let left_dock_size = left_dock
-                .stored_active_panel_size(window, cx)
-                .unwrap_or(Pixels::ZERO);
-            if left_dock_size + size > workspace_width {
-                size = workspace_width - left_dock_size
-            }
-        });
+        let minimum = self
+            .right_dock
+            .read(cx)
+            .active_panel_minimum_size(window, cx);
+        let maximum = self.side_dock_max_width(DockPosition::Right, window, cx);
+        let size = new_size.min(maximum).max(minimum);
         let flex_grow = self.dock_flex_for_size(DockPosition::Right, size, window, cx);
         self.right_dock.update(cx, |right_dock, cx| {
             right_dock.resize_panel_sizes(Some(size), flex_grow, window, cx);
@@ -8174,7 +8248,16 @@ impl Workspace {
     }
 
     fn resize_bottom_dock(&mut self, new_size: Pixels, window: &mut Window, cx: &mut App) {
-        let size = new_size.min(self.bounds.bottom() - RESIZE_HANDLE_SIZE - self.bounds.top());
+        let workspace_height = window.viewport_size().height;
+        let gap = ui::IslandMetrics::current(cx).gap;
+        let floor = ui::TAB_ROW_HEIGHT + Pixels::from(crate::pane_group::VERTICAL_MIN_SIZE);
+        let minimum = self
+            .bottom_dock
+            .read(cx)
+            .active_panel_minimum_size(window, cx)
+            .max(floor);
+        let available = (workspace_height - gap - EDITOR_MIN_SIZE).max(minimum);
+        let size = new_size.min(available);
         self.bottom_dock.update(cx, |bottom_dock, cx| {
             bottom_dock.resize_panel_sizes(Some(size), None, window, cx);
         });
@@ -8753,34 +8836,9 @@ impl Render for Workspace {
                                 .child({
                                     let this = cx.entity();
                                     canvas(
-                                        move |bounds, window, cx| {
-                                            this.update(cx, |this, cx| {
-                                                let bounds_changed = this.bounds != bounds;
+                                        move |bounds, _window, cx| {
+                                            this.update(cx, |this, _cx| {
                                                 this.bounds = bounds;
-
-                                                if bounds_changed {
-                                                    this.left_dock.update(cx, |dock, cx| {
-                                                        dock.clamp_panel_size(
-                                                            bounds.size.width,
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    });
-                                                    this.right_dock.update(cx, |dock, cx| {
-                                                        dock.clamp_panel_size(
-                                                            bounds.size.width,
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    });
-                                                    this.bottom_dock.update(cx, |dock, cx| {
-                                                        dock.clamp_panel_size(
-                                                            bounds.size.height,
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    });
-                                                }
                                             })
                                         },
                                         |_, _, _, _| {},
@@ -16171,40 +16229,6 @@ mod tests {
 
             let dock = workspace.right_dock().read(cx);
             assert_eq!(workspace.dock_size(&dock, window, cx).unwrap(), px(800.));
-        });
-    }
-
-    #[gpui::test]
-    async fn test_clamp_panel_size_only_skips_flexible_width(cx: &mut TestAppContext) {
-        init_test(cx);
-        let fs = FakeFs::new(cx.executor());
-        let project = Project::test(fs, [], cx).await;
-        let (workspace, cx) =
-            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
-
-        workspace.update_in(cx, |workspace, window, cx| {
-            let bottom_panel = cx.new(|cx| TestPanel::new_flexible(DockPosition::Bottom, 100, cx));
-            let right_panel = cx.new(|cx| TestPanel::new_flexible(DockPosition::Right, 100, cx));
-            workspace.add_panel(bottom_panel.clone(), window, cx);
-            workspace.add_panel(right_panel.clone(), window, cx);
-
-            let max_size = px(200.);
-            workspace.bottom_dock().update(cx, |dock, cx| {
-                dock.clamp_panel_size(max_size, window, cx);
-                assert_eq!(
-                    dock.stored_panel_size_state(&bottom_panel)
-                        .and_then(|state| state.size),
-                    Some(max_size - dock::RESIZE_HANDLE_SIZE)
-                );
-            });
-            workspace.right_dock().update(cx, |dock, cx| {
-                dock.clamp_panel_size(max_size, window, cx);
-                assert_eq!(
-                    dock.stored_panel_size_state(&right_panel)
-                        .and_then(|state| state.size),
-                    None
-                );
-            });
         });
     }
 

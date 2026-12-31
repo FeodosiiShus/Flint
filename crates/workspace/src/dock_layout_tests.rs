@@ -471,36 +471,343 @@ async fn dragging_the_sidebar_edges_to_the_window_edges_keeps_them_usable(cx: &m
 async fn a_tiny_size_saved_by_an_older_version_is_corrected_when_the_tool_window_opens(
     cx: &mut TestAppContext,
 ) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    let project = Project::test(fs, [], cx).await;
+
+    let database_id = {
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        workspace.update(cx, |workspace, _| workspace.set_random_database_id());
+        let database_id = workspace
+            .read_with(cx, |workspace, _| workspace.database_id())
+            .expect("the workspace has a database id");
+        let panel = add_test_panel(&workspace, DockPosition::Bottom, 100, cx);
+        let dock = workspace.read_with(cx, |workspace, _| workspace.bottom_dock().clone());
+        // Seed the size an older version saved, bypassing the floor a resize applies today,
+        // and persist it the way an older version would have.
+        dock.update_in(cx, |dock, window, cx| {
+            dock.activate_panel(0, window, cx);
+            dock.set_panel_size_state(
+                &panel,
+                PanelSizeState {
+                    size: Some(px(1.)),
+                    flex: None,
+                },
+                cx,
+            );
+        });
+        workspace.update_in(cx, |workspace, _window, cx| {
+            workspace.persist_panel_size_state(
+                TestPanel::panel_key(),
+                DockPosition::Bottom,
+                PanelSizeState {
+                    size: Some(px(1.)),
+                    flex: None,
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let dock = workspace.bottom_dock().read(cx);
+            assert_eq!(
+                dock.stored_panel_size_state(&panel)
+                    .and_then(|state| state.size),
+                Some(px(1.)),
+                "the tiny saved size is there before the tool window opens"
+            );
+            assert!(
+                !dock.is_open(),
+                "the tool window is closed with the tiny size"
+            );
+        });
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_dock(DockPosition::Bottom, window, cx);
+        });
+        cx.run_until_parked();
+
+        let bottom = bounds_of("tool_window_bottom", cx);
+        assert!(
+            bottom.size.height > ui::TAB_ROW_HEIGHT,
+            "a tiny saved size is corrected on opening, so the tool window is usable again: \
+             {bottom:?}"
+        );
+        workspace.read_with(cx, |workspace, cx| {
+            let dock = workspace.bottom_dock().read(cx);
+            assert_eq!(
+                dock.stored_panel_size_state(&panel)
+                    .and_then(|state| state.size),
+                Some(px(160.)),
+                "opening raises the tiny saved size to the usable minimum instead of keeping it"
+            );
+            assert_eq!(
+                workspace
+                    .persisted_panel_size_state(TestPanel::panel_key(), DockPosition::Bottom, cx)
+                    .and_then(|state| state.size),
+                Some(px(160.)),
+                "the correction is saved, so the tiny size does not come back on a later open"
+            );
+        });
+        database_id
+    };
+
+    // After a restart the corrected size is what opens, not the tiny one an older version saved.
+    let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+    workspace.update(cx, |workspace, _| workspace.set_database_id(database_id));
+    let panel = add_test_panel(&workspace, DockPosition::Bottom, 100, cx);
+    workspace.read_with(cx, |workspace, cx| {
+        let dock = workspace.bottom_dock().read(cx);
+        assert_eq!(
+            dock.stored_panel_size_state(&panel)
+                .and_then(|state| state.size),
+            Some(px(160.)),
+            "after a restart the corrected size is restored instead of the tiny one"
+        );
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_dock(DockPosition::Bottom, window, cx);
+    });
+    cx.run_until_parked();
+    let bottom = bounds_of("tool_window_bottom", cx);
+    assert!(
+        bottom.size.height > ui::TAB_ROW_HEIGHT,
+        "after a restart the tool window opens at its corrected size: {bottom:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_narrow_window_shrinks_a_sidebar_and_gives_it_back_its_width(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace_window(cx).await;
-    add_test_panel(&workspace, DockPosition::Bottom, 100, cx);
+    let panel = add_test_panel(&workspace, DockPosition::Left, 100, cx);
+    show_left_panel(&workspace, 0, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.resize_left_dock(px(400.), window, cx);
+    });
+    cx.run_until_parked();
+    let chosen_width = bounds_of("tool_window_left", cx).size.width;
+
+    cx.simulate_resize(gpui::size(px(640.), px(800.)));
+    cx.run_until_parked();
+    let center = bounds_of("center_island", cx);
+    assert!(
+        center.size.width >= px(160.),
+        "the editor keeps some room beside the sidebar in a narrow window: {center:?}"
+    );
+
+    cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
+    cx.run_until_parked();
+    assert_eq!(
+        bounds_of("tool_window_left", cx).size.width,
+        chosen_width,
+        "the chosen width comes back when there is room again"
+    );
+    workspace.read_with(cx, |workspace, cx| {
+        let dock = workspace.left_dock().read(cx);
+        assert_eq!(
+            dock.stored_panel_size_state(&panel)
+                .and_then(|state| state.size),
+            Some(px(400.))
+        );
+    });
+}
+
+#[gpui::test]
+async fn a_narrow_window_keeps_both_sidebars_usable_and_the_editor_visible(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, cx) = workspace_window(cx).await;
+    let left_panel = add_test_panel(&workspace, DockPosition::Left, 100, cx);
+    let right_panel = add_test_panel(&workspace, DockPosition::Right, 100, cx);
+    show_left_panel(&workspace, 0, cx);
+    let right_dock = workspace.read_with(cx, |workspace, _| workspace.right_dock().clone());
+    right_dock.update_in(cx, |dock, window, cx| {
+        dock.activate_panel(0, window, cx);
+        dock.set_open(true, window, cx);
+    });
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.resize_left_dock(px(300.), window, cx);
+        workspace.resize_right_dock(px(300.), window, cx);
+    });
+    cx.run_until_parked();
+    let chosen_left = bounds_of("tool_window_left", cx).size.width;
+    let chosen_right = bounds_of("tool_window_right", cx).size.width;
+    assert!(
+        chosen_left >= px(160.),
+        "the left sidebar starts usable: {chosen_left:?}"
+    );
+    assert!(
+        chosen_right >= px(160.),
+        "the right sidebar starts usable: {chosen_right:?}"
+    );
+
+    // Both stored widths are usable, but there is no room for both of them plus the
+    // editor's minimum in a window this narrow.
+    cx.simulate_resize(gpui::size(px(640.), px(800.)));
+    cx.run_until_parked();
+    let left = bounds_of("tool_window_left", cx);
+    let right = bounds_of("tool_window_right", cx);
+    let center = bounds_of("center_island", cx);
+    assert!(
+        left.size.width >= px(160.),
+        "the left sidebar stays usable in a narrow window: {left:?}, the right side {right:?}"
+    );
+    assert!(
+        right.size.width >= px(160.),
+        "the right sidebar stays usable in a narrow window: {right:?}, the left side {left:?}"
+    );
+    assert!(
+        center.size.width >= px(160.),
+        "the editor keeps some room between the sidebars in a narrow window: {center:?}"
+    );
+
+    cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
+    cx.run_until_parked();
+    assert_eq!(
+        bounds_of("tool_window_left", cx).size.width,
+        chosen_left,
+        "the chosen left width comes back when there is room again"
+    );
+    assert_eq!(
+        bounds_of("tool_window_right", cx).size.width,
+        chosen_right,
+        "the chosen right width comes back when there is room again"
+    );
+    workspace.read_with(cx, |workspace, cx| {
+        let left_dock = workspace.left_dock().read(cx);
+        assert_eq!(
+            left_dock
+                .stored_panel_size_state(&left_panel)
+                .and_then(|state| state.size),
+            Some(px(300.)),
+            "the smaller drawn width must not overwrite the chosen left width"
+        );
+        let right_dock = workspace.right_dock().read(cx);
+        assert_eq!(
+            right_dock
+                .stored_panel_size_state(&right_panel)
+                .and_then(|state| state.size),
+            Some(px(300.))
+        );
+    });
+}
+
+#[gpui::test]
+async fn a_bottom_tool_window_keeps_its_chosen_height_when_the_app_quits_in_a_low_window(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    let project = Project::test(fs, [], cx).await;
+
+    let (database_id, chosen_height) = {
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        workspace.update(cx, |workspace, _| workspace.set_random_database_id());
+        let database_id = workspace
+            .read_with(cx, |workspace, _| workspace.database_id())
+            .expect("the workspace has a database id");
+        add_test_panel(&workspace, DockPosition::Bottom, 100, cx);
+        let dock = workspace.read_with(cx, |workspace, _| workspace.bottom_dock().clone());
+        dock.update_in(cx, |dock, window, cx| {
+            dock.activate_panel(0, window, cx);
+            dock.set_open(true, window, cx);
+        });
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.resize_bottom_dock(px(300.), window, cx);
+        });
+        cx.run_until_parked();
+        let chosen_height = bounds_of("tool_window_bottom", cx).size.height;
+        cx.simulate_resize(gpui::size(px(360.), px(240.)));
+        cx.run_until_parked();
+        (database_id, chosen_height)
+    };
+
+    let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+    workspace.update(cx, |workspace, _| workspace.set_database_id(database_id));
+    let panel = add_test_panel(&workspace, DockPosition::Bottom, 100, cx);
     let dock = workspace.read_with(cx, |workspace, _| workspace.bottom_dock().clone());
     dock.update_in(cx, |dock, window, cx| {
         dock.activate_panel(0, window, cx);
         dock.set_open(true, window, cx);
-        dock.resize_panel_sizes(Some(px(1.)), None, window, cx);
     });
     cx.run_until_parked();
-
-    workspace.update_in(cx, |workspace, window, cx| {
-        workspace.toggle_dock(DockPosition::Bottom, window, cx);
-    });
-    cx.run_until_parked();
-    assert!(
-        !workspace.read_with(cx, |workspace, cx| workspace
-            .bottom_dock()
-            .read(cx)
-            .is_open()),
-        "the tool window tool button closes it"
+    assert_eq!(
+        bounds_of("tool_window_bottom", cx).size.height,
+        chosen_height,
+        "the chosen height survives quitting while the window is low"
     );
-    workspace.update_in(cx, |workspace, window, cx| {
-        workspace.toggle_dock(DockPosition::Bottom, window, cx);
+    workspace.read_with(cx, |workspace, cx| {
+        let dock = workspace.bottom_dock().read(cx);
+        assert_eq!(
+            dock.stored_panel_size_state(&panel)
+                .and_then(|state| state.size),
+            Some(px(300.))
+        );
+    });
+}
+
+#[gpui::test]
+async fn switching_to_a_tool_window_with_a_tiny_saved_size_makes_it_usable(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, cx) = workspace_window(cx).await;
+    let first = add_test_panel(&workspace, DockPosition::Bottom, 100, cx);
+    add_test_panel(&workspace, DockPosition::Bottom, 200, cx);
+    let dock = workspace.read_with(cx, |workspace, _| workspace.bottom_dock().clone());
+    dock.update_in(cx, |dock, window, cx| {
+        dock.activate_panel(0, window, cx);
+        dock.set_open(true, window, cx);
+    });
+    cx.run_until_parked();
+    dock.update_in(cx, |dock, window, cx| {
+        dock.set_panel_size_state(
+            &first,
+            PanelSizeState {
+                size: Some(px(1.)),
+                flex: None,
+            },
+            cx,
+        );
+        dock.activate_panel(1, window, cx);
+        dock.activate_panel(0, window, cx);
     });
     cx.run_until_parked();
 
     let bottom = bounds_of("tool_window_bottom", cx);
     assert!(
         bottom.size.height > ui::TAB_ROW_HEIGHT,
-        "a tiny saved size is corrected on opening, so the tool window is usable again: \
-         {bottom:?}"
+        "switching back to a tool window with a tiny saved size makes it usable: {bottom:?}"
     );
+}
+
+#[gpui::test]
+async fn a_tool_window_keeps_its_own_minimum_size(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace_window(cx).await;
+    let panel = add_test_panel(&workspace, DockPosition::Left, 100, cx);
+    panel.update(cx, |panel, _| panel.min_size = Some(px(240.)));
+    show_left_panel(&workspace, 0, cx);
+
+    let handle = bounds_of("dock_resize_handle_left", cx).center();
+    let target = point(px(0.), handle.y);
+    start_drag(handle, target, cx);
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+
+    let left = bounds_of("tool_window_left", cx);
+    assert!(
+        left.size.width >= px(240.),
+        "the tool window keeps the minimum its panel asks for: {left:?}"
+    );
+    workspace.read_with(cx, |workspace, cx| {
+        let dock = workspace.left_dock().read(cx);
+        assert_eq!(
+            dock.stored_panel_size_state(&panel)
+                .and_then(|state| state.size),
+            Some(px(240.))
+        );
+    });
 }
