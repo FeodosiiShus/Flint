@@ -2729,13 +2729,12 @@ impl AgentsWindow {
             self.start_modes.learn(harness, access, cx);
         }
         let model = thread.chosen_model();
-        drop(thread);
         let previous = if model == session.model {
             None
         } else {
             Some(std::mem::replace(&mut session.model, model.clone()))
         };
-        if let Some(mut option) = option.clone()
+        if let Some(mut option) = option
             && !option.choices.is_empty()
             && (self.model_catalogs.get(&harness) != Some(&option)
                 || self.are_models_stale(harness, OPENED_MODELS_MAX_AGE, cx))

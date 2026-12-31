@@ -23,13 +23,12 @@ impl AgentsWindow {
         if refused.is_empty() {
             return;
         }
-        let known = self
+        let mut rejected = self
             .store
             .read(cx)
             .model_catalog(harness)
             .map(|catalog| catalog.rejected.clone())
             .unwrap_or_default();
-        let mut rejected = known.clone();
         for model in refused {
             if !rejected.contains(model) {
                 rejected.push(model.clone());
