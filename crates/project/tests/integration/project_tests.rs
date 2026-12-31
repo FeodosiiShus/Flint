@@ -22775,6 +22775,20 @@ fn git_init(path: &Path) -> PathBuf {
         "git init failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    // A commit through Flint itself (`commit_from_flint`) inherits only the
+    // empty test environment, not the identity `git_cmd` passes to its own
+    // processes, so the repository needs a local identity of its own.
+    for (key, value) in [("user.name", "test"), ("user.email", "test@zed.dev")] {
+        let output = git_cmd(path)
+            .args(["config", key, value])
+            .output()
+            .expect("Failed to run git config");
+        assert!(
+            output.status.success(),
+            "git config {key} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
     path.to_path_buf()
 }
 
