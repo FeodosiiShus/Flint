@@ -25,10 +25,10 @@ use web_time::Instant;
 
 mod parts;
 mod preview;
+mod scrolling;
 
 use parts::{
-    detail_label, empty_menu_row, entry_label, menu_header, menu_row_content, menu_separator,
-    menu_submenu_icon,
+    detail_label, entry_label, menu_header, menu_row_content, menu_separator, menu_submenu_icon,
 };
 
 const MENU_WINDOW_MARGIN: Pixels = px(8.);
@@ -2411,141 +2411,6 @@ impl Render for ContextMenu {
             SurfaceMotion::MENU.present(("context-menu-aside", item), surface, cx)
         };
 
-        let render_menu = |cx: &mut Context<Self>, window: &mut Window| {
-            let bounds_cell = self.main_menu_observed_bounds.clone();
-            let menu_bounds_measure = canvas(
-                {
-                    move |bounds, _window, _cx| {
-                        bounds_cell.set(Some(bounds));
-                    }
-                },
-                |_bounds, _state, _window, _cx| {},
-            )
-            .size_full()
-            .absolute()
-            .top_0()
-            .left_0();
-
-            WithRemSize::new(ui_font_size)
-                .occlude()
-                .font_family(ui_font_family.clone())
-                .line_height(line_height)
-                .popup_surface(cx)
-                .flex()
-                .flex_row()
-                .flex_shrink_0()
-                .child(
-                    v_flex()
-                        .id("context-menu")
-                        .role(Role::Menu)
-                        .max_h({
-                            let top = if self.below_title_bar {
-                                crate::utils::title_bar_extent(window, cx)
-                            } else {
-                                MENU_WINDOW_MARGIN
-                            };
-                            (window_size.height - top - MENU_WINDOW_MARGIN).max(px(0.))
-                        })
-                        .max_w(px(560.).min(window_size.width - MENU_WINDOW_MARGIN * 2.))
-                        .overflow_x_hidden()
-                        .flex_shrink_0()
-                        .child(menu_bounds_measure)
-                        .when_some(self.fixed_width, |this, width| {
-                            this.w(width).overflow_x_hidden()
-                        })
-                        .when(self.fixed_width.is_none(), |this| {
-                            this.min_w(px(180.)).flex_1()
-                        })
-                        .overflow_y_scroll()
-                        .track_focus(&self.focus_handle(cx))
-                        .key_context(self.key_context.as_ref())
-                        .on_action(cx.listener(ContextMenu::select_first))
-                        .on_action(cx.listener(ContextMenu::handle_select_last))
-                        .on_action(cx.listener(ContextMenu::select_next))
-                        .on_action(cx.listener(ContextMenu::select_previous))
-                        .on_action(cx.listener(ContextMenu::select_submenu_child))
-                        .on_action(cx.listener(ContextMenu::select_submenu_parent))
-                        .on_action(cx.listener(ContextMenu::confirm))
-                        .on_action(cx.listener(ContextMenu::secondary_confirm))
-                        .on_action(cx.listener(ContextMenu::cancel))
-                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                            if *hovered {
-                                this.hover_target = HoverTarget::MainMenu;
-                                if let Some(parent) = &this.main_menu {
-                                    parent.update(cx, |parent, _| {
-                                        parent.hover_target = HoverTarget::Submenu;
-                                    });
-                                }
-                            }
-                        }))
-                        .on_mouse_down_out(cx.listener(
-                            |this, event: &MouseDownEvent, window, cx| {
-                                if matches!(&this.submenu_state, SubmenuState::Open(_)) {
-                                    if let Some(padded_bounds) = this.padded_submenu_bounds() {
-                                        if padded_bounds.contains(&event.position) {
-                                            return;
-                                        }
-                                    }
-                                }
-
-                                if let Some(parent) = &this.main_menu {
-                                    let overridden_by_parent_trigger = parent
-                                        .read(cx)
-                                        .submenu_trigger_bounds
-                                        .get()
-                                        .is_some_and(|bounds| bounds.contains(&event.position));
-                                    if overridden_by_parent_trigger {
-                                        return;
-                                    }
-                                }
-
-                                this.cancel(&menu::Cancel, window, cx)
-                            },
-                        ))
-                        .when_some(self.end_slot_action.as_ref(), |el, action| {
-                            el.on_boxed_action(&**action, cx.listener(ContextMenu::end_slot))
-                        })
-                        .when(!self.delayed, |mut el| {
-                            for item in self.items.iter() {
-                                if let ContextMenuItem::Entry(ContextMenuEntry {
-                                    action: Some(action),
-                                    disabled: false,
-                                    ..
-                                }) = item
-                                {
-                                    el = el.on_boxed_action(
-                                        &**action,
-                                        cx.listener(ContextMenu::on_action_dispatch),
-                                    );
-                                }
-                            }
-                            el
-                        })
-                        .child({
-                            let reserve_icon_column = reserves_icon_column(&self.items);
-                            v_flex()
-                                .id("context-menu-rows")
-                                .w_full()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.scroll_handle)
-                                .max_h_full()
-                                .py(POPUP_MENU_METRICS.vertical_padding)
-                                .children(self.items.iter().enumerate().map(|(ix, item)| {
-                                    // One wrapper per row: the tracked scroll
-                                    // handle indexes the container's children.
-                                    div().child(self.render_menu_item(
-                                        ix,
-                                        item,
-                                        reserve_icon_column,
-                                        window,
-                                        cx,
-                                    ))
-                                }))
-                                .when(self.items.is_empty(), |this| this.child(empty_menu_row()))
-                        }),
-                )
-        };
-
         if let Some(focus_handle) = focus_submenu.as_ref() {
             window.focus(focus_handle, cx);
         }
@@ -2566,7 +2431,14 @@ impl Render for ContextMenu {
                 _ => None,
             };
 
-            let menu = render_menu(cx, window);
+            let menu = self.render_menu_surface(
+                ui_font_size,
+                ui_font_family.clone(),
+                line_height,
+                window_size,
+                window,
+                cx,
+            );
             div()
                 .relative()
                 .child(SurfaceMotion::MENU.present(("context-menu", cx.entity_id()), menu, cx))
@@ -2596,7 +2468,14 @@ impl Render for ContextMenu {
                 )
         } else {
             let aside = aside.map(|(item, aside)| render_aside(item, aside, cx));
-            let menu = render_menu(cx, window);
+            let menu = self.render_menu_surface(
+                ui_font_size,
+                ui_font_family.clone(),
+                line_height,
+                window_size,
+                window,
+                cx,
+            );
             v_flex()
                 .w_full()
                 .relative()

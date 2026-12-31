@@ -11,14 +11,15 @@ pub(super) const FIELD_HEIGHT: Pixels = px(46.);
 const FIELD_GAP: Pixels = px(12.);
 
 /// The height of the picker's head: the search field, the tabs row and the checkbox row
-/// under it, its bottom padding and the divider under them, as `render_editor` draws them.
-/// The wide layout puts tabs and checkbox on one row; the narrow one (and the side
-/// panel) stacks them, which costs one more row.
+/// under it, and the divider under them, as `render_editor` draws them. Each header row's
+/// bottom padding sits inside its `min_h`, so a row costs its `TABS_HEIGHT` (or
+/// `CHECKBOX_ROW_HEIGHT`), not both. The wide layout puts tabs and checkbox on one row;
+/// the narrow one (and the side panel) stacks them, which costs one more row.
 pub(crate) fn head_height(stacked: bool) -> Pixels {
     let header = if stacked {
-        super::CHECKBOX_ROW_HEIGHT + super::TABS_HEIGHT + super::TABS_PADDING_BOTTOM
+        super::CHECKBOX_ROW_HEIGHT + super::TABS_HEIGHT
     } else {
-        super::TABS_HEIGHT + super::TABS_PADDING_BOTTOM
+        super::TABS_HEIGHT
     };
     FIELD_HEIGHT + header + ui::utils::DIVIDER_HEIGHT
 }

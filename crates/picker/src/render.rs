@@ -46,7 +46,8 @@ impl<D: PickerDelegate> Picker<D> {
     }
 
     /// Everything drawn outside the results area: the head (the field and what
-    /// the delegate draws under it) and the footer line.
+    /// the delegate draws under it), the footer line and the surface border
+    /// above and below them, which the painted surface includes too.
     pub(crate) fn chrome_outside_results(&self, window: &Window) -> gpui::Pixels {
         if self.size_bounds.max_total_height.is_none() {
             return px(0.);
@@ -61,6 +62,7 @@ impl<D: PickerDelegate> Picker<D> {
             } else {
                 PICKER_FOOT_HEIGHT
             }
+            + self.surface_border() * 2.
     }
 
     /// The total height the picker may take in this window: its shape height,
