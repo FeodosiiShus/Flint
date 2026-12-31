@@ -10,8 +10,8 @@ Only in a Claude Code cloud session (`CLAUDE_CODE_REMOTE` is `true`). Anywhere e
 The workflow "Agent task" takes an issue from its text to the merge without you:
 
 1. One session writes the tests and the code.
-2. Four others, which only read, look for what is wrong: against the task, in the behavior, in what can fail, in the code. The linters and Clippy run at the same time.
-3. The first one fixes what they found, and another one judges the fix. A fix that breaks tests which passed before it is taken back, and a fresh session tries again. This happens four times at most, and after two a fresh session fixes.
+2. Two others, which only read, look for what must not be merged: one compares it with the task, one goes through it as a user. Taste and small things don't stop a change. The linters, Clippy and the tests of the changed crates run at the same time.
+3. The first one fixes what they found, and another one judges only the fix. A fix that breaks tests which passed before it is taken back, and a fresh session tries again. This happens three times at most.
 4. CI runs. If it is red, or something is still open, a fresh session goes on from there, in two more rounds at most.
 5. When the review and CI find nothing, the run opens the pull request, merges it and closes the issue.
 
@@ -62,7 +62,7 @@ A small task takes about 20 to 35 minutes with its checks. It takes longer if it
 
 Nothing was merged. The summary of the run lists what each review said and what came of it, and the branch `agent/<label>-<run id>` has the change. Read the last review once and find out which of these it is:
 
-- **The task was unclear or too large**: write the decision into the issue, or split it, and hand it out again with `ref`.
+- **The task was unclear or too large**, or the run ended after a few minutes with "The task has to change first": write the decision into the issue, or split it, and hand it out again with `ref`.
 - **The change is nearly right**: hand it out once more with `issue` and `ref`.
 - **It touches files that check or build the code**, such as `script/`, a workflow or the lints in `Cargo.toml`, or it brings in a new package: it is never merged by itself. Read the diff of the pull request and merge it as `ship-change` says.
 - **The machine or the service failed**: hand it out again.

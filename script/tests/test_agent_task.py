@@ -74,6 +74,9 @@ case "$stage" in
     echo "$FAKE_CODE" > code
     echo ugly > new.rs
     if [ -n "${FAKE_CRATE:-}" ]; then echo "$FAKE_CODE" > "crates/$FAKE_CRATE/code"; fi
+    if [ -n "${FAKE_CAUSE:-}" ]; then echo "$FAKE_CAUSE" > "$AGENT_TASK_WORK/cause.md"; fi
+    if [ -n "${FAKE_STOPS:-}" ]; then echo "$FAKE_STOPS" > "$AGENT_TASK_WORK/stopped.md"; fi
+    if [ -n "${FAKE_RUN:-}" ]; then mkdir -p "$AGENT_TASK_WORK/runs"; echo "$FAKE_RUN" > "$AGENT_TASK_WORK/runs/1.log"; fi
     if [ -n "${FAKE_CODE_FILE:-}" ]; then echo "$FAKE_CODE" > "$FAKE_CODE_FILE"; fi
     ;;
   fix)
@@ -154,8 +157,8 @@ if grep -q "breaks an old test" crates/*/code; then echo "  TRY 2 FAIL [   0.004
 """
 
 
-# Four reviewers at once look at a whole change, and one at a fix.
-WHOLE = "review review review review"
+# Two reviewers at once look at a whole change, and one at a fix.
+WHOLE = "review review"
 
 
 class AgentTaskTest(unittest.TestCase):
@@ -264,7 +267,7 @@ class AgentTaskTest(unittest.TestCase):
             (
                 "the fix isn't right either",
                 {"review": "FAIL", "FAKE_FINDER": "fixes", "FAKE_LINTER_FINDS": "yes"},
-                f"write {WHOLE}" + " fix review" * 4,
+                f"write {WHOLE}" + " fix review" * 3,
                 "fixed",
                 "FAIL",
             ),
@@ -309,12 +312,12 @@ class AgentTaskTest(unittest.TestCase):
 
     def test_a_reviewer_without_a_verdict_is_asked_again_and_never_counts_as_satisfied(self):
         cases = [
-            ("once", "4", f"write {WHOLE} review", "PASS\n"),
+            ("once", "2", f"write {WHOLE} review", "PASS\n"),
             ("always", "9", f"write {WHOLE} review", None),
         ]
         for name, silences, expected, verdict in cases:
             with self.subTest(name):
-                result, stages, patch = self.run_task(FAKE_SILENT="behavior", FAKE_SILENCES=silences)
+                result, stages, patch = self.run_task(FAKE_SILENT="use", FAKE_SILENCES=silences)
                 self.assertEqual(stages, expected.split(), result.stderr)
                 self.assertEqual(self.left.get("verdict"), verdict, result.stderr)
                 self.assertEqual(result.returncode == 0, verdict is not None)
@@ -328,7 +331,7 @@ class AgentTaskTest(unittest.TestCase):
         ]
         for answer, expected in answers:
             with self.subTest(answer):
-                result, stages, _ = self.run_task(FAKE_SILENT="failures", FAKE_SILENCES="4", FAKE_ANSWER=answer)
+                result, stages, _ = self.run_task(FAKE_SILENT="use", FAKE_SILENCES="2", FAKE_ANSWER=answer)
                 self.assertEqual(stages, expected.split(), result.stderr)
                 self.assertEqual("the finding said" in self.prompts.get("fix", ""), answer.startswith("FAIL"))
 
@@ -346,10 +349,35 @@ class AgentTaskTest(unittest.TestCase):
             "let b = read()?;": False,
         }
         self.run_task(written="\n".join(lines), FAKE_CODE_FILE="crates/editor/new.rs")
-        shown = self.prompts["reviewbehavior"].partition("judge one by one")[2]
+        shown = self.prompts["reviewuse"].partition("judge one by one")[2]
         for line, expected in lines.items():
             with self.subTest(line):
                 self.assertEqual(f"added to crates/editor/new.rs: {line}" in shown, expected)
+
+    def test_the_reviewer_hears_the_cause_and_which_new_tests_never_failed(self):
+        code = """#[gpui::test]
+async fn seen_red(cx: &mut TestAppContext) {}
+#[test]
+fn always_green() {}
+fn no_test() {}"""
+        self.run_task(
+            written=code,
+            FAKE_CODE_FILE="crates/editor/new.rs",
+            FAKE_CAUSE="editor.rs:1 forgets the emoji 🙂",
+            FAKE_RUN="        FAIL [   0.005s] (1/2) editor new::seen_red\n        PASS [   0.005s] (2/2) editor new::always_green",
+        )
+        told = self.prompts["reviewtask"]
+        self.assertIn("editor.rs:1 forgets the emoji 🙂", told)
+        self.assertTrue(told.partition("New tests that never failed")[2].startswith(
+            " while the change was written:\n- always_green\n\n"), told)
+
+    def test_a_task_that_cannot_be_done_as_it_is_ends_at_once(self):
+        result, stages, patch = self.run_task(FAKE_STOPS="Say what happens to the draft.")
+        self.assertEqual(stages, ["write"], result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.left["verdict"], "STOPPED\n")
+        self.assertIn("Say what happens to the draft.", self.left["history.md"])
+        self.assertEqual(patch, "", "nothing half-done goes on")
 
     def test_the_crates_of_the_task_are_built_while_the_model_reads(self):
         cases = [
@@ -385,7 +413,7 @@ class AgentTaskTest(unittest.TestCase):
 
     def test_no_stage_waits_for_tests_that_are_still_being_built(self):
         result, stages, _ = self.run_task(written="builds for minutes", review="FAIL", FAKE_CRATE="editor")
-        self.assertEqual(stages[:6], f"write {WHOLE} fix".split(), result.stderr)
+        self.assertEqual(stages[:4], f"write {WHOLE} fix".split(), result.stderr)
         self.assertIn("The tests were stopped.", result.stdout + result.stderr)
 
     def test_the_logs_of_red_checks_are_told_once_and_in_short(self):
@@ -511,11 +539,11 @@ class AgentTaskTest(unittest.TestCase):
         for name, settings, writes, reviews in cases:
             with self.subTest(name):
                 result, _, _ = self.run_task(review="FAIL", **settings)
-                expected = [f"write={writes}", *[f"review={reviews}"] * 4, f"fix={writes}", f"review={reviews}"]
+                expected = [f"write={writes}", *[f"review={reviews}"] * 2, f"fix={writes}", f"review={reviews}"]
                 self.assertEqual(self.efforts, expected, result.stderr)
 
     def test_only_the_stages_that_write_continue_a_session(self):
-        new = "review=new review=new review=new review=new"
+        new = "review=new review=new"
         cases = [
             ("all go on", {}, f"write=new {new} fix=continued review=new"),
             (
@@ -526,7 +554,7 @@ class AgentTaskTest(unittest.TestCase):
             (
                 "a new one after two fixes that weren't right",
                 {"FAKE_FINDER": "fixes", "FAKE_LINTER_FINDS": "yes"},
-                f"write=new {new}" + " fix=continued review=new" * 2 + " fix=new review=new fix=continued review=new",
+                f"write=new {new}" + " fix=continued review=new" * 2 + " fix=new review=new",
             ),
         ]
         for name, settings, expected in cases:
@@ -536,7 +564,7 @@ class AgentTaskTest(unittest.TestCase):
 
     def test_the_log_shows_what_the_model_does(self):
         result, _, _ = self.run_task()
-        for line in ("[behavior] === review", "working on write", 'Bash {"command":"ls crates"}'):
+        for line in ("[use] === review", "working on write", 'Bash {"command":"ls crates"}'):
             self.assertIn(line, result.stdout)
 
     def test_the_commit_is_formatted_and_named_after_the_task(self):

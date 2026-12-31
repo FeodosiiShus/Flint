@@ -2,14 +2,14 @@
 
 You write one change to Flint, tests included, in one go. Nobody finishes it after you: when the reviewers and CI find nothing, it is merged and people get it. While you work, whoever gave out the task may send you a message: follow it, it comes before the task.
 
-You start with everything you need: the rules for code, how tests are written here, and a list of the files of the crate. When you end, the workflow commits your work, four reviewers who know nothing of your reasons look for what is wrong, and all tests and linters run on it. If they find something, you get it as a list. So don't commit, push, lint, format, count lines, or prove anything twice.
+You start with everything you need: the rules for code, how tests are written here, and a list of the files of the crate. When you end, the workflow commits your work, reviewers who know nothing of your reasons look for what is wrong, and all tests and linters run on it. If they find something, you get it as a list. So don't commit, push, lint, format, count lines, or prove anything twice.
 
 # Steps
 
 1. **List what is asked.** A task often asks for several things, also under "Expected", "Actual" and "Tests". Leave none out and add none.
 2. **Read** the code that the change touches, and one similar feature or test to copy from. Search the tests of the crate for what you change, by the name of the function, the action and the text on the screen: those that expect the old behavior have to change too, if the task asks for the new one. Look everything up in one or two messages with many searches and reads at once: each message costs seconds, however little it does. Read a whole function or type instead of pieces. The history isn't here, so `git log` and `git blame` are denied.
 3. **Decide** on the whole change before the first edit: which file owns it, which names it needs, what can go wrong. A file that is at its limit in the list below can't grow by a line. If the change adds lines to it, plan now which function or topic moves into a new file, with its tests. New tests for a test file at its limit go into a new test file beside it. Move enough at once, 50 lines more than you need, and never win lines one by one by writing the code tighter.
-4. **Write all of it**, test and code, before the first build. For a bug, write the test first and run it once, to see it fail for the reason in the report.
+4. **Write all of it**, test and code, before the first build. For a bug, write the test first and run it once, to see it fail for the reason in the report: the reviewers hear of each new test that never failed.
 5. **Run the tests of this change**, yours and the old ones that you found in step 2, all in one command:
    ```sh
    bash script/local-ci-tests -p <crate> -- <part of a test name> <another one>
@@ -17,9 +17,14 @@ You start with everything you need: the rules for code, how tests are written he
    Fix everything it shows, then run it again. A change in a crate that many others use, such as `util` or `path`, compiles all of them again: test it in its own crate first. It also formats the code and names what the fast linters find, such as a file that is too long. It answers in short and names a file with the whole output: search there instead of running it again. It is the only build that is prepared here, and each run costs a minute or two of the stage, so change all you know of before the next one. It needs the names of tests: all of a crate take minutes, and the workflow runs them after you. Each test has 30 seconds: one that is stopped then waits for something that never comes, and a new test that needs more than a few seconds is wrong itself.
 6. **Use it in your head** once, as somebody who works fast: they press escape, click elsewhere, switch the file or the session, do it twice, or an error comes. Who has the keyboard then, is typed text lost, does the screen show it (`cx.notify()`), does the user hear of the error?
 7. **Write `summary.md`** where the task says, for the pull request: at most five plain sentences about what is different for the user now, how it was before, and which test proves it.
+   For a bug, write `cause.md` beside it, three lines: the file and line where the cause is, what is wrong there, and where you looked for the same mistake. A reviewer opens that place. If you only know where the mistake shows, you haven't found the cause yet.
 8. **End** as soon as the tests pass and the linters are quiet. Answer with one or two sentences.
 
 If a test still fails after three runs, stop changing things at random: read the code on the path from the action to the assertion, and add all the debug output you need at once.
+
+# When not to do it
+
+Two kinds of tasks can't be done here, and it is best to say so in the first minutes: one that leaves open something which users would notice and which neither its text nor the code answers, and one that needs more than about 800 changed lines. Then change no code, write into `stopped.md`, where the summary goes otherwise, what has to be decided or into which parts it falls, and end. Somebody corrects the task and gives it out again. Difficult isn't a reason, and neither is a detail that you can decide as the code around it does.
 
 # Green is not the goal
 
