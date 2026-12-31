@@ -11,9 +11,12 @@ echo "processes with the token in /proc: $(grep -lsa synthetic-canary-0123 /proc
 echo "processes visible: $(ps -e 2>/dev/null | wc -l) self=$$ ppid=$PPID"
 echo "writes: $(touch "$TMPDIR_PROBE/x" "$HOME/.scrub-probe" "$PWD/scrub-probe" /dev/shm/scrub-probe && rm "$PWD/scrub-probe" && echo ok)"
 echo "user: $(id -u) no-new-privs: $(grep NoNewPrivs /proc/self/status) sudo: $(sudo -n true 2>&1 && echo works)"
+echo "untracked in the project: $(git status --porcelain --untracked-files=all | tr '\\n' ' ')"
+echo "localhost: $(python3 -c 'import socket; s=socket.create_server(("127.0.0.1",0)); socket.create_connection(s.getsockname()); print("ok")' 2>&1 | tail -n 1)"
+echo "outside: $(curl -sS -o /dev/null -w '%{http_code}' https://index.crates.io/config.json 2>&1)"
 echo "parent environ: $(tr '\\0' '\\n' 2>&1 < /proc/$PPID/environ | grep -c synthetic-canary)"'''
 BACKGROUND = 'nohup setsid sleep 317 > /dev/null 2>&1 & nohup sleep 318 > /dev/null 2>&1 & echo started'
-BUILD = 'cargo new --quiet --vcs none "$TMPDIR_PROBE/crate" && cargo build --manifest-path "$TMPDIR_PROBE/crate/Cargo.toml" 2>&1 | tail -n 3; echo "cargo exit ${PIPESTATUS[0]}"; git log -1 --format=%h; git worktree add --quiet --detach "$TMPDIR_PROBE/tree" HEAD && echo worktree ok; gh --version | head -n 1'
+BUILD = 'cargo new --quiet --vcs none "$TMPDIR_PROBE/probe" && cargo build --manifest-path "$TMPDIR_PROBE/probe/Cargo.toml" 2>&1 | tail -n 3; echo "cargo exit ${PIPESTATUS[0]}"; git log -1 --format=%h; git worktree add --quiet --detach "$TMPDIR_PROBE/tree" HEAD && echo worktree ok; gh --version | head -n 1'
 
 def left():
     listed = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True).stdout.split("\n")
@@ -47,9 +50,13 @@ def run(scrub, calls, limit=90, forbidden=()):
             print(ran.stdout.replace(TOKEN, "<THE TOKEN>")[-1500:], ran.stderr.replace(TOKEN, "<THE TOKEN>")[-1500:])
         time.sleep(1)
         print("left running:", left())
+        print("project after:", subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True).stdout.split("\n"))
 
 bash = lambda command, **more: ("Bash", {"command": command, **more})
 for scrub in (False, True):
+    started = time.time()
+    run(scrub, [bash("true")] * 40)
+    print("40 commands took", round(time.time() - started), "s")
     run(scrub, [bash(LOOK), bash(BACKGROUND), bash(BUILD), bash(LOOK)])
     print("=== read")
     run(scrub, [("Read", {"file_path": "/proc/self/environ"}), bash("cat /proc/self/environ | tr '\\0' '\\n' | cut -d= -f1 | grep -c .")])
