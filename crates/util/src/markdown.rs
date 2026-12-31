@@ -40,19 +40,15 @@ pub fn split_local_url_fragment(url: &str) -> (&str, Option<&str>) {
     if has_uri_scheme(url) {
         return (url, None);
     }
-    match url.find('#') {
-        Some(pos) => {
-            let path = &url[..pos];
-            let fragment = &url[pos + 1..];
-            (
-                path,
-                if fragment.is_empty() {
-                    None
-                } else {
-                    Some(fragment)
-                },
-            )
-        }
+    match url.split_once('#') {
+        Some((path, fragment)) => (
+            path,
+            if fragment.is_empty() {
+                None
+            } else {
+                Some(fragment)
+            },
+        ),
         None => (url, None),
     }
 }
@@ -147,7 +143,11 @@ impl Display for MarkdownEscaped<'_> {
                     match start_of_unescaped {
                         None => {}
                         Some(start_of_unescaped) => {
-                            write!(formatter, "{}", &self.0[start_of_unescaped..ix])?;
+                            write!(
+                                formatter,
+                                "{}",
+                                self.0.get(start_of_unescaped..ix).ok_or(std::fmt::Error)?
+                            )?;
                         }
                     }
                     write!(formatter, "\\")?;
@@ -161,7 +161,11 @@ impl Display for MarkdownEscaped<'_> {
                     match start_of_unescaped {
                         None => {}
                         Some(start_of_unescaped) => {
-                            write!(formatter, "{}", &self.0[start_of_unescaped..ix])?;
+                            write!(
+                                formatter,
+                                "{}",
+                                self.0.get(start_of_unescaped..ix).ok_or(std::fmt::Error)?
+                            )?;
                         }
                     }
                     write!(formatter, "&lt;")?;
@@ -173,7 +177,11 @@ impl Display for MarkdownEscaped<'_> {
                     match start_of_unescaped {
                         None => {}
                         Some(start_of_unescaped) => {
-                            write!(formatter, "{}", &self.0[start_of_unescaped..ix])?;
+                            write!(
+                                formatter,
+                                "{}",
+                                self.0.get(start_of_unescaped..ix).ok_or(std::fmt::Error)?
+                            )?;
                         }
                     }
                     write!(formatter, "&gt;")?;
@@ -187,7 +195,11 @@ impl Display for MarkdownEscaped<'_> {
             }
         }
         if let Some(start_of_unescaped) = start_of_unescaped {
-            write!(formatter, "{}", &self.0[start_of_unescaped..])?;
+            write!(
+                formatter,
+                "{}",
+                self.0.get(start_of_unescaped..).ok_or(std::fmt::Error)?
+            )?;
         }
         Ok(())
     }

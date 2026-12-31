@@ -1,6 +1,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, fmt, path::Path};
+
+use crate::shell_quote;
 #[cfg(windows)]
 use std::{path::PathBuf, sync::LazyLock};
 
@@ -290,15 +292,20 @@ impl ShellKind {
             match source.chars().next() {
                 None => return result,
                 Some('$') => {
-                    source = Self::parse_nushell_var(&source[1..], &mut result, is_start);
+                    let Some(rest) = source.strip_prefix('$') else {
+                        return result;
+                    };
+                    source = Self::parse_nushell_var(rest, &mut result, is_start);
                     is_start = false;
                 }
                 Some(_) => {
                     is_start = false;
-                    let chunk_end = source.find('$').unwrap_or(source.len());
-                    let (chunk, rest) = source.split_at(chunk_end);
+                    let Some((chunk, rest)) = source.split_once('$') else {
+                        result.push_str(source);
+                        return result;
+                    };
                     result.push_str(chunk);
-                    source = rest;
+                    source = Self::parse_nushell_var(rest, &mut result, false);
                 }
             }
         }
@@ -312,9 +319,10 @@ impl ShellKind {
 
         match source.chars().next() {
             Some('{') => {
-                let source = &source[1..];
-                if let Some(end) = source.find('}') {
-                    let var_name = &source[..end];
+                let Some(inner) = source.strip_prefix('{') else {
+                    return source;
+                };
+                if let Some((var_name, rest)) = inner.split_once('}') {
                     if !var_name.is_empty() {
                         if !is_start {
                             text.push_str("(");
@@ -324,21 +332,24 @@ impl ShellKind {
                         if !is_start {
                             text.push_str(")");
                         }
-                        &source[end + 1..]
                     } else {
                         text.push_str("${}");
-                        &source[end + 1..]
                     }
+                    rest
                 } else {
                     text.push_str("${");
-                    source
+                    inner
                 }
             }
             Some(c) if c.is_alphabetic() || c == '_' => {
                 let end = source
-                    .find(|c: char| !c.is_alphanumeric() && c != '_')
-                    .unwrap_or(source.len());
-                let var_name = &source[..end];
+                    .char_indices()
+                    .find(|(_, c)| !c.is_alphanumeric() && *c != '_')
+                    .map_or(source.len(), |(index, _)| index);
+                let Some(var_name) = source.get(..end) else {
+                    text.push('$');
+                    return source;
+                };
                 if !is_start {
                     text.push_str("(");
                 }
@@ -347,7 +358,9 @@ impl ShellKind {
                 if !is_start {
                     text.push_str(")");
                 }
-                &source[end..]
+                // `end` comes from `char_indices` on this same string (or is
+                // `source.len()`), so `end..` always slices.
+                source.get(end..).unwrap_or_default()
             }
             _ => {
                 text.push('$');
@@ -433,11 +446,23 @@ impl ShellKind {
         }
     }
 
+    pub fn quote_powershell(arg: &str) -> Cow<'_, str> {
+        shell_quote::quote_powershell(arg)
+    }
+
+    pub fn quote_pwsh(arg: &str) -> Cow<'_, str> {
+        shell_quote::quote_pwsh(arg)
+    }
+
+    pub fn quote_cmd(arg: &str) -> Cow<'_, str> {
+        shell_quote::quote_cmd(arg)
+    }
+
     pub fn try_quote<'a>(&self, arg: &'a str) -> Option<Cow<'a, str>> {
         match self {
-            ShellKind::PowerShell => Some(Self::quote_powershell(arg)),
-            ShellKind::Pwsh => Some(Self::quote_pwsh(arg)),
-            ShellKind::Cmd => Some(Self::quote_cmd(arg)),
+            ShellKind::PowerShell => Some(shell_quote::quote_powershell(arg)),
+            ShellKind::Pwsh => Some(shell_quote::quote_pwsh(arg)),
+            ShellKind::Cmd => Some(shell_quote::quote_cmd(arg)),
             ShellKind::Posix
             | ShellKind::Csh
             | ShellKind::Tcsh
@@ -447,167 +472,6 @@ impl ShellKind {
             | ShellKind::Xonsh
             | ShellKind::Elvish => shlex::try_quote(arg).ok(),
         }
-    }
-
-    fn quote_windows(arg: &str, enclose: bool) -> Cow<'_, str> {
-        if arg.is_empty() {
-            return Cow::Borrowed("\"\"");
-        }
-
-        let needs_quoting = arg.chars().any(|c| c == ' ' || c == '\t' || c == '"');
-        if !needs_quoting {
-            return Cow::Borrowed(arg);
-        }
-
-        let mut result = String::with_capacity(arg.len() + 2);
-
-        if enclose {
-            result.push('"');
-        }
-
-        let chars: Vec<char> = arg.chars().collect();
-        let mut i = 0;
-
-        while i < chars.len() {
-            if chars[i] == '\\' {
-                let mut num_backslashes = 0;
-                while i < chars.len() && chars[i] == '\\' {
-                    num_backslashes += 1;
-                    i += 1;
-                }
-
-                if i < chars.len() && chars[i] == '"' {
-                    // Backslashes followed by quote: double the backslashes and escape the quote
-                    for _ in 0..(num_backslashes * 2 + 1) {
-                        result.push('\\');
-                    }
-                    result.push('"');
-                    i += 1;
-                } else if i >= chars.len() {
-                    // Trailing backslashes: double them (they precede the closing quote)
-                    for _ in 0..(num_backslashes * 2) {
-                        result.push('\\');
-                    }
-                } else {
-                    // Backslashes not followed by quote: output as-is
-                    for _ in 0..num_backslashes {
-                        result.push('\\');
-                    }
-                }
-            } else if chars[i] == '"' {
-                // Quote not preceded by backslash: escape it
-                result.push('\\');
-                result.push('"');
-                i += 1;
-            } else {
-                result.push(chars[i]);
-                i += 1;
-            }
-        }
-
-        if enclose {
-            result.push('"');
-        }
-        Cow::Owned(result)
-    }
-
-    fn needs_quoting_powershell(s: &str) -> bool {
-        s.is_empty()
-            || s.chars().any(|c| {
-                c.is_whitespace()
-                    || matches!(
-                        c,
-                        '"' | '`'
-                            | '$'
-                            | '&'
-                            | '|'
-                            | '<'
-                            | '>'
-                            | ';'
-                            | '('
-                            | ')'
-                            | '['
-                            | ']'
-                            | '{'
-                            | '}'
-                            | ','
-                            | '\''
-                            | '@'
-                    )
-            })
-    }
-
-    fn need_quotes_powershell(arg: &str) -> bool {
-        let mut quote_count = 0;
-        for c in arg.chars() {
-            if c == '"' {
-                quote_count += 1;
-            } else if c.is_whitespace() && (quote_count % 2 == 0) {
-                return true;
-            }
-        }
-        false
-    }
-
-    fn escape_powershell_quotes(s: &str) -> String {
-        let mut result = String::with_capacity(s.len() + 4);
-        result.push('\'');
-        for c in s.chars() {
-            if c == '\'' {
-                result.push('\'');
-            }
-            result.push(c);
-        }
-        result.push('\'');
-        result
-    }
-
-    pub fn quote_powershell(arg: &str) -> Cow<'_, str> {
-        let ps_will_quote = Self::need_quotes_powershell(arg);
-        let crt_quoted = Self::quote_windows(arg, !ps_will_quote);
-
-        if !Self::needs_quoting_powershell(arg) {
-            return crt_quoted;
-        }
-
-        Cow::Owned(Self::escape_powershell_quotes(&crt_quoted))
-    }
-
-    pub fn quote_pwsh(arg: &str) -> Cow<'_, str> {
-        if arg.is_empty() {
-            return Cow::Borrowed("''");
-        }
-
-        if !Self::needs_quoting_powershell(arg) {
-            return Cow::Borrowed(arg);
-        }
-
-        Cow::Owned(Self::escape_powershell_quotes(arg))
-    }
-
-    pub fn quote_cmd(arg: &str) -> Cow<'_, str> {
-        let crt_quoted = Self::quote_windows(arg, true);
-
-        let needs_cmd_escaping = crt_quoted.contains(['"', '%', '^', '<', '>', '&', '|', '(', ')']);
-
-        if !needs_cmd_escaping {
-            return crt_quoted;
-        }
-
-        let mut result = String::with_capacity(crt_quoted.len() * 2);
-        for c in crt_quoted.chars() {
-            match c {
-                '^' | '"' | '<' | '>' | '&' | '|' | '(' | ')' => {
-                    result.push('^');
-                    result.push(c);
-                }
-                '%' => {
-                    result.push_str("%%cd:~,%");
-                }
-                _ => result.push(c),
-            }
-        }
-        Cow::Owned(result)
     }
 
     /// Quotes the given argument if necessary, taking into account the command prefix.
@@ -974,6 +838,29 @@ mod tests {
         assert_eq!(
             ShellKind::PowerShell.to_shell_variable("${FOO:-bar}"),
             "${FOO:-bar}"
+        );
+
+        // Variable text coming from the user, with multibyte characters around
+        // the `$`: no byte offset here may be used to cut the string.
+        assert_eq!(
+            ShellKind::Nushell.to_shell_variable("пре $FOO пост"),
+            "пре ($env.FOO) пост"
+        );
+        assert_eq!(
+            ShellKind::Nushell.to_shell_variable("${ПЕРЕМЕННАЯ}"),
+            "$env.ПЕРЕМЕННАЯ"
+        );
+        assert_eq!(
+            ShellKind::Nushell.to_shell_variable("🦀$FOO🦀"),
+            "🦀($env.FOO)🦀"
+        );
+        assert_eq!(
+            ShellKind::Nushell.to_shell_variable("$ПЕРЕ🦀"),
+            "$env.ПЕРЕ🦀"
+        );
+        assert_eq!(
+            ShellKind::Nushell.to_shell_variable("путь/${FOO}/файл"),
+            "путь/($env.FOO)/файл"
         );
     }
 

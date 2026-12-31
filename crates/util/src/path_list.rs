@@ -127,10 +127,7 @@ impl PathList {
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn serialize(&self) -> SerializedPathList {
-        use std::fmt::Write as _;
-
         let mut paths = String::new();
         for path in self.paths.iter() {
             if !paths.is_empty() {
@@ -139,13 +136,7 @@ impl PathList {
             paths.push_str(&path.to_string_lossy());
         }
 
-        let mut order = String::new();
-        for ix in self.order.iter() {
-            if !order.is_empty() {
-                order.push(',');
-            }
-            write!(&mut order, "{}", *ix).unwrap();
-        }
+        let order = self.order.iter().join(",");
         SerializedPathList { paths, order }
     }
 }

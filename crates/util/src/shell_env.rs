@@ -9,8 +9,10 @@ use crate::shell::ShellKind;
 pub const VARIABLES_SET_BY_EACH_SHELL: [&str; 2] = ["SHLVL", "FPATH"];
 
 fn parse_env_map_from_noisy_output(output: &str) -> Result<collections::HashMap<String, String>> {
-    for (position, _) in output.match_indices('{') {
-        let candidate = &output[position..];
+    for position in output.match_indices('{').map(|(position, _)| position) {
+        let Some(candidate) = output.get(position..) else {
+            continue;
+        };
         let mut deserializer = serde_json::Deserializer::from_str(candidate);
         if let Ok(env_map) = HashMap::<String, String>::deserialize(&mut deserializer) {
             return Ok(env_map);
@@ -23,7 +25,10 @@ fn parse_env_map_from_noisy_output(output: &str) -> Result<collections::HashMap<
 #[cfg(unix)]
 fn parse_finished_env_map(output: &str) -> Option<HashMap<String, String>> {
     for (position, _) in output.match_indices('{') {
-        let mut deserializer = serde_json::Deserializer::from_str(&output[position..]);
+        let Some(candidate) = output.get(position..) else {
+            continue;
+        };
+        let mut deserializer = serde_json::Deserializer::from_str(candidate);
         match HashMap::<String, String>::deserialize(&mut deserializer) {
             Ok(env_map) => return Some(env_map),
             // Going on would find the braces inside of a value.
@@ -305,7 +310,10 @@ async fn read_start(
             continue;
         }
         let kept = length.min(limit - start.len());
-        start.extend_from_slice(&chunk[..kept]);
+        let Some(kept_chunk) = chunk.get(..kept) else {
+            continue;
+        };
+        start.extend_from_slice(kept_chunk);
         done = is_done(&start).is_some();
     }
 }
