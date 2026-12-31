@@ -330,13 +330,16 @@ class AgentTaskTest(unittest.TestCase):
     def test_the_key_of_the_model_reaches_only_claude_code(self):
         everyone = {"git", "rustfmt", "bun", "local-ci-tests"}
         cases = [
-            ("the early build, the linters and the tests", {}, everyone),
-            ("Clippy", {"CLIPPY_BUILD": "a build"}, everyone | {"cargo", "ci-source-times"}),
+            # The early build and one for each of the two checks of the change.
+            ("the early build, the linters and the tests", {}, everyone, 3),
+            ("Clippy", {"CLIPPY_BUILD": "a build"}, everyone | {"cargo", "ci-source-times"}, 1),
         ]
-        for name, settings, started in cases:
+        for name, settings, started, builds in cases:
             with self.subTest(name):
-                result, stages, _ = self.run_task(review="FAIL", FAKE_CRATE="editor", **settings)
+                task = "# Fix the code.\nIn crates/editor/editor.rs"
+                result, stages, _ = self.run_task(review="FAIL", task=task, FAKE_CRATE="editor", **settings)
                 self.assertEqual(stages, f"write {WHOLE} fix review".split(), result.stderr)
+                self.assertEqual(self.built, ["--no-run -p editor"] * builds)
                 self.assertEqual(self.started & started, started, "each of them ran")
                 self.assertEqual(self.leaks, set())
 
