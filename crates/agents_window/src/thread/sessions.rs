@@ -655,6 +655,7 @@ impl AgentThread {
     }
 
     fn adopt_session(&mut self, opened: OpenedSession) {
+        self.turn_files_discarded.remove(&opened.id);
         self.session_id = Some(opened.id);
         self.pending_choices.clear();
         self.note_kiro_permissions(opened.granted_presets, &opened.raw);

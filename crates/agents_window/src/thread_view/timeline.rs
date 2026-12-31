@@ -128,9 +128,11 @@ pub(crate) enum EntryKey {
     TurnFile {
         prompt: SharedString,
         ordinal: usize,
-        /// Work the agent began by itself, after that prompt: its card
-        /// must not share a row's open state with the prompted turn's card.
-        unprompted: bool,
+        /// Which burst after that prompt this card is: 0 for the prompted
+        /// turn, 1, 2, ... for unprompted work the agent began by itself
+        /// after it. Two such bursts borrow the same prompt and must not
+        /// share a row's open state or focus.
+        ordinal_of_burst: usize,
         path: PathBuf,
     },
 }

@@ -277,6 +277,24 @@ impl Transcript {
         self.answered_ends = ends;
     }
 
+    pub fn take_unprompted_ends(&mut self) -> HashSet<usize> {
+        std::mem::take(&mut self.unprompted_ends)
+    }
+
+    pub fn replace_unprompted_ends(&mut self, ends: HashSet<usize>) {
+        self.unprompted_ends = ends;
+    }
+
+    /// How many unprompted ends there are from just after `prompt` up to
+    /// and including `end`: which burst after that prompt `end` is, so
+    /// two bursts after one prompt key apart.
+    pub fn unprompted_ordinal(&self, prompt: usize, end: usize) -> usize {
+        self.unprompted_ends
+            .iter()
+            .filter(|entry| **entry > prompt && **entry <= end)
+            .count()
+    }
+
     pub fn take_turn_files(&mut self) -> HashMap<usize, Vec<ComputedDiff>> {
         std::mem::take(&mut self.turn_files)
     }
@@ -286,7 +304,7 @@ impl Transcript {
     }
 
     /// Remembers which entry the card of `generation` belongs to.
-    pub fn note_turn_files_end(
+    pub(in crate::thread) fn note_turn_files_end(
         &mut self,
         generation: u64,
         end: usize,
@@ -297,7 +315,10 @@ impl Transcript {
             .insert(generation, (end, prompt, identity));
     }
 
-    pub fn take_turn_files_end(&mut self, generation: u64) -> Option<(usize, usize, EndIdentity)> {
+    pub(in crate::thread) fn take_turn_files_end(
+        &mut self,
+        generation: u64,
+    ) -> Option<(usize, usize, EndIdentity)> {
         self.turn_files_ends.remove(&generation)
     }
 
@@ -309,11 +330,16 @@ impl Transcript {
         self.turn_files_ends.remove(&generation);
     }
 
-    pub fn take_turn_files_ends(&mut self) -> HashMap<u64, (usize, usize, EndIdentity)> {
+    pub(in crate::thread) fn take_turn_files_ends(
+        &mut self,
+    ) -> HashMap<u64, (usize, usize, EndIdentity)> {
         std::mem::take(&mut self.turn_files_ends)
     }
 
-    pub fn merge_turn_files_ends(&mut self, ends: HashMap<u64, (usize, usize, EndIdentity)>) {
+    pub(in crate::thread) fn merge_turn_files_ends(
+        &mut self,
+        ends: HashMap<u64, (usize, usize, EndIdentity)>,
+    ) {
         for (generation, end) in ends {
             self.turn_files_ends.entry(generation).or_insert(end);
         }

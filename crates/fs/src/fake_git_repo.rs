@@ -4088,7 +4088,7 @@ impl GitRepository for FakeGitRepository {
             let mut diff = String::new();
             for path in all_paths {
                 match (base_files.get(path), target_files.get(path)) {
-                    (Some(base_content), Some(target_content))
+                    (Some((base_content, _)), Some((target_content, _)))
                         if base_content != target_content =>
                     {
                         diff.push_str(&format!("diff --git a/{path} b/{path}\n"));

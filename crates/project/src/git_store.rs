@@ -5160,7 +5160,7 @@ impl GitStore {
                     old_text: file.old_text,
                     new_text: file.new_text,
                     is_binary: file.is_binary,
-                    is_truncated: false,
+                    is_truncated: file.is_truncated,
                 })
                 .collect(),
             is_shallow_boundary: commit_diff.is_shallow_boundary,

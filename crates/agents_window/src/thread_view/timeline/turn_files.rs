@@ -52,13 +52,14 @@ impl Timeline {
         }
         let directory = thread.working_directory().to_path_buf();
         let totals = total_counts_if_known(files);
-        let (prompt, ordinal) = prompt_of(thread.shown_entries(), end)?;
+        let (prompt, ordinal, prompt_index) = prompt_of(thread.shown_entries(), end)?;
+        let burst = thread.turn_file_ordinal(prompt_index, end);
         let mut rows = Vec::new();
         for (index, file) in files.iter().enumerate() {
             let key = EntryKey::TurnFile {
                 prompt: prompt.clone(),
                 ordinal,
-                unprompted: thread.is_unprompted_end(end),
+                ordinal_of_burst: burst,
                 path: file.file.path.clone(),
             };
             let is_open = self.is_expanded(&key, false);
@@ -298,10 +299,15 @@ fn parent_name(path: &std::path::Path, directory: &std::path::Path) -> Option<St
         .map(|parent| parent.to_string_lossy().into_owned())
 }
 
-/// The prompt that began the turn ending at `end`, with how often its text
-/// was sent before it: the identity a card row is keyed by, as a user entry
-/// is, so it survives the entries around it moving.
-fn prompt_of(entries: &[crate::thread::ThreadEntry], end: usize) -> Option<(SharedString, usize)> {
+/// The prompt that began the turn ending at `end` (its index, bounded by
+/// `end` as here, so a later turn sending the same text cannot be taken
+/// for it), with how often its text was sent before it: the identity a
+/// card row is keyed by, as a user entry is, so it survives the entries
+/// around it moving.
+fn prompt_of(
+    entries: &[crate::thread::ThreadEntry],
+    end: usize,
+) -> Option<(SharedString, usize, usize)> {
     let mut last_user: Option<(usize, SharedString)> = None;
     for (index, entry) in entries.iter().enumerate().take(end + 1) {
         if let crate::thread::ThreadEntry::User { text } = entry {
@@ -316,5 +322,5 @@ fn prompt_of(entries: &[crate::thread::ThreadEntry], end: usize) -> Option<(Shar
             matches!(entry, crate::thread::ThreadEntry::User { text: other } if other == &text)
         })
         .count();
-    Some((text, ordinal))
+    Some((text, ordinal, prompt_index))
 }

@@ -178,7 +178,9 @@ impl AgentThread {
         rows: Vec<ComputedDiff>,
     ) {
         if let Some(session_id) = &session {
-            if self.turn_files_discarded.contains(session_id) {
+            if self.session_id.as_ref() != Some(session_id)
+                && self.turn_files_discarded.contains(session_id)
+            {
                 // The switch already discarded this session: drop the card
                 // instead of waiting for a restore that never comes.
                 self.entries.forget_turn_files_end(generation);

@@ -1577,6 +1577,7 @@ pub(in crate::thread) struct TranscriptState {
     /// with the prompt entry its turn began at, to tell it from a later turn.
     turn_files_ends: HashMap<u64, (usize, usize, transcript::EndIdentity)>,
     answered_ends: std::collections::HashSet<usize>,
+    unprompted_ends: std::collections::HashSet<usize>,
     plan: Vec<PlanItem>,
     permissions: Vec<PendingPermission>,
     elicitations: Vec<elicitation::Elicitation>,
@@ -2649,9 +2650,15 @@ impl AgentThread {
         }
     }
 
-    /// The files of the turn that ends at `end`, once worked out.
-    pub(crate) fn is_unprompted_end(&self, end: usize) -> bool {
-        self.entries.is_unprompted_end(end)
+    /// Which unprompted burst after `prompt` the turn ending at `end` is:
+    /// 0 for a prompted turn, else 1 for the first burst after the prompt
+    /// and so on, so two bursts after one prompt key apart.
+    pub(crate) fn turn_file_ordinal(&self, prompt: usize, end: usize) -> usize {
+        if self.entries.is_unprompted_end(end) {
+            self.entries.unprompted_ordinal(prompt, end)
+        } else {
+            0
+        }
     }
 
     pub(crate) fn turn_files(&self, end: usize) -> &[ComputedDiff] {
@@ -2679,7 +2686,6 @@ impl AgentThread {
         generated: &Generated,
     ) {
         let Some(stats) = self.turn_stats(turn, usage, generated) else {
-            self.last_turn = None;
             return;
         };
         self.last_turn = Some(stats.clone());

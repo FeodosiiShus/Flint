@@ -66,6 +66,8 @@ use text::LineEnding;
 #[cfg(feature = "test-support")]
 mod fake_git_repo;
 #[cfg(feature = "test-support")]
+mod fake_tree;
+#[cfg(feature = "test-support")]
 use collections::{BTreeMap, btree_map};
 #[cfg(feature = "test-support")]
 pub use fake_git_repo::{FakeBlobReadGate, FakeGitOperation, FakePush};
@@ -1726,6 +1728,7 @@ enum FakeFsEntry {
         mtime: MTime,
         len: u64,
         content: Vec<u8>,
+        is_executable: bool,
         // The path to the repository state directory, if this is a gitfile.
         git_dir_path: Option<PathBuf>,
     },
@@ -1751,6 +1754,7 @@ impl PartialEq for FakeFsEntry {
                     mtime: l_mtime,
                     len: l_len,
                     content: l_content,
+                    is_executable: l_is_executable,
                     git_dir_path: l_git_dir_path,
                 },
                 Self::File {
@@ -1758,6 +1762,7 @@ impl PartialEq for FakeFsEntry {
                     mtime: r_mtime,
                     len: r_len,
                     content: r_content,
+                    is_executable: r_is_executable,
                     git_dir_path: r_git_dir_path,
                 },
             ) => {
@@ -1765,6 +1770,7 @@ impl PartialEq for FakeFsEntry {
                     && l_mtime == r_mtime
                     && l_len == r_len
                     && l_content == r_content
+                    && l_is_executable == r_is_executable
                     && l_git_dir_path == r_git_dir_path
             }
             (
@@ -2062,6 +2068,7 @@ impl fs_watcher::WatchBackend for FakeWatchBackend {
                         mtime,
                         len: 0,
                         content: Vec::new(),
+                        is_executable: false,
                         git_dir_path: None,
                     });
                     Ok(())
@@ -2156,6 +2163,21 @@ impl FakeFs {
         this
     }
 
+    /// Marks `path` executable or not, as a `chmod` would, keeping its
+    /// content: for checkpoint tests of a mode-only change.
+    pub fn set_executable(&self, path: impl AsRef<Path>, executable: bool) {
+        let path = path.as_ref();
+        let mut state = self.state.lock();
+        let entry = state
+            .entry(path)
+            .unwrap_or_else(|error| panic!("{path:?}: {error:#}"));
+        match entry {
+            FakeFsEntry::File { is_executable, .. } => *is_executable = executable,
+            other => panic!("not a file: {:?} is {other:?}", path.as_os_str()),
+        }
+        state.emit_event([(path.to_path_buf(), Some(PathEventKind::Changed))]);
+    }
+
     /// Configures whether the fake filesystem reports as case-sensitive.
     pub fn set_case_sensitive(&self, case_sensitive: bool) {
         self.state.lock().case_sensitive = case_sensitive;
@@ -2186,6 +2208,7 @@ impl FakeFs {
                             mtime: new_mtime,
                             content: Vec::new(),
                             len: 0,
+                            is_executable: false,
                             git_dir_path: None,
                         });
                     }
@@ -2254,6 +2277,7 @@ impl FakeFs {
                             mtime: new_mtime,
                             len: new_len,
                             content: new_content,
+                            is_executable: false,
                             git_dir_path: None,
                         });
                     }
@@ -2279,6 +2303,7 @@ impl FakeFs {
                                 mtime: new_mtime,
                                 len: new_len,
                                 content: new_content,
+                                is_executable: false,
                                 git_dir_path: None,
                             });
                         } else {
@@ -2395,72 +2420,6 @@ impl FakeFs {
             }
             Ok(())
         })
-    }
-
-    #[must_use]
-    pub fn insert_tree<'a>(
-        &'a self,
-        path: impl 'a + AsRef<Path> + Send,
-        tree: serde_json::Value,
-    ) -> futures::future::BoxFuture<'a, ()> {
-        use futures::FutureExt as _;
-        use serde_json::Value::*;
-
-        #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-        fn inner<'a>(
-            this: &'a FakeFs,
-            path: Arc<Path>,
-            tree: serde_json::Value,
-        ) -> futures::future::BoxFuture<'a, ()> {
-            async move {
-                match tree {
-                    Object(map) => {
-                        this.create_dir(&path).await.unwrap();
-                        for (name, contents) in map {
-                            let mut path = PathBuf::from(path.as_ref());
-                            path.push(name);
-                            this.insert_tree(&path, contents).await;
-                        }
-                    }
-                    Null => {
-                        this.create_dir(&path).await.unwrap();
-                    }
-                    String(contents) => {
-                        this.insert_file(&path, contents.into_bytes()).await;
-                    }
-                    _ => {
-                        panic!("JSON object must contain only objects, strings, or null");
-                    }
-                }
-            }
-            .boxed()
-        }
-        inner(self, Arc::from(path.as_ref()), tree)
-    }
-
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    pub fn insert_tree_from_real_fs<'a>(
-        &'a self,
-        path: impl 'a + AsRef<Path> + Send,
-        src_path: impl 'a + AsRef<Path> + Send,
-    ) -> futures::future::BoxFuture<'a, ()> {
-        use futures::FutureExt as _;
-
-        async move {
-            let path = path.as_ref();
-            if std::fs::metadata(&src_path).unwrap().is_file() {
-                let contents = std::fs::read(src_path).unwrap();
-                self.insert_file(path, contents).await;
-            } else {
-                self.create_dir(path).await.unwrap();
-                for entry in std::fs::read_dir(&src_path).unwrap() {
-                    let entry = entry.unwrap();
-                    self.insert_tree_from_real_fs(path.join(entry.file_name()), entry.path())
-                        .await;
-                }
-            }
-        }
-        .boxed()
     }
 
     #[expect(clippy::unwrap_used, reason = "Has to return an error")]
@@ -3636,6 +3595,7 @@ impl Fs for FakeFs {
             mtime,
             len: 0,
             content: Vec::new(),
+            is_executable: false,
             git_dir_path: None,
         };
         let mut kind = Some(PathEventKind::Created);
@@ -3818,6 +3778,7 @@ impl Fs for FakeFs {
             mtime,
             len: content.len() as u64,
             content,
+            is_executable: false,
             git_dir_path: None,
         };
 
@@ -3998,7 +3959,11 @@ impl Fs for FakeFs {
 
             Ok(Some(match &*entry {
                 FakeFsEntry::File {
-                    inode, mtime, len, ..
+                    inode,
+                    mtime,
+                    len,
+                    is_executable,
+                    ..
                 } => Metadata {
                     inode: *inode,
                     mtime: *mtime,
@@ -4006,7 +3971,7 @@ impl Fs for FakeFs {
                     is_dir: false,
                     is_symlink,
                     is_fifo: false,
-                    is_executable: false,
+                    is_executable: *is_executable,
                     is_writable: true,
                 },
                 FakeFsEntry::Dir {

@@ -489,7 +489,7 @@ async fn a_pending_card_follows_its_end_through_removal_insertion_and_move(
     // an entry before the turn's end is removed, a kept mark is inserted
     // before it, or an entry inside the turn moves to the end. The card
     // must land under the turn's last entry whichever way it moved.
-    for scenario in ["removed", "inserted", "moved"] {
+    for scenario in ["removed", "inserted", "at_end", "at_prompt", "moved"] {
         let thread = started_thread("fix 🎉", cx);
         let fs = fs::FakeFs::new(cx.executor());
         thread.update(cx, |thread, _| {
@@ -499,7 +499,9 @@ async fn a_pending_card_follows_its_end_through_removal_insertion_and_move(
             cx.new(|cx| markdown::Markdown::new_answer("It builds again 🚀".into(), None, cx));
         thread.update(cx, |thread, cx| {
             thread.entries.push(notice("before the turn 🚀"));
-            thread.entries.push(user("and this too 🚀"));
+            if scenario != "at_end" {
+                thread.entries.push(user("and this too 🚀"));
+            }
             thread.entries.push(edit_tool(
                 "edit-1",
                 "/code/app/файл.txt",
@@ -537,6 +539,27 @@ async fn a_pending_card_follows_its_end_through_removal_insertion_and_move(
                     .entries
                     .keep_marks(&[user("fix 🎉"), notice("kept 🚀")]);
             }
+            // A kept mark inserted exactly at the pending end: it takes
+            // the end's place and the end follows it. Under a strict `>`
+            // remap the end would stay on the kept notice.
+            "at_end" => {
+                // The kept turn has the edit before the notice and no
+                // answer: the notice belongs after both the tool and the
+                // (absent) answers... place_offset lands it on the answer
+                // entry itself, i.e. exactly at the pending end (3).
+                thread.entries.keep_marks(&[
+                    user("fix 🎉"),
+                    edit_tool("edit-1", "/code/app/файл.txt", "старая\n", "новая 🎉\n"),
+                    notice("kept 🚀"),
+                ]);
+            }
+            // A kept mark inserted exactly at the prompt: prompt and end
+            // shift together, so the card still hangs on the answer.
+            "at_prompt" => {
+                thread
+                    .entries
+                    .keep_marks(&[notice("kept 🚀"), user("fix 🎉")]);
+            }
             // The joined message inside the turn moves behind the answer.
             _ => thread.move_entry_to_end(2),
         });
@@ -565,6 +588,11 @@ async fn a_pending_card_follows_its_end_through_removal_insertion_and_move(
             // index the remapping above moved its end to.
             let expected = match scenario {
                 "inserted" => 5,
+                // Kept exactly at the pending end (3), the answer moves to 4.
+                "at_end" => 4,
+                // Kept at the prompt, everything moves by one: user 1,
+                // notice 2 leaving the answer at 5.
+                "at_prompt" => 5,
                 _ => 3,
             };
             assert!(
@@ -685,14 +713,17 @@ async fn unprompted_work_stores_its_opening_checkpoint(cx: &mut gpui::TestAppCon
 
     let thread = started_thread("fix 🎉", cx);
     let fs = fs::FakeFs::new(cx.executor());
+    fs.insert_tree(
+        "/code/app",
+        serde_json::json!({".git": {}, "shelled.txt": "old 🚀\n"}),
+    )
+    .await;
     thread.update(cx, |thread, _| {
-        thread.fs = Some(fs as std::sync::Arc<dyn fs::Fs>);
+        thread.fs = Some(fs.clone() as std::sync::Arc<dyn fs::Fs>);
     });
     // End the prompted turn: answer it through the entry list the way
     // finish_turn would leave it, then let the agent speak by itself.
     thread.update(cx, |thread, cx| {
-        // The prompted turn is over: no turn is running when the agent
-        // speaks by itself.
         let _ = thread.turn.take();
         thread.status = crate::thread::ThreadStatus::Idle;
         thread.entries.push(notice("before 🚀"));
@@ -708,10 +739,29 @@ async fn unprompted_work_stores_its_opening_checkpoint(cx: &mut gpui::TestAppCon
             "the opening checkpoint task is stored, not dropped"
         );
         assert_eq!(thread.turn_files_pending, 2, "its generation was begun");
+    });
+    // Let the opening checkpoint finish, then the shell command edits the
+    // file (no reported diff, as `printf > file` reports none).
+    cx.run_until_parked();
+    fs.write(
+        Path::new("/code/app/shelled.txt"),
+        b"shelled by a command \n",
+    )
+    .await
+    .expect("the shell edit");
+    thread.update(cx, |thread, cx| {
         thread.finish_unprompted_work(cx);
         assert!(
             thread.entries.has_turn_files_end(2),
             "its card is pending under the unprompted turn's end"
+        );
+    });
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            card_files(thread),
+            [PathBuf::from("/code/app/shelled.txt")],
+            "the finished unprompted card lists the shell-changed file"
         );
     });
 }
