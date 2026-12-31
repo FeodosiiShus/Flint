@@ -385,6 +385,7 @@ impl AgentThread {
             self.entries.extend(tail.iter().cloned().chain(replayed));
             self.tool_diffs_may_wait = true;
         }
+        self.entries.tell_again();
     }
 
     /// Drops the kept end of the conversation for the one the agent goes on to tell.
