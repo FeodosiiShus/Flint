@@ -2469,7 +2469,7 @@ impl Element for MarkdownElement {
                         }
                         MarkdownTag::List(bullet_index) => {
                             let reading = self.style.reading.as_ref();
-                            let is_nested_list = !builder.list_stack.is_empty();
+                            let is_nested_list = builder.is_nested_list();
                             let is_top_level = !is_nested_list
                                 && builder.block_quote_box_depth == 0
                                 && !builder.table.in_cell;
@@ -3239,11 +3239,12 @@ struct CodePadding {
     copied_as: Option<SharedString>,
 }
 
-struct ListStackEntry {
-    bullet_index: Option<u64>,
-    last_bullet_number: Option<u64>,
-    item_count: usize,
-    item_block_count: usize,
+pub(crate) struct ListStackEntry {
+    pub(crate) bullet_index: Option<u64>,
+    pub(crate) last_bullet_number: Option<u64>,
+    pub(crate) item_count: usize,
+    pub(crate) item_block_count: usize,
+    pub(crate) block_quote_box_depth: usize,
 }
 
 impl MarkdownElementBuilder {
@@ -3441,17 +3442,6 @@ impl MarkdownElementBuilder {
         self.flush_text();
         let div = self.div_stack.pop().unwrap().div.into_any_element();
         self.append_child(div);
-    }
-
-    fn push_list(&mut self, bullet_index: Option<u64>, events: &[(Range<usize>, MarkdownEvent)]) {
-        let last_bullet_number =
-            bullet_index.map(|start| list_marker::last_bullet_number(start, events));
-        self.list_stack.push(ListStackEntry {
-            bullet_index,
-            last_bullet_number,
-            item_count: 0,
-            item_block_count: 0,
-        });
     }
 
     fn begin_list_item(&mut self) -> bool {
