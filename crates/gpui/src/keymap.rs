@@ -6,6 +6,8 @@ mod binding;
 mod context;
 mod reachable;
 mod shown;
+#[cfg(test)]
+mod tests;
 
 pub use binding::*;
 pub use context::*;

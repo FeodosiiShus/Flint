@@ -415,7 +415,7 @@ impl DispatchTree {
         let keymap = self.keymap.borrow();
         Self::shown_bindings(&keymap, action, context_stack, false)
             .into_iter()
-            .map(|binding| binding.clone())
+            .cloned()
             .collect()
     }
 
@@ -1102,7 +1102,7 @@ mod tests {
         ];
         let mut tree = test_dispatch_tree(bindings);
 
-        type DispatchPath = SmallVec<[crate::DispatchNodeId; 32]>;
+        type DispatchPath = SmallVec<[super::DispatchNodeId; 32]>;
         fn dispatch(
             tree: &mut DispatchTree,
             pending: SmallVec<[Keystroke; 1]>,
