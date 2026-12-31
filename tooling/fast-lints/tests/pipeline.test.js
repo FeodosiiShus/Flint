@@ -145,6 +145,59 @@ test("an attribute for a limit may move, but no new one may appear", () => {
   }
 });
 
+test("a new clippy.toml that switches off a tool fails, an old one does not", () => {
+  const repo = createRepo();
+  try {
+    repo.write("crates/lib.rs", "fn main() {}\n");
+    repo.write("clippy.toml", "allow-unwrap-in-tests = true\n");
+    repo.commit();
+    // The committed root clippy.toml is old code: no complaint.
+    expect(runCheck(repo.root)).toEqual({ status: 0, stdout: "", stderr: "" });
+    repo.write("crates/example/clippy.toml", "allow-panic-in-tests = true\n");
+    repo.write("crates/lib.rs", "fn main() {}\n\nfn other() {}\n");
+    const result = runCheck(repo.root);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("crates/example/clippy.toml");
+    expect(result.stderr).toContain("new_exemption");
+  } finally {
+    repo.remove();
+  }
+});
+
+test("a committed new clippy.toml fails against its base commit, as in CI", () => {
+  const repo = createRepo();
+  try {
+    repo.write("crates/lib.rs", "fn main() {}\n");
+    repo.commit();
+    repo.write("crates/example/clippy.toml", "allow-panic-in-tests = true\n");
+    repo.write("crates/lib.rs", "fn main() {}\n\nfn other() {}\n");
+    repo.commit();
+    const result = runCheck(repo.root, undefined, undefined, ["HEAD^1"]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("crates/example/clippy.toml");
+    expect(result.stderr).toContain("new_exemption");
+  } finally {
+    repo.remove();
+  }
+});
+
+test("a moved exemption passes through the hook, an exchanged one is blocked", () => {
+  const repo = createRepo();
+  try {
+    repo.write("crates/lib.rs", '#[expect(clippy::too_many_lines, reason = "Older than the limit")]\nfn old() {}\n');
+    repo.commit();
+    repo.write("crates/lib.rs", "mod old;\n");
+    repo.write("crates/old.rs", '#[expect(clippy::too_many_lines, reason = "Older than the limit")]\nfn old() {}\n');
+    expect(runCheck(repo.root)).toEqual({ status: 0, stdout: "", stderr: "" });
+    repo.write("crates/old.rs", '#[allow(clippy::type_complexity)]\nfn old() {}\n');
+    const result = runCheck(repo.root);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("new_exemption");
+  } finally {
+    repo.remove();
+  }
+});
+
 test("compares with the given commit, and then no linter may be missing", () => {
   const repo = createRepo();
   try {

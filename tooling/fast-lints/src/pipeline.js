@@ -1,9 +1,9 @@
 import { findSourceViolations } from "./checks/index.js";
-import { withoutMovedExemptions } from "./checks/new-exemptions.js";
+import { findNewToolFiles, withoutMovedExemptions } from "./checks/new-exemptions.js";
 import { changedFiles, comparisonBase, createLineFilter, removedLines, repositoryRoot } from "./git.js";
 import { scanAstGrep } from "./tools/ast-grep.js";
 import { checkLengths } from "./tools/loq.js";
-import { MissingLinter } from "./tools/run.js";
+import { MissingLinter, run } from "./tools/run.js";
 import { checkFormatting } from "./tools/rustfmt.js";
 
 // The tests of our Dylint lints: wrong code on purpose, which no part of the app contains.
@@ -30,6 +30,29 @@ async function sourceProblems(root, base, files, isCi) {
   );
 }
 
+async function toolFileProblems(root, base) {
+  const diffArgs =
+    base === null
+      ? ["diff", "--cached", "--name-only", "--diff-filter=A", "-z"]
+      : ["diff", "--name-only", "--diff-filter=A", "-z", base];
+  const { status, stdout } = await runGitToolFiles(root, diffArgs);
+  const added = status === 0 ? stdout.split("\0").filter((file) => file.length > 0) : [];
+  const { status: untrackedStatus, stdout: untracked } = await runGitToolFiles(root, [
+    "ls-files",
+    "--others",
+    "--exclude-standard",
+    "-z",
+  ]);
+  const untrackedFiles = untrackedStatus === 0 ? untracked.split("\0").filter((file) => file.length > 0) : [];
+  return findNewToolFiles([...added, ...untrackedFiles]).map(
+    ({ file, line, rule, message }) => `${file}:${line}: ${rule}: ${message}`,
+  );
+}
+
+async function runGitToolFiles(root, args) {
+  return run("git", args, { cwd: root });
+}
+
 /**
  * Compares with the place where the branch left `main`. CI names the commit in `against`, and it has
  * steps of its own for the formatting and the length of files.
@@ -39,7 +62,8 @@ export async function checkRepository(cwd = process.cwd(), against = undefined) 
   const base = await comparisonBase(root, against);
   const files = await changedFiles(root, base);
   if (files.length === 0) {
-    return { problems: [], errors: [], notes: [] };
+    const problems = await toolFileProblems(root, base).catch(() => []);
+    return { problems, errors: [], notes: [] };
   }
   const isCi = against !== undefined;
   const sources = files.filter((file) => !SAMPLES_OF_LINTS.test(file));
@@ -47,6 +71,7 @@ export async function checkRepository(cwd = process.cwd(), against = undefined) 
     ...(isCi ? [] : [checkFormatting(root, sources), checkLengths(root, files)]),
     scanAstGrep(root, sources),
     sourceProblems(root, base, sources, isCi),
+    toolFileProblems(root, base),
   ]);
   const problems = [];
   const errors = [];

@@ -54,7 +54,7 @@ fn reported() {
 }
 `;
   const violations = await check({ "src/lib.rs": source }, config);
-  expect(violations.map((violation) => violation.line)).toEqual([10]);
+  expect(violations.filter((violation) => violation.rule === "disallowed_methods").map((violation) => violation.line)).toEqual([10]);
 });
 
 test("uses the nearest clippy.toml for disallowed methods", async () => {

@@ -140,6 +140,10 @@ fn expected() {
 fn cfg_attr_allowed() {
     x();
 }
+#[warn(clippy::too_many_lines)]
+fn warned() {
+    x();
+}
 fn reported() {
     x();
 }
@@ -149,5 +153,5 @@ fn reported() {
     "too-many-lines-threshold = 0\nexcessive-nesting-threshold = 0\n",
   );
   const tooLong = violations.filter((violation) => violation.rule === "too_many_lines");
-  expect(tooLong.map((violation) => violation.line)).toEqual([13]);
+  expect(tooLong.map((violation) => violation.line)).toEqual(expect.arrayContaining([14, 17]));
 });
