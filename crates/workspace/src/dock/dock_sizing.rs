@@ -53,7 +53,7 @@ fn natural_container_size(
     if let Some(panel) = panel
         && uses_flexible_width(dock.position, panel.as_ref(), window, cx)
     {
-        let flex = state.flex.unwrap_or(1.0).max(0.001).min(1_000_000.);
+        let flex = state.flex.unwrap_or(1.0).clamp(0.001, 1_000_000.);
         let opposite_flex = opposite_flexible_ratio(opposite, window, cx);
         if let Some(opposite_flex) = opposite_flex {
             let total = flex + center_columns + opposite_flex.max(0.001);
