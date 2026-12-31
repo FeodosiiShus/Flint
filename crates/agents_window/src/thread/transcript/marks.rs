@@ -9,7 +9,7 @@ use super::Transcript;
 use crate::{
     harness::Harness,
     thread::{
-        AgentThread, NoticeKind, ThreadEntry, ToolCallStatus, ToolFailure,
+        AgentThread, NoticeKind, ThreadEntry, ToolCallStatus, ToolFailure, TurnStats,
         elicitation::{Elicitation, ElicitationKind, ElicitationResponse, FieldInput},
         notice::COMPACTING_NOTICE,
     },
@@ -18,16 +18,43 @@ use crate::{
 const STOPPED: &str = "Stopped.";
 const QUESTION_PREFIX: &str = "Question: ";
 
+enum Kept {
+    Notice {
+        text: SharedString,
+        kind: NoticeKind,
+    },
+    TurnEnd(TurnStats),
+}
+
 struct Mark {
     /// What the user wrote to start the turn the mark is in.
     prompt: SharedString,
     /// How many later turns start with the same words, since only the end of a conversation is
     /// kept, which is counted from its end.
     later_alike: usize,
+    /// Answers and tool calls before the mark in its kept turn, counted apart: a replay may
+    /// order them differently, so the mark goes after both counts in the replayed turn.
     answers_before: usize,
-    text: SharedString,
-    kind: NoticeKind,
+    tools_before: usize,
+    kept: Kept,
     at_turn_start: bool,
+}
+
+fn shares(tail: &[ThreadEntry], start: usize, index: usize) -> (usize, usize) {
+    let mut answers = 0;
+    let mut tools = 0;
+    for entry in tail.iter().take(index).skip(start + 1) {
+        match entry {
+            ThreadEntry::Assistant { .. } => answers += 1,
+            ThreadEntry::Tool(_) => tools += 1,
+            ThreadEntry::User { .. }
+            | ThreadEntry::Thought { .. }
+            | ThreadEntry::Notice { .. }
+            | ThreadEntry::TurnEnd(_)
+            | ThreadEntry::Subagent(_) => {}
+        }
+    }
+    (answers, tools)
 }
 
 fn marks(tail: &[ThreadEntry]) -> Vec<Mark> {
@@ -36,17 +63,33 @@ fn marks(tail: &[ThreadEntry]) -> Vec<Mark> {
     for (index, entry) in tail.iter().enumerate() {
         match entry {
             ThreadEntry::User { text } => turn = Some((index, text)),
+            ThreadEntry::TurnEnd(stats) => {
+                if let Some((start, prompt)) = turn {
+                    marks.push(Mark {
+                        prompt: prompt.clone(),
+                        later_alike: later_alike(tail, start, prompt),
+                        answers_before: 0,
+                        tools_before: 0,
+                        kept: Kept::TurnEnd(stats.clone()),
+                        at_turn_start: false,
+                    });
+                }
+            }
             ThreadEntry::Notice { text, kind }
                 if *kind != NoticeKind::Compacting && text.as_ref() != COMPACTING_NOTICE =>
             {
                 let known_mark = text == STOPPED || text.starts_with(QUESTION_PREFIX);
                 if let Some((start, prompt)) = turn {
+                    let (answers_before, tools_before) = shares(tail, start, index);
                     marks.push(Mark {
                         prompt: prompt.clone(),
                         later_alike: later_alike(tail, start, prompt),
-                        answers_before: answers_before(tail, start, index),
-                        text: text.clone(),
-                        kind: *kind,
+                        answers_before,
+                        tools_before,
+                        kept: Kept::Notice {
+                            text: text.clone(),
+                            kind: *kind,
+                        },
                         at_turn_start: false,
                     });
                 } else if !known_mark && let Some((start, prompt)) = next_user(tail, index + 1) {
@@ -54,8 +97,11 @@ fn marks(tail: &[ThreadEntry]) -> Vec<Mark> {
                         prompt: prompt.clone(),
                         later_alike: later_alike(tail, start, prompt),
                         answers_before: 0,
-                        text: text.clone(),
-                        kind: *kind,
+                        tools_before: 0,
+                        kept: Kept::Notice {
+                            text: text.clone(),
+                            kind: *kind,
+                        },
                         at_turn_start: true,
                     });
                 }
@@ -64,7 +110,6 @@ fn marks(tail: &[ThreadEntry]) -> Vec<Mark> {
             | ThreadEntry::Assistant { .. }
             | ThreadEntry::Thought { .. }
             | ThreadEntry::Tool(_)
-            | ThreadEntry::TurnEnd(_)
             | ThreadEntry::Subagent(_) => {}
         }
     }
@@ -78,12 +123,36 @@ fn later_alike(tail: &[ThreadEntry], start: usize, prompt: &SharedString) -> usi
         .count()
 }
 
-fn answers_before(tail: &[ThreadEntry], start: usize, index: usize) -> usize {
-    tail.iter()
-        .take(index)
-        .skip(start)
-        .filter(|entry| matches!(entry, ThreadEntry::Assistant { .. }))
-        .count()
+/// Where a notice stands in its turn: after the answers and tool calls that came before it
+/// in the kept turn, before the next of either in the replayed turn.
+fn place_offset(
+    turn: &[&ThreadEntry],
+    answers_before: usize,
+    tools_before: usize,
+) -> Option<usize> {
+    let (mut answers_seen, mut tools_seen) = (0usize, 0usize);
+    for (offset, entry) in turn.iter().enumerate() {
+        match entry {
+            ThreadEntry::Assistant { .. } => {
+                if answers_seen == answers_before && tools_seen >= tools_before {
+                    return Some(offset);
+                }
+                answers_seen += 1;
+            }
+            ThreadEntry::Tool(_) => {
+                if answers_seen == answers_before && tools_seen == tools_before {
+                    return Some(offset);
+                }
+                tools_seen += 1;
+            }
+            ThreadEntry::User { .. }
+            | ThreadEntry::Thought { .. }
+            | ThreadEntry::Notice { .. }
+            | ThreadEntry::TurnEnd(_)
+            | ThreadEntry::Subagent(_) => {}
+        }
+    }
+    None
 }
 
 fn next_user(tail: &[ThreadEntry], from: usize) -> Option<(usize, &SharedString)> {
@@ -105,28 +174,29 @@ impl Transcript {
     /// Puts the marks of `tail` into the turns they belong to.
     fn keep_marks(&mut self, tail: &[ThreadEntry]) {
         for mark in marks(tail) {
-            let is_mark = mark.text == STOPPED || mark.text.starts_with(QUESTION_PREFIX);
-            if !is_mark
-                && self.iter().any(|entry| match entry {
-                    ThreadEntry::Notice { text, kind } => *text == mark.text && *kind == mark.kind,
-                    ThreadEntry::User { .. }
-                    | ThreadEntry::Assistant { .. }
-                    | ThreadEntry::Thought { .. }
-                    | ThreadEntry::Tool(_)
-                    | ThreadEntry::TurnEnd(_)
-                    | ThreadEntry::Subagent(_) => false,
-                })
-            {
+            let already_there = match &mark.kept {
+                Kept::Notice { text, kind } => {
+                    let is_known = text == STOPPED || text.starts_with(QUESTION_PREFIX);
+                    !is_known
+                        && self.iter().any(|entry| {
+                            matches!(entry, ThreadEntry::Notice { text: kept, kind: kept_kind }
+                                if kept == text && kept_kind == kind)
+                        })
+                }
+                Kept::TurnEnd(_) => false,
+            };
+            if already_there {
                 continue;
             }
             if let Some(index) = self.place_of(&mark) {
-                self.insert(
-                    index,
-                    ThreadEntry::Notice {
-                        text: mark.text,
-                        kind: mark.kind,
+                let entry = match &mark.kept {
+                    Kept::Notice { text, kind } => ThreadEntry::Notice {
+                        text: text.clone(),
+                        kind: *kind,
                     },
-                );
+                    Kept::TurnEnd(stats) => ThreadEntry::TurnEnd(stats.clone()),
+                };
+                self.insert(index, entry);
             }
         }
     }
@@ -150,19 +220,25 @@ impl Transcript {
             .take_while(|entry| !matches!(entry, ThreadEntry::User { .. }))
             .collect::<Vec<_>>();
         let end = start + 1 + turn.len();
-        if mark.text != STOPPED {
-            let next_answer = turn
-                .iter()
-                .enumerate()
-                .filter(|(_, entry)| matches!(entry, ThreadEntry::Assistant { .. }))
-                .nth(mark.answers_before);
-            return Some(next_answer.map_or(end, |(offset, _)| start + 1 + offset));
+        match &mark.kept {
+            Kept::TurnEnd(_) => {
+                let has_one = turn
+                    .iter()
+                    .any(|entry| matches!(entry, ThreadEntry::TurnEnd(_)));
+                (!has_one).then_some(end)
+            }
+            Kept::Notice { text, .. } if text == STOPPED => {
+                // Claude Code's replay says it itself.
+                let is_said = turn.iter().any(
+                    |entry| matches!(entry, ThreadEntry::Notice { text, .. } if text == STOPPED),
+                );
+                (!is_said).then_some(end)
+            }
+            Kept::Notice { .. } => {
+                let before = place_offset(&turn, mark.answers_before, mark.tools_before);
+                Some(before.map_or(end, |offset| start + 1 + offset))
+            }
         }
-        // Claude Code's replay says it itself.
-        let is_said = turn
-            .iter()
-            .any(|entry| matches!(entry, ThreadEntry::Notice { text, .. } if *text == mark.text));
-        (!is_said).then_some(end)
     }
 
     fn insert(&mut self, index: usize, entry: ThreadEntry) {
@@ -305,6 +381,14 @@ impl AgentThread {
                 let ThreadEntry::Tool(kept) = entry else {
                     continue;
                 };
+                if kept.failure == Some(ToolFailure::Denied)
+                    && let Some(tool) = self.entries.tool_mut(&kept.id)
+                    && tool.status == ToolCallStatus::Failed
+                    && tool.failure != Some(ToolFailure::Cancelled)
+                {
+                    tool.failure = Some(ToolFailure::Denied);
+                    tool.output = None;
+                }
                 if kept.failure == Some(ToolFailure::StoppedBeforeAllowed)
                     && let Some(tool) = self.entries.tool_mut(&kept.id)
                     && tool.status == ToolCallStatus::Failed
@@ -325,6 +409,19 @@ impl AgentThread {
     /// Drops the kept end of the conversation for the one the agent goes on to tell.
     pub(in crate::thread) fn replace_stored_tail(&mut self) {
         if let Some(tail) = self.stored_tail.take() {
+            for entry in tail.iter() {
+                let ThreadEntry::Tool(kept) = entry else {
+                    continue;
+                };
+                if kept.failure == Some(ToolFailure::Denied)
+                    && let Some(tool) = self.entries.tool_mut(&kept.id)
+                    && tool.status == ToolCallStatus::Failed
+                    && tool.failure != Some(ToolFailure::Cancelled)
+                {
+                    tool.failure = Some(ToolFailure::Denied);
+                    tool.output = None;
+                }
+            }
             self.entries.keep_marks(&tail);
             self.entries.tell_again();
         }

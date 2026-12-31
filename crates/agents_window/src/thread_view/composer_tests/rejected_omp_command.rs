@@ -522,14 +522,23 @@ fn steps_line(
     view: &Entity<ThreadView>,
     cx: &mut VisualTestContext,
 ) -> crate::thread_view::steps::LineText {
+    steps_lines(view, cx)
+        .into_iter()
+        .next()
+        .expect("a run of steps")
+}
+
+fn steps_lines(
+    view: &Entity<ThreadView>,
+    cx: &mut VisualTestContext,
+) -> Vec<crate::thread_view::steps::LineText> {
     view.read_with(cx, |view, cx| {
         let thread = view.thread.read(cx);
         let entries = thread.shown_entries();
-        let run = crate::thread_view::steps::runs_of(entries, &std::collections::HashSet::new())
+        crate::thread_view::steps::runs_of(entries, &std::collections::HashSet::new())
             .into_iter()
-            .next()
-            .expect("a run of steps");
-        crate::thread_view::steps::line_text(entries, run.rows, &thread.directory)
+            .map(|run| crate::thread_view::steps::line_text(entries, run.rows, &thread.directory))
+            .collect()
     })
 }
 
@@ -591,6 +600,14 @@ async fn a_reopened_session_keeps_a_refused_edit_and_command_as_denied(cx: &mut 
 
     let before = steps_line(&view, cx);
     assert_eq!(before.text.as_ref(), "Edited src/one.txt, 1 denied");
+    let before_commands = steps_lines(&view, cx)
+        .into_iter()
+        .nth(1)
+        .expect("the command run");
+    assert_eq!(
+        before_commands.text.as_ref(),
+        "Requested 1 command, ran 1 command, 1 denied"
+    );
     let tail = view
         .read_with(cx, |view, cx| view.thread.read(cx).tail_to_store())
         .expect("the conversation is kept");
@@ -601,7 +618,26 @@ async fn a_reopened_session_keeps_a_refused_edit_and_command_as_denied(cx: &mut 
 
     let after = steps_line(&view, cx);
     assert_eq!(after.text.as_ref(), before.text.as_ref());
+    assert_eq!(before.counts, Some((1, 1)), "the live line counts the edit");
+    assert_eq!(after.counts, before.counts, "the +1 is still counted");
     assert!(after.failed_range.is_none(), "a refusal is not a failure");
+    let after_commands = steps_lines(&view, cx)
+        .into_iter()
+        .nth(1)
+        .expect("the command run");
+    // The agent asks about the refused command before the one it ran, so the
+    // live line leads with the request; the replay tells them in the other
+    // order. What must stay is the wording for each part.
+    assert_eq!(
+        after_commands.text.as_ref(),
+        "Ran 1 command, requested 1 command, 1 denied",
+        "a refused command still reads as requested, not ran"
+    );
+    assert!(
+        after_commands.failed_range.is_none(),
+        "a refused command is not counted as failed: {}",
+        after_commands.text
+    );
     view.read_with(cx, |view, cx| {
         let thread = view.thread.read(cx);
         assert!(thread.stored_tail().is_none(), "the replay has arrived");
@@ -610,4 +646,230 @@ async fn a_reopened_session_keeps_a_refused_edit_and_command_as_denied(cx: &mut 
             assert_eq!(tool.failure, Some(ToolFailure::Denied), "{id}");
         }
     });
+}
+
+fn done_edit(id: &str, path: &str) -> crate::thread::ThreadEntry {
+    crate::thread::ThreadEntry::Tool(ToolEntry {
+        id: id.into(),
+        title: format!("Edit {path}").into(),
+        kind: ToolKind::Edit,
+        status: ToolCallStatus::Completed,
+        paths: vec![PathBuf::from(format!("/code/app/{path}"))],
+        diffs: Vec::new(),
+        output: None,
+        raw_output: None,
+        raw_input: None,
+        tool_name: None,
+        failure: None,
+        background: false,
+        line: None,
+        images: Vec::new(),
+        files: Vec::new(),
+        readings: Default::default(),
+    })
+}
+
+fn denied_edit(id: &str, path: &str) -> crate::thread::ThreadEntry {
+    crate::thread::ThreadEntry::Tool(ToolEntry {
+        id: id.into(),
+        title: format!("Edit {path}").into(),
+        kind: ToolKind::Edit,
+        status: ToolCallStatus::Failed,
+        paths: vec![PathBuf::from(format!("/code/app/{path}"))],
+        diffs: Vec::new(),
+        output: None,
+        raw_output: None,
+        raw_input: None,
+        tool_name: None,
+        failure: Some(ToolFailure::Denied),
+        background: false,
+        line: None,
+        images: Vec::new(),
+        files: Vec::new(),
+        readings: Default::default(),
+    })
+}
+
+/// An agent that replays a refusal as a plain failure: no words Flint knows as a
+/// refusal, and no kind that says the user turned it down.
+fn plain_failure_replay() -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}),
+            ),
+            Some("session/load") => {
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "user_message_chunk",
+                        "content": {"type": "text", "text": "внеси правки 🚀"}}),
+                );
+                agent.update("session-1", edit_call("edit-one", "src/файл-🚀.txt"));
+                agent.update("session-1", edit_done("edit-one"));
+                let mut call = edit_call("edit-two", "src/сбой-🚀.txt");
+                call["status"] = json!("failed");
+                call["content"] = json!([{"type": "content", "content":
+                    {"type": "text", "text": "не удалось записать файл 🚀"}}]);
+                agent.update("session-1", call);
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "Done."}}),
+                );
+                agent.respond(id, json!({}));
+            }
+            _ => {}
+        }
+    }))
+}
+
+#[gpui::test]
+async fn a_refusal_the_replay_calls_a_plain_failure_is_denied_again_from_the_kept_end(
+    cx: &mut TestAppContext,
+) {
+    // The kept end says the call was denied. The replay says only that it failed, so
+    // nothing but the kept end can bring the refusal back: drop the kept-end restore
+    // in marks.rs and the reopened line counts the edit as failed again.
+    let app_state = init(cx);
+    let (view, cx) = open_thread(Harness::Omp, asking_agent(), &app_state, cx);
+    let answer = cx.new(|cx| markdown::Markdown::new_answer("Done.".into(), None, cx));
+    push_entries(
+        &view,
+        cx,
+        vec![
+            crate::thread::ThreadEntry::User {
+                text: "внеси правки 🚀".into(),
+            },
+            done_edit("edit-one", "src/файл-🚀.txt"),
+            denied_edit("edit-two", "src/сбой-🚀.txt"),
+            crate::thread::ThreadEntry::Assistant {
+                text: "Done.".into(),
+                markdown: answer,
+            },
+        ],
+    );
+    let tail = view
+        .read_with(cx, |view, cx| view.thread.read(cx).tail_to_store())
+        .expect("the conversation is kept");
+
+    let (view, cx) = open_restored(plain_failure_replay(), &app_state, tail, cx);
+    cx.run_until_parked();
+    draw(cx);
+
+    let line = steps_line(&view, cx);
+    assert_eq!(line.text.as_ref(), "Edited src/файл-🚀.txt, 1 denied");
+    assert!(line.failed_range.is_none(), "a refusal is not a failure");
+    view.read_with(cx, |view, cx| {
+        let thread = view.thread.read(cx);
+        assert!(thread.stored_tail().is_none(), "the replay has arrived");
+        let tool = thread.tool("edit-two").expect("the replayed call");
+        assert_eq!(tool.failure, Some(ToolFailure::Denied));
+        assert_eq!(tool.output, None, "the failure is not shown as output");
+    });
+}
+
+#[gpui::test]
+async fn a_refusal_is_denied_again_when_the_load_is_handed_to_what_ran(cx: &mut TestAppContext) {
+    // When the load ends without its usual finish — the session fails to set up
+    // while the replay is still coming in — the kept end is handed to what has
+    // already run instead. The refusal still comes back from the kept end.
+    let app_state = init(cx);
+    let (view, cx) = open_thread(Harness::Omp, asking_agent(), &app_state, cx);
+    push_entries(
+        &view,
+        cx,
+        vec![
+            crate::thread::ThreadEntry::User {
+                text: "внеси правки 🚀".into(),
+            },
+            done_edit("edit-one", "src/файл-🚀.txt"),
+            denied_edit("edit-two", "src/сбой-🚀.txt"),
+        ],
+    );
+    let tail = view
+        .read_with(cx, |view, cx| view.thread.read(cx).tail_to_store())
+        .expect("the conversation is kept");
+
+    let held = Arc::new(parking_lot::Mutex::new(false));
+    let held_for_agent = held.clone();
+    let hold_load = Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}),
+            ),
+            Some("session/load") if *held_for_agent.lock() => {}
+            Some("session/load") => {
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "user_message_chunk",
+                        "content": {"type": "text", "text": "внеси правки 🚀"}}),
+                );
+                agent.update("session-1", edit_call("edit-one", "src/файл-🚀.txt"));
+                agent.update("session-1", edit_done("edit-one"));
+                let mut call = edit_call("edit-two", "src/сбой-🚀.txt");
+                call["status"] = json!("failed");
+                call["content"] = json!([{"type": "content", "content":
+                    {"type": "text", "text": "не удалось записать файл 🚀"}}]);
+                agent.update("session-1", call);
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "Done."}}),
+                );
+                agent.respond(id, json!({}));
+            }
+            _ => {}
+        }
+    }));
+    *held.lock() = true;
+    let (view, cx) = open_restored(hold_load.clone(), &app_state, tail, cx);
+    cx.run_until_parked();
+    view.read_with(cx, |view, cx| {
+        let thread = view.thread.read(cx);
+        assert!(
+            thread.stored_tail().is_some(),
+            "the replay has not arrived yet"
+        );
+    });
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.fail("the session could not be set up".into(), cx);
+        })
+    });
+    cx.run_until_parked();
+    *held.lock() = false;
+    hold_load.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": "внеси правки 🚀"}}),
+    );
+    hold_load
+        .agent()
+        .update("session-1", edit_call("edit-one", "src/файл-🚀.txt"));
+    hold_load.agent().update("session-1", edit_done("edit-one"));
+    let mut call = edit_call("edit-two", "src/сбой-🚀.txt");
+    call["status"] = json!("failed");
+    call["content"] = json!([{"type": "content", "content":
+        {"type": "text", "text": "не удалось записать файл 🚀"}}]);
+    hold_load.agent().update("session-1", call);
+    cx.run_until_parked();
+
+    let line = steps_line(&view, cx);
+    assert_eq!(line.text.as_ref(), "Edited src/файл-🚀.txt, 1 denied");
+    assert!(line.failed_range.is_none(), "a refusal is not a failure");
+    view.read_with(cx, |view, cx| {
+        let thread = view.thread.read(cx);
+        assert!(
+            thread.stored_tail().is_none(),
+            "the kept end has been handed over"
+        );
+        let tool = thread.tool("edit-two").expect("the replayed call");
+        assert_eq!(tool.failure, Some(ToolFailure::Denied));
+        assert_eq!(tool.output, None, "the failure is not shown as output");
+    });
+    let _ = &hold_load;
 }

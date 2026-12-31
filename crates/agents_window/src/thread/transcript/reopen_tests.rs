@@ -204,7 +204,7 @@ fn shown(thread: &AgentThread) -> Vec<String> {
 async fn a_reopened_turn_keeps_its_status_message_before_its_tool_call_and_its_numbers(
     cx: &mut TestAppContext,
 ) {
-    let thread = start(Harness::ClaudeCode, "fix the build", cx);
+    let thread = start(Harness::ClaudeCode, "исправь сборку 🚀", cx);
     let answers = cx.new(|cx| markdown::Markdown::new_answer("It builds again.".into(), None, cx));
     let second_answer =
         cx.new(|cx| markdown::Markdown::new_answer("Still broken.".into(), None, cx));
@@ -247,7 +247,7 @@ async fn a_reopened_turn_keeps_its_status_message_before_its_tool_call_and_its_n
         // A second turn that starts with the same words, without numbers of its own: the
         // line of the first turn must stay in the first turn, once.
         thread.entries.push(ThreadEntry::User {
-            text: "fix the build".into(),
+            text: "исправь сборку 🚀".into(),
         });
         thread.entries.push(ThreadEntry::Assistant {
             text: "Still broken.".into(),
@@ -259,12 +259,12 @@ async fn a_reopened_turn_keeps_its_status_message_before_its_tool_call_and_its_n
     assert_eq!(
         expected,
         [
-            "user: fix the build",
+            "user: исправь сборку 🚀",
             "notice: Remote Control connected",
             "tool: edit",
             "agent: It builds again.",
             "turn: 12s 1200 tok $0.42",
-            "user: fix the build",
+            "user: исправь сборку 🚀",
             "agent: Still broken.",
         ]
     );
@@ -282,7 +282,7 @@ async fn a_reopened_turn_keeps_its_status_message_before_its_tool_call_and_its_n
                 agent.update(
                     "session-1",
                     json!({"sessionUpdate": "user_message_chunk",
-                        "content": {"type": "text", "text": "fix the build"}}),
+                        "content": {"type": "text", "text": "исправь сборку 🚀"}}),
                 );
                 agent.update(
                     "session-1",
@@ -298,7 +298,7 @@ async fn a_reopened_turn_keeps_its_status_message_before_its_tool_call_and_its_n
                 agent.update(
                     "session-1",
                     json!({"sessionUpdate": "user_message_chunk",
-                        "content": {"type": "text", "text": "fix the build"}}),
+                        "content": {"type": "text", "text": "исправь сборку 🚀"}}),
                 );
                 agent.update(
                     "session-1",
@@ -329,6 +329,130 @@ async fn a_reopened_turn_keeps_its_status_message_before_its_tool_call_and_its_n
     reopened.read_with(cx, |thread, _| {
         assert!(thread.stored_tail().is_none(), "the replay has arrived");
         assert_eq!(shown(thread), expected);
+    });
+}
+
+#[gpui::test]
+async fn a_turn_older_than_the_kept_tail_has_no_numbers_line(cx: &mut TestAppContext) {
+    // Only the end of a conversation is kept. A turn whose numbers sit in that kept end
+    // without its own prompt — it began before the kept window — must not lend its line
+    // to the next turn, whose prompt is the first one kept.
+    let thread = start(Harness::ClaudeCode, "исправь сборку 🚀", cx);
+    let first_answer =
+        cx.new(|cx| markdown::Markdown::new_answer("It builds again.".into(), None, cx));
+    let second_answer =
+        cx.new(|cx| markdown::Markdown::new_answer("Still broken.".into(), None, cx));
+    thread.update(cx, |thread, _| {
+        let answers = (first_answer, second_answer);
+        // The kept window opens mid-turn: its numbers, then the next turn whole. The
+        // prompt `start` sent is the older turn's own, which the window has left behind:
+        // drop it, so the kept tail really does begin inside that older turn.
+        let prompts = thread
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| match entry {
+                ThreadEntry::User { .. } => Some(index),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        for index in prompts.into_iter().rev() {
+            thread.entries.remove(index);
+        }
+        thread.entries.push(ThreadEntry::Assistant {
+            text: "It builds again.".into(),
+            markdown: answers.0,
+        });
+        thread.entries.push(ThreadEntry::TurnEnd(TurnStats {
+            duration: std::time::Duration::from_secs(9),
+            total_tokens: Some(900),
+            cost: Some(0.11),
+            ..TurnStats::default()
+        }));
+        thread.entries.push(ThreadEntry::User {
+            text: "исправь сборку 🚀".into(),
+        });
+        thread.entries.push(ThreadEntry::Assistant {
+            text: "Still broken.".into(),
+            markdown: answers.1,
+        });
+    });
+    cx.run_until_parked();
+    let expected = thread.read_with(cx, |thread, _| shown(thread));
+    assert_eq!(
+        expected,
+        [
+            "agent: It builds again.",
+            "turn: 9s 900 tok $0.11",
+            "user: исправь сборку 🚀",
+            "agent: Still broken.",
+        ]
+    );
+
+    // The replay tells both turns whole. The older turn's numbers stay with it; nothing
+    // is added to the turn that starts the kept window.
+    let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}),
+            ),
+            Some("session/load") => {
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "user_message_chunk",
+                        "content": {"type": "text", "text": "исправь сборку 🚀"}}),
+                );
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "It builds again."}}),
+                );
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "user_message_chunk",
+                        "content": {"type": "text", "text": "исправь сборку 🚀"}}),
+                );
+                agent.update(
+                    "session-1",
+                    json!({"sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "Still broken."}}),
+                );
+                agent.respond(id, json!({}));
+            }
+            _ => {}
+        }
+    }));
+    let tail: TranscriptTail = thread
+        .read_with(cx, |thread, _| thread.tail_to_store())
+        .expect("the conversation is kept");
+    let session = PastSession {
+        id: "session-1".into(),
+        cwd: PathBuf::from("/code/app"),
+        title: None,
+        updated_at: None,
+    };
+    let reopened = cx.new(|cx| {
+        let mut reopened =
+            AgentThread::restore(options(Harness::ClaudeCode), session, launcher, None, cx);
+        reopened.show_until_loaded(tail, cx);
+        reopened
+    });
+    cx.run_until_parked();
+    reopened.read_with(cx, |thread, _| {
+        assert!(thread.stored_tail().is_none(), "the replay has arrived");
+        // The older turn has no line after reopening: it began before the kept window,
+        // so its numbers were never kept, and the younger turn gains none either.
+        assert_eq!(
+            shown(thread),
+            [
+                "user: исправь сборку 🚀",
+                "agent: It builds again.",
+                "user: исправь сборку 🚀",
+                "agent: Still broken.",
+            ]
+        );
     });
 }
 

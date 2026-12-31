@@ -260,23 +260,27 @@ fn edit_text(
             _ => None,
         })
         .collect::<Vec<_>>();
-    // Calls the user denied changed nothing. They are named only when there is nothing else.
-    let all_not_allowed = tools.iter().all(|tool| is_not_allowed(tool));
-    let mut all_waiting = !tools.is_empty() && tools.iter().all(|tool| has_not_finished(tool));
-    if !all_not_allowed && !all_waiting {
-        let ran = tools
-            .iter()
-            .filter(|tool| !is_not_allowed(tool) && !has_not_finished(tool))
-            .count();
-        if ran > 0 {
-            tools.retain(|tool| !is_not_allowed(tool) && !has_not_finished(tool));
-        } else {
-            // Nothing has run: the denied calls stay only in the ", N denied" note,
-            // and the line waits for the calls that are still to come.
-            all_waiting = true;
-            tools.retain(|tool| has_not_finished(tool));
-        }
+    // Calls the user denied, and edits that failed, changed nothing. Name only the calls
+    // that ran; if none ran, the ones still waiting; if none waits either, all of them —
+    // a run of only denied and failed calls still has to name its files.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Named {
+        Finished,
+        Waiting,
+        Requested,
     }
+    let named = if tools
+        .iter()
+        .any(|tool| !is_not_allowed(tool) && !has_failed(tool) && !has_not_finished(tool))
+    {
+        tools.retain(|tool| !is_not_allowed(tool) && !has_failed(tool) && !has_not_finished(tool));
+        Named::Finished
+    } else if tools.iter().any(|tool| has_not_finished(tool)) {
+        tools.retain(|tool| has_not_finished(tool));
+        Named::Waiting
+    } else {
+        Named::Requested
+    };
     let mut files: Vec<PathBuf> = Vec::new();
     for tool in &tools {
         for path in tool
@@ -290,31 +294,30 @@ fn edit_text(
             }
         }
     }
-    let counts = (!all_not_allowed && !all_waiting)
-        .then(|| {
-            sum_of_counts(
-                tools
-                    .iter()
-                    .flat_map(|tool| tool.diffs.iter().map(KnownCounts::of)),
-            )
-        })
-        .flatten();
+    let counts = (named == Named::Finished).then(|| {
+        sum_of_counts(
+            tools
+                .iter()
+                .flat_map(|tool| tool.diffs.iter().map(KnownCounts::of)),
+        )
+    });
+    let counts = counts.flatten();
     let all_delete = !tools.is_empty() && tools.iter().all(|tool| tool.kind == ToolKind::Delete);
     let all_move = !tools.is_empty() && tools.iter().all(|tool| tool.kind == ToolKind::Move);
     let all_edit = !tools.is_empty() && tools.iter().all(|tool| tool.kind == ToolKind::Edit);
-    let verb = match (all_not_allowed, all_waiting, all_delete, all_move, all_edit) {
-        (_, true, true, _, _) => "Waiting to delete",
-        (_, true, false, true, _) => "Waiting to move",
-        (_, true, false, false, true) => "Waiting to edit",
-        (_, true, false, false, false) => "Waiting to change",
-        (false, false, true, _, _) => "Deleted",
-        (false, false, false, true, _) => "Moved",
-        (false, false, false, false, true) => "Edited",
-        (false, false, false, false, false) => "Changed",
-        (true, false, true, _, _) => "Requested deletion of",
-        (true, false, false, true, _) => "Requested move of",
-        (true, false, false, false, true) => "Requested edit of",
-        (true, false, false, false, false) => "Requested change of",
+    let verb = match (named, all_delete, all_move, all_edit) {
+        (Named::Waiting, true, _, _) => "Waiting to delete",
+        (Named::Waiting, false, true, _) => "Waiting to move",
+        (Named::Waiting, false, false, true) => "Waiting to edit",
+        (Named::Waiting, false, false, false) => "Waiting to change",
+        (Named::Finished, true, _, _) => "Deleted",
+        (Named::Finished, false, true, _) => "Moved",
+        (Named::Finished, false, false, true) => "Edited",
+        (Named::Finished, false, false, false) => "Changed",
+        (Named::Requested, true, _, _) => "Requested deletion of",
+        (Named::Requested, false, true, _) => "Requested move of",
+        (Named::Requested, false, false, true) => "Requested edit of",
+        (Named::Requested, false, false, false) => "Requested change of",
     };
     let text = match files.as_slice() {
         [path] => format!("{verb} {}", file_label(path, directory)),
@@ -327,6 +330,11 @@ fn edit_text(
 
 fn is_not_allowed(tool: &ToolEntry) -> bool {
     tool.failure.is_some_and(ToolFailure::is_not_allowed)
+}
+
+// An edit that failed changed nothing, like one the user denied.
+fn has_failed(tool: &ToolEntry) -> bool {
+    tool.status == ToolCallStatus::Failed && tool.failure.is_none()
 }
 
 fn file_label(path: &Path, directory: &Path) -> String {

@@ -12,7 +12,8 @@ async fn a_loaded_step_replayed_in_a_code_block_still_says_it_was_refused(cx: &m
     // when it replays a session, so the result starts with ``` and neither text Flint
     // knew matches. A real error that only mentions those words is not a refusal.
     let refused = "```\nUser refused permission to run tool\n```";
-    let mentioned = "```\nerror: User refused permission to run tool\n```\nThe build failed.";
+    let mentioned =
+        "```\nсборка упала: error: User refused permission to run tool 🚀\n```\nThe build failed.";
     let launcher: Arc<FakeLauncher> = Arc::new(FakeLauncher::new(|message, agent| {
         let id = &message["id"];
         match crate::acp::tests::method(message) {

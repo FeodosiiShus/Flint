@@ -428,13 +428,19 @@ pub(crate) fn exit_failure(text: &str) -> Option<&str> {
 
 /// How Claude Code begins what it tells the model about a tool the user turned down.
 const REFUSAL: &str = "The user doesn't want to proceed with this tool use.";
+/// How its adapter refuses when it replays a session, where it sends no kind that says so.
+const ADAPTER_REFUSAL: &str = "User refused permission to run tool";
 
 /// Why a tool did not run, if `text` is what Claude Code tells the model in place of its output.
 pub(super) fn refusal(text: &str) -> Option<ToolFailure> {
-    if !text.trim_start().starts_with(REFUSAL) {
+    let body = super::without_code_fence(text).trim();
+    if body == ADAPTER_REFUSAL {
+        return Some(ToolFailure::Denied);
+    }
+    if !body.starts_with(REFUSAL) {
         return None;
     }
-    Some(if text.contains("was stopped while running") {
+    Some(if body.contains("was stopped while running") {
         ToolFailure::Cancelled
     } else {
         ToolFailure::Denied
