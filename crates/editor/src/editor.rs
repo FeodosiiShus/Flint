@@ -19,6 +19,7 @@
 pub mod actions;
 pub mod blink_manager;
 mod bracket_colorization;
+mod code_author;
 pub mod code_context_menus;
 mod code_lens;
 pub mod disk_banner;
