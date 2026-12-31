@@ -8,7 +8,10 @@ use git_dir_watches::{is_in_watched_tree, watch_dir_tree, watch_git_dir_subdirec
 mod child_order;
 mod git_dir_spelling;
 mod ignore;
+mod streaming;
 mod worktree_settings;
+
+use streaming::stream_utf8_into_rope;
 
 use child_order::swap_to_front;
 use git_dir_spelling::{
@@ -36,7 +39,6 @@ use futures::{
     select_biased, stream,
     task::Poll,
 };
-use futures_lite::future::yield_now;
 use fuzzy::CharBag;
 use git::{
     BISECT_LOG, COMMIT_MESSAGE, DOT_GIT, FETCH_HEAD, FSMONITOR_DAEMON, GC_PID, GITIGNORE,
@@ -76,7 +78,7 @@ use std::{
     ffi::OsStr,
     fmt,
     future::Future,
-    io::{Read, Seek as _},
+    io::Seek as _,
     mem::{self},
     ops::{Bound, Deref, DerefMut, Range},
     path::{Path, PathBuf},
@@ -105,6 +107,62 @@ pub const FS_WATCH_LATENCY: Duration = Duration::from_millis(100);
 /// renamed or deleted, but not a rename of one of its ancestors, which leaves
 /// the watcher silently attached to a path that no longer exists.
 pub const ROOT_PATH_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+
+fn gitignore_rel_path() -> &'static RelPath {
+    RelPath::from_unix_str(GITIGNORE).expect("GITIGNORE is a valid relative path")
+}
+
+fn dot_git_rel_path() -> &'static RelPath {
+    RelPath::from_unix_str(DOT_GIT).expect("DOT_GIT is a valid relative path")
+}
+
+/// The name of the worktree root folder as a relative path. A folder name from
+/// the file system can be missing (the root itself, `/`) or not valid UTF-8;
+/// both keep the empty name the snapshot already falls back to, and a name
+/// that is not a single relative component is logged instead of panicking.
+fn root_name_from_abs_path(abs_path: &Path) -> Arc<RelPath> {
+    abs_path
+        .file_name()
+        .and_then(|f| f.to_str())
+        .map_or_else(RelPath::empty_arc, |f| {
+            RelPath::from_unix_str(f).map_or_else(
+                |error| {
+                    log::warn!("worktree root name {f:?} is not a valid relative path: {error}");
+                    RelPath::empty_arc()
+                },
+                Into::into,
+            )
+        })
+}
+
+#[cfg(test)]
+mod root_name_tests {
+    use super::*;
+
+    #[test]
+    fn root_without_a_name_gets_the_empty_name() {
+        assert_eq!(
+            root_name_from_abs_path(Path::new("/")),
+            RelPath::empty_arc()
+        );
+        assert_eq!(
+            root_name_from_abs_path(Path::new("/work/проект")),
+            Arc::from(RelPath::from_unix_str("проект").expect("test path"))
+        );
+    }
+}
+
+fn local_mut(worktree: &mut Worktree) -> Result<&mut LocalWorktree> {
+    worktree
+        .as_local_mut()
+        .context("worktree is expected to be local here")
+}
+
+fn remote_mut(worktree: &mut Worktree) -> Result<&mut RemoteWorktree> {
+    worktree
+        .as_remote_mut()
+        .context("worktree is expected to be remote here")
+}
 
 /// A set of local or remote files that are being opened as part of a project.
 /// Responsible for tracking related FS (for local)/collab (for remote) events and corresponding updates.
@@ -575,7 +633,6 @@ pub enum Event {
 impl EventEmitter<Event> for Worktree {}
 
 impl Worktree {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn local(
         path: impl Into<Arc<Path>>,
         visible: bool,
@@ -629,12 +686,7 @@ impl Worktree {
                 external_canonical_to_relative: Default::default(),
                 snapshot: Snapshot::new(
                     worktree_id,
-                    abs_path
-                        .file_name()
-                        .and_then(|f| f.to_str())
-                        .map_or(RelPath::empty_arc(), |f| {
-                            RelPath::from_unix_str(f).unwrap().into()
-                        }),
+                    root_name_from_abs_path(&abs_path),
                     abs_path.clone(),
                     PathStyle::local(),
                 ),
@@ -709,7 +761,6 @@ impl Worktree {
         }))
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn remote(
         project_id: u64,
         replica_id: ReplicaId,
@@ -784,7 +835,10 @@ impl Worktree {
             cx.spawn(async move |this, cx| {
                 while (snapshot_updated_rx.recv().await).is_some() {
                     this.update(cx, |this, cx| {
-                        let this = this.as_remote_mut().unwrap();
+                        let Some(this) = this.as_remote_mut() else {
+                            log::error!("remote worktree update applied to a local worktree");
+                            return;
+                        };
 
                         // The watch channel delivers an initial signal before
                         // any real updates arrive. Skip these spurious wakeups.
@@ -849,8 +903,15 @@ impl Worktree {
                         }
                         cx.notify();
                         while let Some((scan_id, _)) = this.snapshot_subscriptions.front() {
-                            if this.observed_snapshot(*scan_id) {
-                                let (_, tx) = this.snapshot_subscriptions.pop_front().unwrap();
+                            let scan_id = *scan_id;
+                            if this.observed_snapshot(scan_id) {
+                                let Some((_, tx)) = this.snapshot_subscriptions.pop_front() else {
+                                    log::error!(
+                                        "snapshot subscription for scan {scan_id} vanished \
+                                         before it could be answered"
+                                    );
+                                    break;
+                                };
                                 #[expect(
                                     clippy::let_underscore_must_use,
                                     reason = "The error has to be handled"
@@ -1086,7 +1147,6 @@ impl Worktree {
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn create_entry(
         &mut self,
         path: Arc<RelPath>,
@@ -1109,16 +1169,16 @@ impl Worktree {
                 cx.spawn(async move |this, cx| {
                     let response = request.await?;
                     match response.entry {
-                        Some(entry) => this
-                            .update(cx, |worktree, cx| {
-                                worktree.as_remote_mut().unwrap().insert_entry(
+                        Some(entry) => {
+                            let task = this.update(cx, |worktree, cx| {
+                                anyhow::Ok(remote_mut(worktree)?.insert_entry(
                                     entry,
                                     response.worktree_scan_id as usize,
                                     cx,
-                                )
-                            })?
-                            .await
-                            .map(CreatedEntry::Included),
+                                ))
+                            })??;
+                            task.await.map(CreatedEntry::Included)
+                        }
                         None => {
                             let abs_path =
                                 this.read_with(cx, |worktree, _| worktree.absolutize(&path))?;
@@ -1217,7 +1277,6 @@ impl Worktree {
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn expand_entry(
         &mut self,
         entry_id: ProjectEntryId,
@@ -1232,19 +1291,18 @@ impl Worktree {
                 });
                 Some(cx.spawn(async move |this, cx| {
                     let response = response.await?;
-                    this.update(cx, |this, _| {
-                        this.as_remote_mut()
-                            .unwrap()
-                            .wait_for_snapshot(response.worktree_scan_id as usize)
-                    })?
-                    .await?;
+                    let future = this.update(cx, |this, _| {
+                        anyhow::Ok(
+                            remote_mut(this)?.wait_for_snapshot(response.worktree_scan_id as usize),
+                        )
+                    })??;
+                    future.await?;
                     Ok(())
                 }))
             }
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn expand_all_for_entry(
         &mut self,
         entry_id: ProjectEntryId,
@@ -1259,12 +1317,12 @@ impl Worktree {
                 });
                 Some(cx.spawn(async move |this, cx| {
                     let response = response.await?;
-                    this.update(cx, |this, _| {
-                        this.as_remote_mut()
-                            .unwrap()
-                            .wait_for_snapshot(response.worktree_scan_id as usize)
-                    })?
-                    .await?;
+                    let future = this.update(cx, |this, _| {
+                        anyhow::Ok(
+                            remote_mut(this)?.wait_for_snapshot(response.worktree_scan_id as usize),
+                        )
+                    })??;
+                    future.await?;
                     Ok(())
                 }))
             }
@@ -1413,7 +1471,6 @@ impl Worktree {
 
     /// For visible worktrees, returns the path with the worktree name as the first component.
     /// Otherwise, returns an absolute path.
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn full_path(&self, worktree_relative_path: &RelPath) -> PathBuf {
         if self.is_visible() {
             self.root_name()
@@ -1428,7 +1485,7 @@ impl Worktree {
             {
                 self.path_style
                     .join("~", &*stripped.to_string_lossy())
-                    .unwrap()
+                    .unwrap_or_else(|| full_path.to_string_lossy().into_owned())
             } else {
                 full_path.to_string_lossy().into_owned()
             };
@@ -1491,7 +1548,6 @@ impl LocalWorktree {
         self.refresh_entries_for_paths(always_included_entries);
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn start_background_scanner(
         &mut self,
         scan_requests_rx: async_channel::Receiver<ScanRequest>,
@@ -1563,7 +1619,10 @@ impl LocalWorktree {
         let scan_state_updater = cx.spawn(async move |this, cx| {
             while let Some((state, this)) = scan_states_rx.next().await.zip(this.upgrade()) {
                 this.update(cx, |this, cx| {
-                    let this = this.as_local_mut().unwrap();
+                    let Some(this) = this.as_local_mut() else {
+                        log::error!("scan state applied to a remote worktree");
+                        return;
+                    };
                     match state {
                         ScanState::Started => {
                             *this.is_scanning.0.borrow_mut() = true;
@@ -1607,7 +1666,6 @@ impl LocalWorktree {
         *self.is_scanning.0.borrow_mut() = true;
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn set_snapshot(
         &mut self,
         mut new_snapshot: LocalSnapshot,
@@ -1658,8 +1716,15 @@ impl LocalWorktree {
         }
 
         while let Some((scan_id, _)) = self.snapshot_subscriptions.front() {
-            if self.snapshot.completed_scan_id >= *scan_id {
-                let (_, tx) = self.snapshot_subscriptions.pop_front().unwrap();
+            let scan_id = *scan_id;
+            if self.snapshot.completed_scan_id >= scan_id {
+                let Some((_, tx)) = self.snapshot_subscriptions.pop_front() else {
+                    log::error!(
+                        "snapshot subscription for scan {scan_id} vanished before it could \
+                         be answered"
+                    );
+                    break;
+                };
                 tx.send(()).ok();
             } else {
                 break;
@@ -1956,7 +2021,6 @@ impl LocalWorktree {
         self.create_entry_with_policy(path, is_dir, content, ExistingPathPolicy::Preserve, cx)
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn create_entry_with_policy(
         &self,
         path: Arc<RelPath>,
@@ -1997,25 +2061,21 @@ impl LocalWorktree {
             }
 
             let (result, refreshes) = this.update(cx, |this, cx| {
+                let local = local_mut(this)?;
                 let mut refreshes = Vec::new();
-                let refresh_paths = path.strip_prefix(&lowest_ancestor).unwrap();
+                let refresh_paths = path.strip_prefix(&lowest_ancestor).map_err(|_| {
+                    anyhow!("path {path:?} does not start with {lowest_ancestor:?}")
+                })?;
                 for refresh_path in refresh_paths.ancestors() {
                     if refresh_path == RelPath::empty() {
                         continue;
                     }
                     let refresh_full_path = lowest_ancestor.join(refresh_path);
 
-                    refreshes.push(this.as_local_mut().unwrap().refresh_entry(
-                        refresh_full_path.into(),
-                        None,
-                        cx,
-                    ));
+                    refreshes.push(local.refresh_entry(refresh_full_path.into(), None, cx));
                 }
-                (
-                    this.as_local_mut().unwrap().refresh_entry(path, None, cx),
-                    refreshes,
-                )
-            })?;
+                anyhow::Ok((local.refresh_entry(path, None, cx), refreshes))
+            })??;
             for refresh in refreshes {
                 refresh.await.log_err();
             }
@@ -2028,7 +2088,6 @@ impl LocalWorktree {
     }
 
     /// Writes the file unless `expected` is given and the file on disk differs from it.
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn write_file(
         &self,
         path: Arc<RelPath>,
@@ -2089,10 +2148,8 @@ impl LocalWorktree {
             };
             let entry = this
                 .update(cx, |this, cx| {
-                    this.as_local_mut()
-                        .unwrap()
-                        .refresh_entry(path.clone(), None, cx)
-                })?
+                    anyhow::Ok(local_mut(this)?.refresh_entry(path.clone(), None, cx))
+                })??
                 .await?;
             let worktree = this.upgrade().context("worktree dropped")?;
             let file = if let Some(entry) = entry {
@@ -2162,7 +2219,6 @@ impl LocalWorktree {
         }))
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn trash_entry(&self, entry: Entry, cx: &Context<Worktree>) -> Task<Result<TrashId>> {
         let abs_path = self.absolutize(&entry.path);
         let fs = self.fs.clone();
@@ -2182,10 +2238,8 @@ impl LocalWorktree {
             };
 
             this.update(cx, |this, _| {
-                this.as_local_mut()
-                    .unwrap()
-                    .refresh_entries_for_paths(vec![entry.path])
-            })?
+                anyhow::Ok(local_mut(this)?.refresh_entries_for_paths(vec![entry.path]))
+            })??
             .recv()
             .await;
 
@@ -2193,7 +2247,6 @@ impl LocalWorktree {
         })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn delete_entry(&self, entry: Entry, cx: &Context<Worktree>) -> Task<Result<()>> {
         let abs_path = self.absolutize(&entry.path);
         let fs = self.fs.clone();
@@ -2213,10 +2266,8 @@ impl LocalWorktree {
             };
 
             this.update(cx, |this, _| {
-                this.as_local_mut()
-                    .unwrap()
-                    .refresh_entries_for_paths(vec![entry.path])
-            })?
+                anyhow::Ok(local_mut(this)?.refresh_entries_for_paths(vec![entry.path]))
+            })??
             .recv()
             .await;
 
@@ -2224,7 +2275,6 @@ impl LocalWorktree {
         })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn restore_entry(
         &mut self,
         trash_id: TrashId,
@@ -2243,8 +2293,8 @@ impl LocalWorktree {
 
             let entry = this
                 .update(cx, |this, cx| {
-                    this.as_local_mut().unwrap().refresh_entry(path, None, cx)
-                })?
+                    anyhow::Ok(local_mut(this)?.refresh_entry(path, None, cx))
+                })??
                 .await?
                 .context("Entry not found after restore")?;
 
@@ -2354,13 +2404,12 @@ impl LocalWorktree {
         }))
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn expand_all_for_entry(
         &self,
         entry_id: ProjectEntryId,
         cx: &Context<Worktree>,
     ) -> Option<Task<Result<()>>> {
-        let path = self.entry_for_id(entry_id).unwrap().path.clone();
+        let path = self.entry_for_id(entry_id)?.path.clone();
         let mut rx = self.add_path_prefix_to_scan(path);
         Some(cx.background_spawn(async move {
             rx.next().await;
@@ -2505,7 +2554,6 @@ impl LocalWorktree {
         self.restart_background_scanners(cx);
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn update_abs_path_and_refresh(
         &mut self,
         new_path: Arc<SanitizedPath>,
@@ -2513,13 +2561,7 @@ impl LocalWorktree {
     ) {
         self.snapshot.git_repositories = Default::default();
         self.snapshot.ignores_by_parent_abs_path = Default::default();
-        let root_name = new_path
-            .as_path()
-            .file_name()
-            .and_then(|f| f.to_str())
-            .map_or(RelPath::empty_arc(), |f| {
-                RelPath::from_unix_str(f).unwrap().into()
-            });
+        let root_name = root_name_from_abs_path(new_path.as_path());
         self.snapshot.update_abs_path(new_path, root_name);
         self.restart_background_scanners(cx);
     }
@@ -2554,14 +2596,13 @@ impl RemoteWorktree {
     }
 
     pub fn update_from_remote(&self, update: proto::UpdateWorktree) {
-        if let Some(updates_tx) = &self.updates_tx {
-            updates_tx
-                .unbounded_send(update)
-                .expect("consumer runs to completion");
+        if let Some(updates_tx) = &self.updates_tx
+            && let Err(error) = updates_tx.unbounded_send(update)
+        {
+            log::error!("failed to forward remote worktree update: {error}");
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn observe_updates<F, Fut>(&mut self, project_id: u64, cx: &Context<Worktree>, callback: F)
     where
         F: 'static + Send + Fn(proto::UpdateWorktree) -> Fut,
@@ -2592,7 +2633,10 @@ impl RemoteWorktree {
                 }
             }
             this.update(cx, |this, _| {
-                let this = this.as_remote_mut().unwrap();
+                let Some(this) = this.as_remote_mut() else {
+                    log::error!("remote worktree update observer cleared on a local worktree");
+                    return;
+                };
                 this.update_observer.take();
             })
         })
@@ -2631,7 +2675,6 @@ impl RemoteWorktree {
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn insert_entry(
         &mut self,
         entry: proto::Entry,
@@ -2642,16 +2685,15 @@ impl RemoteWorktree {
         cx.spawn(async move |this, cx| {
             wait_for_snapshot.await?;
             this.update(cx, |worktree, _| {
-                let worktree = worktree.as_remote_mut().unwrap();
+                let worktree = remote_mut(worktree)?;
                 let snapshot = &mut worktree.background_snapshot.lock().0;
                 let entry = snapshot.insert_entry(entry, &worktree.file_scan_inclusions);
                 worktree.snapshot = snapshot.clone();
-                entry
-            })?
+                anyhow::Ok(entry)
+            })??
         })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn trash_entry(
         &self,
         entry_id: ProjectEntryId,
@@ -2667,23 +2709,23 @@ impl RemoteWorktree {
             let scan_id = response.worktree_scan_id as usize;
             let trash_id = response.trash_id;
 
-            this.update(cx, move |this, _| {
-                this.as_remote_mut().unwrap().wait_for_snapshot(scan_id)
-            })?
-            .await?;
+            let future = this.update(cx, move |this, _| {
+                anyhow::Ok(remote_mut(this)?.wait_for_snapshot(scan_id))
+            })??;
+            future.await?;
 
             this.update(cx, |this, _| {
-                let this = this.as_remote_mut().unwrap();
+                let this = remote_mut(this)?;
                 let snapshot = &mut this.background_snapshot.lock().0;
                 snapshot.delete_entry(entry_id);
                 this.snapshot = snapshot.clone();
-            })?;
+                anyhow::Ok(())
+            })??;
 
             Ok(TrashId::from_proto(trash_id))
         })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn delete_entry(&self, entry_id: ProjectEntryId, cx: &Context<Worktree>) -> Task<Result<()>> {
         let response = self.client.request(proto::DeleteProjectEntry {
             project_id: self.project_id,
@@ -2698,21 +2740,22 @@ impl RemoteWorktree {
             let response = response.await?;
             let scan_id = response.worktree_scan_id as usize;
 
-            this.update(cx, move |this, _| {
-                this.as_remote_mut().unwrap().wait_for_snapshot(scan_id)
-            })?
-            .await?;
+            let future = this.update(cx, move |this, _| {
+                anyhow::Ok(remote_mut(this)?.wait_for_snapshot(scan_id))
+            })??;
+            future.await?;
 
             this.update(cx, |this, _| {
-                let this = this.as_remote_mut().unwrap();
+                let this = remote_mut(this)?;
                 let snapshot = &mut this.background_snapshot.lock().0;
                 snapshot.delete_entry(entry_id);
                 this.snapshot = snapshot.clone();
-            })
+                anyhow::Ok(())
+            })??;
+            anyhow::Ok(())
         })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn restore_entry(&mut self, trash_id: TrashId, cx: &Context<Worktree>) -> Task<Result<Entry>> {
         let project_id = self.project_id();
         let worktree_id = self.id().to_proto();
@@ -2729,13 +2772,10 @@ impl RemoteWorktree {
             let scan_id = response.worktree_scan_id as usize;
             let proto_entry = response.entry.context("Missing entry in in response")?;
 
-            this.update(cx, move |worktree, cx| {
-                worktree
-                    .as_remote_mut()
-                    .unwrap()
-                    .insert_entry(proto_entry, scan_id, cx)
-            })?
-            .await
+            let task = this.update(cx, move |worktree, cx| {
+                anyhow::Ok(remote_mut(worktree)?.insert_entry(proto_entry, scan_id, cx))
+            })??;
+            task.await
         })
     }
 
@@ -3372,15 +3412,18 @@ impl LocalSnapshot {
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn insert_entry(&mut self, mut entry: Entry, fs: &dyn Fs) -> Entry {
         log::trace!("insert entry {:?}", entry.path);
         if entry.is_file() && entry.path.file_name() == Some(&GITIGNORE) {
             let abs_path = self.absolutize(&entry.path);
             match build_gitignore(&abs_path, fs).await {
                 Ok(ignore) => {
-                    self.ignores_by_parent_abs_path
-                        .insert(abs_path.parent().unwrap().into(), (Arc::new(ignore), true));
+                    if let Some(parent) = abs_path.parent() {
+                        self.ignores_by_parent_abs_path
+                            .insert(parent.into(), (Arc::new(ignore), true));
+                    } else {
+                        log::error!("gitignore file at {abs_path:?} has no parent directory");
+                    }
                 }
                 Err(error) => {
                     log::error!(
@@ -3606,19 +3649,17 @@ impl LocalSnapshot {
 
         if git_state {
             for ignore_parent_abs_path in self.ignores_by_parent_abs_path.keys() {
-                let ignore_parent_path = &RelPath::new(
-                    ignore_parent_abs_path
-                        .strip_prefix(self.abs_path.as_path())
-                        .unwrap(),
-                    PathStyle::local(),
-                )
-                .unwrap();
-                assert!(self.entry_for_path(ignore_parent_path).is_some());
+                let Ok(relative) = ignore_parent_abs_path.strip_prefix(self.abs_path.as_path())
+                else {
+                    // The ignore files of the folders above the root apply too.
+                    continue;
+                };
+                let ignore_parent_path = RelPath::new(relative, PathStyle::local())
+                    .expect("a path below the root is a valid relative path");
+                assert!(self.entry_for_path(&ignore_parent_path).is_some());
                 assert!(
-                    self.entry_for_path(
-                        &ignore_parent_path.join(RelPath::from_unix_str(GITIGNORE).unwrap())
-                    )
-                    .is_some()
+                    self.entry_for_path(&ignore_parent_path.join(gitignore_rel_path()))
+                        .is_some()
                 );
             }
         }
@@ -3638,7 +3679,6 @@ impl LocalSnapshot {
 }
 
 impl BackgroundScannerState {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn enqueue_scan_dir(
         &self,
         abs_path: Arc<Path>,
@@ -3655,16 +3695,16 @@ impl BackgroundScannerState {
 
         if !ancestor_inodes.contains(&entry.inode) {
             ancestor_inodes.insert(entry.inode);
-            scan_job_tx
-                .try_send(ScanJob {
-                    abs_path,
-                    path,
-                    ignore_stack,
-                    scan_queue: scan_job_tx.clone(),
-                    ancestor_inodes,
-                    is_external: entry.is_external,
-                })
-                .unwrap();
+            if let Err(error) = scan_job_tx.try_send(ScanJob {
+                abs_path: abs_path.clone(),
+                path,
+                ignore_stack,
+                scan_queue: scan_job_tx.clone(),
+                ancestor_inodes,
+                is_external: entry.is_external,
+            }) {
+                log::error!("failed to enqueue scan of {abs_path:?}: {error}");
+            }
         }
     }
 
@@ -3880,7 +3920,6 @@ impl BackgroundScannerState {
             });
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn remove_path_from_snapshot(&mut self, path: &RelPath, is_gone: bool) -> Vec<PathBuf> {
         log::trace!("background scanner removing path {path:?}");
         let mut new_entries;
@@ -3910,8 +3949,10 @@ impl BackgroundScannerState {
 
             self.removed_entries.insert(entry);
 
-            if entry.path.file_name() == Some(GITIGNORE) {
-                let abs_parent_path = self.snapshot.absolutize(&entry.path.parent().unwrap());
+            if entry.path.file_name() == Some(GITIGNORE)
+                && let Some(parent) = entry.path.parent()
+            {
+                let abs_parent_path = self.snapshot.absolutize(parent);
                 if let Some((ignore, needs_update)) = self
                     .snapshot
                     .ignores_by_parent_abs_path
@@ -4245,17 +4286,19 @@ impl language::LocalFile for File {
         self.worktree.read(cx).absolutize(&self.path)
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn load(&self, cx: &App) -> Task<Result<String>> {
-        let worktree = self.worktree.read(cx).as_local().unwrap();
+        let Some(worktree) = self.worktree.read(cx).as_local() else {
+            return Task::ready(Err(anyhow!("remote worktrees can't load files")));
+        };
         let abs_path = worktree.absolutize(&self.path);
         let fs = worktree.fs.clone();
         cx.background_spawn(async move { fs.load(&abs_path).await })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn load_bytes(&self, cx: &App) -> Task<Result<Vec<u8>>> {
-        let worktree = self.worktree.read(cx).as_local().unwrap();
+        let Some(worktree) = self.worktree.read(cx).as_local() else {
+            return Task::ready(Err(anyhow!("remote worktrees can't load files")));
+        };
         let abs_path = worktree.absolutize(&self.path);
         let fs = worktree.fs.clone();
         cx.background_spawn(async move { fs.load_bytes(&abs_path).await })
@@ -5379,7 +5422,10 @@ impl BackgroundScanner {
                                 .is_some_and(|ext| ext == "new" || ext == "tmp"));
                     let is_dot_git = path_in_git_dir == Path::new("")
                         && matches!(event.kind, Some(PathEventKind::Changed))
-                        && self.fs.is_dir(&git_dirs[0]).await;
+                        && match git_dirs.first() {
+                            Some(git_dir) => self.fs.is_dir(git_dir).await,
+                            None => false,
+                        };
                     if is_ignored {
                         log::debug!(
                             "ignoring event {abs_path:?} as it's in the .git directory among skipped files or directories"
@@ -5806,7 +5852,6 @@ impl BackgroundScanner {
     }
 
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn scan_dir(&self, job: &ScanJob) -> Result<()> {
         let root_abs_path;
         let root_char_bag;
@@ -5909,7 +5954,10 @@ impl BackgroundScanner {
 
         for child_abs_path in child_paths {
             let child_abs_path: Arc<Path> = child_abs_path.into();
-            let child_name = child_abs_path.file_name().unwrap();
+            let Some(child_name) = child_abs_path.file_name() else {
+                log::error!("scanned entry {child_abs_path:?} has no file name");
+                continue;
+            };
             let Some(child_path) = child_name
                 .to_str()
                 .and_then(|name| Some(job.path.join(RelPath::from_unix_str(name).ok()?)))
@@ -6035,7 +6083,7 @@ impl BackgroundScanner {
 
                     new_jobs.push(Some(ScanJob {
                         abs_path: child_abs_path.clone(),
-                        path: child_path,
+                        path: child_path.clone(),
                         is_external: child_entry.is_external,
                         ignore_stack: if child_entry.is_ignored {
                             IgnoreStack::all()
@@ -6052,18 +6100,13 @@ impl BackgroundScanner {
                     self.settings.is_path_always_included(&child_path, false);
             }
 
-            {
-                let relative_path = job
-                    .path
-                    .join(RelPath::from_unix_str(child_name.to_str().unwrap()).unwrap());
-                if self.is_path_private(&relative_path) {
-                    log::debug!("detected private file: {relative_path:?}");
-                    child_entry.is_private = true;
-                }
-                if self.settings.is_path_hidden(&relative_path) {
-                    log::debug!("detected hidden file: {relative_path:?}");
-                    child_entry.is_hidden = true;
-                }
+            if self.is_path_private(&child_path) {
+                log::debug!("detected private file: {child_path:?}");
+                child_entry.is_private = true;
+            }
+            if self.settings.is_path_hidden(&child_path) {
+                log::debug!("detected hidden file: {child_path:?}");
+                child_entry.is_hidden = true;
             }
 
             new_entries.push(child_entry);
@@ -6078,7 +6121,14 @@ impl BackgroundScanner {
                 if !self.should_scan_directory(&state, entry, ignore_stack.repo_root.is_some()) {
                     log::debug!("defer scanning directory {:?}", entry.path);
                     entry.kind = EntryKind::UnloadedDir;
-                    new_jobs[job_ix] = None;
+                    if let Some(slot) = new_jobs.get_mut(job_ix) {
+                        *slot = None;
+                    } else {
+                        log::error!(
+                            "scan job for directory {:?} is missing at index {job_ix}",
+                            entry.path
+                        );
+                    }
                     // An ignored directory keeps the children it loaded on demand, but an
                     // excluded one drops them along with their watches.
                     let drops_loaded_children =
@@ -6101,9 +6151,9 @@ impl BackgroundScanner {
         state.populate_dir(job.path.clone(), new_entries, new_ignore);
 
         for new_job in new_jobs.into_iter().flatten() {
-            job.scan_queue
-                .try_send(new_job)
-                .expect("channel is unbounded");
+            if let Err(error) = job.scan_queue.try_send(new_job) {
+                log::error!("failed to enqueue scan job: {error}");
+            }
         }
 
         Ok(())
@@ -6318,7 +6368,6 @@ impl BackgroundScanner {
         Some(())
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn update_ignore_statuses_for_paths(
         &self,
         scan_job_tx: Sender<ScanJob>,
@@ -6328,14 +6377,14 @@ impl BackgroundScanner {
         let (ignore_queue_tx, ignore_queue_rx) = async_channel::unbounded();
         {
             for (parent_abs_path, ignore_stack) in ignores_to_update {
-                ignore_queue_tx
-                    .send_blocking(UpdateIgnoreStatusJob {
-                        abs_path: parent_abs_path,
-                        ignore_stack,
-                        ignore_queue: ignore_queue_tx.clone(),
-                        scan_queue: scan_job_tx.clone(),
-                    })
-                    .unwrap();
+                if let Err(error) = ignore_queue_tx.send_blocking(UpdateIgnoreStatusJob {
+                    abs_path: parent_abs_path.clone(),
+                    ignore_stack,
+                    ignore_queue: ignore_queue_tx.clone(),
+                    scan_queue: scan_job_tx.clone(),
+                }) {
+                    log::error!("failed to enqueue ignore update for {parent_abs_path:?}: {error}");
+                }
             }
         }
         drop(ignore_queue_tx);
@@ -6368,7 +6417,6 @@ impl BackgroundScanner {
             .await;
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn ignores_needing_update(&self) -> Vec<Arc<Path>> {
         let mut ignores_to_update = Vec::new();
         let mut excludes_to_load: Vec<(Arc<Path>, PathBuf)> = Vec::new();
@@ -6424,8 +6472,7 @@ impl BackgroundScanner {
                             }
                         }
 
-                        let ignore_path =
-                            parent_path.join(RelPath::from_unix_str(GITIGNORE).unwrap());
+                        let ignore_path = parent_path.join(gitignore_rel_path());
                         if snapshot.snapshot.entry_for_path(&ignore_path).is_none() {
                             return false;
                         }
@@ -6462,7 +6509,6 @@ impl BackgroundScanner {
         ignores_to_update
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn order_ignores(&self, mut ignores: Vec<Arc<Path>>) -> Vec<(Arc<Path>, IgnoreStack)> {
         let fs = self.fs.clone();
         let snapshot = self.state.lock().await.snapshot.clone();
@@ -6473,9 +6519,9 @@ impl BackgroundScanner {
         while let Some(parent_abs_path) = ignores_to_update.next() {
             while ignores_to_update
                 .peek()
-                .map_or(false, |p| p.starts_with(&parent_abs_path))
+                .is_some_and(|p| p.starts_with(&parent_abs_path))
             {
-                ignores_to_update.next().unwrap();
+                ignores_to_update.next();
             }
             let ignore_stack = snapshot
                 .ignore_stack_for_abs_path(&parent_abs_path, true, fs.as_ref())
@@ -6486,7 +6532,6 @@ impl BackgroundScanner {
         result
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn update_ignore_status(&self, job: UpdateIgnoreStatusJob, snapshot: &LocalSnapshot) {
         log::trace!("update ignore status {:?}", job.abs_path);
 
@@ -6555,7 +6600,8 @@ impl BackgroundScanner {
                     }
                 }
 
-                job.ignore_queue
+                if let Err(error) = job
+                    .ignore_queue
                     .send(UpdateIgnoreStatusJob {
                         abs_path: abs_path.clone(),
                         ignore_stack: child_ignore_stack,
@@ -6563,11 +6609,20 @@ impl BackgroundScanner {
                         scan_queue: job.scan_queue.clone(),
                     })
                     .await
-                    .unwrap();
+                {
+                    log::error!("failed to enqueue ignore update for {abs_path:?}: {error}");
+                }
             }
 
             if entry.is_ignored != was_ignored {
-                let mut path_entry = snapshot.entries_by_id.get(&entry.id, ()).unwrap().clone();
+                let Some(mut path_entry) = snapshot.entries_by_id.get(&entry.id, ()).cloned()
+                else {
+                    log::error!(
+                        "entry {:?} has no entry-by-id record while updating its ignore status",
+                        entry.path
+                    );
+                    continue;
+                };
                 path_entry.scan_id = snapshot.scan_id;
                 path_entry.is_ignored = entry.is_ignored;
                 entries_by_id_edits.push(Edit::Insert(path_entry));
@@ -6591,7 +6646,6 @@ impl BackgroundScanner {
         state.snapshot.entries_by_id.edit(entries_by_id_edits, ());
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn update_git_repositories(&self, dot_git_paths: Vec<PathBuf>) -> Vec<Arc<Path>> {
         log::trace!("reloading repositories: {dot_git_paths:?}");
         let mut state = self.state.lock().await;
@@ -6629,12 +6683,21 @@ impl BackgroundScanner {
                     // unregistered.
                     continue;
                 };
-                affected_repo_roots.push(dot_git_dir.parent().unwrap().into());
+                let Ok(relative) = RelPath::new(relative, PathStyle::local()) else {
+                    log::error!(
+                        "git directory {dot_git_dir:?} is not a valid relative path inside the worktree"
+                    );
+                    continue;
+                };
+                if let Some(parent) = dot_git_dir.parent() {
+                    affected_repo_roots.push(parent.into());
+                } else {
+                    log::error!("git directory {dot_git_dir:?} has no parent directory");
+                    continue;
+                }
                 state
                     .insert_git_repository(
-                        RelPath::new(relative, PathStyle::local())
-                            .unwrap()
-                            .into_arc(),
+                        relative.into_arc(),
                         self.fs.as_ref(),
                         self.watcher.as_ref(),
                     )
@@ -6660,9 +6723,7 @@ impl BackgroundScanner {
                     .entry_for_id(work_directory_id)
                     .is_some_and(|entry| {
                         snapshot
-                            .entry_for_path(
-                                &entry.path.join(RelPath::from_unix_str(DOT_GIT).unwrap()),
-                            )
+                            .entry_for_path(&entry.path.join(dot_git_rel_path()))
                             .is_some()
                     });
 
@@ -6687,7 +6748,14 @@ impl BackgroundScanner {
             .retain(|work_directory_id, entry| {
                 let preserve = ids_to_preserve.contains(work_directory_id);
                 if !preserve {
-                    affected_repo_roots.push(entry.dot_git_abs_path.parent().unwrap().into());
+                    if let Some(parent) = entry.dot_git_abs_path.parent() {
+                        affected_repo_roots.push(parent.into());
+                    } else {
+                        log::error!(
+                            "git directory {:?} has no parent directory",
+                            entry.dot_git_abs_path
+                        );
+                    }
                     snapshot
                         .repo_exclude_by_work_dir_abs_path
                         .remove(&entry.work_directory_abs_path);
@@ -6756,7 +6824,6 @@ impl BackgroundScanner {
     }
 }
 
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn discover_ancestor_git_repo(
     fs: Arc<dyn Fs>,
     root_abs_path: &SanitizedPath,
@@ -6808,11 +6875,14 @@ async fn discover_ancestor_git_repo(
             }
 
             if index != 0 {
-                let location_in_repo = root_abs_path
-                    .as_path()
-                    .strip_prefix(ancestor)
-                    .unwrap()
-                    .into();
+                let Ok(location_in_repo) = root_abs_path.as_path().strip_prefix(ancestor) else {
+                    log::error!(
+                        "worktree root {:?} is not below its git ancestor {ancestor:?}",
+                        root_abs_path.as_path()
+                    );
+                    continue;
+                };
+                let location_in_repo: Arc<Path> = location_in_repo.into();
                 log::info!("inserting parent git repo for this worktree: {location_in_repo:?}");
                 // We associate the external git repo with our root folder and
                 // also mark where in the git repo the root folder is located.
@@ -7679,8 +7749,6 @@ impl fs::Watcher for NullWatcher {
     }
 }
 
-const STREAM_BLOCK_BYTES: usize = 1024 * 1024;
-
 /// Whether overwriting `abs_path` loses nothing that Flint has not seen.
 async fn can_overwrite(
     fs: &dyn Fs,
@@ -7780,197 +7848,4 @@ pub async fn decode_file_text_to_rope(
         bom_encoding.is_some(),
         file.digest(),
     ))
-}
-
-/// Streams a presumed-UTF-8 file into a [`Rope`], normalizing line endings as it
-/// goes.
-///
-/// Returns `None` if the file turns out not to be plain UTF-8, in which case the
-/// caller re-reads it and decodes it the slow way. `prefix` is the portion of
-/// the file already consumed from `file` for encoding detection.
-async fn stream_utf8_into_rope(
-    file: &mut (dyn Read + Send),
-    prefix: Vec<u8>,
-    reached_eof: bool,
-    abs_path: &Path,
-    reject_escape_sequences: bool,
-) -> Result<Option<(Rope, LineEnding)>> {
-    let mut rope = Rope::new();
-    let mut line_ending = None;
-    let mut scratch = String::new();
-    let mut pending = prefix;
-    let mut buf = vec![0u8; STREAM_BLOCK_BYTES];
-    let mut eof = reached_eof;
-
-    loop {
-        // Fill a whole block before decoding, so that each `Rope::push` gets a
-        // slice large enough to build its chunks in parallel.
-        while !eof && pending.len() < STREAM_BLOCK_BYTES {
-            let n = file
-                .read(&mut buf)
-                .with_context(|| format!("reading bytes of the file {abs_path:?}"))?;
-            if n == 0 {
-                eof = true;
-            } else {
-                pending.extend_from_slice(&buf[..n]);
-            }
-        }
-
-        // Decode as much of `pending` as forms complete UTF-8.
-        let valid_len = match std::str::from_utf8(&pending) {
-            Ok(_) => pending.len(),
-            // A multi-byte character straddling the block boundary; the rest of
-            // it arrives with the next block.
-            Err(e) if e.error_len().is_none() && !eof => e.valid_up_to(),
-            // Genuinely not UTF-8, or truncated at EOF: fall back.
-            Err(_) => return Ok(None),
-        };
-
-        // Hold back a trailing carriage return until we know what follows it.
-        let emit_len = if !eof && valid_len > 0 && pending[valid_len - 1] == b'\r' {
-            valid_len - 1
-        } else {
-            valid_len
-        };
-
-        let text = std::str::from_utf8(&pending[..emit_len])
-            .expect("a prefix of validated UTF-8 is itself valid UTF-8");
-
-        // ISO-2022-JP and friends are valid UTF-8 but carry escape sequences, so
-        // they need the full-file encoding detector rather than this fast path.
-        if reject_escape_sequences && text.contains('\x1b') {
-            return Ok(None);
-        }
-
-        // `LineEnding::detect` looks at the first line only, which can span several blocks.
-        if line_ending.is_none() && text.contains('\n') {
-            line_ending = Some(LineEnding::detect(text));
-        }
-
-        push_normalized(&mut rope, text, &mut scratch);
-        pending.drain(..emit_len);
-
-        if eof {
-            break;
-        }
-
-        yield_now().await;
-    }
-
-    // At EOF everything should have been consumed. Anything left over is a
-    // truncated multi-byte sequence, which means this is not valid UTF-8.
-    if !pending.is_empty() {
-        return Ok(None);
-    }
-
-    Ok(Some((rope, line_ending.unwrap_or_default())))
-}
-
-/// Appends `text` to `rope`, rewriting CRLF and lone CR as LF, matching
-/// [`LineEnding::normalize`]. `scratch` is reused across calls.
-fn push_normalized(rope: &mut Rope, text: &str, scratch: &mut String) {
-    if !text.contains('\r') {
-        rope.push(text);
-        return;
-    }
-
-    scratch.clear();
-    scratch.reserve(text.len());
-    let bytes = text.as_bytes();
-    let mut start = 0;
-    let mut ix = 0;
-    while ix < bytes.len() {
-        if bytes[ix] == b'\r' {
-            scratch.push_str(&text[start..ix]);
-            scratch.push('\n');
-            ix += if bytes.get(ix + 1) == Some(&b'\n') {
-                2
-            } else {
-                1
-            };
-            start = ix;
-        } else {
-            ix += 1;
-        }
-    }
-    scratch.push_str(&text[start..]);
-    rope.push(scratch);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Streams `bytes` the way `decode_file_text_to_rope` would, returning the
-    /// decoded text and detected line ending, or `None` if the fast path bailed.
-    async fn stream(bytes: &[u8]) -> Option<(String, LineEnding)> {
-        let mut reader = std::io::Cursor::new(bytes.to_vec());
-        stream_utf8_into_rope(&mut reader, Vec::new(), false, Path::new("test"), true)
-            .await
-            .unwrap()
-            .map(|(rope, line_ending)| (rope.to_string(), line_ending))
-    }
-
-    #[test]
-    fn test_stream_utf8_yields_between_blocks() {
-        let mut reader = std::io::Cursor::new(vec![b'a'; STREAM_BLOCK_BYTES * 2]);
-
-        assert!(
-            stream_utf8_into_rope(&mut reader, Vec::new(), false, Path::new("test"), true)
-                .now_or_never()
-                .is_none()
-        );
-        assert_eq!(reader.position(), STREAM_BLOCK_BYTES as u64);
-    }
-
-    #[gpui::test]
-    async fn test_stream_utf8_normalizes_line_endings() {
-        let crlf = "one\r\ntwo\r\nthree\r\n".repeat(40);
-        let (text, line_ending) = stream(crlf.as_bytes()).await.unwrap();
-        assert_eq!(text, crlf.replace("\r\n", "\n"));
-        assert_eq!(line_ending, LineEnding::Windows);
-
-        let cr = "one\rtwo\rthree\r".repeat(40);
-        assert_eq!(
-            stream(cr.as_bytes()).await.unwrap().0,
-            cr.replace('\r', "\n")
-        );
-    }
-
-    #[gpui::test]
-    async fn test_stream_utf8_block_boundaries() {
-        // A carriage return landing on the last byte of a block, with and
-        // without its newline arriving in the next one.
-        for (suffix, expected) in [("\r\ntail\n", "\ntail\n"), ("\rtail", "\ntail")] {
-            let filler = "a".repeat(STREAM_BLOCK_BYTES - 1);
-            let source = format!("{filler}{suffix}");
-            assert_eq!(
-                stream(source.as_bytes()).await.unwrap().0,
-                format!("{filler}{expected}"),
-                "suffix = {suffix:?}"
-            );
-        }
-
-        // Multi-byte characters straddling the boundary at every split point.
-        for ch in ['\u{20ac}', '\u{1f600}'] {
-            for split in 1..=ch.len_utf8() {
-                let filler = "a".repeat(STREAM_BLOCK_BYTES - split);
-                let source = format!("{filler}{ch}tail");
-                assert_eq!(
-                    stream(source.as_bytes()).await.unwrap().0,
-                    source,
-                    "ch = {ch:?}, split = {split}"
-                );
-            }
-        }
-    }
-
-    #[gpui::test]
-    async fn test_stream_utf8_falls_back_on_non_utf8() {
-        // Each of these must bail so the caller re-reads and decodes the slow
-        // way, rather than silently mangling the file.
-        assert_eq!(stream(b"hello \xff\xfeA").await, None, "invalid utf-8");
-        assert_eq!(stream(b"hello \xe2\x82").await, None, "truncated at eof");
-        assert_eq!(stream(b"plain \x1b$B text").await, None, "iso-2022 escape");
-    }
 }

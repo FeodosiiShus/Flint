@@ -237,16 +237,59 @@ fn inclusion_parent_patterns(pattern: &str, path_style: PathStyle) -> Vec<String
         }
         if is_separator {
             let closing_braces = "}".repeat(open_braces);
-            if let Some(start) = class_start {
-                parents.push(format!("{}*{closing_braces}", &pattern[..start]));
-            } else if open_braces > 0 {
-                parents.push(format!("{}{closing_braces}", &pattern[..split_index]));
-            } else if split_index > 0 {
-                parents.push(pattern[..split_index].to_string());
+            // `start` and `split_index` come from `char_indices`, so they are
+            // on character boundaries; the `get` only guards that invariant,
+            // and a miss is logged rather than silently dropping the pattern.
+            let (end, star) = if let Some(start) = class_start {
+                (start, "*")
+            } else {
+                (split_index, "")
+            };
+            if class_start.is_some() || open_braces > 0 || split_index > 0 {
+                match pattern.get(..end) {
+                    Some(prefix) => parents.push(format!("{prefix}{star}{closing_braces}")),
+                    None => log::error!(
+                        "pattern {pattern:?} has no parent at byte {end}: not a char boundary"
+                    ),
+                }
             }
         }
     }
     parents.sort();
     parents.dedup();
     parents
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inclusion_parents_keep_cyrillic_and_emoji_boundaries() {
+        // Patterns from a project's settings: multibyte characters before a
+        // separator, inside a brace group, inside a character class, and
+        // escaped. Slicing by the separator index must stay on boundaries.
+        assert_eq!(
+            inclusion_parent_patterns("файл/🔥.rs", PathStyle::Unix),
+            vec!["файл".to_string()]
+        );
+        assert_eq!(
+            inclusion_parent_patterns("{файл,🔥}/a.rs", PathStyle::Unix),
+            vec!["{файл,🔥}".to_string()]
+        );
+        assert_eq!(
+            inclusion_parent_patterns("[ф🔥]/a.rs", PathStyle::Unix),
+            vec!["[ф🔥]".to_string()]
+        );
+        // An unclosed class at a separator: the parent is the text before
+        // the class with a wildcard, never a slice through a multibyte letter.
+        assert_eq!(
+            inclusion_parent_patterns("[ф🔥/a.rs", PathStyle::Unix),
+            vec!["*".to_string()]
+        );
+        assert_eq!(
+            inclusion_parent_patterns("a\\/b/c.rs", PathStyle::Unix),
+            vec!["a".to_string(), "a\\/b".to_string()]
+        );
+    }
 }
