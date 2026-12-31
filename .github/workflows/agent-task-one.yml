@@ -35,6 +35,11 @@ permissions:
   statuses: write
   actions: write
 
+# Bash that is asked for runs with `pipefail`, so no pipe hides a command that failed.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   # script/agent-watch goes by these names.
   first:
