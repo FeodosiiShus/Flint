@@ -97,6 +97,9 @@ jobs:
             exit
           fi
           echo "main=${main}" >> "$GITHUB_OUTPUT"
+          # With a partial clone, git 2.56 asks GitHub for the files that a merge has just made, and
+          # stops because GitHub doesn't have them. This writes them down first. It fails on a conflict.
+          git merge-tree --write-tree HEAD "$main" > /dev/null || true
           if ! git merge --no-edit "$main"; then
             # Cargo writes the rest of it by itself.
             git checkout --theirs Cargo.lock 2> /dev/null || true
@@ -289,6 +292,8 @@ jobs:
           git config user.email "agent@localhost"
           # The patch was made on top of this merge.
           conflict=""
+          # Without this, git 2.56 fails to merge in a partial clone, see the job above.
+          if [ -n "$MAIN" ]; then git merge-tree --write-tree HEAD "$MAIN" > /dev/null || true; fi
           if [ -n "$MAIN" ] && ! git merge --no-edit "$MAIN"; then
             conflict=yes
             git checkout --theirs Cargo.lock 2> /dev/null || true
@@ -308,7 +313,10 @@ jobs:
             # GitHub refuses a new branch whose workflows aren't those of main, which can have changed
             # while the model worked.
             git fetch origin main
-            if ! git diff --quiet HEAD...FETCH_HEAD -- .github/workflows; then git merge --no-edit FETCH_HEAD; fi
+            if ! git diff --quiet HEAD...FETCH_HEAD -- .github/workflows; then
+              git merge-tree --write-tree HEAD FETCH_HEAD > /dev/null || true
+              git merge --no-edit FETCH_HEAD
+            fi
           fi
           git push origin "HEAD:refs/heads/${branch}"
           { echo "branch=${branch}"; echo "commit=$(git rev-parse HEAD)"; } | tee -a "$GITHUB_OUTPUT"
