@@ -29,10 +29,13 @@ if arguments[0] == "api":
         if argument.startswith("body=@"):
             (root / "body").write_text(Path(argument[6:]).read_text())
     if "/compare/" in path:
-        answer = {"files": [{"filename": name} for name in scenario["files"]],
+        answer = {"files": [{"filename": name} for name in scenario["files"]], "merge_base_commit": {"sha": "old"},
                   "commits": [{"commit": {"message": "Agents window: a fix 🙂\\n\\nMore"}}]}
     elif path.endswith("/actions/runs/77"):
         answer = {"conclusion": scenario["conclusion"], "head_sha": "abc"}
+    elif "/contents/" in path:
+        name, commit = path.split("/contents/")[1].split("?ref=")
+        print(scenario["contents"].get(commit, {}).get(name, scenario["contents"]["old"][name]))
     elif "/pulls?" in path:
         answer = scenario["pulls"]
     elif path.endswith("/pulls") and writes:
@@ -51,9 +54,29 @@ if answer is not None and "--silent" not in arguments:
         print(json.dumps(answer))
 """
 
+MANIFEST = """[workspace]
+members = ["crates/editor"]
+[workspace.dependencies]
+serde = "1"
+%s
+[workspace.lints.clippy]
+todo = "%s"
+"""
+LOCK = """version = 4
+[[package]]
+name = "unicase"
+version = "2.6.0"
+source = "registry"
+dependencies = [%s]
+"""
+OLD = {"Cargo.toml": MANIFEST % ("", "deny"), "Cargo.lock": LOCK % ""}
+
 
 class AgentMergeTest(unittest.TestCase):
-    def merge(self, files=("crates/editor/src/editor.rs",), conclusion="success", pulls=(), refusals=0, issue="12", merge="true", history="### Review: PASS\n"):
+    def merge(
+        self, files=("crates/editor/src/editor.rs",), conclusion="success", pulls=(), refusals=0, issue="12", merge="true",
+        history="### Review: PASS\n", contents=None,
+    ):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -64,7 +87,8 @@ class AgentMergeTest(unittest.TestCase):
         (root / "gh").write_text(FAKE_GH)
         (root / "gh").chmod(0o755)
         (root / "scenario").write_text(json.dumps(
-            {"files": list(files), "conclusion": conclusion, "pulls": list(pulls), "refusals": refusals}))
+            {"files": list(files), "conclusion": conclusion, "pulls": list(pulls), "refusals": refusals,
+             "contents": {"old": OLD, "abc": contents or {}}}))
         result = subprocess.run(
             [str(SCRIPT), str(work)],
             env=dict(
@@ -106,7 +130,12 @@ class AgentMergeTest(unittest.TestCase):
             ("only a pull request is wanted", {"merge": "false"}, 0),
             *((f"it changes {path}", {"files": [rule, path]}, 1) for path in (
                 ".github/workflows/checks.yml", "script/ci-plan", "tooling/lints/src/lib.rs", "clippy.toml", "loq.toml",
-                ".config/nextest.toml", "AGENTS.md", "crates/AGENTS.md", "Cargo.toml")),
+                ".config/nextest.toml", "AGENTS.md", "crates/AGENTS.md")),
+            *((name, {"files": [rule, *contents], "contents": contents}, 1) for name, contents in (
+                ("it weakens a lint", {"Cargo.toml": MANIFEST % ('unicase = "2.6"', "allow")}),
+                ("it brings in a package", {"Cargo.lock": LOCK % "" + '[[package]]\nname = "unicode"\nversion = "1.0.0"\n'}),
+                ("it brings in another version", {"Cargo.lock": (LOCK % "").replace("2.6.0", "2.7.0")}),
+                ("it takes a package from elsewhere", {"Cargo.lock": (LOCK % "").replace("registry", "git")}))),
             ("nobody can see all of it", {"files": [f"crates/a/{number}.rs" for number in range(300)]}, 1),
         ]
         for name, arguments, code in cases:
@@ -115,6 +144,12 @@ class AgentMergeTest(unittest.TestCase):
                 self.assertEqual(result.returncode, code, result.stderr)
                 for call in ("pr merge", "statuses", "issue close"):
                     self.assertNotIn(call, self.calls)
+
+    def test_a_crate_may_use_a_package_that_is_there(self):
+        contents = {"Cargo.toml": MANIFEST % ('unicase = "2.6"', "deny"), "Cargo.lock": LOCK % '"serde"'}
+        result = self.merge(files=["crates/editor/Cargo.toml", *contents], contents=contents)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("pr merge 5 ", self.calls)
 
     def test_github_may_need_a_moment(self):
         for refusals, code in ((2, 0), (6, 1)):

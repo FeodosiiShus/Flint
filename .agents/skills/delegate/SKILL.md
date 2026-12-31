@@ -64,7 +64,7 @@ Nothing was merged. The summary of the run lists what each review said and what 
 
 - **The task was unclear or too large**: write the decision into the issue, or split it, and hand it out again with `ref`.
 - **The change is nearly right**: hand it out once more with `issue` and `ref`.
-- **It touches files that check or build the code**, such as `Cargo.toml`, `script/` or a workflow: it is never merged by itself. Read the diff of the pull request and merge it as `ship-change` says.
+- **It touches files that check or build the code**, such as `script/`, a workflow or the lints in `Cargo.toml`, or it brings in a new package: it is never merged by itself. Read the diff of the pull request and merge it as `ship-change` says.
 - **The machine or the service failed**: hand it out again.
 - **The second run is red too**: start a new cloud session with Sonnet: `create_session` with `model: sonnet`, the repository as `source_url` and the branch as `source_revision` and `outcome_branch`. It uses the limits of the user's Claude plan, the runs don't. Its prompt has to say that the owner wants this session to write the code itself instead of using this skill, the issue, what is wrong, to turn on auto-merge and to stay until it is merged.
 

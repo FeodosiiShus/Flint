@@ -36,10 +36,39 @@ fi
 echo "The pull request: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/pull/${pull}" | tee -a "$GITHUB_STEP_SUMMARY"
 
 if [ "$MERGE" != "true" ]; then exit; fi
+# A crate may use a package that Flint already contains. A package that comes in new runs code of somebody
+# else, and the rest of Cargo.toml has the lints and the profiles.
+only_known_packages() {
+    local base file revision
+    base="$(jq --raw-output .merge_base_commit.sha <<< "$change")"
+    for file in Cargo.toml Cargo.lock; do
+        for revision in "$base" "$COMMIT"; do
+            gh api -H "Accept: application/vnd.github.raw+json" "${repository}/contents/${file}?ref=${revision}" > "${work}/${revision}-${file}"
+        done
+    done
+    python3 - "${work}/${base}" "${work}/${COMMIT}" << 'END'
+import sys, tomllib
+
+def read(start):
+    with open(f"{start}-Cargo.toml", "rb") as manifest, open(f"{start}-Cargo.lock", "rb") as lock:
+        settings = tomllib.load(manifest)
+        settings["workspace"].pop("dependencies", None)
+        return settings, {(package["name"], package["version"], package.get("source")) for package in tomllib.load(lock)["package"]}
+
+(settings, packages), (new_settings, new_packages) = map(read, sys.argv[1:])
+for name, version, _ in sorted(new_packages - packages, key=str):
+    print(f"New: {name} {version}")
+sys.exit(settings != new_settings or not new_packages <= packages)
+END
+}
 # A change must not make the checks easier that it has to pass. The list ends at 300 files.
 if [ "$(wc -l <<< "$files")" -ge 300 ] ||
-    grep -E '^(\.github|\.config|\.cargo|\.agents|\.claude|script|tooling)/|^[^/]*\.(toml|yml)$|(^|/)(AGENTS|CLAUDE)\.md$' <<< "$files"; then
+    grep -vxF Cargo.toml <<< "$files" | grep -E '^(\.github|\.config|\.cargo|\.agents|\.claude|script|tooling)/|^[^/]*\.(toml|yml)$|(^|/)(AGENTS|CLAUDE)\.md$'; then
     echo "::error::The change isn't merged: it touches files that check or build the code. Somebody has to read it."
+    exit 1
+fi
+if grep -qE '^Cargo\.(toml|lock)$' <<< "$files" && ! only_known_packages; then
+    echo "::error::The change isn't merged: it brings in a package, or changes more of Cargo.toml than the list of packages. Somebody has to read it."
     exit 1
 fi
 
