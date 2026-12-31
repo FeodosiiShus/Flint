@@ -1,6 +1,6 @@
 use crate::{CharClassifier, CharKind, CharScopeContext, LanguageScope};
 use anyhow::{Context, anyhow};
-use imara_diff::{Algorithm, Diff, InternedInput, Interner, Token, sources::lines};
+use imara_diff::{Algorithm, Diff, InternedInput, Token, sources::lines};
 use std::{iter, ops::Range, sync::Arc};
 
 const MAX_WORD_DIFF_LEN: usize = 512;
@@ -18,11 +18,57 @@ fn token_range(range: &Range<u32>) -> Range<usize> {
     range.start as usize..range.end as usize
 }
 
-fn token_len(input: &InternedInput<&str>, tokens: &[Token]) -> usize {
+fn token_len(texts: &[&str], tokens: &[Token]) -> usize {
     tokens
         .iter()
-        .map(|token| input.interner[*token].len())
+        .map(|token| texts.get(token.0 as usize).map_or(0, |text| text.len()))
         .sum()
+}
+
+/// An [`InternedInput`] together with the text of each token, by token id.
+///
+/// `Interner` can only be read by indexing, which panics on a missing token, so the
+/// texts are kept in a plain slice that is read with `get` instead.
+#[derive(Default)]
+struct TrackedInternedInput<'a> {
+    input: InternedInput<&'a str>,
+    texts: Vec<&'a str>,
+}
+
+impl<'a> TrackedInternedInput<'a> {
+    fn new(before: impl Iterator<Item = &'a str>, after: impl Iterator<Item = &'a str>) -> Self {
+        let mut tracked = Self::default();
+        tracked.update_before(before);
+        tracked.update_after(after);
+        tracked
+    }
+
+    fn clear(&mut self) {
+        self.input.clear();
+        self.texts.clear();
+    }
+
+    fn update_before(&mut self, tokens: impl Iterator<Item = &'a str>) {
+        self.input.before.clear();
+        for text in tokens {
+            let token = self.input.interner.intern(text);
+            if token.0 as usize == self.texts.len() {
+                self.texts.push(text);
+            }
+            self.input.before.push(token);
+        }
+    }
+
+    fn update_after(&mut self, tokens: impl Iterator<Item = &'a str>) {
+        self.input.after.clear();
+        for text in tokens {
+            let token = self.input.interner.intern(text);
+            if token.0 as usize == self.texts.len() {
+                self.texts.push(text);
+            }
+            self.input.after.push(token);
+        }
+    }
 }
 
 /// Computes a diff between two strings, returning a unified diff string.
@@ -52,10 +98,8 @@ pub fn unified_diff_with_context(
     context_lines: u32,
 ) -> String {
     // The builder appends its own line terminators, so tokenize without them.
-    let mut input = InternedInput::default();
-    input.update_before(old_text.lines());
-    input.update_after(new_text.lines());
-    let diff = Diff::compute(Algorithm::Histogram, &input);
+    let input = TrackedInternedInput::new(old_text.lines(), new_text.lines());
+    let diff = Diff::compute(Algorithm::Histogram, &input.input);
     let mut builder =
         OffsetUnifiedDiffBuilder::new(&input, old_start_line, new_start_line, context_lines);
     for hunk in diff.hunks() {
@@ -68,7 +112,7 @@ pub fn unified_diff_with_context(
 struct OffsetUnifiedDiffBuilder<'a> {
     before: &'a [Token],
     after: &'a [Token],
-    interner: &'a Interner<&'a str>,
+    texts: &'a [&'a str],
 
     pos: u32,
     before_hunk_start: u32,
@@ -86,7 +130,7 @@ struct OffsetUnifiedDiffBuilder<'a> {
 
 impl<'a> OffsetUnifiedDiffBuilder<'a> {
     fn new(
-        input: &'a InternedInput<&'a str>,
+        input: &'a TrackedInternedInput<'a>,
         old_line_offset: u32,
         new_line_offset: u32,
         context_lines: u32,
@@ -101,17 +145,20 @@ impl<'a> OffsetUnifiedDiffBuilder<'a> {
             context_lines,
             buffer: String::with_capacity(8),
             dst: String::new(),
-            interner: &input.interner,
-            before: &input.before,
-            after: &input.after,
+            texts: &input.texts,
+            before: &input.input.before,
+            after: &input.input.after,
             pos: 0,
         }
     }
 
     fn print_tokens(&mut self, tokens: &[Token], prefix: char) {
         for &token in tokens {
+            let Some(text) = self.texts.get(token.0 as usize) else {
+                continue;
+            };
             self.buffer.push(prefix);
-            self.buffer.push_str(self.interner[token]);
+            self.buffer.push_str(text);
             self.buffer.push('\n');
         }
     }
@@ -187,9 +234,9 @@ impl OffsetUnifiedDiffBuilder<'_> {
 /// Computes a diff between two strings, returning a vector of old and new row
 /// ranges.
 pub fn line_diff(old_text: &str, new_text: &str) -> Vec<(Range<u32>, Range<u32>)> {
-    let input = InternedInput::new(lines(old_text), lines(new_text));
-    let mut diff = Diff::compute(Algorithm::Histogram, &input);
-    diff.postprocess_lines(&input);
+    let input = TrackedInternedInput::new(lines(old_text), lines(new_text));
+    let mut diff = Diff::compute(Algorithm::Histogram, &input.input);
+    diff.postprocess_lines(&input.input);
     diff.hunks().map(|hunk| (hunk.before, hunk.after)).collect()
 }
 
@@ -213,7 +260,7 @@ const MAX_ROW_EDITS: usize = 1000;
 /// indentation were one edit, the cursor and the scroll position would leave their rows.
 pub fn text_diff_keeping_rows(old_text: &str, new_text: &str) -> Vec<(Range<usize>, Arc<str>)> {
     let options = DiffOptions::default();
-    let input = InternedInput::new(lines(old_text), lines(new_text));
+    let input = TrackedInternedInput::new(lines(old_text), lines(new_text));
     let mut hunks = Vec::new();
     let mut row_edit_count = 0;
     diff_internal(&input, &mut |old_bytes, new_bytes, old_rows, new_rows| {
@@ -269,10 +316,10 @@ fn row_edits(
 ) -> Vec<(Range<usize>, Range<usize>)> {
     let old_rows = row_ranges(old_text, old_bytes.clone());
     let new_rows = row_ranges(new_text, new_bytes.clone());
-    let mut input = InternedInput::default();
+    let mut input = TrackedInternedInput::default();
     input.update_before(old_rows.iter().map(|row| text_range(old_text, row).trim()));
     input.update_after(new_rows.iter().map(|row| text_range(new_text, row).trim()));
-    let diff = Diff::compute(Algorithm::Histogram, &input);
+    let diff = Diff::compute(Algorithm::Histogram, &input.input);
 
     let mut edits = Vec::new();
     let mut push = |old: Range<usize>, new: Range<usize>| {
@@ -363,7 +410,7 @@ pub fn word_diff_ranges(
     new_text: &str,
     options: DiffOptions,
 ) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
-    let mut input: InternedInput<&str> = InternedInput::default();
+    let mut input = TrackedInternedInput::default();
     input.update_before(tokenize(old_text, options.language_scope.clone()));
     input.update_after(tokenize(new_text, options.language_scope));
 
@@ -399,7 +446,7 @@ pub fn word_diff_ranges(
 ///
 /// Usually, you should use `text_diff`, which performs a word-wise diff.
 pub fn char_diff<'a>(old_text: &'a str, new_text: &'a str) -> Vec<(Range<usize>, &'a str)> {
-    let mut input: InternedInput<&str> = InternedInput::default();
+    let mut input = TrackedInternedInput::default();
     input.update_before(tokenize_chars(old_text));
     input.update_after(tokenize_chars(new_text));
     let mut edits: Vec<(Range<usize>, &str)> = Vec::new();
@@ -434,8 +481,8 @@ pub fn text_diff_with_options(
     options: DiffOptions,
 ) -> Vec<(Range<usize>, Arc<str>)> {
     let mut edits = Vec::new();
-    let mut hunk_input = InternedInput::default();
-    let input = InternedInput::new(lines(old_text), lines(new_text));
+    let mut hunk_input = TrackedInternedInput::default();
+    let input = TrackedInternedInput::new(lines(old_text), lines(new_text));
     diff_internal(&input, &mut |old_byte_range,
                                 new_byte_range,
                                 old_rows,
@@ -502,33 +549,39 @@ fn should_perform_word_diff_within_hunk(
 }
 
 fn diff_internal(
-    input: &InternedInput<&str>,
+    input: &TrackedInternedInput<'_>,
     on_change: &mut dyn FnMut(Range<usize>, Range<usize>, Range<u32>, Range<u32>),
 ) {
     let mut old_offset = 0;
     let mut new_offset = 0;
     let mut old_token_ix = 0;
     let mut new_token_ix = 0;
-    let diff = Diff::compute(Algorithm::Histogram, input);
+    let diff = Diff::compute(Algorithm::Histogram, &input.input);
     for hunk in diff.hunks() {
         let old_tokens = hunk.before;
         let new_tokens = hunk.after;
         old_offset += token_len(
-            input,
+            &input.texts,
             token_slice(
-                &input.before,
+                &input.input.before,
                 &(old_token_ix as usize..old_tokens.start as usize),
             ),
         );
         new_offset += token_len(
-            input,
+            &input.texts,
             token_slice(
-                &input.after,
+                &input.input.after,
                 &(new_token_ix as usize..new_tokens.start as usize),
             ),
         );
-        let old_len = token_len(input, token_slice(&input.before, &token_range(&old_tokens)));
-        let new_len = token_len(input, token_slice(&input.after, &token_range(&new_tokens)));
+        let old_len = token_len(
+            &input.texts,
+            token_slice(&input.input.before, &token_range(&old_tokens)),
+        );
+        let new_len = token_len(
+            &input.texts,
+            token_slice(&input.input.after, &token_range(&new_tokens)),
+        );
         let old_byte_range = old_offset..old_offset + old_len;
         let new_byte_range = new_offset..new_offset + new_len;
         old_token_ix = old_tokens.end;
