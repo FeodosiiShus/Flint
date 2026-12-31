@@ -895,6 +895,25 @@ async fn switching_repository_forgets_retained_buffers(cx: &mut TestAppContext) 
         "OTHER\n",
         "undo in the other repository did not touch its file"
     );
+
+    // ⌘Z works there like anywhere: restore, save, undo.
+    restore_and_save(&editor, &["OTHER"], &mut editor_cx).await;
+    assert_eq!(disk_text(&fs, util::path!("/other/other.txt")), "other\n");
+    cx.focus(&diff);
+    cx.simulate_keystrokes("cmd-z");
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+
+    assert_eq!(
+        disk_text(&fs, util::path!("/other/other.txt")),
+        "OTHER\n",
+        "undo brings the other repository's own hunk back"
+    );
+    assert_eq!(
+        disk_text(&fs, util::path!("/project/only.txt")),
+        "restored\n"
+    );
 }
 
 /// An edit typed in the diff and saved, so its file leaves the view
@@ -1185,5 +1204,165 @@ async fn undoing_after_saving_two_restored_hunks_brings_back_only_the_last_one(
         disk_text(&fs, util::path!("/project/edited.txt")),
         "edited\n",
         "nothing is saved when nothing was undone"
+    );
+}
+
+/// Restores the hunks at the given texts with one action and saves, as with
+/// Restore and ⌘S.
+async fn restore_and_save(
+    editor: &Entity<Editor>,
+    needles: &[&str],
+    editor_cx: &mut EditorTestContext,
+) {
+    let text = editor_text(editor, &mut editor_cx.cx);
+    let cursors: Vec<_> = needles
+        .iter()
+        .map(|needle| MultiBufferOffset(offset_of(&text, needle)))
+        .collect();
+    editor_cx.update_editor(|editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges(cursors.iter().map(|cursor| *cursor..*cursor));
+        });
+    });
+    editor_cx.dispatch_action(git::Restore);
+    editor_cx.run_until_parked();
+    editor_cx.dispatch_action(workspace::Save { save_intent: None });
+    editor_cx.run_until_parked();
+}
+
+/// One Restore over two files is one transaction: one ⌘Z brings both back.
+#[gpui::test]
+async fn undoing_a_restore_over_two_files_brings_both_back(cx: &mut TestAppContext) {
+    bind_shipped_keymaps(cx);
+    let (fs, mut cx, editor, diff, _workspace) = open_uncommitted_changes(cx).await;
+    let mut editor_cx = EditorTestContext::for_editor_in(editor.clone(), &mut cx).await;
+
+    restore_and_save(&editor, &["older edit here", "RESTORED"], &mut editor_cx).await;
+    assert_eq!(
+        disk_text(&fs, util::path!("/project/edited.txt")),
+        "older edit\n"
+    );
+    assert_eq!(
+        disk_text(&fs, util::path!("/project/restored.txt")),
+        "restored\n"
+    );
+
+    cx.focus(&diff);
+    cx.simulate_keystrokes("cmd-z");
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+
+    assert_eq!(
+        disk_text(&fs, util::path!("/project/edited.txt")),
+        "older edit here\n"
+    );
+    assert_eq!(
+        disk_text(&fs, util::path!("/project/restored.txt")),
+        "RESTORED\n"
+    );
+}
+
+/// What another program does to a restored file before ⌘Z's autosave fires.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum OtherProgram {
+    DeletesBeforeUndo,
+    DeletesAfterUndo,
+    RewritesAfterUndo,
+}
+
+async fn other_program_acts(fs: &Arc<FakeFs>, action: OtherProgram, cx: &mut VisualTestContext) {
+    let path = Path::new(util::path!("/project/restored.txt"));
+    match action {
+        OtherProgram::RewritesAfterUndo => fs.insert_file(path, b"theirs\n".to_vec()).await,
+        OtherProgram::DeletesBeforeUndo | OtherProgram::DeletesAfterUndo => fs
+            .remove_file(path, Default::default())
+            .await
+            .expect("the file is removed"),
+    }
+    cx.run_until_parked();
+}
+
+/// A deleted or conflicted file that ⌘Z brings back is left alone by the
+/// autosave.
+#[gpui::test]
+async fn an_undone_hunk_does_not_overwrite_what_another_program_did(cx: &mut TestAppContext) {
+    bind_shipped_keymaps(cx);
+    for action in [
+        OtherProgram::DeletesBeforeUndo,
+        OtherProgram::DeletesAfterUndo,
+        OtherProgram::RewritesAfterUndo,
+    ] {
+        let (fs, mut cx, editor, diff, _workspace) = open_uncommitted_changes(cx).await;
+        let mut editor_cx = EditorTestContext::for_editor_in(editor.clone(), &mut cx).await;
+        restore_and_save(&editor, &["RESTORED"], &mut editor_cx).await;
+
+        if action == OtherProgram::DeletesBeforeUndo {
+            other_program_acts(&fs, action, &mut cx).await;
+        }
+        cx.focus(&diff);
+        cx.simulate_keystrokes("cmd-z");
+        cx.run_until_parked();
+        assert!(
+            editor_text(&editor, &mut cx).contains("RESTORED"),
+            "{action:?}: undo brought the hunk back"
+        );
+        if action != OtherProgram::DeletesBeforeUndo {
+            other_program_acts(&fs, action, &mut cx).await;
+        }
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+
+        let on_disk = fs.read_file_sync(util::path!("/project/restored.txt")).ok();
+        let expected = (action == OtherProgram::RewritesAfterUndo).then(|| b"theirs\n".to_vec());
+        assert_eq!(on_disk, expected, "{action:?}");
+    }
+}
+
+/// An unsaved edit whose file stops differing from HEAD (another program
+/// committed the version on disk) stays in the tab until it is saved.
+#[gpui::test]
+async fn an_unsaved_edit_stays_in_the_diff_when_its_file_matches_head(cx: &mut TestAppContext) {
+    let (fs, mut cx, editor, diff, _workspace) = open_uncommitted_changes(cx).await;
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.autosave = Some(AutosaveSetting::Off);
+            });
+        });
+    });
+    let mut editor_cx = EditorTestContext::for_editor_in(editor.clone(), &mut cx).await;
+    let cursor = MultiBufferOffset(offset_of(&editor_text(&editor, &mut cx), "origXinal") + 4);
+    editor_cx.update_editor(|editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([cursor..cursor]);
+        });
+    });
+    editor_cx.simulate_input("X");
+    editor_cx.run_until_parked();
+
+    fs.set_head_and_index_for_repo(
+        Path::new(util::path!("/project/.git")),
+        &[
+            ("edited.txt", "older edit\n".to_owned()),
+            ("restored.txt", "restored\n".to_owned()),
+            ("typed.txt", "origXinal\n".to_owned()),
+        ],
+    );
+    cx.run_until_parked();
+
+    assert!(
+        editor_text(&editor, &mut cx).contains("origXXinal"),
+        "the unsaved edit is still shown"
+    );
+    assert!(
+        diff.read_with(&cx, |diff, cx| workspace::Item::is_dirty(diff, cx)),
+        "the tab is marked as unsaved"
+    );
+    editor_cx.dispatch_action(workspace::Save { save_intent: None });
+    editor_cx.run_until_parked();
+    assert_eq!(
+        disk_text(&fs, util::path!("/project/typed.txt")),
+        "origXXinal\n"
     );
 }
