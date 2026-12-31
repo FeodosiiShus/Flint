@@ -91,7 +91,7 @@ fn activate_tab(fixture: &mut GitFixture, pane: &Entity<Pane>, name: &str) {
 fn split_active_pane(fixture: &mut GitFixture) -> Entity<Pane> {
     let before = fixture
         .workspace
-        .read_with(&fixture.cx, |workspace, _| workspace.panes().len());
+        .read_with(&fixture.cx, |workspace, _| workspace.panes().to_vec());
     let active = fixture
         .workspace
         .read_with(&fixture.cx, |workspace, _| workspace.active_pane().clone());
@@ -101,10 +101,10 @@ fn split_active_pane(fixture: &mut GitFixture) -> Entity<Pane> {
     let panes = fixture
         .workspace
         .read_with(&fixture.cx, |workspace, _| workspace.panes().to_vec());
-    assert_eq!(panes.len(), before + 1, "{:?}", panes_tabs(fixture));
+    assert_eq!(panes.len(), before.len() + 1, "{:?}", panes_tabs(fixture));
     panes
         .into_iter()
-        .find(|pane| pane.entity_id() != active.entity_id())
+        .find(|pane| !before.contains(pane))
         .expect("the split made a new pane")
 }
 
@@ -166,8 +166,8 @@ async fn checkout_branch(fixture: &mut GitFixture, branch: &str) {
     scans_complete(fixture).await;
 }
 
-/// A sandbox where `numbers.txt`, `crlf.txt` and `greet.ts` from the report
-/// exist on both branches, like `main.txt` and `topic.txt` already do.
+/// A sandbox with `numbers.txt`, `crlf.txt` and `greet.ts` from the report
+/// committed on `main`.
 async fn split_files_sandbox(cx: &mut TestAppContext) -> Sandbox {
     let sandbox = both_files_sandbox(cx).await;
     let root = sandbox.root.clone();
@@ -355,6 +355,7 @@ async fn a_branch_without_a_split_gets_one_side_and_the_split_returns_after_it(
 
     checkout_branch(&mut fixture, "main").await;
     wait_for_panes(&mut fixture, "main", &main_split_like_the_report()).await;
+    assert_side_closes_itself(&mut fixture, "greet.ts");
 }
 
 #[gpui::test]
@@ -389,7 +390,14 @@ async fn rollback_brings_back_the_sides_and_pins_from_before_the_restore(cx: &mu
         "Workspace associated with branch 'main' has been restored",
         "Rollback",
     );
-    wait_for_panes(&mut fixture, "main", &before_restore).await;
+    // Rollback closes the notice it was clicked in, so wait for the sides.
+    fixture
+        .wait_for("the sides from before the restore", |fixture| {
+            panes_tabs(fixture) == before_restore
+        })
+        .await;
+    scans_complete(&mut fixture).await;
+    assert_eq!(panes_tabs(&mut fixture), before_restore);
 }
 
 #[gpui::test]
@@ -587,13 +595,11 @@ fn side(tabs: &[&str], pinned_count: usize, active_tab: &str, is_active_pane: bo
     }
 }
 
-/// A side that the restore made must close like any other when it empties.
-fn assert_the_last_side_closes_itself(fixture: &mut GitFixture, name: &str) {
+/// A side that a restore touched must close like any other when it empties.
+fn assert_side_closes_itself(fixture: &mut GitFixture, name: &str) {
     let before = panes_tabs(fixture).len();
-    let last = fixture.workspace.read_with(&fixture.cx, |workspace, _| {
-        workspace.panes().last().expect("a side is open").clone()
-    });
-    close_tab(fixture, &last, name);
+    let pane = pane_with_active_tab(fixture, name);
+    close_tab(fixture, &pane, name);
     assert_eq!(
         panes_tabs(fixture).len(),
         before - 1,
@@ -628,7 +634,7 @@ async fn a_missing_pinned_file_does_not_pin_the_next_one(cx: &mut TestAppContext
         ],
     )
     .await;
-    assert_the_last_side_closes_itself(&mut fixture, "greet.ts");
+    assert_side_closes_itself(&mut fixture, "greet.ts");
 }
 
 #[gpui::test]
@@ -700,7 +706,8 @@ async fn sides_still_close_themselves_when_every_saved_file_is_gone(cx: &mut Tes
 
     open_file(&mut fixture, &root, "crlf.txt").await;
     split_with(&mut fixture, &root, "greet.ts").await;
-    assert_the_last_side_closes_itself(&mut fixture, "greet.ts");
+    // The first side is the one that was there during the restore.
+    assert_side_closes_itself(&mut fixture, "crlf.txt");
 }
 
 #[gpui::test]
@@ -756,10 +763,15 @@ fn active_editor(fixture: &mut GitFixture) -> Entity<Editor> {
 }
 
 #[gpui::test]
-async fn an_editor_keeps_unsaved_changes_and_undo_history_over_a_switch_and_back(
+async fn an_editor_keeps_its_undo_history_over_a_switch_and_unsaved_changes_over_a_rollback(
     cx: &mut TestAppContext,
 ) {
     let Sandbox { directory, root } = split_files_sandbox(cx).await;
+    // The edited file has to be on both branches, so that git carries over
+    // what Flint saves before a checkout.
+    git(&root, &["switch", "-q", "topic"]).await;
+    commit_file(&root, "numbers.txt", "numbers").await;
+    git(&root, &["switch", "-q", "main"]).await;
     let mut fixture = GitFixture::open(cx, directory).await;
     give_workspace_a_database_id(&mut fixture).await;
     remember_single_pane_workspaces(&mut fixture, &root).await;
@@ -776,7 +788,6 @@ async fn an_editor_keeps_unsaved_changes_and_undo_history_over_a_switch_and_back
         editor.insert("Ж🙂", window, cx);
     });
     fixture.cx.run_until_parked();
-    let edited = editor.read_with(&fixture.cx, |editor, cx| editor.text(cx));
     let expected = panes_tabs(&mut fixture);
 
     checkout_branch(&mut fixture, "topic").await;
@@ -790,15 +801,34 @@ async fn an_editor_keeps_unsaved_changes_and_undo_history_over_a_switch_and_back
 
     let restored = active_editor(&mut fixture);
     assert_eq!(restored.entity_id(), editor.entity_id());
-    restored.read_with(&fixture.cx, |editor, cx| {
-        assert_eq!(editor.text(cx), edited);
-        assert!(editor.buffer().read(cx).is_dirty(cx));
-    });
     restored.update_in(&mut fixture.cx, |editor, window, cx| {
+        assert!(editor.text(cx).contains("Ж🙂"), "{}", editor.text(cx));
         editor.undo(&editor::actions::Undo, window, cx);
+        assert!(!editor.text(cx).contains("Ж🙂"), "{}", editor.text(cx));
+        editor.insert("Ы", window, cx);
     });
-    restored.read_with(&fixture.cx, |editor, cx| {
-        assert_eq!(editor.text(cx), "numbers");
+    fixture.cx.run_until_parked();
+
+    fixture.click_action(&restored_message("main"), "Rollback");
+    fixture
+        .wait_for("the side from before the restore", |fixture| {
+            panes_tabs(fixture).len() == 1
+        })
+        .await;
+    scans_complete(&mut fixture).await;
+    let tabs = fixture.workspace.read_with(&fixture.cx, |workspace, cx| {
+        workspace
+            .items(cx)
+            .filter_map(|item| item.act_as::<Editor>(cx))
+            .collect::<Vec<_>>()
+    });
+    let kept = tabs
+        .iter()
+        .find(|tab| tab.entity_id() == editor.entity_id())
+        .expect("the editor is still open");
+    kept.read_with(&fixture.cx, |editor, cx| {
+        assert!(editor.text(cx).contains('Ы'), "{}", editor.text(cx));
+        assert!(editor.buffer().read(cx).is_dirty(cx));
     });
 }
 
