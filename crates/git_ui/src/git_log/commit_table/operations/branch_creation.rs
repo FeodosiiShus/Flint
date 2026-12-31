@@ -69,6 +69,8 @@ mod tests {
         let dot_git = Path::new(path!("/root/project/.git"));
         fs.set_head_for_repo(&dot_git, &[("file.txt", "content".to_string())], HEAD_SHA);
         fs.insert_branches(&dot_git, &["main"]);
+        // The fake repository resolves only names it has a ref or a history for.
+        fs.set_ref_for_repo(&dot_git, HEAD_SHA, HEAD_SHA);
         let project = Project::test(fs.clone(), [Path::new(path!("/root/project"))], cx).await;
         cx.run_until_parked();
         let repository = project.read_with(cx, |project, cx| {

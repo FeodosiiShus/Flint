@@ -819,7 +819,7 @@ async fn cancelling_the_reset_dialog_changes_nothing(cx: &mut TestAppContext) {
 
     scenario.right_click_commit(&history.first).await;
     scenario.choose("Reset Current Branch to Here…").await;
-    fetching::wait_for_stash_offer(&mut scenario).await;
+    scenario.wait_for_modal().await;
     scenario.cx.dispatch_action(menu::Cancel);
     scenario.cx.run_until_parked();
 

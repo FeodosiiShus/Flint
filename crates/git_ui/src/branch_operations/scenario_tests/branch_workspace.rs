@@ -389,7 +389,12 @@ async fn branch_workspace_conflicting_checkout_and_rebase_restores_open_files(
 #[gpui::test]
 async fn a_new_branch_dialog_stays_open_when_its_rebase_stops(cx: &mut TestAppContext) {
     let Sandbox { directory, root } = both_files_sandbox(cx).await;
-    commit_conflicting_change(&root).await;
+    git(&root, &["switch", "-q", "topic"]).await;
+    commit_file(&root, "blocked.txt", "topic").await;
+    git(&root, &["switch", "-q", "main"]).await;
+    commit_file(&root, "later.txt", "later").await;
+    // An untracked file in the way halts the rebase without a conflict to resolve.
+    write(&root, "blocked.txt", "untracked");
     let mut fixture = GitFixture::open(cx, directory).await;
 
     menu(
@@ -402,7 +407,7 @@ async fn a_new_branch_dialog_stays_open_when_its_rebase_stops(cx: &mut TestAppCo
     click(&mut fixture, "NEW_BRANCH_OVERWRITE");
     fixture.cx.dispatch_action(menu::Confirm);
     answer(&mut fixture, "Rebase onto Remote").await;
-    close_conflicts(&mut fixture).await;
+    reported(&mut fixture, "Rebase Error").await;
     git_jobs_finished(&mut fixture).await;
 
     assert!(has_modal(&mut fixture), "the dialog closed as a success");
