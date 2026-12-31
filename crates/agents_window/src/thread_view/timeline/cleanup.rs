@@ -2,12 +2,10 @@
 
 use std::collections::HashSet;
 
-use gpui::App;
-
 use super::{EntryKey, Timeline};
 
 impl Timeline {
-    pub(super) fn forget_missing_entries(&mut self, _cx: &App) {
+    pub(super) fn forget_missing_entries(&mut self) {
         let keys = self.keys.iter().flatten().collect::<HashSet<_>>();
         let run_keys = self
             .runs
@@ -23,12 +21,9 @@ impl Timeline {
             | EntryKey::User { .. }
             | EntryKey::Notice { .. } => keys.contains(key),
             // A card row is present while its prompt is still shown.
-            EntryKey::TurnFile {
-                prompt, ordinal, ..
-            } => keys.contains(&EntryKey::User {
-                text: prompt.clone(),
-                ordinal: *ordinal,
-            }),
+            EntryKey::TurnFile { .. } => key
+                .prompt_key()
+                .is_some_and(|prompt| keys.contains(&prompt)),
         };
         self.disclosed.retain(|key, _| is_present(key));
         self.thoughts.retain(|key, _| is_present(key));

@@ -6,8 +6,11 @@
 # SIGTERM it stops at once.
 set -euo pipefail
 
+folder="$1"
 log="$1/suite.log"
 failed="$1/suite-failed"
+# See script/agent-when-green.
+passed="$1/suite-passed"
 
 changed="$(git diff --cached --name-only "$AGENT_TASK_SINCE" -- crates)"
 packages=()
@@ -59,16 +62,21 @@ for filter in "${filters[@]}"; do
     left=$((end - SECONDS))
     if [ "$left" -le 0 ]; then break; fi
     # The computer is busy with Clippy as well, so a test that waits gets a second try.
-    run "$left" --no-tests=pass --retries 1 --max-fail 30 --status-level fail --final-status-level fail \
+    run "$left" --no-tests=pass --retries 1 --max-fail 30 --status-level pass --final-status-level fail \
         --failure-output immediate -E "$filter" || true
 done
 grep -E '^ +Summary ' "$log" >&2 || echo "No test of ${packages[*]} ran in time." >&2
 
+code="$(git write-tree)"
 awk '/^ +TRY 2 / && !/ SIGTERM / && !seen[$NF]++ { print $NF }' "$log" > "$failed"
 if [ -s "$failed" ]; then
-    printf 'These tests pass on main and failed twice in a row with the change. The whole log is in %s.\n\n' "$log"
+    printf 'These tests failed, and in the second try again, or it took too long. The whole log is in %s.\n\n' "$log"
+    mapfile -t names < "$failed"
+    AGENT_TASK_WORK="$folder" "$(dirname "$0")/agent-when-green" "$code" "${names[@]}"
+    echo
     awk '
         /^ +TRY 2 / { if (!seen[$NF]++) print; next }
         /panicked at/ { lines = 6 }
         lines > 0 { print; lines -= 1 }' "$log" | head -c 12000
 fi
+awk -v code="$code" '/^ +(TRY 2 )?PASS / { print $NF, code }' "$log" >> "$passed"

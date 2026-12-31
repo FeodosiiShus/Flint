@@ -64,6 +64,8 @@ pub(super) fn checkpoint_files(
             old_content,
             new_content,
             is_binary: binary,
+            is_truncated: false,
+            mode_changed: false,
         });
     }
     Ok(files)

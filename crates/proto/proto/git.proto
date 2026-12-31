@@ -313,6 +313,7 @@ message CommitFile {
   optional string old_text = 2;
   optional string new_text = 3;
   bool is_binary = 4;
+  bool is_truncated = 5;
 }
 
 message GitReset {
@@ -749,6 +750,8 @@ message CheckpointFileDiff {
   optional bytes old_content = 3;
   optional bytes new_content = 4;
   bool is_binary = 5;
+  bool is_truncated = 6;
+  bool mode_changed = 7;
 }
 
 message GitCheckpointDiff {

@@ -23,7 +23,16 @@ impl AgentThread {
         let had_lost_prompt = self.lost_prompt.take().is_some();
         // The prompt of a turn the agent died over, captured before anything
         // clears the sent messages: its card shows what changed until then.
-        let prompt_entry = self.sent_messages.first().and_then(|sent| sent.entry);
+        let prompt_entry = self
+            .sent_messages
+            .first()
+            .and_then(|sent| sent.entry)
+            .or_else(|| {
+                self.turn
+                    .as_ref()
+                    .and_then(|turn| turn.unprompted.as_ref())
+                    .and_then(|work| work.prompt)
+            });
         self.cut_off_at = if was_working {
             prompt_entry
         } else if had_lost_prompt || self.opening_prompt.is_some() {

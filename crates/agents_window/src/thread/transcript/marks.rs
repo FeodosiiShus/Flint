@@ -46,7 +46,13 @@ impl Mark {
     fn ends_turn(&self) -> bool {
         match &self.kept {
             Kept::TurnEnd(_) => true,
-            Kept::Notice { text, .. } => text == STOPPED && !self.at_turn_start,
+            Kept::Notice { text, .. } => {
+                (text.as_ref() == STOPPED
+                    || text.as_ref() == "The agent refused to continue."
+                    || text.as_ref() == "The agent hit its token limit."
+                    || text.as_ref() == "The agent hit its limit of requests for one turn.")
+                    && !self.at_turn_start
+            }
         }
     }
 }
@@ -193,7 +199,7 @@ enum Place {
 
 impl Transcript {
     /// Puts the marks of `tail` into the turns they belong to.
-    fn keep_marks(&mut self, tail: &[ThreadEntry]) {
+    pub(in crate::thread) fn keep_marks(&mut self, tail: &[ThreadEntry]) {
         for mark in &marks(tail) {
             let already_there = match &mark.kept {
                 Kept::Notice { text, kind } => {
@@ -303,7 +309,8 @@ impl Transcript {
         self.answer_files = with_room(std::mem::take(&mut self.answer_files), index);
         self.turn_files = with_room(std::mem::take(&mut self.turn_files), index);
         self.answered_ends = with_room_set(std::mem::take(&mut self.answered_ends), index);
-        for (end, prompt) in self.turn_files_ends.values_mut() {
+        self.unprompted_ends = with_room_set(std::mem::take(&mut self.unprompted_ends), index);
+        for (end, prompt, _) in self.turn_files_ends.values_mut() {
             if *end >= index {
                 *end += 1;
             }
@@ -448,7 +455,7 @@ impl AgentThread {
         if self.has_conversation() {
             self.keep_refusals_of(&tail);
             self.apply_kept_refusals();
-            self.keep_marks_with_pending(&tail);
+            self.entries.keep_marks(&tail);
         } else {
             let replayed = self.entries.take();
             self.entries.extend(tail.iter().cloned().chain(replayed));
@@ -473,14 +480,7 @@ impl AgentThread {
     /// finished replay.
     pub(in crate::thread) fn place_kept_marks(&mut self) {
         let tail = std::mem::take(&mut self.kept_marks);
-        self.keep_marks_with_pending(&tail);
-    }
-
-    /// [`Transcript::keep_marks`]: the pending card ends live in the
-    /// transcript beside its other index maps, so they are remapped by the
-    /// same insertions that move the entries.
-    pub(in crate::thread) fn keep_marks_with_pending(&mut self, tail: &[ThreadEntry]) {
-        self.entries.keep_marks(tail);
+        self.entries.keep_marks(&tail);
     }
 
     fn keep_refusals_of(&mut self, tail: &[ThreadEntry]) {

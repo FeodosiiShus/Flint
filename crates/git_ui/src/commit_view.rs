@@ -2,6 +2,7 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1771 lines")
 )]
+mod load_revision;
 use anyhow::{Context as _, Result};
 use buffer_diff::BufferDiff;
 use collections::HashMap;
@@ -26,6 +27,7 @@ use language::{
     Buffer, Capability, DiskState, File, LanguageRegistry, LineEnding, OffsetRangeExt as _,
     ReplicaId, Rope, TextBuffer,
 };
+use load_revision::load_revision_diff;
 use markdown::{Markdown, MarkdownElement};
 use multi_buffer::PathKey;
 use project::{
@@ -183,49 +185,6 @@ impl Addon for CommitDiffAddon {
 }
 
 const FILE_NAMESPACE_SORT_PREFIX: u64 = 1;
-
-fn decode_revision_text(content: Vec<u8>) -> Option<String> {
-    if git::repository::is_binary_content(&content) {
-        return None;
-    }
-    file_content::decode_text(content)
-        .ok()
-        .map(|decoded| decoded.text)
-}
-
-fn load_revision_diff(
-    repository: &mut Repository,
-    base: String,
-    head: Oid,
-    path: RepoPath,
-    cx: &mut Context<Repository>,
-) -> Task<Result<CommitDiff>> {
-    let contents = repository.load_revision_contents(
-        vec![
-            format!("{base}:{}", path.as_unix_str()),
-            format!("{head}:{}", path.as_unix_str()),
-        ],
-        cx,
-    );
-    cx.background_spawn(async move {
-        let mut contents = contents.await?.into_iter();
-        let old_content = contents.next().flatten();
-        let new_content = contents.next().flatten();
-        let texts = [old_content, new_content].map(|content| content.map(decode_revision_text));
-        let is_binary = texts.iter().flatten().any(Option::is_none);
-        let [old_text, new_text] =
-            texts.map(|text| text.map(|text| text.filter(|_| !is_binary).unwrap_or_default()));
-        Ok(CommitDiff {
-            files: vec![CommitFile {
-                path,
-                old_text,
-                new_text,
-                is_binary,
-            }],
-            is_shallow_boundary: false,
-        })
-    })
-}
 
 impl CommitView {
     pub fn open(
@@ -446,15 +405,17 @@ impl CommitView {
                 let is_deleted = file.new_text.is_none();
                 let raw_new_text = file.new_text.unwrap_or_default();
                 let raw_old_text = file.old_text;
-
                 let is_binary = file.is_binary;
 
-                let new_text = if is_binary {
+                let shown_binary = is_binary || file.is_truncated;
+                let new_text = if file.is_truncated {
+                    "(too large to compare line by line)".to_string()
+                } else if is_binary {
                     "(binary file not shown)".to_string()
                 } else {
                     raw_new_text
                 };
-                let old_text = if is_binary { None } else { raw_old_text };
+                let old_text = if shown_binary { None } else { raw_old_text };
                 let worktree_id = repository_clone
                     .read_with(cx, |repository, cx| {
                         worktree_id_for_repo_path(

@@ -2491,6 +2491,8 @@ pub struct CommitFile {
     pub old_content: Option<Vec<u8>>,
     pub new_content: Option<Vec<u8>>,
     pub is_binary: bool,
+    /// A side was over the blob cap and its content is cut short.
+    pub is_truncated: bool,
 }
 
 impl CommitFile {
@@ -3906,6 +3908,7 @@ impl GitRepository for RealGitRepository {
                     old_content: file.old_content,
                     new_content: file.new_content,
                     is_binary: file.is_binary,
+                    is_truncated: file.is_truncated,
                 })
                 .collect();
 

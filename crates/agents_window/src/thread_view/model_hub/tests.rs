@@ -13,15 +13,18 @@ use crate::{
         AgentCommand,
         tests::{FakeLauncher, method},
     },
+    harness::Harness,
     thread::{
         StartOptions, ThreadEntry,
         omp::{OmpCli, catalog::parse_models},
     },
     thread_view::ThreadView,
+    thread_view::omp_panel::OmpTab,
     usage::{UsageEnvironment, UsageMonitor, UsageSources, tests::FakeCommands},
 };
 
 mod claude_chooser_commands;
+mod unavailable_models_tests;
 
 const OPUS: &str = "anthropic/claude-opus-5";
 const SONNET: &str = "anthropic/claude-sonnet-5";

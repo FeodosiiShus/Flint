@@ -7,8 +7,8 @@ use anyhow::Result;
 use gpui::Action;
 use gpui::{
     AnyElement, App, Bounds, Context, DismissEvent, EventEmitter, FocusHandle, Focusable,
-    ListOffset, ListState, Pixels, ScrollStrategy, Task, UniformListScrollHandle, Window, actions,
-    prelude::*,
+    ListOffset, ListState, Pixels, ScrollStrategy, Subscription, Task, UniformListScrollHandle,
+    Window, actions, prelude::*,
 };
 use head::Head;
 use schemars::JsonSchema;
@@ -168,6 +168,7 @@ pub struct Picker<D: PickerDelegate> {
     panel_preview_position: PanelPreviewPosition,
     shell_style: bool,
     without_list_padding: bool,
+    _subscriptions: Vec<Subscription>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -183,6 +184,12 @@ pub trait PickerDelegate: Sized + 'static {
     /// How many rows stay in view above the selected one when new matches scroll the list to it.
     fn rows_kept_above_selection(&self, _cx: &App) -> usize {
         ITEMS_SHOWN_ABOVE_SELECTION
+    }
+
+    /// Subscriptions the picker keeps while it is open, for work the
+    /// delegate watches outside the picker, such as a global changing.
+    fn subscriptions(&mut self, _cx: &mut Context<Picker<Self>>) -> Vec<Subscription> {
+        Vec::new()
     }
     type ListItem: IntoElement;
 
@@ -701,7 +708,9 @@ impl<D: PickerDelegate> Picker<D> {
             panel_preview_position: PanelPreviewPosition::default(),
             shell_style: false,
             without_list_padding: false,
+            _subscriptions: Vec::new(),
         };
+        this._subscriptions = this.delegate.subscriptions(cx);
         // give delegate the initial preview layout
         this.delegate
             .preview_layout_changed(matches!(initial_layout, preview::Layout::Right));

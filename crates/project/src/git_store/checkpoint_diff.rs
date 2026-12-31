@@ -44,6 +44,8 @@ impl GitStore {
                     old_content: file.old_content,
                     new_content: file.new_content,
                     is_binary: file.is_binary,
+                    is_truncated: file.is_truncated,
+                    mode_changed: file.mode_changed,
                 })
                 .collect(),
         })
@@ -88,6 +90,8 @@ impl Repository {
                                 old_content: file.old_content,
                                 new_content: file.new_content,
                                 is_binary: file.is_binary,
+                                is_truncated: file.is_truncated,
+                                mode_changed: file.mode_changed,
                             })
                         })
                         .collect())

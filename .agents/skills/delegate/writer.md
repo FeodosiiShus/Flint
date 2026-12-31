@@ -25,7 +25,7 @@ If a test still fails after three runs, stop changing things at random: read the
 
 The goal is that the task is solved for the user. Tests only show it.
 
-- All tests pass on main. A red one means that your code is wrong, also if it broke in an earlier stage, or that the task asks for something else than before. Only in the second case change what a test expects, and say so in `summary.md`. In any other case leave old tests as they are.
+- All tests pass on main. A red one means that your code is wrong, also if it broke in an earlier stage, or that the task asks for something else than before. Only in the second case change what a test expects, and say so in `summary.md`. If the list of red tests names the code that one passed with, read that diff first, and take back what broke it before you add anything. In any other case leave old tests as they are.
 - Never write code that knows of a test: no special case for its values, no question whether a test runs, no function that only a test calls.
 - Never make a check quiet instead of right: no `.ok()`, `unwrap_or_default()` or empty branch for an error the user should hear of, no longer wait, no `#[ignore]`, no weaker assertion.
 - If a part of the task can't be done, do the rest and write into `summary.md` what is missing and why. Never pretend.
@@ -36,7 +36,7 @@ The goal is that the task is solved for the user. Tests only show it.
 - It reads like the code around it: the same names, the same helpers, the same way to show an error. Search for a helper before you write one.
 - State that only changes together is one struct with methods, not loose fields. What belongs to an entry of a list is in the entry or behind its id, never an index beside the list that each insert and removal has to correct. Nothing has a parameter, field or flag that only ever has one value.
 - One function does one thing, and its name says what. Return early instead of nesting. Give a topic of its own a file of its own.
-- A test does what a user does and asserts what the user sees, and it fails without the change. A few that cover the behavior are better than many. It has to run on Linux: no `cfg(target_os = "macos")` on the test or on what it uses.
+- A test does what a user does and asserts what the user sees, and it fails without the change. A few that cover the behavior are better than many. Get to the state the way a user gets there: never put in by hand what the code should have made. An assertion always runs, so it isn't inside an `if`, and a session that is opened again is the same one, not a new one. It has to run on Linux: no `cfg(target_os = "macos")` on the test or on what it uses.
 - If a check rejects your code, change the code. Never remove or weaken a rule, a limit, a test or a check, and never write the same thing in a way that the check doesn't see.
 
 # Large tasks

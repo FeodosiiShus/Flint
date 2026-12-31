@@ -104,10 +104,16 @@ pub(crate) fn total_counts_if_known(diffs: &[ComputedDiff]) -> Option<(usize, us
 }
 
 pub(crate) fn files_changed_label(count: usize) -> String {
+    changed_files_label(count, "file changed", "files changed")
+}
+
+/// The one singular/plural helper both the inspector ("1 file changed")
+/// and the turn-files card ("1 changed file") word their headers with.
+pub(crate) fn changed_files_label(count: usize, singular: &str, plural: &str) -> String {
     if count == 1 {
-        "1 file changed".to_string()
+        format!("1 {singular}")
     } else {
-        format!("{count} files changed")
+        format!("{count} {plural}")
     }
 }
 

@@ -32,6 +32,37 @@ pub(super) type AnswerAttachments = (
     HashMap<usize, Vec<AgentFile>>,
 );
 
+/// What the entry a pending card hangs on is, so delivery can tell it from
+/// a neighbouring entry after indices moved.
+#[derive(Clone, PartialEq)]
+pub(in crate::thread) enum EndIdentity {
+    User(SharedString),
+    Assistant(String),
+    Thought(String),
+    Tool(SharedString),
+    Notice(SharedString, super::NoticeKind),
+    TurnEnd(super::TurnStats),
+    Subagent(SharedString),
+}
+
+impl EndIdentity {
+    pub(super) fn of(entry: &ThreadEntry) -> Self {
+        match entry {
+            ThreadEntry::User { text } => Self::User(text.clone()),
+            ThreadEntry::Assistant { text, .. } => Self::Assistant(text.clone()),
+            ThreadEntry::Thought { text, .. } => Self::Thought(text.clone()),
+            ThreadEntry::Tool(tool) => Self::Tool(tool.id.clone()),
+            ThreadEntry::Notice { text, kind } => Self::Notice(text.clone(), *kind),
+            ThreadEntry::TurnEnd(stats) => Self::TurnEnd(stats.clone()),
+            ThreadEntry::Subagent(id) => Self::Subagent(id.clone()),
+        }
+    }
+
+    pub(super) fn matches(&self, entry: &ThreadEntry) -> bool {
+        *self == Self::of(entry)
+    }
+}
+
 #[derive(Default)]
 struct SubagentRows {
     known: BTreeSet<usize>,
@@ -55,10 +86,13 @@ pub struct Transcript {
     /// that ended without numbers leaves no entry of its own, so this is what
     /// tells a later one from a turn the agent never answered.
     answered_ends: HashSet<usize>,
+    /// Ends that are unprompted work, next to `turn_files`: their card
+    /// rows key apart from the prompted turn they follow.
+    unprompted_ends: HashSet<usize>,
     /// Which entry each not-yet-delivered card belongs to, by turn generation,
     /// with the prompt entry its turn began at. Beside the entries, so the
     /// one remapping in `remove`/`move_to_end`/`insert` moves them too.
-    turn_files_ends: HashMap<u64, (usize, usize)>,
+    turn_files_ends: HashMap<u64, (usize, usize, EndIdentity)>,
     /// How many of the entries, from the first on, the listeners know.
     published: usize,
     updated: BTreeSet<usize>,
@@ -199,7 +233,9 @@ impl Transcript {
     /// counts that row as updated so it is measured again.
     pub fn set_turn_files(&mut self, end: usize, files: Vec<ComputedDiff>) {
         if files.is_empty() {
-            self.turn_files.remove(&end);
+            if self.turn_files.remove(&end).is_some() {
+                self.note_update(end);
+            }
             return;
         }
         self.turn_files.insert(end, files);
@@ -217,6 +253,14 @@ impl Transcript {
     /// Notes that the turn ending at `end` is over, answered or not.
     pub fn note_turn_ended(&mut self, end: usize) {
         self.answered_ends.insert(end);
+    }
+
+    pub fn note_unprompted_end(&mut self, end: usize) {
+        self.unprompted_ends.insert(end);
+    }
+
+    pub fn is_unprompted_end(&self, end: usize) -> bool {
+        self.unprompted_ends.contains(&end)
     }
 
     /// The entries of turns that ended, for [`Self::unanswered_messages`]
@@ -242,11 +286,18 @@ impl Transcript {
     }
 
     /// Remembers which entry the card of `generation` belongs to.
-    pub fn note_turn_files_end(&mut self, generation: u64, end: usize, prompt: usize) {
-        self.turn_files_ends.insert(generation, (end, prompt));
+    pub fn note_turn_files_end(
+        &mut self,
+        generation: u64,
+        end: usize,
+        prompt: usize,
+        identity: EndIdentity,
+    ) {
+        self.turn_files_ends
+            .insert(generation, (end, prompt, identity));
     }
 
-    pub fn take_turn_files_end(&mut self, generation: u64) -> Option<(usize, usize)> {
+    pub fn take_turn_files_end(&mut self, generation: u64) -> Option<(usize, usize, EndIdentity)> {
         self.turn_files_ends.remove(&generation)
     }
 
@@ -258,11 +309,11 @@ impl Transcript {
         self.turn_files_ends.remove(&generation);
     }
 
-    pub fn take_turn_files_ends(&mut self) -> HashMap<u64, (usize, usize)> {
+    pub fn take_turn_files_ends(&mut self) -> HashMap<u64, (usize, usize, EndIdentity)> {
         std::mem::take(&mut self.turn_files_ends)
     }
 
-    pub fn merge_turn_files_ends(&mut self, ends: HashMap<u64, (usize, usize)>) {
+    pub fn merge_turn_files_ends(&mut self, ends: HashMap<u64, (usize, usize, EndIdentity)>) {
         for (generation, end) in ends {
             self.turn_files_ends.entry(generation).or_insert(end);
         }
@@ -409,7 +460,8 @@ impl Transcript {
         self.answer_files = without_entry(std::mem::take(&mut self.answer_files), index);
         self.turn_files = without_entry(std::mem::take(&mut self.turn_files), index);
         self.answered_ends = without_entry_set(std::mem::take(&mut self.answered_ends), index);
-        self.turn_files_ends.retain(|_, (end, prompt)| {
+        self.unprompted_ends = without_entry_set(std::mem::take(&mut self.unprompted_ends), index);
+        self.turn_files_ends.retain(|_, (end, prompt, _)| {
             if *end == index || *prompt == index {
                 return false;
             }
@@ -467,6 +519,7 @@ impl Transcript {
         self.answer_files.clear();
         self.turn_files.clear();
         self.answered_ends.clear();
+        self.unprompted_ends.clear();
         self.turn_files_ends.clear();
         self.was_replaced |= self.published > 0;
         self.published = 0;

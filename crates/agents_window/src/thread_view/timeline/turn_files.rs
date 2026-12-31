@@ -12,7 +12,7 @@ use ui::{DiffStat, keyboard_focus_ring, prelude::*};
 use super::{EntryKey, Timeline, TimelineEvent};
 use crate::thread_view::{
     code_blocks::{PreparedDiff, render_diff_card},
-    format::{KnownCounts, change_name, total_counts_if_known},
+    format::{KnownCounts, change_name, changed_files_label, total_counts_if_known},
 };
 use crate::{
     inspector::file_icon,
@@ -52,12 +52,13 @@ impl Timeline {
         }
         let directory = thread.working_directory().to_path_buf();
         let totals = total_counts_if_known(files);
-        let (prompt, ordinal) = prompt_of(thread.shown_entries(), end);
+        let (prompt, ordinal) = prompt_of(thread.shown_entries(), end)?;
         let mut rows = Vec::new();
         for (index, file) in files.iter().enumerate() {
             let key = EntryKey::TurnFile {
                 prompt: prompt.clone(),
                 ordinal,
+                unprompted: thread.is_unprompted_end(end),
                 path: file.file.path.clone(),
             };
             let is_open = self.is_expanded(&key, false);
@@ -73,10 +74,14 @@ impl Timeline {
             .gap(px(8.))
             .items_center()
             .child(
-                Label::new(changed_files_label(files.len()))
-                    .size(LabelSize::Default)
-                    .color(Color::Muted)
-                    .truncate(),
+                Label::new(changed_files_label(
+                    files.len(),
+                    "changed file",
+                    "changed files",
+                ))
+                .size(LabelSize::Default)
+                .color(Color::Muted)
+                .truncate(),
             );
         if let Some((added, removed)) = totals {
             header = header.child(
@@ -97,6 +102,42 @@ impl Timeline {
         )
     }
 
+    /// Remeasures the row a card hangs on after it folds or unfolds: the
+    /// last entry of its turn, found by the prompt key. When that prompt
+    /// cannot be found, remeasures nothing rather than the wrong row.
+    pub(super) fn toggle_turn_file_row(
+        &mut self,
+        key: &EntryKey,
+        is_open: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let prompt_key = key.prompt_key();
+        let count = self.thread.read(cx).shown_entries().len();
+        let rendered = prompt_key
+            .and_then(|prompt_key| {
+                self.keys
+                    .iter()
+                    .position(|row| row.as_ref() == Some(&prompt_key))
+            })
+            .map(|prompt_row| {
+                // The last entry of the turn: the prompt row itself, or
+                // the entry before the next user entry.
+                let next_user = (prompt_row + 1..count).find(|index| {
+                    matches!(
+                        self.thread.read(cx).shown_entries().get(*index),
+                        Some(crate::thread::ThreadEntry::User { .. })
+                    )
+                });
+                next_user.map_or(count.saturating_sub(1), |next| next - 1)
+            });
+        if let Some(rendered) = rendered {
+            if !is_open {
+                self.list.pause_following_tail();
+            }
+            self.list.remeasure_items(rendered..rendered + 1);
+        }
+    }
+
     fn render_turn_file_row(
         &self,
         file: &ComputedDiff,
@@ -112,7 +153,7 @@ impl Timeline {
         let name = change_name(&file.file.path, file.renamed_from.as_deref(), directory);
         let folder = parent_name(&file.file.path, directory);
         let counts = KnownCounts::of(file);
-        let label = row_label(&name, counts);
+        let label = row_label(&name, counts, file.renamed_from.is_some());
         let chevron = if is_open {
             IconName::ChevronDown
         } else {
@@ -123,7 +164,12 @@ impl Timeline {
             .turn_file_focus
             .borrow_mut()
             .entry(key.clone())
-            .or_insert_with(|| (cx.focus_handle(), cx.focus_handle()))
+            .or_insert_with(|| {
+                (
+                    cx.focus_handle().tab_stop(true),
+                    cx.focus_handle().tab_stop(true),
+                )
+            })
             .clone();
         let toggle_key = key.clone();
         let mut row = h_flex()
@@ -230,21 +276,12 @@ impl Timeline {
     }
 }
 
-/// The card says only what is known: how many files changed in the turn.
-fn changed_files_label(count: usize) -> String {
-    if count == 1 {
-        "1 changed file".to_string()
-    } else {
-        format!("{count} changed files")
-    }
-}
-
 /// What a screen reader reads for a row: the file, what happened to it and
 /// its numbers. The lines of the diff are read by unfolding the row.
-fn row_label(name: &str, counts: KnownCounts) -> SharedString {
+fn row_label(name: &str, counts: KnownCounts, renamed: bool) -> SharedString {
     let mut label = name.to_string();
     if let Some((added, removed)) = counts.lines() {
-        if added == 0 && removed == 0 {
+        if renamed && added == 0 && removed == 0 {
             label.push_str(", renamed");
         } else {
             label.push_str(&format!(", +{added} −{removed}"));
@@ -264,16 +301,14 @@ fn parent_name(path: &std::path::Path, directory: &std::path::Path) -> Option<St
 /// The prompt that began the turn ending at `end`, with how often its text
 /// was sent before it: the identity a card row is keyed by, as a user entry
 /// is, so it survives the entries around it moving.
-fn prompt_of(entries: &[crate::thread::ThreadEntry], end: usize) -> (SharedString, usize) {
+fn prompt_of(entries: &[crate::thread::ThreadEntry], end: usize) -> Option<(SharedString, usize)> {
     let mut last_user: Option<(usize, SharedString)> = None;
     for (index, entry) in entries.iter().enumerate().take(end + 1) {
         if let crate::thread::ThreadEntry::User { text } = entry {
             last_user = Some((index, text.clone()));
         }
     }
-    let Some((prompt_index, text)) = last_user else {
-        return (SharedString::default(), 0);
-    };
+    let (prompt_index, text) = last_user?;
     let ordinal = entries
         .iter()
         .take(prompt_index)
@@ -281,5 +316,5 @@ fn prompt_of(entries: &[crate::thread::ThreadEntry], end: usize) -> (SharedStrin
             matches!(entry, crate::thread::ThreadEntry::User { text: other } if other == &text)
         })
         .count();
-    (text, ordinal)
+    Some((text, ordinal))
 }

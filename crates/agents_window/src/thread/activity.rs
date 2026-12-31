@@ -34,6 +34,7 @@ use crate::{acp, harness::Harness};
 mod chooser;
 mod close;
 mod tokens;
+mod unprompted;
 pub(super) use tokens::{estimated_argument_tokens, estimated_tokens, live_token_rate};
 
 /// How long an agent may take to end a turn it was told to stop before Stop
@@ -222,6 +223,8 @@ struct UnpromptedWork {
     tools: Vec<schema::ToolCallId>,
     last_heard: Instant,
     _quiet_watch: Task<()>,
+    /// The entry the work began at, where its card hangs.
+    prompt: Option<usize>,
 }
 
 /// A prompt the agent works on, or work it took up without one.
@@ -232,6 +235,8 @@ pub(super) struct RunningTurn {
     /// What messages sent during the turn do.
     pub messages: MidTurnMessages,
     pub message: Option<UserMessage>,
+    /// The model the prompt was sent with, for omp's refused-model memory.
+    pub model: Option<SharedString>,
     /// Its message goes to a session that was loaded again for it, which is tried once.
     pub resent: bool,
     pub asked_before: Vec<Value>,
@@ -294,6 +299,7 @@ impl RunningTurn {
             cost_before: cost.map(|cost| cost.amount),
             messages,
             message: None,
+            model: None,
             resent: false,
             asked_before: Vec::new(),
             waiting: Duration::ZERO,
@@ -686,10 +692,20 @@ impl AgentThread {
             tools: Vec::new(),
             last_heard: cx.background_executor().now(),
             _quiet_watch: quiet_watch,
+            prompt: None,
         });
         self.turn = Some(turn);
         self.cut_off_at = None;
         self.last_turn_failed = false;
+        // Unprompted work can edit files too: watch it like a prompted turn,
+        // hung on the last user entry it began after.
+        let prompt = self.last_user_entry();
+        if let Some(turn) = &mut self.turn {
+            if let Some(work) = &mut turn.unprompted {
+                work.prompt = prompt;
+            }
+        }
+        self.turn_files_pending_task = self.begin_turn_files(cx);
         self.settle_status(cx);
     }
 
@@ -746,57 +762,6 @@ impl AgentThread {
                 && !super::kiro::tool_is_subtask_spawn(meta)
                 && !kiro.subtask_tools.contains_key(id)
         })
-    }
-
-    fn end_quiet_work(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
-        let turn = self.turn.as_ref()?;
-        let work = turn.unprompted.as_ref()?;
-        let quiet = cx
-            .background_executor()
-            .now()
-            .saturating_duration_since(work.last_heard);
-        if let Some(left) = UNPROMPTED_QUIET
-            .checked_sub(quiet)
-            .filter(|left| !left.is_zero())
-        {
-            return Some(left);
-        }
-        let runs_tool = work.tools.iter().any(|id| {
-            self.tool(&id.0).is_some_and(|tool| {
-                matches!(
-                    tool.status,
-                    ToolCallStatus::Pending | ToolCallStatus::InProgress
-                )
-            })
-        });
-        let asks = self
-            .open_requests()
-            .any(|request_id| !turn.asked_before.contains(request_id));
-        if runs_tool || asks {
-            return Some(UNPROMPTED_QUIET);
-        }
-        self.finish_unprompted_work(cx);
-        self.publish(cx);
-        None
-    }
-
-    fn finish_unprompted_work(&mut self, cx: &mut Context<Self>) {
-        let Some(mut turn) = self.turn.take_if(|turn| turn.unprompted.is_some()) else {
-            return;
-        };
-        // An answered unprompted turn is not the cut-off one, as in finish_turn.
-        self.cut_off_at = None;
-        self.flush_streamed_text(cx);
-        self.end_thoughts();
-        std::mem::take(&mut turn.generation).finish();
-        self.last_turn_stopped = turn.is_stopping();
-        if turn.is_stopping() {
-            self.cancel_children_of_turn(cx.background_executor().now());
-            self.push_notice(STOPPED_NOTICE, false);
-        }
-        self.settle_status(cx);
-        cx.emit(ThreadEvent::TurnFinished);
-        self.run_waiting_work(cx);
     }
 
     /// Shows a user message the agent reports: replayed, sent from
@@ -1351,6 +1316,14 @@ impl AgentThread {
                     }
                     for elicitation in previous.transcript.elicitations {
                         self.cancel_elicitation(elicitation.request_id);
+                    }
+                    // The previous session is discarded on a successful
+                    // switch: drop its waiting cards now, and remember it so
+                    // a card still being computed is dropped on delivery.
+                    if let Some(id) = &previous.id {
+                        self.turn_files_discarded.insert(id.clone());
+                        self.turn_files_waiting
+                            .retain(|_, (of_session, _)| of_session.as_ref() != Some(id));
                     }
                     if self.features.close
                         && let Some(id) = previous.id

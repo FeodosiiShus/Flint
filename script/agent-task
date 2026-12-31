@@ -13,7 +13,8 @@
 # The files that conflict with main are named in the file conflicts, with the marks of git in the code.
 # CLIPPY_BUILD is a folder with a build for script/agent-clippy. Without it only the compiler checks the code.
 # WRITE_LIMIT, REVIEW_LIMIT and FIX_LIMIT are how many seconds a stage may take. What a stage has
-# written until then goes on to the next one. MOST_FIXES is how often the change goes back, and LAST_FIX
+# written until then goes on to the next one, after MORE_TIME more if tests are red. A fix that ends with
+# tests red that passed before it is taken back. MOST_FIXES is how often the change goes back, and LAST_FIX
 # after how many seconds it doesn't any more.
 # Whoever gave out the task can write to it while it works: each file in <work folder>/inbox reaches
 # the session that writes after its current step.
@@ -28,7 +29,10 @@ task="$1"
 export AGENT_TASK_WORK="$2"
 model="${MODEL:-muse-ember-1.1}"
 review="${AGENT_TASK_WORK}/review.md"
+# What was red when a session ran its tests the last time, written by script/agent-test.
+red="${AGENT_TASK_WORK}/runs/red"
 answers="${AGENT_TASK_WORK}/answers.md"
+summary="${AGENT_TASK_WORK}/summary.md"
 history="${AGENT_TASK_WORK}/history.md"
 inbox="${AGENT_TASK_WORK}/inbox"
 mkdir -p "$inbox" "${AGENT_TASK_WORK}/read"
@@ -115,13 +119,13 @@ message() {
 
 # say <prompt> <file that gets a line when the session has answered or is over> <stage> <seconds>
 say() {
-    local file end="$((SECONDS + $4))" called=0 answers=0 red="${AGENT_TASK_WORK}/runs/red"
+    local file end="$((SECONDS + $4))" called=0 answers=0
     message <<< "$1"
     while true; do
         if [ "$(wc -l < "$2")" -gt "$answers" ]; then
             answers=$((answers + 1))
-            # One ended with eight red tests, because an earlier stage had broken them. script/agent-test
-            # writes what is red. The last line of a session that is over is only a number.
+            # One ended with eight red tests, because an earlier stage had broken them. The last line of
+            # a session that is over is only a number.
             if [ "$3" = "review" ] || [ ! -s "$red" ] || [ "$answers" -gt 2 ] ||
                 ((SECONDS >= end - 120)) || [[ "$(tail -n 1 "$2")" != "{"* ]]; then return; fi
             echo "=== The session ended with red tests and goes on" >&2
@@ -159,7 +163,7 @@ new_session() {
 
 # ask <stage> <seconds> <prompt> [<file that the session has to write>]
 ask() {
-    local effort="${EFFORT:-medium}" session prompt status attempt ended
+    local effort="${EFFORT:-medium}" session prompt status attempt ended started more="${MORE_TIME:-600}"
     if [ "$1" = "review" ]; then effort="${REVIEW_EFFORT:-high}"; fi
     prompt="$(printf 'Stage: %s\n\nThis stage ends after %s minutes.\n\nYour stage:\n%s\n\nThe task:\n%s' \
         "$1" "$(($2 / 60))" "$3" "$(cat "$task")")"
@@ -181,23 +185,35 @@ ask() {
             if [ "$1" != "review" ]; then writer="$session"; fi
         fi
         status=0
+        started="$SECONDS"
         ended="$(mktemp)"
         say "$prompt" "$ended" "$1" "$2" |
             { "${call[@]}" && code=0 || code=$?; echo "$code" >> "$ended"; exit "$code"; } |
             sed --unbuffered "/\"type\":\"result\"/w ${ended}" |
             jq --raw-output --unbuffered "$show" || status="${PIPESTATUS[1]}"
-        if [ "$status" = 0 ]; then
+        if [ "$status" = 124 ] || [ "$status" = 137 ]; then
+            echo "The time of this stage is over. What it wrote goes on."
+        elif [ "$status" = 0 ]; then
             # Some sessions say what belongs into the file.
             if [ -n "${4:-}" ] && [ ! -s "$4" ]; then
                 jq --raw-input --raw-output 'fromjson? | .result? // empty' "$ended" > "$4"
             fi
-            return
+        else
+            sleep "${RETRY_SECONDS:-30}"
+            continue
         fi
-        if [ "$status" = 124 ] || [ "$status" = 137 ]; then
-            echo "The time of this stage is over. What it wrote goes on."
-            return
+        # Four reviewers of a change that isn't finished cost more than the minutes that it lacks. A session
+        # that is told to end soon stops by itself, with red tests as well.
+        if [ "$1" != "review" ] && [ -s "$red" ] && [ "$2" -gt "$more" ] && ((SECONDS >= started + $2 - 120)); then
+            echo "=== The time is over with red tests and goes on once"
+            ask "$1" "$more" "Your time was over while tests were red. Go on where you stopped. This is the last time you get more, so take the simplest way that is right. Red were:
+
+$(cat "$red")
+
+What your stage was:
+$3"
         fi
-        sleep "${RETRY_SECONDS:-30}"
+        return
     done
     return 1
 }
@@ -422,6 +438,46 @@ $(failed_checks)"
         wrong="$(tail -n +2 "$review")"
     fi
 fi
+
+# broken_by_the_fix <tree of the code after it>: the tests that its last run left red and that passed with the
+# code before it, see script/agent-when-green. One that passed with both codes only fails sometimes.
+broken_by_the_fix() {
+    local name passed="${AGENT_TASK_WORK}/suite-passed"
+    if [ ! -s "$passed" ] || [ ! "$red" -nt "$began" ]; then return; fi
+    sed -nE 's/^test (.*) \.\.\. FAILED$/\1/p' "$red" | sort -u | while IFS= read -r name; do
+        if grep -qxF "$name $before" "$passed" && ! grep -qxF "$name $1" "$passed"; then echo "- $name"; fi
+    done
+}
+
+# take_back <tests> <tree of the code now>: the code is as it was before the fix, and the next session hears
+# why. What comes after a fix that broke tests only repairs that fix: one change was right except for a few
+# findings, and two hours later eight of its tests were red.
+take_back() {
+    echo "=== The fix broke tests and is taken back"
+    git read-tree --reset -u "$before"
+    if [ -e "${summary}.before" ]; then mv "${summary}.before" "$summary"; fi
+    taken_back="
+
+Someone tried this before you. All of it was taken back, because these tests passed before and were red after it:
+$1
+\`git diff ${before} $2\` shows the attempt, which said about itself:
+$(cat "$answers" 2> /dev/null || echo "nothing")
+Don't do the same again. Fix one finding after the other and run these tests after each. If one can't be fixed without breaking them, leave the code as it is there and write why."
+    printf '\n### Taken back\n\nThe fix broke these tests:\n%s\n' "$1" >> "$history"
+    rm -f "$red"
+    writer=""
+}
+
+still_not_right() {
+    echo "=== Still not right after ${fixes} fixes"
+    echo FAIL > "${AGENT_TASK_WORK}/verdict"
+    exit 0
+}
+
+no_more_fixes() {
+    [ "$fixes" -ge "${MOST_FIXES:-4}" ] || [ "$SECONDS" -ge "${LAST_FIX:-3300}" ]
+}
+
 conflicts=""
 if [ -s "${AGENT_TASK_WORK}/conflicts" ]; then
     conflicts="The branch conflicts with main, and the marks of git are in the code. Keep what both sides want, \`git diff ${AGENT_TASK_SINCE}\` shows yours. The files:
@@ -436,24 +492,35 @@ if [ "${GO_ON:-false}" != "true" ]; then
 ${conflicts}"
 fi
 fixes=0
+taken_back=""
 while true; do
     if [ -n "$wrong" ]; then
         fixes=$((fixes + 1))
         git add --all
         before="$(git write-tree)"
+        began="$(mktemp)"
         rm -f "$answers"
-        ask fix "${FIX_LIMIT:-900}" "Others found something wrong with the change. Check each finding against the code. Fix those that are right at their cause, all in one go, everywhere the same mistake occurs. Leave the code as it is where one is wrong. If a finding is about what an earlier fix added, don't add one more condition: replace it with a simpler way that can't make this mistake. Then run the tests of the change once more and end. Write into ${answers} one line for each finding: what you did, or which line of which file proves that it is wrong. If the change does something else now, correct ${AGENT_TASK_WORK}/summary.md. What they found:
+        if [ -e "$summary" ]; then cp "$summary" "${summary}.before"; fi
+        ask fix "${FIX_LIMIT:-900}" "Others found something wrong with the change. Check each finding against the code. Fix those that are right at their cause, all in one go, everywhere the same mistake occurs. Leave the code as it is where one is wrong or wants more than the task. If a finding is about what an earlier fix added, don't add one more condition: take it out, or replace it with a simpler way that can't make this mistake. Then run the tests of the change once more and end. Write into ${answers} one line for each finding: what you did, or which line of which file proves that it is wrong. If the change does something else now, correct ${AGENT_TASK_WORK}/summary.md. What they found:
 
-${wrong}"
+${wrong}${taken_back}"
         printf '\n### Answer\n\n%s\n' "$(cat "$answers" 2> /dev/null || echo "none")" >> "$history"
+        git add --all
+        after="$(git write-tree)"
+        broken="$(broken_by_the_fix "$after")"
+        if [ -n "$broken" ]; then
+            take_back "$broken" "$after"
+            if no_more_fixes; then
+                { echo FAIL; echo "$wrong"; } > "$review"
+                still_not_right
+            fi
+            continue
+        fi
+        taken_back=""
     fi
     check "$before" "$wrong"
     if [ "$(head -n 1 "$review")" = "PASS" ]; then break; fi
-    if [ "$fixes" -ge "${MOST_FIXES:-4}" ] || [ "$SECONDS" -ge "${LAST_FIX:-3300}" ]; then
-        echo "=== Still not right after ${fixes} fixes"
-        echo FAIL > "${AGENT_TASK_WORK}/verdict"
-        exit 0
-    fi
+    if no_more_fixes; then still_not_right; fi
     wrong="$(tail -n +2 "$review")"
     # A session that was wrong twice believes in its way. A new one reads the code and the findings afresh.
     if [ "$fixes" = 2 ]; then writer=""; fi

@@ -26,6 +26,7 @@ use gpui::{AppContext as _, Context, Task};
 use project::git_store::decode_git_text;
 use util::ResultExt as _;
 
+use super::transcript::EndIdentity;
 use super::{AgentThread, ComputedDiff, FileDiff, ThreadEntry, git_diff};
 use crate::worktree::repository_for_folder;
 
@@ -113,7 +114,7 @@ impl AgentThread {
 
     /// The files the turn changed, combined from what the agent reported.
     /// Used when there is no repository or a checkpoint failed.
-    fn reported_files(&self, prompt: usize) -> Vec<ComputedDiff> {
+    fn captured_reported(&self, prompt: usize) -> Vec<ComputedDiff> {
         let mut reported: Vec<ComputedDiff> = Vec::new();
         for entry in self.entries.iter().skip(prompt) {
             let ThreadEntry::Tool(tool) = entry else {
@@ -121,7 +122,7 @@ impl AgentThread {
             };
             reported.extend(tool.diffs.iter().cloned());
         }
-        combine(reported)
+        reported
     }
 
     /// Works out the files of the turn that just ended, once, and stores them
@@ -144,18 +145,19 @@ impl AgentThread {
         // A turn that is asked for again from its own last entry must not
         // lose that card: delivering below replaces it.
         self.entries.remove_turn_files(end);
-        let reported = self.reported_files(prompt);
+        let reported = self.captured_reported(prompt);
         let session = self.session_id.clone();
-        self.entries.note_turn_files_end(generation, end, prompt);
+        let identity = self
+            .entries
+            .get(end)
+            .map(EndIdentity::of)
+            .unwrap_or_else(|| EndIdentity::TurnEnd(Default::default()));
+        self.entries
+            .note_turn_files_end(generation, end, prompt, identity);
         let task = cx.spawn(async move |this, cx| {
-            let rows = compute_files(pending, reported).await;
-            if rows.is_empty() {
-                this.update(cx, |this, _| {
-                    this.entries.forget_turn_files_end(generation);
-                })
-                .log_err();
-                return;
-            }
+            let rows = cx
+                .background_spawn(async move { compute_files(pending, combine(reported)).await })
+                .await;
             this.update(cx, |this, cx| {
                 this.deliver_turn_files(generation, session.clone(), rows);
                 cx.notify();
@@ -175,6 +177,14 @@ impl AgentThread {
         session: Option<schema::SessionId>,
         rows: Vec<ComputedDiff>,
     ) {
+        if let Some(session_id) = &session {
+            if self.turn_files_discarded.contains(session_id) {
+                // The switch already discarded this session: drop the card
+                // instead of waiting for a restore that never comes.
+                self.entries.forget_turn_files_end(generation);
+                return;
+            }
+        }
         if self.session_id == session {
             self.store_turn_files(generation, rows);
         } else {
@@ -200,14 +210,19 @@ impl AgentThread {
     /// the check that the end is still that entry, and the warning when it
     /// is not, once for a card arriving now and for one waited for.
     fn store_turn_files(&mut self, generation: u64, rows: Vec<ComputedDiff>) {
-        let Some((end, prompt)) = self.entries.take_turn_files_end(generation) else {
+        let Some((end, prompt, identity)) = self.entries.take_turn_files_end(generation) else {
             log::warn!(
                 "dropping the card of turn {generation}: no pending end is recorded ({} entries)",
                 self.entries.len()
             );
             return;
         };
-        if is_turn_files_end(&self.entries, end, prompt) {
+        if is_turn_files_end(&self.entries, end, prompt)
+            && self
+                .entries
+                .get(end)
+                .is_some_and(|entry| identity.matches(entry))
+        {
             self.entries.set_turn_files(end, rows);
         } else {
             log::warn!(
@@ -231,39 +246,16 @@ impl AgentThread {
     }
 }
 
-/// Whether `end` is still the last entry of the turn that began at
-/// `prompt`: entries were inserted, removed or moved since, so the index
-/// alone no longer proves it.
+/// Whether `end` is still an entry of the turn that began at `prompt`:
+/// the prompt is still the user entry that began it and `end` is not
+/// before it. Entries after `end` do not refuse it: unprompted work can
+/// append answers while the closing checkpoint still runs, and the card
+/// still hangs on the prompted turn's own last entry, whose identity
+/// `store_turn_files` checks separately.
 fn is_turn_files_end(entries: &[ThreadEntry], end: usize, prompt: usize) -> bool {
-    if entries.get(end).is_none() || entries.get(prompt).is_none() {
-        return false;
-    }
-    // The prompt is still the user entry that began this turn, `end` is not
-    // before it, and no answer entry stands between `end` and the next user
-    // entry (or the end of the transcript): `end` is still its turn's last
-    // entry, whether what follows it is the next turn's prompt, a notice,
-    // or nothing. A notice between `end` and a later answer does not save
-    // a stale `end`: the turn went on past it, notice or not. A user entry
-    // between the prompt and `end` is no objection: a message sent mid-turn
-    // joins the turn and stands inside it. A turn whose prompt is also its
-    // last entry, one that changed nothing but got an error notice, has
-    // `end == prompt` and holds the same way.
-    end >= prompt
+    entries.get(end).is_some()
+        && end >= prompt
         && matches!(entries.get(prompt), Some(ThreadEntry::User { .. }))
-        && !entries
-            .iter()
-            .skip(end.saturating_add(1))
-            .take_while(|entry| !matches!(entry, ThreadEntry::User { .. }))
-            .any(|entry| {
-                matches!(
-                    entry,
-                    ThreadEntry::Assistant { .. }
-                        | ThreadEntry::Thought { .. }
-                        | ThreadEntry::Tool(_)
-                        | ThreadEntry::Subagent(_)
-                        | ThreadEntry::TurnEnd(_)
-                )
-            })
 }
 
 /// The rows of a finished turn: the checkpoint comparison in a Git
@@ -299,6 +291,16 @@ fn checkpoint_row(file: &CheckpointFile, work_directory: &Path) -> Option<Comput
         .as_ref()
         .map(|old| work_directory.join(old.as_std_path()));
     let is_new = file.old_content.is_none();
+    if file.is_truncated {
+        let size = file.old_content.as_ref().map_or(0, Vec::len)
+            + file.new_content.as_ref().map_or(0, Vec::len);
+        return Some(with_note(
+            path,
+            renamed_from,
+            is_new,
+            git_diff::too_large_note(size),
+        ));
+    }
     if file.is_binary {
         return Some(with_note(
             path,
@@ -379,8 +381,22 @@ fn checkpoint_row(file: &CheckpointFile, work_directory: &Path) -> Option<Comput
     }
     let old_text = old_text.and_then(Result::ok);
     let new_text = new_text.and_then(Result::ok).unwrap_or_default();
-    if renamed_from.is_none() && old_text.as_deref() == Some(new_text.as_str()) {
+    if renamed_from.is_none()
+        && !file.mode_changed
+        && file.old_content.is_some()
+        && file.new_content.is_some()
+        && old_text.as_deref() == Some(new_text.as_str())
+    {
         return None;
+    }
+    let size = old_text.as_ref().map_or(0, String::len) + new_text.len();
+    if size > super::MAX_DIFF_BYTES {
+        return Some(ComputedDiff::with_note(
+            path,
+            old_text.is_none(),
+            Default::default(),
+            git_diff::too_large_note(size),
+        ));
     }
     let mut row = ComputedDiff::with_texts(
         FileDiff {
@@ -422,7 +438,7 @@ fn combined_row(path: &Path, reported: &[ComputedDiff]) -> Option<ComputedDiff> 
     }
     let old_text = first_old?;
     let new_text = last_new?;
-    if old_text.as_deref() == Some(new_text.as_str()) {
+    if old_text.is_some() && old_text.as_deref() == Some(new_text.as_str()) {
         return None;
     }
     let size = old_text.as_ref().map_or(0, String::len) + new_text.len();

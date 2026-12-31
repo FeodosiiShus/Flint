@@ -49,7 +49,13 @@ fi
 if [ "$stage" = "${FAKE_FAILING_STAGE:-}" ]; then
   if [ "$(grep -c "^$stage$" "$FAKE_STAGES")" -le "$FAKE_FAILURES" ]; then exit 1; fi
 fi
-if [ "$stage" = "${FAKE_HANGING_STAGE:-}" ]; then sleep 300; fi
+if [ "$stage" = "${FAKE_HANGING_STAGE:-}" ]; then
+  if [ -n "${FAKE_LEAVES_RED:-}" ]; then
+    mkdir -p "$AGENT_TASK_WORK/runs"
+    echo "test a_red_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
+  fi
+  sleep 300
+fi
 if [ "$stage" = "${FAKE_LISTENING_STAGE:-}" ]; then
   IFS= read -r line
   jq --raw-output .message.content <<< "$line" > "$FAKE_STAGES.message"
@@ -70,6 +76,16 @@ case "$stage" in
     echo "the answer of the fix" > "$AGENT_TASK_WORK/answers.md"
     # Only a fix that was told what was found gets the code right.
     if grep -qE "the finding|cannot find" <<< "$prompt"; then echo fixed > code; fi
+    if [ "$(grep -c "^fix$" "$FAKE_STAGES")" -le "${FAKE_WORSE:-0}" ]; then
+      echo "an_old_test $(git write-tree)" > "$AGENT_TASK_WORK/suite-passed"
+      echo worse > code
+      echo worse > worse.rs
+      git add --all
+      if [ -n "${FAKE_SOMETIMES:-}" ]; then echo "an_old_test $(git write-tree)" >> "$AGENT_TASK_WORK/suite-passed"; fi
+      mkdir -p "$AGENT_TASK_WORK/runs"
+      echo "test an_old_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
+      echo "worse" > "$AGENT_TASK_WORK/summary.md"
+    fi
     if [ -n "${FAKE_CRATE:-}" ]; then
       if [ "$(grep -c "^fix$" "$FAKE_STAGES")" = 1 ]; then echo "${FAKE_FIX:-fixed}"; else echo fixed; fi > "crates/$FAKE_CRATE/code"
     fi
@@ -444,9 +460,41 @@ class AgentTaskTest(unittest.TestCase):
                 self.assertIn("\n+fixed\n" if passes else "\n+broken\n", patch)
 
     def test_a_stage_that_runs_out_of_time_hands_on_what_it_wrote(self):
-        result, stages, patch = self.run_task(FAKE_HANGING_STAGE="write", WRITE_LIMIT="2")
-        self.assertEqual(stages, f"write {WHOLE}".split(), result.stderr)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        cases = [
+            ("no test is red", {"FAKE_HANGING_STAGE": "write"}, "write"),
+            ("the tests are red", {"FAKE_HANGING_STAGE": "write", "FAKE_LEAVES_RED": "1"}, "write write"),
+            ("it ends by itself with red tests", {"FAKE_RED": "1", "LAST_CALL": "0", "VERY_LAST_CALL": "0"}, "write write"),
+        ]
+        for name, settings, expected in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(WRITE_LIMIT="3", MORE_TIME="2", **settings)
+                self.assertEqual(stages, f"{expected} {WHOLE}".split(), result.stderr)
+                self.assertEqual("test a_red_test ... FAILED" in self.prompts["write"], expected == "write write")
+                writes = [session for session in self.sessions if session.startswith("write")]
+                self.assertEqual(writes, ["write=new", "write=continued"][: len(writes)], "the same session goes on")
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_fix_that_breaks_tests_is_taken_back(self):
+        cases = [
+            ("once", {"FAKE_WORSE": "1"}, "fix fix review", "fixed", "PASS"),
+            ("each time", {"FAKE_WORSE": "9", "MOST_FIXES": "2"}, "fix fix", "broken", "FAIL"),
+        ]
+        for name, settings, expected, code, verdict in cases:
+            with self.subTest(name):
+                result, stages, patch = self.run_task(review="FAIL", left={"summary.md": "what it does"}, **settings)
+                self.assertEqual(stages, f"write {WHOLE} {expected}".split(), result.stderr)
+                self.assertIn(f"\n+{code}\n", patch)
+                self.assertNotIn("worse", patch + self.left["summary.md"])
+                self.assertEqual(self.left["verdict"].strip(), verdict)
+                self.assertIn("the finding of task", self.left["review.md"] if verdict == "FAIL" else self.prompts["fix"])
+                for told in ("- an_old_test\n`git diff ", "the answer of the fix", "the finding of task"):
+                    self.assertIn(told, self.prompts["fix"])
+                fixes = [session for session in self.sessions if session.startswith("fix")]
+                self.assertEqual(fixes, ["fix=continued", "fix=new"])
+
+    def test_a_fix_stays_when_its_red_test_only_fails_sometimes(self):
+        result, stages, _ = self.run_task(review="FAIL", FAKE_WORSE="1", FAKE_SOMETIMES="1")
+        self.assertEqual(stages, f"write {WHOLE} fix review".split(), result.stderr)
 
     def test_every_stage_runs_at_the_effort_chosen_for_it(self):
         cases = [

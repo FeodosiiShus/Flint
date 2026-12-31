@@ -159,25 +159,59 @@ async fn send_turn(test: &mut AgentsTest, message: &str) {
     // there before the turn must already be written by the caller.
     test.cx.executor().allow_parking();
     let thread = thread_of(test);
-    test.cx.update(|_, cx| {
-        thread.update(cx, |thread, cx| thread.send(message.to_string(), cx));
-    });
-    test.cx.run_until_parked();
-    for _ in 0..1000 {
-        test.cx.run_until_parked();
-        if test
-            .launcher
+    // Count what the agent was already handed: the opening prompt of the
+    // session may carry the same words, and a message sent while that turn
+    // still runs goes out as `_session/steer`, not a new prompt.
+    let handed = |test: &AgentsTest| {
+        test.launcher
             .agent()
             .received
             .lock()
             .iter()
-            .any(|m| m["method"] == "session/prompt" && m["params"]["prompt"][0]["text"] == message)
-        {
+            .filter(|m| {
+                (m["method"] == "session/prompt" && m["params"]["prompt"][0]["text"] == message)
+                    || (m["method"] == "_session/steer" && m["params"]["message"] == message)
+            })
+            .count()
+    };
+    let before = handed(test);
+    test.cx.update(|_, cx| {
+        thread.update(cx, |thread, cx| thread.send(message.to_string(), cx));
+    });
+    test.cx.run_until_parked();
+    let mut prompt_arrived = false;
+    for _ in 0..1000 {
+        test.cx.run_until_parked();
+        if handed(test) > before {
+            prompt_arrived = true;
             break;
         }
         test.cx.executor().timer(Duration::from_millis(10)).await;
     }
     test.cx.run_until_parked();
+    assert!(
+        prompt_arrived,
+        "send_turn({message:?}): the agent never received the prompt"
+    );
+    // The prompt goes out only after `run_turn` has stored the opening
+    // checkpoint's task, so waiting for it here cannot race the writes
+    // the caller makes next: the state at the start of the turn is taken.
+    let mut checkpoint_ready = false;
+    for _ in 0..1000 {
+        test.cx.run_until_parked();
+        checkpoint_ready = thread.read_with(&test.cx, |thread, _| {
+            thread.turn_files_pending_task_ready_for_test()
+        });
+        if checkpoint_ready {
+            break;
+        }
+        test.cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    test.cx.run_until_parked();
+    assert!(
+        checkpoint_ready,
+        "send_turn({message:?}): the opening checkpoint was not ready"
+    );
 }
 
 fn last_prompt(test: &mut AgentsTest) -> serde_json::Value {
@@ -249,18 +283,21 @@ fn shell_tool(test: &mut AgentsTest, call: &str, command: &str) {
 /// Clicks the name of the card row at `row`, as a person clicking it would.
 fn click_card_name(test: &mut AgentsTest, row: usize) {
     test.draw();
-    let name = test
+    let mut names: Vec<Bounds<Pixels>> = test
         .cx
         .debug_bounds_with_prefix("turn-files-name")
         .into_iter()
         .map(|(_, bounds)| bounds)
-        .min_by(|left, right| {
-            left.top()
-                .partial_cmp(&right.top())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
+        .collect();
+    names.sort_by(|left, right| {
+        left.top()
+            .partial_cmp(&right.top())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let name = names
+        .get(row)
+        .copied()
         .expect("the name of a card row is painted");
-    let _ = row;
     test.cx
         .simulate_click(name.center(), gpui::Modifiers::none());
     test.cx.run_until_parked();
@@ -293,6 +330,25 @@ async fn open_session(app: &Path, cx: &mut TestAppContext) -> (AgentsTest, PathB
     let mut test = AgentsTest::open(app, cx).await;
     test.write_task("change two files");
     test.start().await;
+    // The opening prompt starts a turn that the fake agent never answers, so
+    // end it the way a real agent would: the next message must start a turn
+    // of its own, not join this one. Starting only says the session exists;
+    // the prompt itself may still be on its way, so wait for it first.
+    for _ in 0..1000 {
+        test.cx.run_until_parked();
+        if test
+            .launcher
+            .agent()
+            .received_methods()
+            .iter()
+            .any(|method| method == "session/prompt")
+        {
+            break;
+        }
+        test.cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    answer(&mut test, "Opening answer.");
+    finish_turn(&mut test).await;
     let directory = test.session().directory;
     (test, directory)
 }
@@ -369,7 +425,7 @@ async fn a_finished_turn_lists_only_the_files_it_changed_below_the_answer(cx: &m
     wait_for_card(&mut test).await;
 
     let card = test.expect_bounds(CARD);
-    let answer_row = test.expect_bounds("message-text-1");
+    let answer_row = test.expect_bounds("message-text-2");
     assert!(
         card.top() >= answer_row.bottom(),
         "the card stands below the answer: {card:?} under {answer_row:?}"
@@ -576,10 +632,34 @@ async fn a_turn_with_several_edits_and_kinds_of_change_lists_combined_rows(
         !joined.contains("back.txt"),
         "a file back to its old text: {joined}"
     );
-    // The already-changed file adds one line in this turn, not its two uncommitted lines.
+    assert_already_row_shows_only_this_turn(&mut test);
+}
+
+fn assert_already_row_shows_only_this_turn(test: &mut AgentsTest) {
+    // The already-changed file adds one line in this turn, not its two
+    // uncommitted lines: assert on its own row label and unfolded diff,
+    // not the whole card (other rows legitimately show `+1` too).
+    let nodes = row_nodes(test);
+    let already_at = nodes
+        .iter()
+        .position(|(label, _, _)| label.contains("already.txt"))
+        .expect("already.txt's row");
+    let already_label = &nodes[already_at].0;
     assert!(
-        joined.contains("+1"),
-        "only this turn's lines of already.txt: {joined}"
+        already_label.contains("+2") && already_label.contains("−1"),
+        "only this turn's lines of already.txt: {already_label}"
+    );
+    click_card_row(test, already_at);
+    let already_unfolded = texts_in_card(test).join(" ");
+    assert!(
+        already_unfolded.contains("ещё одна строка хода"),
+        "this turn's line is in already.txt's diff: {already_unfolded}"
+    );
+    // The pre-turn line is this turn's one removed line (+2 -1 above);
+    // it is in the diff only because the turn replaced it.
+    assert!(
+        already_unfolded.contains("было до хода и ещё"),
+        "the pre-turn line is the removed side of this turn's diff: {already_unfolded}"
     );
 }
 
@@ -687,7 +767,11 @@ async fn a_row_unfolds_and_opens_its_file_with_the_keyboard(cx: &mut TestAppCont
     );
 
     // Tab through the transcript into the card row, as a person would: Enter
-    // on the row unfolds it, and again folds it.
+    // on the row unfolds it, and again folds it. The row's handles carry
+    // `.tab_stop(true)` (`timeline/turn_files.rs`): a plain `cx.focus_handle()`
+    // defaults to `tab_stop: false`, so no amount of waiting or redrawing
+    // puts the row in the tab order — a user tabbing through the transcript
+    // would never reach it.
     focus_transcript(&mut test);
     // The card row is in the virtual list: scroll its entry into view so it
     // is painted (and therefore a tab stop), as scrolling there would.
@@ -709,15 +793,19 @@ async fn a_row_unfolds_and_opens_its_file_with_the_keyboard(cx: &mut TestAppCont
     });
     test.cx.run_until_parked();
     test.draw();
-    let handles = test.view.read_with(&test.cx, |window, cx| {
-        let view = window
-            .active_session()
-            .expect("a session is active")
-            .view
-            .read(cx);
-        view.timeline.read(cx).turn_file_focuses()
-    });
-    let (row_focus, name_focus) = handles
+    // The one pair of handles for the painted row, read once it is on the
+    // screen. It is stable across frames: `turn_file_focus` is keyed by the
+    // row and only cleared when the rows are reset.
+    let (row_focus, name_focus) = test
+        .view
+        .read_with(&test.cx, |window, cx| {
+            let view = window
+                .active_session()
+                .expect("a session is active")
+                .view
+                .read(cx);
+            view.timeline.read(cx).turn_file_focuses()
+        })
         .into_iter()
         .next()
         .expect("the card row has a focus handle");
@@ -729,25 +817,11 @@ async fn a_row_unfolds_and_opens_its_file_with_the_keyboard(cx: &mut TestAppCont
         test.draw();
         let focused = test.cx.update(|window, cx| window.focused(cx));
         seen.push(format!("{focused:?}"));
-        // A redraw can recreate the row's handles; compare against the
-        // handles of the frame that was just drawn, not the first one.
-        let current = test.view.read_with(&test.cx, |window, cx| {
-            let view = window
-                .active_session()
-                .expect("a session is active")
-                .view
-                .read(cx);
-            view.timeline.read(cx).turn_file_focuses()
-        });
-        let (row_now, name_now) = current
-            .into_iter()
-            .next()
-            .unwrap_or((row_focus.clone(), name_focus.clone()));
-        if focused.as_ref() == Some(&row_now) {
+        if focused.as_ref() == Some(&row_focus) {
             on_row = true;
             break;
         }
-        if focused.as_ref() == Some(&name_now) {
+        if focused.as_ref() == Some(&name_focus) {
             break;
         }
     }
@@ -879,8 +953,6 @@ async fn a_turn_the_agent_dies_over_after_streaming_keeps_the_prompt_unanswered(
 ) {
     let fixture = Fixture::new();
     let (mut test, _directory) = open_session(&fixture.app, cx).await;
-    answer(&mut test, "Opening answer.");
-    finish_turn(&mut test).await;
     send_turn(&mut test, "answer and die 🎉").await;
     answer(&mut test, "Working on it 🎉");
     test.launcher.agent().exit();

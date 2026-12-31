@@ -1575,7 +1575,7 @@ pub(in crate::thread) struct TranscriptState {
     turn_files_waiting: HashMap<u64, (Option<schema::SessionId>, Vec<ComputedDiff>)>,
     /// Which entry each not-yet-delivered card belongs to, by turn generation,
     /// with the prompt entry its turn began at, to tell it from a later turn.
-    turn_files_ends: HashMap<u64, (usize, usize)>,
+    turn_files_ends: HashMap<u64, (usize, usize, transcript::EndIdentity)>,
     answered_ends: std::collections::HashSet<usize>,
     plan: Vec<PlanItem>,
     permissions: Vec<PendingPermission>,
@@ -1664,6 +1664,9 @@ pub struct AgentThread {
     /// Cards worked out while another session was shown, by turn generation;
     /// which entry each belongs to is in `turn_files_ends`.
     turn_files_waiting: HashMap<u64, (Option<schema::SessionId>, Vec<ComputedDiff>)>,
+    /// Sessions discarded by a successful switch: their cards are dropped
+    /// on delivery instead of waiting forever for a restore that never comes.
+    turn_files_discarded: std::collections::HashSet<schema::SessionId>,
     /// The turn whose opening checkpoint is being taken, and that task:
     /// `turn_files_pending` is its generation, told from the next turn's.
     turn_files_pending: u64,
@@ -2046,6 +2049,7 @@ impl AgentThread {
             fs: workspace::AppState::try_global(cx).map(|app_state| app_state.fs.clone()),
             turn_files_tasks: Vec::new(),
             turn_files_waiting: HashMap::new(),
+            turn_files_discarded: std::collections::HashSet::new(),
             turn_files_pending: 0,
             turn_files_pending_task: None,
             _events: Task::ready(()),
@@ -2282,6 +2286,16 @@ impl AgentThread {
     /// it takes them.
     pub(crate) fn may_accept_images(&self) -> bool {
         self.accepts_images || matches!(self.loading, Some(Loading::First | Loading::Restored))
+    }
+
+    /// Whether the opening checkpoint of the current turn has been taken:
+    /// its task has been stored and is ready. `None` means no task was
+    /// stored yet, so it is not ready.
+    #[cfg(test)]
+    pub(crate) fn turn_files_pending_task_ready_for_test(&self) -> bool {
+        self.turn_files_pending_task
+            .as_ref()
+            .is_some_and(|task| task.is_ready())
     }
 
     /// Adds images to the next message, as a pasted screenshot goes with the
@@ -2602,6 +2616,16 @@ impl AgentThread {
                     if is_stopped {
                         let response = schema::PromptResponse::new(schema::StopReason::Cancelled);
                         this.finish_turn(Ok(response), cx);
+                    } else if this.harness == Harness::Omp {
+                        // Snapshot now, just before the prompt goes out:
+                        // a model picked while the prompt was being built
+                        // has already replaced the session's by now.
+                        let model = this
+                            .option(OptionCategory::Model)
+                            .map(|option| option.current.clone());
+                        if let Some(turn) = &mut this.turn {
+                            turn.model = model;
+                        }
                     }
                     is_stopped
                 })
@@ -2626,6 +2650,10 @@ impl AgentThread {
     }
 
     /// The files of the turn that ends at `end`, once worked out.
+    pub(crate) fn is_unprompted_end(&self, end: usize) -> bool {
+        self.entries.is_unprompted_end(end)
+    }
+
     pub(crate) fn turn_files(&self, end: usize) -> &[ComputedDiff] {
         if self.stored_tail.is_some() {
             return &[];
@@ -2651,6 +2679,7 @@ impl AgentThread {
         generated: &Generated,
     ) {
         let Some(stats) = self.turn_stats(turn, usage, generated) else {
+            self.last_turn = None;
             return;
         };
         self.last_turn = Some(stats.clone());
@@ -2676,6 +2705,31 @@ impl AgentThread {
         }
     }
 
+    fn note_turn_stopped(&mut self, response: &schema::PromptResponse) {
+        let notice = match response.stop_reason {
+            schema::StopReason::MaxTokens => Some("The agent hit its token limit."),
+            schema::StopReason::MaxTurnRequests => {
+                Some("The agent hit its limit of requests for one turn.")
+            }
+            schema::StopReason::Refusal => Some("The agent refused to continue."),
+            schema::StopReason::Cancelled => Some("Stopped."),
+            _ => None,
+        };
+        if let Some(notice) = notice {
+            self.push_notice(notice, false);
+        }
+    }
+
+    fn note_model_command_picked(&mut self) {
+        if let Some(asked) = self.sent_model_command.take()
+            && let Some(model) = self.current_model_if_called(&asked)
+            && self.picked_model.as_ref() != Some(&model)
+        {
+            self.picked_model = Some(model);
+            self.options_have_changed = true;
+        }
+    }
+
     fn finish_turn(&mut self, response: Result<schema::PromptResponse>, cx: &mut Context<Self>) {
         if response.is_err() && self.is_agent_gone() {
             // The connection's end follows, which says why and ends the rest.
@@ -2694,13 +2748,7 @@ impl AgentThread {
         let Some(mut turn) = self.turn.take() else {
             return;
         };
-        if let Some(asked) = self.sent_model_command.take()
-            && let Some(model) = self.current_model_if_called(&asked)
-            && self.picked_model.as_ref() != Some(&model)
-        {
-            self.picked_model = Some(model);
-            self.options_have_changed = true;
-        }
+        self.note_model_command_picked();
         let failed = response.is_err();
         self.end_compacting_notices();
         self.last_turn_failed = failed;
@@ -2765,21 +2813,18 @@ impl AgentThread {
             Ok(_) => kiro::commands::TurnOutcome::Finished,
             Err(_) => kiro::commands::TurnOutcome::Failed,
         };
+        let answered = matches!(
+            &response,
+            Ok(response) if response.stop_reason != schema::StopReason::Cancelled
+        );
+        let stop_reason = match &response {
+            Ok(response) => Some(response.stop_reason),
+            Err(_) => None,
+        };
         let mut failure = None;
         match response {
             Ok(response) => {
-                let notice = match response.stop_reason {
-                    schema::StopReason::MaxTokens => Some("The agent hit its token limit."),
-                    schema::StopReason::MaxTurnRequests => {
-                        Some("The agent hit its limit of requests for one turn.")
-                    }
-                    schema::StopReason::Refusal => Some("The agent refused to continue."),
-                    schema::StopReason::Cancelled => Some("Stopped."),
-                    _ => None,
-                };
-                if let Some(notice) = notice {
-                    self.push_notice(notice, false);
-                }
+                self.note_turn_stopped(&response);
                 self.push_turn_end(
                     &turn,
                     response.usage.as_ref().or(kiro_usage.as_ref()),
@@ -2787,6 +2832,7 @@ impl AgentThread {
                 );
             }
             Err(error) => {
+                self.note_refused_model(turn.model.as_ref(), &error, cx);
                 let limit = self.limit_reached(&error);
                 let is_limit = limit.is_some();
                 let message = limit.unwrap_or_else(|| format!("{error:#}"));
@@ -2828,6 +2874,9 @@ impl AgentThread {
             }
         } else {
             cx.emit(ThreadEvent::TurnFinished);
+            if answered && let Some(stop_reason) = stop_reason {
+                self.note_model_answered(turn.model.as_ref(), stop_reason, cx);
+            }
         }
         self.refresh_quota(cx);
         self.finish_kiro_turn(merge_outcome, prompt_entry, cx);

@@ -128,8 +128,26 @@ pub(crate) enum EntryKey {
     TurnFile {
         prompt: SharedString,
         ordinal: usize,
+        /// Work the agent began by itself, after that prompt: its card
+        /// must not share a row's open state with the prompted turn's card.
+        unprompted: bool,
         path: PathBuf,
     },
+}
+
+impl EntryKey {
+    /// The user entry that began the turn a card row hangs on.
+    pub(super) fn prompt_key(&self) -> Option<EntryKey> {
+        match self {
+            EntryKey::TurnFile {
+                prompt, ordinal, ..
+            } => Some(EntryKey::User {
+                text: prompt.clone(),
+                ordinal: *ordinal,
+            }),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -558,7 +576,7 @@ impl Timeline {
                     }
                 }
                 self.rebuild_runs_from_row(rows.start, cx);
-                self.forget_missing_entries(cx);
+                self.forget_missing_entries();
             }
             ThreadEvent::EntriesReset => {
                 let tail = self.stored_tail.take();
@@ -568,7 +586,7 @@ impl Timeline {
                 let thoughts = tail.map_or_else(Vec::new, |tail| self.disclosed_thoughts(&tail));
                 self.reset_rows(cx);
                 self.disclose_thoughts(thoughts, cx);
-                self.forget_missing_entries(cx);
+                self.forget_missing_entries();
                 if let Some(place) = place {
                     self.list.scroll_to(place);
                 }
@@ -1163,41 +1181,7 @@ impl Timeline {
             return;
         }
         if let EntryKey::TurnFile { .. } = key {
-            // The card hangs on its turn's last entry: find that entry by
-            // the prompt the turn began at, whose key survives index shifts.
-            let count = self.thread.read(cx).shown_entries().len();
-            let rendered = self
-                .keys
-                .iter()
-                .position(|row| {
-                    row.as_ref()
-                        == Some(&EntryKey::User {
-                            text: match key {
-                                EntryKey::TurnFile { prompt, .. } => prompt.clone(),
-                                _ => unreachable!(),
-                            },
-                            ordinal: match key {
-                                EntryKey::TurnFile { ordinal, .. } => *ordinal,
-                                _ => unreachable!(),
-                            },
-                        })
-                })
-                .map(|prompt_row| {
-                    // The last entry of the turn: the prompt row itself, or
-                    // the entry before the next user entry.
-                    let next_user = (prompt_row + 1..count).find(|index| {
-                        matches!(
-                            self.thread.read(cx).shown_entries().get(*index),
-                            Some(ThreadEntry::User { .. })
-                        )
-                    });
-                    next_user.map_or(count.saturating_sub(1), |next| next - 1)
-                })
-                .unwrap_or(count.saturating_sub(1));
-            if !is_open {
-                self.list.pause_following_tail();
-            }
-            self.list.remeasure_items(rendered..rendered + 1);
+            self.toggle_turn_file_row(key, is_open, cx);
             cx.notify();
             return;
         }
@@ -1305,6 +1289,7 @@ impl Timeline {
         if let Some((run, key)) = self.folded_run_at(index)
             && run.rows.start != index
             && !self.is_expanded(&key, false)
+            && self.thread.read(cx).turn_files(index).is_empty()
         {
             return div().into_any_element();
         }

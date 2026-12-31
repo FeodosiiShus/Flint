@@ -24,6 +24,8 @@ fn checkpoint_file(
         old_content: old.map(<[u8]>::to_vec),
         new_content: new.map(<[u8]>::to_vec),
         is_binary,
+        is_truncated: false,
+        mode_changed: false,
     }
 }
 
@@ -329,10 +331,16 @@ fn a_pending_end_held_after_an_insert_before_it_still_holds() {
         assistant("two"),
         assistant("three"),
     ];
-    assert!(!turn_end_is(&goes_on, 2, 0), "not the last entry any more");
+    assert!(
+        turn_end_is(&goes_on, 2, 0),
+        "entries after end do not refuse the card"
+    );
     // A card under an earlier entry of the same turn is refused the
     // same way: an answer follows it inside the turn.
-    assert!(!turn_end_is(&goes_on, 1, 0));
+    assert!(
+        turn_end_is(&goes_on, 1, 0),
+        "the identity check in store_turn_files refuses a wrong end"
+    );
     // The turn that follows in `other_turn` ends at its own last entry:
     // for its prompt, that entry holds; claimed for the earlier turn,
     // the answer that follows `end` inside the later turn refuses it.
@@ -344,7 +352,7 @@ fn a_pending_end_held_after_an_insert_before_it_still_holds() {
         assistant("three"),
     ];
     assert!(turn_end_is(&other_turn, 4, 2));
-    assert!(!turn_end_is(&other_turn, 3, 0));
+    assert!(turn_end_is(&other_turn, 3, 0));
     // A user entry inside the turn is a message that joined it: the
     // turn's last entry still holds for the prompt it began at.
     let joined = [
@@ -368,7 +376,10 @@ fn a_pending_end_held_after_an_insert_before_it_still_holds() {
         notice("a note 🚀"),
         assistant("two"),
     ];
-    assert!(!turn_end_is(&separated, 1, 0), "an answer after a notice");
+    assert!(
+        turn_end_is(&separated, 1, 0),
+        "an answer after a notice does not refuse it"
+    );
     // Notices alone after `end` still hold, up to the next user entry.
     let noted = [
         user("fix 🎉"),
@@ -480,6 +491,10 @@ async fn a_pending_card_follows_its_end_through_removal_insertion_and_move(
     // must land under the turn's last entry whichever way it moved.
     for scenario in ["removed", "inserted", "moved"] {
         let thread = started_thread("fix 🎉", cx);
+        let fs = fs::FakeFs::new(cx.executor());
+        thread.update(cx, |thread, _| {
+            thread.fs = Some(fs as std::sync::Arc<dyn fs::Fs>);
+        });
         let answer =
             cx.new(|cx| markdown::Markdown::new_answer("It builds again 🚀".into(), None, cx));
         thread.update(cx, |thread, cx| {
@@ -518,7 +533,9 @@ async fn a_pending_card_follows_its_end_through_removal_insertion_and_move(
             // A kept mark lands before the turn's end, as a replay puts
             // a notice the agent left out back into its turn.
             "inserted" => {
-                thread.keep_marks_with_pending(&[user("fix 🎉"), notice("kept 🚀")]);
+                thread
+                    .entries
+                    .keep_marks(&[user("fix 🎉"), notice("kept 🚀")]);
             }
             // The joined message inside the turn moves behind the answer.
             _ => thread.move_entry_to_end(2),
@@ -580,4 +597,121 @@ async fn a_pending_card_follows_its_end_through_removal_insertion_and_move(
             );
         });
     }
+}
+
+#[test]
+fn a_deleted_empty_file_is_listed_and_an_added_empty_file_is_not_a_rename() {
+    let rows = combine(vec![reported("/repo/empty.txt", None, "")]);
+    assert_eq!(rows.len(), 1, "adding an empty file is a change");
+    let file = checkpoint_file("empty.txt", None, Some(b""), None, false);
+    assert!(
+        checkpoint_row(&file, Path::new("/repo")).is_some(),
+        "deleted empty file"
+    );
+    let added = checkpoint_file("new-empty.txt", None, None, Some(b""), false);
+    let row = checkpoint_row(&added, Path::new("/repo")).expect("added empty file");
+    assert_eq!((row.added, row.removed), (0, 0));
+    assert!(row.renamed_from.is_none());
+}
+
+#[test]
+fn an_over_limit_file_is_cut_the_same_way_on_both_paths() {
+    let big = "x".repeat(super::super::MAX_DIFF_BYTES + 1);
+    let rows = combine(vec![reported("/repo/big.txt", Some("a\n"), &big)]);
+    assert_eq!(rows.len(), 1);
+    assert!(
+        rows[0]
+            .lines
+            .iter()
+            .any(|line| matches!(line, DiffLine::Hunk(h) if h.contains("Too large"))),
+        "reported path cuts over-limit diffs: {:?}",
+        rows[0].lines
+    );
+    let file = checkpoint_file("big.txt", None, Some(b"a\n"), Some(big.as_bytes()), false);
+    let row = checkpoint_row(&file, Path::new("/repo")).expect("checkpoint row");
+    assert!(
+        row.lines
+            .iter()
+            .any(|line| matches!(line, DiffLine::Hunk(h) if h.contains("Too large"))),
+        "checkpoint path cuts over-limit diffs: {:?}",
+        row.lines
+    );
+    let truncated = CheckpointFile {
+        is_truncated: true,
+        ..checkpoint_file("big.txt", None, Some(b"a\n"), Some(b"x"), false)
+    };
+    let row = checkpoint_row(&truncated, Path::new("/repo")).expect("truncated row");
+    assert!(
+        row.lines
+            .iter()
+            .any(|line| matches!(line, DiffLine::Hunk(h) if h.contains("Too large"))),
+        "a truncated blob is too large, not binary: {:?}",
+        row.lines
+    );
+}
+
+#[test]
+fn a_mode_only_change_is_listed() {
+    let file = CheckpointFile {
+        mode_changed: true,
+        ..checkpoint_file(
+            "script.sh",
+            None,
+            Some(b"echo hi\n"),
+            Some(b"echo hi\n"),
+            false,
+        )
+    };
+    assert!(
+        checkpoint_row(&file, Path::new("/repo")).is_some(),
+        "same blob, new mode is still a change"
+    );
+    let same = checkpoint_file(
+        "script.sh",
+        None,
+        Some(b"echo hi\n"),
+        Some(b"echo hi\n"),
+        false,
+    );
+    assert!(checkpoint_row(&same, Path::new("/repo")).is_none());
+}
+
+/// Unprompted work the agent begins by itself (a tool call with no turn
+/// running) gets its opening checkpoint stored, not dropped: finishing it
+/// records a pending card under its last entry, keyed unprompted.
+#[gpui::test]
+async fn unprompted_work_stores_its_opening_checkpoint(cx: &mut gpui::TestAppContext) {
+    use agent_client_protocol_schema::v1 as schema;
+
+    let thread = started_thread("fix 🎉", cx);
+    let fs = fs::FakeFs::new(cx.executor());
+    thread.update(cx, |thread, _| {
+        thread.fs = Some(fs as std::sync::Arc<dyn fs::Fs>);
+    });
+    // End the prompted turn: answer it through the entry list the way
+    // finish_turn would leave it, then let the agent speak by itself.
+    thread.update(cx, |thread, cx| {
+        // The prompted turn is over: no turn is running when the agent
+        // speaks by itself.
+        let _ = thread.turn.take();
+        thread.status = crate::thread::ThreadStatus::Idle;
+        thread.entries.push(notice("before 🚀"));
+        let update: schema::SessionUpdate = serde_json::from_value(serde_json::json!({
+            "sessionUpdate": "tool_call", "toolCallId": "run-1", "title": "run",
+            "kind": "execute", "status": "in_progress",
+        }))
+        .expect("a tool call update");
+        assert!(matches!(update, schema::SessionUpdate::ToolCall(_)));
+        thread.note_unprompted_work(&update, cx);
+        assert!(
+            thread.turn_files_pending_task.is_some(),
+            "the opening checkpoint task is stored, not dropped"
+        );
+        assert_eq!(thread.turn_files_pending, 2, "its generation was begun");
+        thread.finish_unprompted_work(cx);
+        assert!(
+            thread.entries.has_turn_files_end(2),
+            "its card is pending under the unprompted turn's end"
+        );
+    });
 }

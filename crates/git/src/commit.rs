@@ -178,6 +178,10 @@ pub struct CheckpointFile {
     pub old_content: Option<Vec<u8>>,
     pub new_content: Option<Vec<u8>>,
     pub is_binary: bool,
+    /// A side was over the blob cap and its content is cut short.
+    pub is_truncated: bool,
+    /// The file's mode changed, even if its blob did not.
+    pub mode_changed: bool,
 }
 
 pub(crate) const GITLINK_MODE: &str = "160000";
@@ -205,6 +209,7 @@ pub(crate) struct CommitDiffEntry<'a> {
     pub old_object: Option<CommitDiffObject<'a>>,
     pub new_object: Option<CommitDiffObject<'a>>,
     pub old_path: Option<&'a [u8]>,
+    pub mode_changed: bool,
 }
 
 /// The files that differ between two checkpoints, with their texts. The
@@ -259,6 +264,8 @@ pub(crate) async fn read_checkpoint_files(
                     old_content: file.old_content,
                     new_content: file.new_content,
                     is_binary: file.is_binary,
+                    is_truncated: file.is_truncated,
+                    mode_changed: file.mode_changed,
                 })
                 .collect()
         })
@@ -274,6 +281,8 @@ pub(crate) struct DiffFile {
     pub old_content: Option<Vec<u8>>,
     pub new_content: Option<Vec<u8>>,
     pub is_binary: bool,
+    pub is_truncated: bool,
+    pub mode_changed: bool,
 }
 
 /// The texts of a raw diff listing, read through one `git cat-file --batch`
@@ -325,12 +334,16 @@ pub(crate) async fn read_diff_files(
             .await?;
         let is_binary = new.as_ref().is_some_and(|object| object.is_binary)
             || old.as_ref().is_some_and(|object| object.is_binary);
+        let is_truncated = new.as_ref().is_some_and(|object| object.is_truncated)
+            || old.as_ref().is_some_and(|object| object.is_truncated);
         files.push(DiffFile {
             path,
             renamed_from,
             old_content: old.map(|object| object.content),
             new_content: new.map(|object| object.content),
             is_binary,
+            is_truncated,
+            mode_changed: change.mode_changed,
         });
     }
     Ok(files)
@@ -420,6 +433,7 @@ fn parse_git_diff_raw_entry<'a>(
             },
         }),
         old_path,
+        mode_changed: old_mode != new_mode,
     })
 }
 
@@ -608,6 +622,7 @@ mod tests {
 pub(crate) struct LoadedCommitObject {
     pub content: Vec<u8>,
     pub is_binary: bool,
+    pub is_truncated: bool,
 }
 
 pub(crate) async fn read_commit_blob<R: smol::io::AsyncBufRead + Unpin>(
@@ -646,12 +661,12 @@ pub(crate) async fn read_commit_blob<R: smol::io::AsyncBufRead + Unpin>(
     }
     stdout.read_exact(newline).await?;
 
-    let is_binary = truncated
-        || crate::repository::is_binary_content(&bytes)
+    let is_binary = crate::repository::is_binary_content(&bytes)
         || decode_byte_header(&bytes).1 == ByteContent::Binary;
     Ok(LoadedCommitObject {
         content: bytes,
         is_binary,
+        is_truncated: truncated,
     })
 }
 
@@ -666,6 +681,7 @@ pub(crate) async fn load_commit_object<R: smol::io::AsyncBufRead + Unpin>(
             Ok(Some(LoadedCommitObject {
                 content: format!("Subproject commit {}\n", object.oid).into_bytes(),
                 is_binary: false,
+                is_truncated: false,
             }))
         }
         Some(_) => Ok(Some(read_commit_blob(stdout, info_line, newline).await?)),
