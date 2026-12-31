@@ -456,7 +456,7 @@ while true; do
         git add --all
         before="$(git write-tree)"
         rm -f "$answers"
-        ask fix "${FIX_LIMIT:-900}" "Others found something wrong with the change. Check each finding against the code. Fix those that are right at their cause, all in one go, everywhere the same mistake occurs. Leave the code as it is where one is wrong. If a finding is about what an earlier fix added, don't add one more condition: replace it with a simpler way that can't make this mistake. Then run the tests of the change once more and end. Write into ${answers} one line for each finding: what you did, or which line of which file proves that it is wrong. If the change does something else now, correct ${AGENT_TASK_WORK}/summary.md. What they found:
+        ask fix "${FIX_LIMIT:-900}" "Others found something wrong with the change. Check each finding against the code. Fix those that are right at their cause, all in one go, everywhere the same mistake occurs. Leave the code as it is where one is wrong or wants more than the task. If a finding is about what an earlier fix added, don't add one more condition: take it out, or replace it with a simpler way that can't make this mistake. Then run the tests of the change once more and end. Write into ${answers} one line for each finding: what you did, or which line of which file proves that it is wrong. If the change does something else now, correct ${AGENT_TASK_WORK}/summary.md. What they found:
 
 ${wrong}"
         printf '\n### Answer\n\n%s\n' "$(cat "$answers" 2> /dev/null || echo "none")" >> "$history"
