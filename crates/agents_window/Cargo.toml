@@ -94,3 +94,4 @@ tempfile.workspace = true
 ui = { workspace = true, features = ["test-support"] }
 voice_input = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }
+git_ui = { workspace = true, features = ["test-support"] }
