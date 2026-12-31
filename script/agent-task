@@ -8,6 +8,7 @@
 # MODEL picks the model; TEST_FIRST=false skips the new test, for a follow-up of a change.
 # EFFORT is how long the model thinks while it writes, REVIEW_EFFORT while it reviews.
 # TIME_LIMIT is how many seconds the whole task may take.
+# CHECKS is a command that runs the linters of the pull request on the change; none without it.
 set -euo pipefail
 
 # The job sets the nightly toolchain of the tests, which has no formatter. script/local-ci-tests
@@ -19,6 +20,7 @@ export AGENT_TASK_WORK="$2"
 model="${MODEL:-muse-ember-1.1}"
 command="${AGENT_TASK_WORK}/test-command"
 log="${AGENT_TASK_WORK}/test.log"
+checks_log="${AGENT_TASK_WORK}/checks.log"
 review="${AGENT_TASK_WORK}/review.md"
 base="$(git rev-parse HEAD)"
 limit="${TIME_LIMIT:-5400}"
@@ -42,7 +44,7 @@ show='
 
 how_to_work='You are one stage of a task that another agent gave out. Do only your stage. Do not commit, push, open a pull request or publish. Follow AGENTS.md, except for this:
 
-- A build of main is restored here, but only for tests. Compile and test with nothing but `bash script/local-ci-tests -p <crate> <test>`, which takes about a minute after a change. `cargo check`, `cargo clippy` and `cargo build` start from nothing and take five minutes or more: the checks of the pull request run them, so do not.
+- A build of main is restored here, but only for tests. Compile and test with nothing but `bash script/local-ci-tests -p <crate> <test>`, which takes about a minute after a change. `cargo check`, `cargo clippy` and `cargo build` start from nothing and take five minutes or more, so do not run them: Clippy and our lints run by themselves before the review.
 - Only one build can run at a time. Do not start one in a subagent.
 - Tokens are cheap: use several subagents at the same time to explore and to check, but never two that edit files.
 - A task often asks for several things. List them all first, also what stands only under "Expected", "Actual" or "Tests", and leave none of them out.
@@ -72,6 +74,25 @@ ask() {
     fi
     sleep "${RETRY_SECONDS:-30}"
     "${call[@]}" < /dev/null | jq --raw-output --unbuffered "$show"
+}
+
+# Clippy and our lints run before the review, so that a pull request doesn't fail for a finding that
+# takes a minute to fix. The reviews don't look for these.
+checks_pass() {
+    env -u ANTHROPIC_AUTH_TOKEN bash -c "$CHECKS" > "$checks_log" 2>&1
+}
+
+follow_the_checks() {
+    [ -n "${CHECKS:-}" ] || return 0
+    local attempt
+    for attempt in 1 2; do
+        if checks_pass; then return 0; fi
+        echo "=== the checks failed (attempt $attempt)"
+        tail -n 100 "$checks_log"
+        ask lint "The linters of the pull request found something in the change. Fix all of it without changing what the code does, and don't run the linters yourself: they run again when you finish. The end of their output, all of it is in ${checks_log}:
+$(tail -n 200 "$checks_log")"
+    done
+    checks_pass
 }
 
 test_passes() {
@@ -122,6 +143,11 @@ fi
 for round in 1 2 3; do
     tests="No test was written for this stage."
     passed=true
+    linters=""
+    if ! follow_the_checks; then
+        linters=" The linters still FAIL. Their output is in ${checks_log}."
+        passed=false
+    fi
     if [ -s "$command" ]; then
         if test_passes; then
             tests="The test passes. Its output is in ${log}."
@@ -131,12 +157,12 @@ for round in 1 2 3; do
         fi
     fi
     rm -f "$review"
-    ask review "Review the change, don't edit any file: \`git diff ${base}\`. ${tests} Start one subagent for each of these questions, all at the same time: does it solve everything the task asks for; does the test prove it, and was no test weakened; does it break other code that uses what it changed; can a line it adds panic or lose an error, with whatever data; does it break a rule of AGENTS.md; does it get around a check instead of following it: a removed or weaker lint rule, a changed limit, list of exceptions, hook, workflow or script that checks code, a new \`allow\` or \`expect\`, or the forbidden code in other words. The last one is always a FAIL, however good the reason sounds, unless the task itself asks for that change of the rule. Check yourself what they find. Write ${review}: the first line is exactly PASS or FAIL, then what has to be fixed."
+    ask review "Review the change, don't edit any file: \`git diff ${base}\`. ${tests}${linters} Start one subagent for each of these questions, all at the same time: does it solve everything the task asks for; does the test prove it, and was no test weakened; does it break other code that uses what it changed; can a line it adds panic or lose an error, with whatever data; does it break a rule of AGENTS.md; does it get around a check instead of following it: a removed or weaker lint rule, a changed limit, list of exceptions, hook, workflow or script that checks code, a new \`allow\` or \`expect\`, or the forbidden code in other words. The last one is always a FAIL, however good the reason sounds, unless the task itself asks for that change of the rule. Check yourself what they find. Write ${review}: the first line is exactly PASS or FAIL, then what has to be fixed."
     if [ "$passed" = "true" ] && [ "$(head -n 1 "$review" 2> /dev/null)" = "PASS" ]; then
         exit 0
     fi
     if [ "$round" -lt 3 ]; then
-        ask fix "Fix what the review found. ${tests} The review:
+        ask fix "Fix what the review found. ${tests}${linters} The review:
 $(cat "$review" 2> /dev/null || echo "none was written")"
     fi
 done

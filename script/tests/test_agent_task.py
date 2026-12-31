@@ -52,6 +52,8 @@ case "$stage" in
     fi
     ;;
   code) echo "$FAKE_CODE" > code ;;
+  # Only who sees what the linters said can follow them.
+  lint) if grep -q "a finding of the linters" <<< "$prompt"; then echo clean > lint; fi ;;
   fix)
     # Only a fix that was told what the review found gets the code right.
     if grep -q "the finding" <<< "$prompt"; then echo "$FAKE_FIX" > code; fi
@@ -159,6 +161,25 @@ class AgentTaskTest(unittest.TestCase):
                 self.assertEqual(stages, expected.split(), result.stderr)
                 self.assertEqual(result.returncode == 0, passes, result.stderr)
                 self.assertIn("\n+fixed\n", patch)
+
+    def test_the_linters_run_before_the_review(self):
+        needs_lint = 'test -z "${ANTHROPIC_AUTH_TOKEN:-}" && { test -f lint || { echo "a finding of the linters"; false; }; }'
+        cases = [
+            ("they find nothing", "true", "PASS", True, "test code review"),
+            ("what they find is fixed", needs_lint, "PASS", True, "test code lint review"),
+            (
+                "what can't be fixed rejects the change",
+                "false",
+                "PASS PASS PASS",
+                False,
+                "test code lint lint review fix lint lint review fix lint lint review",
+            ),
+        ]
+        for name, checks, reviews, passes, expected in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(reviews=reviews, CHECKS=checks)
+                self.assertEqual(stages, expected.split(), result.stderr)
+                self.assertEqual(result.returncode == 0, passes, result.stderr)
 
     def test_a_call_that_fails_is_made_once_more(self):
         cases = [
