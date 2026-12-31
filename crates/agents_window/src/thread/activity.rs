@@ -232,6 +232,8 @@ pub(super) struct RunningTurn {
     /// What messages sent during the turn do.
     pub messages: MidTurnMessages,
     pub message: Option<UserMessage>,
+    /// The model the prompt was sent with, for omp's refused-model memory.
+    pub model: Option<SharedString>,
     /// Its message goes to a session that was loaded again for it, which is tried once.
     pub resent: bool,
     pub asked_before: Vec<Value>,
@@ -294,6 +296,7 @@ impl RunningTurn {
             cost_before: cost.map(|cost| cost.amount),
             messages,
             message: None,
+            model: None,
             resent: false,
             asked_before: Vec::new(),
             waiting: Duration::ZERO,

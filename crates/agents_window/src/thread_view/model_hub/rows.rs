@@ -73,6 +73,7 @@ impl ModelHub {
         };
         let value = choice.value.clone();
         let is_current = assigned.as_ref() == Some(&value);
+        let refused = unavailable::refused_reason(&value, cx);
         let id: SharedString = match value.split_once('/') {
             Some((_, id)) if self.provider.is_some() => id.to_string().into(),
             Some(_) | None => value.clone(),
@@ -90,6 +91,11 @@ impl ModelHub {
             ))
         });
         let selector = format!("model-hub-model-{value}");
+        let element = if refused.is_some() {
+            element.disabled(true)
+        } else {
+            element
+        };
         div()
             .w_full()
             .min_w_0()
@@ -110,6 +116,16 @@ impl ModelHub {
                                     .truncate(),
                             ),
                         )
+                        .children(refused.as_ref().map(|reason| {
+                            div()
+                                .debug_selector(|| "model-hub-unavailable".into())
+                                .child(
+                                    Label::new(reason.clone())
+                                        .size(LabelSize::Small)
+                                        .color(Color::Warning)
+                                        .truncate(),
+                                )
+                        }))
                         .when(show_context, |this| {
                             this.child(fact_column(CONTEXT_WIDTH, context))
                         })
