@@ -1,5 +1,5 @@
 use super::{Dock, DockPosition, PanelEntry, PanelHandle, PanelSizeState};
-use gpui::{App, Axis, Context, Pixels, Window, px};
+use gpui::{App, Axis, Context, Pixels, Size, Window, px};
 use std::sync::Arc;
 
 /// The least room a tool window keeps for itself when it is dragged or opened, so it stays
@@ -23,35 +23,23 @@ pub(crate) fn uses_flexible_width(
     position.axis() == Axis::Horizontal && panel.has_flexible_size(window, cx)
 }
 
-/// The drawn container size of a dock and the most its container may take: how much
-/// room the dock takes in the layout, beside the other side and the editor. For the
-/// right side the container includes the island gap; for the bottom side, the gap
-/// above the island.
+/// The drawn size of a dock and the most it may take, in the units of the stored
+/// size: the dock's container, which on the right and bottom sides includes the
+/// gap beside or above the island.
 #[derive(Clone, Copy)]
 pub(crate) struct DrawnDockSize {
     pub drawn: Pixels,
     pub maximum: Pixels,
 }
 
-impl DrawnDockSize {
-    /// The drawn size and the maximum, without the island gap inside the container.
-    pub(crate) fn panel_sizes(self, island_gap: Pixels) -> (Pixels, Pixels) {
-        (
-            (self.drawn - island_gap).max(Pixels::ZERO),
-            (self.maximum - island_gap).max(Pixels::ZERO),
-        )
-    }
-}
-
-/// One side's chosen container size before the window has its say: the stored size
-/// plus the island gap, or the default size plus the gap when none was chosen. For
-/// a flexible panel it is the width its ratio gives.
+/// One side's chosen size before the window has its say: the stored size, or the
+/// default when none was chosen. For a flexible panel it is the width its ratio
+/// gives.
 fn natural_container_size(
     dock: &Dock,
     opposite: &Dock,
     center_columns: f32,
     workspace_width: Pixels,
-    island_gap: Pixels,
     window: &Window,
     cx: &App,
 ) -> Pixels {
@@ -69,16 +57,15 @@ fn natural_container_size(
         let opposite_flex = opposite_flexible_ratio(opposite, window, cx);
         if let Some(opposite_flex) = opposite_flex {
             let total = flex + center_columns + opposite_flex.max(0.001);
-            return (flex / total * workspace_width + island_gap).max(Pixels::ZERO);
+            return (flex / total * workspace_width).max(Pixels::ZERO);
         }
         let opposite_width = opposite_drawn_container_for_natural(opposite, window, cx);
         let available = (workspace_width - opposite_width).max(Pixels::ZERO);
-        return (flex / (flex + center_columns) * available + island_gap).max(Pixels::ZERO);
+        return (flex / (flex + center_columns) * available).max(Pixels::ZERO);
     }
-    let panel_size = panel
+    panel
         .and_then(|panel| state.size.or_else(|| Some(panel.default_size(window, cx))))
-        .unwrap_or(PANEL_MIN_SIZE);
-    panel_size + island_gap
+        .unwrap_or(PANEL_MIN_SIZE)
 }
 
 fn opposite_flexible_ratio(opposite: &Dock, window: &Window, cx: &App) -> Option<f32> {
@@ -212,31 +199,30 @@ impl Dock {
         Some(self.panel_and_state(panel, window, cx))
     }
 
-    /// The drawn container size of this dock and the most it may take, beside
-    /// `opposite` and an editor keeping `editor_minimum` in a window whose size
-    /// is read from `window`. The stored size is left untouched, so the chosen
-    /// size comes back when the window grows. `None` while the dock is closed.
+    /// The drawn size of this dock and the most it may take, beside `opposite`
+    /// and an editor keeping `editor_minimum`. The stored size is left untouched,
+    /// so the chosen size comes back when the window grows. `None` while the dock
+    /// is closed.
     pub(crate) fn drawn_sizes(
         &self,
         opposite: &Dock,
         center_columns: f32,
         editor_minimum: Pixels,
         gap: Pixels,
-        workspace_width: Pixels,
+        workspace_size: Size<Pixels>,
         window: &Window,
         cx: &App,
     ) -> Option<DrawnDockSize> {
         let (panel, state) = self.visible_panel_and_state(window, cx)?;
         let viewport = window.viewport_size();
-        let island_gap = self.island_gap(gap);
         if self.position.axis() == Axis::Vertical {
-            let minimum = panel_minimum_size(panel.as_ref(), window, cx) + island_gap;
-            let natural = state.size.unwrap_or_else(|| panel.default_size(window, cx)) + island_gap;
+            let minimum = panel_minimum_size(panel.as_ref(), window, cx) + self.island_gap(gap);
+            let natural = state.size.unwrap_or_else(|| panel.default_size(window, cx));
             return Some(clamp_container(
                 natural,
                 minimum,
                 Pixels::ZERO,
-                viewport.height,
+                workspace_size.height,
                 editor_minimum,
                 gap,
             ));
@@ -245,8 +231,7 @@ impl Dock {
             self,
             opposite,
             center_columns,
-            workspace_width,
-            island_gap,
+            workspace_size.width,
             window,
             cx,
         );
@@ -257,8 +242,7 @@ impl Dock {
                 opposite,
                 self,
                 center_columns,
-                workspace_width,
-                opposite.island_gap(gap),
+                workspace_size.width,
                 window,
                 cx,
             );
@@ -291,7 +275,6 @@ impl Dock {
         &self,
         opposite: &Dock,
         center_columns: f32,
-        gap: Pixels,
         workspace_width: Pixels,
         window: &Window,
         cx: &App,
@@ -300,17 +283,14 @@ impl Dock {
         if self.position.axis() == Axis::Vertical {
             return Some(state.size.unwrap_or_else(|| panel.default_size(window, cx)));
         }
-        let island_gap = self.island_gap(gap);
-        let container = natural_container_size(
+        Some(natural_container_size(
             self,
             opposite,
             center_columns,
             workspace_width,
-            island_gap,
             window,
             cx,
-        );
-        Some((container - island_gap).max(Pixels::ZERO))
+        ))
     }
 
     /// The flexible ratio that gives `size` for this dock in a window of
@@ -354,7 +334,7 @@ impl Dock {
         center_columns: f32,
         editor_minimum: Pixels,
         gap: Pixels,
-        workspace_width: Pixels,
+        workspace_size: Size<Pixels>,
         window: &Window,
         cx: &App,
     ) -> Option<(Pixels, Pixels)> {
@@ -363,12 +343,12 @@ impl Dock {
             center_columns,
             editor_minimum,
             gap,
-            workspace_width,
+            workspace_size,
             window,
             cx,
         )?;
         let chosen =
-            self.natural_panel_size(opposite, center_columns, gap, workspace_width, window, cx)?;
+            self.natural_panel_size(opposite, center_columns, workspace_size.width, window, cx)?;
         Some((drawn, chosen))
     }
 
@@ -380,7 +360,7 @@ impl Dock {
         center_columns: f32,
         editor_minimum: Pixels,
         gap: Pixels,
-        workspace_width: Pixels,
+        workspace_size: Size<Pixels>,
         window: &Window,
         cx: &App,
     ) -> Option<Pixels> {
@@ -389,11 +369,11 @@ impl Dock {
             center_columns,
             editor_minimum,
             gap,
-            workspace_width,
+            workspace_size,
             window,
             cx,
         )
-        .map(|sizes| sizes.panel_sizes(self.island_gap(gap)).0)
+        .map(|sizes| sizes.drawn)
     }
 
     /// Whether storing `size`, already kept between the usable minimum and
@@ -408,7 +388,7 @@ impl Dock {
         editor_minimum: Pixels,
         size: Pixels,
         gap: Pixels,
-        workspace_width: Pixels,
+        workspace_size: Size<Pixels>,
         window: &Window,
         cx: &App,
     ) -> bool {
@@ -417,7 +397,7 @@ impl Dock {
             center_columns,
             editor_minimum,
             gap,
-            workspace_width,
+            workspace_size,
             window,
             cx,
         ) else {

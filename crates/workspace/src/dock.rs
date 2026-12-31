@@ -43,8 +43,9 @@ pub enum PanelEvent {
 
 mod dock_sizing;
 mod panel_action;
+mod workspace_sizing;
 
-pub(crate) use dock_sizing::{DrawnDockSize, EDITOR_MIN_SIZE, panel_minimum_size};
+pub(crate) use dock_sizing::{DrawnDockSize, EDITOR_MIN_SIZE};
 pub use panel_action::PanelHeaderAction;
 
 pub trait Panel: Focusable + EventEmitter<PanelEvent> + Render + Sized {

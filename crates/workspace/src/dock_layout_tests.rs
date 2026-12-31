@@ -1186,6 +1186,12 @@ async fn flexible_side_panels_on_both_sides_share_a_narrow_window_with_the_edito
                 workspace.dock_drawn_panel_size(position, window, cx)
             })
             .expect("the side is open");
+        // The right side's size includes the gap beside its island.
+        let gap = match position {
+            DockPosition::Right => cx.update(|_, cx| ui::IslandMetrics::current(cx).gap),
+            _ => px(0.),
+        };
+        let computed = computed - gap;
         assert!(
             (computed - painted).abs() <= px(1.),
             "{selector} is painted {painted:?} but computed {computed:?}"
