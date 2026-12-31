@@ -841,6 +841,183 @@ fn is_command_report_ignores_non_report_commands() {
     assert!(!omp_module::is_command_report(&entries, 2));
 }
 
+#[gpui::test]
+async fn a_role_picker_puts_a_refused_model_last(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp(|_, _| {});
+    cx.update(|cx| {
+        crate::thread::omp::unavailable::mark_rejected(
+            cx,
+            "opencode-go/fake-large".into(),
+            "HTTP 400: Model fake-large isn't included in OpenCode Go".into(),
+        )
+    });
+    let (view, cx) = open(&launcher, &app_state, cx);
+    view.update(cx, |view, cx| {
+        view.thread
+            .update(cx, |thread, _| thread.set_omp_cli(Arc::new(StaticCli)));
+        view.composer_area.update(cx, |composer_area, cx| {
+            composer_area.open_omp_tab(OmpTab::Roles, cx)
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+
+    let button = cx
+        .debug_bounds("omp-role-smol")
+        .expect("the smol role has a model button");
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    for _ in 0..2 {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    let large = cx
+        .debug_bounds("model-choice-opencode-go/fake-large")
+        .expect("the refused model is listed");
+    let small = cx
+        .debug_bounds("model-choice-opencode-go/fake-small")
+        .expect("the working model is listed");
+    assert!(
+        small.origin.y < large.origin.y,
+        "the refused model stands below the working one"
+    );
+    assert!(
+        cx.debug_bounds(
+            "model-detail-opencode-go/fake-large: · not available — \
+             HTTP 400: Model fake-large isn't included in OpenCode Go"
+        )
+        .is_some(),
+        "its row says it is not available, with the provider's reason"
+    );
+
+    let role = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            view.thread
+                .read(cx)
+                .omp
+                .config
+                .as_ref()
+                .and_then(|config| config.role("smol").map(ToOwned::to_owned))
+        })
+    };
+    let settle = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.simulate_next_frame(cx);
+            });
+            cx.run_until_parked();
+        }
+    };
+    assert_eq!(role(cx).as_deref(), Some("opencode-go/fake-small"));
+
+    // The row the picker starts on can be chosen: confirming at once keeps
+    // the role on the working model and closes the picker.
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(role(cx).as_deref(), Some("opencode-go/fake-small"));
+    assert!(
+        cx.debug_bounds("model-choice-opencode-go/fake-small")
+            .is_none(),
+        "confirming the working model closes the picker"
+    );
+
+    // Clicking the refused row changes no role and leaves the picker open.
+    let button = cx
+        .debug_bounds("omp-role-smol")
+        .expect("the smol role has a model button");
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    settle(cx);
+    let large = cx
+        .debug_bounds("model-choice-opencode-go/fake-large")
+        .expect("the refused model is listed again");
+    cx.simulate_click(large.center(), gpui::Modifiers::none());
+    settle(cx);
+    assert_eq!(
+        role(cx).as_deref(),
+        Some("opencode-go/fake-small"),
+        "clicking the refused model leaves the role unchanged"
+    );
+    assert!(
+        cx.debug_bounds("model-choice-opencode-go/fake-large")
+            .is_some(),
+        "clicking it keeps the picker open"
+    );
+
+    // A search that only finds the refused model confirms nothing.
+    cx.simulate_input("fake-large");
+    settle(cx);
+    assert!(
+        cx.debug_bounds("model-choice-opencode-go/fake-large")
+            .is_some(),
+        "the search leaves the refused model's row"
+    );
+    assert!(
+        cx.debug_bounds("model-choice-opencode-go/fake-small")
+            .is_none(),
+        "and no working row"
+    );
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(
+        role(cx).as_deref(),
+        Some("opencode-go/fake-small"),
+        "confirming a search of only the refused model changes nothing"
+    );
+    assert!(
+        cx.debug_bounds("model-choice-opencode-go/fake-large")
+            .is_some(),
+        "and keeps the picker open"
+    );
+
+    // The working model can still be chosen, by searching for it.
+    cx.simulate_keystrokes("ctrl-u");
+    cx.run_until_parked();
+    cx.simulate_input("fake");
+    settle(cx);
+    let small = cx
+        .debug_bounds("model-choice-opencode-go/fake-small")
+        .expect("the working model is listed again");
+    let large = cx
+        .debug_bounds("model-choice-opencode-go/fake-large")
+        .expect("the refused model is listed behind it");
+    assert!(
+        small.origin.y < large.origin.y,
+        "in a search the refused model stands behind the working one"
+    );
+    cx.simulate_click(small.center(), gpui::Modifiers::none());
+    settle(cx);
+    assert_eq!(role(cx).as_deref(), Some("opencode-go/fake-small"));
+
+    // Escape closes the picker as always.
+    let button = cx
+        .debug_bounds("omp-role-smol")
+        .expect("the smol role has a model button");
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    settle(cx);
+    assert!(
+        cx.debug_bounds("model-choice-opencode-go/fake-small")
+            .is_some()
+    );
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(
+        cx.debug_bounds("model-choice-opencode-go/fake-small")
+            .is_none(),
+        "Escape closes the picker"
+    );
+}
+
 #[test]
 fn is_command_report_requires_a_user_entry_before() {
     let entries = vec![ThreadEntry::Notice {

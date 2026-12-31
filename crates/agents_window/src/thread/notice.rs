@@ -183,15 +183,17 @@ impl AgentThread {
                 // no picker offers it again until a turn on it goes through.
                 // The model is the session's, whatever the message names, and
                 // the reason shown keeps what the provider said, not the
-                // transport wrapped around it.
+                // transport wrapped around it. Look in what the provider
+                // sent, not in `message`: a limit replaces it, and the
+                // refusal behind it would be lost.
+                let provider_text = error
+                    .downcast_ref::<acp::RpcError>()
+                    .map_or_else(|| format!("{error:#}"), |rpc| rpc.message.clone());
                 if self.harness == Harness::Omp
-                    && omp::unavailable::provider_says_model_is_not_included(&message)
+                    && omp::unavailable::provider_says_model_is_not_included(&provider_text)
                     && let Some(model) = self.chosen_model()
                 {
-                    let reason = error
-                        .downcast_ref::<acp::RpcError>()
-                        .map_or_else(|| message.clone(), |rpc| rpc.message.clone());
-                    omp::unavailable::mark_rejected(cx, model, reason.into());
+                    omp::unavailable::mark_rejected(cx, model, provider_text.into());
                 }
                 let waits_for_login =
                     sessions::is_auth_error(&message) && !self.features.auth_methods.is_empty();

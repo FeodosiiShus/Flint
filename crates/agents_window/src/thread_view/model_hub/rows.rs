@@ -46,7 +46,7 @@ impl ModelHub {
                 this.select_row(row, cx);
                 this.take_row(row, cx);
             }));
-        let Some((choice, index)) = self.choice_at(row).zip(self.choice_index(row)) else {
+        let Some(choice) = self.choice_at(row) else {
             let is_current = assigned.is_none() && self.thread.read(cx).omp.config.is_some();
             return div()
                 .w_full()
@@ -77,7 +77,13 @@ impl ModelHub {
             Some((_, id)) if self.provider.is_some() => id.to_string().into(),
             Some(_) | None => value.clone(),
         };
-        let model = self.catalog.as_ref().and_then(|catalog| catalog.get(index));
+        let refused = cx
+            .try_global::<crate::thread::omp::unavailable::RejectedModels>()
+            .and_then(|rejected| rejected.refusal_detail(&value));
+        let element = element.when(refused.is_some() && !is_current, |this| {
+            this.toggle_state(false)
+        });
+        let model = self.catalog_model_for(&value);
         let context = show_context
             .then(|| model.and_then(|model| model.context_window))
             .flatten()
@@ -110,6 +116,17 @@ impl ModelHub {
                                     .truncate(),
                             ),
                         )
+                        .when_some(refused, |this, reason| {
+                            let selector = format!("model-hub-detail-{value}: {reason}");
+                            this.child(
+                                div().debug_selector(move || selector).child(
+                                    Label::new(reason)
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted)
+                                        .truncate(),
+                                ),
+                            )
+                        })
                         .when(show_context, |this| {
                             this.child(fact_column(CONTEXT_WIDTH, context))
                         })

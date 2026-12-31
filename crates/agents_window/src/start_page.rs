@@ -1,22 +1,25 @@
 //! The page that starts a session: the agent, the task, the folder and where it works.
 
+mod models;
 mod prompt_field;
 
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
+    time::Duration,
 };
 
 use git_ui_core::worktree_dialog::NewWorktreeRequest;
 use gpui::{
-    Anchor, ClickEvent, Context, FocusHandle, Focusable, FontWeight, Pixels, Role, SharedString,
-    Window, px,
+    Anchor, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Pixels, Role,
+    SharedString, WeakEntity, Window, px,
 };
+use picker::{Picker, RelativeHeight, RelativeWidth};
 use ui::{
     ButtonLike, ButtonSize, ButtonStyle, ContextMenu, ContextMenuEntry, PopoverMenu, RoundButton,
     Tooltip, prelude::*,
 };
-use util::paths::PathExt as _;
+use util::{ResultExt as _, paths::PathExt as _};
 
 use crate::{
     AgentsWindow, CheckoutMode, StartEffort, StartSession, composer_card, design, folder_name,
@@ -24,6 +27,8 @@ use crate::{
     missing_harness_message,
     sidebar::turning_ring,
     start_prompt,
+    thread::{OptionCategory, OptionChoice, ThreadOption},
+    thread_view::model_picker::{ModelPickerDelegate, ModelsProblem, OnPick, model_button_label},
     thread_view::{
         attachments::{
             Incoming, accept_file_drops, attach_button, attached_images_strip, pick_files,
@@ -149,7 +154,7 @@ impl AgentsWindow {
     ) -> impl IntoElement {
         let harness = self.selected_harness;
         let catalog = self.model_catalogs.get(&harness);
-        let full_label = self.start_model_label(harness, catalog);
+        let full_label = self.start_model_label(harness, catalog, cx);
         let name = full_label.strip_prefix("Claude ").unwrap_or(&full_label);
         // A narrow window's card has no room for a long one.
         let limit = if is_narrow { 24 } else { 60 };
@@ -198,7 +203,7 @@ impl AgentsWindow {
             weak_this.clone(),
             harness,
             levels,
-            self.effort_status(harness),
+            self.effort_status(harness, cx),
         );
         let is_refreshing = self.is_effort_menu_refreshing.clone();
         Some(

@@ -36,7 +36,7 @@ use crate::{
         AgentThread, OptionCategory, OptionChoice,
         omp::{
             OmpChooser, catalog::CatalogModel, follows_default, offered_provider_names,
-            split_thinking,
+            split_thinking, unavailable::RejectedModels,
         },
     },
 };
@@ -54,13 +54,14 @@ const PAGE_ROWS: usize = 10;
 const MAX_MATCHES: usize = 1000;
 
 mod chooser;
+mod effort;
 mod problem;
 mod rows;
 const SAME_AS_MAIN: &str = "Same as the main model";
 /// Without a `:level` each of omp's agents thinks as its own file says.
-const AGENTS_OWN_EFFORT: &str = "Agent's default";
+pub(super) const AGENTS_OWN_EFFORT: &str = "Agent's default";
 /// omp's efforts, weakest first.
-const EFFORT_RANKS: [&str; 7] = [
+pub(super) const EFFORT_RANKS: [&str; 7] = [
     "minimal",
     "low",
     "medium",
@@ -234,16 +235,7 @@ impl ModelHub {
             .option(OptionCategory::Model)
             .map(|option| option.choices.as_slice())
             .unwrap_or_default();
-        let is_unchanged = match (catalog, &self.catalog) {
-            (Some(catalog), Some(known)) => Arc::ptr_eq(catalog, known),
-            (None, None) => self.choices == session,
-            (Some(_), None) | (None, Some(_)) => false,
-        };
-        if is_unchanged {
-            return false;
-        }
-        self.catalog = catalog.cloned();
-        self.choices = match &self.catalog {
+        let ordered = match catalog {
             Some(catalog) => catalog
                 .iter()
                 .map(|model| OptionChoice {
@@ -252,9 +244,28 @@ impl ModelHub {
                     description: None,
                     group: Some(model.provider.into()),
                 })
-                .collect(),
+                .collect::<Vec<_>>(),
             None => session.to_vec(),
         };
+        // The provider refuses some of omp's models: they stand behind the
+        // ones that work, wherever the card is opened from.
+        let current = self.assigned_model(self.tab, cx).unwrap_or_default();
+        let choices = match cx.try_global::<RejectedModels>() {
+            Some(rejected) => {
+                crate::thread::omp::unavailable::ordered_choices(&ordered, rejected, &current)
+            }
+            None => ordered,
+        };
+        let is_unchanged = match (catalog, &self.catalog) {
+            (Some(catalog), Some(known)) => Arc::ptr_eq(catalog, known) && self.choices == choices,
+            (None, None) => self.choices == choices,
+            (Some(_), None) | (None, Some(_)) => false,
+        };
+        if is_unchanged {
+            return false;
+        }
+        self.catalog = catalog.cloned();
+        self.choices = choices;
         self.candidates = self
             .choices
             .iter()
@@ -294,6 +305,15 @@ impl ModelHub {
                 self.select_row(row, cx);
             }
         } else if !self.has_moved && self.query(cx).is_empty() {
+            // A model refused since the card opened moves the selection off it.
+            if self.row_is_refused(self.selected, cx) {
+                let row = self.first_selectable_row(cx);
+                if row != self.selected {
+                    self.selected = row;
+                    self.model_scroll
+                        .scroll_to_item(row, ScrollStrategy::Center);
+                }
+            }
             let row = self.current_row(cx);
             if row != self.selected {
                 self.selected = row;
@@ -342,6 +362,17 @@ impl ModelHub {
         self.choices.get(self.choice_index(row)?)
     }
 
+    /// The catalog facts of the model `selector`, wherever it stands in omp's
+    /// list: choices are reordered refused-last, so a position in them is not
+    /// a position in the catalog.
+    fn catalog_model_for(&self, selector: &str) -> Option<&CatalogModel> {
+        self.catalog.as_ref().and_then(|catalog| {
+            catalog
+                .iter()
+                .find(|model| model.selector.as_ref() == selector)
+        })
+    }
+
     fn row_of(&self, model: &str) -> Option<usize> {
         (0..self.row_count()).find(|row| {
             self.choice_at(*row)
@@ -356,6 +387,24 @@ impl ModelHub {
                 .unwrap_or(usize::from(self.has_inherit_row)),
             None => 0,
         }
+    }
+
+    /// Whether the model at `row` is one the provider refused, which this
+    /// tab may not choose: the tab's own model stays, as in the picker.
+    fn row_is_refused(&self, row: usize, cx: &App) -> bool {
+        let Some(choice) = self.choice_at(row) else {
+            return false;
+        };
+        let current = self.assigned_model(self.tab, cx).unwrap_or_default();
+        crate::thread::omp::unavailable::blocks_choice_in(cx, &choice.value, &current)
+    }
+
+    /// The first row that can be chosen, for a search that found only
+    /// refused models: nothing is selected to confirm.
+    fn first_selectable_row(&self, cx: &App) -> usize {
+        (0..self.row_count())
+            .find(|row| !self.row_is_refused(*row, cx))
+            .unwrap_or(0)
     }
 
     fn filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -373,12 +422,24 @@ impl ModelHub {
             })
         });
         if query.is_empty() {
-            self.matches = pool
+            // Each tab keeps its own model in place; a model refused for the
+            // other tab stands behind the ones that work here.
+            let current = self.assigned_model(self.tab, cx).unwrap_or_default();
+            let mut entries: Vec<ModelEntry> = pool
                 .map(|index| ModelEntry::Choice {
                     index,
                     positions: Vec::new(),
                 })
                 .collect();
+            if let Some(rejected) = cx.try_global::<RejectedModels>() {
+                entries = crate::thread::omp::unavailable::refused_last(
+                    entries,
+                    &self.choices,
+                    rejected,
+                    &current,
+                );
+            }
+            self.matches = entries;
             self.is_searching = false;
             self.search_task = Task::ready(());
             self.selected = self.current_row(cx);
@@ -413,11 +474,24 @@ impl ModelHub {
         let preferred = self
             .assigned_model(HubTab::Main, cx)
             .and_then(|current| provider_for_value(&self.choices, &current));
-        self.matches = matched_entries_ranked(&self.choices, found, preferred.as_deref());
+        let ranked = matched_entries_ranked(&self.choices, found, preferred.as_deref());
+        // A search ranks by fit, but a refused model still stands behind
+        // the ones that work, as in the unfiltered list.
+        let current = self.assigned_model(self.tab, cx).unwrap_or_default();
+        self.matches = match cx.try_global::<RejectedModels>() {
+            Some(rejected) => crate::thread::omp::unavailable::refused_last(
+                ranked,
+                &self.choices,
+                rejected,
+                &current,
+            ),
+            None => ranked,
+        };
         self.is_searching = false;
-        self.selected = 0;
-        self.model_scroll.scroll_to_item(0, ScrollStrategy::Top);
-        if std::mem::take(&mut self.confirm_when_found) {
+        self.selected = self.first_selectable_row(cx);
+        self.model_scroll
+            .scroll_to_item(self.selected, ScrollStrategy::Top);
+        if std::mem::take(&mut self.confirm_when_found) && !self.row_is_refused(self.selected, cx) {
             self.take_row(self.selected, cx);
         }
         cx.notify();
@@ -436,6 +510,9 @@ impl ModelHub {
     }
 
     fn take_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        if self.row_is_refused(row, cx) {
+            return;
+        }
         let model = match self.choice_at(row) {
             Some(choice) => Some(choice.value.clone()),
             None if self.has_inherit_row && row == 0 => None,
@@ -456,172 +533,6 @@ impl ModelHub {
         if is_saved {
             cx.emit(ModelHubEvent::Closed);
         }
-    }
-
-    fn set_task_level(&mut self, level: Option<&str>, cx: &mut Context<Self>) {
-        let role = HubTab::Subagents.role();
-        self.thread.update(cx, |thread, cx| {
-            let Some(config) = &thread.omp.config else {
-                return;
-            };
-            let model = config
-                .role(role)
-                .filter(|value| !follows_default(value))
-                .map(|value| split_thinking(value).0);
-            let value = role_value(model, level);
-            thread.set_model_role(role, value, cx);
-        });
-    }
-
-    /// What omp will do to `level` in this thread, when it is not to use it.
-    fn effort_cap(&self, level: Option<&str>, cx: &App) -> Option<String> {
-        let thread = self.thread.read(cx);
-        if !thread.omp.config.as_ref()?.caps_effort_at_parent {
-            return None;
-        }
-        // A model that can't reason reads as `off` and caps nothing.
-        let main = &thread.option(OptionCategory::Model)?.current;
-        let reasons = self.catalog.as_ref().is_some_and(|catalog| {
-            catalog
-                .iter()
-                .any(|model| model.selector == *main && !model.efforts.is_empty())
-        });
-        if !reasons {
-            return None;
-        }
-        let ceiling = thread.option(OptionCategory::Thinking)?.current.as_ref();
-        if ceiling == "off" {
-            return (level != Some("off"))
-                .then(|| "This thread's effort is off, so subagents run with it off.".into());
-        }
-        let level = level.filter(|level| *level != "off")?;
-        let rank = |level: &str| EFFORT_RANKS.iter().position(|known| *known == level);
-        match rank(level).zip(rank(ceiling)) {
-            Some((level, limit)) if level <= limit => None,
-            Some(_) => Some(format!("omp caps this at the thread's effort, {ceiling}.")),
-            None => Some("omp caps this at the thread's effort.".into()),
-        }
-    }
-
-    fn render_effort(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.tab != HubTab::Subagents {
-            return None;
-        }
-        let config = self.thread.read(cx).omp.config.as_ref()?;
-        let value = config.role(self.tab.role());
-        let level: Option<SharedString> = value
-            .and_then(|value| split_thinking(value).1)
-            .map(|level| level.to_string().into());
-        let model = value
-            .filter(|value| !follows_default(value))
-            .or_else(|| config.role("default"))
-            .map(|value| split_thinking(value).0);
-        let row = h_flex()
-            .flex_none()
-            .w_full()
-            .min_w_0()
-            .h(px(36.))
-            .px(px(14.))
-            .gap(px(8.))
-            .border_b_1()
-            .border_color(ui::separator_color(cx))
-            .child(
-                Label::new("Reasoning effort")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            );
-        let Some(model) = model else {
-            return Some(
-                row.debug_selector(|| "model-hub-effort-needs-main-model".into())
-                    .child(
-                        Label::new("Choose a main model first")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .into_any_element(),
-            );
-        };
-        let efforts = self
-            .catalog
-            .as_ref()
-            .and_then(|catalog| {
-                catalog
-                    .iter()
-                    .find(|known| known.selector.as_ref() == model)
-            })
-            .map(|model| model.efforts.clone())
-            .unwrap_or_default();
-        if efforts.is_empty() && level.is_none() {
-            return None;
-        }
-        let cap = self.effort_cap(level.as_deref(), cx);
-        let label = level
-            .as_deref()
-            .map_or(AGENTS_OWN_EFFORT, effort_name)
-            .to_string();
-        let selector = format!("model-hub-effort-{label}");
-        let hub = cx.weak_entity();
-        let menu = PopoverMenu::new("model-hub-effort")
-            .with_handle(self.effort_menu.clone())
-            .menu(move |window, cx| {
-                let hub = hub.clone();
-                let level = level.clone();
-                let efforts = efforts.clone();
-                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
-                    let thinking: &[&str] = if efforts.is_empty() {
-                        &[]
-                    } else {
-                        &["off", "auto"]
-                    };
-                    let choices = std::iter::once(None)
-                        .chain(
-                            thinking
-                                .iter()
-                                .map(|level| Some(SharedString::from(*level))),
-                        )
-                        .chain(efforts.into_iter().map(Some));
-                    for choice in choices {
-                        let name = choice
-                            .as_deref()
-                            .map_or(AGENTS_OWN_EFFORT, effort_name)
-                            .to_string();
-                        let is_current = choice == level;
-                        let hub = hub.clone();
-                        menu = menu.toggleable_entry(
-                            name,
-                            is_current,
-                            IconPosition::Start,
-                            None,
-                            move |_, cx| {
-                                hub.update(cx, |hub, cx| hub.set_task_level(choice.as_deref(), cx))
-                                    .log_err();
-                            },
-                        );
-                    }
-                    menu
-                }))
-            })
-            .trigger_with_tooltip(
-                Button::new("model-hub-effort-button", label)
-                    .style(ButtonStyle::Ghost)
-                    .size(ButtonSize::Medium)
-                    .label_size(LabelSize::Small),
-                Tooltip::for_action_title("Reasoning effort of subagents", &ModelHubEffort),
-            );
-        let row = row
-            .child(div().debug_selector(move || selector).child(menu))
-            .children(cap.map(|cap| {
-                div()
-                    .min_w_0()
-                    .debug_selector(|| "model-hub-effort-capped".into())
-                    .child(
-                        Label::new(cap)
-                            .size(LabelSize::Small)
-                            .color(Color::Warning)
-                            .truncate(),
-                    )
-            }));
-        Some(row.into_any_element())
     }
 
     fn confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
@@ -775,14 +686,11 @@ impl ModelHub {
     }
 
     fn details(&self) -> String {
-        let Some((choice, index)) = self
-            .choice_at(self.selected)
-            .zip(self.choice_index(self.selected))
-        else {
+        let Some(choice) = self.choice_at(self.selected) else {
             return String::new();
         };
         let mut details = vec![choice.value.to_string()];
-        if let Some(model) = self.catalog.as_ref().and_then(|catalog| catalog.get(index)) {
+        if let Some(model) = self.catalog_model_for(&choice.value) {
             if let Some(context) = model.context_window {
                 details.push(format!("{} context", format_tokens(context)));
             }
@@ -970,15 +878,6 @@ fn role_value(model: Option<&str>, level: Option<&str>) -> Option<String> {
         (Some(model), None) => Some(model.to_string()),
         (None, Some(level)) => Some(format!("@default:{level}")),
         (None, None) => None,
-    }
-}
-
-/// What the main model's effort menu calls a level.
-fn effort_name(level: &str) -> &str {
-    match level {
-        "off" => "Off",
-        "auto" => "Auto",
-        level => level,
     }
 }
 

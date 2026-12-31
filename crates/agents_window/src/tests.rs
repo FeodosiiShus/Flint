@@ -2470,11 +2470,14 @@ pub(crate) mod window {
             &mut cx,
         );
         restarted_cx.run_until_parked();
-        restarted.read_with(&restarted_cx, |this, _| {
+        restarted.read_with(&restarted_cx, |this, cx| {
             let models = this.model_catalogs.get(&Harness::KiroCli);
             assert!(models.is_some(), "the list is kept too");
-            assert_eq!(this.start_model_label(Harness::KiroCli, models), "Sonnet");
-            assert_eq!(this.start_model_label(Harness::KiroCli, None), "Sonnet");
+            assert_eq!(
+                this.start_model_label(Harness::KiroCli, models, cx),
+                "Sonnet"
+            );
+            assert_eq!(this.start_model_label(Harness::KiroCli, None, cx), "Sonnet");
         });
     }
 
@@ -3186,9 +3189,12 @@ pub(crate) mod window {
             launcher.launched.lock().is_empty(),
             "the catalog is not probed before the picker opens"
         );
-        view.read_with(&cx, |this, _| {
+        view.read_with(&cx, |this, cx| {
             assert!(!this.model_catalogs.contains_key(&Harness::KiroCli));
-            assert_eq!(this.start_model_label(Harness::KiroCli, None), "Default");
+            assert_eq!(
+                this.start_model_label(Harness::KiroCli, None, cx),
+                "Default"
+            );
         });
         open_start_model_picker(&view, &mut cx);
         assert_eq!(
@@ -3200,7 +3206,7 @@ pub(crate) mod window {
             view.read_with(&cx, |this, _| this.model_menu.is_deployed()),
             "the model picker opens"
         );
-        view.read_with(&cx, |this, _| {
+        view.read_with(&cx, |this, cx| {
             let catalog = this
                 .model_catalogs
                 .get(&Harness::KiroCli)
@@ -3214,7 +3220,7 @@ pub(crate) mod window {
                     .collect::<Vec<_>>(),
                 ["Auto", "Opus", "Sonnet"]
             );
-            let option = this.start_model_option(Harness::KiroCli, Some(catalog));
+            let option = this.start_model_option(Harness::KiroCli, Some(catalog), cx);
             assert_eq!(
                 option
                     .choices
@@ -3224,7 +3230,7 @@ pub(crate) mod window {
                 ["Default", "Auto", "Opus", "Sonnet"]
             );
             assert_eq!(
-                this.start_model_label(Harness::KiroCli, Some(catalog)),
+                this.start_model_label(Harness::KiroCli, Some(catalog), cx),
                 "Auto"
             );
         });
@@ -3232,7 +3238,7 @@ pub(crate) mod window {
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        view.read_with(&cx, |this, _| {
+        view.read_with(&cx, |this, cx| {
             assert_eq!(
                 this.remembered_models
                     .get(&Harness::KiroCli)
@@ -3242,7 +3248,8 @@ pub(crate) mod window {
             assert_eq!(
                 this.start_model_label(
                     Harness::KiroCli,
-                    this.model_catalogs.get(&Harness::KiroCli)
+                    this.model_catalogs.get(&Harness::KiroCli),
+                    cx
                 ),
                 "Sonnet"
             );
@@ -3329,10 +3336,10 @@ pub(crate) mod window {
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        view.read_with(&cx, |this, _| {
+        view.read_with(&cx, |this, cx| {
             let catalog = this.model_catalogs.get(&Harness::KiroCli);
             assert_eq!(
-                this.start_model_label(Harness::KiroCli, catalog),
+                this.start_model_label(Harness::KiroCli, catalog, cx),
                 "Claude Haiku 4.5"
             );
         });
@@ -3382,13 +3389,13 @@ pub(crate) mod window {
             this.model_probes.contains_key(&Harness::KiroCli)
                 && this.model_menu.is_focused(window, cx)
         }));
-        view.update(&mut cx, |this, _| {
+        view.update(&mut cx, |this, cx| {
             this.remembered_models
                 .insert(Harness::KiroCli, "opus".into());
             this.remembered_model_labels
                 .insert(Harness::KiroCli, "Opus".into());
             assert_eq!(
-                this.start_model_label(Harness::KiroCli, None),
+                this.start_model_label(Harness::KiroCli, None, cx),
                 "Opus",
                 "the button keeps the chosen model while the list loads"
             );
@@ -3504,7 +3511,7 @@ pub(crate) mod window {
         open_start_model_picker(&view, &mut cx);
         close_start_model_picker(&view, &mut cx);
         assert_eq!(launcher.launched.lock().len(), 2);
-        view.read_with(&cx, |this, _| {
+        view.read_with(&cx, |this, cx| {
             let kiro = this
                 .model_catalogs
                 .get(&Harness::KiroCli)
@@ -3523,10 +3530,13 @@ pub(crate) mod window {
                 .expect("omp's catalog");
             assert_eq!(omp.current, "omp-fast");
             assert_eq!(
-                this.start_model_label(Harness::KiroCli, Some(kiro)),
+                this.start_model_label(Harness::KiroCli, Some(kiro), cx),
                 "Kiro Auto"
             );
-            assert_eq!(this.start_model_label(Harness::Omp, Some(omp)), "omp Fast");
+            assert_eq!(
+                this.start_model_label(Harness::Omp, Some(omp), cx),
+                "omp Fast"
+            );
         });
 
         view.update(&mut cx, |this, cx| {
@@ -3537,9 +3547,9 @@ pub(crate) mod window {
             this.select_harness(Harness::Omp, cx);
         });
         cx.run_until_parked();
-        view.read_with(&cx, |this, _| {
+        view.read_with(&cx, |this, cx| {
             assert_eq!(
-                this.start_model_label(Harness::Omp, this.model_catalogs.get(&Harness::Omp)),
+                this.start_model_label(Harness::Omp, this.model_catalogs.get(&Harness::Omp), cx),
                 "omp Fast",
                 "omp has its own choice"
             );
@@ -3548,17 +3558,21 @@ pub(crate) mod window {
             this.select_harness(Harness::KiroCli, cx);
         });
         cx.run_until_parked();
-        view.read_with(&cx, |this, _| {
+        view.read_with(&cx, |this, cx| {
             assert_eq!(
                 this.start_model_label(
                     Harness::KiroCli,
-                    this.model_catalogs.get(&Harness::KiroCli)
+                    this.model_catalogs.get(&Harness::KiroCli),
+                    cx
                 ),
                 "Kiro Pro",
                 "Kiro keeps the model picked for it"
             );
-            let option = this
-                .start_model_option(Harness::KiroCli, this.model_catalogs.get(&Harness::KiroCli));
+            let option = this.start_model_option(
+                Harness::KiroCli,
+                this.model_catalogs.get(&Harness::KiroCli),
+                cx,
+            );
             assert_eq!(option.current, "kiro-pro");
         });
         assert_eq!(
@@ -3616,11 +3630,14 @@ pub(crate) mod window {
         open_start_model_picker(&view, &mut cx);
         assert_eq!(launcher.launched.lock().len(), 1);
         assert!(view.read_with(&cx, |this, _| this.model_menu.is_deployed()));
-        view.read_with(&cx, |this, _| {
+        view.read_with(&cx, |this, cx| {
             assert!(!this.model_catalogs.contains_key(&Harness::KiroCli));
-            assert_eq!(this.start_model_label(Harness::KiroCli, None), "Default");
             assert_eq!(
-                this.start_model_option(Harness::KiroCli, None)
+                this.start_model_label(Harness::KiroCli, None, cx),
+                "Default"
+            );
+            assert_eq!(
+                this.start_model_option(Harness::KiroCli, None, cx)
                     .choices
                     .iter()
                     .map(|choice| choice.name.to_string())
@@ -3668,9 +3685,9 @@ pub(crate) mod window {
         });
         cx.run_until_parked();
         open_start_model_picker(&view, &mut cx);
-        view.read_with(&cx, |this, _| {
+        view.read_with(&cx, |this, cx| {
             let catalog = this.model_catalogs.get(&Harness::ClaudeCode);
-            let option = this.start_model_option(Harness::ClaudeCode, catalog);
+            let option = this.start_model_option(Harness::ClaudeCode, catalog, cx);
             assert_eq!(
                 option
                     .choices
@@ -4363,12 +4380,13 @@ pub(crate) mod window {
         view.update(&mut cx, |this, cx| {
             this.choose_start_model(Harness::KiroCli, "".into(), cx);
         });
-        view.read_with(&cx, |this, _| {
+        view.read_with(&cx, |this, cx| {
             assert!(!this.remembered_models.contains_key(&Harness::KiroCli));
             assert_eq!(
                 this.start_model_label(
                     Harness::KiroCli,
-                    this.model_catalogs.get(&Harness::KiroCli)
+                    this.model_catalogs.get(&Harness::KiroCli),
+                    cx
                 ),
                 "Auto",
                 "the harness default is shown again"
@@ -8183,112 +8201,4 @@ pub(crate) fn simple_tool() -> thread::ToolEntry {
         files: Vec::new(),
         readings: Default::default(),
     }
-}
-
-#[test]
-fn unanswered_prompt_is_none_for_empty_entries() {
-    assert_eq!(unanswered_prompt(&[]), None);
-}
-
-#[test]
-fn unanswered_prompt_returns_the_first_user_message() {
-    let entries = [thread::ThreadEntry::User {
-        text: "fix the build".into(),
-    }];
-    assert_eq!(
-        unanswered_prompt(&entries).as_deref(),
-        Some("fix the build")
-    );
-}
-
-#[test]
-fn unanswered_prompt_skips_leading_notices_for_the_user_message() {
-    let entries = [
-        thread::ThreadEntry::Notice {
-            text: "starting".into(),
-            kind: crate::thread::NoticeKind::Info,
-        },
-        thread::ThreadEntry::User {
-            text: "run tests".into(),
-        },
-    ];
-    assert_eq!(unanswered_prompt(&entries).as_deref(), Some("run tests"));
-}
-
-#[test]
-fn unanswered_prompt_needs_exactly_one_user_message() {
-    let entries = [
-        thread::ThreadEntry::User {
-            text: "first".into(),
-        },
-        thread::ThreadEntry::User {
-            text: "second".into(),
-        },
-    ];
-    assert_eq!(unanswered_prompt(&entries), None);
-}
-
-#[test]
-fn unanswered_prompt_is_none_once_a_tool_ran() {
-    let entries = [
-        thread::ThreadEntry::User { text: "fix".into() },
-        thread::ThreadEntry::Tool(simple_tool()),
-    ];
-    assert_eq!(unanswered_prompt(&entries), None);
-}
-
-#[test]
-fn unanswered_prompt_is_none_once_a_thought_streamed() {
-    let entries = [
-        thread::ThreadEntry::User { text: "fix".into() },
-        thread::ThreadEntry::Thought {
-            text: "thinking".into(),
-            started: std::time::Instant::now(),
-            duration: None,
-        },
-    ];
-    assert_eq!(unanswered_prompt(&entries), None);
-}
-
-#[test]
-fn unanswered_prompt_is_none_once_a_turn_ended() {
-    let entries = [
-        thread::ThreadEntry::User { text: "fix".into() },
-        thread::ThreadEntry::TurnEnd(thread::TurnStats::default()),
-    ];
-    assert_eq!(unanswered_prompt(&entries), None);
-}
-
-#[test]
-fn unanswered_prompt_is_none_once_a_subagent_started() {
-    let entries = [
-        thread::ThreadEntry::User { text: "fix".into() },
-        thread::ThreadEntry::Subagent("child".into()),
-    ];
-    assert_eq!(unanswered_prompt(&entries), None);
-}
-
-#[test]
-fn unanswered_prompt_is_none_with_only_notices() {
-    let entries = [thread::ThreadEntry::Notice {
-        text: "error".into(),
-        kind: crate::thread::NoticeKind::Error,
-    }];
-    assert_eq!(unanswered_prompt(&entries), None);
-}
-
-#[test]
-fn is_alive_reports_running_and_idle_sessions() {
-    assert!(is_alive(&thread::ThreadStatus::Starting));
-    assert!(is_alive(&thread::ThreadStatus::Idle));
-    assert!(is_alive(&thread::ThreadStatus::NeedsApproval));
-    assert!(is_alive(&thread::ThreadStatus::Working {
-        since: std::time::Instant::now()
-    }));
-}
-
-#[test]
-fn is_alive_reports_failed_and_closed_sessions_dead() {
-    assert!(!is_alive(&thread::ThreadStatus::Failed("boom".into())));
-    assert!(!is_alive(&thread::ThreadStatus::Closed("bye".into())));
 }

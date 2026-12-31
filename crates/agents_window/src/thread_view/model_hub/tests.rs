@@ -129,6 +129,23 @@ fn listing() -> Value {
     ]})
 }
 
+/// A list whose models carry different facts: Opus first, Sonnet second.
+fn listing_with_distinct_facts() -> Value {
+    let model =
+        |selector: &str, name: &str, context: u64, input: f64, output: f64, vision: bool| {
+            json!({"selector": selector, "name": name, "kind": "chat", "contextWindow": context,
+            "maxTokens": 4096, "reasoning": true,
+            "input": if vision { json!(["text", "image"]) } else { json!(["text"]) },
+            "cost": {"input": input, "output": output}, "thinking": efforts(selector)})
+        };
+    json!({"models": [
+        model(OPUS, "Claude Opus 5", 2_000_000, 10., 30., false),
+        model(SONNET, "Claude Sonnet 5", 500_000, 3., 15., true),
+        model(CODEX, "GPT-5.6", 250_000, 1., 8., false),
+        model(KIMI, "Kimi K2", 128_000, 0.5, 2., false),
+    ]})
+}
+
 struct HubCli {
     listing: Option<Value>,
     /// What omp's settings say now. Another session or omp's terminal may change it.
@@ -1131,4 +1148,212 @@ async fn model_roles_name_the_main_model_that_subagents_follow(cx: &mut TestAppC
     cx.run_until_parked();
 
     assert!(is_drawn("omp-role-task-follows-main", cx));
+}
+
+#[gpui::test]
+async fn a_model_the_provider_rejects_cannot_be_chosen_in_the_card(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    cx.update(|cx| {
+        crate::thread::omp::unavailable::mark_rejected(
+            cx,
+            OPUS.into(),
+            "HTTP 400: Model claude-opus-5 isn't included in Anthropic".into(),
+        )
+    });
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    run_command("/model", cx);
+    draw(cx);
+
+    let opus_row = cx
+        .debug_bounds("model-hub-model-anthropic/claude-opus-5")
+        .expect("the card lists the refused model");
+    let kimi_row = cx
+        .debug_bounds("model-hub-model-opencode-go/kimi-k2")
+        .expect("the card lists a working model");
+    assert!(
+        kimi_row.origin.y < opus_row.origin.y,
+        "the refused model stands below the models that work"
+    );
+    assert!(
+        cx.debug_bounds(
+            "model-hub-detail-anthropic/claude-opus-5: · not available — \
+             HTTP 400: Model claude-opus-5 isn't included in Anthropic"
+        )
+        .is_some(),
+        "its row says it is not available, with the provider's reason"
+    );
+
+    click("model-hub-model-anthropic/claude-opus-5", cx);
+    assert!(
+        is_open(&view, cx),
+        "choosing it by click keeps the card open"
+    );
+    assert!(switched_models(&launcher).is_empty());
+    assert!(cli.saved_roles().is_empty());
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(is_open(&view, cx), "Enter on it keeps the card open");
+    assert!(switched_models(&launcher).is_empty());
+    assert!(cli.saved_roles().is_empty());
+
+    cx.simulate_input("opus");
+    cx.run_until_parked();
+    draw(cx);
+    assert!(
+        cx.debug_bounds("model-hub-model-anthropic/claude-opus-5")
+            .is_some(),
+        "the search leaves the refused model's row"
+    );
+    assert_eq!(
+        listed(&view, cx),
+        [SONNET, OPUS],
+        "the search keeps both rows, the refused one last"
+    );
+    assert_eq!(
+        selected(&view, cx),
+        SONNET,
+        "the search selects a row that can be chosen"
+    );
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    assert_eq!(selected(&view, cx), OPUS);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(
+        is_open(&view, cx),
+        "Enter in the search keeps the card open"
+    );
+    assert!(switched_models(&launcher).is_empty());
+    assert!(cli.saved_roles().is_empty());
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!is_open(&view, cx));
+}
+
+#[gpui::test]
+async fn the_card_shows_each_models_own_facts_when_a_refused_one_moves(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing_with_distinct_facts()));
+    cx.update(|cx| {
+        crate::thread::omp::unavailable::mark_rejected(
+            cx,
+            OPUS.into(),
+            "HTTP 400: Model claude-opus-5 isn't included in Anthropic".into(),
+        )
+    });
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    run_command("/model", cx);
+    draw(cx);
+
+    // The session is on Sonnet, so the refused Opus stands behind it; Sonnet
+    // is selected and its own facts — not the ones at its old position — show.
+    assert_eq!(selected(&view, cx), SONNET);
+    let details = read_hub(&view, cx, |hub, _| hub.details());
+    assert!(
+        details.contains("500K context"),
+        "Sonnet's context is shown: {details}"
+    );
+    assert!(
+        details.contains("$3 in, $15 out"),
+        "Sonnet's prices are shown: {details}"
+    );
+    assert!(
+        details.contains("vision"),
+        "Sonnet's image input is shown: {details}"
+    );
+    assert!(
+        !details.contains("2M context") && !details.contains("$10 in, $30 out"),
+        "Opus's facts are not shown for Sonnet: {details}"
+    );
+    assert_eq!(
+        read_hub(&view, cx, |hub, _| hub
+            .catalog_model_for(OPUS)
+            .map(|model| model.context_window)),
+        Some(Some(2_000_000)),
+        "Opus keeps its own facts"
+    );
+    assert_eq!(
+        read_hub(&view, cx, |hub, _| hub
+            .catalog_model_for(SONNET)
+            .map(|model| model.context_window)),
+        Some(Some(500_000)),
+        "Sonnet keeps its own facts"
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!is_open(&view, cx));
+}
+
+#[gpui::test]
+async fn a_search_that_only_finds_a_refused_model_cannot_choose_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    cx.update(|cx| {
+        crate::thread::omp::unavailable::mark_rejected(
+            cx,
+            KIMI.into(),
+            "HTTP 400: Model kimi-k2 isn't included in OpenCode Go".into(),
+        )
+    });
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    run_command("/model", cx);
+    draw(cx);
+
+    cx.simulate_input("kimi");
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(listed(&view, cx), [KIMI], "only the refused model matches");
+    assert_eq!(
+        selected(&view, cx),
+        KIMI,
+        "Enter would target the refused row"
+    );
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(is_open(&view, cx), "Enter on it keeps the card open");
+    assert!(switched_models(&launcher).is_empty());
+    assert!(cli.saved_roles().is_empty());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!is_open(&view, cx), "Escape still closes the card");
+}
+
+#[gpui::test]
+async fn the_subagents_tab_puts_a_refused_main_model_last(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing()));
+    *cli.roles.lock() = json!({"default": SONNET, "task": format!("{OPUS}:low")});
+    cx.update(|cx| {
+        crate::thread::omp::unavailable::mark_rejected(
+            cx,
+            SONNET.into(),
+            "HTTP 400: Model claude-sonnet-5 isn't included in Anthropic".into(),
+        )
+    });
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    run_command("/model", cx);
+    draw(cx);
+    assert_eq!(
+        listed(&view, cx),
+        [OPUS, SONNET, CODEX, KIMI],
+        "in the main tab the session's own refused model keeps its place"
+    );
+
+    click("model-hub-tab-subagents", cx);
+    assert_eq!(
+        listed(&view, cx),
+        ["inherit", OPUS, CODEX, KIMI, SONNET],
+        "for subagents the refused main model is behind the working ones"
+    );
+    assert_eq!(selected(&view, cx), OPUS);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!is_open(&view, cx));
 }

@@ -15,7 +15,37 @@ use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{App, SharedString, WeakEntity, Window};
 use picker::PickerDelegate;
 
-use crate::thread::{AgentThread, OptionChoice, ThreadOption, omp::unavailable::RejectedModels};
+use crate::thread::{
+    AgentThread, OptionChoice, ThreadOption,
+    omp::unavailable::{RejectedModels, ordered_choices, selected_row},
+};
+
+/// How a picker builds its rows from the models it is given, with the ones
+/// the provider refused behind the ones that work: every picker that lists
+/// omp models goes through this, composer, start page and omp panel alike.
+pub(crate) fn ordered_model_entries(
+    choices: &[OptionChoice],
+    rejected: Option<&RejectedModels>,
+    current: &str,
+) -> (Vec<ModelEntry>, Vec<OptionChoice>) {
+    let ordered = match rejected {
+        Some(rejected) => ordered_choices(choices, rejected, current),
+        None => choices.to_vec(),
+    };
+    let entries = grouped_entries(&ordered);
+    (entries, ordered)
+}
+
+/// Which row a picker starts on: its own model's, else the first that can
+/// be chosen — never a refused one, never a header.
+pub(crate) fn first_selected_row(
+    entries: &[ModelEntry],
+    choices: &[OptionChoice],
+    current: &str,
+    rejected: &RejectedModels,
+) -> usize {
+    selected_row(entries, choices, current, rejected)
+}
 
 pub(crate) mod delegate;
 
@@ -71,44 +101,50 @@ pub(crate) struct ModelsProblem {
 
 impl ModelPickerDelegate {
     pub(crate) fn new(thread: WeakEntity<AgentThread>, option: &ThreadOption) -> Self {
-        let choices: Arc<[OptionChoice]> = option.choices.clone().into();
-        let mut delegate = Self {
-            thread,
-            on_pick: None,
-            option_id: option.id.clone(),
-            current: option.current.clone(),
-            candidates: ModelCandidates::new(choices.clone()),
-            choices,
-            entries: Vec::new(),
-            selected_index: 0,
-            loading: false,
-            problem: None,
-        };
-        let rejected = RejectedModels::default();
-        delegate.entries = grouped_entries(&delegate.choices);
-        delegate.selected_index = current_entry(
-            &delegate.entries,
-            &delegate.choices,
-            &delegate.current,
-            &rejected,
-        );
-        delegate
+        Self::over(thread, option, None, option.current.clone(), None)
     }
 
     /// A picker over the same models whose pick goes to `on_pick`, with
     /// `current` marked.
     pub(crate) fn picking(option: &ThreadOption, current: SharedString, on_pick: OnPick) -> Self {
-        let mut delegate = Self::new(WeakEntity::new_invalid(), option);
-        delegate.on_pick = Some(on_pick);
-        delegate.current = current;
-        let rejected = RejectedModels::default();
-        delegate.selected_index = current_entry(
-            &delegate.entries,
-            &delegate.choices,
-            &delegate.current,
-            &rejected,
+        Self::over(
+            WeakEntity::new_invalid(),
+            option,
+            Some(on_pick),
+            current,
+            None,
+        )
+    }
+
+    /// The picker over `option`'s choices, refused ones last when `rejected`
+    /// is given, starting on `current`'s row.
+    pub(crate) fn over(
+        thread: WeakEntity<AgentThread>,
+        option: &ThreadOption,
+        on_pick: Option<OnPick>,
+        current: SharedString,
+        rejected: Option<&RejectedModels>,
+    ) -> Self {
+        let (entries, ordered) = ordered_model_entries(&option.choices, rejected, &current);
+        let choices: Arc<[OptionChoice]> = ordered.into();
+        let selected_index = first_selected_row(
+            &entries,
+            &choices,
+            &current,
+            rejected.unwrap_or(&RejectedModels::default()),
         );
-        delegate
+        Self {
+            thread,
+            on_pick,
+            option_id: option.id.clone(),
+            current,
+            candidates: ModelCandidates::new(choices.clone()),
+            choices,
+            entries,
+            selected_index,
+            loading: false,
+            problem: None,
+        }
     }
 
     pub(crate) fn loading(mut self, loading: bool) -> Self {
@@ -121,16 +157,19 @@ impl ModelPickerDelegate {
         self
     }
 
-    fn matched_entries_for_current(&self, matches: Vec<StringMatch>) -> Vec<ModelEntry> {
+    fn matched_entries_for_current(
+        &self,
+        matches: Vec<StringMatch>,
+        rejected: &RejectedModels,
+    ) -> Vec<ModelEntry> {
         let preferred = provider_for_value(&self.choices, &self.current);
-        matched_entries_ranked(&self.choices, matches, preferred.as_deref())
-    }
-
-    fn choice(&self, entry: &ModelEntry) -> Option<&OptionChoice> {
-        match entry {
-            ModelEntry::Choice { index, .. } => self.choices.get(*index),
-            ModelEntry::Header(_) => None,
-        }
+        let entries = matched_entries_ranked(&self.choices, matches, preferred.as_deref());
+        crate::thread::omp::unavailable::refused_last(
+            entries,
+            &self.choices,
+            rejected,
+            &self.current,
+        )
     }
 }
 
@@ -239,29 +278,7 @@ fn current_entry(
     current: &str,
     rejected: &RejectedModels,
 ) -> usize {
-    entries
-        .iter()
-        .position(|entry| {
-            matches!(entry, ModelEntry::Choice { index, .. }
-                if choices.get(*index).is_some_and(|choice| choice.value.as_ref() == current))
-        })
-        .or_else(|| first_selectable(entries, choices, rejected, current))
-        .unwrap_or(0)
-}
-
-/// The first model row that can be chosen: not refused, not a header.
-fn first_selectable(
-    entries: &[ModelEntry],
-    choices: &[OptionChoice],
-    rejected: &RejectedModels,
-    current: &str,
-) -> Option<usize> {
-    entries.iter().position(|entry| match entry {
-        ModelEntry::Choice { index, .. } => choices
-            .get(*index)
-            .is_some_and(|choice| !rejected.blocks_choice(&choice.value, current)),
-        ModelEntry::Header(_) => false,
-    })
+    selected_row(entries, choices, current, rejected)
 }
 
 /// Every model in the stored order — refused ones last; see
@@ -410,9 +427,7 @@ mod tests {
 
     fn selected_value(delegate: &ModelPickerDelegate) -> Option<&str> {
         delegate
-            .entries
-            .get(delegate.selected_index)
-            .and_then(|entry| delegate.choice(entry))
+            .choice_at(delegate.selected_index)
             .map(|choice| choice.value.as_ref())
     }
 
@@ -1255,7 +1270,8 @@ mod tests {
             &model_option("opencode-go/claude-haiku-5-5", choices.clone()),
         );
         assert_eq!(
-            delegate.matched_entries_for_current(vec![found(0), found(1)]),
+            delegate
+                .matched_entries_for_current(vec![found(0), found(1)], &RejectedModels::default()),
             [
                 ModelEntry::Choice {
                     index: 1,
@@ -1273,7 +1289,8 @@ mod tests {
             Rc::new(|_, _, _| {}),
         );
         assert_eq!(
-            picking.matched_entries_for_current(vec![found(0), found(1)]),
+            picking
+                .matched_entries_for_current(vec![found(0), found(1)], &RejectedModels::default()),
             [
                 ModelEntry::Choice {
                     index: 1,
@@ -1310,8 +1327,10 @@ mod tests {
             ..found(candidate_id)
         };
         assert_eq!(
-            delegate
-                .matched_entries_for_current(vec![scored(2, 3.), scored(0, 2.), scored(1, 1.),]),
+            delegate.matched_entries_for_current(
+                vec![scored(2, 3.), scored(0, 2.), scored(1, 1.)],
+                &RejectedModels::default(),
+            ),
             [
                 ModelEntry::Choice {
                     index: 2,
@@ -1328,6 +1347,109 @@ mod tests {
             ],
             "a better match stays first, and alike names put the current provider first"
         );
+    }
+
+    /// The values behind `entries`, in order.
+    fn entry_values(delegate: &ModelPickerDelegate, entries: &[ModelEntry]) -> Vec<String> {
+        entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ModelEntry::Choice { index, .. } => delegate
+                    .choices
+                    .get(*index)
+                    .map(|choice| choice.value.to_string()),
+                ModelEntry::Header(_) => None,
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    async fn a_search_puts_a_refused_model_behind_a_worse_match(cx: &mut TestAppContext) {
+        let rejected = cx.update(|cx| {
+            crate::thread::omp::unavailable::mark_rejected(
+                cx,
+                "a/refused".into(),
+                "HTTP 400: Model refused isn't included in a".into(),
+            );
+            cx.try_global::<RejectedModels>()
+                .cloned()
+                .unwrap_or_default()
+        });
+        let choices = vec![
+            choice("a/refused", "Refused", Some("a")),
+            choice("b/working", "Working", Some("b")),
+        ];
+        let option = model_option("gone", choices);
+        let delegate = ModelPickerDelegate::over(
+            WeakEntity::new_invalid(),
+            &option,
+            None,
+            "gone".into(),
+            Some(&rejected),
+        );
+        let found = |candidate_id: usize, score: f64| StringMatch {
+            candidate_id,
+            score,
+            positions: Vec::new(),
+            string: String::new(),
+        };
+        // Candidate ids are positions in the delegate's own choice order.
+        let refused_at = delegate
+            .choices
+            .iter()
+            .position(|choice| choice.value.as_ref() == "a/refused")
+            .expect("the refused choice");
+        let working_at = delegate
+            .choices
+            .iter()
+            .position(|choice| choice.value.as_ref() == "b/working")
+            .expect("the working choice");
+        let entries = delegate.matched_entries_for_current(
+            vec![found(refused_at, 10.), found(working_at, 1.)],
+            &rejected,
+        );
+        assert_eq!(
+            entry_values(&delegate, &entries),
+            ["b/working", "a/refused"],
+            "a refused model stands behind a working one even when it matches better"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_picker_over_the_refused_models_starts_on_a_working_one(cx: &mut TestAppContext) {
+        let rejected = cx.update(|cx| {
+            crate::thread::omp::unavailable::mark_rejected(
+                cx,
+                "a/refused".into(),
+                "HTTP 400: Model refused isn't included in a".into(),
+            );
+            cx.try_global::<RejectedModels>()
+                .cloned()
+                .unwrap_or_default()
+        });
+        let choices = vec![
+            choice("a/refused", "Refused", Some("a")),
+            choice("b/working", "Working", Some("b")),
+        ];
+        let option = model_option("gone", choices);
+        for current in ["gone", ""] {
+            let delegate = ModelPickerDelegate::over(
+                WeakEntity::new_invalid(),
+                &option,
+                None,
+                current.into(),
+                Some(&rejected),
+            );
+            assert_eq!(
+                selected_value(&delegate),
+                Some("b/working"),
+                "with current {current:?} the picker starts on the working model"
+            );
+            assert!(
+                !delegate.entries.is_empty(),
+                "the refused model is still listed"
+            );
+        }
     }
 
     #[gpui::test]

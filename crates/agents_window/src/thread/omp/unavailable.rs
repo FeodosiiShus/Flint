@@ -7,7 +7,10 @@ use std::collections::HashMap;
 
 use gpui::{App, Global, SharedString};
 
-use crate::thread::{OptionCategory, OptionChoice, ThreadOption};
+use crate::{
+    thread::{OptionCategory, OptionChoice, ThreadOption},
+    thread_view::model_picker::ModelEntry,
+};
 
 /// The models the provider refused, by their id, with what it said. In
 /// memory only: forgetting everything is as simple as restarting Flint.
@@ -34,6 +37,15 @@ impl RejectedModels {
     /// own session keeps it, check mark and all.
     pub(crate) fn blocks_choice(&self, model: &str, current: &str) -> bool {
         model != current && self.is_rejected(model)
+    }
+
+    /// What a refused model's row shows: the provider's reason, cut at the
+    /// em dash its transports add after it.
+    pub(crate) fn refusal_detail(&self, model: &str) -> Option<SharedString> {
+        self.reason(model).map(|reason| {
+            let head = reason.split('—').next().unwrap_or(reason.as_ref());
+            SharedString::from(format!("· not available — {head}"))
+        })
     }
 }
 
@@ -74,6 +86,67 @@ pub(crate) fn ordered_choices(
     let mut ordered = working;
     ordered.extend(refused);
     ordered
+}
+
+/// The rows of `entries` with the refused models behind the ones that work,
+/// each group keeping its order: a search ranks by fit, but a refused model
+/// still stands last, for a picker whose own model is `current`.
+pub(crate) fn refused_last(
+    entries: Vec<ModelEntry>,
+    choices: &[OptionChoice],
+    rejected: &RejectedModels,
+    current: &str,
+) -> Vec<ModelEntry> {
+    let (working, refused): (Vec<_>, Vec<_>) = entries.into_iter().partition(|entry| match entry {
+        ModelEntry::Choice { index, .. } => choices
+            .get(*index)
+            .is_some_and(|choice| !rejected.blocks_choice(&choice.value, current)),
+        ModelEntry::Header(_) => true,
+    });
+    let mut ordered = working;
+    ordered.extend(refused);
+    ordered
+}
+
+/// The first row of `entries` that can be chosen: a model the provider did
+/// not refuse (or this picker's own `current`), never a header.
+pub(crate) fn first_selectable_row(
+    entries: &[ModelEntry],
+    choices: &[OptionChoice],
+    rejected: &RejectedModels,
+    current: &str,
+) -> Option<usize> {
+    entries.iter().position(|entry| match entry {
+        ModelEntry::Choice { index, .. } => choices
+            .get(*index)
+            .is_some_and(|choice| !rejected.blocks_choice(&choice.value, current)),
+        ModelEntry::Header(_) => false,
+    })
+}
+
+/// The row of `current` among `entries`, else the first row that can be
+/// chosen.
+pub(crate) fn selected_row(
+    entries: &[ModelEntry],
+    choices: &[OptionChoice],
+    current: &str,
+    rejected: &RejectedModels,
+) -> usize {
+    entries
+        .iter()
+        .position(|entry| {
+            matches!(entry, ModelEntry::Choice { index, .. }
+                if choices.get(*index).is_some_and(|choice| choice.value.as_ref() == current))
+        })
+        .or_else(|| first_selectable_row(entries, choices, rejected, current))
+        .unwrap_or(0)
+}
+
+/// Whether choosing `value` in a picker whose own model is `current` is
+/// refused: the one decision every omp model picker shares.
+pub(crate) fn blocks_choice_in(cx: &App, value: &str, current: &str) -> bool {
+    cx.try_global::<RejectedModels>()
+        .is_some_and(|rejected| rejected.blocks_choice(value, current))
 }
 
 #[cfg(test)]

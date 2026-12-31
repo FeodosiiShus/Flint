@@ -718,7 +718,16 @@ fn model_button(
     let menu = PopoverMenu::new(id.clone())
         .with_handle(handle)
         .menu(move |window, cx| {
-            let delegate = ModelPickerDelegate::picking(&option, current.clone(), on_pick.clone());
+            let rejected = cx
+                .try_global::<crate::thread::omp::unavailable::RejectedModels>()
+                .cloned();
+            let delegate = ModelPickerDelegate::over(
+                WeakEntity::new_invalid(),
+                &option,
+                Some(on_pick.clone()),
+                current.clone(),
+                rejected.as_ref(),
+            );
             Some(cx.new(|cx| {
                 Picker::list(delegate, window, cx)
                     .popover()

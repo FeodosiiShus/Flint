@@ -4315,9 +4315,9 @@ fn wait(window: &mut TestWindow, time: Duration) {
 }
 
 fn start_label(window: &TestWindow) -> String {
-    window.view.read_with(&window.cx, |this, _| {
+    window.view.read_with(&window.cx, |this, cx| {
         let harness = this.selected_harness;
-        this.start_model_label(harness, this.model_catalogs.get(&harness))
+        this.start_model_label(harness, this.model_catalogs.get(&harness), cx)
             .to_string()
     })
 }

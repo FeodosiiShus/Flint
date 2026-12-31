@@ -874,6 +874,215 @@ async fn only_a_provider_refusal_marks_a_model_and_a_good_turn_unmarks_it(cx: &m
     );
 }
 
+#[gpui::test]
+async fn the_start_page_never_remembers_a_model_the_provider_rejected(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = agent(Harness::Omp, |message, agent| {
+        if method(message) == Some("session/prompt")
+            && message["params"]["prompt"][0]["text"] == "go on"
+        {
+            agent.fail(&message["id"], REFUSAL);
+            return true;
+        }
+        false
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let first = add_session(&window.view, Harness::Omp, "fix the build", &mut window.cx);
+    window.cx.run_until_parked();
+
+    window.click("thread-model-picker");
+    let_menu_open(&mut window);
+    click_model(&mut window, REJECTED_MODEL);
+    assert_eq!(
+        omp_session_model(&window, first).as_deref(),
+        Some(REJECTED_MODEL)
+    );
+    assert_eq!(
+        window
+            .view
+            .read_with(&window.cx, |this, _| this
+                .remembered_models
+                .get(&Harness::Omp)
+                .cloned())
+            .as_deref(),
+        Some(REJECTED_MODEL),
+        "picking it in the session remembers it as the start model"
+    );
+
+    send_turn(&mut window, "go on");
+    assert!(thread_marked(&window, first), "the provider refused it");
+
+    window.press("cmd-n");
+    window.cx.run_until_parked();
+    assert_eq!(
+        window
+            .view
+            .read_with(&window.cx, |this, _| this.selected_harness),
+        Harness::Omp,
+        "the start page shows omp"
+    );
+    assert!(
+        window.cx.update(|_, cx| cx
+            .try_global::<crate::thread::omp::unavailable::RejectedModels>()
+            .is_some_and(|rejected| rejected.is_rejected(REJECTED_MODEL))),
+        "the refusal is marked in this app"
+    );
+    assert_eq!(
+        window.view.read_with(&window.cx, |this, cx| {
+            let harness = Harness::Omp;
+            (
+                this.start_model(harness, None, cx).cloned(),
+                this.remembered_models.get(&harness).cloned(),
+                this.model_catalogs.contains_key(&harness),
+            )
+        }),
+        (None, Some(REJECTED_MODEL.into()), true),
+        "the refused model is remembered, and it is not the start model"
+    );
+    assert_eq!(
+        start_label(&window),
+        "Fake Large",
+        "the start page does not start with the refused model"
+    );
+
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    assert_eq!(
+        listed_models_in_order(&mut window),
+        [WORKING_MODEL, REJECTED_MODEL],
+        "the refused model is listed last on the start page too"
+    );
+    assert_eq!(
+        shown_not_available(&mut window, REJECTED_MODEL).map(|(sentence, _)| sentence),
+        Some(NOT_AVAILABLE.to_string()),
+        "its row says it is not available, with the provider's reason"
+    );
+    // Remember a working model first, so that clicking the refused row has
+    // something to change: if choosing it worked, the remembered model
+    // would become the refused one.
+    click_model(&mut window, WORKING_MODEL);
+    assert_eq!(
+        window
+            .view
+            .read_with(&window.cx, |this, _| this
+                .remembered_models
+                .get(&Harness::Omp)
+                .cloned())
+            .as_deref(),
+        Some(WORKING_MODEL),
+        "the working model can be chosen on the start page"
+    );
+
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    // The first row the keyboard starts on can be chosen: confirming at once
+    // keeps the working model.
+    confirm_picker_choice(&mut window);
+    assert_eq!(
+        window
+            .view
+            .read_with(&window.cx, |this, _| this
+                .remembered_models
+                .get(&Harness::Omp)
+                .cloned())
+            .as_deref(),
+        Some(WORKING_MODEL),
+        "confirming the row the picker starts on chooses the working model"
+    );
+
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    click_model(&mut window, REJECTED_MODEL);
+    assert_eq!(
+        window
+            .view
+            .read_with(&window.cx, |this, _| this
+                .remembered_models
+                .get(&Harness::Omp)
+                .cloned())
+            .as_deref(),
+        Some(WORKING_MODEL),
+        "choosing the refused model on the start page changes nothing"
+    );
+    assert_eq!(
+        start_label(&window),
+        "Fake Large",
+        "the start page still starts with a working model"
+    );
+
+    // Searching puts the refused model behind the working one even when it
+    // is the better match, and confirming the search still chooses working.
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    search_models(&mut window, "fake");
+    assert_eq!(
+        listed_models_in_order(&mut window),
+        [WORKING_MODEL, REJECTED_MODEL],
+        "in a search the refused model stands behind the working one"
+    );
+    confirm_picker_choice(&mut window);
+    assert_eq!(
+        window
+            .view
+            .read_with(&window.cx, |this, _| this
+                .remembered_models
+                .get(&Harness::Omp)
+                .cloned())
+            .as_deref(),
+        Some(WORKING_MODEL),
+        "confirming the search chooses the working model"
+    );
+
+    // A search that only finds the refused model confirms nothing, and
+    // Escape still closes the picker.
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    search_models(&mut window, "fake-small");
+    assert_eq!(
+        listed_models_in_order(&mut window),
+        [REJECTED_MODEL],
+        "the search leaves only the refused model's row"
+    );
+    confirm_picker_choice(&mut window);
+    assert_eq!(
+        window
+            .view
+            .read_with(&window.cx, |this, _| this
+                .remembered_models
+                .get(&Harness::Omp)
+                .cloned())
+            .as_deref(),
+        Some(WORKING_MODEL),
+        "confirming a search of only the refused model chooses nothing"
+    );
+    window.press("escape");
+    window.cx.run_until_parked();
+    assert!(
+        window
+            .bounds(&format!("model-choice-{REJECTED_MODEL}"))
+            .is_none(),
+        "Escape closes the picker"
+    );
+
+    // Starting a session from here never starts it on the refused model,
+    // even though that model is still the one remembered from before.
+    let rejected_sets = model_sets(&launcher, REJECTED_MODEL);
+    window.type_text_in_prompt("fix the build");
+    window.press("enter");
+    window.cx.run_until_parked();
+    let second = window.active().expect("the new session is active");
+    assert_eq!(
+        model_sets(&launcher, REJECTED_MODEL),
+        rejected_sets,
+        "the new session is never asked for the refused model"
+    );
+    assert_eq!(
+        omp_session_model(&window, second).as_deref(),
+        Some(WORKING_MODEL),
+        "the new session starts on the working model"
+    );
+}
+
 fn thread_marked(window: &TestWindow, id: ThreadId) -> bool {
     session_thread(window, id).read_with(&window.cx, |_, cx| {
         cx.try_global::<crate::thread::omp::unavailable::RejectedModels>()

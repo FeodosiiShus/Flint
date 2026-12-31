@@ -11,15 +11,15 @@ use ui::{HighlightedLabel, ListItem, ListSubHeader, Tooltip, prelude::*, separat
 
 use super::{
     LOADING_MODELS, MAX_MATCHES, ModelCandidates, ModelEntry, ModelPickerDelegate, ModelsProblem,
-    current_entry, first_selectable, grouped_entries, model_candidates,
+    grouped_entries, model_candidates, ordered_model_entries,
 };
 use crate::thread::{
     OptionChoice,
-    omp::unavailable::{RejectedModels, ordered_choices},
+    omp::unavailable::{RejectedModels, first_selectable_row, selected_row},
 };
 
 impl ModelPickerDelegate {
-    fn choice_at(&self, index: usize) -> Option<&crate::thread::OptionChoice> {
+    pub(super) fn choice_at(&self, index: usize) -> Option<&crate::thread::OptionChoice> {
         match self.entries.get(index) {
             Some(ModelEntry::Choice { index: at, .. }) => self.choices.get(*at),
             _ => None,
@@ -40,10 +40,11 @@ impl ModelPickerDelegate {
         choices: &[OptionChoice],
         rejected: &RejectedModels,
     ) {
-        self.choices = ordered_choices(choices, rejected, &self.current).into();
+        let (entries, ordered) = ordered_model_entries(choices, Some(rejected), &self.current);
+        self.choices = ordered.into();
         self.candidates = ModelCandidates::new(self.choices.clone());
-        self.entries = grouped_entries(&self.choices);
-        self.selected_index = current_entry(&self.entries, &self.choices, &self.current, rejected);
+        self.entries = entries;
+        self.selected_index = selected_row(&self.entries, &self.choices, &self.current, rejected);
     }
 }
 
@@ -115,7 +116,7 @@ impl PickerDelegate for ModelPickerDelegate {
                 .unwrap_or_default();
             self.entries = grouped_entries(&self.choices);
             self.selected_index =
-                current_entry(&self.entries, &self.choices, &self.current, &rejected);
+                selected_row(&self.entries, &self.choices, &self.current, &rejected);
             cx.notify();
             return Task::ready(());
         }
@@ -148,13 +149,13 @@ impl PickerDelegate for ModelPickerDelegate {
                 .update(cx, |picker, cx| {
                     let delegate = &mut picker.delegate;
                     delegate.candidates.built.get_or_init(|| built);
-                    let entries = delegate.matched_entries_for_current(matches);
-                    delegate.entries = entries;
                     let rejected = cx
                         .try_global::<RejectedModels>()
                         .cloned()
                         .unwrap_or_default();
-                    delegate.selected_index = first_selectable(
+                    let entries = delegate.matched_entries_for_current(matches, &rejected);
+                    delegate.entries = entries;
+                    delegate.selected_index = first_selectable_row(
                         &delegate.entries,
                         &delegate.choices,
                         &rejected,
@@ -279,19 +280,14 @@ impl PickerDelegate for ModelPickerDelegate {
             .try_global::<RejectedModels>()
             .cloned()
             .unwrap_or_default();
-        let unavailable_reason = rejected.reason(&choice.value);
         let unavailable = rejected.blocks_choice(&choice.value, &self.current);
         let row_selector = format!("model-choice-{}", choice.value);
         // The detail a refused row shows, with the row's own id first, so a
         // test can name the exact sentence painted for that model; the row
         // selector above keeps `model-choice-` for the model list alone.
         let detail_selector = format!("model-detail-{}", choice.value);
-        let detail = unavailable_reason
-            .as_ref()
-            .map(|reason| {
-                let head = reason.split('—').next().unwrap_or(reason.as_ref());
-                SharedString::from(format!("· not available — {head}"))
-            })
+        let detail = rejected
+            .refusal_detail(&choice.value)
             .or_else(|| choice.description.clone())
             .filter(|description| *description != choice.name)
             .or_else(|| (choice.value != choice.name).then(|| choice.value.clone()));
