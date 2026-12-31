@@ -6,8 +6,8 @@ use language::CharClassifier;
 use ui::prelude::*;
 
 use crate::{
-    CodePadding, MarkdownElementBuilder, MarkdownStyle, ReadingBlockKind, ReadingStyle,
-    RenderedLine, RenderedText,
+    CodePadding, ListStackEntry, MarkdownElementBuilder, MarkdownEvent, MarkdownStyle,
+    ReadingBlockKind, ReadingStyle, RenderedLine, RenderedText, list_marker,
 };
 
 thread_local! {
@@ -16,6 +16,31 @@ thread_local! {
 }
 
 impl MarkdownElementBuilder {
+    pub(crate) fn push_list(
+        &mut self,
+        bullet_index: Option<u64>,
+        events: &[(Range<usize>, MarkdownEvent)],
+    ) {
+        let last_bullet_number =
+            bullet_index.map(|start| list_marker::last_bullet_number(start, events));
+        self.list_stack.push(ListStackEntry {
+            bullet_index,
+            last_bullet_number,
+            item_count: 0,
+            item_block_count: 0,
+            block_quote_box_depth: self.block_quote_box_depth,
+        });
+    }
+
+    /// Whether a list starting now is nested in a list item rather than in
+    /// a quote: a list opened inside a quote belongs to the quote, even
+    /// when the quote itself sits in another list.
+    pub(crate) fn is_nested_list(&self) -> bool {
+        self.list_stack
+            .last()
+            .is_some_and(|entry| self.block_quote_box_depth <= entry.block_quote_box_depth)
+    }
+
     pub(crate) fn reading_gap_before(
         &mut self,
         current: ReadingBlockKind,
@@ -25,7 +50,15 @@ impl MarkdownElementBuilder {
         if self.table.in_cell {
             return None;
         }
-        if let Some(entry) = self.list_stack.last_mut() {
+        // Inside a quote its own rules apply, inside a list its own: the
+        // innermost of the two wins. A list remembers the quote depth when
+        // it starts, so a quote opened inside it is the inner one, while a
+        // list opened inside a quote leaves the quote depth unchanged.
+        let quote_is_innermost = self
+            .list_stack
+            .last()
+            .is_some_and(|entry| self.block_quote_box_depth > entry.block_quote_box_depth);
+        if !quote_is_innermost && let Some(entry) = self.list_stack.last_mut() {
             let is_first_block = entry.item_block_count == 0;
             entry.item_block_count += 1;
             return if is_first_block {

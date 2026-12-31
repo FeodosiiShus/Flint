@@ -11,6 +11,12 @@ pub(super) fn reset_if_automatic(
     window: &mut Window,
     cx: &mut Context<DiffMultibuffer>,
 ) {
+    // A click that asked for a file wins over the automatic reset to the
+    // start: the pending scroll moves the cursor to that file when its
+    // excerpt registers, and resetting would put it at the top instead.
+    if diff.pending_scroll.is_some() {
+        return;
+    }
     let auto_anchor = diff.auto_anchor;
     let anchor = diff.editor.update(cx, |editor, cx| {
         editor.rhs_editor().update(cx, |editor, cx| {
