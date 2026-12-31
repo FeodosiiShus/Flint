@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Prints what the jobs of a run of the workflow "Agent task" say while they run, and each job that
+# starts or ends, until the run has ended. `gh run watch` shows only the names of the steps, and
+# GitHub gives out the log of a job only when it has ended, see script/agent-live.mjs.
+#
+# Usage: script/agent-watch <run id>
+set -euo pipefail
+
+run="repos/{owner}/{repo}/actions/runs/$1"
+folder="$(mktemp -d)"
+trap 'rm -rf "$folder"' EXIT
+touch "${folder}/jobs"
+
+while true; do
+    # Before the rest, so that the last look finds everything.
+    status="$(gh api "$run" --jq .status || true)"
+    if gh api "${run}/jobs?per_page=100" --jq \
+        '.jobs[] | select(.status != "queued" and .conclusion != "skipped") | "=== \(.name): \(.conclusion // .status)"' > "${folder}/new-jobs"; then
+        grep -vxFf "${folder}/jobs" "${folder}/new-jobs" || true
+        cat "${folder}/new-jobs" >> "${folder}/jobs"
+    fi
+    while read -r id name; do
+        if [ -e "${folder}/${id}" ]; then continue; fi
+        # It may just have been replaced by a newer one.
+        gh api "repos/{owner}/{repo}/actions/artifacts/${id}/zip" > "${folder}/zip" 2> /dev/null || continue
+        unzip -p "${folder}/zip" live.log > "${folder}/log" || continue
+        touch "${folder}/${id}" "${folder}/${name}"
+        tail -c "+$(($(wc -c < "${folder}/${name}") + 1))" "${folder}/log" | sed "s/^/${name#live-} /"
+        mv "${folder}/log" "${folder}/${name}"
+    done < <(gh api "${run}/artifacts?per_page=100" --jq '.artifacts[] | select(.name | startswith("live-")) | "\(.id) \(.name)"' || true)
+    if [ "$status" = "completed" ]; then exit; fi
+    sleep "${WATCH_SECONDS:-10}"
+done

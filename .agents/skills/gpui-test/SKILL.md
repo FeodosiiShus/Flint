@@ -89,7 +89,7 @@ Copy from an existing test:
 | Shipped keymaps             | `bind_shipped_jetbrains_keymaps` in `crates/search_everywhere/src/search_everywhere_tests.rs`                                     |
 | Pane actions in the app     | `test_pane_actions` in `crates/zed/src/zed.rs`                                                                                    |
 
-A new test has to fail once without the code it is for: see step 1 of the `ship-change` skill.
+A new test has to fail once without the code it is for.
 
 ## Before you finish
 

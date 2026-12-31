@@ -13,7 +13,10 @@ FAKE_CLAUDE = """#!/usr/bin/env bash
 set -eu
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    -p) prompt="$(cat)" ;;
+    -p) IFS= read -r line; prompt="$(jq --raw-output .message.content <<< "$line")" ;;
+    --append-system-prompt-file) rules="$2"; shift ;;
+    --settings) settings="$2"; shift ;;
+    --input-format) input="$2"; shift ;;
     --model) model="$2"; shift ;;
     --effort) effort="$2"; shift ;;
     --session-id) session="new"; echo "$2" > "$FAKE_SESSION-$2"; shift ;;
@@ -27,11 +30,12 @@ done
 stage="$(sed -n 's/^Stage: //p' <<< "$prompt" | head -n 1)"
 echo "$stage" >> "$FAKE_STAGES"
 echo "$prompt" > "$FAKE_STAGES.prompt"
+cp "$rules" "$FAKE_STAGES.rules-$stage"
 echo "$model" >> "$FAKE_MODELS"
 echo "$stage=$effort" >> "$FAKE_EFFORTS"
 echo "$stage=$session" >> "$FAKE_SESSION"
 # Real Claude Code shows its steps, uses its tools and reaches its model only with all of these.
-if [ "${output:-} ${verbose:-} ${unattended:-}" != "stream-json yes yes" ] ||
+if [ "${input:-} ${output:-} ${verbose:-} ${unattended:-}" != "stream-json stream-json yes yes" ] || ! jq --exit-status .claudeMdExcludes <<< "$settings" > /dev/null ||
   [ "${ANTHROPIC_AUTH_TOKEN:-}" != "the key" ] || [ -z "${ANTHROPIC_BASE_URL:-}" ]; then
   echo "Claude Code can't work with this call" >&2
   exit 1
@@ -45,6 +49,10 @@ if [ "$stage" = "${FAKE_FAILING_STAGE:-}" ]; then
   if [ "$(grep -c "^$stage$" "$FAKE_STAGES")" -le "$FAKE_FAILURES" ]; then exit 1; fi
 fi
 if [ "$stage" = "${FAKE_HANGING_STAGE:-}" ]; then sleep 300; fi
+if [ "$stage" = "${FAKE_LISTENING_STAGE:-}" ]; then
+  IFS= read -r line
+  jq --raw-output .message.content <<< "$line" > "$FAKE_STAGES.message"
+fi
 case "$stage" in
   write)
     # The early build is stopped when the task ends, which is much sooner here.
@@ -86,7 +94,7 @@ if [ -n "${FAKE_LINTER_FINDS:-}" ]; then echo "the finding"; exit 1; fi
 
 
 class AgentTaskTest(unittest.TestCase):
-    def run_task(self, written="broken", review="PASS", task="# Fix the code.\nMore about it.", logs=None, **settings):
+    def run_task(self, written="broken", review="PASS", task="# Fix the code.\nMore about it.", logs=None, message=None, **settings):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -103,12 +111,24 @@ class AgentTaskTest(unittest.TestCase):
         for name, log in (logs or {}).items():
             (work / "checks").mkdir(exist_ok=True)
             (work / "checks" / f"{name}.log").write_text(log)
+        if message:
+            (work / "inbox").mkdir()
+            (work / "inbox/1").write_text(message)
         (repository / "code").write_text("before\n")
+        (repository / "AGENTS.md").write_text(
+            "# Workflow\nhow to publish\n# Limits for code\nno panics\n# Commands\nrun Clippy\n"
+        )
+        skill = repository / ".agents/skills/gpui-test"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: gpui-test\n---\nhow to test\n")
         # As the workflow writes it for an issue, after an empty line for a task without one.
         (root / "task.md").write_text(f"\n{task}\nthe failed check\n")
         for crate in ("agents_window", "editor", "git_ui"):
             (repository / "crates" / crate).mkdir(parents=True)
             (repository / "crates" / crate / "Cargo.toml").write_text("")
+            (repository / "crates" / crate / "AGENTS.md").write_text(f"about {crate}\n")
+            (repository / "crates" / crate / f"{crate}.rs").write_text("a line\n")
+        (repository / "crates/AGENTS.md").write_text("about Rust\n")
         (repository / "script").mkdir()
         (repository / "script/local-ci-tests").write_text('#!/usr/bin/env bash\necho "$*" >> "$FAKE_BUILT"\n'
             # As a compiler: it stops at code that is broken.
@@ -151,6 +171,9 @@ class AgentTaskTest(unittest.TestCase):
         )
         stages = (root / "stages").read_text().split()
         self.prompt = (root / "stages.prompt").read_text()
+        self.rules = {path.name.partition("-")[2]: path.read_text() for path in root.glob("stages.rules-*")}
+        received = root / "stages.message"
+        self.received = received.read_text() if received.exists() else ""
         models = (root / "models").read_text().split()
         self.assertEqual(models, ["test/model"] * len(stages), result.stderr)
         efforts = root / "efforts"
@@ -224,6 +247,23 @@ class AgentTaskTest(unittest.TestCase):
     def test_a_prompt_can_be_longer_than_an_argument(self):
         result, stages, _ = self.run_task(task="# Fix the code.\n" + "a long log\n" * 20_000)
         self.assertEqual(stages, ["write", "review"], result.stderr)
+
+    def test_a_session_starts_with_the_rules_it_needs_and_no_others(self):
+        result, _, _ = self.run_task(task="Fix it\nin crates/editor/src/editor.rs")
+        for stage, wanted in (
+            ("write", ["no panics", "about Rust", "how to test", "about editor", "1 editor.rs"]),
+            ("review", ["no panics", "about Rust"]),
+        ):
+            with self.subTest(stage):
+                for text in wanted:
+                    self.assertIn(text, self.rules[stage], result.stderr)
+                for text in ("how to publish", "run Clippy", "name: gpui-test", "about git_ui"):
+                    self.assertNotIn(text, self.rules[stage])
+
+    def test_a_message_reaches_the_session_that_writes(self):
+        message = "Прочти 🙂 this\nfirst"
+        result, _, _ = self.run_task(message=message, FAKE_LISTENING_STAGE="write")
+        self.assertEqual(self.received, f"{message}\n", result.stderr)
 
     def test_the_review_sees_new_files(self):
         result, _, _ = self.run_task()
