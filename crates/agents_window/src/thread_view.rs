@@ -10,10 +10,8 @@ use std::{cell::Cell, path::PathBuf, rc::Rc};
 use agent_client_protocol_schema::v1::PermissionOptionKind;
 use editor::Editor;
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, Context, DismissEvent, Element, ElementId, Entity,
-    FocusHandle, Focusable, GlobalElementId, InspectorElementId, IntoElement, KeyDownEvent,
-    LayoutId, Pixels, SharedString, Style, StyleRefinement, Subscription, Task, WeakEntity, Window,
-    actions, point, px, relative, size,
+    AnyElement, App, Context, DismissEvent, Entity, FocusHandle, Focusable, IntoElement,
+    KeyDownEvent, Pixels, SharedString, Subscription, Task, Window, actions, px,
 };
 use settings::{Settings as _, SettingsStore};
 use theme_settings::ThemeSettings;
@@ -35,7 +33,7 @@ mod child_session_view;
 mod code_blocks;
 pub(crate) mod composer;
 mod conversation;
-use conversation::{Conversation, ConversationLayout, MeasuredFor};
+use conversation::{Conversation, ConversationLayout};
 mod elicitation_card;
 pub(crate) use elicitation_card::attachments::delete_answer_pictures;
 mod file_cards;

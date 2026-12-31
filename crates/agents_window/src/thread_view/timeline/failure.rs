@@ -1,6 +1,6 @@
 //! Why the agent failed, with a way to start it again and to copy the message for a bug report.
 
-use gpui::{AnyElement, App, ClipboardItem, SharedString, Window};
+use gpui::{AnyElement, App, ClipboardItem, SharedString};
 use ui::{GLASS_RADIUS_LARGE, prelude::*};
 
 use crate::RetrySession;

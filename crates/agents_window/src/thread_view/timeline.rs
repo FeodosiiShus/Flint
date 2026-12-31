@@ -18,17 +18,13 @@ use std::{
 
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::{
-    Anchor, AnyElement, App, Bounds, ClipboardItem, Context, ElementId, Entity, EntityId,
-    EventEmitter, FocusHandle, FollowMode, HighlightStyle, Hsla, ListAlignment, ListOffset,
-    ListState, Pixels, Point, SharedString, StyledText, Subscription, Task, WeakEntity, Window,
-    anchored, deferred, list, point, px, relative,
+    AnyElement, App, Bounds, Context, ElementId, Entity, EntityId, EventEmitter, FocusHandle,
+    FollowMode, HighlightStyle, Hsla, ListAlignment, ListOffset, ListState, Pixels, Point,
+    SharedString, StyledText, Subscription, Task, WeakEntity, Window, list, point, px, relative,
 };
 use markdown::{Markdown, MarkdownStyle};
 use theme::ActiveTheme as _;
-use ui::{
-    GLASS_RADIUS_LARGE, GLASS_RADIUS_XSMALL, ScrollableHandle, WithScrollbar as _, prelude::*,
-    right_click_menu,
-};
+use ui::{GLASS_RADIUS_XSMALL, ScrollableHandle, WithScrollbar as _, prelude::*, right_click_menu};
 use util::paths::PathWithPosition;
 
 use super::{
@@ -40,7 +36,6 @@ use super::{
     file_cards,
     format::format_duration,
     links::{LinkMenu, NamedFiles},
-    named,
     permission_prompts::{PermissionPrompts, is_in_transcript},
     pictures::render_pictures,
     pulse::Pulses,
@@ -49,7 +44,7 @@ use super::{
     turn::prompt_before,
 };
 use crate::{
-    RetrySession, design,
+    design,
     harness::Harness,
     shell_environment,
     text_style::{AgentText, StyledAgentText as _, markdown_style},
@@ -64,9 +59,8 @@ mod attached;
 mod chevron;
 mod failure;
 use failure::{FailureKind, render_failure};
-mod prompt_rail;
-use prompt_rail::PromptMark;
 mod notices;
+mod prompt_rail;
 mod report;
 mod reveal;
 mod searchable;
@@ -255,8 +249,8 @@ pub(crate) struct Timeline {
     shown_retry: Option<SharedString>,
     starting_since: Option<Instant>,
     _starting_timer: Task<()>,
-    /// The rail's marks, where the keyboard is, and its preview.
-    rail_marks: Vec<PromptMark>,
+    /// The entry row of each of the user's messages, in order.
+    rail_rows: Vec<usize>,
     /// Which of the marks stand on the rail, by their index among the user's messages.
     rail_shown: Vec<usize>,
     /// The mark in sight.
@@ -297,7 +291,7 @@ impl Timeline {
     ) -> Self {
         // Entries nobody was told of yet are counted here, and must not be heard of again.
         thread.update(cx, |thread, cx| thread.publish(cx));
-        let list = ListState::new(0, ListAlignment::Top, px(TIMELINE_OVERDRAW)).measure_all();
+        let list = ListState::new(0, ListAlignment::Top, px(TIMELINE_OVERDRAW));
         let named_files = cx.new(|_| NamedFiles::default());
         let existing_waited_tools = waited_tools(thread.read(cx));
         let subscriptions = vec![
@@ -385,7 +379,7 @@ impl Timeline {
             shown_retry: None,
             starting_since,
             _starting_timer: Task::ready(()),
-            rail_marks: Vec::new(),
+            rail_rows: Vec::new(),
             rail_shown: Vec::new(),
             rail_active: None,
             rail_hovered: None,
@@ -548,7 +542,6 @@ impl Timeline {
     /// Changes the rows as the thread's entries changed, and only those: a session can have
     /// thousands, and streams many chunks a second into the last one.
     fn follow_thread(&mut self, event: &ThreadEvent, cx: &mut Context<Self>) {
-        cx.notify();
         match event {
             ThreadEvent::NewEntry(_) => {
                 let row = self.keys.len();
@@ -2020,8 +2013,6 @@ impl ScrollableHandle for TimelineScroll {
         self.list.scrollbar_drag_ended();
     }
 }
-
-use failure::retry_button;
 
 /// The short note at the end of a tool call's line, such as how long a command took.
 pub(super) fn tool_detail(detail: SharedString) -> AnyElement {

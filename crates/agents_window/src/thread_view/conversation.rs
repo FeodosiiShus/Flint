@@ -9,7 +9,7 @@ use gpui::{
     InspectorElementId, IntoElement, LayoutId, Pixels, Style, StyleRefinement, WeakEntity, Window,
     point, px, relative, size,
 };
-use settings::{Settings as _, SettingsStore as _};
+use settings::Settings as _;
 use theme_settings::ThemeSettings;
 use ui::prelude::*;
 

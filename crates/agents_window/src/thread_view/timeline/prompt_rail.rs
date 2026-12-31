@@ -35,30 +35,35 @@ pub(super) const PREVIEW_MAX_WIDTH: Pixels = gpui::px(280.);
 /// The timeline has to be at least this wide for the rail to stand beside the text.
 pub(super) const RAIL_MIN_WIDTH: Pixels = gpui::px(840.);
 
-/// One of the user's messages: where it stands in the entries and what its preview says.
+/// What the preview of one of the user's messages says.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct PromptMark {
-    /// The index of the message among the user's messages.
-    pub(super) index: usize,
-    /// The entry row the message stands at.
-    pub(super) row: usize,
+pub(super) struct PromptPreview {
     /// What the message shows: its first line as shown, or `Image` for only pictures.
-    pub(super) user: SharedString,
+    user: SharedString,
     /// The first line of the answer that follows, when there is one.
-    pub(super) answer: Option<SharedString>,
+    answer: Option<SharedString>,
 }
 
-/// Which marks to show: an even selection, always with the first and the last one and
-/// the one in sight, never more than `visible` of them.
-pub(super) fn shown_marks(total: usize, visible: usize, active: Option<usize>) -> Vec<usize> {
+/// Which marks to show: an even selection of at most `visible` marks, with the first
+/// and the last one, the one in sight and the one the keyboard is on as far as they
+/// fit. The focused mark comes first, so a small `visible` cannot squeeze it out —
+/// at the cost of the last mark when only one or two fit. A focused index past the
+/// last message can only be a leftover of removed entries, so it is dropped.
+pub(super) fn shown_marks(
+    total: usize,
+    visible: usize,
+    active: Option<usize>,
+    focused: Option<usize>,
+) -> Vec<usize> {
     if total == 0 || visible == 0 {
         return Vec::new();
     }
     if visible >= total {
         return (0..total).collect();
     }
+    let focused = focused.filter(|&index| index < total);
     let mut picked: Vec<usize> = Vec::with_capacity(visible);
-    for value in [Some(0), total.checked_sub(1), active]
+    for value in [focused, Some(0), total.checked_sub(1), active]
         .into_iter()
         .flatten()
     {
@@ -104,12 +109,55 @@ pub(super) fn fit_count(height: Pixels, cx: &App) -> usize {
     ((height / step).floor() as usize).max(1)
 }
 
-/// The marks of a conversation: one per message of the user, with what its preview shows.
-pub(super) fn prompt_marks(thread: &AgentThread) -> Vec<PromptMark> {
+/// The entry rows of the user's messages, in order. Building the preview text is
+/// left to `prompt_preview`, for the one mark that shows it.
+pub(super) fn prompt_rows(thread: &AgentThread) -> Vec<usize> {
+    thread
+        .shown_entries()
+        .iter()
+        .enumerate()
+        .filter_map(|(row, entry)| match entry {
+            ThreadEntry::User { .. } => Some(row),
+            ThreadEntry::Assistant { .. }
+            | ThreadEntry::Thought { .. }
+            | ThreadEntry::Tool(_)
+            | ThreadEntry::Notice { .. }
+            | ThreadEntry::TurnEnd(_)
+            | ThreadEntry::Subagent(_) => None,
+        })
+        .collect()
+}
+
+/// What the preview of the user message at `row` says: that message, and the first
+/// answer before the next user message. Only this segment is read, not the whole
+/// conversation, so rendering a mark stays cheap however long it is.
+pub(super) fn prompt_preview(thread: &AgentThread, row: usize) -> Option<PromptPreview> {
     let entries = thread.shown_entries();
-    // One entry per row: the first line of an assistant entry's text, and whether
-    // the row is a user message at all.
-    let answers: Vec<EntryKind<'_>> = entries
+    let user_entry = entries.get(row)?;
+    let ThreadEntry::User { text } = user_entry else {
+        return None;
+    };
+    let image_count = thread.shown_images(row).map_or(0, |images| images.len());
+    let shown = shown_text(text.as_ref(), image_count);
+    let user: SharedString = line_of(&shown).unwrap_or_else(|| "Image".into());
+    let segment_end = entries
+        .iter()
+        .enumerate()
+        .skip(row + 1)
+        .find_map(|(index, entry)| match entry {
+            ThreadEntry::User { .. } => Some(index),
+            ThreadEntry::Assistant { .. }
+            | ThreadEntry::Thought { .. }
+            | ThreadEntry::Tool(_)
+            | ThreadEntry::Notice { .. }
+            | ThreadEntry::TurnEnd(_)
+            | ThreadEntry::Subagent(_) => None,
+        })
+        .unwrap_or(entries.len());
+    // One entry per row of the segment: the first line of an assistant entry's
+    // text, and whether the row is a user message at all.
+    let kinds: Vec<EntryKind<'_>> = entries
+        .get(row..segment_end)?
         .iter()
         .map(|entry| match entry {
             ThreadEntry::Assistant { text, .. } => EntryKind::Answer(text.as_str()),
@@ -121,24 +169,10 @@ pub(super) fn prompt_marks(thread: &AgentThread) -> Vec<PromptMark> {
             | ThreadEntry::Subagent(_) => EntryKind::Other,
         })
         .collect();
-    let mut marks: Vec<PromptMark> = Vec::new();
-    for (row, entry) in entries.iter().enumerate() {
-        let ThreadEntry::User { text } = entry else {
-            continue;
-        };
-        let image_count = thread.shown_images(row).map_or(0, |images| images.len());
-        let shown = shown_text(text.as_ref(), image_count);
-        let user: SharedString = line_of(&shown).unwrap_or_else(|| "Image".into());
-        let answer = answer_of(&answers, row);
-        let index = marks.len();
-        marks.push(PromptMark {
-            index,
-            row,
-            user,
-            answer,
-        });
-    }
-    marks
+    Some(PromptPreview {
+        user,
+        answer: answer_of(&kinds, 0),
+    })
 }
 
 /// What follows the user message at `row`, among `kinds` being one entry per row:
@@ -195,9 +229,9 @@ fn line_of(text: &str) -> Option<SharedString> {
 }
 
 /// The preview of one mark, in the look other popovers of the Agents window have.
-pub(super) fn render_preview(mark: &PromptMark, cx: &App) -> AnyElement {
-    let user = mark.user.clone();
-    let answer = mark.answer.clone();
+pub(super) fn render_preview(preview: &PromptPreview, cx: &App) -> AnyElement {
+    let user = preview.user.clone();
+    let answer = preview.answer.clone();
     v_flex()
         .debug_selector(|| "prompt-rail-preview".into())
         .w_full()
@@ -210,7 +244,7 @@ pub(super) fn render_preview(mark: &PromptMark, cx: &App) -> AnyElement {
             div()
                 .debug_selector(move || format!("prompt-rail-preview-user: {user}"))
                 .child(
-                    Label::new(mark.user.clone())
+                    Label::new(preview.user.clone())
                         .size(LabelSize::Small)
                         .color(Color::Custom(ui::strong_text(cx)))
                         .truncate(),
@@ -244,9 +278,8 @@ impl Timeline {
     /// subagent clears a mark the keyboard had (`close_subagent`).
     pub(super) fn refresh_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let viewport = self.list.viewport_bounds();
-        self.rail_marks = prompt_marks(self.thread.read(cx));
-        let total = self.rail_marks.len();
-        let rows: Vec<usize> = self.rail_marks.iter().map(|mark| mark.row).collect();
+        self.rail_rows = prompt_rows(self.thread.read(cx));
+        let total = self.rail_rows.len();
         let top = self.list.logical_scroll_top();
         let at_end = self.list.is_following_tail()
             || self.list.max_offset_for_scrollbar().y <= px(0.)
@@ -254,29 +287,20 @@ impl Timeline {
         self.rail_active = if at_end && total > 0 {
             Some(total - 1)
         } else {
-            active_prompt(&rows, top.item_ix)
+            active_prompt(&self.rail_rows, top.item_ix)
         };
-        // Whether the conversation is taller than what is in sight. The
-        // last row's bounds, or their absence below the screen, say it.
-        // While following the tail the last row sits at the visible bottom
-        // either way, so the first row says it instead: it sits at the top
-        // only when nothing is scrolled away. Following the tail also
-        // leaves the logical scroll top in the leading overdraw far above
-        // the screen, which `bounds_for_item` walks down from, so the
-        // first row's bounds are the scroll top's own.
+        // Taller than the view when something is scrolled away above, or the
+        // last row is not laid out yet, or it ends below the visible bottom.
+        // Bounds of rows beyond the overdraw do not exist, and measuring every
+        // row would lay them out just to learn this.
         let visible_bottom = viewport.bottom() - self.bottom_inset.get();
-        let overflows = if self.list.is_following_tail() {
-            let first_visible = top.item_ix;
-            if first_visible == 0 && top.offset_in_item <= px(0.) {
-                false
-            } else {
-                self.list.bounds_for_item(first_visible).is_some()
-            }
-        } else {
-            self.list
-                .bounds_for_item(self.list.item_count().saturating_sub(1))
-                .is_none_or(|bounds| bounds.bottom() > visible_bottom + px(1.))
-        };
+        let last_row = self.list.item_count().saturating_sub(1);
+        let overflows = top.item_ix > 0
+            || top.offset_in_item > px(0.)
+            || match self.list.bounds_for_item(last_row) {
+                None => true,
+                Some(bounds) => bounds.bottom() > visible_bottom + px(1.),
+            };
         let wide = rail_fits(viewport.size.width);
         if total < 2 || !overflows || !wide {
             // The rail goes away, and with it the element that has the
@@ -287,16 +311,19 @@ impl Timeline {
             self.rail_shown.clear();
             return;
         }
+        // Entries can be removed while a mark has the keyboard; a focused index
+        // past the last message is a mark that no longer exists, so the keys go
+        // back just as they do when the rail itself goes away.
+        if let Some(focused) = self.rail_focused
+            && focused >= total
+        {
+            self.rail_leave_keyboard(window, cx);
+        }
         let visible = fit_count(
             (viewport.size.height - self.bottom_inset.get()).max(px(0.)),
             cx,
         );
-        self.rail_shown = shown_marks(total, visible, self.rail_active);
-        if let Some(focused) = self.rail_focused
-            && !self.rail_shown.contains(&focused)
-        {
-            self.rail_focused = None;
-        }
+        self.rail_shown = shown_marks(total, visible, self.rail_active, self.rail_focused);
         if let Some(hovered) = self.rail_hovered
             && !self.rail_shown.contains(&hovered)
         {
@@ -307,28 +334,25 @@ impl Timeline {
         }
     }
 
-    fn rail_mark(&self, index: usize) -> Option<&PromptMark> {
-        self.rail_marks.iter().find(|mark| mark.index == index)
+    /// The row of the mark at `index` among the user's messages.
+    fn rail_row(&self, index: usize) -> Option<usize> {
+        self.rail_rows.get(index).copied()
     }
 
-    fn rail_preview_mark(&self) -> Option<&PromptMark> {
-        if let Some(index) = self.rail_focused {
-            return self.rail_mark(index);
-        }
-        if self.rail_preview_due {
-            let index = self.rail_hovered?;
-            return self.rail_mark(index);
-        }
-        None
-    }
-
+    /// The mark whose preview shows. A hovered mark the pointer has rested on wins
+    /// over the focused one, while the keyboard rests on the same mark as the
+    /// hover (`rail_step`, `rail_take_keyboard`), so its preview still shows.
     fn rail_preview_index(&self) -> Option<usize> {
-        self.rail_preview_mark().map(|mark| mark.index)
+        if self.rail_preview_due {
+            if let Some(index) = self.rail_hovered {
+                return Some(index);
+            }
+        }
+        self.rail_focused
     }
 
     fn rail_jump(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(mark) = self.rail_mark(index) {
-            let row = mark.row;
+        if let Some(row) = self.rail_row(index) {
             self.scroll_to_row(row, cx);
         }
     }
@@ -453,40 +477,11 @@ impl Timeline {
         }
     }
 
-    /// The rail with one mark for each of the user's messages, at the right edge of the
-    /// conversation, left of the scrollbar, and its preview beside it.
-    pub(super) fn render_prompt_rail(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.rail_shown.is_empty() {
-            return None;
-        }
-        let viewport = self.list.viewport_bounds();
-        if viewport.size.width <= px(0.) || viewport.size.height <= px(0.) {
-            return None;
-        }
-        let rail_x = viewport.right() - SCROLLBAR_WIDTH - RAIL_WIDTH;
-        let rail_height = (viewport.size.height - self.bottom_inset.get()).max(px(0.));
-        let mark_height = AgentText::Message.row_height(cx);
-        let step = mark_height + MARK_GAP;
-        let total_height = step * (self.rail_shown.len() as f32) - MARK_GAP;
-        let top_pad = ((rail_height - total_height) / 2.).max(px(0.));
+    /// One element per shown mark, coloured by whether it is in sight, under the
+    /// pointer, or on the keyboard.
+    fn render_prompt_marks(&self, mark_height: Pixels, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let colors = cx.theme().colors();
         let strong = ui::strong_text(cx);
-        let muted = colors.text_muted;
-        self.rail_mark_bounds = self
-            .rail_shown
-            .iter()
-            .enumerate()
-            .map(|(at, &index)| {
-                let top = viewport.top() + top_pad + step * (at as f32);
-                (
-                    index,
-                    Bounds::from_corners(
-                        point(rail_x, top),
-                        point(rail_x + RAIL_WIDTH, top + mark_height),
-                    ),
-                )
-            })
-            .collect::<HashMap<_, _>>();
         let mut marks: Vec<AnyElement> = Vec::with_capacity(self.rail_shown.len());
         for &index in &self.rail_shown {
             let is_active = self.rail_active == Some(index);
@@ -495,7 +490,7 @@ impl Timeline {
             let line_color = if is_active || is_focused {
                 strong
             } else if is_hovered {
-                muted
+                colors.text_muted
             } else {
                 colors.border_variant
             };
@@ -543,38 +538,79 @@ impl Timeline {
                 .into_any_element();
             marks.push(mark);
         }
-        let preview = match (
-            self.rail_preview_mark(),
-            self.rail_preview_index()
-                .and_then(|i| self.rail_shown.iter().position(|&shown| shown == i)),
-        ) {
-            (Some(mark), Some(at)) => {
-                let element = render_preview(mark, cx);
-                let center_y = viewport.top() + top_pad + step * (at as f32) + mark_height / 2.;
+        marks
+    }
+
+    /// The rail with one mark for each of the user's messages, at the right edge of the
+    /// conversation, left of the scrollbar, and its preview beside it.
+    pub(super) fn render_prompt_rail(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.rail_shown.is_empty() {
+            return None;
+        }
+        let viewport = self.list.viewport_bounds();
+        if viewport.size.width <= px(0.) || viewport.size.height <= px(0.) {
+            return None;
+        }
+        let rail_x = viewport.right() - SCROLLBAR_WIDTH - RAIL_WIDTH;
+        let rail_height = (viewport.size.height - self.bottom_inset.get()).max(px(0.));
+        let mark_height = AgentText::Message.row_height(cx);
+        let step = mark_height + MARK_GAP;
+        let total_height = step * (self.rail_shown.len() as f32) - MARK_GAP;
+        let top_pad = ((rail_height - total_height) / 2.).max(px(0.));
+        self.rail_mark_bounds = self
+            .rail_shown
+            .iter()
+            .enumerate()
+            .map(|(at, &index)| {
+                let top = viewport.top() + top_pad + step * (at as f32);
+                (
+                    index,
+                    Bounds::from_corners(
+                        point(rail_x, top),
+                        point(rail_x + RAIL_WIDTH, top + mark_height),
+                    ),
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        let marks = self.render_prompt_marks(mark_height, cx);
+        // Built only for the mark that shows it, not for every message. Placed in
+        // coordinates relative to the timeline, which the rail stands inside.
+        let preview = self
+            .rail_preview_index()
+            .and_then(|index| {
+                self.rail_shown
+                    .iter()
+                    .position(|&shown| shown == index)
+                    .map(|at| (index, at))
+            })
+            .and_then(|(index, at)| {
+                self.rail_row(index)
+                    .and_then(|row| prompt_preview(self.thread.read(cx), row))
+                    .map(|preview| (preview, at))
+            })
+            .map(|(preview, at)| {
+                let element = render_preview(&preview, cx);
+                let center_y = top_pad + step * (at as f32) + mark_height / 2.;
                 let label_height = AgentText::Caption.row_height(cx);
                 let top = preview_top(
                     label_height,
-                    mark.answer.is_some(),
+                    preview.answer.is_some(),
                     center_y,
-                    viewport.top(),
-                    viewport.bottom() - self.bottom_inset.get(),
+                    px(0.),
+                    viewport.size.height - self.bottom_inset.get(),
                 );
-                Some(
-                    div()
-                        .absolute()
-                        .left(rail_x - PREVIEW_GAP - PREVIEW_MAX_WIDTH)
-                        .top(top)
-                        .child(element)
-                        .into_any_element(),
-                )
-            }
-            _ => None,
-        };
+                div()
+                    .absolute()
+                    .right(SCROLLBAR_WIDTH + RAIL_WIDTH + PREVIEW_GAP)
+                    .top(top)
+                    .child(element)
+                    .into_any_element()
+            });
         let rail = div()
             .debug_selector(|| "prompt-rail".into())
             .absolute()
-            .left(rail_x)
-            .top(viewport.top() + top_pad)
+            .right(SCROLLBAR_WIDTH)
+            .top(top_pad)
             .w(RAIL_WIDTH)
             .flex()
             .flex_col()
@@ -617,24 +653,34 @@ mod tests {
 
     #[test]
     fn shown_marks_keeps_first_last_and_active() {
-        let cases: &[(usize, usize, Option<usize>, &[usize])] = &[
-            (0, 5, None, &[]),
-            (3, 0, Some(0), &[]),
-            (5, 5, Some(4), &[0, 1, 2, 3, 4]),
-            (5, 9, Some(0), &[0, 1, 2, 3, 4]),
-            (200, 3, Some(199), &[0, 99, 199]),
-            (200, 3, Some(57), &[0, 57, 199]),
-            (200, 4, Some(57), &[0, 57, 128, 199]),
-            (10, 4, Some(5), &[0, 2, 5, 9]),
-            (10, 1, Some(3), &[0]),
-            (10, 2, Some(3), &[0, 9]),
+        let cases: &[(usize, usize, Option<usize>, Option<usize>, &[usize])] = &[
+            (0, 5, None, None, &[]),
+            (3, 0, Some(0), None, &[]),
+            (5, 5, Some(4), None, &[0, 1, 2, 3, 4]),
+            (5, 9, Some(0), None, &[0, 1, 2, 3, 4]),
+            (200, 3, Some(199), None, &[0, 99, 199]),
+            (200, 3, Some(57), None, &[0, 57, 199]),
+            (200, 4, Some(57), None, &[0, 57, 128, 199]),
+            (10, 4, Some(5), None, &[0, 2, 5, 9]),
+            (10, 1, Some(3), None, &[0]),
+            (10, 2, Some(3), None, &[0, 9]),
+            // A focused mark is picked first, so it is kept however few fit.
+            (10, 1, Some(3), Some(7), &[7]),
+            (10, 2, Some(3), Some(7), &[0, 7]),
+            (10, 3, Some(3), Some(7), &[0, 7, 9]),
+            (10, 2, Some(0), Some(9), &[0, 9]),
+            (10, 3, Some(5), Some(5), &[0, 5, 9]),
+            // A focused index past the last message is a leftover of removed
+            // entries: only real marks are shown.
+            (3, 2, Some(0), Some(5), &[0, 2]),
+            (10, 3, Some(3), Some(99), &[0, 3, 9]),
         ];
-        for &(total, visible, active, expected) in cases {
-            let shown = shown_marks(total, visible, active);
+        for &(total, visible, active, focused, expected) in cases {
+            let shown = shown_marks(total, visible, active, focused);
             assert_eq!(
                 shown.as_slice(),
                 expected,
-                "total {total}, visible {visible}, active {active:?}"
+                "total {total}, visible {visible}, active {active:?}, focused {focused:?}"
             );
             assert!(shown.len() <= visible, "no more than fit: {shown:?}");
             assert!(
@@ -642,11 +688,23 @@ mod tests {
                 "increasing: {shown:?}"
             );
             if total > 0 && visible > 0 {
-                assert_eq!(shown.first(), Some(&0), "first is always there");
-                if visible >= 2 && total > 1 {
-                    assert_eq!(shown.last(), Some(&(total - 1)), "last is there");
+                if focused.is_none() {
+                    assert_eq!(shown.first(), Some(&0), "first is always there");
+                    if visible >= 2 && total > 1 {
+                        assert_eq!(shown.last(), Some(&(total - 1)), "last is there");
+                    }
                 }
-                if visible >= 3 {
+                if let Some(focused) = focused.filter(|&index| index < total) {
+                    assert!(
+                        shown.contains(&focused),
+                        "focused {focused} shown in {shown:?}"
+                    );
+                }
+                assert!(
+                    shown.iter().all(|&mark| mark < total),
+                    "only real marks are shown: {shown:?}"
+                );
+                if visible >= 3 && focused.is_none() {
                     if let Some(active) = active {
                         assert!(
                             shown.contains(&active),

@@ -19,6 +19,7 @@ use super::{
     scroll_top,
 };
 use crate::harness::Harness;
+use crate::sidebar::tests::TestWindow;
 use crate::thread::ThreadStatus;
 
 fn long_conversation(cx: &mut VisualTestContext, count: usize) -> Vec<crate::thread::ThreadEntry> {
@@ -634,5 +635,202 @@ async fn opening_and_closing_a_subagent_gives_the_keyboard_back_to_the_message_f
         composer_text(&view, cx),
         "hello",
         "typing lands in the message field"
+    );
+}
+
+#[gpui::test]
+async fn the_rail_stays_inside_the_timeline_with_the_sidebar_shown(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    window
+        .cx
+        .simulate_resize(gpui::size(gpui::px(1900.), gpui::px(900.)));
+    window.draw();
+    // The sidebar must really be there: without it the offset the rail once
+    // took from the window's edge could not happen.
+    if window.bounds("show-agents-sidebar").is_some() {
+        window.click("show-agents-sidebar");
+    }
+    window.draw();
+    assert!(
+        window.bounds("agents-window-sidebar").is_some(),
+        "the sidebar is shown"
+    );
+
+    // The opening prompt is the first user entry, so mark 0 is row 0.
+    window.add("/code/app", "one");
+    let view = window.view.read_with(&window.cx, |this, _| {
+        this.active_session()
+            .expect("the session is active")
+            .view
+            .clone()
+    });
+    let thread = window.view.read_with(&window.cx, |this, _| {
+        this.active_session()
+            .expect("the session is active")
+            .thread
+            .clone()
+    });
+    let entries = long_conversation(&mut window.cx, 5);
+    thread.update(&mut window.cx, |thread, cx| {
+        thread.entries.extend(entries);
+        cx.notify();
+    });
+    window.cx.run_until_parked();
+    draw(&mut window.cx);
+    draw(&mut window.cx);
+    draw(&mut window.cx);
+
+    let sidebar = window
+        .bounds("agents-window-sidebar")
+        .expect("the sidebar is drawn");
+    let timeline = window
+        .bounds("thread-timeline")
+        .expect("the conversation is drawn");
+    let scrollbar = window
+        .bounds("thread-scrollbar")
+        .expect("the scrollbar is drawn");
+    assert!(
+        sidebar.right() <= timeline.left(),
+        "the sidebar {sidebar:?} is left of the timeline {timeline:?}"
+    );
+
+    let shown: Vec<usize> = (0..30)
+        .filter(|index| {
+            window
+                .bounds(&format!("prompt-rail-mark-{index}"))
+                .is_some()
+        })
+        .collect();
+    assert!(shown.len() >= 2, "at least two marks are drawn: {shown:?}");
+    let first_index = shown.first().copied().expect("a first mark is shown");
+    let last_index = shown.last().copied().expect("a last mark is shown");
+    for index in [first_index, last_index] {
+        let bounds = window
+            .bounds(&format!("prompt-rail-mark-{index}"))
+            .expect("the mark is drawn");
+        assert!(
+            bounds.left() >= timeline.left(),
+            "mark {index} at {bounds:?} starts before the timeline {timeline:?}"
+        );
+        assert!(
+            bounds.right() <= timeline.right(),
+            "mark {index} at {bounds:?} ends after the timeline {timeline:?}"
+        );
+        assert!(
+            bounds.top() >= timeline.top(),
+            "mark {index} at {bounds:?} starts above the timeline {timeline:?}"
+        );
+        assert!(
+            bounds.bottom() <= timeline.bottom(),
+            "mark {index} at {bounds:?} ends below the timeline {timeline:?}"
+        );
+        assert!(
+            bounds.center().x < scrollbar.left(),
+            "mark {index} at {bounds:?} is not left of the scrollbar {scrollbar:?}"
+        );
+    }
+
+    window.click(&format!("prompt-rail-mark-{first_index}"));
+    draw(&mut window.cx);
+    assert_eq!(
+        scroll_top(&view, &mut window.cx).0,
+        0,
+        "a click on the first mark puts the first message at the top"
+    );
+}
+
+#[gpui::test]
+async fn hovering_a_mark_previews_it_even_while_the_keyboard_is_on_another(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1500.), gpui::px(900.)));
+    let entries = long_conversation(cx, 5);
+    push_entries(&view, cx, entries);
+    draw(cx);
+    draw(cx);
+
+    let point = mark(cx, 1).center();
+    cx.simulate_click(point, Modifiers::none());
+    cx.run_until_parked();
+    draw(cx);
+    assert!(
+        has_bounds(cx, "prompt-rail-focused"),
+        "the keyboard is on the clicked mark"
+    );
+    assert!(
+        preview_user(cx, "question 1 with enough text to read on its own line"),
+        "the keyboard mark is previewed"
+    );
+
+    let hovered_point = mark(cx, 2).center();
+    hover(cx, hovered_point);
+    assert!(
+        preview_user(cx, "question 2 with enough text to read on its own line"),
+        "the hovered mark is previewed over the keyboard mark"
+    );
+    assert!(
+        !preview_user(cx, "question 1 with enough text to read on its own line"),
+        "the keyboard mark's preview gives way"
+    );
+    assert!(
+        has_bounds(cx, "prompt-rail-focused"),
+        "the keyboard stays on its mark while a preview is shown"
+    );
+}
+
+#[gpui::test]
+async fn the_focused_mark_is_kept_when_scrolling_away_from_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1500.), gpui::px(900.)));
+    let entries = long_conversation(cx, 200);
+    push_entries(&view, cx, entries);
+    draw(cx);
+    draw(cx);
+
+    // Mark 57 stands on the rail only while it is the part in sight: at the top
+    // the even selection of the endpoints never picks it, however many fit.
+    // A mark picked from the selection at the end would be picked again at the
+    // top, and the test would pass even if the focused mark were dropped.
+    view.update(cx, |view, cx| {
+        view.timeline
+            .update(cx, |timeline, cx| timeline.scroll_to_row(114, cx));
+    });
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    active_mark_is(cx, 57);
+    let point = mark(cx, 57).center();
+    cx.simulate_click(point, Modifiers::none());
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    assert!(
+        has_bounds(cx, "prompt-rail-focused"),
+        "the keyboard is on the clicked mark"
+    );
+
+    view.update(cx, |view, cx| {
+        view.timeline
+            .update(cx, |timeline, cx| timeline.scroll_to_row(0, cx));
+    });
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+
+    assert!(
+        has_bounds(cx, "prompt-rail-focused"),
+        "the focused mark is still drawn after scrolling away from it"
+    );
+    let focused = cx
+        .debug_bounds("prompt-rail-focused")
+        .expect("the focused mark is drawn");
+    let bounds = mark_bounds(cx, "prompt-rail-mark-57")
+        .expect("the focused mark is still among the drawn marks");
+    assert!(
+        bounds.contains(&focused.center()),
+        "the focused mark {focused:?} is inside mark 57 at {bounds:?}"
     );
 }
