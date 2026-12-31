@@ -87,8 +87,8 @@ else
 fi
 # Every single test of one task took 22 seconds, also the green ones, and the session never noticed.
 awk '/^ +(PASS|FAIL|TIMEOUT) \[ *[0-9.]+s\]/ {
-    split($0, time, /[][s]+/)
-    if (time[2] + 0 >= 10) print "- " $NF ":" time[2] " s"
+    split($0, time, /[][ s]+/)
+    if (time[3] + 0 >= 10) print "- " $NF ": " time[3] " s"
 }' "$log" | awk '
     NR == 1 { print "These tests are slow. Almost every test here ends within 3 seconds, so a wait in them, or in what they wait for, runs to its end. Find it before you run them again: it costs this time in each run." }
     { print }'

@@ -35,9 +35,6 @@ echo "$*" >> "$FAKE_COMPILER.calls"
 echo "Compiling a crate"
 echo "error: a mistake"
 echo "${FAKE_RESULT:-}"
-# Cargo starts the tests with this.
-runner="CARGO_TARGET_$(uname -m | tr '[:lower:]' '[:upper:]')_UNKNOWN_LINUX_GNU_RUNNER"
-if [ -n "${FAKE_HANG:-}" ]; then ${!runner} sleep 60; exit; fi
 exit "${FAKE_EXIT:-0}"
 """
 
@@ -85,6 +82,7 @@ class LocalCiTestsTest(unittest.TestCase):
         for name in (
             "script/local-ci-tests",
             "script/agent-test",
+            "script/agent-test.toml",
             "script/agent-when-green",
             "rust-toolchain.toml",
             "tooling/lints/rust-toolchain.toml",
@@ -143,18 +141,23 @@ class LocalCiTestsTest(unittest.TestCase):
         # Cargo compiles these again as well after each change.
         self.assertIn("profile.dev.package.markdown_preview.incremental=true", calls[2])
         self.assertNotIn("only_its_tests", calls[2])
+        for call in calls:
+            self.assertIn("agent-test.toml --profile agent", call, "a test that hangs is stopped alone")
         # The other tests of the crate must not start with a build of their own.
         subprocess.run(
             ["script/local-ci-tests", "nextest", "-p", "markdown", "-E", "all()"],
             cwd=repository, env={name: value for name, value in environment.items() if name != "AGENT_TASK_WORK"},
         )
         calls = (tools / "compiler.calls").read_text().splitlines()
-        self.assertEqual(calls.pop(), calls[-1].replace(" test ", " nextest run ").replace("-- a b", "-E all()"))
+        whole_crate = re.sub(r"--color never .* --profile agent ", "", calls[-2]).replace("-- a b", "-E all()")
+        self.assertEqual(calls.pop(), whole_crate)
         (tools / "compiler.calls").write_text("\n".join(calls) + "\n")
         git("commit", "--quiet", "--all", "--message", "The same code")
         self.assertEqual(len(run("a", "b")), 3, "a commit changes no code")
         environment["PENDING_TRACES"] = "1"
-        self.assertEqual(len(run("a", "b")), 4, "the output shows more now")
+        self.assertEqual(len(run("a", "b", "--test-threads", "1", "--", "--nocapture")), 4, "the output shows more now")
+        # cargo-nextest refuses the number of threads there.
+        self.assertTrue((tools / "compiler.calls").read_text().endswith(" -- a b --nocapture\n"))
         for whole_crate in (["-p", "markdown"], ["-p", "markdown", "--", "--test-threads", "1"]):
             result = subprocess.run(
                 ["script/local-ci-tests", *whole_crate], cwd=repository, env=environment, capture_output=True, text=True
@@ -162,22 +165,27 @@ class LocalCiTestsTest(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("Name the tests of this change", result.stderr)
         self.assertEqual(len((tools / "compiler.calls").read_text().splitlines()), 4)
-        environment.update(FAKE_HANG="1", TEST_SECONDS="1", AGENT_TASK_ERRORS="^timeout: ")
+        environment["FAKE_RESULT"] = (
+            "        PASS [   9.900s] (1/3) markdown tests::quick\n"
+            "        PASS [  12.300s] (2/3) markdown tests::slow\n"
+            "     TIMEOUT [  30.004s] (3/3) markdown tests::hangs"
+        )
         result = subprocess.run(
             ["script/local-ci-tests", "-p", "markdown", "--", "hangs"],
-            cwd=repository, env=environment, capture_output=True, text=True, timeout=30,
+            cwd=repository, env=environment, capture_output=True, text=True,
         )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("timeout: sending signal", result.stdout)
-        environment.pop("FAKE_HANG")
+        self.assertIn("- tests::slow: 12.3", result.stdout)
+        self.assertIn("- tests::hangs: 30.0", result.stdout)
+        self.assertNotIn("- tests::quick", result.stdout)
+        self.assertIn("test tests::hangs ... FAILED\n", (root / "work/runs/red").read_text())
         environment["FAKE_EXIT"] = "0"
         subprocess.run(["script/local-ci-tests", "-p", "markdown", "--", "green"], cwd=repository, env=environment, check=True)
         self.assertFalse((root / "work/runs/red").exists(), "the last run was green")
 
-        environment["FAKE_RESULT"] = "test tests::green ... ok"
+        environment["FAKE_RESULT"] = "        PASS [   0.005s] (1/1) markdown tests::green"
         code.write_text("слово 🔥")
         subprocess.run(["script/local-ci-tests", "-p", "markdown", "--", "green"], cwd=repository, env=environment, check=True)
-        environment.update(FAKE_RESULT="test tests::green ... FAILED", FAKE_EXIT="101", AGENT_TASK_ERRORS="^error")
+        environment.update(FAKE_RESULT="        FAIL [   0.005s] (1/1) markdown tests::green", FAKE_EXIT="101", AGENT_TASK_ERRORS="^error")
         code.write_text("broken")
         run("green")
         red = (root / "work/runs/red").read_text()

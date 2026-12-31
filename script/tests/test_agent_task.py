@@ -57,8 +57,12 @@ if [ "$stage" = "${FAKE_HANGING_STAGE:-}" ]; then
   sleep 300
 fi
 if [ "$stage" = "${FAKE_LISTENING_STAGE:-}" ]; then
-  IFS= read -r line
-  jq --raw-output .message.content <<< "$line" > "$FAKE_STAGES.message"
+  if [ -n "${FAKE_LEAVES_RED:-}" ]; then
+    mkdir -p "$AGENT_TASK_WORK/runs"
+    echo "test a_red_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
+  fi
+  if IFS= read -r -t 4 line; then jq --raw-output .message.content <<< "$line" > "$FAKE_STAGES.message"; fi
+  rm -f "$AGENT_TASK_WORK/runs/red"
 fi
 case "$stage" in
   write)
@@ -426,6 +430,9 @@ class AgentTaskTest(unittest.TestCase):
     def test_a_session_hears_that_its_time_ends(self):
         result, _, _ = self.run_task(FAKE_LISTENING_STAGE="write", WRITE_LIMIT="300")
         self.assertIn("This stage ends in 5 minutes.", self.received, result.stderr)
+        # With red tests it would stop in the middle of finding out why.
+        result, _, _ = self.run_task(FAKE_LISTENING_STAGE="write", FAKE_LEAVES_RED="1", WRITE_LIMIT="302")
+        self.assertEqual(self.received, "", result.stderr)
 
     def test_a_session_that_ends_with_red_tests_goes_on(self):
         cases = [

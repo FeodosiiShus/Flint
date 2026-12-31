@@ -74,7 +74,7 @@ show='
 # commit for many minutes, because the job clones without it. check.js waits for the end of its input,
 # which never comes in a session that takes messages, and runs after the session anyway. Words in a prompt don't stop them reliably.
 forbidden=("Bash(cargo build *)" "Bash(cargo check *)" "Bash(cargo clippy *)" "Bash(cargo dylint *)"
-    "Bash(cargo test *)" "Bash(git push *)" "Bash(git log *)" "Bash(git blame *)"
+    "Bash(cargo test *)" "Bash(cargo nextest *)" "Bash(git push *)" "Bash(git log *)" "Bash(git blame *)"
     "Bash(*fast-lints/bin/check.js*)" "Skill(ship-change)" "Skill(delegate)" "Skill(ui-check)")
 
 # The part of AGENTS.md about code. The rest is about pull requests, CI and releases, which the
