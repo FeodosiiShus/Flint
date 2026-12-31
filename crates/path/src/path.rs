@@ -20,6 +20,7 @@ use std::{
 use crate::rel_path::RelPath;
 
 pub mod abs_path;
+pub mod new_name;
 pub mod rel_path;
 
 pub trait PathExt {
@@ -517,6 +518,8 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     ret
 }
 
+#[cfg(test)]
+mod new_name_tests;
 #[cfg(test)]
 mod path_rules_tests;
 

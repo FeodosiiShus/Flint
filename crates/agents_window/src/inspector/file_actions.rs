@@ -3,7 +3,7 @@ use crate::text_style::{AgentText, text_field};
 use editor::{EditorEvent, MultiBufferOffset};
 use fs::{CopyOptions, CreateOptions, RemoveOptions, RenameOptions, copy_recursive};
 use gpui::{PromptLevel, ScrollStrategy};
-use util::{paths::PathStyle, rel_path::RelPath};
+use util::{WHITESPACE_WARNING, paths::PathStyle, resolve_new_name};
 
 use super::file_tree::TreeRow;
 
@@ -76,6 +76,14 @@ impl FileActions {
 impl Inspector {
     pub(super) fn name_edit(&self) -> Option<&NameEdit> {
         self.file_actions.name_edit.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn name_error(&self) -> Option<String> {
+        match &self.file_actions.validation {
+            ValidationState::Error(message) => Some(message.clone()),
+            ValidationState::Warning(_) | ValidationState::None => None,
+        }
     }
 
     pub(super) fn render_name_edit(&self, depth: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -460,26 +468,20 @@ impl Inspector {
     }
 
     fn validation_for_name(&self, edit: &NameEdit, filename: &str) -> ValidationState {
-        if filename.trim().is_empty() {
-            return ValidationState::Error("File or directory name cannot be empty.".to_string());
-        }
-        if filename.trim() != filename {
-            return ValidationState::Warning(
-                "File or directory name contains leading or trailing whitespace.".to_string(),
-            );
-        }
-        let stripped = strip_leading_separators(filename);
-        let Ok(relative) = RelPath::from_unix_str(stripped) else {
-            return ValidationState::Warning(
-                "File or directory name contains leading or trailing whitespace.".to_string(),
-            );
+        let resolved = match resolve_new_name(filename, PathStyle::local()) {
+            Ok(resolved) => resolved,
+            Err(error) => return ValidationState::Error(error.message()),
         };
+        let relative = &resolved.path;
         let target = edit.directory.join(relative.as_std_path());
         if self.fs.path_exists(&target) && !self.is_same_target(edit, &target) {
             return ValidationState::Error(format!(
                 "File or directory '{}' already exists at location. Please choose a different name.",
                 relative.as_unix_str()
             ));
+        }
+        if resolved.has_surrounding_whitespace {
+            return ValidationState::Warning(WHITESPACE_WARNING.to_string());
         }
         ValidationState::None
     }
@@ -498,9 +500,11 @@ impl Inspector {
             return;
         }
         let Some((relative, ends_with_separator)) = resolve_edit_name(&filename) else {
-            self.file_actions.validation = ValidationState::Warning(
-                "File or directory name contains leading or trailing whitespace.".to_string(),
-            );
+            self.file_actions.validation =
+                ValidationState::Error(match resolve_new_name(&filename, PathStyle::local()) {
+                    Err(error) => error.message(),
+                    Ok(_) => WHITESPACE_WARNING.to_string(),
+                });
             cx.notify();
             return;
         };
@@ -803,27 +807,12 @@ impl Inspector {
     }
 }
 
-fn strip_leading_separators(filename: &str) -> &str {
-    match PathStyle::local() {
-        PathStyle::Unix => filename.trim_start_matches('/'),
-        PathStyle::Windows => filename.trim_start_matches(['/', '\\']),
-    }
-}
-
 fn resolve_edit_name(filename: &str) -> Option<(PathBuf, bool)> {
-    if filename.trim().is_empty() {
-        return None;
-    }
-    let ends_with_separator = match PathStyle::local() {
-        PathStyle::Unix => filename.ends_with('/'),
-        PathStyle::Windows => filename.ends_with('/') || filename.ends_with('\\'),
-    };
-    let stripped = strip_leading_separators(filename);
-    let relative = RelPath::new(Path::new(stripped), PathStyle::local()).ok()?;
-    if relative.is_empty() {
-        return None;
-    }
-    Some((PathBuf::from(relative.as_std_path()), ends_with_separator))
+    let resolved = resolve_new_name(filename, PathStyle::local()).ok()?;
+    Some((
+        PathBuf::from(resolved.path.as_std_path()),
+        resolved.ends_with_separator,
+    ))
 }
 
 pub(super) fn same_path_ignoring_case(first: &Path, second: &Path) -> bool {

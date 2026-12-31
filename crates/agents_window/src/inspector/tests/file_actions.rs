@@ -1123,3 +1123,71 @@ async fn a_failed_folder_duplicate_removes_what_it_copied(cx: &mut TestAppContex
     );
     assert!(inspector.read_with(cx, |inspector, _| inspector.name_edit().is_none()));
 }
+
+#[gpui::test]
+async fn an_absolute_or_escaping_new_name_is_rejected_instead_of_being_reinterpreted(
+    cx: &mut TestAppContext,
+) {
+    init_with_keys(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs.clone(), None, cx);
+    cx.simulate_resize(size(px(1400.), px(760.)));
+    cx.run_until_parked();
+
+    let absolute = path("b.txt").to_string_lossy().into_owned();
+    for (rejected, message) in [
+        (
+            absolute.as_str(),
+            "File or directory name cannot be an absolute path. Enter a path relative to the selected directory.",
+        ),
+        (
+            "../b.txt",
+            "File or directory name cannot go outside its directory with “..”.",
+        ),
+    ] {
+        right_click_at(cx, "inspector-tree-src");
+        click_at(cx, "MENU_ITEM-New File…");
+        draw(cx);
+        cx.simulate_input(rejected);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        draw(cx);
+        assert_bounds(cx, "inspector-name-error");
+        assert_eq!(
+            inspector.read_with(cx, |inspector, _| inspector.name_error()),
+            Some(message.to_string())
+        );
+        assert!(inspector.read_with(cx, |inspector, _| inspector.name_edit().is_some()));
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert!(!has_bounds(cx, "inspector-name-editor"));
+    }
+
+    assert!(!fs.path_exists(&path("src/code/app/b.txt")));
+    assert!(!fs.path_exists(&path("src/b.txt")));
+    assert_eq!(
+        fs.load(&path("b.txt")).await.expect("the file is there"),
+        "b"
+    );
+    inspector.read_with(cx, |inspector, _| {
+        assert_eq!(listing(inspector, &path("src")), ["deep/", "main.rs"]);
+    });
+
+    // A name with surrounding whitespace warns but still creates the file.
+    right_click_at(cx, "inspector-tree-src");
+    click_at(cx, "MENU_ITEM-New File…");
+    draw(cx);
+    cx.simulate_input(" padded.txt");
+    draw(cx);
+    assert_bounds(cx, "inspector-name-error");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+    assert!(
+        fs.metadata(&path("src/ padded.txt"))
+            .await
+            .expect("the disk is readable")
+            .is_some()
+    );
+    assert!(inspector.read_with(cx, |inspector, _| inspector.name_edit().is_none()));
+}

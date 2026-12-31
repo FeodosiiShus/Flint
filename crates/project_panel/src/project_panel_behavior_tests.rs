@@ -644,3 +644,99 @@ async fn deleting_a_folder_warns_about_unsaved_files_inside_it(cx: &mut TestAppC
         "This cannot be undone.\n\nIt has unsaved changes, which will be lost."
     );
 }
+
+#[gpui::test]
+async fn an_absolute_or_escaping_new_name_is_rejected_instead_of_being_reinterpreted(
+    cx: &mut TestAppContext,
+) {
+    let (panel, fs, cx) = open_panel_with_tree(
+        json!({
+            "sentinel.ts": "keep me\n",
+            "src": {},
+        }),
+        cx,
+    )
+    .await;
+
+    for rejected in [path!("/root/sentinel.ts"), "../sentinel.ts"] {
+        select_entry(&panel, "src", cx);
+        panel.update_in(cx, |panel, window, cx| panel.new_file(&NewFile, window, cx));
+        cx.run_until_parked();
+        let confirmed = panel.update_in(cx, |panel, window, cx| {
+            panel
+                .filename_editor
+                .update(cx, |editor, cx| editor.set_text(rejected, window, cx));
+            panel.populate_validation_error(cx);
+            let validation = panel
+                .state
+                .edit_state
+                .as_ref()
+                .map(|state| match &state.validation_state {
+                    ValidationState::Error(message) => Some(format!("error: {message}")),
+                    ValidationState::Warning(message) => Some(format!("warning: {message}")),
+                    ValidationState::None => None,
+                })
+                .unwrap_or_default();
+            let result = panel.confirm_edit(true, window, cx);
+            (validation, result.is_some())
+        });
+        assert_eq!(
+            confirmed.0.as_deref(),
+            Some(if rejected.starts_with('/') {
+                "error: File or directory name cannot be an absolute path. Enter a path relative to the selected directory."
+            } else {
+                "error: File or directory name cannot go outside its directory with “..”."
+            })
+        );
+        assert!(!confirmed.1, "{rejected:?} should not confirm");
+        panel.update_in(cx, |panel, window, cx| {
+            panel.discard_edit_state(window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    assert!(
+        !fs.is_file(Path::new(path!("/root/src/root/sentinel.ts")))
+            .await
+    );
+    assert!(!fs.is_file(Path::new(path!("/root/src/tmp"))).await);
+    assert_eq!(
+        fs.load(Path::new(path!("/root/sentinel.ts")))
+            .await
+            .expect("the sentinel is still there"),
+        "keep me\n"
+    );
+
+    // A name with surrounding whitespace warns but still creates the file.
+    select_entry(&panel, "src", cx);
+    panel.update_in(cx, |panel, window, cx| panel.new_file(&NewFile, window, cx));
+    cx.run_until_parked();
+    let confirmed = panel.update_in(cx, |panel, window, cx| {
+        panel
+            .filename_editor
+            .update(cx, |editor, cx| editor.set_text(" padded.txt", window, cx));
+        panel.populate_validation_error(cx);
+        let validation = panel
+            .state
+            .edit_state
+            .as_ref()
+            .map(|state| match &state.validation_state {
+                ValidationState::Warning(message) => Some(message.clone()),
+                ValidationState::Error(_) | ValidationState::None => None,
+            })
+            .unwrap_or_default();
+        let result = panel.confirm_edit(true, window, cx);
+        (validation, result)
+    });
+    assert_eq!(
+        confirmed.0.as_deref(),
+        Some("File or directory name contains leading or trailing whitespace.")
+    );
+    confirmed
+        .1
+        .expect("a padded name still confirms")
+        .await
+        .expect("created");
+    cx.run_until_parked();
+    assert!(fs.is_file(Path::new(path!("/root/src/ padded.txt"))).await);
+}

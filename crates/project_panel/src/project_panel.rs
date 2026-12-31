@@ -75,6 +75,7 @@ use util::{
     ResultExt, maybe,
     paths::{PathExt, PathStyle, compare_paths},
     rel_path::{RelPath, RelPathBuf},
+    resolve_new_name,
 };
 use workspace::{
     DraggedSelection, OpenInTerminal, OpenMode, OpenOptions, OpenVisible, PreviewTabsSettings,
@@ -2293,23 +2294,18 @@ impl ProjectPanel {
                 return;
             }
 
-            let trimmed_filename = filename.trim();
-            if trimmed_filename != filename {
-                edit_state.validation_state = ValidationState::Warning(
-                    "File or directory name contains leading or trailing whitespace.".to_string(),
-                );
-                cx.notify();
-                return;
-            }
-            let trimmed_filename = trimmed_filename.trim_start_matches('/');
-
-            let Ok(filename) = RelPath::from_unix_str(trimmed_filename) else {
-                edit_state.validation_state = ValidationState::Warning(
-                    "File or directory name contains leading or trailing whitespace.".to_string(),
-                );
-                cx.notify();
-                return;
+            let path_style = self.project.read(cx).path_style(cx);
+            let resolved = match resolve_new_name(&filename, path_style) {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    edit_state.validation_state = ValidationState::Error(error.message());
+                    cx.notify();
+                    return;
+                }
             };
+            let has_surrounding_whitespace = resolved.has_surrounding_whitespace;
+            let filename_owned = resolved.path;
+            let filename: &RelPath = &filename_owned;
 
             let project = self.project.read(cx);
             if let Some(worktree) = project.worktree_for_id(edit_state.worktree_id, cx)
@@ -2348,6 +2344,12 @@ impl ProjectPanel {
                     return;
                 }
             }
+            if has_surrounding_whitespace {
+                edit_state.validation_state =
+                    ValidationState::Warning(util::WHITESPACE_WARNING.to_string());
+                cx.notify();
+                return;
+            }
         }
         edit_state.validation_state = ValidationState::None;
         cx.notify();
@@ -2377,17 +2379,9 @@ impl ProjectPanel {
             return None;
         }
 
-        let filename_indicates_dir = if path_style.is_windows() {
-            filename.ends_with('/') || filename.ends_with('\\')
-        } else {
-            filename.ends_with('/')
-        };
-        let filename = if path_style.is_windows() {
-            filename.trim_start_matches(&['/', '\\'])
-        } else {
-            filename.trim_start_matches('/')
-        };
-        let filename = RelPath::new(filename.as_ref(), path_style).ok()?.into_arc();
+        let resolved = resolve_new_name(&filename, path_style).ok()?;
+        let filename_indicates_dir = resolved.ends_with_separator;
+        let filename: Arc<RelPath> = resolved.path.into();
 
         edit_state.is_dir =
             edit_state.is_dir || (edit_state.is_new_entry() && filename_indicates_dir);
