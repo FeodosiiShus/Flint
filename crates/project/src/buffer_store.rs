@@ -738,7 +738,6 @@ impl LocalBufferStore {
     }
 
     #[ztracing::instrument(skip_all)]
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn open_buffer(
         &self,
         path: Arc<RelPath>,
@@ -822,10 +821,11 @@ impl LocalBufferStore {
                     }
 
                     this.path_to_buffer_id.insert(project_path, buffer_id);
-                    let this = this.as_local_mut().unwrap();
-                    if let Some(entry_id) = entry_id {
-                        this.local_buffer_ids_by_entry_id
-                            .insert(entry_id, buffer_id);
+                    if let Some(entry_id) = entry_id
+                        && let Some(local) = this.as_local_mut()
+                    {
+                        let ids = &mut local.local_buffer_ids_by_entry_id;
+                        ids.insert(entry_id, buffer_id);
                     }
                 }
 
@@ -913,7 +913,6 @@ impl BufferStore {
     }
 
     /// Creates a buffer store, optionally retaining its buffers.
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn local(worktree_store: Entity<WorktreeStore>, cx: &mut Context<Self>) -> Self {
         Self {
             state: BufferStoreState::Local(LocalBufferStore {
@@ -921,9 +920,10 @@ impl BufferStore {
                 running_saves: Default::default(),
                 worktree_store: worktree_store.clone(),
                 _subscription: cx.subscribe(&worktree_store, |this, _, event, cx| {
-                    if let WorktreeStoreEvent::WorktreeAdded(worktree) = event {
-                        let this = this.as_local_mut().unwrap();
-                        this.subscribe_to_worktree(worktree, cx);
+                    if let WorktreeStoreEvent::WorktreeAdded(worktree) = event
+                        && let Some(local) = this.as_local_mut()
+                    {
+                        local.subscribe_to_worktree(worktree, cx);
                     }
                 }),
             }),

@@ -237,31 +237,22 @@ impl MemoryPageBuilder {
 }
 
 fn page_contents_into_iter(data: Arc<MappedPageContents>) -> Box<dyn Iterator<Item = MemoryCell>> {
-    let mut data_range = 0..data.0.len();
-    let iter = std::iter::from_fn(move || {
-        let data = &data;
-        let data_ref = data.clone();
-        data_range.next().map(move |index| {
-            let contents = &data_ref.0[index];
-            match contents {
-                PageChunk::Mapped(items) => {
-                    let chunk_range = 0..items.len();
-                    let items = items.clone();
-                    Box::new(
-                        chunk_range
-                            .into_iter()
-                            .map(move |ix| MemoryCell(Some(items[ix]))),
-                    ) as Box<dyn Iterator<Item = MemoryCell>>
-                }
-                PageChunk::Unmapped(len) => {
-                    Box::new(std::iter::repeat_n(MemoryCell(None), *len as usize))
-                }
+    Box::new(data.0.clone().into_iter().flat_map(|chunk| {
+        let iter: Box<dyn Iterator<Item = MemoryCell>> = match chunk {
+            PageChunk::Mapped(items) => {
+                let mut index = 0;
+                Box::new(std::iter::from_fn(move || {
+                    let byte = items.get(index).copied()?;
+                    index += 1;
+                    Some(MemoryCell(Some(byte)))
+                }))
             }
-        })
-    })
-    .flatten();
-
-    Box::new(iter)
+            PageChunk::Unmapped(len) => {
+                Box::new(std::iter::repeat_n(MemoryCell(None), len as usize))
+            }
+        };
+        iter
+    }))
 }
 /// Defines an iteration over a range of memory. Some of this memory might be unmapped or straight up missing.
 /// Thus, this iterator alternates between synthesizing values and yielding known memory.

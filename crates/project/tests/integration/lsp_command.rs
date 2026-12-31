@@ -145,6 +145,86 @@ fn test_serialize_lsp_diagnostic_markup_message() {
 }
 
 #[test]
+fn test_deserialize_lsp_diagnostic_with_missing_related_info_fields() {
+    // A peer may omit the optional related-information fields; the bad entry
+    // is dropped (and logged), not a panic, and the diagnostic still loads.
+    for related_information in [
+        vec![proto::LspDiagnosticRelatedInformation {
+            location_url: None,
+            location_range_start: Some(proto::PointUtf16 { row: 0, column: 1 }),
+            location_range_end: Some(proto::PointUtf16 { row: 2, column: 3 }),
+            message: "see also".to_string(),
+        }],
+        vec![proto::LspDiagnosticRelatedInformation {
+            location_url: Some("file:///test.rs".to_string()),
+            location_range_start: None,
+            location_range_end: Some(proto::PointUtf16 { row: 2, column: 3 }),
+            message: "see also".to_string(),
+        }],
+        vec![proto::LspDiagnosticRelatedInformation {
+            location_url: Some("file:///test.rs".to_string()),
+            location_range_start: Some(proto::PointUtf16 { row: 0, column: 1 }),
+            location_range_end: None,
+            message: "see also".to_string(),
+        }],
+        vec![proto::LspDiagnosticRelatedInformation {
+            location_url: Some("not a valid uri \u{1f600}".to_string()),
+            location_range_start: Some(proto::PointUtf16 { row: 0, column: 1 }),
+            location_range_end: Some(proto::PointUtf16 { row: 2, column: 3 }),
+            message: "see also".to_string(),
+        }],
+    ] {
+        let proto_diagnostic = proto::LspDiagnostic {
+            start: Some(proto::PointUtf16 { row: 0, column: 1 }),
+            end: Some(proto::PointUtf16 { row: 2, column: 3 }),
+            severity: proto::lsp_diagnostic::Severity::Error as i32,
+            code: None,
+            source: None,
+            message: "Test message".to_string(),
+            related_information,
+            tags: vec![],
+            code_description: None,
+            data: None,
+            markup_message_kind: None,
+        };
+
+        let result = GetDocumentDiagnostics::deserialize_lsp_diagnostic(proto_diagnostic)
+            .expect("diagnostic should still load");
+        assert!(
+            result
+                .related_information
+                .expect("related info present")
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn test_deserialize_lsp_diagnostic_with_unknown_severity_and_bad_code_description() {
+    // A newer peer may send a severity this version does not know, and a
+    // code_description that is not a URI; neither may panic.
+    let proto_diagnostic = proto::LspDiagnostic {
+        start: Some(proto::PointUtf16 { row: 0, column: 1 }),
+        end: Some(proto::PointUtf16 { row: 2, column: 3 }),
+        severity: 99,
+        code: None,
+        source: None,
+        message: "Test message".to_string(),
+        related_information: vec![],
+        tags: vec![],
+        code_description: Some("not a uri".to_string()),
+        data: None,
+        markup_message_kind: None,
+    };
+
+    let lsp_diagnostic = GetDocumentDiagnostics::deserialize_lsp_diagnostic(proto_diagnostic)
+        .expect("diagnostic with unknown severity should still deserialize");
+
+    assert_eq!(lsp_diagnostic.severity, None);
+    assert_eq!(lsp_diagnostic.code_description, None);
+}
+
+#[test]
 fn test_invalid_ranges() {
     let proto_diagnostic = proto::LspDiagnostic {
         start: None,

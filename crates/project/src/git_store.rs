@@ -260,9 +260,9 @@ struct SharedHeadText {
     head_text_buffer_version: clock::Global,
 }
 
-fn first_line_ending(text: &str) -> Option<text::LineEnding> {
-    let newline = text.find('\n')?;
-    Some(if text[..newline].ends_with('\r') {
+pub(crate) fn first_line_ending(text: &str) -> Option<text::LineEnding> {
+    let (first_line, _) = text.split_once('\n')?;
+    Some(if first_line.ends_with('\r') {
         text::LineEnding::Windows
     } else {
         text::LineEnding::Unix
@@ -1461,7 +1461,7 @@ impl GitStore {
     pub fn active_repository(&self) -> Option<Entity<Repository>> {
         self.active_repo_id
             .as_ref()
-            .map(|id| self.repositories[id].clone())
+            .and_then(|id| self.repositories.get(id).cloned())
     }
 
     fn file_is_symlink(file: &File, cx: &App) -> bool {
@@ -5871,11 +5871,12 @@ impl GitStore {
                 };
                 let entry = paths_by_git_repo.entry(repo).or_default();
                 for (repo_path, ix) in paths {
-                    if path_was_used[ix] {
-                        continue;
+                    if let Some(used) = path_was_used.get_mut(ix)
+                        && !*used
+                    {
+                        *used = true;
+                        entry.push(repo_path);
                     }
-                    path_was_used[ix] = true;
-                    entry.push(repo_path);
                 }
             }
 
@@ -6105,8 +6106,8 @@ impl BufferGitState {
         let index_text_buffer = self.index_text_buffer.upgrade()?;
         let edits = self.pending_index_edits.as_ref()?;
         #[cfg(debug_assertions)]
-        for window in edits.windows(2) {
-            debug_assert!(window[0].0.end <= window[1].0.start);
+        for (previous, next) in edits.iter().zip(edits.iter().skip(1)) {
+            debug_assert!(previous.0.end <= next.0.start);
         }
         let mut index_text = index_text_buffer.read(cx).text_snapshot().as_rope().clone();
         for (old_range, replacement_text) in edits.iter().rev() {
@@ -7048,14 +7049,12 @@ impl RepositorySnapshot {
         Self::abs_path_to_repo_path_inner(&self.work_directory_abs_path, abs_path, self.path_style)
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn repo_path_to_abs_path(&self, repo_path: &RepoPath) -> PathBuf {
-        let repo_path = repo_path.display(self.path_style);
-        PathBuf::from(
-            self.path_style
-                .join(&self.work_directory_abs_path, repo_path.as_ref())
-                .unwrap(),
-        )
+        let display = repo_path.display(self.path_style);
+        self.path_style
+            .join(&self.work_directory_abs_path, display.as_ref())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.work_directory_abs_path.join(repo_path.as_std_path()))
     }
 
     #[inline]
@@ -8224,12 +8223,15 @@ impl Repository {
                 }
             });
 
-        let max_start = initial_commit_data.commit_data.len().saturating_sub(1);
-        let max_end = initial_commit_data.commit_data.len();
-
+        let len = initial_commit_data.commit_data.len();
+        let start = range.start.min(len);
+        let end = range.end.min(len).max(start);
+        let commits = initial_commit_data
+            .commit_data
+            .get(start..end)
+            .unwrap_or(&[]);
         GraphDataResponse {
-            commits: &initial_commit_data.commit_data
-                [range.start.min(max_start)..range.end.min(max_end)],
+            commits,
             is_loading: !initial_commit_data.fetch_task.is_ready(),
             error: initial_commit_data.error.clone(),
         }
@@ -8361,12 +8363,8 @@ impl Repository {
         await_result: bool,
         cx: &mut Context<Self>,
     ) -> &CommitDataState {
-        if self.commit_data.contains_key(&sha) {
-            let data = &self.commit_data[&sha];
-
-            if let CommitDataState::Loading(None) = data
-                && await_result
-            {
+        if let Some(data) = self.commit_data.get(&sha) {
+            if await_result && matches!(data, CommitDataState::Loading(None)) {
                 let (tx, rx) = oneshot::channel();
                 self.commit_data
                     .insert(sha, CommitDataState::Loading(Some(rx.shared())));
@@ -8375,7 +8373,10 @@ impl Repository {
                 handler.completion_senders.insert(sha, tx);
             }
 
-            return &self.commit_data[&sha];
+            return self
+                .commit_data
+                .get(&sha)
+                .unwrap_or(&CommitDataState::Loading(None));
         }
 
         let (state, completer) = if await_result {
@@ -13000,7 +13001,6 @@ pub fn linked_worktree_short_name(
     Some(name.into())
 }
 
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn get_permalink_in_rust_registry_src(
     provider_registry: Arc<GitHostingProviderRegistry>,
     path: PathBuf,
@@ -13038,7 +13038,10 @@ fn get_permalink_in_rust_registry_src(
     let manifest = toml::from_str::<CargoToml>(&cargo_toml)?;
     let (provider, remote) = parse_git_remote_url(provider_registry, &manifest.package.repository)
         .context("parsing package.repository field of manifest")?;
-    let path = PathBuf::from(cargo_vcs_info.path_in_vcs).join(path.strip_prefix(dir).unwrap());
+    let path = PathBuf::from(cargo_vcs_info.path_in_vcs).join(
+        path.strip_prefix(dir)
+            .context("path is not under its registry directory")?,
+    );
     let permalink = provider.build_permalink(
         remote,
         BuildPermalinkParams::new(
@@ -15207,7 +15210,6 @@ async fn load_revisions_of_files(
 /// remotes, and worktrees first so the UI can react sooner, then compute file
 /// state and emit those events immediately after.
 #[expect(clippy::too_many_lines, reason = "Has to be split")]
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn compute_snapshot(
     this: Entity<Repository>,
     backend: Arc<dyn GitRepository>,
@@ -15324,9 +15326,7 @@ async fn compute_snapshot(
         let backend = backend.clone();
         async move {
             backend
-                .status(&[RepoPath::from_rel_path(
-                    &RelPath::new(".".as_ref(), PathStyle::local()).unwrap(),
-                )])
+                .status(&[RepoPath::from_rel_path(RelPath::empty())])
                 .await
         }
     };

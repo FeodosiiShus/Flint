@@ -88,8 +88,10 @@ impl DapLocator for CargoLocator {
                     .iter()
                     .position(|arg| arg == "--")
                     .unwrap_or(task_template.args.len());
-                if !task_template.args[..delimiter]
+                if !task_template
+                    .args
                     .iter()
+                    .take(delimiter)
                     .any(|arg| arg == "--no-run")
                 {
                     task_template.args.insert(delimiter, "--no-run".to_owned());

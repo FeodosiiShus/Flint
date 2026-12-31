@@ -21,33 +21,32 @@ pub struct ConflictSetSnapshot {
 }
 
 impl ConflictSetSnapshot {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn conflicts_in_range(
         &self,
         range: Range<Anchor>,
         buffer: &text::BufferSnapshot,
     ) -> &[ConflictRegion] {
-        let start_ix = self
-            .conflicts
-            .binary_search_by(|conflict| {
+        let start_ix = match self.conflicts.binary_search_by(|conflict| {
+            conflict
+                .range
+                .end
+                .cmp(&range.start, buffer)
+                .then(Ordering::Greater)
+        }) {
+            Ok(index) | Err(index) => index,
+        };
+        let remaining = self.conflicts.get(start_ix..).unwrap_or(&[]);
+        let end_ix = start_ix
+            + match remaining.binary_search_by(|conflict| {
                 conflict
                     .range
-                    .end
-                    .cmp(&range.start, buffer)
-                    .then(Ordering::Greater)
-            })
-            .unwrap_err();
-        let end_ix = start_ix
-            + self.conflicts[start_ix..]
-                .binary_search_by(|conflict| {
-                    conflict
-                        .range
-                        .start
-                        .cmp(&range.end, buffer)
-                        .then(Ordering::Less)
-                })
-                .unwrap_err();
-        &self.conflicts[start_ix..end_ix]
+                    .start
+                    .cmp(&range.end, buffer)
+                    .then(Ordering::Less)
+            }) {
+                Ok(index) | Err(index) => index,
+            };
+        self.conflicts.get(start_ix..end_ix).unwrap_or(&[])
     }
 
     pub fn compare(&self, other: &Self, buffer: &text::BufferSnapshot) -> ConflictSetUpdate {
@@ -57,16 +56,24 @@ impl ConflictSetSnapshot {
             .zip(other.conflicts.iter())
             .take_while(|(old, new)| old == new)
             .count();
-        let common_suffix_len = self.conflicts[common_prefix_len..]
+        let old_suffix = self.conflicts.get(common_prefix_len..).unwrap_or(&[]);
+        let new_suffix = other.conflicts.get(common_prefix_len..).unwrap_or(&[]);
+        let common_suffix_len = old_suffix
             .iter()
             .rev()
-            .zip(other.conflicts[common_prefix_len..].iter().rev())
+            .zip(new_suffix.iter().rev())
             .take_while(|(old, new)| old == new)
             .count();
-        let old_conflicts =
-            &self.conflicts[common_prefix_len..(self.conflicts.len() - common_suffix_len)];
-        let new_conflicts =
-            &other.conflicts[common_prefix_len..(other.conflicts.len() - common_suffix_len)];
+        let old_end = self.conflicts.len().saturating_sub(common_suffix_len);
+        let new_end = other.conflicts.len().saturating_sub(common_suffix_len);
+        let old_conflicts = self
+            .conflicts
+            .get(common_prefix_len..old_end)
+            .unwrap_or(&[]);
+        let new_conflicts = other
+            .conflicts
+            .get(common_prefix_len..new_end)
+            .unwrap_or(&[]);
         let old_range = common_prefix_len..(common_prefix_len + old_conflicts.len());
         let new_range = common_prefix_len..(common_prefix_len + new_conflicts.len());
         let start = match (old_conflicts.first(), new_conflicts.first()) {
@@ -183,7 +190,6 @@ impl ConflictSet {
         cx.emit(update);
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn parse(buffer: &text::BufferSnapshot) -> ConflictSetSnapshot {
         let mut conflicts = Vec::new();
 
@@ -236,10 +242,12 @@ impl ConflictSet {
                 }
                 theirs_start = Some(line_end + 1);
             } else if let Some(branch_name) = line.strip_prefix(">>>>>>> ")
-                && conflict_start.is_some()
-                && ours_start.is_some()
-                && ours_end.is_some()
-                && theirs_start.is_some()
+                && let (
+                    Some(conflict_start_pos),
+                    Some(ours_start_pos),
+                    Some(ours_end_pos),
+                    Some(theirs_start_pos),
+                ) = (conflict_start, ours_start, ours_end, theirs_start)
             {
                 let branch_name = branch_name.trim();
                 if !branch_name.is_empty() {
@@ -249,10 +257,10 @@ impl ConflictSet {
                 let theirs_end = line_pos;
                 let conflict_end = (line_end + 1).min(buffer_len);
 
-                let range = buffer.anchor_after(conflict_start.unwrap())
-                    ..buffer.anchor_before(conflict_end);
-                let ours = side_range(buffer, ours_start.unwrap(), ours_end.unwrap());
-                let theirs = side_range(buffer, theirs_start.unwrap(), theirs_end);
+                let range =
+                    buffer.anchor_after(conflict_start_pos)..buffer.anchor_before(conflict_end);
+                let ours = side_range(buffer, ours_start_pos, ours_end_pos);
+                let theirs = side_range(buffer, theirs_start_pos, theirs_end);
                 let base = base_start
                     .zip(base_end)
                     .map(|(start, end)| side_range(buffer, start, end));

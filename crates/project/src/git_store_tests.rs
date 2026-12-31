@@ -10,7 +10,7 @@ use util::{paths::PathStyle, rel_path::rel_path};
 use crate::{
     debugger::memory::{MemoryCell, MemoryIterator, PageAddress, PageContents},
     git_store::{
-        is_submodule_git_dir,
+        first_line_ending, is_submodule_git_dir,
         job_debug_queue::{CompletedJobStatus, GitJobDebugQueue},
         linked_worktree_short_name,
         pending_op::{GitStatus, JobStatus, PendingOp, PendingOpId, PendingOps},
@@ -331,4 +331,57 @@ fn the_project_root_lookup_visits_the_known_ancestors_of_a_path() {
     trie.remove(&path(""));
     assert_eq!(visited(&trie, "a/b/c/d"), [""]);
     assert_eq!(visited(&trie, "a/x"), ["", "a/x"]);
+}
+
+#[test]
+fn repo_path_to_abs_path_handles_a_non_utf8_work_directory() {
+    use std::sync::Arc;
+
+    use crate::git_store::{MergeDetails, RepositoryId, RepositorySnapshot};
+    use git::{repository::repo_path, stash::GitStash};
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+
+        let work_directory = PathBuf::from(std::ffi::OsString::from_vec(vec![
+            b'/', b'w', 0xFF, b'o', b'r', b'k',
+        ]));
+        let snapshot = RepositorySnapshot {
+            id: RepositoryId(1),
+            statuses_by_path: Default::default(),
+            work_directory_abs_path: Arc::from(work_directory.as_path()),
+            dot_git_abs_path: Arc::from(Path::new("/tmp/.git")),
+            repository_dir_abs_path: Arc::from(Path::new("/tmp/.git")),
+            common_dir_abs_path: Arc::from(Path::new("/tmp/.git")),
+            path_style: PathStyle::Unix,
+            branch: None,
+            branch_list: Arc::from([]),
+            branch_list_error: None,
+            head_commit: None,
+            scan_id: 0,
+            merge: MergeDetails::default(),
+            remote_origin_url: None,
+            remote_upstream_url: None,
+            stash_entries: GitStash::default(),
+            linked_worktrees: Arc::from([]),
+        };
+
+        let abs_path = snapshot.repo_path_to_abs_path(&repo_path("файл 😀.rs"));
+        assert_eq!(abs_path, work_directory.join("файл 😀.rs"));
+    }
+}
+
+#[test]
+fn first_line_ending_handles_crlf_cr_and_unicode() {
+    use text::LineEnding;
+
+    assert_eq!(
+        first_line_ending("привет 😀\r\nnext"),
+        Some(LineEnding::Windows)
+    );
+    assert_eq!(first_line_ending("привет\rnext\n"), Some(LineEnding::Unix));
+    assert_eq!(first_line_ending("\n"), Some(LineEnding::Unix));
+    assert_eq!(first_line_ending("\r\n"), Some(LineEnding::Windows));
+    assert_eq!(first_line_ending("без перевода строки"), None);
 }

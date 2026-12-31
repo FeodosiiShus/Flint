@@ -563,7 +563,6 @@ impl RemoteImageStore {
         })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn handle_create_image_for_peer(
         &mut self,
         envelope: TypedEnvelope<proto::CreateImageForPeer>,
@@ -599,7 +598,8 @@ impl RemoteImageStore {
                 loading.chunks.push(chunk.data);
 
                 if loading.received_size == loading.state.content_size {
-                    let loading = self.loading_remote_images_by_id.remove(&image_id).unwrap();
+                    let removed = self.loading_remote_images_by_id.remove(&image_id);
+                    let loading = removed.context("loading image vanished before completion")?;
 
                     let mut content = Vec::with_capacity(loading.received_size as usize);
                     for chunk_data in loading.chunks {
