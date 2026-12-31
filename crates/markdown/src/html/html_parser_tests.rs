@@ -176,6 +176,29 @@ fn a_table_keeps_its_caption_and_ignores_invalid_spans() {
 }
 
 #[test]
+fn a_table_limits_its_spans_to_the_html_standard_maximum() {
+    for (col_span, row_span, expected) in [
+        ("1000", "65534", (1000, 65534)),
+        ("1001", "65535", (1000, 65534)),
+        (
+            &usize::MAX.to_string(),
+            &usize::MAX.to_string(),
+            (1000, 65534),
+        ),
+    ] {
+        let source = format!(
+            "<table><tbody><tr><td colspan=\"{col_span}\" rowspan=\"{row_span}\">x</td></tr></tbody></table>"
+        );
+        let parsed = elements(&source);
+        let [ParsedHtmlElement::Table(table)] = parsed.as_slice() else {
+            panic!("expected a table: {source}");
+        };
+        let column = table.body[0].columns[0].clone();
+        assert_eq!((column.col_span, column.row_span), expected, "{source}");
+    }
+}
+
+#[test]
 fn an_image_takes_its_size_from_attributes_or_style() {
     for (source, sized) in [
         ("<img src=\"a.png\" width=\"100\" height=\"50\">", true),

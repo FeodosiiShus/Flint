@@ -257,7 +257,10 @@ impl MarkdownElement {
 
         let actual_header_column_count = html_table_columns_count(&table.header);
         let actual_body_column_count = html_table_columns_count(&table.body);
-        let max_column_count = actual_header_column_count.max(actual_body_column_count);
+        // Grid column counts go through GPUI's u16 spans, so cap there instead of wrapping.
+        let max_column_count = actual_header_column_count
+            .max(actual_body_column_count)
+            .min(usize::from(u16::MAX));
 
         if max_column_count == 0 {
             return;
@@ -424,7 +427,7 @@ impl MarkdownElement {
                 cx,
             );
 
-            column_index += cell.col_span;
+            column_index = column_index.saturating_add(cell.col_span);
         }
 
         self.render_html_table_row_gaps(
@@ -458,9 +461,13 @@ impl MarkdownElement {
             _ => self.style.base_text_style.text_align,
         };
 
+        let effective_col_span = cell.col_span.min(max_span);
+        let effective_row_span = cell
+            .row_span
+            .min(layout.total_rows.saturating_sub(row_index));
         let mut cell_div = div()
-            .col_span(cell.col_span.min(max_span) as u16)
-            .row_span(cell.row_span.min(layout.total_rows - row_index) as u16)
+            .col_span(effective_col_span.min(usize::from(u16::MAX)) as u16)
+            .row_span(effective_row_span.min(usize::from(u16::MAX)) as u16)
             .flex()
             .flex_col()
             .when(column_index > 0, |this| this.border_l_1())
@@ -509,12 +516,17 @@ impl MarkdownElement {
         builder.pop_div();
         builder.pop_text_style();
 
-        for row_offset in 0..cell.row_span {
-            for column_offset in 0..cell.col_span {
-                if row_index + row_offset < layout.total_rows
-                    && column_index + column_offset < layout.max_column_count
-                {
-                    grid_occupied[row_index + row_offset][column_index + column_offset] = true;
+        // Mark only the cells inside the grid: a span left over from an unbounded
+        // attribute must not become an unbounded loop.
+        for row_offset in 0..effective_row_span {
+            if let Some(occupied_row) = grid_occupied.get_mut(row_index.saturating_add(row_offset))
+            {
+                for column_offset in 0..effective_col_span {
+                    if let Some(occupied) =
+                        occupied_row.get_mut(column_index.saturating_add(column_offset))
+                    {
+                        *occupied = true;
+                    }
                 }
             }
         }
@@ -755,12 +767,10 @@ fn html_list_item_prefix(order: usize, ordered: bool, depth: usize) -> String {
 fn html_table_columns_count(rows: &[ParsedHtmlTableRow]) -> usize {
     let mut actual_column_count = 0;
     for row in rows {
-        actual_column_count = actual_column_count.max(
-            row.columns
-                .iter()
-                .map(|column| column.col_span)
-                .sum::<usize>(),
-        );
+        let row_column_count = row.columns.iter().fold(0usize, |count, column| {
+            count.saturating_add(column.col_span)
+        });
+        actual_column_count = actual_column_count.max(row_column_count);
     }
     actual_column_count
 }
@@ -955,6 +965,29 @@ mod tests {
             assert!(
                 text.contains('a'),
                 "cell text should render for {html:?}; got: {text:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn test_html_table_with_maximal_spans_still_renders_following_cells(cx: &mut TestAppContext) {
+        let maximal = usize::MAX.to_string();
+        for html in [
+            format!("<table><tr><td colspan=\"{maximal}\">a</td><td>b</td></tr></table>"),
+            format!(
+                "<table><tr><td rowspan=\"{maximal}\">a</td><td>x</td></tr>\
+                 <tr><td>b</td></tr></table>"
+            ),
+        ] {
+            let rendered = render_html_markdown_text(&html, cx);
+            let text: String = rendered
+                .lines
+                .iter()
+                .map(|line| line.layout.wrapped_text())
+                .collect();
+            assert!(
+                text.contains('a') && text.contains('b'),
+                "cells around a maximal span should render for {html:?}; got: {text:?}"
             );
         }
     }
