@@ -4,13 +4,14 @@ on:
   pull_request:
     # Marking a draft of "Agent task" ready starts it, as in checks.yml.
     types: [opened, synchronize, reopened, ready_for_review]
+  # For the merge commit of a change that "Agent task" merged: its pull request runs nothing.
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: Performance-${{ github.event.pull_request.number || github.ref }}
+  group: Performance-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 defaults:
@@ -57,6 +58,8 @@ jobs:
           arguments=(plan --output "${RUNNER_TEMP}/plan/plan.json")
           if [ "$EVENT_NAME" = "pull_request" ]; then
             arguments+=(--base HEAD^1 --passed "${RUNNER_TEMP}/passed-checks.json")
+          else
+            arguments+=(--base HEAD^1)
           fi
           script/ci-plan "${arguments[@]}" >> "$GITHUB_OUTPUT"
 
@@ -287,7 +290,7 @@ jobs:
 
       - name: Compare this branch with the base branch
         # Runs without the numbers of the base branch too, because then it has to fail.
-        if: ${{ !cancelled() && steps.head.outcome == 'success' && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && steps.head.outcome == 'success' }}
         run: >-
           script/ci-performance compare "${RUNNER_TEMP}/head"
           --head "${RUNNER_TEMP}/numbers/head" --base "${RUNNER_TEMP}/numbers/base"

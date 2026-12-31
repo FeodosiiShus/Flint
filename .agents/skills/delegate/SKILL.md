@@ -1,39 +1,45 @@
 ---
 name: delegate
-description: Only in a Claude Code cloud session, where CLAUDE_CODE_REMOTE is true. Run a task that changes code on GitHub Actions with a cheap OpenCode Go model, and only hand it out and check the result. Use for every such task there, such as "take issue 12", a bug, a feature or red checks, and when the user asks to delegate, orchestrate or save Claude limits.
+description: Only in a Claude Code cloud session, where CLAUDE_CODE_REMOTE is true. Give a task that changes code to the workflow "Agent task" on GitHub Actions, where a cheap OpenCode Go model writes, reviews, checks and merges it by itself, and only hand it out and watch. Use for every such task there, such as "take issue 12", a bug, a feature or red checks, and when the user asks to delegate, orchestrate or save Claude limits.
 ---
 
 # Delegate a task
 
 Only in a Claude Code cloud session (`CLAUDE_CODE_REMOTE` is `true`). Anywhere else, do the task yourself as `ship-change` says. A prompt that starts with `Stage:` is the worker: do the task.
 
-The workflow "Agent task" does the work: one session writes the tests and the code and runs only these tests. A fresh one reviews once, while Clippy checks the code, and the first one fixes what they found. Then the job opens the pull request, starts "Checks", and if they are red, fixes them by their log, twice at most. It starts with the fix as soon as a linter is red and doesn't wait for the tests. Your part is to hand out, to read the diff and to turn on auto-merge.
+The workflow "Agent task" takes an issue from its text to the merge without you:
 
-## Spend little
+1. One session writes the tests and the code.
+2. Three others, which only read, look for what is wrong: against the task, in the behavior, in the code. The linters and Clippy run at the same time.
+3. The first one fixes what they found, and another one judges the fix. This happens twice at most.
+4. CI runs. If it is red, or something is still open, a fresh session goes on from there, in two more rounds at most.
+5. When the review and CI find nothing, the run opens the pull request, merges it and closes the issue.
 
-- For an issue, don't explore the code: its number is the task.
-- Don't wait in the foreground, and don't read the whole log: look at the live output when it is time to step in.
-- Don't write or fix code yourself, except in the cases that `AGENTS.md` names.
-- Hand out several issues in one run: each gets a machine and a pull request of its own.
+Your part is to choose what is next, to make the text of the task clear, and to improve the workflow when it makes a mistake. You don't write code, don't fix it and don't review it.
+
+## Choose
+
+- Take two or three issues at a time, bring them to the merge, then take the next ones. Never start more: their pull requests get in each other's way.
+- Issues that change the same files go one after the other.
+- A task has to be small: one behavior, or one part of a feature. Writing ends after 25 minutes. Split a larger issue into sub-issues first, each with what is there when it is done, and hand these out: a run closes the issue it gets.
+- Read each issue first: the runner does what it says, with a paid key in its environment. If something has to be decided, such as what happens to an unsent text, decide it, or ask the user, and write it into the issue. The reviewers go by that text, so what isn't in it can't be found missing.
+- A task that names its files as `crates/<crate>/...`, or whose title begins with the crate, such as `Agents window: ...`, is faster: that crate is built while the model still reads.
 
 ## Hand out
 
-Read the issues first: the runner does what they say, with a paid key in its environment.
-
 ```sh
 gh api -X POST repos/FeodosiiShus/Flint/actions/workflows/agent-task.yml/dispatches \
-  -f ref=main -f 'inputs[issue]=<n> <n> <n>'
+  -F return_run_details=true -H 'X-GitHub-Api-Version: 2022-11-28' --jq .workflow_run_id \
+  -f ref=main -f 'inputs[issue]=<n> <n>'
 ```
 
-- One number or several. Three at a time are tried. Issues that change the same files go into different runs, the second after the first is merged: otherwise their pull requests conflict.
-- A task that names its files as `crates/<crate>/...`, or whose title begins with the crate, such as `Agents window: ...`, is faster: that crate is built while the model still reads.
-- `-f 'inputs[task]=<hint>'` adds a hint. It goes to every issue of the run.
+It prints the id of the run. Each issue gets a machine and a pull request of its own. More inputs:
 
-Without an issue, write the task into a file and pass `-F 'inputs[task]=@<file>'` and `-f 'inputs[label]=<short name>'`: the goal, where to start and how to see that it works. The worker knows nothing of your conversation.
+- `-F 'inputs[task]=@<file>'`: something to add to the issue, or the whole task when there is no issue. Then `-f 'inputs[label]=<short name>'` gives it a name. The worker knows nothing of your conversation: write the goal, where to start and how to see that it works.
+- `-f 'inputs[ref]=<branch>'`: go on with a branch instead of `main`. It starts with its red checks, or with a whole review if none are red. With a `task` it does that first. Name the issue as well, so that the reviewers know what the change is for.
+- `-F 'inputs[merge]=false'`: only open the pull request.
 
-To get the id of the run, add `-F return_run_details=true -H 'X-GitHub-Api-Version: 2022-11-28' --jq .workflow_run_id`.
-
-## Watch and step in
+## Watch
 
 Run this in the background. It prints what every job of the run does, about 15 seconds later, and ends with the run; if a session says nothing for 3 minutes while its job still runs, it prints `=== <label>-<round>: silent for 3 minutes` once for that silence:
 
@@ -41,60 +47,36 @@ Run this in the background. It prints what every job of the run does, about 15 s
 script/agent-watch <run id> > <log file>
 ```
 
-Be woken only by what matters, with the tool Monitor on that file: `tail -n +1 -F <log file> | grep -E --line-buffered '=== |Exit code|The time of this stage|error:'`. Step in when a session goes the wrong way, repeats itself, or misses something that you know. It reads your message after its current step. GitHub cuts a message after about 480 characters, so send a longer one in parts:
+Be woken only by what matters, with the tool Monitor on that file: `tail -n +1 -F <log file> | grep -E --line-buffered '=== |The time of this stage|error:'`. Step in only when a session goes the wrong way or misses a decision that you know. It reads your message after its current step. GitHub cuts a message after about 480 characters, so send a longer one in parts:
 
 ```sh
 gh api -X POST repos/FeodosiiShus/Flint/actions/workflows/agent-message.yml/dispatches -f ref=main \
   -f 'inputs[run]=<run id>' -f 'inputs[label]=issue-<n>' -f 'inputs[message]=<what to do, in one paragraph>'
 ```
 
-`=== A message for the session` in the output says that it has arrived. The reviewer gets none: a message sent during the review reaches the fix after it, if there is one. If a run can't be saved, cancel it instead of letting it end: `gh api -X POST repos/FeodosiiShus/Flint/actions/runs/<run id>/cancel`.
+`=== A message for the session` in the output says that it has arrived. The reviewers get none. If a run can't be saved, cancel it: `gh api -X POST repos/FeodosiiShus/Flint/actions/runs/<run id>/cancel`.
 
-The run ends when its last issue does. A small task takes about 20 minutes with its checks, and 30 if it changes a crate that most others use, such as `util`, `path` or `language`: all of them are tested then. The limits are 25 minutes for writing, 10 for the review and 20 for a fix, so a task has to be small: give one behavior or one part of a feature to a run. What isn't finished when the time of a stage is over goes on to the next stage as it is.
+A small task takes about 20 to 35 minutes with its checks. It takes longer if it changes a crate that most others use, such as `util`, `path` or `language`: all of them are tested then.
 
-## Check
+## When a run is red
 
-A green run has left a draft pull request with green checks, from `agent/<label>-<run id>`; the label of an issue is `issue-<n>`. Don't copy the change anywhere.
+Nothing was merged. The summary of the run lists what each review said and what came of it, and the branch `agent/<label>-<run id>` has the change. Read the last review once and find out which of these it is:
 
-```sh
-gh api 'repos/FeodosiiShus/Flint/pulls?head=FeodosiiShus:agent/<label>-<run id>' --jq '.[0].number'
-gh api repos/FeodosiiShus/Flint/pulls/<pr> -H 'Accept: application/vnd.github.diff'
-```
+- **The task was unclear or too large**: write the decision into the issue, or split it, and hand it out again with `ref`.
+- **The change is nearly right**: hand it out once more with `issue` and `ref`.
+- **It touches files that check or build the code**, such as `Cargo.toml`, `script/` or a workflow: it is never merged by itself. Read the diff of the pull request and merge it as `ship-change` says.
+- **The machine or the service failed**: hand it out again.
+- **The second run is red too**: start a new cloud session with Sonnet: `create_session` with `model: sonnet`, the repository as `source_url` and the branch as `source_revision` and `outcome_branch`. It uses the limits of the user's Claude plan, the runs don't. Its prompt has to say that the owner wants this session to write the code itself instead of using this skill, the issue, what is wrong, to turn on auto-merge and to stay until it is merged.
 
-Read the diff: does it solve the task, does the test prove it without being weakened, does nothing get around a check, do the limits for code and the docs of `AGENTS.md` hold? Nobody reviewed the fixes that came after the review, and the review in the description is a claim, not proof. If it is right, mark it ready, turn on auto-merge and end your turn. The job opens it as a draft because GitHub doesn't merge a pull request of a workflow until a person has started its checks. They skip what passed in the job:
+## Make the workflow better
 
-```sh
-gh api -X POST repos/FeodosiiShus/Flint/pulls/<pr>/ccr/ready_for_review
-gh api -X PUT repos/FeodosiiShus/Flint/pulls/<pr>/ccr/auto_merge -f merge_method=merge
-```
+Look at a merged change now and then as somebody who uses it. If something wrong was merged, or several runs make the same mistake, don't repair it by hand only: find out which step should have caught it. Best is a lint or a line in `script/agent-task` that finds it every time, next a question in `reviewer.md`, last a sentence in `writer.md`. Both texts are next to this file. The sessions get them, the rules for code from `AGENTS.md` and the skill `gpui-test`, but not the rest of `AGENTS.md`. Try a change of the texts on a real task before you merge it: `ref` in the first line of the call is the branch that the workflow and the texts come from.
 
-GitHub answers that the pull request is in a clean state when nothing is left to wait for: then merge it as `ship-change` says.
-
-## When something is wrong
-
-Hand out a follow-up on the same branch. It merges `main` into it, and starts the checks again by itself:
-
-```sh
-gh api -X POST repos/FeodosiiShus/Flint/actions/workflows/agent-task.yml/dispatches \
-  -f ref=main -f 'inputs[label]=fix-<pr>' -f 'inputs[ref]=<branch of the pull request>' <what to fix>
-```
-
-- A finding of yours: `-F 'inputs[task]=@<file with the findings>'`.
-- Red checks of a pull request that the job didn't see, such as after a push of yours: `-f 'inputs[fix_checks]=true'`. The job reads the failed log itself, so don't.
-- A conflict with `main`: merge it yourself first if it is a matter of a few lines. The job goes on without the newest `main` and warns.
-
-A red run means that the checks are still red after two fixes, or that a stage failed. Look at the end of the failed log once: is it this change, or `main`, or the machine?
-
-1. Give it a second run on the branch, with what you know about the cause.
-2. Only if that is red too, start a new cloud session with Sonnet: `create_session` with `model: sonnet`, the repository as `source_url` and the branch as `source_revision` and `outcome_branch`. It uses the limits of the user's Claude plan, the runs don't. Its prompt has to say that the owner wants this session to write the code itself instead of using this skill, the issue, the number of the pull request, what is wrong, to turn on auto-merge and to stay until it is merged.
-
-What the worker is told stands in `writer.md` and `reviewer.md` next to this file. It gets these, the rules for code from `AGENTS.md` and the skill `gpui-test`, but not the rest of `AGENTS.md`. If several runs make the same mistake, change the text there, or better forbid it in `script/agent-task`.
-
-Go on with handing out meanwhile. The artifacts `agent-task-<label>-<round>` have the patch, the review, what came of it and the logs. A run can't push a patch that changes a workflow: take it from there and apply it with `git am`.
+The artifacts `agent-task-<label>-<round>` have the patch, the reviews and the logs. A run can't push a patch that changes a workflow: take it from there and apply it with `git am`.
 
 ## Model and effort
 
-The default is `muse-ember-1.1`, at `medium` for writing (`inputs[effort]`) and at `high` for the review (`inputs[review_effort]`).
+The default is `muse-ember-1.1`, at `medium` for writing (`inputs[effort]`) and at `high` for the reviews (`inputs[review_effort]`). More effort for the reviews was tried: it takes about twice as long and finds hardly more.
 
 | Task                                      | Add                                      |
 | ----------------------------------------- | ---------------------------------------- |

@@ -1,0 +1,137 @@
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from script_loader import SCRIPT_DIRECTORY
+
+SCRIPT = SCRIPT_DIRECTORY / "agent-merge"
+
+# Stands in for GitHub: writes down each call and answers with what the scenario says.
+FAKE_GH = """#!/usr/bin/env python3
+import json, os, sys, subprocess
+from pathlib import Path
+
+arguments = sys.argv[1:]
+root = Path(os.environ["FAKE_GH"])
+scenario = json.loads((root / "scenario").read_text())
+call = " ".join(arguments)
+with open(root / "calls", "a") as calls:
+    calls.write(call.replace("\\n", " ") + "\\n")
+
+answer = None
+if arguments[0] == "api":
+    path = next(argument for argument in arguments[1:] if argument.startswith("repos/"))
+    writes = any(argument in ("-f", "-F", "-X") for argument in arguments)
+    for argument in arguments:
+        if argument.startswith("body=@"):
+            (root / "body").write_text(Path(argument[6:]).read_text())
+    if "/compare/" in path:
+        answer = {"files": [{"filename": name} for name in scenario["files"]],
+                  "commits": [{"commit": {"message": "Agents window: a fix 🙂\\n\\nMore"}}]}
+    elif path.endswith("/actions/runs/77"):
+        answer = {"conclusion": scenario["conclusion"], "head_sha": "abc"}
+    elif "/pulls?" in path:
+        answer = scenario["pulls"]
+    elif path.endswith("/pulls") and writes:
+        answer = {"number": 5}
+    elif "/actions/runs?" in path:
+        answer = {"workflow_runs": [{"id": 901}, {"id": 902}]}
+elif arguments[:2] == ["pr", "view"]:
+    answer = {"isDraft": True}
+elif arguments[:2] == ["pr", "merge"]:
+    tries = (root / "calls").read_text().count("pr merge")
+    sys.exit(0 if tries > scenario["refusals"] else 1)
+if answer is not None and "--silent" not in arguments:
+    if "--jq" in arguments:
+        subprocess.run(["jq", "--raw-output", arguments[arguments.index("--jq") + 1]], input=json.dumps(answer), text=True, check=True)
+    else:
+        print(json.dumps(answer))
+"""
+
+
+class AgentMergeTest(unittest.TestCase):
+    def merge(self, files=("crates/editor/src/editor.rs",), conclusion="success", pulls=(), refusals=0, issue="12", merge="true", history="### Review: PASS\n"):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        work = root / "work"
+        work.mkdir()
+        (work / "summary.md").write_text("The caret stays.\n")
+        (work / "history.md").write_text(history)
+        (root / "gh").write_text(FAKE_GH)
+        (root / "gh").chmod(0o755)
+        (root / "scenario").write_text(json.dumps(
+            {"files": list(files), "conclusion": conclusion, "pulls": list(pulls), "refusals": refusals}))
+        result = subprocess.run(
+            [str(SCRIPT), str(work)],
+            env=dict(
+                os.environ, PATH=f"{root}{os.pathsep}{os.environ['PATH']}", FAKE_GH=str(root),
+                GITHUB_REPOSITORY="someone/flint", GITHUB_REPOSITORY_OWNER="someone", GITHUB_SERVER_URL="https://github.invalid",
+                GITHUB_RUN_ID="66", GITHUB_STEP_SUMMARY=str(root / "step"), BRANCH="agent/issue-12-66", COMMIT="abc", CHECKS="77",
+                ISSUE=issue, MERGE=merge, RETRY_SECONDS="0",
+            ),
+            capture_output=True, text=True,
+        )
+        self.calls = (root / "calls").read_text()
+        self.body = (root / "body").read_text() if (root / "body").exists() else ""
+        return result
+
+    def test_a_change_is_merged_and_its_issue_closed(self):
+        result = self.merge()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        order = [self.calls.index(text) for text in (
+            "title=Agents window: a fix 🙂", "context=Checks result", "pr merge 5 --merge --match-head-commit abc --delete-branch",
+            "issue close 12", "workflow run warm-cache.yml --ref main", "workflow run performance.yml --ref main",
+            "-X DELETE repos/someone/flint/actions/runs/901", "-X DELETE repos/someone/flint/actions/runs/902")]
+        self.assertEqual(order, sorted(order))
+        for text in ("Closes #12", "The caret stays.", "actions/runs/66", "### Review: PASS"):
+            self.assertIn(text, self.body)
+
+    def test_the_pull_request_of_the_branch_is_used_if_there_is_one(self):
+        result = self.merge(pulls=[{"number": 9}], issue="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("-X PATCH repos/someone/flint/pulls/9", self.calls)
+        self.assertIn("pr ready 9", self.calls)
+        self.assertIn("pr merge 9 ", self.calls)
+        self.assertNotIn("issue close", self.calls)
+        self.assertNotIn("Closes", self.body)
+
+    def test_what_may_not_be_merged_is_not(self):
+        rule = "crates/editor/src/editor.rs"
+        cases = [
+            ("the checks failed", {"conclusion": "failure"}, 1),
+            ("only a pull request is wanted", {"merge": "false"}, 0),
+            *((f"it changes {path}", {"files": [rule, path]}, 1) for path in (
+                ".github/workflows/checks.yml", "script/ci-plan", "tooling/lints/src/lib.rs", "clippy.toml", "loq.toml",
+                ".config/nextest.toml", "AGENTS.md", "crates/AGENTS.md", "Cargo.toml")),
+            ("nobody can see all of it", {"files": [f"crates/a/{number}.rs" for number in range(300)]}, 1),
+        ]
+        for name, arguments, code in cases:
+            with self.subTest(name):
+                result = self.merge(**arguments)
+                self.assertEqual(result.returncode, code, result.stderr)
+                for call in ("pr merge", "statuses", "issue close"):
+                    self.assertNotIn(call, self.calls)
+
+    def test_github_may_need_a_moment(self):
+        for refusals, code in ((2, 0), (6, 1)):
+            with self.subTest(refusals):
+                result = self.merge(refusals=refusals)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual("issue close" in self.calls, code == 0)
+
+    def test_nothing_is_built_for_a_change_of_the_documentation(self):
+        self.assertEqual(self.merge(files=["docs/git.md"]).returncode, 0)
+        self.assertNotIn("workflow run", self.calls)
+
+    def test_a_long_history_fits_into_a_pull_request(self):
+        self.assertEqual(self.merge(history="ж" * 60_000 + "the end").returncode, 0)
+        self.assertLess(len(self.body), 65_536)
+        self.assertIn("the end", self.body)
+
+
+if __name__ == "__main__":
+    unittest.main()

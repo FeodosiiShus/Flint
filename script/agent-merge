@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# The last step of the workflow "Agent task": opens the pull request of a change that passed its review
+# and its checks, and merges it. Runs nothing that the model wrote.
+#
+# Usage: script/agent-merge <work folder of script/agent-task>
+# BRANCH and COMMIT are the change, CHECKS is the id of the run of "Checks" that passed for it. ISSUE is
+# closed after the merge, if there is one. MERGE=false only opens the pull request.
+set -euo pipefail
+
+work="$1"
+repository="repos/${GITHUB_REPOSITORY}"
+export GH_REPO="$GITHUB_REPOSITORY"
+
+test "$(gh api "${repository}/actions/runs/${CHECKS}" --jq '"\(.conclusion) \(.head_sha)"')" = "success ${COMMIT}"
+
+change="$(gh api "${repository}/compare/main...${COMMIT}")"
+files="$(jq --raw-output '.files[].filename' <<< "$change")"
+title="$(jq --raw-output '.commits[0].commit.message | split("\n")[0]' <<< "$change")"
+{
+    if [ -n "$ISSUE" ]; then printf 'Closes #%s\n\n' "$ISSUE"; fi
+    cat "${work}/summary.md" 2> /dev/null || true
+    printf '\nWritten, reviewed and checked by "Agent task": %s/%s/actions/runs/%s\n\n<details><summary>The reviews</summary>\n\n' \
+        "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+    # GitHub takes at most 65536 characters. The last ones say how it ended.
+    tail -c 50000 "${work}/history.md" | iconv -c -f UTF-8 -t UTF-8 || true
+    printf '\n</details>\n'
+} > "${work}/body.md"
+
+pull="$(gh api "${repository}/pulls?head=${GITHUB_REPOSITORY_OWNER}:${BRANCH}&state=open" --jq '.[0].number // empty')"
+if [ -z "$pull" ]; then
+    pull="$(gh api "${repository}/pulls" -f base=main -f head="$BRANCH" -f title="$title" -F "body=@${work}/body.md" --jq .number)"
+else
+    gh api -X PATCH "${repository}/pulls/${pull}" -F "body=@${work}/body.md" --silent
+    if [ "$(gh pr view "$pull" --json isDraft --jq .isDraft)" = "true" ]; then gh pr ready "$pull"; fi
+fi
+echo "The pull request: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/pull/${pull}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+if [ "$MERGE" != "true" ]; then exit; fi
+# A change must not make the checks easier that it has to pass. The list ends at 300 files.
+if [ "$(wc -l <<< "$files")" -ge 300 ] ||
+    grep -E '^(\.github|\.config|\.cargo|\.agents|\.claude|script|tooling)/|^[^/]*\.(toml|yml)$|(^|/)(AGENTS|CLAUDE)\.md$' <<< "$files"; then
+    echo "::error::The change isn't merged: it touches files that check or build the code. Somebody has to read it."
+    exit 1
+fi
+
+# The rule of main wants "Checks result". The checks of a run that a workflow started don't count for it,
+# only a status does:
+# https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks
+gh api "${repository}/statuses/${COMMIT}" -f state=success -f context="Checks result" --silent \
+    -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${CHECKS}"
+# GitHub needs a moment to see whether it can be merged.
+merged=""
+for _ in 1 2 3 4 5 6; do
+    if gh pr merge "$pull" --merge --match-head-commit "$COMMIT" --delete-branch; then
+        merged=yes
+        break
+    fi
+    sleep "${RETRY_SECONDS:-10}"
+done
+test -n "$merged"
+
+if [ -n "$ISSUE" ]; then gh issue close "$ISSUE" --reason completed; fi
+# What a merge with the token of a workflow doesn't start by itself.
+if grep -qE '^(crates|assets)/|^Cargo' <<< "$files"; then
+    gh workflow run warm-cache.yml --ref main
+    gh workflow run performance.yml --ref main
+fi
+# GitHub holds back the checks of a pull request that a workflow opened until somebody allows them.
+# They have run already, so these runs would only wait forever.
+gh api "${repository}/actions/runs?branch=${BRANCH}&event=pull_request&status=action_required&per_page=100" --jq '.workflow_runs[].id' |
+    while read -r run; do gh api -X DELETE "${repository}/actions/runs/${run}"; done

@@ -1,8 +1,8 @@
 name: One agent task
 
-# One task of the workflow "Agent task", from the issue to a pull request with green checks. If the
-# checks are red, the model gets their log and fixes them, twice at most: what is still red then
-# needs somebody else.
+# One task of the workflow "Agent task", from the issue to the merge. A round writes or fixes the
+# change, reviews it and runs CI. If the review or CI still finds something, the next round goes on
+# with it in a fresh session, twice at most. What is wrong then needs somebody else.
 on:
   workflow_call:
     inputs:
@@ -10,14 +10,14 @@ on:
         type: string
       task:
         type: string
-      fix_checks:
-        type: boolean
       label:
         description: Names the branch and the artifacts, so only letters, digits, dots and dashes
         required: true
         type: string
       ref:
         type: string
+      merge:
+        type: boolean
       model:
         type: string
       effort:
@@ -31,18 +31,19 @@ on:
 permissions:
   contents: write
   pull-requests: write
-  issues: read
+  issues: write
+  statuses: write
   actions: write
 
 jobs:
-  write:
-    name: Write
+  # script/agent-watch goes by these names.
+  first:
+    name: Round 1
     uses: ./.github/workflows/agent-task-round.yml
     with:
       round: "1"
       issue: ${{ inputs.issue }}
       task: ${{ inputs.task }}
-      fix_checks: ${{ inputs.fix_checks }}
       label: ${{ inputs.label }}
       ref: ${{ inputs.ref }}
       model: ${{ inputs.model }}
@@ -51,50 +52,74 @@ jobs:
     secrets:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
 
-  fix:
-    name: Fix the checks
-    needs: write
-    if: ${{ !cancelled() && needs.write.outputs.checks == 'failure' }}
+  second:
+    name: Round 2
+    needs: first
+    if: ${{ !cancelled() && needs.first.outputs.result == 'failure' }}
     uses: ./.github/workflows/agent-task-round.yml
     with:
       round: "2"
       issue: ${{ inputs.issue }}
       task: ${{ inputs.task }}
-      fix_checks: true
       label: ${{ inputs.label }}
-      ref: ${{ needs.write.outputs.branch }}
+      ref: ${{ needs.first.outputs.branch }}
       model: ${{ inputs.model }}
       effort: ${{ inputs.effort }}
       review_effort: ${{ inputs.review_effort }}
     secrets:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
 
-  fix-again:
-    name: Fix the checks again
-    needs: fix
-    if: ${{ !cancelled() && needs.fix.outputs.checks == 'failure' }}
+  third:
+    name: Round 3
+    needs: second
+    if: ${{ !cancelled() && needs.second.outputs.result == 'failure' }}
     uses: ./.github/workflows/agent-task-round.yml
     with:
       round: "3"
       issue: ${{ inputs.issue }}
       task: ${{ inputs.task }}
-      fix_checks: true
       label: ${{ inputs.label }}
-      ref: ${{ needs.fix.outputs.branch }}
+      ref: ${{ needs.second.outputs.branch }}
       model: ${{ inputs.model }}
       effort: ${{ inputs.effort }}
       review_effort: ${{ inputs.review_effort }}
     secrets:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
 
-  result:
-    name: Green checks
-    needs: [write, fix, fix-again]
+  merge:
+    name: Merge
+    needs: [first, second, third]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
+    timeout-minutes: 15
     steps:
-      - name: Fail unless the checks of the last round passed
-        if: ${{ !contains(needs.*.outputs.checks, 'success') }}
-        run: exit 1
+      # The scripts of this workflow. Nothing that the model wrote runs here.
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Find the round that passed
+        id: passed
+        env:
+          ROUNDS: ${{ toJSON(needs.*.outputs) }}
+        run: |
+          jq --raw-output '
+            map(select(.result == "success")) | last // error("Neither the review nor the checks passed, see the summary of the last round")
+            | to_entries[] | "\(.key)=\(.value)"' <<< "$ROUNDS" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Fetch what the round says about its change
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: agent-task-${{ inputs.label }}-${{ steps.passed.outputs.round }}
+          path: ${{ runner.temp }}/agent-task
+
+      - name: Merge the change
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.passed.outputs.branch }}
+          COMMIT: ${{ steps.passed.outputs.commit }}
+          CHECKS: ${{ steps.passed.outputs.checks }}
+          ISSUE: ${{ inputs.issue }}
+          MERGE: ${{ inputs.merge }}
+        run: script/agent-merge "${RUNNER_TEMP}/agent-task"
