@@ -49,7 +49,9 @@ Click the branch name at the right end of the title bar. From this popup you can
 
 ## Commit and push
 
-`⌘K` opens the commit window. It lists the files the commit will contain: staged changes when you staged something, otherwise all changes to tracked files, with untracked files left out and counted. The menu behind the gear has Amend, Signoff and Skip Hooks. **Commit and Push…** does both.
+`⌘K` opens the commit window. It lists all the files the commit will contain, each with its state (`M` modified, `A` added, `D` deleted): staged changes when you staged something, otherwise all changes to tracked files, with untracked files left out and counted. In a small window the list scrolls; the buttons stay visible. The menu behind the gear has Amend, Signoff and Skip Hooks. **Commit and Push…** does both.
+
+In a folder that isn't in a Git repository, the commit window says so and offers **Initialize Repository** instead of the message field. In a small window that offer scrolls, like the file list.
 
 If a commit fails, for example because of a hook, Flint keeps your message and shows the output. What was staged stays as it was.
 
