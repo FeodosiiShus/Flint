@@ -8,15 +8,16 @@
 use std::{
     collections::HashMap,
     rc::Rc,
-    sync::{Arc, OnceLock, atomic::AtomicBool},
+    sync::{Arc, OnceLock},
 };
 
 use fuzzy::{StringMatch, StringMatchCandidate};
-use gpui::{App, Context, DismissEvent, SharedString, Task, WeakEntity, Window};
-use picker::{Picker, PickerDelegate};
-use ui::{HighlightedLabel, ListItem, ListSubHeader, Tooltip, prelude::*, separator_color};
+use gpui::{App, SharedString, WeakEntity, Window};
+use picker::PickerDelegate;
 
-use crate::thread::{AgentThread, OptionChoice, ThreadOption};
+use crate::thread::{AgentThread, OptionChoice, ThreadOption, omp::unavailable::RejectedModels};
+
+pub(crate) mod delegate;
 
 /// Enough rows for any filter; the list renders only the visible ones.
 const MAX_MATCHES: usize = 1000;
@@ -83,9 +84,14 @@ impl ModelPickerDelegate {
             loading: false,
             problem: None,
         };
+        let rejected = RejectedModels::default();
         delegate.entries = grouped_entries(&delegate.choices);
-        delegate.selected_index =
-            current_entry(&delegate.entries, &delegate.choices, &delegate.current);
+        delegate.selected_index = current_entry(
+            &delegate.entries,
+            &delegate.choices,
+            &delegate.current,
+            &rejected,
+        );
         delegate
     }
 
@@ -95,8 +101,13 @@ impl ModelPickerDelegate {
         let mut delegate = Self::new(WeakEntity::new_invalid(), option);
         delegate.on_pick = Some(on_pick);
         delegate.current = current;
-        delegate.selected_index =
-            current_entry(&delegate.entries, &delegate.choices, &delegate.current);
+        let rejected = RejectedModels::default();
+        delegate.selected_index = current_entry(
+            &delegate.entries,
+            &delegate.choices,
+            &delegate.current,
+            &rejected,
+        );
         delegate
     }
 
@@ -220,20 +231,41 @@ pub(crate) fn model_button_label(choices: &[OptionChoice], value: &str) -> Model
     }
 }
 
-/// The row of the `current` model, else the first model's row.
-fn current_entry(entries: &[ModelEntry], choices: &[OptionChoice], current: &str) -> usize {
+/// The row of the `current` model, else the first model's row that can be
+/// chosen — never a refused one, never a header.
+fn current_entry(
+    entries: &[ModelEntry],
+    choices: &[OptionChoice],
+    current: &str,
+    rejected: &RejectedModels,
+) -> usize {
     entries
         .iter()
         .position(|entry| {
             matches!(entry, ModelEntry::Choice { index, .. }
                 if choices.get(*index).is_some_and(|choice| choice.value.as_ref() == current))
         })
-        .or_else(|| first_choice(entries))
+        .or_else(|| first_selectable(entries, choices, rejected, current))
         .unwrap_or(0)
 }
 
-/// Every model in the agent's order, under a header whenever the group
-/// changes.
+/// The first model row that can be chosen: not refused, not a header.
+fn first_selectable(
+    entries: &[ModelEntry],
+    choices: &[OptionChoice],
+    rejected: &RejectedModels,
+    current: &str,
+) -> Option<usize> {
+    entries.iter().position(|entry| match entry {
+        ModelEntry::Choice { index, .. } => choices
+            .get(*index)
+            .is_some_and(|choice| !rejected.blocks_choice(&choice.value, current)),
+        ModelEntry::Header(_) => false,
+    })
+}
+
+/// Every model in the stored order — refused ones last; see
+/// `refresh_unavailable` — under a header whenever the group changes.
 fn grouped_entries(choices: &[OptionChoice]) -> Vec<ModelEntry> {
     let mut entries = Vec::with_capacity(choices.len());
     let mut last_group: Option<&SharedString> = None;
@@ -302,258 +334,17 @@ pub(super) fn matched_entries_ranked(
         .collect()
 }
 
+#[cfg(test)]
 fn first_choice(entries: &[ModelEntry]) -> Option<usize> {
     entries
         .iter()
         .position(|entry| matches!(entry, ModelEntry::Choice { .. }))
 }
 
-impl PickerDelegate for ModelPickerDelegate {
-    type ListItem = AnyElement;
-
-    fn name() -> &'static str {
-        "agent session model picker"
-    }
-
-    fn match_count(&self) -> usize {
-        if self.loading { 1 } else { self.entries.len() }
-    }
-
-    fn selected_index(&self) -> usize {
-        if self.loading { 0 } else { self.selected_index }
-    }
-
-    fn set_selected_index(
-        &mut self,
-        index: usize,
-        _window: &mut Window,
-        cx: &mut Context<Picker<Self>>,
-    ) {
-        if self.loading {
-            return;
-        }
-        self.selected_index = index.min(self.entries.len().saturating_sub(1));
-        cx.notify();
-    }
-
-    fn can_select(
-        &self,
-        index: usize,
-        _window: &mut Window,
-        _cx: &mut Context<Picker<Self>>,
-    ) -> bool {
-        !self.loading && matches!(self.entries.get(index), Some(ModelEntry::Choice { .. }))
-    }
-
-    fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
-        "Search models…".into()
-    }
-
-    fn update_matches(
-        &mut self,
-        query: String,
-        window: &mut Window,
-        cx: &mut Context<Picker<Self>>,
-    ) -> Task<()> {
-        if self.loading {
-            self.selected_index = 0;
-            cx.notify();
-            return Task::ready(());
-        }
-        if query.trim().is_empty() {
-            self.entries = grouped_entries(&self.choices);
-            self.selected_index = current_entry(&self.entries, &self.choices, &self.current);
-            cx.notify();
-            return Task::ready(());
-        }
-        let candidates = self.candidates.clone();
-        let executor = cx.background_executor().clone();
-        cx.spawn_in(window, async move |picker, cx| {
-            let built = match candidates.built.get() {
-                Some(built) => built.clone(),
-                None => {
-                    let choices = candidates.choices.clone();
-                    Arc::new(
-                        cx.background_executor()
-                            .spawn(async move { model_candidates(&choices) })
-                            .await,
-                    )
-                }
-            };
-            let cancel = AtomicBool::new(false);
-            let matches = fuzzy::match_strings(
-                built.as_slice(),
-                query.trim(),
-                false,
-                true,
-                MAX_MATCHES,
-                &cancel,
-                executor,
-            )
-            .await;
-            picker
-                .update(cx, |picker, cx| {
-                    let delegate = &mut picker.delegate;
-                    delegate.candidates.built.get_or_init(|| built);
-                    let entries = delegate.matched_entries_for_current(matches);
-                    delegate.entries = entries;
-                    delegate.selected_index = 0;
-                    cx.notify();
-                })
-                .ok();
-        })
-    }
-
-    fn confirm(&mut self, _secondary: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
-        if self.loading {
-            return;
-        }
-        let Some(choice) = self
-            .entries
-            .get(self.selected_index)
-            .and_then(|entry| self.choice(entry))
-        else {
-            return;
-        };
-        let value = choice.value.clone();
-        if let Some(on_pick) = self.on_pick.clone() {
-            on_pick(value, window, cx);
-        } else {
-            let option_id = self.option_id.clone();
-            self.thread
-                .update(cx, |thread, cx| thread.set_option(&option_id, value, cx))
-                .ok();
-        }
-        self.dismissed(window, cx);
-    }
-
-    fn dismissed(&mut self, _window: &mut Window, cx: &mut Context<Picker<Self>>) {
-        cx.emit(DismissEvent);
-    }
-
-    fn render_footer(
-        &self,
-        _window: &mut Window,
-        cx: &mut Context<Picker<Self>>,
-    ) -> Option<AnyElement> {
-        let ModelsProblem { text, on_retry } = self.problem.clone().filter(|_| !self.loading)?;
-        Some(
-            h_flex()
-                .w_full()
-                .h(px(40.))
-                .px(px(14.))
-                .gap(px(8.))
-                .border_t_1()
-                .border_color(separator_color(cx))
-                .child(
-                    div()
-                        .id("model-picker-problem")
-                        .debug_selector(|| "model-picker-problem".into())
-                        .flex_1()
-                        .min_w_0()
-                        .tooltip(Tooltip::text(text.clone()))
-                        .child(
-                            Label::new(text)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted)
-                                .truncate(),
-                        ),
-                )
-                .child(
-                    div().debug_selector(|| "model-picker-retry".into()).child(
-                        Button::new("model-picker-retry", "Retry")
-                            .style(ButtonStyle::Secondary)
-                            .on_click(move |_, _, cx| on_retry(cx)),
-                    ),
-                )
-                .into_any_element(),
-        )
-    }
-
-    fn render_match(
-        &self,
-        index: usize,
-        selected: bool,
-        _window: &mut Window,
-        _cx: &mut Context<Picker<Self>>,
-    ) -> Option<Self::ListItem> {
-        if self.loading {
-            return Some(
-                ListItem::new(index)
-                    .inset(true)
-                    .selectable(false)
-                    .child(
-                        div()
-                            .debug_selector(|| "model-picker-loading".into())
-                            .child(
-                                Label::new(LOADING_MODELS)
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted),
-                            ),
-                    )
-                    .into_any_element(),
-            );
-        }
-        let entry = self.entries.get(index)?;
-        let (choice, positions) = match entry {
-            ModelEntry::Header(group) => {
-                return Some(
-                    ListSubHeader::new(group.clone())
-                        .inset(true)
-                        .into_any_element(),
-                );
-            }
-            ModelEntry::Choice { index, positions } => (self.choices.get(*index)?, positions),
-        };
-        let is_current = choice.value == self.current;
-        let row_selector = format!("model-choice-{}", choice.value);
-        let detail = choice
-            .description
-            .clone()
-            .filter(|description| *description != choice.name)
-            .or_else(|| (choice.value != choice.name).then(|| choice.value.clone()));
-        Some(
-            ListItem::new(index)
-                .inset(true)
-                .toggle_state(selected)
-                // `Color::Hidden` still paints a faint mark, so other rows keep the
-                // column but draw nothing in it.
-                .start_slot(
-                    div()
-                        .child(
-                            Icon::new(IconName::Check)
-                                .size(IconSize::Medium)
-                                .color(Color::Accent),
-                        )
-                        .when(!is_current, |slot| slot.invisible()),
-                )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap(px(8.))
-                        .debug_selector(move || row_selector)
-                        .child(HighlightedLabel::new(
-                            choice.name.clone(),
-                            positions.clone(),
-                        ))
-                        .when_some(detail, |this, detail| {
-                            this.child(
-                                Label::new(detail)
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted)
-                                    .truncate(),
-                            )
-                        }),
-                )
-                .into_any_element(),
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, rems};
+    use picker::Picker;
     use workspace::AppState;
 
     use super::*;
@@ -567,6 +358,10 @@ mod tests {
         }
     }
 
+    fn grouped(choices: &[OptionChoice]) -> Vec<ModelEntry> {
+        grouped_entries(choices)
+    }
+
     #[test]
     fn models_are_listed_under_their_provider() {
         let choices = [
@@ -576,7 +371,7 @@ mod tests {
             choice("auto", "Auto", None),
         ];
         assert_eq!(
-            grouped_entries(&choices),
+            grouped(&choices),
             [
                 ModelEntry::Header("anthropic".into()),
                 ModelEntry::Choice {
@@ -598,8 +393,8 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(first_choice(&grouped_entries(&choices)), Some(1));
-        assert!(grouped_entries(&[]).is_empty());
+        assert_eq!(first_choice(&grouped(&choices)), Some(1));
+        assert!(grouped(&[]).is_empty());
     }
 
     fn model_option(current: &str, choices: Vec<OptionChoice>) -> ThreadOption {
@@ -781,7 +576,7 @@ mod tests {
             choice("b/2", "Two", Some("b")),
             choice("a/3", "Three", Some("a")),
         ];
-        let headers = grouped_entries(&choices)
+        let headers = grouped(&choices)
             .into_iter()
             .filter_map(|entry| match entry {
                 ModelEntry::Header(group) => Some(group.to_string()),
@@ -795,7 +590,7 @@ mod tests {
     fn ungrouped_models_have_no_headers() {
         let choices = [choice("x", "X", None), choice("y", "Y", None)];
         assert_eq!(
-            grouped_entries(&choices),
+            grouped(&choices),
             [
                 ModelEntry::Choice {
                     index: 0,
@@ -807,13 +602,13 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(first_choice(&grouped_entries(&choices)), Some(0));
+        assert_eq!(first_choice(&grouped(&choices)), Some(0));
     }
 
     #[test]
     fn a_grouped_model_after_ungrouped_ones_gets_a_header() {
         let choices = [choice("x", "X", None), choice("a/1", "One", Some("a"))];
-        assert_eq!(grouped_entries(&choices)[1], ModelEntry::Header("a".into()));
+        assert_eq!(grouped(&choices)[1], ModelEntry::Header("a".into()));
     }
 
     #[test]
@@ -837,18 +632,30 @@ mod tests {
             choice("a/1", "One", Some("a")),
             choice("b/2", "Two", Some("b")),
         ];
-        let entries = grouped_entries(&choices);
-        assert_eq!(current_entry(&entries, &choices, "b/2"), 3);
-        assert_eq!(current_entry(&entries, &choices, "a/1"), 1);
+        let entries = grouped(&choices);
+        assert_eq!(
+            current_entry(&entries, &choices, "b/2", &RejectedModels::default()),
+            3
+        );
+        assert_eq!(
+            current_entry(&entries, &choices, "a/1", &RejectedModels::default()),
+            1
+        );
     }
 
     #[test]
     fn an_unknown_current_model_selects_the_first_row() {
         let choices = [choice("a/1", "One", Some("a"))];
-        let entries = grouped_entries(&choices);
-        assert_eq!(current_entry(&entries, &choices, "gone"), 1);
-        assert_eq!(current_entry(&entries, &choices, ""), 1);
-        assert_eq!(current_entry(&[], &[], "x"), 0);
+        let entries = grouped(&choices);
+        assert_eq!(
+            current_entry(&entries, &choices, "gone", &RejectedModels::default()),
+            1
+        );
+        assert_eq!(
+            current_entry(&entries, &choices, "", &RejectedModels::default()),
+            1
+        );
+        assert_eq!(current_entry(&[], &[], "x", &RejectedModels::default()), 0);
     }
 
     #[test]
@@ -863,7 +670,15 @@ mod tests {
                 positions: Vec::new(),
             },
         ];
-        assert_eq!(current_entry(&entries, &[choice("x", "X", None)], "x"), 1);
+        assert_eq!(
+            current_entry(
+                &entries,
+                &[choice("x", "X", None)],
+                "x",
+                &RejectedModels::default()
+            ),
+            1
+        );
     }
 
     #[test]
@@ -944,7 +759,7 @@ mod tests {
             choice("a/3", "Three", Some("a")),
         ];
         assert_eq!(
-            grouped_entries(&choices),
+            grouped(&choices),
             [
                 ModelEntry::Header("a".into()),
                 ModelEntry::Choice {
@@ -970,7 +785,7 @@ mod tests {
             choice("a/2", "A2", Some("a")),
             choice("b/3", "B3", Some("b")),
         ];
-        let indices = grouped_entries(&choices)
+        let indices = grouped(&choices)
             .into_iter()
             .filter_map(|entry| match entry {
                 ModelEntry::Choice { index, .. } => Some(index),
@@ -988,7 +803,7 @@ mod tests {
             choice("a/2", "Two", Some("a")),
         ];
         assert_eq!(
-            grouped_entries(&choices),
+            grouped(&choices),
             [
                 ModelEntry::Header("a".into()),
                 ModelEntry::Choice {
@@ -1015,14 +830,14 @@ mod tests {
             choice("plain2", "P2", None),
             choice("g/1", "G1", Some("g")),
         ];
-        assert_eq!(grouped_entries(&choices)[2], ModelEntry::Header("g".into()));
+        assert_eq!(grouped(&choices)[2], ModelEntry::Header("g".into()));
     }
 
     #[test]
     fn grouped_entries_empty_group_string_is_a_header() {
         let choices = [choice("x", "X", Some(""))];
         assert_eq!(
-            grouped_entries(&choices),
+            grouped(&choices),
             [
                 ModelEntry::Header("".into()),
                 ModelEntry::Choice {
@@ -1036,10 +851,7 @@ mod tests {
     #[test]
     fn grouped_entries_unicode_group_header() {
         let choices = [choice("x", "X", Some("провайдер"))];
-        assert_eq!(
-            grouped_entries(&choices)[0],
-            ModelEntry::Header("провайдер".into())
-        );
+        assert_eq!(grouped(&choices)[0], ModelEntry::Header("провайдер".into()));
     }
 
     #[test]
@@ -1195,8 +1007,11 @@ mod tests {
             choice("b/2", "Two", Some("b")),
             choice("b/3", "Three", Some("b")),
         ];
-        let entries = grouped_entries(&choices);
-        assert_eq!(current_entry(&entries, &choices, "b/3"), 4);
+        let entries = grouped(&choices);
+        assert_eq!(
+            current_entry(&entries, &choices, "b/3", &RejectedModels::default()),
+            4
+        );
     }
 
     #[test]
@@ -1205,8 +1020,11 @@ mod tests {
             choice("same", "First", None),
             choice("same", "Second", None),
         ];
-        let entries = grouped_entries(&choices);
-        assert_eq!(current_entry(&entries, &choices, "same"), 0);
+        let entries = grouped(&choices);
+        assert_eq!(
+            current_entry(&entries, &choices, "same", &RejectedModels::default()),
+            0
+        );
     }
 
     #[test]
@@ -1215,7 +1033,10 @@ mod tests {
             ModelEntry::Header("a".into()),
             ModelEntry::Header("b".into()),
         ];
-        assert_eq!(current_entry(&entries, &[], "x"), 0);
+        assert_eq!(
+            current_entry(&entries, &[], "x", &RejectedModels::default()),
+            0
+        );
     }
 
     #[test]
@@ -1309,7 +1130,7 @@ mod tests {
         let picking = ModelPickerDelegate::picking(&option, "b/2".into(), Rc::new(|_, _, _| {}));
         assert_eq!(picking.current.as_ref(), "b/2");
         assert_eq!(selected_value(&picking), Some("b/2"));
-        assert_eq!(picking.entries, grouped_entries(&option.choices));
+        assert_eq!(picking.entries, grouped(&option.choices));
         assert!(picking.on_pick.is_some());
     }
 

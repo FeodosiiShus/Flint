@@ -143,3 +143,88 @@ pub(super) fn legacy_models(session: &Value) -> Option<ThreadOption> {
         source: OptionSource::LegacyModel,
     })
 }
+
+pub(crate) fn permission_mode_option(options: &[ThreadOption]) -> Option<&ThreadOption> {
+    options
+        .iter()
+        .find(|option| {
+            option.category == OptionCategory::Mode && option.source == OptionSource::ConfigOption
+        })
+        .or_else(|| {
+            options
+                .iter()
+                .find(|option| option.category == OptionCategory::Mode)
+        })
+}
+
+pub(crate) fn access_option(harness: Harness, options: &[ThreadOption]) -> Option<&ThreadOption> {
+    match harness {
+        Harness::ClaudeCode | Harness::Codex => permission_mode_option(options),
+        Harness::KiroCli => options
+            .iter()
+            .find(|option| option.id == kiro::AUTOPILOT_OPTION),
+        Harness::Omp => options.iter().find(|option| offers_yolo(option)),
+    }
+}
+
+/// The modes a new session is put into, the first the agent offers.
+pub(crate) fn default_modes(harness: Harness) -> &'static [&'static str] {
+    match harness {
+        Harness::ClaudeCode => &["bypassPermissions", "auto", "acceptEdits"],
+        Harness::Codex => &["agent-full-access", "agent", "workspace-write"],
+        Harness::KiroCli | Harness::Omp => &[YOLO],
+    }
+}
+
+/// The choice Flint adds for an agent that has no mode without questions while it runs: Flint
+/// answers yes to all of them.
+pub(crate) const YOLO: &str = "yolo";
+
+/// The value of the option with the [`YOLO`] choice under which the agent does the ordinary work
+/// by itself and asks about the rest. The agent runs under it in either case.
+pub(crate) fn asking_value(harness: Harness) -> Option<&'static str> {
+    match harness {
+        Harness::KiroCli => Some("on"),
+        Harness::Omp => Some("default"),
+        Harness::ClaudeCode | Harness::Codex => None,
+    }
+}
+
+pub(crate) fn offers_yolo(option: &ThreadOption) -> bool {
+    option.choices.iter().any(|choice| choice.value == YOLO)
+}
+
+/// Names what the agent does under `asking_value`, and adds [`YOLO`] beside it.
+pub(crate) fn offer_yolo(
+    option: &mut ThreadOption,
+    asking_value: &str,
+    name: &'static str,
+    description: &'static str,
+) {
+    let mut group = None;
+    for choice in &mut option.choices {
+        if choice.value == asking_value {
+            choice.name = name.into();
+            choice.description = Some(description.into());
+            group = Some(choice.group.clone());
+        }
+    }
+    if let Some(group) = group
+        && !offers_yolo(option)
+    {
+        option.choices.push(OptionChoice {
+            value: YOLO.into(),
+            name: "YOLO".into(),
+            description: Some("Auto-approve all tools".into()),
+            group,
+        });
+    }
+}
+
+impl super::AgentThread {
+    pub fn option(&self, category: OptionCategory) -> Option<&ThreadOption> {
+        self.options
+            .iter()
+            .find(|option| option.category == category)
+    }
+}

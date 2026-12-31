@@ -87,6 +87,10 @@ use mentions::MentionDelivery;
 use message_queue::{MessageQueue, NamedImage, UserMessage};
 #[cfg(test)]
 use options::with_provider_groups;
+pub(super) use options::{
+    YOLO, access_option, asking_value, default_modes, offer_yolo, offers_yolo,
+    permission_mode_option,
+};
 use options::{legacy_models, thread_options};
 use printed_text::PrintedText;
 pub(crate) use printed_text::printed;
@@ -2615,54 +2619,14 @@ impl AgentThread {
             Ok(_) => kiro::commands::TurnOutcome::Finished,
             Err(_) => kiro::commands::TurnOutcome::Failed,
         };
-        let mut failure = None;
-        match response {
-            Ok(response) => {
-                let notice = match response.stop_reason {
-                    schema::StopReason::MaxTokens => Some("The agent hit its token limit."),
-                    schema::StopReason::MaxTurnRequests => {
-                        Some("The agent hit its limit of requests for one turn.")
-                    }
-                    schema::StopReason::Refusal => Some("The agent refused to continue."),
-                    schema::StopReason::Cancelled => Some("Stopped."),
-                    _ => None,
-                };
-                if let Some(notice) = notice {
-                    self.push_notice(notice, false);
-                }
-                if let Some(stats) = self.turn_stats(
-                    &turn,
-                    response.usage.as_ref().or(kiro_usage.as_ref()),
-                    &generated,
-                ) {
-                    self.entries.push(ThreadEntry::TurnEnd(stats.clone()));
-                    self.last_turn = Some(stats);
-                }
-            }
-            Err(error) => {
-                let limit = self.limit_reached(&error);
-                let is_limit = limit.is_some();
-                let message = limit.unwrap_or_else(|| format!("{error:#}"));
-                let waits_for_login =
-                    sessions::is_auth_error(&message) && !self.features.auth_methods.is_empty();
-                // The next message would most likely fail the same way. A turn
-                // ended for the sake of a queued message still makes way for it.
-                if !turn.is_stopping() && !waits_for_login {
-                    self.queue.pause();
-                }
-                if waits_for_login {
-                    self.opening_prompt = turn.message.take();
-                    failure = Some(message);
-                } else if turn.resent && acp::is_resource_not_found(&error) {
-                    self.cut_off_at = self.last_user_entry();
-                    failure = Some(message);
-                } else if !kiro_error_shown {
-                    // Kiro already showed why the turn failed; its prompt error
-                    // only repeats it as "Internal error".
-                    self.push_failed_notice(message, is_limit);
-                }
-            }
-        }
+        let failure = self.apply_turn_outcome(
+            response,
+            &mut turn,
+            kiro_error_shown,
+            kiro_usage.as_ref(),
+            &generated,
+            cx,
+        );
         let previous_status = self.status.clone();
         if let Some(reason) = failure {
             self.status = ThreadStatus::Failed(reason.into());
@@ -4372,12 +4336,6 @@ impl AgentThread {
         let children = self.children.update_tools(apply_to_tool);
         self.note_child_updates(children);
     }
-
-    pub fn option(&self, category: OptionCategory) -> Option<&ThreadOption> {
-        self.options
-            .iter()
-            .find(|option| option.category == category)
-    }
 }
 
 fn filesystem_path(path: PathBuf) -> PathBuf {
@@ -4393,52 +4351,6 @@ fn filesystem_path(path: PathBuf) -> PathBuf {
     file_path
 }
 
-fn permission_mode_option(options: &[ThreadOption]) -> Option<&ThreadOption> {
-    options
-        .iter()
-        .find(|option| {
-            option.category == OptionCategory::Mode && option.source == OptionSource::ConfigOption
-        })
-        .or_else(|| {
-            options
-                .iter()
-                .find(|option| option.category == OptionCategory::Mode)
-        })
-}
-
-fn access_option(harness: Harness, options: &[ThreadOption]) -> Option<&ThreadOption> {
-    match harness {
-        Harness::ClaudeCode | Harness::Codex => permission_mode_option(options),
-        Harness::KiroCli => options
-            .iter()
-            .find(|option| option.id == kiro::AUTOPILOT_OPTION),
-        Harness::Omp => options.iter().find(|option| offers_yolo(option)),
-    }
-}
-
-/// The modes a new session is put into, the first the agent offers.
-pub(crate) fn default_modes(harness: Harness) -> &'static [&'static str] {
-    match harness {
-        Harness::ClaudeCode => &["bypassPermissions", "auto", "acceptEdits"],
-        Harness::Codex => &["agent-full-access", "agent", "workspace-write"],
-        Harness::KiroCli | Harness::Omp => &[YOLO],
-    }
-}
-
-/// The choice Flint adds for an agent that has no mode without questions while it runs: Flint
-/// answers yes to all of them.
-const YOLO: &str = "yolo";
-
-/// The value of the option with the [`YOLO`] choice under which the agent does the ordinary work
-/// by itself and asks about the rest. The agent runs under it in either case.
-fn asking_value(harness: Harness) -> Option<&'static str> {
-    match harness {
-        Harness::KiroCli => Some("on"),
-        Harness::Omp => Some("default"),
-        Harness::ClaudeCode | Harness::Codex => None,
-    }
-}
-
 /// Whether `asked` is the name of a model or whole words of it: `opus` is `claude-opus-5-6`, `op`
 /// is not.
 fn is_called(name: &str, asked: &str) -> bool {
@@ -4449,37 +4361,6 @@ fn is_called(name: &str, asked: &str) -> bool {
             !is_in_word(name[..start].chars().next_back())
                 && !is_in_word(name[start + found.len()..].chars().next())
         })
-}
-
-fn offers_yolo(option: &ThreadOption) -> bool {
-    option.choices.iter().any(|choice| choice.value == YOLO)
-}
-
-/// Names what the agent does under `asking_value`, and adds [`YOLO`] beside it.
-fn offer_yolo(
-    option: &mut ThreadOption,
-    asking_value: &str,
-    name: &'static str,
-    description: &'static str,
-) {
-    let mut group = None;
-    for choice in &mut option.choices {
-        if choice.value == asking_value {
-            choice.name = name.into();
-            choice.description = Some(description.into());
-            group = Some(choice.group.clone());
-        }
-    }
-    if let Some(group) = group
-        && !offers_yolo(option)
-    {
-        option.choices.push(OptionChoice {
-            value: YOLO.into(),
-            name: "YOLO".into(),
-            description: Some("Auto-approve all tools".into()),
-            group,
-        });
-    }
 }
 
 /// `replaced` are the modes the choice is made in place of.

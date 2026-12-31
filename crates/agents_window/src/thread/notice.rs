@@ -1,7 +1,12 @@
-use gpui::SharedString;
+use agent_client_protocol_schema::v1 as schema;
+use anyhow::Result;
+use gpui::{Context, SharedString};
 use serde::{Deserialize, Serialize};
 
-use super::{AgentThread, ThreadEntry, activity::Loading};
+use super::{
+    AgentThread, Generated, Harness, RunningTurn, ThreadEntry, activity::Loading, omp, sessions,
+};
+use crate::acp;
 
 pub(crate) const COMPACTING_NOTICE: &str = "Compacting the conversation…";
 
@@ -122,5 +127,92 @@ impl AgentThread {
             }
             _ => false,
         });
+    }
+}
+
+impl AgentThread {
+    /// What a finished turn leaves behind: its notice and stats, or why it
+    /// failed. omp refused models are remembered here.
+    pub(super) fn apply_turn_outcome(
+        &mut self,
+        response: Result<schema::PromptResponse>,
+        turn: &mut RunningTurn,
+        kiro_error_shown: bool,
+        kiro_usage: Option<&schema::Usage>,
+        generated: &Generated,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let mut failure = None;
+        match response {
+            Ok(response) => {
+                // The provider answered this turn, so it includes the
+                // session's model in the plan: take the mark off, in case the
+                // plan changed since the provider refused it. A cancelled
+                // turn does not count — one stopped before it was sent never
+                // reached the provider at all.
+                if self.harness == Harness::Omp
+                    && response.stop_reason != schema::StopReason::Cancelled
+                    && let Some(model) = self.chosen_model()
+                {
+                    omp::unavailable::clear_accepted(cx, &model);
+                }
+                let notice = match response.stop_reason {
+                    schema::StopReason::MaxTokens => Some("The agent hit its token limit."),
+                    schema::StopReason::MaxTurnRequests => {
+                        Some("The agent hit its limit of requests for one turn.")
+                    }
+                    schema::StopReason::Refusal => Some("The agent refused to continue."),
+                    schema::StopReason::Cancelled => Some("Stopped."),
+                    _ => None,
+                };
+                if let Some(notice) = notice {
+                    self.push_notice(notice, false);
+                }
+                if let Some(stats) =
+                    self.turn_stats(&turn, response.usage.as_ref().or(kiro_usage), &generated)
+                {
+                    self.entries.push(ThreadEntry::TurnEnd(stats.clone()));
+                    self.last_turn = Some(stats);
+                }
+            }
+            Err(error) => {
+                let limit = self.limit_reached(&error);
+                let is_limit = limit.is_some();
+                let message = limit.unwrap_or_else(|| format!("{error:#}"));
+                // The provider refused the session's model: remember it, so
+                // no picker offers it again until a turn on it goes through.
+                // The model is the session's, whatever the message names, and
+                // the reason shown keeps what the provider said, not the
+                // transport wrapped around it.
+                if self.harness == Harness::Omp
+                    && omp::unavailable::provider_says_model_is_not_included(&message)
+                    && let Some(model) = self.chosen_model()
+                {
+                    let reason = error
+                        .downcast_ref::<acp::RpcError>()
+                        .map_or_else(|| message.clone(), |rpc| rpc.message.clone());
+                    omp::unavailable::mark_rejected(cx, model, reason.into());
+                }
+                let waits_for_login =
+                    sessions::is_auth_error(&message) && !self.features.auth_methods.is_empty();
+                // The next message would most likely fail the same way. A turn
+                // ended for the sake of a queued message still makes way for it.
+                if !turn.is_stopping() && !waits_for_login {
+                    self.queue.pause();
+                }
+                if waits_for_login {
+                    self.opening_prompt = turn.message.take();
+                    failure = Some(message);
+                } else if turn.resent && acp::is_resource_not_found(&error) {
+                    self.cut_off_at = self.last_user_entry();
+                    failure = Some(message);
+                } else if !kiro_error_shown {
+                    // Kiro already showed why the turn failed; its prompt error
+                    // only repeats it as "Internal error".
+                    self.push_failed_notice(message, is_limit);
+                }
+            }
+        }
+        failure
     }
 }

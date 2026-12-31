@@ -21,8 +21,7 @@ use serde_json::{Map, Value, json};
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, FileDiff, OptionCategory, SubagentStatus, ThreadEntry, ThreadOption, ThreadStatus,
-    ToolCallStatus, ToolEntry,
+    AgentThread, FileDiff, SubagentStatus, ThreadEntry, ThreadStatus, ToolCallStatus, ToolEntry,
     activity::{Loading, LoadingEnd},
     command_summary::{command_label, cut_to, first_line, name_list},
     sessions::{AgentFeatures, SignIn, shell_quote},
@@ -35,9 +34,13 @@ mod report;
 pub(crate) mod session_file;
 mod settled_subagents;
 pub(crate) mod subagent_transcript;
+pub(crate) mod unavailable;
 pub(crate) use report::{CommandReport, command_report};
 #[cfg(test)]
 pub(crate) use report::{REPORT_COMMANDS, is_command_report};
+pub(crate) use unavailable::{
+    decorate_options, is_offered_model, offered_provider, offered_provider_names,
+};
 
 const APPROVAL_MODE_FLAG: &str = "--approval-mode=";
 const ASKING_APPROVAL_MODE: &str = "--approval-mode=write";
@@ -1272,55 +1275,6 @@ pub fn parse_extensions(response: &Value) -> Vec<OmpExtension> {
             })
         })
         .collect()
-}
-
-pub fn decorate_options(options: &mut [ThreadOption]) {
-    for option in options {
-        if option.category == OptionCategory::Model {
-            option
-                .choices
-                .retain(|choice| is_offered_model(&choice.value));
-            for choice in &mut option.choices {
-                if let Some(provider) = offered_provider(&choice.value) {
-                    choice.group = Some(provider.into());
-                }
-            }
-        }
-        if option.id == "mode" || option.category == OptionCategory::Mode {
-            super::offer_yolo(
-                option,
-                "default",
-                "Ask before commands",
-                "Read and edit files, ask before running commands",
-            );
-        }
-    }
-}
-
-/// The providers whose models Flint offers, by omp's ids for them (`@oh-my-pi/pi-catalog`), and
-/// what the lists call them. `openai-codex` is OpenAI too, signed in with a ChatGPT subscription.
-const OFFERED_PROVIDERS: [(&str, &str); 4] = [
-    ("anthropic", "Anthropic"),
-    ("openai", "OpenAI"),
-    ("openai-codex", "OpenAI (ChatGPT)"),
-    ("opencode-go", "OpenCode Go"),
-];
-
-fn offered_provider(model: &str) -> Option<&'static str> {
-    let (provider, _) = model.split_once('/')?;
-    OFFERED_PROVIDERS
-        .iter()
-        .find(|(id, _)| *id == provider)
-        .map(|(_, name)| *name)
-}
-
-/// Whether `model`, a `provider/id`, is offered. A session that runs another one goes on with it.
-pub(crate) fn is_offered_model(model: &str) -> bool {
-    !model.contains('/') || offered_provider(model).is_some()
-}
-
-pub(crate) fn offered_provider_names() -> impl Iterator<Item = &'static str> {
-    OFFERED_PROVIDERS.iter().map(|(_, name)| *name)
 }
 
 /// The roles panel's view of omp's settings, and the work that keeps it.
