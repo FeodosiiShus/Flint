@@ -33,6 +33,9 @@ echo "$RUSTC" > "$FAKE_COMPILER"
 echo "$*" >> "$FAKE_COMPILER.calls"
 echo "Compiling a crate"
 echo "error: a mistake"
+# Cargo starts the tests with this.
+runner="CARGO_TARGET_$(uname -m | tr '[:lower:]' '[:upper:]')_UNKNOWN_LINUX_GNU_RUNNER"
+if [ -n "${FAKE_HANG:-}" ]; then ${!runner} sleep 60; exit; fi
 exit "${FAKE_EXIT:-0}"
 """
 
@@ -74,6 +77,8 @@ class LocalCiTestsTest(unittest.TestCase):
         for name, content in (("rustup", FAKE_RUSTUP), ("cargo", FAKE_CARGO)):
             (tools / name).write_text(content)
             (tools / name).chmod(0o755)
+        (tools / "checks").write_text('#!/usr/bin/env bash\necho "markdown.rs is too long"\n')
+        (tools / "checks").chmod(0o755)
         source = SCRIPT_DIRECTORY.parent
         for name in (
             "script/local-ci-tests",
@@ -103,6 +108,9 @@ class LocalCiTestsTest(unittest.TestCase):
             AGENT_TASK_BASE="HEAD",
             AGENT_TASK_ERRORS="^error",
             AGENT_TASK_CRATES="editor git_ui",
+            AGENT_TASK_CHECKS=str(tools / "checks"),
+            AGENT_TASK_SINCE="HEAD",
+            AGENT_TASK_TOO_LONG="move something out",
         )
 
         def run(*tests):
@@ -114,6 +122,7 @@ class LocalCiTestsTest(unittest.TestCase):
             # The answer is what matters, and the rest is in the file that it names.
             self.assertIn("error: a mistake", result.stdout)
             self.assertNotIn("Compiling", result.stdout)
+            self.assertIn("markdown.rs is too long", result.stdout)
             return (tools / "compiler.calls").read_text().splitlines()
 
         self.assertEqual(len(run("a", "b")), 1)
@@ -138,7 +147,20 @@ class LocalCiTestsTest(unittest.TestCase):
         self.assertEqual(len(run("a", "b")), 4, "an old result needs no build")
         with self.assertRaises(AssertionError, msg="the builds of the stage are used up"):
             run("d")
+        for whole_crate in (["-p", "markdown"], ["-p", "markdown", "--", "--test-threads", "1"]):
+            result = subprocess.run(
+                ["script/local-ci-tests", *whole_crate], cwd=repository, env=environment, capture_output=True, text=True
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("Name the tests of this change", result.stderr)
         self.assertEqual(len((tools / "compiler.calls").read_text().splitlines()), 4)
+        environment.update(MOST_BUILDS="8", FAKE_HANG="1", TEST_SECONDS="1", AGENT_TASK_ERRORS="^timeout: ")
+        result = subprocess.run(
+            ["script/local-ci-tests", "-p", "markdown", "--", "hangs"],
+            cwd=repository, env=environment, capture_output=True, text=True, timeout=30,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("timeout: sending signal", result.stdout)
 
 
 if __name__ == "__main__":
