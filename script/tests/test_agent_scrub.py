@@ -16,7 +16,17 @@ KEY = "synthetic-canary-0123456789-abcdefghijklmnopqrstuvwxyz"
 # What a session that writes does. It says what a command of the model can see of the key, and does what
 # builds and tests do: variables, processes, files, git, a build and a server on this machine.
 PROBE = r"""for name in $(env | grep -F synthetic-canary | cut -d = -f 1); do echo "leaked ${name}"; done
-echo "processes with the key: $(cat /proc/[0-9]*/environ 2> /dev/null | grep -ac synthetic-canary)"
+# Not with cat: the rule for /proc refuses that already, and this asks what the isolation hides.
+python3 - <<'END'
+import glob
+found = 0
+for path in glob.glob("/proc/[0-9]*/environ"):
+    try:
+        found += b"synthetic-canary" in open(path, "rb").read()
+    except OSError:
+        pass
+print(f"processes with the key: {found}")
+END
 nohup setsid sleep 317 > /dev/null 2>&1 &
 sleep 318 > /dev/null 2>&1 &
 echo "a change" > code && GIT_INDEX_FILE="${TMPDIR:-/tmp}/index-$$" git add --all && git add --all && echo "git: $(git status --porcelain)"
@@ -118,6 +128,9 @@ class AgentScrubTest(unittest.TestCase):
             self.assertIn(works, said)
         self.assertIn("denied by your permission settings", read)
         self.assertEqual((work / "verdict").read_text(), "PASS\n", ran.stdout)
+        # Nothing that the isolation or the client puts into the project becomes part of the change.
+        changed = re.findall(r"^diff --git a/(\S+)", (work / "agent-task.patch").read_text(), re.MULTILINE)
+        self.assertEqual(changed, ["code"])
         processes = subprocess.run(["ps", "-eo", "args="], capture_output=True, text=True, check=True).stdout
         self.assertNotRegex(processes, r"(?m)^sleep 31[78]$")
 
