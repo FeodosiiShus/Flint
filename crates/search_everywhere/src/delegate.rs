@@ -43,7 +43,7 @@ use query_field::query_row;
 
 pub(crate) const SEARCH_DEBOUNCE: Duration = Duration::from_millis(100);
 mod labels;
-mod query_field;
+pub(crate) mod query_field;
 mod rows;
 mod toggles;
 
@@ -53,14 +53,14 @@ const ALL_TAB_SYMBOL_LIMIT: usize = 6;
 const ALL_TAB_ACTION_LIMIT: usize = 6;
 const ALL_TAB_TEXT_LIMIT: usize = 6;
 const TEXT_INSET: Pixels = px(16.);
-const TABS_HEIGHT: Pixels = px(36.);
-const TABS_PADDING_BOTTOM: Pixels = px(8.);
+pub(crate) const TABS_HEIGHT: Pixels = px(36.);
+pub(crate) const TABS_PADDING_BOTTOM: Pixels = px(8.);
 const TABS_FREE_MIN_WIDTH: Pixels = px(16.);
 const ROW_HEIGHT: Pixels = px(30.);
 const ROW_INSET: Pixels = px(6.);
 const ROW_PADDING: Pixels = px(10.);
 const ROW_GAP: Pixels = px(8.);
-const CHECKBOX_ROW_HEIGHT: Pixels = px(28.);
+pub(crate) const CHECKBOX_ROW_HEIGHT: Pixels = px(28.);
 
 pub(crate) const TABS: [Tab; 6] = [
     Tab::All,
@@ -1201,6 +1201,12 @@ impl PickerDelegate for SearchEverywhereDelegate {
                 }
             },
         }
+    }
+
+    fn head_height_for_window(&self, window: &Window) -> Option<Pixels> {
+        Some(query_field::head_height(
+            self.panel_side || self.header_is_narrow(window),
+        ))
     }
 
     fn render_editor(

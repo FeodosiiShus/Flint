@@ -130,7 +130,11 @@ impl Styled for Divider {
 impl RenderOnce for Divider {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut base = match self.direction {
-            DividerDirection::Horizontal => div().min_w_0().h_px().max_h_px().w_full(),
+            DividerDirection::Horizontal => div()
+                .min_w_0()
+                .h(crate::utils::DIVIDER_HEIGHT)
+                .max_h(crate::utils::DIVIDER_HEIGHT)
+                .w_full(),
             DividerDirection::Vertical => div().min_w_0().w_px().h(px(16.)),
         };
 

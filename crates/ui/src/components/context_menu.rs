@@ -9,8 +9,9 @@ use crate::{
 };
 use gpui::{
     Action, Anchor, AnyElement, App, Bounds, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role,
-    Size, Subscription, TaskExt, anchored, canvas, prelude::*, px, relative,
+    Focusable, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, Role, ScrollHandle, Size, Subscription, TaskExt, anchored, canvas, prelude::*,
+    px, relative,
 };
 use menu::{SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious};
 use std::{
@@ -272,6 +273,11 @@ pub struct ContextMenu {
     /// re-selects the first item before the next on_hover(true) clears it.
     /// Always true when accessibility support is disabled.
     suppress_focus_selection: bool,
+    /// The scroll container for a long menu; the selected entry is scrolled into view.
+    scroll_handle: ScrollHandle,
+    /// Hosted under the title bar (a `PopoverMenu`), the menu stops at the title bar
+    /// instead of the window edge, so it reserves the title bar's extent.
+    below_title_bar: bool,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -397,6 +403,8 @@ impl ContextMenu {
                     submenu_trigger_mouse_down: false,
                     ignore_blur_until: None,
                     suppress_focus_selection: !window.is_a11y_enabled(),
+                    scroll_handle: ScrollHandle::new(),
+                    below_title_bar: false,
                 },
                 window,
                 cx,
@@ -468,6 +476,8 @@ impl ContextMenu {
                 submenu_trigger_mouse_down: false,
                 ignore_blur_until: None,
                 suppress_focus_selection: !window.is_a11y_enabled(),
+                scroll_handle: ScrollHandle::new(),
+                below_title_bar: false,
             },
             window,
             cx,
@@ -920,6 +930,17 @@ impl ContextMenu {
         self
     }
 
+    /// Hosted under the title bar (a `PopoverMenu`): the menu stops at the title
+    /// bar instead of the window edge.
+    pub fn below_title_bar(mut self, below_title_bar: bool) -> Self {
+        self.below_title_bar = below_title_bar;
+        self
+    }
+
+    pub(crate) fn mark_below_title_bar(&mut self) {
+        self.below_title_bar = true;
+    }
+
     pub fn spacing(mut self, spacing: ListItemSpacing) -> Self {
         self.spacing = spacing;
         self
@@ -1251,6 +1272,7 @@ impl ContextMenu {
         let item = self.items.get(ix)?;
         if item.is_selectable() {
             self.selected_index = Some(ix);
+            self.scroll_handle.scroll_to_item(ix);
             match item {
                 ContextMenuItem::Entry(entry) => {
                     if let Some(callback) = &entry.documentation_aside {
@@ -1331,6 +1353,8 @@ impl ContextMenu {
                 submenu_trigger_mouse_down: false,
                 ignore_blur_until: None,
                 suppress_focus_selection: !window.is_a11y_enabled(),
+                scroll_handle: ScrollHandle::new(),
+                below_title_bar: false,
             };
 
             menu = (builder)(menu, window, cx);
@@ -2263,6 +2287,8 @@ impl ContextMenu {
             submenu_trigger_mouse_down: false,
             ignore_blur_until: None,
             suppress_focus_selection: !window.is_a11y_enabled(),
+            scroll_handle: ScrollHandle::new(),
+            below_title_bar: false,
         }
     }
 }
@@ -2412,7 +2438,14 @@ impl Render for ContextMenu {
                     v_flex()
                         .id("context-menu")
                         .role(Role::Menu)
-                        .max_h(window_size.height - MENU_WINDOW_MARGIN * 2.)
+                        .max_h({
+                            let top = if self.below_title_bar {
+                                crate::utils::title_bar_extent(window, cx)
+                            } else {
+                                MENU_WINDOW_MARGIN
+                            };
+                            (window_size.height - top - MENU_WINDOW_MARGIN).max(px(0.))
+                        })
                         .max_w(px(560.).min(window_size.width - MENU_WINDOW_MARGIN * 2.))
                         .overflow_x_hidden()
                         .flex_shrink_0()
@@ -2491,10 +2524,22 @@ impl Render for ContextMenu {
                         .child({
                             let reserve_icon_column = reserves_icon_column(&self.items);
                             v_flex()
+                                .id("context-menu-rows")
                                 .w_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.scroll_handle)
+                                .max_h_full()
                                 .py(POPUP_MENU_METRICS.vertical_padding)
                                 .children(self.items.iter().enumerate().map(|(ix, item)| {
-                                    self.render_menu_item(ix, item, reserve_icon_column, window, cx)
+                                    // One wrapper per row: the tracked scroll
+                                    // handle indexes the container's children.
+                                    div().child(self.render_menu_item(
+                                        ix,
+                                        item,
+                                        reserve_icon_column,
+                                        window,
+                                        cx,
+                                    ))
                                 }))
                                 .when(self.items.is_empty(), |this| this.child(empty_menu_row()))
                         }),

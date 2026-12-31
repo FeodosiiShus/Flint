@@ -438,10 +438,22 @@ impl Focusable for BranchesPopup {
     }
 }
 
+/// The modal layer places the popup `DIALOG_TOP_OFFSET` down from the top of the window;
+/// the popover hangs below the title bar instead.
+fn top_inset(style: BranchesPopupStyle, window: &Window, cx: &App) -> Pixels {
+    match style {
+        BranchesPopupStyle::Modal => ui::DIALOG_TOP_OFFSET,
+        BranchesPopupStyle::Popover => ui::utils::title_bar_extent(window, cx),
+    }
+}
+
 impl Render for BranchesPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let popup_size =
-            SurfaceKind::Popup.fit_to_viewport(self.popup_size(cx), window.viewport_size());
+        let popup_size = SurfaceKind::Popup.fit_below_top(
+            self.popup_size(cx),
+            window.viewport_size(),
+            top_inset(self.style, window, cx),
+        );
         let popup = v_flex()
             .debug_selector(|| DEBUG_SELECTOR.to_string())
             .occlude()

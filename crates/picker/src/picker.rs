@@ -398,6 +398,12 @@ pub trait PickerDelegate: Sized + 'static {
     /// then change how much space they use for rendering the match
     fn preview_layout_changed(&mut self, _layout_is_horizontal: bool) {}
 
+    /// The height of the head this delegate draws (`render_editor`), when it
+    /// varies with the window. `None` keeps the picker's fixed head height.
+    fn head_height_for_window(&self, _window: &Window) -> Option<Pixels> {
+        None
+    }
+
     fn render_match(
         &self,
         ix: usize,

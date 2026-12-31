@@ -7,8 +7,21 @@ use settings::Settings as _;
 use theme_settings::ThemeSettings;
 use ui::{Spinner, TextSize, prelude::*};
 
-const FIELD_HEIGHT: Pixels = px(46.);
+pub(super) const FIELD_HEIGHT: Pixels = px(46.);
 const FIELD_GAP: Pixels = px(12.);
+
+/// The height of the picker's head: the search field, the tabs row and the checkbox row
+/// under it, its bottom padding and the divider under them, as `render_editor` draws them.
+/// The wide layout puts tabs and checkbox on one row; the narrow one (and the side
+/// panel) stacks them, which costs one more row.
+pub(crate) fn head_height(stacked: bool) -> Pixels {
+    let header = if stacked {
+        super::CHECKBOX_ROW_HEIGHT + super::TABS_HEIGHT + super::TABS_PADDING_BOTTOM
+    } else {
+        super::TABS_HEIGHT + super::TABS_PADDING_BOTTOM
+    };
+    FIELD_HEIGHT + header + ui::utils::DIVIDER_HEIGHT
+}
 
 pub(super) fn query_row(
     editor: &Arc<dyn ErasedEditor>,

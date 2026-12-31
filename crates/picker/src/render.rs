@@ -27,14 +27,51 @@ mod rows;
 pub mod window_controls;
 
 use super::{
-    PICKER_CONTROL_GAP, PICKER_EMPTY_HEIGHT, PICKER_HEAD_TRAILING_INSET, PICKER_ICON_GAP,
-    PICKER_LIST_PADDING, PICKER_SURFACE_BORDER, PICKER_TEXT_INSET, SHELL_LIST_PADDING,
-    SHELL_RADIUS, SHELL_ROW_HEIGHT, SHELL_TEXT_INSET,
+    PICKER_CONTROL_GAP, PICKER_EMPTY_HEIGHT, PICKER_FOOT_HEIGHT, PICKER_HEAD_TRAILING_INSET,
+    PICKER_ICON_GAP, PICKER_LIST_PADDING, PICKER_SURFACE_BORDER, PICKER_TEXT_INSET,
+    SHELL_LIST_PADDING, SHELL_RADIUS, SHELL_ROW_HEIGHT, SHELL_TEXT_INSET,
 };
 use ui::{GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL};
 
 const PANEL_PREVIEW_HEIGHT_FRACTION: f32 = 0.4;
 const PANEL_PREVIEW_WIDTH_FRACTION: f32 = 0.5;
+
+impl<D: PickerDelegate> Picker<D> {
+    /// Caps the whole picker — search field, header, footer and results together —
+    /// at `height` by taking the overflow from the results. In a window with room
+    /// the results keep their `max_height`; the list scrolls inside what's left.
+    pub fn max_total_height(mut self, height: impl Into<crate::RelativeHeight>) -> Self {
+        self.size_bounds.max_total_height = Some(height.into());
+        self
+    }
+
+    /// Everything drawn outside the results area: the head (the field and what
+    /// the delegate draws under it) and the footer line.
+    pub(crate) fn chrome_outside_results(&self, window: &Window) -> gpui::Pixels {
+        if self.size_bounds.max_total_height.is_none() {
+            return px(0.);
+        }
+        let head_height = self
+            .delegate
+            .head_height_for_window(window)
+            .unwrap_or(self.head_height);
+        head_height
+            + if self.shell_style {
+                SHELL_ROW_HEIGHT
+            } else {
+                PICKER_FOOT_HEIGHT
+            }
+    }
+
+    /// The total height the picker may take in this window: its shape height,
+    /// capped by the total-height cap when one is set.
+    fn capped_total_height(&self, shape_height: gpui::Pixels, window: &Window) -> gpui::Pixels {
+        match self.size_bounds.max_total_height {
+            Some(total) => shape_height.min(total.as_pixels(window)),
+            None => shape_height,
+        }
+    }
+}
 
 impl<D: PickerDelegate> Render for Picker<D> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -221,6 +258,13 @@ impl<D: PickerDelegate> Picker<D> {
         let has_footer = footer.is_some();
         let rows_touch_border =
             !has_footer && !has_following_preview && !editor_at_end && border > px(0.);
+        // The search field (head), header and footer stand outside the results
+        // area; a total-height cap leaves the results only what is left under them.
+        let chrome_height = if matches!(&self.head, Head::Editor(_)) {
+            self.chrome_outside_results(window)
+        } else {
+            px(0.)
+        };
         let picker_bounds = self.picker_bounds.clone();
 
         let mut key_context = KeyContext::default();
@@ -301,7 +345,13 @@ impl<D: PickerDelegate> Picker<D> {
                                 self.fill_height(),
                                 window,
                             ),
-                            |this, max_height| this.max_h(max_height),
+                            |this, max_height| {
+                                this.max_h(self.size_bounds.results_room(
+                                    max_height,
+                                    chrome_height,
+                                    window,
+                                ))
+                            },
                         )
                         .overflow_hidden()
                         .children(self.delegate.render_header(window, cx))
@@ -495,9 +545,13 @@ impl<D: PickerDelegate> Picker<D> {
         };
         let shape = self.shape_for_rendered_layout(Some(preview::Layout::Below));
         let width = shape.width(Some(preview::Layout::Below), &self.size_bounds, window);
+        let total_height = self.capped_total_height(
+            shape.height(Some(preview::Layout::Below), &self.size_bounds, window),
+            window,
+        );
         v_flex()
             .w(width)
-            .h(shape.height(Some(preview::Layout::Below), &self.size_bounds, window))
+            .h(total_height)
             .child(
                 v_flex()
                     .relative()
@@ -521,6 +575,8 @@ impl<D: PickerDelegate> Picker<D> {
                                 &self.size_bounds,
                                 window,
                             ))
+                            .max_h(total_height - self.chrome_outside_results(window))
+                            .flex_none()
                             .px(PICKER_LIST_PADDING - border)
                             .pb(PICKER_LIST_PADDING)
                             .overflow_hidden()
@@ -549,13 +605,16 @@ impl<D: PickerDelegate> Picker<D> {
         } else {
             GLASS_RADIUS_SMALL
         };
+        let total_height = self.capped_total_height(
+            self.shape
+                .height(Some(Layout::Right), &self.size_bounds, window),
+            window,
+        );
         v_flex()
             .relative()
             .child(
                 h_flex()
-                    .h(self
-                        .shape
-                        .height(Some(Layout::Right), &self.size_bounds, window))
+                    .h(total_height)
                     .child(
                         div()
                             .flex_1()
@@ -570,14 +629,7 @@ impl<D: PickerDelegate> Picker<D> {
                             .w(self
                                 .shape
                                 .preview_width(Layout::Right, &self.size_bounds, window))
-                            .map(|this| {
-                                self.shape.apply_height(
-                                    Some(Layout::Right),
-                                    &self.size_bounds,
-                                    this,
-                                    window,
-                                )
-                            })
+                            .h(total_height)
                             .pl(PICKER_LIST_PADDING)
                             .pr(PICKER_LIST_PADDING - border)
                             .pt(PICKER_LIST_PADDING - border)

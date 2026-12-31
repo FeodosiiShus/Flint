@@ -1,6 +1,7 @@
 //! Where the list stands when the popup opens.
 
 use super::*;
+use crate::register_branch_popup_actions;
 
 /// Only local branches and no recent ones, so the Local section opens to show the current one.
 fn open_with_local_branches(fs: &FakeFs, dot_git: &Path, branches: &[&str], current: &str) {
@@ -132,6 +133,80 @@ async fn in_the_smallest_window_the_popup_stays_below_the_title_bar(cx: &mut Tes
             && last_label.bottom() <= popup.bottom(),
         "the popup {popup:?} stays below the {title_bar_height:?} title bar inside \
          the {smallest_window:?} window and the last entry {last_label:?} is painted inside it"
+    );
+}
+
+#[gpui::test]
+async fn in_the_smallest_window_the_modal_popup_stays_inside_the_window(cx: &mut TestAppContext) {
+    let names = (0..40)
+        .map(|index| format!("branch-{index:02}"))
+        .collect::<Vec<_>>();
+    let mut fixture = Fixture::open(
+        cx,
+        path!("/branches-popup-smallest-window-modal"),
+        |fs, dot_git| {
+            let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+            open_with_local_branches(fs, dot_git, &names, "branch-05");
+        },
+    )
+    .await;
+    let smallest_window = gpui::size(px(405.), px(277.));
+    fixture.cx.simulate_resize(smallest_window);
+    fixture
+        .workspace
+        .update_in(&mut fixture.cx, |workspace, _, _| {
+            register_branch_popup_actions(workspace)
+        });
+    draw_window(&mut fixture);
+    fixture.focus_workspace();
+    fixture.cx.dispatch_action(zed_actions::git::Branch);
+    fixture.cx.run_until_parked();
+    fixture.popup = fixture
+        .workspace
+        .read_with(&fixture.cx, |workspace, cx| {
+            workspace.active_modal::<BranchesPopup>(cx)
+        })
+        .expect("the Branch action opens the popup as a modal");
+    draw_window(&mut fixture);
+    assert!(
+        fixture
+            .popup
+            .update_in(&mut fixture.cx, |popup, window, cx| {
+                popup.focus_handle(cx).is_focused(window)
+            }),
+        "the popup has focus, so SelectLast reaches its last entry"
+    );
+    fixture.cx.dispatch_action(menu::SelectLast);
+    fixture.cx.run_until_parked();
+    draw_window(&mut fixture);
+
+    let painted_labels = fixture
+        .cx
+        .debug_bounds_with_prefix("branches-popup-ref-label-");
+    let last_painted_index = painted_labels
+        .iter()
+        .filter_map(|(name, _)| {
+            name.rsplit('-')
+                .next()
+                .and_then(|suffix| suffix.parse::<usize>().ok())
+        })
+        .max()
+        .unwrap_or_else(|| panic!("ref rows are painted: {painted_labels:?}"));
+    assert_eq!(
+        last_painted_index, 48,
+        "SelectLast paints the last entry: {painted_labels:?}"
+    );
+    let last_label = bounds_of(&mut fixture.cx, format!("branches-popup-ref-label-48"));
+    let popup = bounds_of(&mut fixture.cx, DEBUG_SELECTOR.to_string());
+    assert!(
+        popup.top() >= ui::DIALOG_TOP_OFFSET
+            && popup.bottom() <= smallest_window.height
+            && popup.left() >= px(0.)
+            && popup.right() <= smallest_window.width
+            && last_label.top() >= popup.top()
+            && last_label.bottom() <= popup.bottom(),
+        "the modal popup {popup:?} stays inside the {smallest_window:?} window and \
+         the last entry {last_label:?} is painted inside it"
     );
 }
 
