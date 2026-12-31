@@ -16,6 +16,8 @@ while [ "$#" -gt 0 ]; do
     -p) prompt="$2"; shift ;;
     --model) model="$2"; shift ;;
     --effort) effort="$2"; shift ;;
+    --session-id) session="new"; echo "$2" > "$FAKE_SESSION-$2"; shift ;;
+    --resume) session="continued"; test -e "$FAKE_SESSION-$2"; shift ;;
     --output-format) output="$2"; shift ;;
     --verbose) verbose=yes ;;
     --dangerously-skip-permissions) unattended=yes ;;
@@ -26,6 +28,7 @@ stage="$(sed -n 's/^Stage: //p' <<< "$prompt" | head -n 1)"
 echo "$stage" >> "$FAKE_STAGES"
 echo "$model" >> "$FAKE_MODELS"
 echo "$stage=$effort" >> "$FAKE_EFFORTS"
+echo "$stage=$session" >> "$FAKE_SESSION"
 # Real Claude Code shows its steps, uses its tools and reaches its model only with all of these.
 if [ "${output:-} ${verbose:-} ${unattended:-}" != "stream-json yes yes" ] ||
   [ "${ANTHROPIC_AUTH_TOKEN:-}" != "the key" ] || [ -z "${ANTHROPIC_BASE_URL:-}" ]; then
@@ -53,10 +56,15 @@ case "$stage" in
     ;;
   code) echo "$FAKE_CODE" > code ;;
   fix)
+    echo "the answer of the fix" >> "$AGENT_TASK_WORK/reviews.md"
     # Only a fix that was told what the review found gets the code right.
-    if grep -q "the finding" <<< "$prompt"; then echo "$FAKE_FIX" > code; fi
+    if grep -qE "the finding|The test fails" <<< "$prompt"; then echo "$FAKE_FIX" > code; fi
     ;;
   review)
+    # A review that isn't told about the earlier ones can't take them into account.
+    if grep -qF "$AGENT_TASK_WORK/reviews.md" <<< "$prompt"; then
+      cp "$AGENT_TASK_WORK/reviews.md" "$FAKE_SEEN_REVIEWS"
+    fi
     read -ra reviews <<< "$FAKE_REVIEWS"
     printf '%s\nthe finding\n' "${reviews[$(grep -c review "$FAKE_STAGES") - 1]}" > "$AGENT_TASK_WORK/review.md"
     ;;
@@ -108,10 +116,12 @@ class AgentTaskTest(unittest.TestCase):
             ANTHROPIC_AUTH_TOKEN="the key",
             ANTHROPIC_BASE_URL="https://model.invalid",
             FAKE_REVIEWS=reviews,
+            FAKE_SEEN_REVIEWS=str(root / "seen-reviews"),
             TEST_FIRST=test_first,
             RETRY_SECONDS="0",
             RUSTUP_TOOLCHAIN="nightly",
             FAKE_EFFORTS=str(root / "efforts"),
+            FAKE_SESSION=str(root / "session"),
             **settings,
         )
         result = subprocess.run(
@@ -126,6 +136,10 @@ class AgentTaskTest(unittest.TestCase):
         self.assertEqual(models, ["test/model"] * len(stages), result.stderr)
         efforts = root / "efforts"
         self.efforts = efforts.read_text().split() if efforts.exists() else []
+        sessions = root / "session"
+        self.sessions = sessions.read_text().split() if sessions.exists() else []
+        seen = root / "seen-reviews"
+        self.seen_reviews = seen.read_text() if seen.exists() else ""
         patch = work / "agent-task.patch"
         return result, stages, patch.read_text() if patch.exists() else ""
 
@@ -134,22 +148,22 @@ class AgentTaskTest(unittest.TestCase):
             ("passes at once", {}, True, "test code review"),
             ("is fixed after a rejection", {"reviews": "FAIL PASS"}, True, "test code review fix review"),
             (
-                "is given up after three rejections",
-                {"reviews": "FAIL FAIL FAIL"},
+                "goes on after several rejections",
+                {"reviews": "FAIL FAIL FAIL FAIL PASS"},
+                True,
+                "test code review fix review fix review fix review fix review",
+            ),
+            (
+                "is given up after eight rejections",
+                {"reviews": "FAIL " * 8},
                 False,
-                "test code review fix review fix review",
+                "test code review" + " fix review" * 7,
             ),
             (
-                "tests again after a fix",
-                {"written": "broken", "reviews": "PASS PASS"},
+                "asks for no review of what a test already rejects",
+                {"written": "broken", "reviews": "PASS"},
                 True,
-                "test code review fix review",
-            ),
-            (
-                "tells the fix what the review found",
-                {"written": "broken", "reviews": "FAIL PASS"},
-                True,
-                "test code review fix review",
+                "test code fix review",
             ),
             ("needs no new test for a follow-up", {"test_first": "false"}, True, "code review"),
         ]
@@ -159,6 +173,33 @@ class AgentTaskTest(unittest.TestCase):
                 self.assertEqual(stages, expected.split(), result.stderr)
                 self.assertEqual(result.returncode == 0, passes, result.stderr)
                 self.assertIn("\n+fixed\n", patch)
+
+    def test_a_review_knows_what_earlier_ones_found_and_what_came_of_it(self):
+        result, _, _ = self.run_task(reviews="FAIL FAIL PASS")
+        seen = [line for line in self.seen_reviews.splitlines() if line.startswith("the ")]
+        self.assertEqual(seen, ["the finding", "the answer of the fix"] * 2, result.stderr)
+
+    def test_the_linters_run_before_the_review(self):
+        # They get no key, and are content after the first fix.
+        needs_fix = (
+            'test -z "${ANTHROPIC_AUTH_TOKEN:-}" && { grep -q "^fix$" "$FAKE_STAGES" || '
+            "{ echo 'the finding of the linters'; false; }; }"
+        )
+        cases = [
+            ("they find nothing", "true", True, "test code review"),
+            ("what they find is fixed without a review", needs_fix, True, "test code fix review"),
+            ("what can't be fixed rejects the change", "false", False, "test code" + " fix" * 7),
+        ]
+        for name, checks, passes, expected in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(CHECKS=checks)
+                self.assertEqual(stages, expected.split(), result.stderr)
+                self.assertEqual(result.returncode == 0, passes, result.stderr)
+
+    def test_a_linter_and_a_test_that_fail_are_fixed_together(self):
+        result, stages, _ = self.run_task(written="broken", CHECKS="echo the finding; grep -q fixed code")
+        self.assertEqual(stages, "test code fix review".split(), result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_a_call_that_fails_is_made_once_more(self):
         cases = [
@@ -192,6 +233,20 @@ class AgentTaskTest(unittest.TestCase):
             with self.subTest(name):
                 result, _, _ = self.run_task(reviews="FAIL PASS", **settings)
                 self.assertEqual(self.efforts, expected.split(), result.stderr)
+
+    def test_only_the_stages_that_write_continue_a_session(self):
+        cases = [
+            ("all go on", {}, "test=new code=continued review=new fix=continued review=new"),
+            (
+                "a new one after a failure",
+                {"FAKE_FAILING_STAGE": "code", "FAKE_FAILURES": "1"},
+                "test=new code=continued code=new review=new fix=continued review=new",
+            ),
+        ]
+        for name, settings, expected in cases:
+            with self.subTest(name):
+                result, _, _ = self.run_task(reviews="FAIL PASS", **settings)
+                self.assertEqual(self.sessions, expected.split(), result.stderr)
 
     def test_the_log_shows_what_the_model_does(self):
         result, _, _ = self.run_task()
