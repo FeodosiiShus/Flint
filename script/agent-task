@@ -16,6 +16,7 @@
 # written until then goes on to the next one, after MORE_TIME more if tests are red. A fix that ends with
 # tests red that passed before it is taken back. MOST_FIXES is how often the change goes back, and LAST_FIX
 # after how many seconds it doesn't any more.
+# The verdict is STOPPED if the session says in stopped.md why the task can't be done as it is.
 # Whoever gave out the task can write to it while it works: each file in <work folder>/inbox reaches
 # the session that writes after its current step.
 # For the pull request it leaves summary.md, what the change does, and history.md, what each review said.
@@ -33,6 +34,8 @@ review="${AGENT_TASK_WORK}/review.md"
 red="${AGENT_TASK_WORK}/runs/red"
 answers="${AGENT_TASK_WORK}/answers.md"
 summary="${AGENT_TASK_WORK}/summary.md"
+cause="${AGENT_TASK_WORK}/cause.md"
+stopped="${AGENT_TASK_WORK}/stopped.md"
 history="${AGENT_TASK_WORK}/history.md"
 inbox="${AGENT_TASK_WORK}/inbox"
 mkdir -p "$inbox" "${AGENT_TASK_WORK}/read"
@@ -204,7 +207,7 @@ ask() {
             sleep "${RETRY_SECONDS:-30}"
             continue
         fi
-        # Four reviewers of a change that isn't finished cost more than the minutes that it lacks. A session
+        # A review of a change that isn't finished costs more than the minutes that it lacks. A session
         # that is told to end soon stops by itself, with red tests as well.
         if [ "$1" != "review" ] && [ -s "$red" ] && [ "$2" -gt "$more" ] && ((SECONDS >= started + $2 - 120)); then
             echo "=== The time is over with red tests and goes on once"
@@ -324,6 +327,18 @@ suspicious() {
         }' | sort | head -n 80
 }
 
+# New tests that never failed in a run of this task. Such a test may prove nothing, so a reviewer looks closer.
+never_red() {
+    local name
+    git diff --cached --unified=0 "$AGENT_TASK_SINCE" -- '*.rs' | awk '
+        !/^\+/ { test = 0; next }
+        /^\+[ \t]*#\[([a-z_]+::)*test/ { test = 1; next }
+        test && match($0, /fn [a-zA-Z0-9_]+/) { print substr($0, RSTART + 3, RLENGTH - 3); test = 0 }' | sort -u |
+        while IFS= read -r name; do
+            if ! grep -qsE "^ +(FAIL|TIMEOUT|SIG[A-Z]+|ABORT) \\[.*(::| )${name}\$" "${AGENT_TASK_WORK}/runs/"*.log; then echo "- ${name}"; fi
+        done
+}
+
 # look_at <part of reviewer.md> <what to look at>: one reviewer, whose verdict is in review-<part>.md then
 look_at() {
     local answer="${AGENT_TASK_WORK}/review-$1.md"
@@ -338,7 +353,7 @@ verdict_of() {
 }
 
 # review_change <what to look at> <part>...: all parts at once, each by a session of its own, because one
-# that does everything finds half as much. Writes review.md, and FAIL is its first line if anything is wrong.
+# that does everything finds less and takes longer. Writes review.md, and FAIL is its first line if anything is wrong.
 review_change() {
     local part changes="$1" verdict="PASS" running
     shift
@@ -414,7 +429,13 @@ The whole change, \`git diff --cached ${AGENT_TASK_SINCE}\`, is in ${change}."
 
 Lines in the whole change that you have to judge one by one: do they hide an error or get around a check?
 $(suspicious)"
-    if [ -z "$1" ]; then review_change "$changes" task behavior failures code; else review_change "$changes" fixes; fi
+    if [ -z "$1" ]; then
+        if [ -s "$cause" ]; then changes+=$'\n\nWhat the writer says about the cause:\n'"$(cat "$cause")"; fi
+        changes+=$'\n\nNew tests that never failed while the change was written:\n'"$(never_red)"
+        review_change "$changes" task use
+    else
+        review_change "$changes" fixes
+    fi
     wait "$building" || true
     found+="$(cat "${AGENT_TASK_WORK}/build-errors")"
     if [ -n "$found" ]; then
@@ -477,7 +498,7 @@ still_not_right() {
 }
 
 no_more_fixes() {
-    [ "$fixes" -ge "${MOST_FIXES:-4}" ] || [ "$SECONDS" -ge "${LAST_FIX:-3300}" ]
+    [ "$fixes" -ge "${MOST_FIXES:-3}" ] || [ "$SECONDS" -ge "${LAST_FIX:-2700}" ]
 }
 
 conflicts=""
@@ -489,9 +510,20 @@ fi
 
 before=""
 if [ "${GO_ON:-false}" != "true" ]; then
-    ask write "${WRITE_LIMIT:-1500}" "Write the change with its tests, and ${AGENT_TASK_WORK}/summary.md.
+    rm -f "$stopped" "$cause"
+    ask write "${WRITE_LIMIT:-1500}" "Write the change with its tests, and ${summary}. For a bug also ${cause}.
+If the task can't be done as it is, write only ${stopped}.
 
 ${conflicts}"
+    if [ -s "$stopped" ]; then
+        echo "=== The task can't be done as it is"
+        # Nothing half-done goes on.
+        git read-tree --reset -u "$base"
+        git clean --force -d --quiet
+        printf '\n### The task has to change first\n\n%s\n' "$(cat "$stopped")" >> "$history"
+        echo STOPPED > "${AGENT_TASK_WORK}/verdict"
+        exit 0
+    fi
 fi
 fixes=0
 taken_back=""

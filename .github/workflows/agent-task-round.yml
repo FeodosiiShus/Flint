@@ -69,8 +69,8 @@ jobs:
       GO_ON: ${{ inputs.round != '1' || (inputs.ref != 'main' && inputs.task == '') }}
     # The machine that saves the build restored below.
     runs-on: ubuntu-24.04-arm
-    # The script limits each stage and begins no fix after 55 minutes, so the longest way takes 80.
-    timeout-minutes: 95
+    # The script limits each stage and begins no fix after 45 minutes, so the longest way takes 70.
+    timeout-minutes: 85
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -144,7 +144,7 @@ jobs:
           if [ "$ROUND" != 1 ]; then
             before="${RUNNER_TEMP}/before"
             gh run download "$GITHUB_RUN_ID" --name "agent-task-${LABEL}-$((ROUND - 1))" --dir "$before"
-            for file in review.md summary.md history.md; do
+            for file in review.md summary.md cause.md history.md; do
               if [ -f "${before}/${file}" ]; then cp "${before}/${file}" "${RUNNER_TEMP}/agent-task/"; fi
             done
           fi
@@ -223,7 +223,7 @@ jobs:
           BASH_DEFAULT_TIMEOUT_MS: "480000"
           BASH_MAX_TIMEOUT_MS: "900000"
           CLIPPY_BUILD: ${{ runner.temp }}/clippy
-          MOST_FIXES: ${{ inputs.round == '1' && '4' || '2' }}
+          MOST_FIXES: ${{ inputs.round == '1' && '3' || '2' }}
           MODEL: ${{ inputs.model }}
           MAIN: origin/main
           EFFORT: ${{ inputs.effort }}
@@ -261,7 +261,7 @@ jobs:
       branch: ${{ steps.push.outputs.branch }}
       commit: ${{ steps.push.outputs.commit }}
       checks: ${{ steps.checks.outputs.run }}
-      result: ${{ steps.push.outputs.branch != '' && (steps.checks.outputs.result || 'failure') || '' }}
+      result: ${{ steps.push.outputs.branch != '' && needs.work.outputs.verdict != 'STOPPED' && (steps.checks.outputs.result || 'failure') || '' }}
     steps:
       - name: Check out where the work started
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
