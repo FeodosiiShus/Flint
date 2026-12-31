@@ -5160,7 +5160,7 @@ fn tsx_lang_with_indents() -> Arc<Language> {
     )
 }
 
-fn typescript_lang() -> Arc<Language> {
+pub fn typescript_lang() -> Arc<Language> {
     test_language(
         "typescript",
         tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),

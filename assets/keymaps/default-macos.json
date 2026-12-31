@@ -1061,6 +1061,14 @@
     },
   },
   {
+    "context": "GitDiff",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-z": "editor::Undo",
+      "cmd-shift-z": "editor::Redo",
+    },
+  },
+  {
     "context": "GitPanel",
     "use_key_equivalents": true,
     "bindings": {

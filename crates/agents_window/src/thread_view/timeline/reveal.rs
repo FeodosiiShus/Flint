@@ -13,6 +13,7 @@ impl Timeline {
     pub(in crate::thread_view) fn reveal_text(
         &mut self,
         row: usize,
+        markdown: &Entity<Markdown>,
         source_index: usize,
         cx: &mut Context<Self>,
     ) {
@@ -25,7 +26,7 @@ impl Timeline {
             self.shown_list().pause_following_tail();
             cx.notify();
         }
-        if let Some(markdown) = self.searchable_markdown(row, cx) {
+        if self.searches_in_row(row, markdown, cx) {
             markdown.update(cx, |markdown, cx| {
                 markdown.expand_code_block_at(source_index, cx);
                 markdown.request_scroll_to_source_index_at_top(source_index, cx)

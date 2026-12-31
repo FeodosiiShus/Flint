@@ -188,6 +188,7 @@ fn test_highlighted_display_rows_in_range(cx: &mut TestAppContext) {
     );
 }
 
+mod autoscroll_tests;
 mod fold_gutter;
 mod gutter_hover;
 mod prompt_block_tests;
