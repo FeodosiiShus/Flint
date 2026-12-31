@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -33,6 +34,7 @@ echo "$RUSTC" > "$FAKE_COMPILER"
 echo "$*" >> "$FAKE_COMPILER.calls"
 echo "Compiling a crate"
 echo "error: a mistake"
+echo "${FAKE_RESULT:-}"
 # Cargo starts the tests with this.
 runner="CARGO_TARGET_$(uname -m | tr '[:lower:]' '[:upper:]')_UNKNOWN_LINUX_GNU_RUNNER"
 if [ -n "${FAKE_HANG:-}" ]; then ${!runner} sleep 60; exit; fi
@@ -83,6 +85,7 @@ class LocalCiTestsTest(unittest.TestCase):
         for name in (
             "script/local-ci-tests",
             "script/agent-test",
+            "script/agent-when-green",
             "rust-toolchain.toml",
             "tooling/lints/rust-toolchain.toml",
         ):
@@ -123,6 +126,7 @@ class LocalCiTestsTest(unittest.TestCase):
             self.assertIn("error: a mistake", result.stdout)
             self.assertNotIn("Compiling", result.stdout)
             self.assertIn("markdown.rs is too long", result.stdout)
+            self.assertIn("error: a mistake", (root / "work/runs/red").read_text())
             return (tools / "compiler.calls").read_text().splitlines()
 
         self.assertEqual(len(run("a", "b")), 1)
@@ -165,6 +169,23 @@ class LocalCiTestsTest(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("timeout: sending signal", result.stdout)
+        environment.pop("FAKE_HANG")
+        environment["FAKE_EXIT"] = "0"
+        subprocess.run(["script/local-ci-tests", "-p", "markdown", "--", "green"], cwd=repository, env=environment, check=True)
+        self.assertFalse((root / "work/runs/red").exists(), "the last run was green")
+
+        environment["FAKE_RESULT"] = "test tests::green ... ok"
+        code.write_text("слово 🔥")
+        subprocess.run(["script/local-ci-tests", "-p", "markdown", "--", "green"], cwd=repository, env=environment, check=True)
+        environment.update(FAKE_RESULT="test tests::green ... FAILED", FAKE_EXIT="101", AGENT_TASK_ERRORS="^error")
+        code.write_text("broken")
+        run("green")
+        red = (root / "work/runs/red").read_text()
+        self.assertIn("- tests::green: passed in this round with other code", red)
+        since = re.search(r"git diff \w+", red).group().split()
+        changed = subprocess.run(since, cwd=repository, check=True, capture_output=True, text=True).stdout
+        self.assertIn("-слово 🔥\n", changed)
+        self.assertIn("+broken\n", changed)
 
 
 if __name__ == "__main__":

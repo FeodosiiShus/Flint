@@ -18,6 +18,7 @@ impl BufferSnapshot {
             override_id: None,
         }));
 
+        let mut base_before: Option<char> = None;
         let mut query_ix = 0;
         let query_chars = query_str.map(|query| query.chars().collect::<Vec<_>>());
         let query_len = query_chars.as_ref().map_or(0, |query| query.len());
@@ -34,7 +35,7 @@ impl BufferSnapshot {
         ) {
             for (i, c) in chunk.text.char_indices() {
                 let ix = chunk_ix + i;
-                if classifier.is_word(c) {
+                if classifier.kind_with_base(c, base_before) == super::CharKind::Word {
                     if current_word_start_ix.is_none() {
                         current_word_start_ix = Some(ix);
                     }
@@ -44,6 +45,9 @@ impl BufferSnapshot {
                         && c.to_lowercase().eq(query_char.to_lowercase())
                     {
                         query_ix += 1;
+                    }
+                    if !CharClassifier::is_combining_mark(c) {
+                        base_before = Some(c);
                     }
                     continue;
                 } else if let Some(word_start) = current_word_start_ix.take()
@@ -59,6 +63,13 @@ impl BufferSnapshot {
                         || first_char.is_none_or(|first_char| !first_char.is_digit(10))
                     {
                         words.insert(word_text.collect(), word_range);
+                    }
+                }
+                if current_word_start_ix.is_none() {
+                    // A non-word character ends the current word; the next
+                    // mark run starts a new base-less run.
+                    if !classifier.is_word(c) {
+                        base_before = None;
                     }
                 }
                 query_ix = 0;

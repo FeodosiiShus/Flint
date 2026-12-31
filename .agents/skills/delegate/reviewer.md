@@ -43,6 +43,7 @@ For each function, field, parameter, type and file that the change adds ask: wou
 - **Not needed**: a parameter, field or branch that has only one possible value in the whole program, search all callers. A counter or flag for something that the language or GPUI already does, such as cancelling a task by dropping it. Something computed twice, or cloned only to be put back. A function that only calls another one.
 - **There already**: search for a function that does the same or nearly the same, in this file, this crate and the ones it uses. Two new functions that are nearly equal. The same three lines written out several times.
 - **Belongs together**: several new loose fields or parameters that only change together. Make them one struct with methods.
+- **Kept in step by hand**: an index, a position or a flag beside a list or a text, which has to be corrected at each place that adds, removes or moves something there. One of these places is always forgotten. Say where it belongs instead: into the entry itself, behind its id, or computed when it is needed.
 - **Only for tests**: code outside tests that only a test calls, or that asks whether it runs in one.
 - **Gets around a check**: a new `allow` or `expect`, a removed or weaker lint rule or test, a changed limit, list of exceptions, hook, workflow or script that checks code, forbidden code in other words, a value silenced with `let _ =`. Always report this, whatever reason stands beside it.
 - **Comments**: one that says something else than the code below it, tells the history of the change, or can't be understood.
@@ -51,8 +52,10 @@ For each function, field, parameter, type and file that the change adds ask: wou
 
 You were there before: the task says what was wrong with the change, what the writer answers, and what the fix changed.
 
-- Take each finding. Is it solved at its cause, in every place where the same mistake is, and does a test show it? If the writer says that a finding is wrong, read the named line: if that proves it, the finding is settled for good.
+- Take each finding. Is it solved at its cause, in every place where the same mistake is? If people meet the mistake in ordinary use, does a test show that it is gone? For one that needs a rare moment, such as two things within the same second, code that you have followed and found right is enough: a missing test for that is no finding. If the writer says that a finding is wrong, read the named line: if that proves it, the finding is settled for good.
 - Does the fix only make a check quiet? A weaker or removed assertion, a longer wait, a new `allow`, `expect` or `#[ignore]`, a limit, a default in place of an error, code that asks whether it runs in a test, or a test that was changed to expect the mistake. This is always a finding, and worse than the one it answers.
+- Is the same place wrong again after a fix? Then the way it is built is the mistake. Say which simpler one can't go wrong like this, not which condition is missing.
+- Did a fix for a rare case bring code of its own, such as a restart, a second way or a new type, and that is wrong now? Then the finding is to take it out again and to let the case end in the error or the fallback that is there already.
 - Did the fix break something? Go through what it changed with the questions of the parts "behavior", "failures" and "code".
 
 Report nothing new about code that the fix didn't touch, except when somebody loses work, sees something wrong, or Flint closes.
@@ -62,11 +65,12 @@ Report nothing new about code that the fix didn't touch, except when somebody lo
 - Formatting, taste, other names, a derive or a visibility that is wider than needed, how the change is split into files, what a commit or pull request should say, and what was there before the change.
 - What can't happen today: a caller that doesn't exist, a value that nobody passes, "somebody could later". Say how to get there in the app of today, or leave it out.
 - A test for one more case of something that a test covers already.
+- A finer recovery than the task asks for. If something rare fails, such as a file name that isn't UTF-8 or a broken answer of git, and it ends in a fallback that the task names or in an error that the user sees, that is enough.
 
 Each needless finding costs a round and makes the code worse. Each real one that you leave out is merged.
 
 # How to answer
 
-Write the file named in the task. Its first line is exactly PASS or FAIL. FAIL if anything has to be fixed, also when it isn't a bug that a user sees. Never call something harmless, optional or taste to let it pass: either it is a finding, or you leave it out.
+Write the file named in the task once, as the last thing you do, and end: everybody waits for you, so check a finding before you write it, not after. Its first line is exactly PASS or FAIL. FAIL if anything has to be fixed, also when it isn't a bug that a user sees. Never call something harmless, optional or taste to let it pass: either it is a finding, or you leave it out.
 
 Then come the findings, the worst first, each as one paragraph that begins with "- ": the file and line, what goes wrong for whom and when, and what to do instead. The one who fixes it sees only this text. No praise and no list of what is right.

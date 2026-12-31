@@ -15,6 +15,8 @@ thread_local! {
 }
 
 #[cfg(test)]
+mod inside_word_tests;
+#[cfg(test)]
 mod multi_buffer_tests;
 mod path_key;
 mod transaction;
@@ -4113,11 +4115,19 @@ impl MultiBufferSnapshot {
         let classifier = self
             .char_classifier_at(position)
             .scope_context(scope_context);
-        let next_char_kind = self.chars_at(position).next().map(|c| classifier.kind(c));
-        let prev_char_kind = self
-            .reversed_chars_at(position)
+        let mut prev_chars = self.reversed_chars_at(position);
+        let prev_char = prev_chars.next();
+        // One base for both neighbours: the last non-mark before the
+        // cursor, searching back through a whole mark run so a cursor
+        // between two stacked marks still sees the letter they accent.
+        let base_before_cursor = prev_char
+            .filter(|c| !CharClassifier::is_combining_mark(*c))
+            .or_else(|| prev_chars.find(|c| !CharClassifier::is_combining_mark(*c)));
+        let next_char_kind = self
+            .chars_at(position)
             .next()
-            .map(|c| classifier.kind(c));
+            .map(|c| classifier.kind_with_base(c, base_before_cursor));
+        let prev_char_kind = prev_char.map(|c| classifier.kind_with_base(c, base_before_cursor));
         prev_char_kind.zip(next_char_kind) == Some((CharKind::Word, CharKind::Word))
     }
 
@@ -4126,35 +4136,11 @@ impl MultiBufferSnapshot {
         start: T,
         scope_context: Option<CharScopeContext>,
     ) -> (Range<MultiBufferOffset>, Option<CharKind>) {
-        let mut start = start.to_offset(self);
-        let mut end = start;
-        let mut next_chars = self.chars_at(start).peekable();
-        let mut prev_chars = self.reversed_chars_at(start).peekable();
-
+        let start = start.to_offset(self);
         let classifier = self.char_classifier_at(start).scope_context(scope_context);
-
-        let word_kind = cmp::max(
-            prev_chars.peek().copied().map(|c| classifier.kind(c)),
-            next_chars.peek().copied().map(|c| classifier.kind(c)),
-        );
-
-        for ch in prev_chars {
-            if Some(classifier.kind(ch)) == word_kind && ch != '\n' {
-                start -= ch.len_utf8();
-            } else {
-                break;
-            }
-        }
-
-        for ch in next_chars {
-            if Some(classifier.kind(ch)) == word_kind && ch != '\n' {
-                end += ch.len_utf8();
-            } else {
-                break;
-            }
-        }
-
-        (start..end, word_kind)
+        let (left_len, right_len, word_kind) =
+            classifier.surrounding_word_range(self.reversed_chars_at(start), self.chars_at(start));
+        (start - left_len..start + right_len, word_kind)
     }
 
     pub fn char_kind_before<T: ToOffset>(
@@ -4164,9 +4150,14 @@ impl MultiBufferSnapshot {
     ) -> Option<CharKind> {
         let start = start.to_offset(self);
         let classifier = self.char_classifier_at(start).scope_context(scope_context);
-        self.reversed_chars_at(start)
-            .next()
-            .map(|ch| classifier.kind(ch))
+        let mut chars = self.reversed_chars_at(start);
+        let first = chars.next()?;
+        let base = if CharClassifier::is_combining_mark(first) {
+            chars.find(|c| !CharClassifier::is_combining_mark(*c))
+        } else {
+            Some(first)
+        };
+        Some(classifier.kind_with_base(first, base))
     }
 
     pub fn all_buffer_ids(&self) -> impl Iterator<Item = BufferId> + '_ {

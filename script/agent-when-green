@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# agent-when-green <tree of the code now> <test>...: says for each red test with which code it passed the last time, so that the
+# one who fixes it reads what changed since then, instead of looking for the cause in the test or the
+# machine. Each line of suite-passed in the folder of the task is a test and that code, as a tree of git.
+set -euo pipefail
+
+now="$1"
+shift
+for test in "$@"; do
+    function="fn ${test##*::}\\b"
+    code="$(awk -v name="$test" '$1 == name { code = $2 } END { print code }' "${AGENT_TASK_WORK}/suite-passed" 2> /dev/null || true)"
+    printf -- '- %s: ' "$test"
+    if [ "$code" = "$now" ]; then
+        echo "passed with this same code before, so its result depends on time or on what else runs."
+    elif [ -n "$code" ]; then
+        echo "passed in this round with other code, \`git diff ${code} -- crates\` shows what broke it."
+    elif [ -d "${AGENT_TASK_WORK}/checks" ] && git grep -qE "$function" "${AGENT_TASK_BASE:-HEAD}" -- crates &&
+        ! grep -rqF "${test##*::}" "${AGENT_TASK_WORK}/checks"; then
+        echo "wasn't red in CI when this round started, \`git diff ${AGENT_TASK_BASE:-HEAD} -- crates\` shows what broke it."
+    elif git grep -qE "$function" "$AGENT_TASK_SINCE" -- crates; then
+        echo "passes on main."
+    else
+        echo "hasn't passed here yet."
+    fi
+done

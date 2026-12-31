@@ -49,7 +49,13 @@ fi
 if [ "$stage" = "${FAKE_FAILING_STAGE:-}" ]; then
   if [ "$(grep -c "^$stage$" "$FAKE_STAGES")" -le "$FAKE_FAILURES" ]; then exit 1; fi
 fi
-if [ "$stage" = "${FAKE_HANGING_STAGE:-}" ]; then sleep 300; fi
+if [ "$stage" = "${FAKE_HANGING_STAGE:-}" ]; then
+  if [ -n "${FAKE_LEAVES_RED:-}" ]; then
+    mkdir -p "$AGENT_TASK_WORK/runs"
+    echo "test a_red_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
+  fi
+  sleep 300
+fi
 if [ "$stage" = "${FAKE_LISTENING_STAGE:-}" ]; then
   IFS= read -r line
   jq --raw-output .message.content <<< "$line" > "$FAKE_STAGES.message"
@@ -70,6 +76,16 @@ case "$stage" in
     echo "the answer of the fix" > "$AGENT_TASK_WORK/answers.md"
     # Only a fix that was told what was found gets the code right.
     if grep -qE "the finding|cannot find" <<< "$prompt"; then echo fixed > code; fi
+    if [ "$(grep -c "^fix$" "$FAKE_STAGES")" -le "${FAKE_WORSE:-0}" ]; then
+      echo "an_old_test $(git write-tree)" > "$AGENT_TASK_WORK/suite-passed"
+      echo worse > code
+      echo worse > worse.rs
+      git add --all
+      if [ -n "${FAKE_SOMETIMES:-}" ]; then echo "an_old_test $(git write-tree)" >> "$AGENT_TASK_WORK/suite-passed"; fi
+      mkdir -p "$AGENT_TASK_WORK/runs"
+      echo "test an_old_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
+      echo "worse" > "$AGENT_TASK_WORK/summary.md"
+    fi
     if [ -n "${FAKE_CRATE:-}" ]; then
       if [ "$(grep -c "^fix$" "$FAKE_STAGES")" = 1 ]; then echo "${FAKE_FIX:-fixed}"; else echo fixed; fi > "crates/$FAKE_CRATE/code"
     fi
@@ -92,6 +108,16 @@ case "$stage" in
     ;;
 esac
 if [ -n "${FAKE_ANSWER:-}" ] && [ "${part:-}" = "${FAKE_SILENT:-}" ]; then jq --null-input --compact-output '{type: "result", result: env.FAKE_ANSWER}'; fi
+# It ends although its tests are red, and goes on when it is told so.
+while [ "$stage" != review ] && [ "${FAKE_RED:-0}" -gt 0 ]; do
+  mkdir -p "$AGENT_TASK_WORK/runs"
+  echo "test a_red_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
+  echo '{"type":"result"}'
+  if ! IFS= read -r line; then break; fi
+  jq --raw-output .message.content <<< "$line" >> "$FAKE_STAGES.message"
+  FAKE_RED=$((FAKE_RED - 1))
+  rm "$AGENT_TASK_WORK/runs/red"
+done
 # What "--output-format stream-json" prints, cut to what a reader needs.
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"working on %s"},{"type":"tool_use","name":"Bash","input":{"command":"ls crates"}}]}}\\n' "$stage"
 """
@@ -118,6 +144,7 @@ if [ "$1" != nextest ]; then
   exit
 fi
 if grep -q "builds for minutes" crates/*/code; then exec sleep 300; fi
+if [[ "$*" == *" --no-run" ]]; then exit; fi
 echo "    Starting 5 tests across 1 binary"
 if grep -q "breaks an old test" crates/*/code; then echo "  TRY 2 FAIL [   0.004s] (1/5) editor an_old_test"; exit 100; fi
 """
@@ -233,8 +260,15 @@ class AgentTaskTest(unittest.TestCase):
             (
                 "the fix isn't right either",
                 {"review": "FAIL", "FAKE_FINDER": "fixes", "FAKE_LINTER_FINDS": "yes"},
-                f"write {WHOLE} fix review fix review",
+                f"write {WHOLE}" + " fix review" * 4,
                 "fixed",
+                "FAIL",
+            ),
+            (
+                "no fix begins late",
+                {"review": "FAIL", "LAST_FIX": "0"},
+                f"write {WHOLE}",
+                "broken",
                 "FAIL",
             ),
             ("a linter finds something", {"FAKE_LINTER_FINDS": "yes", "MOST_FIXES": "1"}, f"write {WHOLE} fix review", "fixed", "FAIL"),
@@ -393,6 +427,19 @@ class AgentTaskTest(unittest.TestCase):
         result, _, _ = self.run_task(FAKE_LISTENING_STAGE="write", WRITE_LIMIT="300")
         self.assertIn("This stage ends in 5 minutes.", self.received, result.stderr)
 
+    def test_a_session_that_ends_with_red_tests_goes_on(self):
+        cases = [
+            ("they are green", {}, 0),
+            ("they are red once", {"FAKE_RED": "1"}, 1),
+            ("they stay red", {"FAKE_RED": "9"}, 2),
+            ("there is no time left", {"FAKE_RED": "1", "WRITE_LIMIT": "100", "LAST_CALL": "0", "VERY_LAST_CALL": "0"}, 0),
+        ]
+        for name, settings, times in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(**settings)
+                self.assertEqual(self.received.count("test a_red_test ... FAILED"), times, result.stderr)
+                self.assertEqual(stages, f"write {WHOLE}".split(), "what is still red is for the tests of CI")
+
     def test_the_review_sees_new_files(self):
         result, _, _ = self.run_task()
         self.assertIn("\n+formatted\n", self.reviewed, result.stderr)
@@ -413,9 +460,41 @@ class AgentTaskTest(unittest.TestCase):
                 self.assertIn("\n+fixed\n" if passes else "\n+broken\n", patch)
 
     def test_a_stage_that_runs_out_of_time_hands_on_what_it_wrote(self):
-        result, stages, patch = self.run_task(FAKE_HANGING_STAGE="write", WRITE_LIMIT="2")
-        self.assertEqual(stages, f"write {WHOLE}".split(), result.stderr)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        cases = [
+            ("no test is red", {"FAKE_HANGING_STAGE": "write"}, "write"),
+            ("the tests are red", {"FAKE_HANGING_STAGE": "write", "FAKE_LEAVES_RED": "1"}, "write write"),
+            ("it ends by itself with red tests", {"FAKE_RED": "1", "LAST_CALL": "0", "VERY_LAST_CALL": "0"}, "write write"),
+        ]
+        for name, settings, expected in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(WRITE_LIMIT="3", MORE_TIME="2", **settings)
+                self.assertEqual(stages, f"{expected} {WHOLE}".split(), result.stderr)
+                self.assertEqual("test a_red_test ... FAILED" in self.prompts["write"], expected == "write write")
+                writes = [session for session in self.sessions if session.startswith("write")]
+                self.assertEqual(writes, ["write=new", "write=continued"][: len(writes)], "the same session goes on")
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_fix_that_breaks_tests_is_taken_back(self):
+        cases = [
+            ("once", {"FAKE_WORSE": "1"}, "fix fix review", "fixed", "PASS"),
+            ("each time", {"FAKE_WORSE": "9", "MOST_FIXES": "2"}, "fix fix", "broken", "FAIL"),
+        ]
+        for name, settings, expected, code, verdict in cases:
+            with self.subTest(name):
+                result, stages, patch = self.run_task(review="FAIL", left={"summary.md": "what it does"}, **settings)
+                self.assertEqual(stages, f"write {WHOLE} {expected}".split(), result.stderr)
+                self.assertIn(f"\n+{code}\n", patch)
+                self.assertNotIn("worse", patch + self.left["summary.md"])
+                self.assertEqual(self.left["verdict"].strip(), verdict)
+                self.assertIn("the finding of task", self.left["review.md"] if verdict == "FAIL" else self.prompts["fix"])
+                for told in ("- an_old_test\n`git diff ", "the answer of the fix", "the finding of task"):
+                    self.assertIn(told, self.prompts["fix"])
+                fixes = [session for session in self.sessions if session.startswith("fix")]
+                self.assertEqual(fixes, ["fix=continued", "fix=new"])
+
+    def test_a_fix_stays_when_its_red_test_only_fails_sometimes(self):
+        result, stages, _ = self.run_task(review="FAIL", FAKE_WORSE="1", FAKE_SOMETIMES="1")
+        self.assertEqual(stages, f"write {WHOLE} fix review".split(), result.stderr)
 
     def test_every_stage_runs_at_the_effort_chosen_for_it(self):
         cases = [
@@ -436,6 +515,11 @@ class AgentTaskTest(unittest.TestCase):
                 "a new one after a failure",
                 {"FAKE_FAILING_STAGE": "fix", "FAKE_FAILURES": "1"},
                 f"write=new {new} fix=continued fix=new review=new",
+            ),
+            (
+                "a new one after two fixes that weren't right",
+                {"FAKE_FINDER": "fixes", "FAKE_LINTER_FINDS": "yes"},
+                f"write=new {new}" + " fix=continued review=new" * 2 + " fix=new review=new fix=continued review=new",
             ),
         ]
         for name, settings, expected in cases:

@@ -4,6 +4,10 @@
 )]
 mod autoindent_entry;
 mod bracket_ranges;
+mod char_classifier;
+#[cfg(test)]
+mod char_classifier_tests;
+pub use char_classifier::CharClassifier;
 mod decode;
 mod language_choice;
 #[cfg(test)]
@@ -4730,34 +4734,13 @@ impl BufferSnapshot {
         start: T,
         scope_context: Option<CharScopeContext>,
     ) -> (Range<usize>, Option<CharKind>) {
-        let mut start = start.to_offset(self);
-        let mut end = start;
-        let mut next_chars = self.chars_at(start).take(128).peekable();
-        let mut prev_chars = self.reversed_chars_at(start).take(128).peekable();
-
+        let start = start.to_offset(self);
         let classifier = self.char_classifier_at(start).scope_context(scope_context);
-        let word_kind = cmp::max(
-            prev_chars.peek().copied().map(|c| classifier.kind(c)),
-            next_chars.peek().copied().map(|c| classifier.kind(c)),
+        let (left_len, right_len, word_kind) = classifier.surrounding_word_range(
+            self.reversed_chars_at(start).take(128),
+            self.chars_at(start).take(128),
         );
-
-        for ch in prev_chars {
-            if Some(classifier.kind(ch)) == word_kind && ch != '\n' {
-                start -= ch.len_utf8();
-            } else {
-                break;
-            }
-        }
-
-        for ch in next_chars {
-            if Some(classifier.kind(ch)) == word_kind && ch != '\n' {
-                end += ch.len_utf8();
-            } else {
-                break;
-            }
-        }
-
-        (start..end, word_kind)
+        (start - left_len..start + right_len, word_kind)
     }
 
     /// Moves the TreeCursor to the smallest descendant or ancestor syntax node enclosing the given
@@ -6476,82 +6459,6 @@ pub(crate) fn contiguous_ranges(
             }
         }
     })
-}
-
-#[derive(Clone, Default, Debug)]
-pub struct CharClassifier {
-    scope: Option<LanguageScope>,
-    scope_context: Option<CharScopeContext>,
-    ignore_punctuation: bool,
-}
-
-impl CharClassifier {
-    pub fn new(scope: Option<LanguageScope>) -> Self {
-        Self {
-            scope,
-            scope_context: None,
-            ignore_punctuation: false,
-        }
-    }
-
-    pub fn scope_context(self, scope_context: Option<CharScopeContext>) -> Self {
-        Self {
-            scope_context,
-            ..self
-        }
-    }
-
-    pub fn ignore_punctuation(self, ignore_punctuation: bool) -> Self {
-        Self {
-            ignore_punctuation,
-            ..self
-        }
-    }
-
-    pub fn is_whitespace(&self, c: char) -> bool {
-        self.kind(c) == CharKind::Whitespace
-    }
-
-    pub fn is_word(&self, c: char) -> bool {
-        self.kind(c) == CharKind::Word
-    }
-
-    pub fn is_punctuation(&self, c: char) -> bool {
-        self.kind(c) == CharKind::Punctuation
-    }
-
-    pub fn kind_with(&self, c: char, ignore_punctuation: bool) -> CharKind {
-        if c.is_alphanumeric() || c == '_' {
-            return CharKind::Word;
-        }
-
-        if let Some(scope) = &self.scope {
-            let characters = match self.scope_context {
-                Some(CharScopeContext::Completion) => scope.completion_query_characters(),
-                Some(CharScopeContext::LinkedEdit) => scope.linked_edit_characters(),
-                None => scope.word_characters(),
-            };
-            if let Some(characters) = characters
-                && characters.contains(&c)
-            {
-                return CharKind::Word;
-            }
-        }
-
-        if c.is_whitespace() {
-            return CharKind::Whitespace;
-        }
-
-        if ignore_punctuation {
-            CharKind::Word
-        } else {
-            CharKind::Punctuation
-        }
-    }
-
-    pub fn kind(&self, c: char) -> CharKind {
-        self.kind_with(c, self.ignore_punctuation)
-    }
 }
 
 /// Find all of the ranges of whitespace that occur at the ends of lines
