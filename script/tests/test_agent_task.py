@@ -16,6 +16,8 @@ while [ "$#" -gt 0 ]; do
     -p) prompt="$2"; shift ;;
     --model) model="$2"; shift ;;
     --effort) effort="$2"; shift ;;
+    --session-id) session="new"; echo "$2" > "$FAKE_SESSION-$2"; shift ;;
+    --resume) session="continued"; test -e "$FAKE_SESSION-$2"; shift ;;
     --output-format) output="$2"; shift ;;
     --verbose) verbose=yes ;;
     --dangerously-skip-permissions) unattended=yes ;;
@@ -26,6 +28,7 @@ stage="$(sed -n 's/^Stage: //p' <<< "$prompt" | head -n 1)"
 echo "$stage" >> "$FAKE_STAGES"
 echo "$model" >> "$FAKE_MODELS"
 echo "$stage=$effort" >> "$FAKE_EFFORTS"
+echo "$stage=$session" >> "$FAKE_SESSION"
 # Real Claude Code shows its steps, uses its tools and reaches its model only with all of these.
 if [ "${output:-} ${verbose:-} ${unattended:-}" != "stream-json yes yes" ] ||
   [ "${ANTHROPIC_AUTH_TOKEN:-}" != "the key" ] || [ -z "${ANTHROPIC_BASE_URL:-}" ]; then
@@ -55,7 +58,7 @@ case "$stage" in
   fix)
     echo "the answer of the fix" >> "$AGENT_TASK_WORK/reviews.md"
     # Only a fix that was told what the review found gets the code right.
-    if grep -q "the finding" <<< "$prompt"; then echo "$FAKE_FIX" > code; fi
+    if grep -qE "the finding|The test fails" <<< "$prompt"; then echo "$FAKE_FIX" > code; fi
     ;;
   review)
     # A review that isn't told about the earlier ones can't take them into account.
@@ -118,6 +121,7 @@ class AgentTaskTest(unittest.TestCase):
             RETRY_SECONDS="0",
             RUSTUP_TOOLCHAIN="nightly",
             FAKE_EFFORTS=str(root / "efforts"),
+            FAKE_SESSION=str(root / "session"),
             **settings,
         )
         result = subprocess.run(
@@ -132,6 +136,8 @@ class AgentTaskTest(unittest.TestCase):
         self.assertEqual(models, ["test/model"] * len(stages), result.stderr)
         efforts = root / "efforts"
         self.efforts = efforts.read_text().split() if efforts.exists() else []
+        sessions = root / "session"
+        self.sessions = sessions.read_text().split() if sessions.exists() else []
         seen = root / "seen-reviews"
         self.seen_reviews = seen.read_text() if seen.exists() else ""
         patch = work / "agent-task.patch"
@@ -154,16 +160,10 @@ class AgentTaskTest(unittest.TestCase):
                 "test code review" + " fix review" * 7,
             ),
             (
-                "tests again after a fix",
-                {"written": "broken", "reviews": "PASS PASS"},
+                "asks for no review of what a test already rejects",
+                {"written": "broken", "reviews": "PASS"},
                 True,
-                "test code review fix review",
-            ),
-            (
-                "tells the fix what the review found",
-                {"written": "broken", "reviews": "FAIL PASS"},
-                True,
-                "test code review fix review",
+                "test code fix review",
             ),
             ("needs no new test for a follow-up", {"test_first": "false"}, True, "code review"),
         ]
@@ -211,6 +211,20 @@ class AgentTaskTest(unittest.TestCase):
             with self.subTest(name):
                 result, _, _ = self.run_task(reviews="FAIL PASS", **settings)
                 self.assertEqual(self.efforts, expected.split(), result.stderr)
+
+    def test_only_the_stages_that_write_continue_a_session(self):
+        cases = [
+            ("all go on", {}, "test=new code=continued review=new fix=continued review=new"),
+            (
+                "a new one after a failure",
+                {"FAKE_FAILING_STAGE": "code", "FAKE_FAILURES": "1"},
+                "test=new code=continued code=new review=new fix=continued review=new",
+            ),
+        ]
+        for name, settings, expected in cases:
+            with self.subTest(name):
+                result, _, _ = self.run_task(reviews="FAIL PASS", **settings)
+                self.assertEqual(self.sessions, expected.split(), result.stderr)
 
     def test_the_log_shows_what_the_model_does(self):
         result, _, _ = self.run_task()

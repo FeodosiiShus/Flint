@@ -5,6 +5,10 @@ local_features="fs/test-support,project/test-support,worktree/test-support"
 
 cd "$(dirname "$0")/.."
 
+if [[ -n "${AGENT_TASK_WORK:-}" ]]; then
+    exec script/agent-test "$@"
+fi
+
 if ! command -v rustup >/dev/null 2>&1 && [[ -d "${HOME}/.cargo/bin" ]]; then
     export PATH="${HOME}/.cargo/bin:${PATH}"
 fi
@@ -38,7 +42,18 @@ if ! rustup toolchain list | grep -q "^${nightly}"; then
     exit 1
 fi
 
-export CARGO_INCREMENTAL=0
+# The build that CI restores has no incremental data. While script/agent-task writes a crate, that
+# one is worth it: a build after a change takes a quarter of the time. The others stay as restored.
+incremental=()
+if [[ -n "${AGENT_TASK_BASE:-}" ]]; then
+    unset CARGO_INCREMENTAL
+    incremental=(--config profile.dev.incremental=false)
+    while IFS= read -r crate; do
+        incremental+=(--config "profile.dev.package.${crate}.incremental=true")
+    done < <(git diff --name-only "$AGENT_TASK_BASE" -- crates | sed -nE 's|^crates/([^/]+)/.*\.rs$|\1|p' | sort -u)
+else
+    export CARGO_INCREMENTAL=0
+fi
 export CARGO_UNSTABLE_FEATURE_UNIFICATION=true
 export CARGO_RESOLVER_FEATURE_UNIFICATION=workspace
 # Named, because a job that runs cargo with the nightly sets RUSTUP_TOOLCHAIN, which would
@@ -278,9 +293,9 @@ case "$1" in
     *)
         passthrough_features="$(features_for_args "$@")"
         if [[ -n "$passthrough_features" ]]; then
-            exec cargo "+${nightly}" test --locked --features "$passthrough_features" "$@"
+            exec cargo "+${nightly}" test --locked ${incremental[@]+"${incremental[@]}"} --features "$passthrough_features" "$@"
         fi
-        exec cargo "+${nightly}" test --locked "$@"
+        exec cargo "+${nightly}" test --locked ${incremental[@]+"${incremental[@]}"} "$@"
         ;;
     esac
 
