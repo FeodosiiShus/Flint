@@ -195,6 +195,7 @@ mod prompt_block_tests;
 pub mod property_test;
 mod rename_multifile_tests;
 mod rename_undo_tests;
+mod save_caret_tests;
 mod typing_tests;
 
 #[gpui::test]
