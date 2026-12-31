@@ -296,14 +296,7 @@ impl ThreadView {
                         this.composer_area.update(cx, |composer_area, cx| {
                             composer_area.set_opened_subagent(key.clone(), cx)
                         });
-                        let view_had_focus = key.is_none()
-                            && timeline
-                                .read(cx)
-                                .subagent_focus
-                                .contains_focused(window, cx);
-                        if view_had_focus {
-                            window.focus(&this.composer.focus_handle(cx), cx);
-                        }
+                        this.subagent_closed(key, timeline, window, cx);
                     }
                     TimelineEvent::TextsChanged => {}
                     TimelineEvent::RailEscaped => {
@@ -362,6 +355,31 @@ impl ThreadView {
             placements: Vec::new(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// After a subagent was closed: a subagent view that had the keyboard
+    /// gives it to the message field, and so does a rail mark that had it
+    /// before the subagent took it away.
+    fn subagent_closed(
+        &mut self,
+        key: &Option<timeline::EntryKey>,
+        timeline: &Entity<Timeline>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if key.is_some() {
+            return;
+        }
+        let view_had_focus = timeline
+            .read(cx)
+            .subagent_focus
+            .contains_focused(window, cx);
+        if view_had_focus {
+            window.focus(&self.composer.focus_handle(cx), cx);
+        }
+        timeline.update(cx, |timeline, cx| {
+            timeline.forget_rail_keyboard(cx);
+        });
     }
 
     pub fn composer(&self) -> &Entity<Editor> {

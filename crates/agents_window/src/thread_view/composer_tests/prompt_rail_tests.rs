@@ -14,7 +14,10 @@ use gpui::{Entity, Focusable, Modifiers, TestAppContext, VisualTestContext};
 
 use super::controls_tests::idle_agent;
 use super::view_tests::{answer, user};
-use super::{ThreadView, draw, has_bounds, init, open, push_entries, scroll_top};
+use super::{
+    ThreadView, agent, click_at, composer_text, draw, has_bounds, init, open, push_entries,
+    scroll_top,
+};
 use crate::harness::Harness;
 use crate::thread::ThreadStatus;
 
@@ -273,11 +276,11 @@ async fn a_message_of_only_pictures_is_previewed_as_a_picture(cx: &mut TestAppCo
     cx.simulate_resize(gpui::size(gpui::px(1500.), gpui::px(900.)));
     let entries = vec![
         user("first question"),
-        answer("first answer", cx),
+        answer(&"first answer\n\n".repeat(30), cx),
         user("[Image #1]"),
-        answer("second answer", cx),
+        answer(&"second answer\n\n".repeat(30), cx),
         user("third question with enough text to read"),
-        answer("third answer", cx),
+        answer(&"third answer\n\n".repeat(30), cx),
     ];
     push_entries(&view, cx, entries);
     view.update(cx, |view, cx| {
@@ -420,11 +423,11 @@ async fn a_preview_keeps_cyrillic_and_an_emoji_together(cx: &mut TestAppContext)
     cx.simulate_resize(gpui::size(gpui::px(1500.), gpui::px(900.)));
     let entries = vec![
         user("😀 Привіт, це питання?"),
-        answer("відповідь", cx),
+        answer(&"відповідь\n\n".repeat(30), cx),
         user("друге питання з достатньою кількістю тексту"),
-        answer("друга відповідь", cx),
+        answer(&"друга відповідь\n\n".repeat(30), cx),
         user("третє питання з достатньою кількістю тексту"),
-        answer("третя відповідь", cx),
+        answer(&"третя відповідь\n\n".repeat(30), cx),
     ];
     push_entries(&view, cx, entries);
     draw(cx);
@@ -437,4 +440,199 @@ async fn a_preview_keeps_cyrillic_and_an_emoji_together(cx: &mut TestAppContext)
         "the beginning is shown whole, letter by letter safe"
     );
     assert!(preview_answer(cx, "відповідь"));
+}
+
+#[gpui::test]
+async fn an_unanswered_turn_previews_no_answer(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1500.), gpui::px(900.)));
+    let entries = vec![
+        user("first question with text"),
+        crate::thread::ThreadEntry::Notice {
+            text: "Tool failed".into(),
+            kind: crate::thread::NoticeKind::Error,
+        },
+        user("second question with text"),
+        answer(&"second answer\n\n".repeat(30), cx),
+        user("third question with text"),
+        answer(&"third answer\n\n".repeat(30), cx),
+    ];
+    push_entries(&view, cx, entries);
+    draw(cx);
+    draw(cx);
+
+    let point = mark(cx, 0).center();
+    hover(cx, point);
+    assert!(
+        preview_user(cx, "first question with text"),
+        "the beginning of the unanswered message is shown"
+    );
+    assert!(
+        !preview_answer(cx, "second answer"),
+        "the next message's answer is not shown for an unanswered turn"
+    );
+    assert!(
+        !preview_answer(cx, "third answer"),
+        "no later answer is shown either"
+    );
+}
+
+#[gpui::test]
+async fn the_preview_of_the_last_mark_stays_above_the_message_field(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    // The narrowest window that still has a rail, so the preview overlaps the
+    // message field horizontally and must stay above it.
+    cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(900.)));
+    let entries = long_conversation(cx, 200);
+    push_entries(&view, cx, entries);
+    draw(cx);
+    draw(cx);
+
+    let point = mark(cx, 199).center();
+    hover(cx, point);
+    // The hover timer's frame lags a resize behind; let the settled one land.
+    draw(cx);
+    draw(cx);
+    draw(cx);
+    let preview = cx
+        .debug_bounds("prompt-rail-preview")
+        .expect("the preview of the last mark is drawn");
+    let answer_line = cx
+        .debug_bounds("prompt-rail-preview-answer: answer 199")
+        .expect("the answer line of the last mark is drawn");
+    assert!(
+        preview.bottom() <= answer_line.bottom() + gpui::px(12.),
+        "the preview ends just below its answer line: {preview:?} in {answer_line:?}"
+    );
+    let composer_top = cx
+        .debug_bounds("thread-composer")
+        .expect("the message field is drawn")
+        .top();
+    assert!(
+        preview.bottom() <= composer_top + gpui::px(1.),
+        "the preview stays above the message field: {preview:?} against its top {composer_top:?}"
+    );
+    assert!(
+        preview.top() < point.y,
+        "the preview rises beside the last mark instead of starting at it: {preview:?}"
+    );
+}
+
+#[gpui::test]
+async fn narrowing_the_window_gives_the_keyboard_back_to_the_message_field(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1500.), gpui::px(900.)));
+    let entries = long_conversation(cx, 5);
+    push_entries(&view, cx, entries);
+    draw(cx);
+    draw(cx);
+
+    let point = mark(cx, 1).center();
+    cx.simulate_click(point, Modifiers::none());
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(scroll_top(&view, cx).0, 2, "the click jumps to the message");
+
+    cx.simulate_resize(gpui::size(gpui::px(500.), gpui::px(900.)));
+    draw(cx);
+    draw(cx);
+    assert!(
+        composer_has_focus(&view, cx),
+        "when the rail goes away the keyboard is back in the message field"
+    );
+
+    cx.simulate_input("hello");
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(
+        composer_text(&view, cx),
+        "hello",
+        "typing reaches the message field again"
+    );
+}
+
+#[gpui::test]
+async fn opening_and_closing_a_subagent_gives_the_keyboard_back_to_the_message_field(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = agent(serde_json::json!([]), serde_json::json!([]));
+    let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1500.), gpui::px(900.)));
+    let entries = {
+        let mut entries = long_conversation(cx, 2);
+        entries.push(user("a question that starts the scanner"));
+        entries.push(answer(&"the answer that starts it\n\n".repeat(30), cx));
+        entries.push(user("the last question with enough text"));
+        entries.push(answer(&"the last answer\n\n".repeat(30), cx));
+        entries
+    };
+    push_entries(&view, cx, entries);
+    let agent = launcher.agent();
+    agent.update(
+        "session-1",
+        serde_json::json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+            "title": "Scanner", "state": {"background": [], "state": "running"}}),
+    );
+    agent.update(
+        "child-1",
+        serde_json::json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "the scanner is reading now"}}),
+    );
+    agent.update(
+        "child-1",
+        serde_json::json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+            "state": {"background": [], "state": "idle", "stopReason": "end_turn"}}),
+    );
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+
+    let point = mark(cx, 1).center();
+    cx.simulate_click(point, Modifiers::none());
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(
+        scroll_top(&view, cx).0,
+        2,
+        "the click jumps to the second message and takes the keyboard"
+    );
+    assert!(
+        has_bounds(cx, "prompt-rail-focused"),
+        "a mark has the keyboard"
+    );
+
+    click_at(cx, "thread-subagent-row-child-1");
+    cx.run_until_parked();
+    draw(cx);
+    assert!(
+        has_bounds(cx, "subagent-back"),
+        "the subagent's conversation is open"
+    );
+
+    click_at(cx, "subagent-back");
+    draw(cx);
+    draw(cx);
+    assert!(
+        composer_has_focus(&view, cx),
+        "back from the subagent, the keyboard is in the message field, not on the dead rail"
+    );
+    assert!(
+        !has_bounds(cx, "prompt-rail-focused"),
+        "no mark still claims the keyboard"
+    );
+
+    cx.simulate_input("hello");
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(
+        composer_text(&view, cx),
+        "hello",
+        "typing lands in the message field"
+    );
 }

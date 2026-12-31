@@ -20,8 +20,8 @@ use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::{
     Anchor, AnyElement, App, Bounds, ClipboardItem, Context, ElementId, Entity, EntityId,
     EventEmitter, FocusHandle, FollowMode, HighlightStyle, Hsla, ListAlignment, ListOffset,
-    ListState, MouseButton, Pixels, Point, SharedString, StyledText, Subscription, Task,
-    WeakEntity, Window, anchored, deferred, list, point, px, relative,
+    ListState, Pixels, Point, SharedString, StyledText, Subscription, Task, WeakEntity, Window,
+    anchored, deferred, list, point, px, relative,
 };
 use markdown::{Markdown, MarkdownStyle};
 use theme::ActiveTheme as _;
@@ -65,7 +65,7 @@ mod chevron;
 mod failure;
 use failure::{FailureKind, render_failure};
 mod prompt_rail;
-use prompt_rail::{PromptMark, active_prompt, fit_count, prompt_marks, shown_marks};
+use prompt_rail::PromptMark;
 mod notices;
 mod report;
 mod reveal;
@@ -262,21 +262,21 @@ pub(crate) struct Timeline {
     /// The mark in sight.
     rail_active: Option<usize>,
     /// The mark under the pointer.
-    rail_hovered: Option<usize>,
+    pub(super) rail_hovered: Option<usize>,
     /// Where the marks stand, by their index among the user's messages. The preview
     /// beside the rail covers the mark it previews, so hover-off from it alone is not
     /// the pointer leaving: the pointer is still over the mark's own bounds.
     rail_mark_bounds: HashMap<usize, Bounds<Pixels>>,
     /// Whether the pointer has rested long enough for its preview to show.
-    rail_preview_due: bool,
+    pub(super) rail_preview_due: bool,
     /// Bumped whenever the hovered mark changes, so a stale timer cannot show a preview.
-    rail_hover_generation: u64,
+    pub(super) rail_hover_generation: u64,
     /// The mark the keyboard is on, once the rail has the keyboard.
-    rail_focused: Option<usize>,
+    pub(super) rail_focused: Option<usize>,
     /// Where the keyboard came from, so `Esc` can give it back.
-    rail_return_focus: Option<FocusHandle>,
+    pub(super) rail_return_focus: Option<FocusHandle>,
     pub(super) rail_focus: FocusHandle,
-    _rail_preview_timer: Task<()>,
+    pub(super) _rail_preview_timer: Task<()>,
     thread_view_composer_focus: Option<FocusHandle>,
     #[cfg(test)]
     pub(crate) renders: usize,
@@ -1146,221 +1146,6 @@ impl Timeline {
         self.scroll_to_row(row, cx);
     }
 
-    /// Refreshes the rail from what is on screen: its marks, which of them stand, and
-    /// which one is in sight. Nothing is shown for fewer than two messages, for a
-    /// conversation that fits the view, or in a window too narrow for the rail beside
-    /// the text.
-    fn refresh_rail(&mut self, window: &Window, cx: &App) {
-        if self.opened.is_some() {
-            self.rail_marks.clear();
-            self.rail_shown.clear();
-            self.rail_active = None;
-            self.rail_hovered = None;
-            self.rail_preview_due = false;
-            self.rail_hover_generation = self.rail_hover_generation.wrapping_add(1);
-            self.rail_focused = None;
-            self._rail_preview_timer = Task::ready(());
-            return;
-        }
-        let viewport = self.list.viewport_bounds();
-        self.rail_marks = prompt_marks(self.thread.read(cx));
-        let total = self.rail_marks.len();
-        let rows: Vec<usize> = self.rail_marks.iter().map(|mark| mark.row).collect();
-        let top = self.list.logical_scroll_top();
-        let at_end = self.list.is_following_tail()
-            || self.list.max_offset_for_scrollbar().y <= px(0.)
-            || top.item_ix >= self.list.item_count().saturating_sub(1);
-        self.rail_active = if at_end && total > 0 {
-            Some(total - 1)
-        } else {
-            active_prompt(&rows, top.item_ix)
-        };
-        let fits = {
-            // `bounds_for_item(last)` is anchored at the visible bottom whenever
-            // following the tail, so it cannot say whether everything fits. The
-            // first row can: while it is on screen nothing is scrolled away, and
-            // the last row then sits at its content position. The list measures
-            // every row, so both bounds are known in this frame.
-            let last_row = rows.last().copied().unwrap_or(usize::MAX);
-            let visible_bottom = viewport.bottom() - self.bottom_inset.get();
-            if std::env::var("PROMPT_RAIL_DEBUG").is_ok() {
-                eprintln!(
-                    "[rail] render#{} total={total} rows={rows:?} top={top:?} at_end={at_end} following={} active={:?} first={:?} last_user={:?} visible_bottom={visible_bottom:?} keys={} items={}",
-                    self.renders,
-                    self.list.is_following_tail(),
-                    self.rail_active,
-                    self.list.bounds_for_item(0),
-                    self.list.bounds_for_item(last_row),
-                    self.keys.len(),
-                    self.list.item_count()
-                );
-            }
-            self.list.bounds_for_item(0).is_some()
-                && self
-                    .list
-                    .bounds_for_item(last_row)
-                    .is_some_and(|bounds| bounds.bottom() <= visible_bottom + px(1.))
-        };
-        let wide = prompt_rail::rail_fits(viewport.size.width);
-        if total < 2 || fits || !wide {
-            self.rail_shown.clear();
-            return;
-        }
-        let visible = fit_count(
-            (viewport.size.height - self.bottom_inset.get()).max(px(0.)),
-            cx,
-        );
-        self.rail_shown = shown_marks(total, visible, self.rail_active);
-        if let Some(focused) = self.rail_focused
-            && !self.rail_shown.contains(&focused)
-        {
-            self.rail_focused = None;
-        }
-        if let Some(hovered) = self.rail_hovered
-            && !self.rail_shown.contains(&hovered)
-        {
-            self.rail_hovered = None;
-            self.rail_preview_due = false;
-            self.rail_hover_generation = self.rail_hover_generation.wrapping_add(1);
-            self._rail_preview_timer = Task::ready(());
-        }
-    }
-
-    fn rail_mark(&self, index: usize) -> Option<&PromptMark> {
-        self.rail_marks.iter().find(|mark| mark.index == index)
-    }
-
-    fn rail_preview_mark(&self) -> Option<&PromptMark> {
-        if let Some(index) = self.rail_focused {
-            return self.rail_mark(index);
-        }
-        if self.rail_preview_due {
-            let index = self.rail_hovered?;
-            return self.rail_mark(index);
-        }
-        None
-    }
-
-    fn rail_preview_index(&self) -> Option<usize> {
-        self.rail_preview_mark().map(|mark| mark.index)
-    }
-
-    fn rail_jump(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(mark) = self.rail_mark(index) {
-            let row = mark.row;
-            self.scroll_to_row(row, cx);
-        }
-    }
-
-    fn rail_step(&mut self, next: bool, cx: &mut Context<Self>) {
-        let Some(&first) = self.rail_shown.first() else {
-            return;
-        };
-        let current = self.rail_focused.unwrap_or(first);
-        let position = self.rail_shown.iter().position(|&index| index == current);
-        let stepped = match (position, next) {
-            (Some(at), true) => self.rail_shown.get(at + 1).copied(),
-            (Some(at), false) => at
-                .checked_sub(1)
-                .and_then(|at| self.rail_shown.get(at))
-                .copied(),
-            (None, true) => self
-                .rail_shown
-                .iter()
-                .copied()
-                .find(|&index| index > current),
-            (None, false) => self
-                .rail_shown
-                .iter()
-                .copied()
-                .rfind(|&index| index < current),
-        };
-        if let Some(index) = stepped {
-            self.rail_focused = Some(index);
-            self.rail_hovered = Some(index);
-            self.rail_preview_due = true;
-            self.rail_hover_generation = self.rail_hover_generation.wrapping_add(1);
-            self._rail_preview_timer = Task::ready(());
-            cx.notify();
-        }
-    }
-
-    fn rail_take_keyboard(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.rail_return_focus.is_none() {
-            self.rail_return_focus = window.focused(cx);
-        }
-        if self.rail_return_focus.is_none() {
-            self.rail_return_focus = self.thread_view_composer_focus.clone();
-        }
-        self.rail_focused = Some(index);
-        self.rail_hovered = Some(index);
-        self.rail_preview_due = true;
-        self.rail_hover_generation = self.rail_hover_generation.wrapping_add(1);
-        self._rail_preview_timer = Task::ready(());
-        let handle = self.rail_focus.clone();
-        window.focus(&handle, cx);
-        cx.notify();
-    }
-
-    fn rail_leave_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.rail_focused = None;
-        self.rail_hovered = None;
-        self.rail_preview_due = false;
-        self.rail_hover_generation = self.rail_hover_generation.wrapping_add(1);
-        self._rail_preview_timer = Task::ready(());
-        let target = self
-            .rail_return_focus
-            .take()
-            .or_else(|| self.thread_view_composer_focus.clone());
-        if let Some(handle) = target {
-            window.focus(&handle, cx);
-        }
-        cx.emit(TimelineEvent::RailEscaped);
-        cx.notify();
-    }
-
-    fn rail_hover(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
-        if self.rail_hovered == Some(index) {
-            return;
-        }
-        self.rail_hovered = Some(index);
-        self.rail_preview_due = false;
-        self.rail_hover_generation = self.rail_hover_generation.wrapping_add(1);
-        let generation = self.rail_hover_generation;
-        self._rail_preview_timer = cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor()
-                .timer(prompt_rail::PREVIEW_DELAY)
-                .await;
-            this.update_in(cx, |this, _window, cx| {
-                if this.rail_hover_generation == generation && this.rail_hovered == Some(index) {
-                    this.rail_preview_due = true;
-                    cx.notify();
-                }
-            })
-            .ok();
-        });
-    }
-
-    fn rail_unhover(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
-        // The preview stands over the mark it previews, so GPUI reports the pointer
-        // as having left the mark while it is still on it. Only leave once the
-        // pointer is truly off the mark's own bounds.
-        let still_on_mark = self
-            .rail_mark_bounds
-            .get(&index)
-            .is_some_and(|bounds| bounds.contains(&window.mouse_position()));
-        if still_on_mark {
-            return;
-        }
-        if self.rail_hovered == Some(index) && self.rail_focused != Some(index) {
-            self.rail_hovered = None;
-            self.rail_preview_due = false;
-            self.rail_hover_generation = self.rail_hover_generation.wrapping_add(1);
-            self._rail_preview_timer = Task::ready(());
-            cx.notify();
-        }
-    }
-
     /// Goes to the next message, or to the end after the last one.
     pub(super) fn scroll_to_next_prompt(&mut self, cx: &mut Context<Self>) {
         if self.opened.is_some() {
@@ -2122,7 +1907,7 @@ impl Render for Timeline {
         };
         let bottom_inset = self.bottom_inset.get();
         self.refresh_rail(window, cx);
-        let rail = self.render_prompt_rail(window, cx);
+        let rail = self.render_prompt_rail(cx);
         timeline
             .child(
                 list(
@@ -2156,150 +1941,6 @@ impl Render for Timeline {
 }
 
 impl Timeline {
-    /// The rail with one mark for each of the user's messages, at the right edge of the
-    /// conversation, left of the scrollbar, and its preview beside it.
-    fn render_prompt_rail(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if self.rail_shown.is_empty() {
-            return None;
-        }
-        let viewport = self.list.viewport_bounds();
-        if viewport.size.width <= px(0.) || viewport.size.height <= px(0.) {
-            return None;
-        }
-        let rail_x = viewport.right() - SCROLLBAR_WIDTH - prompt_rail::RAIL_WIDTH;
-        let rail_height = (viewport.size.height - self.bottom_inset.get()).max(px(0.));
-        let mark_height = AgentText::Message.row_height(cx);
-        let step = mark_height + prompt_rail::MARK_GAP;
-        let total_height = step * (self.rail_shown.len() as f32) - prompt_rail::MARK_GAP;
-        let top_pad = ((rail_height - total_height) / 2.).max(px(0.));
-        let colors = cx.theme().colors();
-        let strong = ui::strong_text(cx);
-        let muted = colors.text_muted;
-        self.rail_mark_bounds = self
-            .rail_shown
-            .iter()
-            .enumerate()
-            .map(|(at, &index)| {
-                let top = viewport.top() + top_pad + step * (at as f32);
-                (
-                    index,
-                    Bounds::from_corners(
-                        point(rail_x, top),
-                        point(rail_x + prompt_rail::RAIL_WIDTH, top + mark_height),
-                    ),
-                )
-            })
-            .collect::<HashMap<_, _>>();
-        let mut marks: Vec<AnyElement> = Vec::with_capacity(self.rail_shown.len());
-        for &index in &self.rail_shown {
-            let is_active = self.rail_active == Some(index);
-            let is_focused = self.rail_focused == Some(index);
-            let is_hovered = self.rail_hovered == Some(index);
-            let line_color = if is_active || is_focused {
-                strong
-            } else if is_hovered {
-                muted
-            } else {
-                colors.border_variant
-            };
-            let inner = div()
-                .w(if is_active {
-                    prompt_rail::RAIL_WIDTH * 0.85
-                } else {
-                    prompt_rail::RAIL_WIDTH * 0.6
-                })
-                .h(px(2.))
-                .border_b_1()
-                .border_color(line_color);
-            let inner = if is_focused {
-                inner.debug_selector(|| "prompt-rail-focused".into())
-            } else if is_active {
-                inner.debug_selector(|| "prompt-rail-active".into())
-            } else {
-                inner
-            };
-            let mark = div()
-                .id(("prompt-rail-mark", index))
-                .debug_selector(move || format!("prompt-rail-mark-{index}"))
-                .w(prompt_rail::RAIL_WIDTH)
-                .h(mark_height)
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
-                    if *hovered {
-                        this.rail_hover(index, window, cx);
-                    } else {
-                        this.rail_unhover(index, window, cx);
-                    }
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        this.rail_jump(index, cx);
-                        this.rail_take_keyboard(index, window, cx);
-                        cx.stop_propagation();
-                    }),
-                )
-                .child(inner)
-                .into_any_element();
-            marks.push(mark);
-        }
-        let preview = match (
-            self.rail_preview_mark(),
-            self.rail_preview_index()
-                .and_then(|i| self.rail_shown.iter().position(|&shown| shown == i)),
-        ) {
-            (Some(mark), Some(at)) => {
-                let element = prompt_rail::render_preview(mark, cx);
-                let center_y = viewport.top() + top_pad + step * (at as f32) + mark_height / 2.;
-                Some(
-                    div()
-                        .absolute()
-                        .left(rail_x - prompt_rail::PREVIEW_GAP - prompt_rail::PREVIEW_MAX_WIDTH)
-                        .top(center_y)
-                        .child(element)
-                        .into_any_element(),
-                )
-            }
-            _ => None,
-        };
-        let rail = div()
-            .debug_selector(|| "prompt-rail".into())
-            .absolute()
-            .left(rail_x)
-            .top(viewport.top() + top_pad)
-            .w(prompt_rail::RAIL_WIDTH)
-            .flex()
-            .flex_col()
-            .gap(prompt_rail::MARK_GAP)
-            .key_context("PromptRail")
-            .track_focus(&self.rail_focus)
-            .on_action(cx.listener(|this, _: &menu::SelectNext, _, cx| this.rail_step(true, cx)))
-            .on_action(
-                cx.listener(|this, _: &menu::SelectPrevious, _, cx| this.rail_step(false, cx)),
-            )
-            .on_action(cx.listener(|this, _: &menu::Confirm, _, cx| {
-                if let Some(index) = this.rail_focused {
-                    this.rail_jump(index, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &menu::Cancel, window, cx| {
-                this.rail_leave_keyboard(window, cx)
-            }))
-            .children(marks)
-            .into_any_element();
-        match preview {
-            Some(preview) => Some(div().child(rail).child(preview).into_any_element()),
-            None => Some(rail),
-        }
-    }
-
     /// Ends above the composer, which floats over the transcript.
     pub(super) fn render_scrollbar(
         &self,
