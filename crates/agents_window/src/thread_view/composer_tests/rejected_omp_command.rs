@@ -889,12 +889,10 @@ async fn a_refusal_is_denied_again_when_the_load_is_handed_to_what_ran(cx: &mut 
         })
     });
     cx.run_until_parked();
-    // The first part of the replay runs and is published: the kept end gives
-    // way to it then, long before the refused edit has arrived. It already
-    // holds both turns of the same words, so the later turn is the last one.
+    // The first part of the replay ends inside the first turn: only one of the
+    // two equal prompts has arrived, so nothing says yet which turn it is.
     replay_user(&agent, "продолжай 🚀");
     replay_agent(&agent, "First.");
-    replay_user(&agent, "продолжай 🚀");
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
         let thread = view.thread.read(cx);
@@ -904,15 +902,12 @@ async fn a_refusal_is_denied_again_when_the_load_is_handed_to_what_ran(cx: &mut 
         );
         assert_eq!(
             shown_of(thread),
-            [
-                "user: продолжай 🚀",
-                "agent: First.",
-                "turn: 3s 300 tok",
-                "user: продолжай 🚀",
-            ],
+            ["user: продолжай 🚀", "agent: First."],
             "the later turn's notice and numbers are not in this turn"
         );
     });
+    replay_user(&agent, "продолжай 🚀");
+    cx.run_until_parked();
     agent.update("session-1", edit_call("edit-one", "src/файл-🚀.txt"));
     agent.update("session-1", edit_done("edit-one"));
     cx.run_until_parked();
@@ -923,7 +918,6 @@ async fn a_refusal_is_denied_again_when_the_load_is_handed_to_what_ran(cx: &mut 
             [
                 "user: продолжай 🚀",
                 "agent: First.",
-                "turn: 3s 300 tok",
                 "user: продолжай 🚀",
                 "tool: edit-one",
             ],
@@ -984,6 +978,63 @@ async fn a_refusal_is_denied_again_when_the_load_is_handed_to_what_ran(cx: &mut 
                 "agent: Done.",
             ],
             "the first turn keeps its own numbers, and nothing is shown twice"
+        );
+    });
+}
+
+#[gpui::test]
+async fn another_session_gets_nothing_of_a_half_replayed_one(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (view, cx) = open_thread(Harness::Omp, asking_agent(), &app_state, cx);
+    let entries = same_prompt_turns(cx, true);
+    push_entries(&view, cx, entries);
+    let tail = view
+        .read_with(cx, |view, cx| view.thread.read(cx).tail_to_store())
+        .expect("the conversation is kept");
+
+    let (hold_load, load_id) = held_load_agent();
+    let (view, cx) = open_restored(hold_load.clone(), &app_state, tail, cx);
+    cx.run_until_parked();
+    let agent = hold_load.agent();
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.fail("the session could not be set up".into(), cx);
+        })
+    });
+    replay_user(&agent, "продолжай 🚀");
+    cx.run_until_parked();
+
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            let other = PastSession {
+                id: "session-2".into(),
+                cwd: thread.directory.clone(),
+                title: None,
+                updated_at: None,
+            };
+            thread.resume_session(other, cx);
+        })
+    });
+    cx.run_until_parked();
+    for update in [
+        json!({"sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": "продолжай 🚀"}}),
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "Другое 🚀"}}),
+    ] {
+        agent.update("session-2", update);
+    }
+    cx.run_until_parked();
+    let Some(id) = load_id.lock().clone() else {
+        panic!("the other session was asked for");
+    };
+    agent.respond(&id, json!({}));
+    cx.run_until_parked();
+
+    view.read_with(cx, |view, cx| {
+        assert_eq!(
+            shown_of(view.thread.read(cx)),
+            ["user: продолжай 🚀", "agent: Другое 🚀"]
         );
     });
 }
