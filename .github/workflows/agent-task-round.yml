@@ -256,7 +256,13 @@ jobs:
           if [ -n "$MAIN" ]; then git merge --no-edit "$MAIN"; fi
           git am --3way "$patch"
           branch="$REF"
-          if [ "$REF" = "main" ]; then branch="agent/${LABEL}-${GITHUB_RUN_ID}"; fi
+          if [ "$REF" = "main" ]; then
+            branch="agent/${LABEL}-${GITHUB_RUN_ID}"
+            # GitHub refuses a new branch whose workflows aren't those of main, which can have changed
+            # while the model worked.
+            git fetch origin main
+            if ! git diff --quiet HEAD...FETCH_HEAD -- .github/workflows; then git merge --no-edit FETCH_HEAD; fi
+          fi
           git push origin "HEAD:refs/heads/${branch}"
           echo "branch=${branch}" >> "$GITHUB_OUTPUT"
 
