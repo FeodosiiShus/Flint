@@ -34,6 +34,7 @@ mod checkout;
 mod child_session_view;
 mod code_blocks;
 pub(crate) mod composer;
+mod conversation;
 mod elicitation_card;
 pub(crate) use elicitation_card::attachments::delete_answer_pictures;
 mod file_cards;
@@ -78,7 +79,8 @@ pub(crate) use format::{
 use child_session_view::SubagentClocks;
 pub(crate) use composer::ComposerArea;
 use composer::ComposerEvent;
-use find::FindBar;
+use conversation::{Conversation, ConversationLayout};
+use find::{FIND_BAR_CLEARANCE, FindBar};
 use permission_prompts::{AllowAlways, AllowOnce, PermissionPrompts, RejectOnce};
 use pulse::Pulses;
 use timeline::{Timeline, TimelineEvent};
@@ -195,7 +197,12 @@ pub struct ThreadView {
     transcript_focus: FocusHandle,
     find: Option<Entity<FindBar>>,
     find_return_focus: Option<FocusHandle>,
+    /// The top room the timeline gives a search while a match is active, so that a match in
+    /// the first row can scroll clear of the find field. Shared with the timeline, which reads
+    /// it when it lays out its list.
+    find_clearance: Rc<Cell<Pixels>>,
     _find_subscription: Option<Subscription>,
+    _find_clearance_subscription: Option<Subscription>,
     #[cfg(test)]
     renders: usize,
     /// Where the side panel was drawn, once for each time.
@@ -218,10 +225,12 @@ impl ThreadView {
         let pulses = Pulses::default();
         let permission_prompts = cx.new(|_| PermissionPrompts::new(thread.clone()));
         let subagent_clocks = SubagentClocks::default();
+        let find_clearance = Rc::new(Cell::new(px(0.)));
         let timeline = cx.new(|cx| {
             Timeline::new(
                 thread.clone(),
                 layout.composer_height.clone(),
+                find_clearance.clone(),
                 pulses.clone(),
                 permission_prompts.clone(),
                 subagent_clocks.clone(),
@@ -349,7 +358,9 @@ impl ThreadView {
             transcript_focus: cx.focus_handle(),
             find: None,
             find_return_focus: None,
+            find_clearance,
             _find_subscription: None,
+            _find_clearance_subscription: None,
             #[cfg(test)]
             renders: 0,
             #[cfg(test)]
@@ -445,9 +456,15 @@ impl ThreadView {
             cx.subscribe_in(&find, window, |this, _, _: &DismissEvent, window, cx| {
                 this.close_find(window, cx)
             });
+        let clearance = self.find_clearance.clone();
+        let cleared_on_change = cx.observe(&find, move |_, find, cx| {
+            let active = find.read(cx).has_active_match();
+            clearance.set(if active { FIND_BAR_CLEARANCE } else { px(0.) });
+        });
         self.find = Some(find);
         self.find_return_focus = return_focus;
         self._find_subscription = Some(subscription);
+        self._find_clearance_subscription = Some(cleared_on_change);
         cx.notify();
     }
 
@@ -466,6 +483,8 @@ impl ThreadView {
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find.take();
         self._find_subscription.take();
+        self._find_clearance_subscription.take();
+        self.find_clearance.set(px(0.));
         let focus = self
             .find_return_focus
             .take()
@@ -843,231 +862,6 @@ impl Render for ThreadView {
                 ))
             })
             .children(review)
-    }
-}
-
-/// How the parts of the conversation were placed last.
-#[derive(Default)]
-struct ConversationLayout {
-    /// How high the composer and its cards may get; the composer's view reads it.
-    composer_max_height: Rc<Cell<Pixels>>,
-    composer_width: Rc<Cell<Pixels>>,
-    /// How high they are; the transcript ends that far above the bottom.
-    composer_height: Rc<Cell<Pixels>>,
-    /// What the composer's height was measured for, `None` once it may have changed.
-    measured_for: Cell<Option<MeasuredFor>>,
-}
-
-/// Everything outside the composer's view that its height depends on.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct MeasuredFor {
-    width: Pixels,
-    max_height: Pixels,
-    rem_size: Pixels,
-    ui_font_size: Pixels,
-    buffer_font_size: Pixels,
-}
-
-/// The transcript with the composer floating over its end. The composer is measured before the
-/// transcript is placed, so both move in the same frame, and either is drawn again only when it
-/// changed itself or its size did.
-struct Conversation {
-    view: WeakEntity<ThreadView>,
-    timeline: Entity<Timeline>,
-    composer_area: Entity<ComposerArea>,
-    permission_prompts: Entity<PermissionPrompts>,
-    layout: Rc<ConversationLayout>,
-    pulses: Pulses,
-    find: Option<Entity<FindBar>>,
-}
-
-struct PlacedConversation {
-    timeline: AnyElement,
-    composer_area: AnyElement,
-    jump_to_latest: Option<AnyElement>,
-    find: Option<AnyElement>,
-}
-
-impl Conversation {
-    /// The composer's element, laid out, and whether its height is another than before.
-    fn lay_out_composer(
-        &self,
-        available: gpui::Size<Pixels>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (AnyElement, bool) {
-        let layout = &self.layout;
-        let max_height = (available.height * COMPOSER_MAX_FRACTION)
-            .max(COMPOSER_MIN_MAX_HEIGHT)
-            .min(available.height);
-        let settings = ThemeSettings::get_global(cx);
-        let measured_for = MeasuredFor {
-            width: available.width,
-            max_height,
-            rem_size: window.rem_size(),
-            ui_font_size: settings.ui_font_size(cx),
-            buffer_font_size: settings.buffer_font_size(cx),
-        };
-        let previous_height = layout.composer_height.get();
-        // A window that draws everything again shows changes that the composer has not told of yet.
-        if layout.measured_for.get() == Some(measured_for) && !window.is_refreshing() {
-            let mut composer_area = self
-                .composer_area
-                .clone()
-                .cached(
-                    StyleRefinement::default()
-                        .w(available.width)
-                        .h(previous_height),
-                )
-                .into_any_element();
-            composer_area.layout_as_root(available.map(AvailableSpace::Definite), window, cx);
-            return (composer_area, false);
-        }
-        layout.composer_max_height.set(max_height);
-        layout.composer_width.set(available.width);
-        let mut composer_area = self.composer_area.clone().into_any_element();
-        let height = composer_area
-            .layout_as_root(
-                size(
-                    AvailableSpace::Definite(available.width),
-                    AvailableSpace::MinContent,
-                ),
-                window,
-                cx,
-            )
-            .height;
-        layout.composer_height.set(height);
-        layout.measured_for.set(Some(measured_for));
-        (composer_area, height != previous_height)
-    }
-}
-
-impl IntoElement for Conversation {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
-impl Element for Conversation {
-    type RequestLayoutState = ();
-    type PrepaintState = PlacedConversation;
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        let mut style = Style::default();
-        style.size.width = relative(1.).into();
-        style.size.height = relative(1.).into();
-        (window.request_layout(style, None, cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) -> PlacedConversation {
-        let available = bounds.size;
-        let (mut composer_area, composer_resized) = self.lay_out_composer(available, window, cx);
-        let composer_top = bounds.bottom() - self.layout.composer_height.get();
-
-        let mut timeline = if composer_resized {
-            div()
-                .size_full()
-                .child(self.timeline.clone())
-                .into_any_element()
-        } else {
-            self.timeline
-                .clone()
-                .cached(StyleRefinement::default().size_full())
-                .into_any_element()
-        };
-        timeline.layout_as_root(available.map(AvailableSpace::Definite), window, cx);
-        timeline.prepaint_at(bounds.origin, window, cx);
-
-        PermissionPrompts::transcript_was_placed(
-            &self.permission_prompts,
-            bounds.top()..composer_top,
-            cx,
-        );
-
-        let jump_to_latest = self.timeline.read(cx).is_scrolled_back().then(|| {
-            let mut jump_to_latest = jump_to_latest::render_jump_to_latest(self.view.clone(), cx);
-            let size = jump_to_latest.layout_as_root(AvailableSpace::min_size(), window, cx);
-            jump_to_latest.prepaint_at(
-                point(
-                    bounds.center().x - size.width / 2.,
-                    composer_top - JUMP_TO_LATEST_GAP - size.height,
-                ),
-                window,
-                cx,
-            );
-            jump_to_latest
-        });
-        composer_area.prepaint_at(point(bounds.left(), composer_top), window, cx);
-        let find = self.find.as_ref().map(|find| {
-            let mut find = find.clone().into_any_element();
-            let size = find.layout_as_root(
-                size(
-                    AvailableSpace::Definite(px(380.)),
-                    AvailableSpace::MinContent,
-                ),
-                window,
-                cx,
-            );
-            find.prepaint_at(
-                point(bounds.right() - size.width - px(8.), bounds.top() + px(8.)),
-                window,
-                cx,
-            );
-            find
-        });
-        PlacedConversation {
-            timeline,
-            composer_area,
-            jump_to_latest,
-            find,
-        }
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        placed: &mut PlacedConversation,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        placed.timeline.paint(window, cx);
-        self.pulses.paint(self.view.entity_id(), window, cx);
-        placed.composer_area.paint(window, cx);
-        let composer_pulses = self.composer_area.read(cx).pulses.clone();
-        composer_pulses.paint(self.view.entity_id(), window, cx);
-        if let Some(jump_to_latest) = &mut placed.jump_to_latest {
-            jump_to_latest.paint(window, cx);
-        }
-        if let Some(find) = &mut placed.find {
-            find.paint(window, cx);
-        }
     }
 }
 

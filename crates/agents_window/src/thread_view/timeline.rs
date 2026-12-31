@@ -62,6 +62,7 @@ use crate::{
 
 mod attached;
 mod chevron;
+mod notes;
 mod notices;
 mod report;
 mod reveal;
@@ -74,6 +75,7 @@ mod thoughts;
 pub(super) use status_icon::state_icon;
 pub(super) use subagent_progress::render_progress;
 
+use notes::{FailureKind, render_failure, task_style, thought_style};
 use notices::{render_empty, render_notice_row};
 
 /// How far past the screen the timeline lays out rows, so scrolling a little
@@ -235,6 +237,9 @@ pub(crate) struct Timeline {
     /// The height at the end of the timeline that other views float over; its last row scrolls
     /// clear of it.
     pub(super) bottom_inset: Rc<Cell<Pixels>>,
+    /// The room at the top that only a search for a match needs; the list's top padding while
+    /// a match is active, so that a match in the first row can scroll clear of the find field.
+    pub(super) find_clearance: Rc<Cell<Pixels>>,
     /// The style of the answers, worked out once per drawing of the timeline.
     markdown_style: MarkdownStyle,
     thought_style: MarkdownStyle,
@@ -260,6 +265,7 @@ impl Timeline {
     pub(super) fn new(
         thread: Entity<AgentThread>,
         bottom_inset: Rc<Cell<Pixels>>,
+        find_clearance: Rc<Cell<Pixels>>,
         pulses: Pulses,
         permission_prompts: Entity<PermissionPrompts>,
         clocks: SubagentClocks,
@@ -344,6 +350,7 @@ impl Timeline {
             subagent_focus: cx.focus_handle(),
             clocks,
             bottom_inset,
+            find_clearance,
             markdown_style: MarkdownStyle::default(),
             thought_style: MarkdownStyle::default(),
             task_style: MarkdownStyle::default(),
@@ -1874,6 +1881,7 @@ impl Render for Timeline {
                 .size_full()
                 .min_w_0()
                 .min_h_0()
+                .pt(self.find_clearance.get())
                 .pb(self.bottom_inset.get()),
             )
             .when_some(empty_harness, |this, harness| {
@@ -1975,88 +1983,6 @@ impl ScrollableHandle for TimelineScroll {
     }
 }
 
-#[derive(Clone, Copy)]
-enum FailureKind {
-    Failed,
-    Closed,
-}
-
-/// Why the agent failed, with a way to start it again and to copy the message for a bug report.
-fn render_failure(reason: SharedString, kind: FailureKind, cx: &App) -> AnyElement {
-    let danger = ui::danger_color(cx);
-    let (fill, icon, icon_color) = match kind {
-        FailureKind::Failed => (
-            danger.opacity(0.10),
-            IconName::XCircle,
-            Color::Custom(danger),
-        ),
-        FailureKind::Closed => (ui::raised_fill(cx), IconName::Info, Color::Muted),
-    };
-    ui::flat_card(GLASS_RADIUS_LARGE, cx)
-        .border_0()
-        .v_flex()
-        .debug_selector(|| "thread-failure".into())
-        .w_full()
-        .px(px(12.))
-        .py(px(12.))
-        .gap(px(12.))
-        .bg(fill)
-        .child(
-            h_flex()
-                .items_start()
-                .gap(px(8.))
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .pt(px(2.))
-                        .child(Icon::new(icon).size(IconSize::Medium).color(icon_color)),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(2.))
-                        .whitespace_normal()
-                        .when(matches!(kind, FailureKind::Closed), |this| {
-                            this.child(
-                                Label::new("The session was closed")
-                                    .color(Color::Custom(ui::strong_text(cx))),
-                            )
-                        })
-                        .child(Label::new(reason.clone()).color(Color::Muted)),
-                ),
-        )
-        .child(
-            h_flex()
-                .flex_none()
-                .pl(px(24.))
-                .gap(px(8.))
-                .child(retry_button())
-                .child(named(
-                    "copy-failure",
-                    Button::new("copy-failure", "Copy")
-                        .size(ButtonSize::Medium)
-                        .style(ButtonStyle::Ghost)
-                        .start_icon(Icon::new(IconName::Copy).size(IconSize::Medium))
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(reason.to_string()))
-                        }),
-                )),
-        )
-        .into_any_element()
-}
-
-fn retry_button() -> impl IntoElement {
-    named(
-        "retry-session",
-        Button::new("retry-session", "Retry")
-            .size(ButtonSize::Medium)
-            .style(ButtonStyle::Secondary)
-            .start_icon(Icon::new(IconName::RotateCw).size(IconSize::Medium))
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(RetrySession), cx)),
-    )
-}
-
 /// The short note at the end of a tool call's line, such as how long a command took.
 pub(super) fn tool_detail(detail: SharedString) -> AnyElement {
     Label::new(detail)
@@ -2107,36 +2033,6 @@ fn changed_tool_rows(
             _ => None,
         })
         .collect()
-}
-
-/// Thoughts read as an aside: smaller and paler than an answer.
-fn thought_style(window: &Window, cx: &App) -> MarkdownStyle {
-    let mut style = markdown_style(AgentText::Message, window, cx);
-    style.base_text_style.color = cx.theme().colors().text_muted;
-    style
-}
-
-fn task_style(window: &Window, cx: &App) -> MarkdownStyle {
-    let mut style = markdown_style(AgentText::Message, window, cx);
-    style.base_text_style.color = cx.theme().colors().text_muted;
-    style.heading_level_metrics = None;
-    if let Some(levels) = &mut style.heading_level_styles {
-        for level in [
-            &mut levels.h1,
-            &mut levels.h2,
-            &mut levels.h3,
-            &mut levels.h4,
-            &mut levels.h5,
-            &mut levels.h6,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            level.font_size = Some(AgentText::Message.size(cx).into());
-            level.line_height = Some(AgentText::Message.line_height(cx));
-        }
-    }
-    style
 }
 
 #[cfg(test)]

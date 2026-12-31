@@ -25,6 +25,11 @@ const FIND_BAR_WIDTH: Pixels = px(320.);
 const FIND_BAR_HEIGHT: Pixels = px(40.);
 const FIND_BAR_INSET: Pixels = px(5.);
 
+/// The room at the top of the conversation while a match is active, so that a match in the first
+/// message can scroll clear of the field that floats there: the bar, the inset it is placed
+/// with, and a gap under it.
+pub(super) const FIND_BAR_CLEARANCE: Pixels = px(56.);
+
 #[derive(Clone)]
 struct TextMatch {
     row: usize,
@@ -426,6 +431,11 @@ impl FindBar {
             .into_iter()
             .map(|(markdown, _)| markdown)
             .collect();
+    }
+
+    /// Whether a match is active and must be kept clear of the field.
+    pub(super) fn has_active_match(&self) -> bool {
+        self.active.is_some()
     }
 
     fn dismiss(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
