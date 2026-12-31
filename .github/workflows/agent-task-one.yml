@@ -3,7 +3,8 @@ name: One agent task
 # One task of the workflow "Agent task": Claude Code on a cheap model of OpenCode Go writes a failing
 # test, the code and a review, see script/agent-task. The job of the model can't write to the
 # repository, because the model runs commands in it. A second job, which runs nothing that the
-# model wrote, opens a draft pull request with the result.
+# model wrote, opens a draft pull request with the result, also with one that the reviews rejected,
+# so that a follow-up can go on from there.
 on:
   workflow_call:
     inputs:
@@ -132,7 +133,6 @@ jobs:
           bash "${RUNNER_TEMP}/agent-task.sh" "${RUNNER_TEMP}/task.md" "${RUNNER_TEMP}/agent-task"
 
       - name: Upload the patch
-        # A change that the reviews rejected is still worth a look.
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -143,6 +143,7 @@ jobs:
   publish:
     name: Open a draft pull request
     needs: work
+    if: ${{ !cancelled() && needs.work.outputs.base != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -166,6 +167,7 @@ jobs:
           ISSUE: ${{ inputs.issue }}
           LABEL: ${{ inputs.label }}
           REF: ${{ inputs.ref }}
+          RESULT: ${{ needs.work.result }}
         run: |
           patch="${RUNNER_TEMP}/agent-task/agent-task.patch"
           if [ ! -s "$patch" ]; then
@@ -179,13 +181,16 @@ jobs:
             git push origin "HEAD:refs/heads/${REF}"
             exit 0
           fi
+          review="${RUNNER_TEMP}/agent-task/review.md"
+          title="$(git log -1 --format=%s)"
+          if [ "$RESULT" != "success" ]; then title="Rejected: ${title}"; fi
           branch="agent/${LABEL}-${GITHUB_RUN_ID}"
           git push origin "HEAD:refs/heads/${branch}"
           {
             if [ -n "$ISSUE" ]; then printf 'Closes #%s\n\n' "$ISSUE"; fi
             printf 'Written by "Agent task": %s/%s/actions/runs/%s\n\nIts own review:\n\n' \
               "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
-            cat "${RUNNER_TEMP}/agent-task/review.md"
+            cat "$review" 2> /dev/null || echo "It ended without one."
           } > "${RUNNER_TEMP}/body.md"
           gh pr create --draft --base main --head "$branch" \
-            --title "$(git log -1 --format=%s)" --body-file "${RUNNER_TEMP}/body.md"
+            --title "$title" --body-file "${RUNNER_TEMP}/body.md"

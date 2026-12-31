@@ -130,7 +130,7 @@ for round in 1 2 3; do
         fi
     fi
     rm -f "$review"
-    ask review "Review the change, don't edit any file: \`git diff ${base}\`. ${tests} Start one subagent for each of these questions, all at the same time: does it solve everything the task asks for; does the test prove it, and was no test weakened; does it break other code that uses what it changed; does it break a rule of AGENTS.md. Check yourself what they find. Write ${review}: the first line is exactly PASS or FAIL, then what has to be fixed."
+    ask review "Review the change, don't edit any file: \`git diff ${base}\`. ${tests} Start one subagent for each of these questions, all at the same time: does it solve everything the task asks for; does the test prove it, and was no test weakened; does it break other code that uses what it changed; can a line it adds panic or lose an error, with whatever data; does it break a rule of AGENTS.md, or get around a check instead of following it. Check yourself what they find. Write ${review}: the first line is exactly PASS or FAIL, then what has to be fixed."
     if [ "$passed" = "true" ] && [ "$(head -n 1 "$review" 2> /dev/null)" = "PASS" ]; then
         exit 0
     fi
