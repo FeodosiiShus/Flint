@@ -28,6 +28,7 @@ mod language_detection;
 pub mod log_store;
 pub mod lsp_ext_command;
 mod pause;
+mod related_info_diagnostic;
 pub mod rust_analyzer_ext;
 mod semantic_tokens;
 pub(crate) mod server_activation;
@@ -38,6 +39,7 @@ use self::document_links::DocumentLinksData;
 use self::document_symbols::DocumentSymbolsData;
 use self::dynamic_registration::DynamicRegistrations;
 use self::inlay_hints::BufferInlayHints;
+use self::related_info_diagnostic::{RelatedInfoDiagnostic, related_info_diagnostic_entry};
 use self::server_activation::{ProbeRequest, ServerActivationGate};
 use crate::{
     CodeAction, Completion, CompletionDisplayOptions, CompletionResponse, CompletionSource,
@@ -13962,53 +13964,6 @@ impl LspStore {
         Ok(())
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "mirrors the fields of the diagnostic it builds"
-    )]
-    fn related_info_diagnostic_entry(
-        info: &lsp::DiagnosticRelatedInformation,
-        diagnostic: &lsp::Diagnostic,
-        uri: &lsp::Uri,
-        source_kind: DiagnosticSourceKind,
-        group_id: usize,
-        is_disk_based: bool,
-        underline: bool,
-        registration_id: &Option<SharedString>,
-        adapter: Option<&CachedLspAdapter>,
-    ) -> Option<DiagnosticEntry<Unclipped<PointUtf16>>> {
-        if info.location.uri != *uri || info.message.is_empty() {
-            return None;
-        }
-        Some(DiagnosticEntry {
-            range: range_from_lsp(info.location.range),
-            related_information: None,
-            diagnostic: Diagnostic {
-                source: diagnostic.source.clone(),
-                source_kind,
-                code: diagnostic.code.clone(),
-                code_description: diagnostic
-                    .code_description
-                    .as_ref()
-                    .and_then(|d| d.href.clone()),
-                severity: DiagnosticSeverity::INFORMATION,
-                message: DiagnosticMessage::plain_with_adapter_markdown(
-                    info.message.trim(),
-                    adapter
-                        .and_then(|adapter| adapter.diagnostic_message_to_markdown(&info.message))
-                        .map(SharedString::from),
-                ),
-                group_id,
-                is_primary: false,
-                is_disk_based,
-                is_unnecessary: false,
-                underline,
-                data: diagnostic.data.clone(),
-                registration_id: registration_id.clone(),
-            },
-        })
-    }
-
     fn lsp_to_document_diagnostics(
         &mut self,
         document_abs_path: PathBuf,
@@ -14113,19 +14068,20 @@ impl LspStore {
                     },
                 });
                 if let Some(infos) = &diagnostic.related_information {
-                    diagnostics.extend(infos.iter().filter_map(|info| {
-                        Self::related_info_diagnostic_entry(
-                            info,
-                            diagnostic,
-                            &lsp_diagnostics.uri,
-                            source_kind,
-                            group_id,
-                            is_disk_based,
-                            underline,
-                            &registration_id,
-                            adapter.as_deref(),
-                        )
-                    }));
+                    if let Some(primary_entry) = diagnostics.last() {
+                        let shared = RelatedInfoDiagnostic {
+                            primary: &primary_entry.diagnostic,
+                            uri: &lsp_diagnostics.uri,
+                            adapter: adapter.as_deref(),
+                        };
+                        let related_entries: Vec<_> = infos
+                            .iter()
+                            .filter_map(|info| {
+                                related_info_diagnostic_entry(&shared, diagnostic, info)
+                            })
+                            .collect();
+                        diagnostics.extend(related_entries);
+                    }
                 }
             }
         }
