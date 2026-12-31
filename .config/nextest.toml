@@ -9,9 +9,9 @@ native-window-tests = { max-threads = 1 }
 filter = 'package(db)'
 test-group = 'sequential-db-tests'
 
-# Each of these tests needs to be the active app, which only one process can be.
+# Each of these tests makes itself the active app, which only one process can be.
 [[profile.default.overrides]]
-filter = 'package(gpui_macos) and binary(window_activation)'
+filter = '(package(gpui_macos) and binary(window_activation)) or (package(html_view) and binary(sandbox))'
 test-group = 'native-window-tests'
 
 # Run slowest tests first.

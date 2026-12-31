@@ -55,6 +55,7 @@ use ui::{
     PopoverMenu, StyledSurface as _, TabCloseSlot, Tooltip, prelude::*, tab_row_button,
 };
 use util::{ResultExt, paths::PathExt as _};
+use workspace::dock::DockPosition;
 use workspace::{
     AccessibleMode, AgentActivity, MultiWorkspace, MultiWorkspaceEvent, SidebarSide,
     ToggleBottomDock, ToggleLeftDock, Workspace,
@@ -384,10 +385,7 @@ impl Render for TitleBar {
             .map(|workspace| {
                 let workspace = workspace.read(cx);
                 (
-                    workspace
-                        .left_dock()
-                        .read(cx)
-                        .stored_active_panel_size(window, cx),
+                    workspace.dock_drawn_panel_size(DockPosition::Left, window, cx),
                     workspace.bottom_dock().read(cx).is_open(),
                 )
             })
