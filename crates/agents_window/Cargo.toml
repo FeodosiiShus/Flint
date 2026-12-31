@@ -48,6 +48,7 @@ memchr.workspace = true
 menu.workspace = true
 multi_buffer.workspace = true
 node_runtime.workspace = true
+notifications.workspace = true
 parking_lot.workspace = true
 predictive_text.workspace = true
 paths.workspace = true

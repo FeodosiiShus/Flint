@@ -7,6 +7,7 @@
 mod acp;
 mod adapter_install;
 mod checkout_watch;
+mod commit_dialog;
 mod design;
 mod dictation;
 mod folder_changes;
@@ -909,6 +910,9 @@ pub struct AgentsWindow {
     start_prompt: Entity<start_prompt::StartPrompt>,
     prompt_images: Vec<PastedImage>,
     picture_viewer: Option<thread_view::picture_viewer::OpenPictureViewer>,
+    /// The layers the commit dialog and the editor's git notes are shown in, over this
+    /// window. Made once, so a dialog keeps its layer while it is open.
+    commit_layers: Option<commit_dialog::CommitLayers>,
     /// Made the first time New worktree is chosen, then kept so its fields survive
     /// switching back and forth.
     worktree_form: Option<Entity<NewWorktreeForm>>,
@@ -1184,6 +1188,7 @@ impl AgentsWindow {
             start_prompt,
             prompt_images: Vec::new(),
             picture_viewer: None,
+            commit_layers: Some(commit_dialog::CommitLayers::new(cx)),
             worktree_form: None,
             window_handle: window.window_handle(),
             folder_menu: PopoverMenuHandle::default(),
@@ -6356,6 +6361,11 @@ impl Render for AgentsWindow {
                 .with_priority(1)
             }))
             .children(self.picture_viewer_overlay())
+            .children(
+                self.commit_layers
+                    .as_ref()
+                    .map(|layers| layers.overlay().into_any_element()),
+            )
             .children(self.render_open_timer(cx))
     }
 }

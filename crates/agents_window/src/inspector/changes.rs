@@ -1,4 +1,5 @@
 use super::*;
+use crate::commit_dialog;
 use crate::thread::{ChangesRange, ChangesState};
 
 fn branch_commit_label(commits: usize, branch: Option<&str>) -> SharedString {
@@ -14,6 +15,46 @@ fn branch_commit_label(commits: usize, branch: Option<&str>) -> SharedString {
 }
 
 impl Inspector {
+    /// Why there is nothing to commit here, or `None` when the dialog can open. The
+    /// button says it, so it is never offered without a reason.
+    fn commit_disabled_reason(&self, cx: &App) -> Option<&'static str> {
+        let thread = self.thread.read(cx);
+        match thread.changes_state() {
+            ChangesState::NoRepository => Some("This folder is not in a Git repository"),
+            ChangesState::Failed(_) => Some("Git could not read the changes"),
+            ChangesState::Reading => Some("Git is still reading the changes"),
+            ChangesState::Read if self.changes.is_empty() => Some("No changes to commit"),
+            ChangesState::Read => {
+                if git_ui_core::has_commit_dialog_opener(cx) {
+                    None
+                } else {
+                    Some("Committing is not available here")
+                }
+            }
+        }
+    }
+
+    fn commit_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let directory = self.thread.read(cx).working_directory().to_path_buf();
+        let agent_working = self.thread.read(cx).status.is_running();
+        let disabled_reason = self.commit_disabled_reason(cx);
+        let tooltip: SharedString = disabled_reason
+            .map(SharedString::from)
+            .unwrap_or_else(|| SharedString::from("Commit the changes of this session"));
+        named(
+            "inspector-commit-changes",
+            Button::new("inspector-commit-changes", "Commit…")
+                .style(ButtonStyle::Secondary)
+                .size(ButtonSize::Compact)
+                .disabled(disabled_reason.is_some())
+                .tooltip(Tooltip::text(tooltip))
+                .on_click(move |_, window, cx| {
+                    commit_dialog::open_commit_dialog(directory.clone(), agent_working, window, cx);
+                }),
+        )
+        .into_any_element()
+    }
+
     fn range_choice(
         &self,
         range: ChangesRange,
@@ -137,6 +178,7 @@ impl Inspector {
                     .child(line_counts(added, removed))
             }))
             .child(div().flex_1().min_w_0())
+            .child(div().flex_none().child(self.commit_button(cx)))
             .when(!self.changes.is_empty(), |header| {
                 header
                     .child(div().flex_none().child(self.change_controls(&editor, cx)))

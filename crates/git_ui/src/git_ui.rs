@@ -6,7 +6,8 @@
 use commit_modal::CommitModal;
 use editor::Editor;
 
-use workspace::{Toast, notifications::NotificationId};
+use project::git_store::Repository;
+use workspace::{ModalLayer, Toast, notifications::NotificationId};
 
 mod blame_ui;
 pub mod clone;
@@ -20,7 +21,6 @@ use gpui::{
     SharedString, Task, WeakEntity, Window,
 };
 use menu::{Cancel, Confirm};
-use project::git_store::Repository;
 use project_diff::ProjectDiff;
 use time::OffsetDateTime;
 use ui::{
@@ -137,6 +137,13 @@ pub fn init(cx: &mut App) {
             git_graph::open_or_reuse_graph(
                 workspace, repo_id, git_store, log_source, None, window, cx,
             );
+        },
+        cx,
+    );
+
+    git_ui_core::set_commit_dialog_opener(
+        |folder, agent_working, repository, modal_layer, window, cx| {
+            open_detached_commit_dialog(folder, agent_working, repository, modal_layer, window, cx);
         },
         cx,
     );
@@ -418,6 +425,104 @@ fn register_branch_operation_actions(workspace: &mut Workspace) {
             });
         }
     });
+}
+
+/// Opens the commit dialog for a repository that another window asked for, in that
+/// window's modal layer. The Git panel of an editor workspace owns the dialog; one
+/// without a panel gets a detached one, which works in the repository and is dropped
+/// with it.
+fn open_detached_commit_dialog(
+    folder: std::path::PathBuf,
+    agent_working: bool,
+    repository: Entity<Repository>,
+    modal_layer: Entity<ModalLayer>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    eprintln!("DEBUG opener: called");
+    let Some((editor_window, workspace)) = editor_workspace(cx) else {
+        eprintln!("DEBUG opener: no editor workspace");
+        return;
+    };
+    eprintln!("DEBUG opener: workspace found");
+    let _ = workspace;
+    let panel = editor_window
+        .update(cx, |multi_workspace, window, cx| {
+            let workspace = multi_workspace.workspace().clone();
+            workspace
+                .read(cx)
+                .panel::<git_panel::GitPanel>(cx)
+                .unwrap_or_else(|| {
+                    let panel = workspace.update(cx, |workspace, cx| {
+                        git_panel::GitPanel::new_detached(workspace, repository.clone(), window, cx)
+                    });
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.add_panel(panel.clone(), window, cx);
+                    });
+                    panel
+                })
+        })
+        .ok();
+    let Some(panel) = panel else {
+        eprintln!("DEBUG opener: no panel");
+        return;
+    };
+    eprintln!("DEBUG opener: panel found, deferring");
+    window.defer(cx, move |window, cx| {
+        eprintln!("DEBUG opener: deferred ran");
+        panel.update(cx, |panel, cx| {
+            panel.open_detached_commit(repository, folder, agent_working, modal_layer, window, cx);
+        });
+    });
+}
+
+fn editor_workspace(
+    cx: &App,
+) -> Option<(
+    gpui::WindowHandle<workspace::MultiWorkspace>,
+    Entity<Workspace>,
+)> {
+    let mut candidates: Vec<(
+        gpui::WindowHandle<workspace::MultiWorkspace>,
+        Entity<Workspace>,
+    )> = Vec::new();
+    if let Some(app_state) = workspace::AppState::try_global(cx) {
+        candidates = app_state
+            .workspace_store
+            .read(cx)
+            .workspaces_with_windows()
+            .filter_map(|(handle, workspace)| {
+                let workspace = workspace.upgrade()?;
+                let editor_window = handle.downcast::<workspace::MultiWorkspace>()?;
+                Some((editor_window, workspace))
+            })
+            .collect::<Vec<_>>();
+    }
+    // A workspace made outside the global store (a test's editor window) is still an
+    // editor window: find it among the windows on screen.
+    if candidates.is_empty() {
+        candidates = cx
+            .windows()
+            .into_iter()
+            .filter_map(|handle| handle.downcast::<workspace::MultiWorkspace>())
+            .filter_map(|editor_window| {
+                let workspace = editor_window
+                    .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+                    .ok()?;
+                Some((editor_window, workspace))
+            })
+            .collect();
+    }
+    candidates
+        .iter()
+        .find(|(_, workspace)| {
+            workspace
+                .read(cx)
+                .panel::<git_panel::GitPanel>(cx)
+                .is_some()
+        })
+        .or_else(|| candidates.first())
+        .cloned()
 }
 
 /// `git: force push` goes through the same protected-branch check and confirmation as the

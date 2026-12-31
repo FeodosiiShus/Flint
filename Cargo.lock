@@ -171,6 +171,7 @@ dependencies = [
  "menu",
  "multi_buffer",
  "node_runtime",
+ "notifications",
  "parking_lot",
  "paths",
  "picker",

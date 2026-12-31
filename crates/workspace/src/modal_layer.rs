@@ -353,6 +353,14 @@ impl ModalLayer {
         self.active_modal.is_some()
     }
 
+    /// Whether a modal of type `V` is the active one.
+    pub fn has_active_modal_of<V>(&self) -> bool
+    where
+        V: 'static,
+    {
+        self.active_modal::<V>().is_some()
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn forget_last_picker(&mut self) {
         self.stashed_modal = None;

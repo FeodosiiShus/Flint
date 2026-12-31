@@ -66,7 +66,7 @@ use ui_input::InputField;
 use util::{ResultExt, TryFutureExt, maybe};
 use workspace::SERIALIZATION_THROTTLE_TIME;
 use workspace::{
-    ModalView, Workspace,
+    ModalLayer, ModalView, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
     notifications::NotificationId,
 };
@@ -336,6 +336,10 @@ pub struct GitPanel {
     /// repository, so that text typed for one can't reach another.
     loading_commit_buffers: HashMap<EntityId, Entity<Buffer>>,
     pub(crate) pending_commit_modal: Option<(Entity<Repository>, ForceMode)>,
+    /// A repository outside the project, committed to from another window. While it is set
+    /// the panel works in it instead of the project's active repository, so that a window
+    /// without the repository in its project can still commit there.
+    pub(crate) detached_repository: Option<Entity<Repository>>,
     pub(crate) workspace: WeakEntity<Workspace>,
     commit_template: Option<GitCommitTemplate>,
     /// The hidden Git Commit Message language, whose # lines are message text, not comments.
@@ -382,9 +386,31 @@ impl GitPanel {
         Self::new_with_serialized_panel(workspace, None, window, cx)
     }
 
+    /// A panel that works in `detached` instead of the project's repositories, for a
+    /// commit opened from a window without the repository in its project. It is adopted
+    /// before the first update, so the project's repository is never shown.
+    pub fn new_detached(
+        workspace: &mut Workspace,
+        detached: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Entity<Self> {
+        Self::new_with_serialized_panel_inner(workspace, None, Some(detached), window, cx)
+    }
+
     fn new_with_serialized_panel(
         workspace: &mut Workspace,
         serialized_panel: Option<SerializedGitPanel>,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Entity<Self> {
+        Self::new_with_serialized_panel_inner(workspace, serialized_panel, None, window, cx)
+    }
+
+    fn new_with_serialized_panel_inner(
+        workspace: &mut Workspace,
+        serialized_panel: Option<SerializedGitPanel>,
+        detached: Option<Entity<Repository>>,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Entity<Self> {
@@ -393,7 +419,9 @@ impl GitPanel {
         let fs = app_state.fs.clone();
         let workspace_handle = workspace.weak_handle();
         let git_store = project.read(cx).git_store().clone();
-        let active_repository = project.read(cx).active_repository(cx);
+        let active_repository = detached
+            .clone()
+            .or_else(|| project.read(cx).active_repository(cx));
         let signoff_enabled = serialized_panel
             .as_ref()
             .is_some_and(|panel| panel.signoff_enabled);
@@ -508,6 +536,7 @@ impl GitPanel {
                 reopen_commit_buffer_task: Task::ready(()),
                 loading_commit_buffers: HashMap::default(),
                 pending_commit_modal: None,
+                detached_repository: detached,
                 workspace: workspace_handle,
                 commit_template: None,
                 git_commit_message_language: None,
@@ -629,6 +658,78 @@ impl GitPanel {
         // The `ActiveRepositoryChanged` event emitted above reopens the commit buffer, which then
         // opens the modal. Reopening it here as well could create two buffers for one repository.
         self.pending_commit_modal = Some((repository, force_mode));
+    }
+
+    /// Works in a repository outside the project, for a commit opened from another window.
+    /// The panel stays on it until [`Self::clear_detached_repository`], so editor commits in
+    /// the project are not offered while it is set.
+    pub(crate) fn adopt_detached_repository(
+        &mut self,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.detached_repository = Some(repository);
+        self.pending_commit_modal = None;
+        self.schedule_update(window, cx);
+    }
+
+    pub(crate) fn clear_detached_repository(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.detached_repository.take().is_some() {
+            self.pending_commit_modal = None;
+            self.schedule_update(window, cx);
+        }
+    }
+
+    pub(crate) fn is_detached_repository(&self, repository: &Entity<Repository>) -> bool {
+        self.detached_repository.as_ref() == Some(repository)
+    }
+
+    /// Opens the commit dialog for a repository outside the project, in the modal layer of
+    /// the window that asked. The panel adopts the repository until the dialog closes, and
+    /// a repository that is not scanned yet is waited for here, so the dialog never names
+    /// the project's repository by mistake.
+    pub(crate) fn open_detached_commit(
+        &mut self,
+        repository: Entity<Repository>,
+        folder: std::path::PathBuf,
+        agent_working: bool,
+        modal_layer: Entity<ModalLayer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.adopt_detached_repository(repository.clone(), window, cx);
+        eprintln!("DEBUG open_detached_commit: adopted");
+        let barrier = repository.update(cx, |repository, _cx| repository.barrier());
+        cx.spawn_in(window, async move |this, cx| {
+            eprintln!("DEBUG open_detached_commit: spawned");
+            let _ = barrier.await;
+            eprintln!("DEBUG open_detached_commit: barrier done");
+            this.update_in(cx, |this, window, cx| {
+                if !this.is_detached_repository(&repository) {
+                    return;
+                }
+                this.update_status_entries(cx);
+                if this.active_repository.as_ref() != Some(&repository) {
+                    return;
+                }
+                crate::commit_modal::CommitModal::open_in_layer(
+                    cx.entity(),
+                    folder,
+                    agent_working,
+                    &modal_layer,
+                    window,
+                    cx,
+                );
+            })
+            .ok();
+            anyhow::Ok(())
+        })
+        .detach();
     }
 
     fn open_commit_modal(&self, force_mode: ForceMode, window: &Window, cx: &mut Context<Self>) {
@@ -1970,7 +2071,10 @@ impl GitPanel {
     }
 
     fn schedule_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let new_active_repository = self.project.read(cx).active_repository(cx);
+        let new_active_repository = self
+            .detached_repository
+            .clone()
+            .or_else(|| self.project.read(cx).active_repository(cx));
         let active_repository_changed = self.active_repository.as_ref().map(Entity::entity_id)
             != new_active_repository.as_ref().map(Entity::entity_id);
         if active_repository_changed {
@@ -2140,7 +2244,10 @@ impl GitPanel {
     }
 
     fn update_status_entries(&mut self, cx: &mut Context<Self>) {
-        self.active_repository = self.project.read(cx).active_repository(cx);
+        self.active_repository = self
+            .detached_repository
+            .clone()
+            .or_else(|| self.project.read(cx).active_repository(cx));
         self.abandon_stale_amend(cx);
         self.status_entries.clear();
         self.single_staged_entry = None;

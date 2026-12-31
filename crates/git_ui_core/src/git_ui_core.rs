@@ -4,6 +4,7 @@
     clippy::mod_module_files,
     clippy::unwrap_used
 )]
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
@@ -11,7 +12,7 @@ use gpui::{
     IntoElement, ManagedView, Render, Subscription, WeakEntity, Window,
 };
 use project::{ProjectPath, git_store::Repository};
-use workspace::Workspace;
+use workspace::{ModalLayer, Workspace};
 
 pub mod askpass_modal;
 pub mod file_diff_view;
@@ -119,6 +120,52 @@ pub fn open_file_history(
         return;
     };
     opener(workspace, path, window, cx);
+}
+
+/// Opens the commit dialog for `repository`, over the window that asked, naming `folder`
+/// as the folder it commits in. Installed by the crate that owns the dialog; until then
+/// [`open_commit_dialog_with_panel`] is a no-op. The caller decides which repository a
+/// session's changes go to, and passes the layer of its own window to show the dialog in.
+/// `agent_working` adds the line that the agent may still change files.
+type CommitDialogOpener =
+    dyn Fn(PathBuf, bool, Entity<Repository>, Entity<ModalLayer>, &mut Window, &mut App);
+
+struct CommitDialogOpenerGlobal(Rc<CommitDialogOpener>);
+
+impl Global for CommitDialogOpenerGlobal {}
+
+pub fn set_commit_dialog_opener(
+    opener: impl Fn(PathBuf, bool, Entity<Repository>, Entity<ModalLayer>, &mut Window, &mut App)
+    + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(CommitDialogOpenerGlobal(Rc::new(opener)));
+}
+
+/// Whether a commit dialog opener was installed, so a caller can keep its button
+/// disabled instead of offering a dialog that would never open.
+pub fn has_commit_dialog_opener(cx: &App) -> bool {
+    cx.try_global::<CommitDialogOpenerGlobal>().is_some()
+}
+
+/// Opens the commit dialog for `repository` in `modal_layer`, if an opener was installed
+/// via [`set_commit_dialog_opener`]. Returns whether one was.
+pub fn open_commit_dialog_with_panel(
+    folder: PathBuf,
+    agent_working: bool,
+    repository: Entity<Repository>,
+    modal_layer: Entity<ModalLayer>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let Some(opener) = cx
+        .try_global::<CommitDialogOpenerGlobal>()
+        .map(|opener| opener.0.clone())
+    else {
+        return false;
+    };
+    opener(folder, agent_working, repository, modal_layer, window, cx);
+    true
 }
 
 /// IntelliJ leaves branch names up to this many characters over the limit untouched.

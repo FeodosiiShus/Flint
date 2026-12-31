@@ -34,6 +34,12 @@ const SECTION_GAP: Pixels = px(12.);
 
 pub struct CommitModal {
     git_panel: Entity<GitPanel>,
+    /// The folder the commit goes to, named in the dialog when it is not the project's
+    /// repository. `None` in the editor, where the branch row already says where it goes.
+    commit_folder: Option<std::path::PathBuf>,
+    /// One line that the agent may still change files, asked for by the window that
+    /// opened the dialog. `None` in the editor.
+    agent_working_note: Option<SharedString>,
     message_field: Entity<InputField>,
     field_editor: Entity<Editor>,
     /// Stays the same when the editor is replaced, so that the modal layer keeps track of it.
@@ -62,14 +68,20 @@ impl EventEmitter<DismissEvent> for CommitModal {}
 impl ModalView for CommitModal {
     fn on_before_dismiss(
         &mut self,
-        _: &mut Window,
-        _: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> workspace::DismissDecision {
         // A running commit still has to answer the batch, or the batch would drop the rest.
         if !self.working {
             drop(self.completion.take());
         }
         self.dismissed = true;
+        if self.commit_folder.is_some() {
+            let git_panel = self.git_panel.clone();
+            git_panel.update(cx, |git_panel, cx| {
+                git_panel.clear_detached_repository(window, cx)
+            });
+        }
         workspace::DismissDecision::Dismiss(true)
     }
 }
@@ -227,6 +239,32 @@ impl CommitModal {
         })
     }
 
+    /// Opens the commit dialog for `git_panel` in `modal_layer`, naming `folder` and, when
+    /// `agent_working`, saying that the agent may still change files. For a window without
+    /// a workspace of its own: the panel then works in the repository the caller adopted
+    /// for it, and closing the dialog hands it back.
+    pub fn open_in_layer(
+        git_panel: Entity<GitPanel>,
+        folder: std::path::PathBuf,
+        agent_working: bool,
+        modal_layer: &Entity<workspace::ModalLayer>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        modal_layer.update(cx, |modal_layer, cx| {
+            modal_layer.toggle_modal(window, cx, move |window, cx| {
+                let mut modal = CommitModal::new(git_panel, window, cx);
+                modal.commit_folder = Some(folder);
+                if agent_working {
+                    modal.agent_working_note = Some(SharedString::from(
+                        "The agent is still working here; files may still change.",
+                    ));
+                }
+                modal
+            });
+        });
+    }
+
     fn new(git_panel: Entity<GitPanel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // The button names what the index holds now, even if a change to it went unreported.
         if let Some(repository) = git_panel.read(cx).active_repository.clone() {
@@ -279,6 +317,8 @@ impl CommitModal {
 
         Self {
             git_panel,
+            commit_folder: None,
+            agent_working_note: None,
             message_field,
             field_editor,
             focus_handle,
