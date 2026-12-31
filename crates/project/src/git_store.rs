@@ -8363,11 +8363,10 @@ impl Repository {
         await_result: bool,
         cx: &mut Context<Self>,
     ) -> &CommitDataState {
-        if let Some(data) = self.commit_data.get(&sha) {
+        if let Some(data) = self.commit_data.get_mut(&sha) {
             if await_result && matches!(data, CommitDataState::Loading(None)) {
                 let (tx, rx) = oneshot::channel();
-                self.commit_data
-                    .insert(sha, CommitDataState::Loading(Some(rx.shared())));
+                *data = CommitDataState::Loading(Some(rx.shared()));
 
                 let handler = self.get_handler(cx);
                 handler.completion_senders.insert(sha, tx);
