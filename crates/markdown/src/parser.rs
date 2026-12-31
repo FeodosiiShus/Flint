@@ -157,21 +157,16 @@ fn build_heading_slugs(
                 }
             }
             MarkdownEvent::Text | MarkdownEvent::Code if inside_heading => {
-                if heading_source_start.is_none() {
-                    heading_source_start = Some(range.start);
-                }
-                heading_text.push_str(&source[range.clone()]);
+                // Ranges come from pulldown-cmark over `source`, so they are valid by construction.
+                heading_source_start.get_or_insert(range.start);
+                heading_text.push_str(source.get(range.clone()).unwrap_or(""));
             }
             MarkdownEvent::SubstitutedCode(substituted) if inside_heading => {
-                if heading_source_start.is_none() {
-                    heading_source_start = Some(range.start);
-                }
+                heading_source_start.get_or_insert(range.start);
                 heading_text.push_str(substituted);
             }
             MarkdownEvent::SubstitutedText(substituted) if inside_heading => {
-                if heading_source_start.is_none() {
-                    heading_source_start = Some(range.start);
-                }
+                heading_source_start.get_or_insert(range.start);
                 heading_text.push_str(substituted);
             }
             _ => {}
@@ -182,26 +177,25 @@ fn build_heading_slugs(
 }
 
 fn parse_metadata_table_rows(source: &str, source_range: Range<usize>) -> Option<Vec<MetadataRow>> {
+    let Some(block) = source.get(source_range.clone()) else {
+        return None;
+    };
     let mut rows = Vec::new();
     let mut line_start = source_range.start;
 
-    for line in source[source_range].split_inclusive('\n') {
+    for line in block.split_inclusive('\n') {
         let line_end = line_start + line.len();
         let content_end = line_start + line.trim_end_matches(['\r', '\n']).len();
         let content_range = line_start..content_end;
-        let line_text = &source[content_range.clone()];
+        let line_text = source.get(content_range.clone()).unwrap_or("");
 
-        if line_text.is_empty()
-            || line_text
-                .chars()
-                .next()
-                .is_some_and(|character| character.is_whitespace())
-        {
+        if line_text.is_empty() || line_text.chars().next().is_some_and(|c| c.is_whitespace()) {
             return None;
         }
 
         let delimiter = line_text.find(':')?;
-        let key = trim_metadata_range(source, content_range.start..content_range.start + delimiter);
+        let key_end = content_range.start + delimiter;
+        let key = trim_metadata_range(source, content_range.start..key_end);
         let value = trim_metadata_range(
             source,
             content_range.start + delimiter + 1..content_range.end,
@@ -218,11 +212,12 @@ fn parse_metadata_table_rows(source: &str, source_range: Range<usize>) -> Option
 }
 
 fn trim_metadata_range(source: &str, range: Range<usize>) -> Range<usize> {
-    let text = &source[range.clone()];
+    let text = source.get(range.clone()).unwrap_or("");
     let start_offset = text.len() - text.trim_start().len();
     let end_offset = text.trim_end().len();
-    let start = range.start + start_offset;
-    let end = (range.start + end_offset).max(start);
+    let base = range.start.min(source.len());
+    let start = base + start_offset;
+    let end = (base + end_offset).max(start);
     start..end
 }
 
@@ -285,7 +280,6 @@ pub(crate) fn parse_selected_markdown(
 }
 
 #[expect(clippy::too_many_lines, reason = "Has to be split")]
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn parse_markdown_with_options_and_smart_punctuation(
     text: &str,
     parse_html: bool,
@@ -338,9 +332,9 @@ pub(crate) fn parse_markdown_with_options_and_smart_punctuation(
                     state.push_event(range.clone(), MarkdownEvent::Start(MarkdownTag::HtmlBlock));
 
                     if parse_html {
-                        if let Some(block) =
-                            html::html_parser::parse_html_block(&text[range.clone()], range.clone())
-                        {
+                        if let Some(block) = text.get(range.clone()).and_then(|block_text| {
+                            html::html_parser::parse_html_block(block_text, range.clone())
+                        }) {
                             html_blocks.insert(range.start, block);
 
                             while let Some((event, end_range)) = parser.next() {
@@ -399,17 +393,15 @@ pub(crate) fn parse_markdown_with_options_and_smart_punctuation(
                         ref info,
                     )) => {
                         within_code_block = true;
-                        let code_block_source = &text[range.clone()];
+                        let code_block_source = text.get(range.clone()).unwrap_or("");
                         let content_range = extract_code_block_content_range(code_block_source);
                         let is_fenced_closed = content_range.end < code_block_source.len();
                         let content_range =
                             content_range.start + range.start..content_range.end + range.start;
 
                         // Valid to use bytes since multi-byte UTF-8 doesn't use ASCII chars.
-                        let line_count = text[content_range.clone()]
-                            .bytes()
-                            .filter(|c| *c == b'\n')
-                            .count();
+                        let content = text.get(content_range.clone()).unwrap_or("");
+                        let line_count = content.bytes().filter(|c| *c == b'\n').count();
 
                         let metadata = CodeBlockMetadata {
                             content_range,
@@ -511,16 +503,14 @@ pub(crate) fn parse_markdown_with_options_and_smart_punctuation(
                     let block_start = current_metadata_block_start.take();
                     let content_range = metadata_block_content_range.take();
                     if parse_metadata_blocks
-                        && let (Some(block_start), Some(content_range)) =
-                            (block_start, content_range)
+                        && let (Some(start), Some(content)) = (block_start, content_range)
                     {
-                        metadata_blocks.insert(
-                            block_start,
-                            ParsedMetadataBlock {
-                                rows: parse_metadata_table_rows(text, content_range.clone()),
-                                content_range,
-                            },
-                        );
+                        let rows = parse_metadata_table_rows(text, content.clone());
+                        let block = ParsedMetadataBlock {
+                            rows,
+                            content_range: content,
+                        };
+                        metadata_blocks.insert(start, block);
                     }
                     if !parse_metadata_blocks {
                         continue;
@@ -536,7 +526,7 @@ pub(crate) fn parse_markdown_with_options_and_smart_punctuation(
                     range: Range<usize>,
                     str: &str,
                 ) -> (Range<usize>, MarkdownEvent) {
-                    if str == &text[range.clone()] {
+                    if text.get(range.clone()).is_some_and(|s| s == str) {
                         (range, MarkdownEvent::Text)
                     } else {
                         (range, MarkdownEvent::SubstitutedText(str.to_owned()))
@@ -575,13 +565,9 @@ pub(crate) fn parse_markdown_with_options_and_smart_punctuation(
                     parsed,
                 }];
 
-                while match parser.peek() {
-                    Some((pulldown_cmark::Event::Text(_), _)) => true,
-                    Some((pulldown_cmark::Event::InlineHtml(html), _)) => {
-                        parse_html && !is_br_tag(html)
-                    }
-                    _ => false,
-                } {
+                while matches!(parser.peek(), Some((pulldown_cmark::Event::Text(_), _)))
+                    || matches!(parser.peek(), Some((pulldown_cmark::Event::InlineHtml(html), _)) if parse_html && !is_br_tag(html))
+                {
                     let Some((next_event, next_range)) = parser.next() else {
                         unreachable!()
                     };
@@ -600,7 +586,7 @@ pub(crate) fn parse_markdown_with_options_and_smart_punctuation(
                 }
 
                 let mut merged_text =
-                    String::with_capacity(ranges.last().unwrap().merged_range.end);
+                    String::with_capacity(ranges.last().map_or(0, |r| r.merged_range.end));
                 for range in &ranges {
                     merged_text.push_str(&range.parsed);
                 }
@@ -616,11 +602,9 @@ pub(crate) fn parse_markdown_with_options_and_smart_punctuation(
                         let link_start_in_merged = link.start();
                         let link_end_in_merged = link.end();
 
-                        while ranges
-                            .peek()
-                            .is_some_and(|range| range.merged_range.end <= link_start_in_merged)
+                        while let Some(range) =
+                            ranges.next_if(|r| r.merged_range.end <= link_start_in_merged)
                         {
-                            let range = ranges.next().unwrap();
                             let (range, event) = event_for(text, range.source_range, &range.parsed);
                             state.push_event(range, event);
                         }
@@ -630,12 +614,14 @@ pub(crate) fn parse_markdown_with_options_and_smart_punctuation(
                         };
                         let prefix_len = link_start_in_merged - range.merged_range.start;
                         if prefix_len > 0 {
-                            let (head, tail) = range.parsed.split_at(prefix_len);
-                            let (event_range, event) = event_for(
-                                text,
-                                range.source_range.start..range.source_range.start + prefix_len,
-                                head,
-                            );
+                            let Some((head, tail)) = range.parsed.split_at_checked(prefix_len)
+                            else {
+                                log::warn!("link start {link_start_in_merged} not a boundary");
+                                break;
+                            };
+                            let erange =
+                                range.source_range.start..range.source_range.start + prefix_len;
+                            let (event_range, event) = event_for(text, erange, head);
                             state.push_event(event_range, event);
                             range.parsed = CowStr::Boxed(tail.into());
                             range.merged_range.start += prefix_len;
@@ -646,29 +632,41 @@ pub(crate) fn parse_markdown_with_options_and_smart_punctuation(
                         let mut link_end_in_source = range.source_range.end;
                         let mut link_events = Vec::new();
 
-                        while ranges
-                            .peek()
-                            .is_some_and(|range| range.merged_range.end <= link_end_in_merged)
+                        while let Some(range) =
+                            ranges.next_if(|r| r.merged_range.end <= link_end_in_merged)
                         {
-                            let range = ranges.next().unwrap();
                             link_end_in_source = range.source_range.end;
                             link_events.push(event_for(text, range.source_range, &range.parsed));
                         }
 
+                        let mut split_ok = true;
                         if let Some(range) = ranges.peek_mut() {
                             let prefix_len = link_end_in_merged - range.merged_range.start;
                             if prefix_len > 0 {
-                                let (head, tail) = range.parsed.split_at(prefix_len);
-                                link_events.push(event_for(
-                                    text,
-                                    range.source_range.start..range.source_range.start + prefix_len,
-                                    head,
-                                ));
-                                range.parsed = CowStr::Boxed(tail.into());
-                                range.merged_range.start += prefix_len;
-                                range.source_range.start += prefix_len;
-                                link_end_in_source = range.source_range.start;
+                                if let Some((head, tail)) =
+                                    range.parsed.split_at_checked(prefix_len)
+                                {
+                                    link_events.push(event_for(
+                                        text,
+                                        range.source_range.start
+                                            ..range.source_range.start + prefix_len,
+                                        head,
+                                    ));
+                                    range.parsed = CowStr::Boxed(tail.into());
+                                    range.merged_range.start += prefix_len;
+                                    range.source_range.start += prefix_len;
+                                    link_end_in_source = range.source_range.start;
+                                } else {
+                                    log::warn!("link end {link_end_in_merged} not a boundary");
+                                    split_ok = false;
+                                }
                             }
+                        }
+                        if !split_ok {
+                            for (range, event) in link_events {
+                                state.push_event(range, event);
+                            }
+                            break;
                         }
                         let link_range = link_start_in_source..link_end_in_source;
 
@@ -694,10 +692,11 @@ pub(crate) fn parse_markdown_with_options_and_smart_punctuation(
                 }
             }
             pulldown_cmark::Event::Code(parsed) => {
-                let content_range = extract_code_content_range(&text[range.clone()]);
+                let content_range =
+                    extract_code_content_range(text.get(range.clone()).unwrap_or(""));
                 let content_range =
                     content_range.start + range.start..content_range.end + range.start;
-                let source = &text[content_range.clone()];
+                let source = text.get(content_range.clone()).unwrap_or("");
                 let event = if within_table && source.contains(r"\|") {
                     MarkdownEvent::SubstitutedCode(parsed.to_string())
                 } else {
@@ -851,7 +850,7 @@ pub(crate) fn extract_code_block_content_range(text: &str) -> Range<usize> {
     }
 
     range.start += opening_fence_len;
-    if let Some(newline_ix) = text[range.clone()].find('\n') {
+    if let Some(newline_ix) = text.get(range.clone()).unwrap_or("").find('\n') {
         range.start += newline_ix + 1;
     }
 
@@ -861,20 +860,20 @@ pub(crate) fn extract_code_block_content_range(text: &str) -> Range<usize> {
         .rfind('\n')
         .map_or(0, |newline_ix| newline_ix + 1);
     if closing_line_start >= range.start {
-        let closing_line = &text_without_line_ending[closing_line_start..];
+        let closing_line = text_without_line_ending
+            .get(closing_line_start..)
+            .unwrap_or("");
         let closing_fence = closing_line.trim_start_matches(' ');
         let indentation_len = closing_line.len() - closing_fence.len();
         let closing_fence_len = closing_fence
             .bytes()
             .take_while(|character| *character == fence_character)
             .count();
-        let trailing_characters = &closing_fence[closing_fence_len..];
-        if indentation_len <= 3
-            && closing_fence_len >= opening_fence_len
-            && trailing_characters
-                .bytes()
-                .all(|character| matches!(character, b' ' | b'\t'))
-        {
+        let trailing_characters = closing_fence.get(closing_fence_len..).unwrap_or("");
+        let trailing_ok = trailing_characters
+            .bytes()
+            .all(|c| matches!(c, b' ' | b'\t'));
+        if indentation_len <= 3 && closing_fence_len >= opening_fence_len && trailing_ok {
             range.end = closing_line_start;
         }
     }
