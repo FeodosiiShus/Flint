@@ -19,21 +19,22 @@ fn provider(kind: &str) -> Box<dyn GitHostingProvider + Send + Sync> {
     match kind {
         "azure" => Box::new(Azure),
         "bitbucket" => Box::new(Bitbucket::public_instance()),
-        "bitbucket self-hosted" => Box::new(Bitbucket::new(
-            "Company",
-            url("https://bitbucket.company.com"),
-        )),
+        "bitbucket self-hosted" => {
+            Box::new(Bitbucket::new("Company", url("https://bitbucket.company.com")).unwrap())
+        }
         "chromium" => Box::new(Chromium),
         "forgejo" => Box::new(Forgejo::public_instance()),
         "gitea" => Box::new(Gitea::public_instance()),
         "gitee" => Box::new(Gitee),
         "github" => Box::new(Github::public_instance()),
-        "github self-hosted" => Box::new(Github::new("Self", url("https://github.example.com"))),
+        "github self-hosted" => {
+            Box::new(Github::new("Self", url("https://github.example.com")).unwrap())
+        }
         "gitlab" => Box::new(Gitlab::public_instance()),
         "sourcehut" => Box::new(SourceHut::public_instance()),
         "tangled" => Box::new(Tangled::public_instance()),
         "tangled self-hosted" => {
-            Box::new(Tangled::new("Custom", url("https://tangled.example.com")))
+            Box::new(Tangled::new("Custom", url("https://tangled.example.com")).unwrap())
         }
         _ => panic!("no provider called {kind}"),
     }
@@ -819,9 +820,9 @@ fn providers_from_settings_are_replaced_and_the_built_in_ones_stay() {
     registry.register_hosting_provider(Arc::new(Github::public_instance()));
     for name in ["First", "Second"] {
         let url = Url::parse("https://git.example.com").unwrap();
-        registry.set_setting_providers([
-            Arc::new(Gitea::new(name, url)) as Arc<dyn GitHostingProvider + Send + Sync>
-        ]);
+        registry
+            .set_setting_providers([Arc::new(Gitea::new(name, url).unwrap())
+                as Arc<dyn GitHostingProvider + Send + Sync>]);
         let names = registry
             .list_hosting_providers()
             .iter()
@@ -860,4 +861,22 @@ fn the_host_of_a_remote_url_is_found_or_reported_missing() {
             "{url:?}"
         );
     }
+}
+
+#[test]
+fn a_remote_path_that_looks_like_an_address_still_gives_a_permalink() {
+    // `http:/[/...` read as an address of its own has a broken host and can't be parsed.
+    let github = provider("github");
+    let remote = github
+        .parse_remote_url("git@github.com:http:/[.git")
+        .unwrap();
+    let permalink =
+        github.build_commit_permalink(&remote, BuildCommitPermalinkParams { sha: "abc" });
+    assert_eq!(permalink.as_str(), "https://github.com/http:/[/commit/abc");
+    let path = repo_path("main.rs");
+    let permalink = github.build_permalink(remote, BuildPermalinkParams::new("abc", &path, None));
+    assert_eq!(
+        permalink.as_str(),
+        "https://github.com/http:/[/blob/abc/main.rs"
+    );
 }

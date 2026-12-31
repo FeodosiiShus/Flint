@@ -8,7 +8,7 @@ use git::{
     RemoteUrl,
 };
 
-use crate::{get_host_from_git_remote_url, self_hosted_base_url};
+use crate::{get_host_from_git_remote_url, join_path, self_hosted_base_url};
 
 pub struct SourceHut {
     name: String,
@@ -16,16 +16,25 @@ pub struct SourceHut {
 }
 
 impl SourceHut {
-    pub fn new(name: &str, base_url: Url) -> Self {
-        Self {
+    /// Returns `None` when `base_url` cannot be a base URL, which `Url::join`
+    /// always fails on. Permalinks are built with `join`, so such a provider
+    /// could never build one.
+    pub fn new(name: &str, base_url: Url) -> Option<Self> {
+        if base_url.cannot_be_a_base() {
+            return None;
+        }
+        Some(Self {
             name: name.to_string(),
             base_url,
-        }
+        })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn public_instance() -> Self {
-        Self::new("SourceHut", Url::parse("https://git.sr.ht").unwrap())
+        Self::new(
+            "SourceHut",
+            Url::parse("https://git.sr.ht").expect("constant URL"),
+        )
+        .expect("constant URL, which can be a base URL")
     }
 
     pub fn from_remote_url(remote_url: &str) -> Result<Self> {
@@ -41,10 +50,10 @@ impl SourceHut {
             bail!("not a SourceHut URL");
         }
 
-        Ok(Self::new(
-            "SourceHut Self-Hosted",
-            self_hosted_base_url(remote_url)?,
-        ))
+        Ok(
+            Self::new("SourceHut Self-Hosted", self_hosted_base_url(remote_url)?)
+                .expect("self_hosted_base_url builds an https URL, which can be a base URL"),
+        )
     }
 }
 
@@ -92,7 +101,6 @@ impl GitHostingProvider for SourceHut {
         })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_commit_permalink(
         &self,
         remote: &ParsedGitRemote,
@@ -101,12 +109,9 @@ impl GitHostingProvider for SourceHut {
         let BuildCommitPermalinkParams { sha } = params;
         let ParsedGitRemote { owner, repo } = remote;
 
-        self.base_url()
-            .join(&format!("~{owner}/{repo}/commit/{sha}"))
-            .unwrap()
+        join_path(&self.base_url(), &format!("~{owner}/{repo}/commit/{sha}"))
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_permalink(&self, remote: ParsedGitRemote, params: BuildPermalinkParams) -> Url {
         let ParsedGitRemote { owner, repo } = remote;
         let BuildPermalinkParams {
@@ -115,10 +120,10 @@ impl GitHostingProvider for SourceHut {
             selection,
         } = params;
 
-        let mut permalink = self
-            .base_url()
-            .join(&format!("~{owner}/{repo}/tree/{sha}/item/{path}"))
-            .unwrap();
+        let mut permalink = join_path(
+            &self.base_url(),
+            &format!("~{owner}/{repo}/tree/{sha}/item/{path}"),
+        );
         permalink.set_fragment(
             selection
                 .map(|selection| self.line_fragment(&selection))

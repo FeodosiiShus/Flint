@@ -4559,6 +4559,7 @@ dependencies = [
  "http_client",
  "indoc",
  "itertools 0.14.0",
+ "log",
  "pretty_assertions",
  "regex",
  "serde",

@@ -1064,26 +1064,25 @@ impl VsCodeSettings {
 
 fn translate_vscode_window_title_format(template: &str) -> String {
     let mut translated = String::new();
-    let mut start = 0;
+    let mut rest = template;
 
     // Workspace owns the runtime template parser, so the VS Code importer keeps
     // its own small placeholder scan here instead of depending on that crate.
-    while let Some(offset) = template[start..].find("${") {
-        let variable_start = start + offset;
-        translated.push_str(&template[start..variable_start]);
+    while let Some((before, after)) = rest.split_once("${") {
+        translated.push_str(before);
 
-        let content_start = variable_start + 2;
-        let Some(content_end_offset) = template[content_start..].find('}') else {
-            translated.push_str(&template[variable_start..]);
+        let Some((variable, after_variable)) = after.split_once('}') else {
+            translated.push_str("${");
+            translated.push_str(after);
             return translated;
         };
 
-        let content_end = content_start + content_end_offset;
-        let variable = &template[content_start..content_end];
         match variable {
             "projectName" | "fileName" | "filePath" | "relativePath" | "fileStem" | "appName"
             | "branch" | "separator" => {
-                translated.push_str(&template[variable_start..=content_end]);
+                translated.push_str("${");
+                translated.push_str(variable);
+                translated.push('}');
             }
             // Keep VS Code alias support in the importer so native Zed settings
             // only expose the documented placeholder names.
@@ -1095,10 +1094,10 @@ fn translate_vscode_window_title_format(template: &str) -> String {
             _ => {}
         }
 
-        start = content_end + 1;
+        rest = after_variable;
     }
 
-    translated.push_str(&template[start..]);
+    translated.push_str(rest);
     translated
 }
 

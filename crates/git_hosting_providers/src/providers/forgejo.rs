@@ -14,7 +14,7 @@ use git::{
     RemoteUrl,
 };
 
-use crate::{get_host_from_git_remote_url, self_hosted_base_url};
+use crate::{get_host_from_git_remote_url, join_path, self_hosted_base_url};
 
 #[derive(Debug, Deserialize)]
 struct CommitDetails {
@@ -75,16 +75,25 @@ pub struct Forgejo {
 }
 
 impl Forgejo {
-    pub fn new(name: impl Into<String>, base_url: Url) -> Self {
-        Self {
+    /// Returns `None` when `base_url` cannot be a base URL, which `Url::join`
+    /// always fails on. Permalinks are built with `join`, so such a provider
+    /// could never build one.
+    pub fn new(name: impl Into<String>, base_url: Url) -> Option<Self> {
+        if base_url.cannot_be_a_base() {
+            return None;
+        }
+        Some(Self {
             name: name.into(),
             base_url,
-        }
+        })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn public_instance() -> Self {
-        Self::new("Codeberg", Url::parse("https://codeberg.org").unwrap())
+        Self::new(
+            "Codeberg",
+            Url::parse("https://codeberg.org").expect("constant URL"),
+        )
+        .expect("constant URL, which can be a base URL")
     }
 
     pub fn from_remote_url(remote_url: &str) -> Result<Self> {
@@ -100,10 +109,10 @@ impl Forgejo {
             bail!("not a Forgejo URL");
         }
 
-        Ok(Self::new(
-            "Forgejo Self-Hosted",
-            self_hosted_base_url(remote_url)?,
-        ))
+        Ok(
+            Self::new("Forgejo Self-Hosted", self_hosted_base_url(remote_url)?)
+                .expect("self_hosted_base_url builds an https URL, which can be a base URL"),
+        )
     }
 
     async fn fetch_forgejo_commit_author(
@@ -196,7 +205,6 @@ impl GitHostingProvider for Forgejo {
         })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_commit_permalink(
         &self,
         remote: &ParsedGitRemote,
@@ -205,12 +213,9 @@ impl GitHostingProvider for Forgejo {
         let BuildCommitPermalinkParams { sha } = params;
         let ParsedGitRemote { owner, repo } = remote;
 
-        self.base_url()
-            .join(&format!("{owner}/{repo}/commit/{sha}"))
-            .unwrap()
+        join_path(&self.base_url(), &format!("{owner}/{repo}/commit/{sha}"))
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_permalink(&self, remote: ParsedGitRemote, params: BuildPermalinkParams) -> Url {
         let ParsedGitRemote { owner, repo } = remote;
         let BuildPermalinkParams {
@@ -219,10 +224,10 @@ impl GitHostingProvider for Forgejo {
             selection,
         } = params;
 
-        let mut permalink = self
-            .base_url()
-            .join(&format!("{owner}/{repo}/src/commit/{sha}/{path}"))
-            .unwrap();
+        let mut permalink = join_path(
+            &self.base_url(),
+            &format!("{owner}/{repo}/src/commit/{sha}/{path}"),
+        );
         permalink.set_fragment(
             selection
                 .map(|selection| self.line_fragment(&selection))

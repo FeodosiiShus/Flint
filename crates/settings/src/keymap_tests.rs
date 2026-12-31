@@ -94,6 +94,19 @@ fn a_broken_binding_is_reported_with_its_reason(cx: &mut App) {
             r#"[{"bindings": {"a": ["keymap_tests::SimpleAction"]}}]"#,
             "expected two-element array",
         ),
+        (r#"[{"bindings": {"a": []}}]"#, "expected two-element array"),
+        (
+            r#"[{"bindings": {"a": ["keymap_tests::SimpleAction", {}, null, "лишний 🎉"]}}]"#,
+            "expected two-element array",
+        ),
+        (
+            r#"[{"bindings": {"a": [42, null]}}]"#,
+            "first element is not a string",
+        ),
+        (
+            r#"[{"bindings": {"a": ["ключ🎉", 42]}}]"#,
+            "didn't find an action named",
+        ),
         (
             r#"[{"unbind": {"a": null}}]"#,
             "expected action name string or [name, input] array.",
@@ -114,6 +127,26 @@ fn a_broken_binding_is_reported_with_its_reason(cx: &mut App) {
             error_message.0
         );
     }
+}
+
+#[gpui::test]
+fn keymap_load_two_element_action_array(cx: &mut App) {
+    let result = KeymapFile::load(
+        r#"[{"bindings": {"ctrl-k": ["keymap_tests::SimpleAction", {"text": "пример 🎉"}]}}]"#,
+        cx,
+    );
+    let KeymapFileLoadResult::Success { key_bindings } = result else {
+        panic!("valid two-element action should load: {result:?}");
+    };
+    assert_eq!(key_bindings.len(), 1);
+    assert_eq!(
+        key_bindings[0].action().name(),
+        "keymap_tests::SimpleAction"
+    );
+    assert_eq!(
+        key_bindings[0].action_input().as_deref(),
+        Some("{\"text\":\"пример 🎉\"}")
+    );
 }
 
 #[gpui::test]

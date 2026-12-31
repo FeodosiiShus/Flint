@@ -66,7 +66,6 @@ struct EditorconfigWorktreeState {
 }
 
 impl EditorconfigStore {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn set_configs(
         &mut self,
         worktree_id: WorktreeId,
@@ -109,7 +108,10 @@ impl EditorconfigStore {
                                 message: format!("{e:#}"),
                                 path: LocalSettingsPath::InWorktree(
                                     rel_path
-                                        .join(RelPath::from_unix_str(EDITORCONFIG_NAME).unwrap())
+                                        .join(
+                                            RelPath::from_unix_str(EDITORCONFIG_NAME)
+                                                .expect("constant editorconfig file name"),
+                                        )
                                         .into(),
                                 ),
                             });

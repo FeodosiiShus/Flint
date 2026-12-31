@@ -1,6 +1,7 @@
 use std::str::FromStr;
 use std::sync::{Arc, LazyLock};
 
+use crate::join_path;
 use anyhow::{Context as _, Result, bail};
 use async_trait::async_trait;
 use futures::AsyncReadExt;
@@ -18,13 +19,12 @@ const CHROMIUM_REVIEW_URL: &str = "https://chromium-review.googlesource.com";
 
 /// Parses Gerrit URLs like
 /// https://chromium-review.googlesource.com/c/chromium/src/+/3310961.
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn pull_request_regex() -> &'static Regex {
     static PULL_REQUEST_NUMBER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
             r#"Reviewed-on: ({CHROMIUM_REVIEW_URL}/c/(.*)/\+/(\d+))"#
         ))
-        .unwrap()
+        .expect("constant regular expression")
     });
     &PULL_REQUEST_NUMBER_REGEX
 }
@@ -87,9 +87,8 @@ impl GitHostingProvider for Chromium {
         "Chromium".to_string()
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn base_url(&self) -> Url {
-        Url::parse("https://chromium.googlesource.com").unwrap()
+        Url::parse("https://chromium.googlesource.com").expect("constant URL")
     }
 
     fn supports_avatars(&self) -> bool {
@@ -122,7 +121,6 @@ impl GitHostingProvider for Chromium {
         })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_commit_permalink(
         &self,
         remote: &ParsedGitRemote,
@@ -131,10 +129,9 @@ impl GitHostingProvider for Chromium {
         let BuildCommitPermalinkParams { sha } = params;
         let ParsedGitRemote { owner: _, repo } = remote;
 
-        self.base_url().join(&format!("{repo}/+/{sha}")).unwrap()
+        join_path(&self.base_url(), &format!("{repo}/+/{sha}"))
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_permalink(&self, remote: ParsedGitRemote, params: BuildPermalinkParams) -> Url {
         let ParsedGitRemote { owner: _, repo } = remote;
         let BuildPermalinkParams {
@@ -143,10 +140,7 @@ impl GitHostingProvider for Chromium {
             selection,
         } = params;
 
-        let mut permalink = self
-            .base_url()
-            .join(&format!("{repo}/+/{sha}/{path}"))
-            .unwrap();
+        let mut permalink = join_path(&self.base_url(), &format!("{repo}/+/{sha}/{path}"));
         permalink.set_fragment(
             selection
                 .map(|selection| self.line_fragment(&selection))
@@ -155,10 +149,16 @@ impl GitHostingProvider for Chromium {
         permalink
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn extract_pull_request(&self, remote: &ParsedGitRemote, message: &str) -> Option<PullRequest> {
         let capture = pull_request_regex().captures(message)?;
-        let url = Url::parse(capture.get(1)?.as_str()).unwrap();
+        let captured_url = capture.get(1)?.as_str();
+        let url = match Url::parse(captured_url) {
+            Ok(url) => url,
+            Err(error) => {
+                log::error!("could not parse the pull request URL {captured_url:?}: {error}");
+                return None;
+            }
+        };
         let repo = capture.get(2)?.as_str();
         if repo != remote.repo.as_ref() {
             return None;
@@ -305,5 +305,25 @@ mod tests {
                 .as_str(),
             "https://chromium-review.googlesource.com/c/chromium/src/+/3310961"
         );
+    }
+
+    #[test]
+    fn test_chromium_pull_request_with_unicode_after_number_in_message() {
+        let remote = ParsedGitRemote {
+            owner: Arc::from(""),
+            repo: "chromium/src".into(),
+        };
+        // A commit message is outside data. The pattern fixes the host and
+        // captures only digits for the number, so text after the number, here
+        // Cyrillic and an emoji from a pasted message, is outside the capture:
+        // the pull request is still found, and the message must never panic.
+        // With that host the captured URL always parses, so no message reaches
+        // the branch that logs a parse error.
+        let message =
+            "Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/3310961 и 🎉";
+        let pull_request = Chromium
+            .extract_pull_request(&remote, message)
+            .expect("pull request");
+        assert_eq!(pull_request.number, 3310961);
     }
 }
