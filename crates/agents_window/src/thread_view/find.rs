@@ -248,6 +248,11 @@ impl FindBar {
         this
     }
 
+    #[cfg(test)]
+    pub(super) fn query_text(&self, cx: &App) -> String {
+        self.query.read(cx).text(cx)
+    }
+
     pub(super) fn focus_and_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self.query.read(cx).editor().clone();
         let focus = self.query.read(cx).focus_handle(cx);
