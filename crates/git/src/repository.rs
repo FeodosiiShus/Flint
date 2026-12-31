@@ -8662,6 +8662,8 @@ fn configure_test_repository(common_dir: &Path, user_name: &str, user_email: &st
 }
 
 #[cfg(test)]
+mod checkpoint_tests;
+#[cfg(test)]
 mod parsing_tests;
 
 #[cfg(test)]

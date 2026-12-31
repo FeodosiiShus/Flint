@@ -71,7 +71,7 @@ pub(super) fn checkpoint_files(
 
 /// The snapshot of a checkpoint, or why it is not one.
 pub(super) fn checkpoint_snapshot<'a>(
-    checkpoints: &'a std::collections::HashMap<git::Oid, FakeFsEntry>,
+    checkpoints: &'a collections::HashMap<git::Oid, FakeFsEntry>,
     sha: &git::Oid,
     what: &str,
 ) -> Result<&'a FakeFsEntry> {
@@ -82,7 +82,7 @@ pub(super) fn checkpoint_snapshot<'a>(
 
 /// Both snapshots of a checkpoint diff.
 pub(super) fn checkpoint_pair<'a>(
-    checkpoints: &'a std::collections::HashMap<git::Oid, FakeFsEntry>,
+    checkpoints: &'a collections::HashMap<git::Oid, FakeFsEntry>,
     base: &GitRepositoryCheckpoint,
     target: &GitRepositoryCheckpoint,
 ) -> Result<(&'a FakeFsEntry, &'a FakeFsEntry)> {

@@ -144,14 +144,14 @@ fn read(directory: &Path, file: &str) -> String {
     fs::read_to_string(directory.join(file)).unwrap()
 }
 
-fn commit_file(directory: &Path, file: &str, contents: &str, message: &str) -> String {
+pub(super) fn commit_file(directory: &Path, file: &str, contents: &str, message: &str) -> String {
     write(directory, file, contents);
     git(directory, &["add", "--", file]);
     git(directory, &["commit", "-m", message]);
     head(directory)
 }
 
-fn init_repository(path: &Path) {
+pub(super) fn init_repository(path: &Path) {
     fs::create_dir_all(path).unwrap();
     git(path, &["init", "-b", "main"]);
     configure_test_repository(
@@ -193,7 +193,7 @@ fn add_worktree(repository: &Path, path: &Path, branch: &str) {
     git(repository, &["worktree", "add", "-b", branch, text(path)]);
 }
 
-fn open(directory: &Path, cx: &TestAppContext) -> RealGitRepository {
+pub(super) fn open(directory: &Path, cx: &TestAppContext) -> RealGitRepository {
     let repository = RealGitRepository::new(
         &directory.join(".git"),
         None,

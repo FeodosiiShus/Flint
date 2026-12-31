@@ -8,6 +8,7 @@ use file_content::{ByteContent, decode_byte_header};
 use gpui::SharedString;
 use smol::io::{AsyncBufReadExt as _, AsyncReadExt as _};
 use std::{str::FromStr, sync::Arc};
+use util::command::Stdio;
 
 #[derive(Clone, Debug, Default)]
 pub struct ParsedCommitMessage {
@@ -243,9 +244,9 @@ pub(crate) async fn read_checkpoint_files(
 
     let mut process = git
         .build_command(&["cat-file", "--batch=%(objectsize)"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .context("starting git cat-file process")?;
     let mut stdin = BufWriter::with_capacity(512, process.stdin.take().context("no stdin")?);
@@ -261,7 +262,7 @@ pub(crate) async fn read_checkpoint_files(
             .map(RepoPath::new)
             .transpose()?;
         let mut has_blobs = false;
-        for object in [change.old_object, change.new_object].into_iter().flatten() {
+        for object in [change.new_object, change.old_object].into_iter().flatten() {
             if object.kind == CommitDiffObjectKind::Blob {
                 stdin.write_all(object.oid.as_bytes()).await?;
                 stdin.write_all(b"\n").await?;
@@ -271,9 +272,9 @@ pub(crate) async fn read_checkpoint_files(
         if has_blobs {
             stdin.flush().await?;
         }
-        let old = load_commit_object(change.old_object, &mut stdout, &mut info_line, &mut newline)
-            .await?;
         let new = load_commit_object(change.new_object, &mut stdout, &mut info_line, &mut newline)
+            .await?;
+        let old = load_commit_object(change.old_object, &mut stdout, &mut info_line, &mut newline)
             .await?;
         let is_binary =
             old.as_ref().is_some_and(|o| o.is_binary) || new.as_ref().is_some_and(|o| o.is_binary);

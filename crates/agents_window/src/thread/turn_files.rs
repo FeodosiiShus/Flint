@@ -26,7 +26,7 @@ use gpui::{AppContext as _, Context, Task};
 use project::git_store::decode_git_text;
 use util::ResultExt as _;
 
-use super::{AgentThread, ComputedDiff, DiffLine, FileDiff, ThreadEntry, git_diff};
+use super::{AgentThread, ComputedDiff, FileDiff, ThreadEntry, git_diff};
 use crate::worktree::repository_for_folder;
 
 /// The opening checkpoint of a turn, and the repository it belongs to.
@@ -44,7 +44,7 @@ impl TurnStart {
         folder: PathBuf,
         cx: &mut Context<AgentThread>,
     ) -> Task<Option<Self>> {
-        let git_binary = which::which("git").log_err().map(|path| path);
+        let git_binary = which::which("git").log_err();
         cx.background_spawn(async move {
             let found =
                 match repository_for_folder(fs.as_ref(), &folder, git_binary.as_deref()).await {
@@ -374,6 +374,7 @@ fn combine(reported: Vec<ComputedDiff>) -> Vec<ComputedDiff> {
 mod tests {
     use git::repository::{CheckpointFile, RepoPath};
 
+    use super::super::DiffLine;
     use super::*;
 
     fn reported(path: &str, old_text: Option<&str>, new_text: &str) -> ComputedDiff {

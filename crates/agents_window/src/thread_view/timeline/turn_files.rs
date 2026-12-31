@@ -109,7 +109,6 @@ impl Timeline {
             .or_insert_with(|| (cx.focus_handle(), cx.focus_handle()))
             .clone();
         let toggle_key = key.clone();
-        let open_path = path.clone();
         let mut row = h_flex()
             .id(SharedString::from(format!("turn-files-row-{end}-{index}")))
             .debug_selector(move || format!("turn-files-row-{index}"))
@@ -130,15 +129,6 @@ impl Timeline {
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.toggle(&toggle_key, is_open, cx);
-            }))
-            .on_key_down(cx.listener({
-                let key = key.clone();
-                move |this, event: &gpui::KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "enter" || event.keystroke.key == "space" {
-                        cx.stop_propagation();
-                        this.toggle(&key, is_open, cx);
-                    }
-                }
             }))
             .child(
                 div()
@@ -166,18 +156,9 @@ impl Timeline {
                     })
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.stop_propagation();
-                        cx.emit(TimelineEvent::OpenFile(open_path.clone()));
+                        cx.emit(TimelineEvent::OpenFile(path.clone()));
                     }))
-                    .on_key_down(cx.listener({
-                        let path = path.clone();
-                        move |_, event: &gpui::KeyDownEvent, _, cx| {
-                            if event.keystroke.key == "enter" || event.keystroke.key == "space" {
-                                cx.stop_propagation();
-                                cx.emit(TimelineEvent::OpenFile(path.clone()));
-                            }
-                        }
-                    }))
-                    .child(Label::new(name.clone()).size(LabelSize::Default).truncate()),
+                    .child(Label::new(name).size(LabelSize::Default).truncate()),
             );
         if let Some(folder) = folder {
             row = row.child(

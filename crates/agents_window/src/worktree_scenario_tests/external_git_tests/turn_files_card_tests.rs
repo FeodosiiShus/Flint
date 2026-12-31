@@ -643,8 +643,10 @@ async fn a_row_unfolds_and_opens_its_file_with_the_keyboard(cx: &mut TestAppCont
             .next()
             .expect("the card row has a focus handle")
     });
+    test.draw();
     test.cx.update(|window, cx| window.focus(&row_focus, cx));
     test.cx.run_until_parked();
+    test.draw();
     press_enter(&mut test);
     assert!(row_is_open(&mut test, 0), "Enter unfolds the row");
     assert!(
@@ -663,8 +665,10 @@ async fn a_row_unfolds_and_opens_its_file_with_the_keyboard(cx: &mut TestAppCont
 
     // The name is a control of its own: Enter on it opens the file beside
     // the conversation.
+    test.draw();
     test.cx.update(|window, cx| window.focus(&name_focus, cx));
     test.cx.run_until_parked();
+    test.draw();
     press_enter(&mut test);
     test.cx.run_until_parked();
     test.draw();
