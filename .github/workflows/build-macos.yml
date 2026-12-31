@@ -44,6 +44,8 @@ jobs:
     needs: version
     runs-on: macos-26
     timeout-minutes: 120
+    outputs:
+      tested-sha256: ${{ steps.test.outputs.sha256 }}
     permissions:
       actions: write
       contents: read
@@ -94,8 +96,14 @@ jobs:
           compression-level: 0
 
       - name: Test the app from the DMG
+        id: test
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
-        run: script/test-mac-app target/aarch64-apple-darwin/release/Flint-aarch64.dmg "${RUNNER_TEMP}/app-test"
+        env:
+          DMG: target/aarch64-apple-darwin/release/Flint-aarch64.dmg
+        run: |
+          script/test-mac-app "${DMG}" "${RUNNER_TEMP}/app-test"
+          checksum="$(shasum -a 256 "${DMG}")"
+          echo "sha256=${checksum%% *}" >>"${GITHUB_OUTPUT}"
 
       - name: Upload screenshots of the app
         if: ${{ !cancelled() }}
@@ -132,6 +140,8 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
     permissions:
       contents: write
     steps:
@@ -147,8 +157,45 @@ jobs:
           path: dist
 
       - name: Create release
+        id: release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: script/publish-mac-release "${SHA}" dist/Flint-aarch64.dmg
+
+  # Downloads what people download. It can be run again by itself: it only reads, and takes the tag
+  # and the checksum from the outputs of the jobs before it.
+  verify:
+    name: Verify the published release
+    needs:
+      - build
+      - release
+    runs-on: macos-26
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Download the release and test it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+          SHA: ${{ github.sha }}
+          TESTED_SHA256: ${{ needs.build.outputs.tested-sha256 }}
+        run: script/verify-mac-release "${TAG}" "${SHA}" "${TESTED_SHA256}" "${RUNNER_TEMP}/release-test"
+
+      # A name for every attempt, so that no attempt replaces the pictures of another.
+      - name: Upload screenshots of the released app
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: flint-release-screenshots-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-test
+          if-no-files-found: ignore
+          retention-days: 7

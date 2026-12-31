@@ -36,10 +36,19 @@ version="$(git -C "${script_directory}" show "${commit}:${manifest_path}" | sed 
 [[ "${version}" =~ ${version_pattern} ]] || fail "the version in ${manifest_path} must look like 1.2.3, got: ${version}"
 tag="v${version}"
 
-existing_tag="$(gh api "repos/${GH_REPO}/git/matching-refs/tags/${tag}" --jq ".[].ref | select(. == \"refs/tags/${tag}\")")"
-[[ -z "${existing_tag}" ]] || fail "${tag} is already published. Raise the version in ${manifest_path}, run cargo update --workspace --offline and push both files to main"
+fail_already_published() {
+  fail "${tag} is already published. Raise the version in ${manifest_path}, run cargo update --workspace --offline and push both files to main"
+}
+
+# For the jobs that follow in GitHub Actions.
+pass_on_tag() {
+  [[ -z "${GITHUB_OUTPUT:-}" ]] || echo "tag=${tag}" >>"${GITHUB_OUTPUT}"
+}
+
+tagged_commit="$(gh api "repos/${GH_REPO}/git/matching-refs/tags/${tag}" --jq ".[] | select(.ref == \"refs/tags/${tag}\") | .object.sha")"
 
 if [[ "${check_only}" == true ]]; then
+  [[ -z "${tagged_commit}" ]] || fail_already_published
   echo "Next release: ${tag}"
   exit 0
 fi
@@ -48,4 +57,14 @@ dmg="$2"
 [[ -f "${dmg}" ]] || fail "DMG is not a file: ${dmg}"
 [[ "${dmg##*/}" == "${published_asset_name}" ]] || fail "DMG must be named ${published_asset_name}: ${dmg}"
 
-gh release create "${tag}" "${dmg}" --target "${commit}" --latest --generate-notes --title "Flint ${tag}"
+# A second attempt can find the release that the first one made, if only the answer got lost.
+if [[ -n "${tagged_commit}" ]]; then
+  [[ "${tagged_commit}" == "${commit}" ]] || fail_already_published
+  digest="$(gh api "repos/${GH_REPO}/releases/tags/${tag}" --jq ".assets[] | select(.name == \"${published_asset_name}\") | .digest // \"\"")"
+  checksum="$(shasum -a 256 "${dmg}")"
+  [[ "${digest}" == "sha256:${checksum%% *}" ]] || fail_already_published
+  echo "${tag} is already published with this DMG"
+else
+  gh release create "${tag}" "${dmg}" --target "${commit}" --latest --generate-notes --title "Flint ${tag}"
+fi
+pass_on_tag

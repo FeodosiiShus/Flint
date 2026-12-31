@@ -89,28 +89,10 @@ gh run watch <run id> --exit-status
 - If a build or a test fails, nothing is published. Fix it in a new pull request, starting at step 1.
 - If only the upload failed, run `script/publish-mac` again, or re-run the failed job in GitHub Actions. Both reuse the DMG that was already tested.
 
-Then check the file that people download. The last command has to print 1 or more. On a Mac:
+Both ways then check the file that people download, with `script/verify-mac-release`: its SHA-256 is that of the tested DMG and of the release asset, its program contains the released commit, and it passes `script/test-mac-app`. In "Build macOS" this is the job `verify`. Don't repeat those checks by hand. Call a version published only once this has passed.
 
-```sh
-folder="$(mktemp -d)"
-gh release download <tag> --pattern Flint-aarch64.dmg --dir "$folder"
-hdiutil attach -nobrowse -readonly -mountpoint "$folder/image" "$folder/Flint-aarch64.dmg"
-grep -caF "$(gh release view <tag> --json targetCommitish --jq .targetCommitish)" "$folder/image/Flint.app/Contents/MacOS/flint"
-```
-
-In a cloud session, where `gh release` and `hdiutil` don't work:
-
-```sh
-folder="$(mktemp -d)"
-releases=repos/FeodosiiShus/Flint/releases
-file="$(gh api "$releases/tags/<tag>" --jq '.assets[] | select(.name == "Flint-aarch64.dmg").id')"
-gh api -H "Accept: application/octet-stream" "$releases/assets/$file" > "$folder/Flint-aarch64.dmg"
-7z x -y -o"$folder" "$folder/Flint-aarch64.dmg" Flint.app/Contents/MacOS/flint
-grep -caF "$(gh api "$releases/tags/<tag>" --jq .target_commitish)" "$folder/Flint.app/Contents/MacOS/flint"
-```
-
-- `cli --version` and the version in Finder prove nothing: they come from `Info.plist`, which is right even around an old program.
-- Look at the screenshots and compare them with what this version changed. `script/publish-mac` leaves them in `target/aarch64-apple-darwin/release/app-test` of the publish worktree, "Build macOS" in the artifact `flint-macos-screenshots`: `gh run download <run id> --name flint-macos-screenshots --dir "$folder"`. If the network of a cloud session doesn't allow the download, give the user the link of the run and say that nobody has looked at them yet.
+- If `verify` failed for a reason outside the file, such as the network or a missing runner, start it again with `gh run rerun <run id> --failed`. It only downloads and tests. `script/publish-mac` prints the command that checks again.
+- Look at the screenshots of the downloaded app and compare them with what this version changed. `script/publish-mac` leaves them in `target/aarch64-apple-darwin/release/release-test` of the publish worktree, "Build macOS" in the artifact `flint-release-screenshots-<attempt>`: `gh run download <run id> --pattern 'flint-release-screenshots-*' --dir "$folder"`. If the network of a cloud session doesn't allow the download, give the user the link of the run and say that nobody has looked at them yet.
 - Publishing doesn't update any Mac. Give the user the install command from the end of the output, and say that Flint has to be closed first.
 - If the file is wrong, tell the user which versions are affected. GitHub doesn't let anyone replace the file of a published release, so raise the version and publish again.
 

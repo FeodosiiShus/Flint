@@ -318,7 +318,10 @@ This takes the newest `main` and:
 1. runs the tests that need macOS, except the ones that open windows and take the focus;
 2. builds the app once, packs it into a DMG, and stops if the program inside doesn't come from this commit;
 3. tests the app from that DMG: its signature, the programs inside it, and a [UI script](#check-the-interface-with-a-script) in the running app;
-4. publishes the same DMG as the latest release, `vX.Y.Z`.
+4. publishes the same DMG as the latest release, `vX.Y.Z`;
+5. downloads that release again and checks that it is the tested DMG, that its program comes from this commit and that it passes the same test.
+
+If step 5 fails, the release is already public. The script names it and prints the command that checks it again.
 
 The number is `version` in `crates/zed/Cargo.toml`, and the tag is created with the release. If a test fails, nothing is published. If only the upload fails, run the script again: it publishes the DMG that was already tested, without another build.
 
@@ -340,7 +343,7 @@ Without a Mac, build in GitHub Actions:
 gh workflow run build-macos.yml --ref main
 ```
 
-The workflow takes the same steps as `script/publish-mac` and publishes the same release. You can also start it under Actions → Build macOS → Run workflow. When GitHub has no Mac runner for 15 minutes, it gives the job up. Then start the same run again with `gh run rerun <run> --failed`.
+The workflow takes the same steps as `script/publish-mac` and publishes the same release. Its last job, "Verify the published release", downloads the release and keeps screenshots of it in the `flint-release-screenshots-<attempt>` artifact. You can also start it under Actions → Build macOS → Run workflow. When GitHub has no Mac runner for 15 minutes, it gives the job up. Then start the same run again with `gh run rerun <run> --failed`.
 
 With `--ref <branch>` it builds another branch without publishing it. Take the app from the `flint-macos-aarch64` artifact of the run, and the screenshots from `flint-macos-screenshots`. A branch gets both even when one of the macOS tests fails; from `main` nothing is published then.
 
