@@ -59,18 +59,18 @@ fn parse_snippet<'a>(
         match source.chars().next() {
             None => return Ok(""),
             Some('$') => {
-                source = parse_tabstop(&source[1..], text, tabstops)?;
+                source = parse_tabstop(source.get(1..).unwrap_or(""), text, tabstops)?;
             }
             Some('\\') => {
                 // As specified in the LSP spec (`Grammar` section),
                 // backslashes can escape some characters:
                 // https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#snippet_syntax
-                source = &source[1..];
+                source = source.get(1..).unwrap_or("");
                 if let Some(c) = source.chars().next() {
                     if c == '$' || c == '\\' || c == '}' {
                         text.push(c);
                         // All escapable characters are 1 byte long:
-                        source = &source[1..];
+                        source = source.get(1..).unwrap_or("");
                     } else {
                         text.push('\\');
                     }
@@ -83,7 +83,7 @@ fn parse_snippet<'a>(
                     return Ok(source);
                 } else {
                     text.push('}');
-                    source = &source[1..];
+                    source = source.get(1..).unwrap_or("");
                 }
             }
             Some(_) => {
@@ -106,20 +106,20 @@ fn parse_tabstop<'a>(
     let mut choices = None;
 
     if source.starts_with('{') {
-        let (index, rest) = parse_int(&source[1..])?;
+        let (index, rest) = parse_int(source.get(1..).unwrap_or(""))?;
         tabstop_index = index;
         source = rest;
 
         if source.starts_with("|") {
-            (source, choices) = parse_choices(&source[1..], text)?;
+            (source, choices) = parse_choices(source.get(1..).unwrap_or(""), text)?;
         }
 
         if source.starts_with(':') {
-            source = parse_snippet(&source[1..], true, text, tabstops)?;
+            source = parse_snippet(source.get(1..).unwrap_or(""), true, text, tabstops)?;
         }
 
         if source.starts_with('}') {
-            source = &source[1..];
+            source = source.get(1..).unwrap_or("");
         } else {
             anyhow::bail!("expected a closing brace");
         }
@@ -149,7 +149,6 @@ fn parse_int(source: &str) -> Result<(usize, &str)> {
     Ok((prefix.parse()?, suffix))
 }
 
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn parse_choices<'a>(
     mut source: &'a str,
     text: &mut String,
@@ -162,36 +161,37 @@ fn parse_choices<'a>(
         match source.chars().next() {
             None => return Ok(("", Some(choices))),
             Some('\\') => {
-                source = &source[1..];
+                source = source.get(1..).unwrap_or("");
 
                 if let Some(c) = source.chars().next() {
                     current_choice.push(c);
                     if !found_default_choice {
                         text.push(c);
                     }
-                    source = &source[c.len_utf8()..];
+                    source = source.get(c.len_utf8()..).unwrap_or("");
                 }
             }
             Some(',') => {
                 found_default_choice = true;
-                source = &source[1..];
+                source = source.get(1..).unwrap_or("");
                 choices.push(current_choice);
                 current_choice = String::new();
             }
             Some('|') => {
-                source = &source[1..];
+                source = source.get(1..).unwrap_or("");
                 choices.push(current_choice);
                 return Ok((source, Some(choices)));
             }
             Some(_) => {
                 let chunk_end = source.find([',', '|', '\\']);
 
-                anyhow::ensure!(
-                    chunk_end.is_some(),
-                    "Placeholder choice doesn't contain closing pipe-character '|'"
-                );
+                let Some(chunk_end) = chunk_end else {
+                    anyhow::bail!("Placeholder choice doesn't contain closing pipe-character '|'");
+                };
 
-                let (chunk, rest) = source.split_at(chunk_end.unwrap());
+                let Some((chunk, rest)) = source.split_at_checked(chunk_end) else {
+                    anyhow::bail!("Placeholder choice doesn't contain closing pipe-character '|'");
+                };
 
                 if !found_default_choice {
                     text.push_str(chunk);
@@ -383,6 +383,7 @@ mod tests {
         let cases: &[(&str, &[&str])] = &[
             ("${1|only|}", &["only"]),
             ("${1|é,ü|}", &["é", "ü"]),
+            ("${1|😀a,привіт|}", &["😀a", "привіт"]),
             (r"${1|a$b,c|}", &["a$b", "c"]),
             ("${1|one,,three|}", &["one", "", "three"]),
         ];

@@ -31,7 +31,7 @@ fn migrate_custom_agent_settings(
 ) -> Option<(Range<usize>, String)> {
     let server_name_index = query.capture_index_for_name("server-name")?;
     let server_name = mat.nodes_for_capture_index(server_name_index).next()?;
-    let server_name_text = &contents[server_name.byte_range()];
+    let server_name_text = contents.get(server_name.byte_range())?;
 
     if matches!(server_name_text, "gemini" | "claude" | "codex") {
         return None;
@@ -51,7 +51,7 @@ fn migrate_custom_agent_settings(
                     column = Some(quote_content.start_position().column);
                 }
                 if let Some(string_content) = key_node.child(1) {
-                    let key = &contents[string_content.byte_range()];
+                    let key = contents.get(string_content.byte_range())?;
                     match key {
                         // If it already has a type key, don't modify it
                         "type" => return None,
