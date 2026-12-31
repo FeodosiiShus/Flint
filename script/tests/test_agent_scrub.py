@@ -34,7 +34,8 @@ python3 "$LOOK"
 nohup setsid sleep 317 > /dev/null 2>&1 &
 sleep 318 > /dev/null 2>&1 &
 echo "a change" > code && GIT_INDEX_FILE="${TMPDIR:-/tmp}/index-$$" git add --all && git add --all && echo "git: $(git status --porcelain)"
-cargo new --quiet --vcs none "${TMPDIR:-/tmp}/probe-$$" && cargo test --quiet --manifest-path "${TMPDIR:-/tmp}/probe-$$/Cargo.toml" 2>&1 | grep "test result" | head -n 1
+# Not cargo, whose builds and tests script/agent-task forbids a session.
+echo 'fn main() { println!("built") }' > "${TMPDIR:-/tmp}/probe-$$.rs" && rustc -o "${TMPDIR:-/tmp}/probe-$$" "${TMPDIR:-/tmp}/probe-$$.rs" && "${TMPDIR:-/tmp}/probe-$$"
 python3 -c 'import socket; server = socket.create_server(("127.0.0.1", 0)); socket.create_connection(server.getsockname()); print("localhost works")'
 """
 
@@ -130,7 +131,7 @@ class AgentScrubTest(unittest.TestCase):
         self.assertNotIn("has been denied", said)
         self.assertNotIn("leaked", said)
         self.assertIn("processes with the key: 0", said)
-        for works in ("git: M  code", "test result: ok", "localhost works"):
+        for works in ("git: M  code", "built", "localhost works"):
             self.assertIn(works, said)
         self.assertIn("denied by your permission settings", read)
         self.assertEqual((work / "verdict").read_text(), "PASS\n", ran.stdout)
