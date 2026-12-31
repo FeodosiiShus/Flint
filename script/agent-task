@@ -96,7 +96,7 @@ rm -f "$command" "$review"
 trap save EXIT
 
 if [ "${TEST_FIRST:-true}" = "true" ]; then
-    write_test="Write only a test that reproduces the task: it must fail now, for the reason the task gives. Don't write the change. The checks run on Linux, so the test has to run on this machine: no \`cfg(target_os = \"macos\")\`, on the test or on what it uses. Write the one shell command that runs only this test into ${command}, run it and see the test fail."
+    write_test="Write only a test that reproduces the task: it must fail now, for the reason the task gives. Don't write the change. The checks run on Linux, so the test has to run on this machine: no \`cfg(target_os = \"macos\")\`, on the test or on what it uses. Write the shell command that runs only this test into ${command}, run exactly that file with bash and see the test fail in its output. Cargo takes one test name: for several tests join one command for each with \`&&\`."
     ask test "$write_test"
     if [ -s "$command" ] && test_passes; then
         ask test "${write_test}
@@ -126,7 +126,7 @@ for round in 1 2 3; do
         if test_passes; then
             tests="The test passes. Its output is in ${log}."
         else
-            tests="The test FAILS. Its output is in ${log}."
+            tests="The test FAILS. Its output is in ${log}. If no test ran there, the command in ${command} is wrong, not the change: then the fix corrects the command, and it has to run the same tests."
             passed=false
         fi
     fi
