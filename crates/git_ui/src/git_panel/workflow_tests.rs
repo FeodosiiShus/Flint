@@ -233,6 +233,10 @@ impl Harness {
         harness
     }
 
+    async fn open_without_repository(cx: &mut TestAppContext, directory: TempTree) -> Self {
+        Self::start(cx, directory, &["project"], |_, _, _| {}).await
+    }
+
     /// Opens the commit dialog in the same turn that creates the panel, as a user who presses
     /// the shortcut right after opening a project does.
     async fn open_with_commit_modal_at_startup(
@@ -288,9 +292,10 @@ impl Harness {
                     repository.read(cx).work_directory_abs_path.as_ref() == first_root
                 })
                 .cloned()
-                .expect("the first root has a repository")
         });
-        repository.update(cx, |repository, cx| repository.set_as_active_repository(cx));
+        if let Some(repository) = repository {
+            repository.update(cx, |repository, cx| repository.set_as_active_repository(cx));
+        }
         let window =
             cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = window

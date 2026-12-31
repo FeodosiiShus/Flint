@@ -52,7 +52,7 @@ fn folder_label(parent: &str) -> &str {
     }
 }
 
-fn status_letter(status: FileStatus) -> &'static str {
+pub(crate) fn status_letter(status: FileStatus) -> &'static str {
     if status.is_conflicted() {
         "!"
     } else if status.is_untracked() {
@@ -66,7 +66,7 @@ fn status_letter(status: FileStatus) -> &'static str {
     }
 }
 
-fn status_color(status: FileStatus) -> Color {
+pub(crate) fn status_color(status: FileStatus) -> Color {
     if status.is_conflicted() {
         Color::Error
     } else if status.is_untracked() || status.is_created() {

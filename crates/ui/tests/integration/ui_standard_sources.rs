@@ -218,7 +218,7 @@ fn every_dialog_footer_lays_out_its_buttons_through_the_standard_row() {
 
 /// Dialogs whose title and buttons live in their own content instead of a header row.
 const HEADERLESS_DIALOGS: &[(&str, &str)] = &[(
-    "crates/git_ui/src/commit_modal.rs",
+    "crates/git_ui/src/commit_modal/render.rs",
     "IntelliJ's commit card keeps the branch, the hints and the buttons in its own footer",
 )];
 
