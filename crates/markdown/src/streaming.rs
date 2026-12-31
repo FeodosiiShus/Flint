@@ -4,6 +4,18 @@
 
 use std::{borrow::Cow, ops::Range};
 
+fn suffix_from(text: &str, index: usize) -> &str {
+    text.get(index..).unwrap_or("")
+}
+
+fn prefix_to(text: &str, index: usize) -> &str {
+    text.get(..index).unwrap_or("")
+}
+
+fn slice_range(text: &str, range: Range<usize>) -> &str {
+    text.get(range).unwrap_or("")
+}
+
 /// `source` without the markup at its end that can still become something else, and with the ends
 /// of the markup that is open. Once all of the text is there, it has to be parsed as it is.
 pub(crate) fn complete(source: &str) -> Cow<'_, str> {
@@ -12,13 +24,13 @@ pub(crate) fn complete(source: &str) -> Cow<'_, str> {
         open_fence,
     } = tail_of(source);
     let last_line_start = source.rfind('\n').map_or(0, |newline| newline + 1);
-    let last_line = &source[last_line_start..];
+    let last_line = suffix_from(source, last_line_start);
     if let Some(fence) = open_fence {
         let line = last_line.trim();
         let is_partial_end =
             !line.is_empty() && line.len() < fence.length && is_run_of(line, fence.character);
         return if is_partial_end && block_start < last_line_start {
-            Cow::Borrowed(&source[..last_line_start])
+            Cow::Borrowed(prefix_to(source, last_line_start))
         } else {
             Cow::Borrowed(source)
         };
@@ -27,8 +39,9 @@ pub(crate) fn complete(source: &str) -> Cow<'_, str> {
     let mut lines = line_ranges(source, block_start);
     if let Some(table) = lines
         .iter()
-        .position(|line| is_table_row(&source[line.clone()]))
-        && let Some(completed) = complete_table_head(source, &lines[table..])
+        .position(|line| is_table_row(slice_range(source, line.clone())))
+        && let Some(table_lines) = lines.get(table..)
+        && let Some(completed) = complete_table_head(source, table_lines)
     {
         return Cow::Owned(completed);
     }
@@ -37,7 +50,7 @@ pub(crate) fn complete(source: &str) -> Cow<'_, str> {
         end = last_line_start;
         lines.pop();
     }
-    let mut completed = source[..end].to_string();
+    let mut completed = prefix_to(source, end).to_string();
     if let Some(inline_start) = inline_start(source, &lines) {
         let inline = completed.split_off(inline_start);
         complete_inline(&inline, &mut completed);
@@ -67,7 +80,7 @@ fn tail_of(source: &str) -> Tail {
         open_fence: None,
     };
     for line in line_ranges(source, 0) {
-        let text = &source[line.clone()];
+        let text = slice_range(source, line.clone());
         match &tail.open_fence {
             Some(fence) => {
                 let text = text.trim();
@@ -79,7 +92,7 @@ fn tail_of(source: &str) -> Tail {
             None => {
                 if text.trim().is_empty() {
                     tail.block_start = line.end;
-                } else if let Some(fence) = opening_fence(&text[marker_length(text)..]) {
+                } else if let Some(fence) = opening_fence(suffix_from(text, marker_length(text))) {
                     // A line of only a fence may yet be the start of an inline code span, but
                     // then it is not shown either.
                     let is_whole = text.ends_with('\n') || !is_run_of(text.trim(), fence.character);
@@ -96,7 +109,7 @@ fn tail_of(source: &str) -> Tail {
 
 /// The lines of `source` from `start` on, each with its newline.
 fn line_ranges(source: &str, start: usize) -> Vec<Range<usize>> {
-    source[start..]
+    suffix_from(source, start)
         .split_inclusive('\n')
         .scan(start, |offset, line| {
             let start = *offset;
@@ -116,7 +129,7 @@ fn opening_fence(text: &str) -> Option<Fence> {
         .next()
         .filter(|first| matches!(first, '`' | '~'))?;
     let length = run_length(text, character);
-    let info = &text[length..];
+    let info = suffix_from(text, length);
     (length >= 3 && !(character == '`' && info.contains('`')))
         .then_some(Fence { character, length })
 }
@@ -129,7 +142,9 @@ fn run_length(text: &str, character: char) -> usize {
 fn marker_length(line: &str) -> usize {
     let mut length = 0;
     loop {
-        let rest = &line[length..];
+        let Some(rest) = line.get(length..) else {
+            return length;
+        };
         let trimmed = rest.trim_start_matches([' ', '\t']);
         length += rest.len() - trimmed.len();
         let marker = if trimmed.starts_with('>') {
@@ -169,14 +184,15 @@ fn is_unfinished_marker(line: &str) -> bool {
     if line.is_empty() || line.ends_with('\n') {
         return false;
     }
-    let rest = line[marker_length(line)..].trim();
+    let rest = suffix_from(line, marker_length(line)).trim();
     if rest.is_empty() {
         return true;
     }
     let is_task_box =
         marker_length(line) > 0 && matches!(rest, "[" | "[ " | "[x" | "[X" | "[ ]" | "[x]" | "[X]");
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    let is_number = (1..=9).contains(&digits) && matches!(&rest[digits..], "" | "." | ")");
+    let is_number =
+        (1..=9).contains(&digits) && matches!(suffix_from(rest, digits), "" | "." | ")");
     is_task_box
         || is_number
         || rest.chars().all(|character| {
@@ -197,7 +213,7 @@ fn is_table_row(line: &str) -> bool {
 fn complete_table_head(source: &str, table: &[Range<usize>]) -> Option<String> {
     let (head, delimiters) = match table {
         [head] => (head, ""),
-        [head, delimiters] => (head, &source[delimiters.clone()]),
+        [head, delimiters] => (head, slice_range(source, delimiters.clone())),
         _ => return None,
     };
     if delimiters.ends_with('\n')
@@ -207,13 +223,13 @@ fn complete_table_head(source: &str, table: &[Range<usize>]) -> Option<String> {
     {
         return None;
     }
-    let mut completed = source[..head.end].trim_end().to_string();
-    if delimiters.is_empty() && !source[head.clone()].ends_with('\n') {
-        let last_cell = last_cell_start(&source[head.clone()]) + head.start;
+    let mut completed = prefix_to(source, head.end).trim_end().to_string();
+    if delimiters.is_empty() && !slice_range(source, head.clone()).ends_with('\n') {
+        let last_cell = last_cell_start(slice_range(source, head.clone())) + head.start;
         let cell = completed.split_off(last_cell.min(completed.len()));
         complete_inline(&cell, &mut completed);
     }
-    let column_count = cells(&completed[head.start..]).len();
+    let column_count = cells(suffix_from(&completed, head.start)).len();
     let given = cells(delimiters);
     if given.len() > column_count {
         return None;
@@ -241,11 +257,12 @@ fn cells(row: &str) -> Vec<&str> {
     let mut cells = Vec::new();
     let mut start = 0;
     for separator in separators(row) {
-        cells.push(&row[start..separator]);
+        cells.push(slice_range(row, start..separator));
         start = separator + 1;
     }
-    if !row[start..].trim().is_empty() {
-        cells.push(&row[start..]);
+    let rest = suffix_from(row, start);
+    if !rest.trim().is_empty() {
+        cells.push(rest);
     }
     cells
 }
@@ -254,7 +271,7 @@ fn cells(row: &str) -> Vec<&str> {
 fn separators(row: &str) -> impl Iterator<Item = usize> + '_ {
     row.match_indices('|')
         .map(|(index, _)| index)
-        .filter(|index| !row[..*index].ends_with('\\'))
+        .filter(|index| !prefix_to(row, *index).ends_with('\\'))
 }
 
 fn last_cell_start(row: &str) -> usize {
@@ -266,12 +283,12 @@ fn inline_start(source: &str, lines: &[Range<usize>]) -> Option<usize> {
     let mut start = lines.first()?.start;
     let mut follows_heading = false;
     for line in lines {
-        let text = &source[line.clone()];
+        let text = slice_range(source, line.clone());
         let marker = marker_length(text);
-        let content = &text[marker..];
+        let content = suffix_from(text, marker);
         let heading_marker = run_length(content, '#');
-        let is_heading =
-            (1..=6).contains(&heading_marker) && content[heading_marker..].starts_with(' ');
+        let is_heading = (1..=6).contains(&heading_marker)
+            && suffix_from(content, heading_marker).starts_with(' ');
         if is_table_row(content) {
             start = line.start + last_cell_start(text);
         } else if is_heading {
@@ -297,13 +314,14 @@ fn complete_inline(text: &str, completed: &mut String) {
     let mut open: Vec<OpenEmphasis> = Vec::new();
     let mut code_end = None;
     let mut index = 0;
-    while let Some(character) = text[index..].chars().next() {
-        let rest = &text[index..];
-        let previous = text[..index].chars().next_back();
+    while let Some(rest) = text.get(index..)
+        && let Some(character) = rest.chars().next()
+    {
+        let previous = prefix_to(text, index).chars().next_back();
         let follows_word = previous.is_some_and(char::is_alphanumeric);
         let follows_space = previous.is_none_or(char::is_whitespace);
         let run = run_length(rest, character);
-        let after_run = &rest[run..];
+        let after_run = suffix_from(rest, run);
         let mut taken = character.len_utf8();
         match character {
             '\\' => match after_run.chars().next() {
@@ -318,9 +336,9 @@ fn complete_inline(text: &str, completed: &mut String) {
                     None => {
                         let content = without_end_of(after_run, '`', run);
                         if !content.trim().is_empty() {
-                            completed.push_str(&rest[..run]);
+                            completed.push_str(prefix_to(rest, run));
                             completed.push_str(content);
-                            code_end = Some(&rest[..run]);
+                            code_end = Some(prefix_to(rest, run));
                         }
                         break;
                     }
@@ -393,9 +411,9 @@ fn complete_inline(text: &str, completed: &mut String) {
                     break;
                 }
                 LinkEnd::OpenAddress(address_start) => {
-                    let address = &rest[address_start..];
+                    let address = suffix_from(rest, address_start);
                     let address = address.split_whitespace().next().unwrap_or_default();
-                    completed.push_str(&rest[..address_start]);
+                    completed.push_str(prefix_to(rest, address_start));
                     completed.push_str(address);
                     completed.push(')');
                     break;
@@ -422,12 +440,11 @@ fn complete_inline(text: &str, completed: &mut String) {
             '"' | '\'' if after_run.is_empty() && follows_space => break,
             _ => {}
         }
-        completed.push_str(&rest[..taken]);
+        completed.push_str(prefix_to(rest, taken));
         index += taken;
     }
 
-    let content_length = completed.trim_end().len();
-    let space = completed.split_off(content_length);
+    let space = completed.split_off(completed.trim_end().len());
     if let Some(ticks) = code_end {
         completed.push_str(ticks);
     }
@@ -445,9 +462,14 @@ fn complete_inline(text: &str, completed: &mut String) {
 /// Where the code span that `length` backticks start ends in the text after them.
 fn closing_ticks(text: &str, length: usize) -> Option<usize> {
     let mut index = 0;
-    while let Some(ticks) = text[index..].find('`') {
+    while let Some(text_at_index) = text.get(index..)
+        && let Some(ticks) = text_at_index.find('`')
+    {
         index += ticks;
-        let run = run_length(&text[index..], '`');
+        let Some(at_ticks) = text.get(index..) else {
+            break;
+        };
+        let run = run_length(at_ticks, '`');
         index += run;
         if run == length {
             return Some(index);
@@ -497,9 +519,9 @@ fn link_end(text: &str) -> LinkEnd<'_> {
     let Some(end) = end else {
         return LinkEnd::OpenText;
     };
-    let after = &text[end + 1..];
+    let after = suffix_from(text, end + 1);
     if after.is_empty() {
-        LinkEnd::Undecided(&text[1..end])
+        LinkEnd::Undecided(slice_range(text, 1..end))
     } else if after.starts_with('(') {
         match after.find(')') {
             Some(close) => LinkEnd::At(end + 1 + close + 1),
