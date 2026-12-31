@@ -55,6 +55,8 @@ case "$stage" in
     fi
     ;;
   code) echo "$FAKE_CODE" > code ;;
+  # Only who sees what the linters said can follow them.
+  lint) if grep -q "a finding of the linters" <<< "$prompt"; then echo clean > lint; fi ;;
   fix)
     echo "the answer of the fix" >> "$AGENT_TASK_WORK/reviews.md"
     # Only a fix that was told what the review found gets the code right.
@@ -174,10 +176,51 @@ class AgentTaskTest(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, passes, result.stderr)
                 self.assertIn("\n+fixed\n", patch)
 
+    def test_the_linters_run_before_the_review(self):
+        needs_lint = 'test -z "${ANTHROPIC_AUTH_TOKEN:-}" && { test -f lint || { echo "a finding of the linters"; false; }; }'
+        cases = [
+            ("they find nothing", "true", "PASS", True, "test code review"),
+            ("what they find is fixed", needs_lint, "PASS", True, "test code lint review"),
+            (
+                "what can't be fixed rejects the change",
+                "false",
+                " ".join(["PASS"] * 8),
+                False,
+                " fix ".join(["test code lint lint review"] + ["lint lint review"] * 7),
+            ),
+        ]
+        for name, checks, reviews, passes, expected in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(reviews=reviews, CHECKS=checks)
+                self.assertEqual(stages, expected.split(), result.stderr)
+                self.assertEqual(result.returncode == 0, passes, result.stderr)
+
     def test_a_review_knows_what_earlier_ones_found_and_what_came_of_it(self):
         result, _, _ = self.run_task(reviews="FAIL FAIL PASS")
         seen = [line for line in self.seen_reviews.splitlines() if line.startswith("the ")]
         self.assertEqual(seen, ["the finding", "the answer of the fix"] * 2, result.stderr)
+
+    def test_the_linters_run_before_the_review(self):
+        # They get no key, and are content after the first fix.
+        needs_fix = (
+            'test -z "${ANTHROPIC_AUTH_TOKEN:-}" && { grep -q "^fix$" "$FAKE_STAGES" || '
+            "{ echo 'the finding of the linters'; false; }; }"
+        )
+        cases = [
+            ("they find nothing", "true", True, "test code review"),
+            ("what they find is fixed without a review", needs_fix, True, "test code fix review"),
+            ("what can't be fixed rejects the change", "false", False, "test code" + " fix" * 7),
+        ]
+        for name, checks, passes, expected in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(CHECKS=checks)
+                self.assertEqual(stages, expected.split(), result.stderr)
+                self.assertEqual(result.returncode == 0, passes, result.stderr)
+
+    def test_a_linter_and_a_test_that_fail_are_fixed_together(self):
+        result, stages, _ = self.run_task(written="broken", CHECKS="echo the finding; grep -q fixed code")
+        self.assertEqual(stages, "test code fix review".split(), result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_a_call_that_fails_is_made_once_more(self):
         cases = [
