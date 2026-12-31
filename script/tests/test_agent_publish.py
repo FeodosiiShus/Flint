@@ -86,7 +86,7 @@ class AgentPublishTest(unittest.TestCase):
             self.git("checkout", "--quiet", "main")
         (folder / "agent-task.patch").write_text(patch)
 
-    def publish(self, conclusion="success", ref="main"):
+    def publish(self, conclusion="success", ref="main", status=0):
         self.git("checkout", "--quiet", "--detach")
         clone = self.root / "clone"
         self.git("clone", "--quiet", str(self.origin), str(clone), cwd=self.root)
@@ -104,7 +104,8 @@ class AgentPublishTest(unittest.TestCase):
             "LABEL": "issue-1", "ROUND": "1", "REF": ref,
         }
         result = subprocess.run([str(SCRIPT), str(self.root / "downloads")], cwd=clone, env=environment, capture_output=True, text=True, timeout=60)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+        self.said = result.stdout
         checked = self.root / "checked"
         self.checked = checked.read_text().split() if checked.exists() else []
         return dict(line.split("=", 1) for line in output.read_text().splitlines())
@@ -145,6 +146,28 @@ class AgentPublishTest(unittest.TestCase):
         self.artifact("candidate-issue-1-1-1-1", "new\n")
         said = self.publish()
         self.assertEqual((said["commit"], said["result"]), (self.checked[0], "failure"))
+
+    def test_a_blocked_upload_ends_it_and_pushes_nothing_more(self):
+        blocked = 'Nothing is uploaded: "live.log" has the key or a part of it.'
+        cases = [("before the first candidate", [], 0), ("after one", ["candidate-issue-1-1-1-1"], 1)]
+        for name, before, runs in cases:
+            with self.subTest(name):
+                self.setUp()
+                for candidate in before:
+                    self.artifact(candidate, "first\n")
+                folder = self.root / "artifacts" / str(len(self.artifacts))
+                folder.mkdir(parents=True)
+                (folder / "reason").write_text(f"::error::{blocked}\n")
+                self.artifacts.append("blocked-issue-1-1-1")
+                # Not even what a session that was blocked left.
+                self.artifact("agent-task-issue-1-1", "second\n", verdict="PASS")
+                self.assertEqual(self.publish(status=1), {})
+                self.assertIn(blocked, self.said)
+                self.assertEqual(len(self.checked), runs)
+                branch = self.git("branch", "--list", "agent/*")
+                self.assertEqual(bool(branch), bool(before))
+                if before:
+                    self.assertEqual(self.code("agent/issue-1-7"), "first\n")
 
     def test_a_task_that_cannot_be_done_leaves_nothing(self):
         self.artifact("agent-task-issue-1-1", verdict="STOPPED")

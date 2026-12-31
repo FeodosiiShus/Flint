@@ -36,7 +36,7 @@ const github = {
   },
 };
 await live(github, artifact, { owner: "o", repo: "r", name: "live", work, done: `${work}/done`,
-  candidate: "candidate-", branch: "b", prefix: "To 7/issue-1: ", since: "2026-01-01T12:00:00Z", seconds: 0.01, log() {} });
+  candidate: "candidate-", branch: "b", key: "synthetic-canary-0123456789", staging: `${work}/staging`, blocked: "blocked", prefix: "To 7/issue-1: ", since: "2026-01-01T12:00:00Z", seconds: 0.01, log() {} });
 console.log(JSON.stringify(calls));
 """
 
@@ -62,12 +62,68 @@ const github = {
 };
 const ended = setInterval(() => { if (existsSync(`${work}/ci/2/result`)) { writeFileSync(`${work}/done`, ""); clearInterval(ended); } }, 5);
 await live(github, artifact, { owner: "o", repo: "r", name: "live", work, done: `${work}/done`, prefix: "To", since: "",
-  candidate: "candidate-issue-1-1-1-", branch: "b", seconds: 0.01, patience, log: console.error });
+  candidate: "candidate-issue-1-1-1-", branch: "b", key: "synthetic-canary-0123456789", staging: `${work}/staging`, blocked: "blocked", seconds: 0.01, patience, log: console.error });
 console.log(JSON.stringify({ uploads, looks }));
 """
 
 
+# A session that ends as soon as CI has said something about its candidate, or else after some looks.
+BLOCKED = """
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { live } from "%s";
+const [work, key] = process.argv.slice(2);
+const uploads = {};
+let looks = 0;
+const artifact = {
+  async deleteArtifact() {},
+  async uploadArtifact(name, files, root) {
+    if (files.some((file) => !file.startsWith(root) || !root.startsWith(`${work}/staging/`))) throw new Error("an original");
+    uploads[name] = files.map((file) => readFileSync(file, "utf8")).join();
+  },
+};
+const github = {
+  async request() {
+    if (++looks === 4) writeFileSync(`${work}/done`, "");
+    return { headers: {}, data: { workflow_runs: [] } };
+  },
+};
+await live(github, artifact, { owner: "o", repo: "r", name: "live", work, done: `${work}/done`, prefix: "To", since: "",
+  candidate: "candidate-", branch: "b", key, staging: `${work}/staging`, blocked: "blocked", seconds: 0.01, patience: 0, log() {} });
+console.log(JSON.stringify(uploads));
+"""
+
+KEY = "synthetic-canary-0123456789"
+
+
 class AgentLiveTest(unittest.TestCase):
+    def test_nothing_with_the_key_of_the_model_is_uploaded(self):
+        clean, dirty = "Привет 🙂", f"Bearer {KEY}"
+        cases = [
+            ("both are clean", clean, clean, KEY, {"live": clean, "candidate-1": clean}, None),
+            ("the log has the key", dirty, clean, KEY, {}, "live.log"),
+            ("the candidate has it", clean, dirty, KEY, {"live": clean}, "agent-task.patch"),
+            ("there is no key to search for", clean, clean, "", {}, "there is no key"),
+        ]
+        for name, log, patch, key, uploaded, reason in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                work = Path(folder).resolve()
+                (work / "candidate/1").mkdir(parents=True)
+                (work / "candidate/1/agent-task.patch").write_text(patch)
+                (work / "live.log").write_text(log)
+                (work / "driver.mjs").write_text(BLOCKED % (SCRIPT_DIRECTORY / "agent-live.mjs").as_uri())
+                ran = subprocess.run(["node", str(work / "driver.mjs"), str(work), key], capture_output=True, text=True, timeout=30)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                said = json.loads(ran.stdout)
+                told = said.pop("blocked", None)
+                self.assertEqual(said, uploaded)
+                if reason:
+                    self.assertIn(reason, told)
+                    self.assertNotIn(KEY, told)
+                    # The session doesn't wait for a candidate that never runs.
+                    self.assertEqual((work / "ci/1/result").read_text(), "never started\n")
+                else:
+                    self.assertIsNone(told)
+
     def test_ci_says_what_is_wrong_with_the_last_candidate(self):
         runs = [[9, "Fix\n\nAgent-Task: issue-1-1-1-1"], [8, "Fix\n\nAgent-Task: issue-1-1-1-2"]]
         clippy, tests, end = "Checks / Clippy", "Checks / Tests (editor 1/2)", "Checks result"

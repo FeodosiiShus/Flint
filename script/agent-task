@@ -10,6 +10,7 @@
 #
 # Usage: script/agent-task <task file> <work folder outside the repository>
 # ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN say where Claude Code sends its requests.
+# On Linux it needs bubblewrap and socat, see script/agent-install.
 # MODEL picks the model. EFFORT is how long it thinks while it writes, REVIEW_EFFORT while it reviews.
 # GO_ON=true starts with what the work folder says is wrong instead of writing the change: the open
 # findings of the last review in review.md, or else the logs of the failed jobs of CI in checks.
@@ -28,6 +29,11 @@ set -euo pipefail
 # The job sets the nightly toolchain of the tests, which has no formatter. script/local-ci-tests
 # finds the nightly without it.
 unset RUSTUP_TOOLCHAIN
+
+# The key of the model reaches only Claude Code, see ask: whatever else starts here doesn't inherit it,
+# neither a build nor a test nor a linter.
+declare +x model_key="${ANTHROPIC_AUTH_TOKEN:-}"
+unset ANTHROPIC_AUTH_TOKEN
 
 task="$1"
 export AGENT_TASK_WORK="$2"
@@ -79,9 +85,10 @@ show='
 # These start a build from nothing, belong to CI, tell how to publish, or fetch the history commit by
 # commit for many minutes, because the job clones without it. check.js waits for the end of its input,
 # which never comes in a session that takes messages, and runs after the session anyway. Words in a prompt don't stop them reliably.
+# /proc holds the environment of Claude Code with the key of the model, and Read isn't a command that the scrub isolates.
 forbidden=("Bash(cargo build *)" "Bash(cargo check *)" "Bash(cargo clippy *)" "Bash(cargo dylint *)"
     "Bash(cargo test *)" "Bash(cargo nextest *)" "Bash(git push *)" "Bash(git log *)" "Bash(git blame *)"
-    "Bash(*fast-lints/bin/check.js*)" "Skill(ship-change)" "Skill(delegate)" "Skill(ui-check)")
+    "Bash(*fast-lints/bin/check.js*)" "Skill(ship-change)" "Skill(delegate)" "Skill(ui-check)" "Read(//proc/**)")
 
 # The part of AGENTS.md about code. The rest is about pull requests, CI and releases, which the
 # workflow does, and contradicts the rules above.
@@ -111,6 +118,11 @@ about_the_code() {
     done
 }
 
+# Everything that a session may use without asking, which nobody answers here. Not
+# --dangerously-skip-permissions: with CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, Claude Code ignores that and
+# refuses every command that it would ask about, such as one with a variable.
+allowed=(Bash Read Edit Write NotebookEdit Glob Grep Skill WebFetch WebSearch)
+
 # What a session gets on top of its task. It replaces CLAUDE.md, see settings.
 texts="${pipeline}/../.agents/skills/delegate"
 # Those of the other crates are still loaded with the first file that is read there.
@@ -118,6 +130,15 @@ texts="${pipeline}/../.agents/skills/delegate"
 # made the session work on for minutes to win single lines.
 settings="$(printf '{"disableAllHooks": true, "claudeMdExcludes": ["%s/CLAUDE.md", "%s/AGENTS.md", "%s/crates/CLAUDE.md", "%s/crates/AGENTS.md"]}' \
     "$PWD" "$PWD" "$PWD" "$PWD")"
+
+# The scrub of CLAUDE_CODE_SUBPROCESS_ENV_SCRUB runs each command of a session with /dev/null mounted over
+# files that a command could leave code in, such as .bashrc. Git can't add such a file, so "git add --all",
+# which script/agent-test runs, would fail for every test.
+exclude="$(git rev-parse --git-path info/exclude)"
+mkdir -p "$(dirname "$exclude")"
+for placeholder in .bash_profile .bashrc .gitconfig .github .idea .mcp.json .profile .ripgreprc .vscode .zprofile .zshrc scripts; do
+    if [ ! -e "$placeholder" ]; then echo "/${placeholder}" >> "$exclude"; fi
+done
 
 message() {
     jq --raw-input --slurp --compact-output '{type: "user", message: {role: "user", content: .}}'
@@ -180,8 +201,8 @@ ask() {
         local rules="${AGENT_TASK_WORK}/writer.md"
         if [ "$1" = "review" ]; then rules="${AGENT_TASK_WORK}/reviewer.md"; fi
         local call=(timeout --kill-after=10 "$2" claude -p --model "$model" --effort "$effort"
-            --append-system-prompt-file "$rules" --settings "$settings" --disallowedTools "${forbidden[@]}"
-            --dangerously-skip-permissions --input-format stream-json --output-format stream-json --verbose)
+            --append-system-prompt-file "$rules" --settings "$settings" --allowedTools "${allowed[@]}"
+            --disallowedTools "${forbidden[@]}" --input-format stream-json --output-format stream-json --verbose)
         if [ "$1" = "review" ]; then call+=(Edit); fi
         # The service fails now and then, and the same call works a moment later, in a new session in
         # case it was the old one that failed.
@@ -196,7 +217,13 @@ ask() {
         started="$SECONDS"
         ended="$(mktemp)"
         say "$prompt" "$ended" "$1" "$2" |
-            { "${call[@]}" && code=0 || code=$?; echo "$code" >> "$ended"; exit "$code"; } |
+            {
+                # The scrub keeps the key from what the session itself starts:
+                # https://code.claude.com/docs/en/env-vars#what-the-subprocess-environment-scrub-removes
+                ANTHROPIC_AUTH_TOKEN="$model_key" CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 "${call[@]}" && code=0 || code=$?
+                echo "$code" >> "$ended"
+                exit "$code"
+            } |
             sed --unbuffered "/\"type\":\"result\"/w ${ended}" |
             jq --raw-output --unbuffered "$show" || status="${PIPESTATUS[1]}"
         if [ "$status" = 124 ] || [ "$status" = 137 ]; then

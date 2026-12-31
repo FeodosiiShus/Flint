@@ -141,7 +141,13 @@ jobs:
         with:
           persist-credentials: false
 
+      # script/tests/test_agent_scrub.py runs the real one, which the workflow "Agent task" uses.
+      - name: Install Claude Code
+        run: bash script/agent-install
+
       - name: Test the scripts
+        env:
+          AGENT_SCRUB_TEST: "1"
         run: python3 -B -m unittest discover --start-directory script/tests
 
   checks:

@@ -114,9 +114,17 @@ jobs:
           test-environment: "true"
           clippy-build: ${{ runner.temp }}/clippy
 
+      # What belongs to this workflow, not what an older branch in ref still has.
+      - name: Fetch the scripts and the instructions of the worker
+        run: |
+          mkdir "${RUNNER_TEMP}/pipeline"
+          git fetch --quiet origin "$GITHUB_SHA"
+          git archive "$GITHUB_SHA" script .agents/skills/delegate |
+            tar --extract --directory "${RUNNER_TEMP}/pipeline"
+
       - name: Install Claude Code and the linters that its hooks run
         run: |
-          npm install --global @anthropic-ai/claude-code@2.1.358 bun@1.5.0 @ast-grep/cli@0.51.4 &
+          bash "${RUNNER_TEMP}/pipeline/script/agent-install" bun@1.5.0 @ast-grep/cli@0.51.4 &
           npm install --prefix "${RUNNER_TEMP}/live" @actions/artifact@6.3.1 &
           pipx install loq==0.2.0
           wait -n
@@ -166,14 +174,6 @@ jobs:
           fi
           grep -q '[^[:space:]]' "${RUNNER_TEMP}/task.md"
 
-      # What belongs to this workflow, not what an older branch in ref still has.
-      - name: Fetch the scripts and the instructions of the worker
-        run: |
-          mkdir "${RUNNER_TEMP}/pipeline"
-          git fetch --quiet origin "$GITHUB_SHA"
-          git archive "$GITHUB_SHA" script .agents/skills/delegate |
-            tar --extract --directory "${RUNNER_TEMP}/pipeline"
-
       - name: Show the work while it runs and take messages for it
         id: live
         background: true
@@ -185,9 +185,12 @@ jobs:
           SINCE: ${{ steps.base.outputs.time }}
           CANDIDATE: candidate-${{ inputs.label }}-${{ inputs.round }}-${{ github.run_attempt }}-
           BRANCH: ${{ inputs.ref != 'main' && inputs.ref || format('agent/{0}-{1}', inputs.label, github.run_id) }}
+          BLOCKED: blocked-${{ inputs.label }}-${{ inputs.round }}-${{ github.run_attempt }}
+          # Only to search for it in what is uploaded, see script/agent-scan.mjs.
+          MODEL_KEY: ${{ secrets.OPENCODE_API_KEY }}
         with:
           script: |
-            const { RUNNER_TEMP, ARTIFACT, PREFIX, SINCE, CANDIDATE, BRANCH } = process.env;
+            const { RUNNER_TEMP, ARTIFACT, PREFIX, SINCE, CANDIDATE, BRANCH, BLOCKED, MODEL_KEY } = process.env;
             const { DefaultArtifactClient } = await import(`${RUNNER_TEMP}/live/node_modules/@actions/artifact/lib/artifact.js`);
             const { live } = await import(`${RUNNER_TEMP}/pipeline/script/agent-live.mjs`);
             await live(github, new DefaultArtifactClient(), {
@@ -199,6 +202,9 @@ jobs:
               since: SINCE,
               candidate: CANDIDATE,
               branch: BRANCH,
+              key: MODEL_KEY,
+              staging: `${RUNNER_TEMP}/live-upload`,
+              blocked: BLOCKED,
             });
 
       - name: Write, review and fix
@@ -236,18 +242,40 @@ jobs:
             while IFS= read -r line; do printf '%(%T)T %s\n' -1 "$line"; done |
             tee "${RUNNER_TEMP}/agent-task/live.log"
           cat "${RUNNER_TEMP}/agent-task/verdict"
-          cat "${RUNNER_TEMP}/agent-task/history.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Wait until all of it is shown
         wait: live
 
-      - name: Upload the patch
+      # The model ran commands next to the work folder, so what is uploaded is a copy without its key.
+      - name: Search what is uploaded for the key of the model
+        id: scan
         if: ${{ !cancelled() }}
+        env:
+          MODEL_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          node "${RUNNER_TEMP}/pipeline/script/agent-scan.mjs" "${RUNNER_TEMP}/agent-task" "${RUNNER_TEMP}/upload" |
+            tee "${RUNNER_TEMP}/blocked-reason"
+          test -d "${RUNNER_TEMP}/upload"
+          # The summary of the run is public as well.
+          if [ -f "${RUNNER_TEMP}/upload/history.md" ]; then cat "${RUNNER_TEMP}/upload/history.md" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload the patch
+        if: ${{ !cancelled() && steps.scan.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: agent-task-${{ inputs.label }}-${{ inputs.round }}
-          path: ${{ runner.temp }}/agent-task
+          path: ${{ runner.temp }}/upload
           retention-days: 3
+
+      # script/agent-publish stops then.
+      - name: Say that the upload was blocked
+        if: ${{ !cancelled() && steps.scan.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: blocked-${{ inputs.label }}-${{ inputs.round }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/blocked-reason
+          retention-days: 1
+          overwrite: true
 
   publish:
     name: Push it and run the checks

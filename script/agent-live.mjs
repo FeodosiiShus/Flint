@@ -6,9 +6,12 @@
 //   script/agent-task reads,
 // - uploads each candidate of script/agent-task as an artifact, for script/agent-publish,
 // - and writes down for script/agent-task what the checks of the last candidate say.
+// It uploads only copies that script/agent-scan.mjs found no key in. Once it found one, or couldn't look,
+// it uploads nothing more, and tells script/agent-publish so with an artifact of its own.
 import { existsSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { screen } from "./agent-scan.mjs";
 
 // The tests of a deep crate take ten minutes longer than the linters. When one of these fails, the fix
 // doesn't wait for the tests: they have to start again after it anyway.
@@ -24,9 +27,12 @@ const SLOW = /^Checks \/ (Tests|Record)|^Checks result/;
  * @param options.since messages before this time were for somebody else
  * @param options.candidate what the names of the candidates begin with, before their number
  * @param options.branch the branch that they are pushed to
+ * @param options.key the key of the model, which nothing that is uploaded may have
+ * @param options.staging a folder outside the work folder for the copies that are uploaded
+ * @param options.blocked the artifact that says that an upload was blocked
  */
 export async function live(github, artifact, options) {
-  const { owner, repo, name, work, done, prefix, since, candidate, branch } = options;
+  const { owner, repo, name, work, done, prefix, since, candidate, branch, key, staging, blocked } = options;
   const { seconds = 10, patience = 300, log = console.log } = options;
   const file = join(work, "live.log");
   const candidates = join(work, "candidate");
@@ -38,14 +44,39 @@ export async function live(github, artifact, options) {
   let offeredAt = 0;
   let run;
   let looks = 0;
+  let reason;
+  let told = false;
+
+  // The paths of the copies to upload, or nothing if there must be no upload.
+  function screened(folder, names, copy) {
+    if (reason) return;
+    try {
+      return screen(folder, names, join(staging, copy), key);
+    } catch (error) {
+      reason = error.message;
+      log(`::error::${reason}`);
+    }
+  }
+
+  // script/agent-publish stops then, instead of waiting for what never comes.
+  async function tell() {
+    if (!reason || told) return;
+    const folder = join(staging, "blocked");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "reason"), `${reason}\n`);
+    await artifact.uploadArtifact(blocked, [join(folder, "reason")], folder, { retentionDays: 1 });
+    told = true;
+  }
 
   async function upload() {
     const size = existsSync(file) ? statSync(file).size : 0;
     if (size === uploaded) return;
+    const files = screened(work, ["live.log"], "live");
+    if (!files) return;
     // An artifact can't be changed, only replaced.
     if (exists) await artifact.deleteArtifact(name);
     exists = false;
-    await artifact.uploadArtifact(name, [file], work, { retentionDays: 1 });
+    await artifact.uploadArtifact(name, files, join(staging, "live"), { retentionDays: 1 });
     exists = true;
     uploaded = size;
   }
@@ -85,18 +116,22 @@ export async function live(github, artifact, options) {
   async function offer() {
     const folder = join(candidates, String(offered + 1));
     if (!existsSync(folder)) return;
-    const files = readdirSync(folder).map((name) => join(folder, name));
-    await artifact.uploadArtifact(`${candidate}${offered + 1}`, files, folder, { retentionDays: 1 });
+    const files = screened(folder, readdirSync(folder), "candidate");
+    if (!files) return;
+    await artifact.uploadArtifact(`${candidate}${offered + 1}`, files, join(staging, "candidate"), { retentionDays: 1 });
     offered += 1;
     offeredAt = Date.now();
     run = undefined;
   }
 
   async function check() {
-    const folder = join(work, "ci", String(offered));
-    if (offered === 0 || existsSync(join(folder, "result"))) return;
+    // A candidate that was blocked never runs, and the session doesn't wait for it.
+    const number = reason && existsSync(candidates) ? Math.max(0, ...readdirSync(candidates).map(Number).filter(Boolean)) : offered;
+    const folder = join(work, "ci", String(number));
+    if (number === 0 || existsSync(join(folder, "result"))) return;
     mkdirSync(folder, { recursive: true });
     const say = (answer) => writeFileSync(join(folder, "result"), `${answer}\n`);
+    if (reason) return say("never started");
     if (!run) {
       // script/agent-publish writes the name of the candidate into the last line of the commit.
       const line = `Agent-Task: ${candidate.replace(/^candidate-/, "")}${offered}`;
@@ -138,7 +173,7 @@ export async function live(github, artifact, options) {
   for (;;) {
     // Before the upload, so that the last one has everything.
     const ended = existsSync(done);
-    for (const step of [upload, receive, offer, check]) {
+    for (const step of [upload, receive, offer, check, tell]) {
       // The work matters more than looking at it.
       await step().catch((error) => log(`${step.name}: ${error.message}`));
     }
