@@ -170,7 +170,7 @@ jobs:
         run: |
           mkdir "${RUNNER_TEMP}/pipeline"
           git fetch --quiet origin "$GITHUB_SHA"
-          git archive "$GITHUB_SHA" script/agent-task script/agent-checks script/agent-clippy script/agent-live.mjs .agents/skills/delegate |
+          git archive "$GITHUB_SHA" script .agents/skills/delegate |
             tar --extract --directory "${RUNNER_TEMP}/pipeline"
 
       - name: Show the work while it runs and take messages for it
