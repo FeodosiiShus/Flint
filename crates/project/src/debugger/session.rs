@@ -454,8 +454,9 @@ impl RunningMode {
                         )
                     })?;
                 initialized_rx.await?;
+                let ignore = session.read_with(cx, |session, _| session.ignore_breakpoints)?;
                 let errors_by_path = cx
-                    .update(|cx| this.send_source_breakpoints(false, &breakpoint_store, cx))
+                    .update(|cx| this.send_source_breakpoints(ignore, &breakpoint_store, cx))
                     .await;
 
                 dap_store.update(cx, |_, cx| {
@@ -709,7 +710,6 @@ pub struct Session {
 trait CacheableCommand: Any + Send + Sync {
     fn dyn_eq(&self, rhs: &dyn CacheableCommand) -> bool;
     fn dyn_hash(&self, hasher: &mut dyn Hasher);
-    fn as_any_arc(self: Arc<Self>) -> Arc<dyn Any + Send + Sync>;
 }
 
 impl<T> CacheableCommand for T
@@ -722,10 +722,6 @@ where
 
     fn dyn_hash(&self, mut hasher: &mut dyn Hasher) {
         T::hash(self, &mut hasher);
-    }
-
-    fn as_any_arc(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
-        self
     }
 }
 
@@ -887,7 +883,6 @@ impl Session {
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn boot(
         &mut self,
         binary: DebugAdapterBinary,
@@ -944,10 +939,11 @@ impl Session {
             .await?;
             this.update(cx, |this, cx| {
                 match &mut this.state {
-                    SessionState::Booting(task) if task.is_some() => {
-                        task.take().unwrap().detach_and_log_err(cx);
+                    SessionState::Booting(task) => {
+                        if let Some(task) = task.take() {
+                            task.detach_and_log_err(cx);
+                        }
                     }
-                    SessionState::Booting(_) => {}
                     SessionState::Running(_) => {
                         debug_panic!("Attempting to boot a session that is already running");
                     }
@@ -1626,7 +1622,6 @@ impl Session {
     }
 
     /// Ensure that there's a request in flight for the given command, and if not, send it. Use this to run requests that are idempotent.
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn fetch<T: LocalDapCommand + PartialEq + Eq + Hash>(
         &mut self,
         request: T,
@@ -1653,9 +1648,9 @@ impl Session {
             .entry(std::any::TypeId::of::<T>())
             .or_default();
 
-        if let Entry::Vacant(vacant) = request_map.entry(request.into()) {
-            let command = vacant.key().0.clone().as_any_arc().downcast::<T>().unwrap();
-
+        let command = Arc::new(request);
+        let erased: Arc<dyn CacheableCommand> = command.clone();
+        if let Entry::Vacant(vacant) = request_map.entry(RequestSlot(erased)) {
             let task = Self::request_inner::<Arc<T>>(
                 &self.capabilities,
                 &self.state,
@@ -1973,8 +1968,10 @@ impl Session {
         if let Some(local) = self.as_running() {
             local.send_source_breakpoints(ignore, &self.breakpoint_store, cx)
         } else {
+            // Still booting: the stored flag is applied when the session starts running.
             // todo(debugger): We need to propagate this change to downstream sessions and send a message to upstream sessions
-            unimplemented!()
+            log::warn!("Cannot propagate ignore_breakpoints={ignore} while booting");
+            Task::ready(HashMap::default())
         }
     }
 

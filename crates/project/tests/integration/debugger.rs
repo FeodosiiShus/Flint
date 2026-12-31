@@ -210,6 +210,52 @@ mod go_locator {
     }
 
     #[gpui::test]
+    async fn test_go_locator_unescapes_single_and_unicode_test_regex(_: &mut TestAppContext) {
+        let locator = GoLocator;
+        let delve = DebugAdapterName("Delve".into());
+
+        for (run_arg, expected) in [
+            ("\\^TestFoo\\$".to_string(), "^TestFoo$".to_string()),
+            ("\\^тест😀\\$".to_string(), "^тест😀$".to_string()),
+            ("\\^\\$".to_string(), "^$".to_string()),
+            ("TestFoo".to_string(), "TestFoo".to_string()),
+            ("\\^TestFoo".to_string(), "\\^TestFoo".to_string()),
+        ] {
+            let task = TaskTemplate {
+                label: "test".into(),
+                command: "go".into(),
+                args: vec![
+                    "test".to_string(),
+                    "-run".to_string(),
+                    run_arg,
+                    "-run=тест😀".to_string(),
+                ],
+                ..Default::default()
+            };
+            let result = locator.create_scenario(&task, "", &delve).await.unwrap();
+            let config: DelveLaunchRequest = serde_json::from_value(result.config).unwrap();
+            assert_eq!(
+                config.args,
+                vec![
+                    "-test.run".to_string(),
+                    expected,
+                    "-test.run=тест😀".to_string(),
+                    "-test.v".to_string(),
+                ]
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn test_go_locator_cannot_be_run(cx: &mut TestAppContext) {
+        let build_config = task::SpawnInTerminal::default();
+
+        let result = GoLocator.run(build_config, cx.executor()).await;
+
+        assert!(result.is_err());
+    }
+
+    #[gpui::test]
     async fn test_skip_unsupported_go_commands(_: &mut TestAppContext) {
         let locator = GoLocator;
         let task = TaskTemplate {
@@ -293,6 +339,33 @@ mod python_locator {
             expected_scenario
         );
     }
+
+    #[gpui::test]
+    async fn test_python_locator_for_a_script_file() {
+        let adapter = DebugAdapterName("Debugpy".into());
+        let build_task = TaskTemplate {
+            label: "run script".into(),
+            command: "python3".into(),
+            args: vec![
+                "-u".into(),
+                "\"$ZED_FILE\"".into(),
+                "--name".into(),
+                "значение 😀".into(),
+            ],
+            ..Default::default()
+        };
+
+        let scenario = PythonLocator
+            .create_scenario(&build_task, "run script", &adapter)
+            .await
+            .expect("Failed to create a scenario");
+
+        assert_eq!(scenario.config["program"], "\"$ZED_FILE\"");
+        assert_eq!(scenario.config["python"], "python3");
+        // Without `-m` the locator forwards no arguments, so the ones after the
+        // script file are lost. That is outside what this test protects.
+        assert_eq!(scenario.config["args"], json!([]));
+    }
 }
 
 mod memory {
@@ -322,6 +395,24 @@ mod memory {
             .chain(std::iter::repeat_n(MemoryCell(None), 122))
             .collect::<Vec<_>>();
         assert_eq!(actual.len(), expected.len());
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn reads_mapped_bytes_in_order() {
+        let it = MemoryIterator::new(
+            0..=5,
+            vec![(PageAddress(0), PageContents::mapped(vec![10, 20, 30]))].into_iter(),
+        );
+        let actual = it.collect::<Vec<_>>();
+        let expected = vec![
+            MemoryCell(Some(10)),
+            MemoryCell(Some(20)),
+            MemoryCell(Some(30)),
+            MemoryCell(None),
+            MemoryCell(None),
+            MemoryCell(None),
+        ];
         assert_eq!(actual, expected);
     }
 

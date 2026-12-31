@@ -10,7 +10,7 @@ use util::{paths::PathStyle, rel_path::rel_path};
 use crate::{
     debugger::memory::{MemoryCell, MemoryIterator, PageAddress, PageContents},
     git_store::{
-        is_submodule_git_dir,
+        first_line_ending, is_submodule_git_dir,
         job_debug_queue::{CompletedJobStatus, GitJobDebugQueue},
         linked_worktree_short_name,
         pending_op::{GitStatus, JobStatus, PendingOp, PendingOpId, PendingOps},
@@ -331,4 +331,122 @@ fn the_project_root_lookup_visits_the_known_ancestors_of_a_path() {
     trie.remove(&path(""));
     assert_eq!(visited(&trie, "a/b/c/d"), [""]);
     assert_eq!(visited(&trie, "a/x"), ["", "a/x"]);
+}
+
+#[test]
+fn repo_path_to_abs_path_handles_a_non_utf8_work_directory() {
+    use std::sync::Arc;
+
+    use crate::git_store::{MergeDetails, RepositoryId, RepositorySnapshot};
+    use git::{repository::repo_path, stash::GitStash};
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+
+        let work_directory = PathBuf::from(std::ffi::OsString::from_vec(vec![
+            b'/', b'w', 0xFF, b'o', b'r', b'k',
+        ]));
+        let snapshot = RepositorySnapshot {
+            id: RepositoryId(1),
+            statuses_by_path: Default::default(),
+            work_directory_abs_path: Arc::from(work_directory.as_path()),
+            dot_git_abs_path: Arc::from(Path::new("/tmp/.git")),
+            repository_dir_abs_path: Arc::from(Path::new("/tmp/.git")),
+            common_dir_abs_path: Arc::from(Path::new("/tmp/.git")),
+            path_style: PathStyle::Unix,
+            branch: None,
+            branch_list: Arc::from([]),
+            branch_list_error: None,
+            head_commit: None,
+            scan_id: 0,
+            merge: MergeDetails::default(),
+            remote_origin_url: None,
+            remote_upstream_url: None,
+            stash_entries: GitStash::default(),
+            linked_worktrees: Arc::from([]),
+        };
+
+        let abs_path = snapshot.repo_path_to_abs_path(&repo_path("файл 😀.rs"));
+        assert_eq!(abs_path, work_directory.join("файл 😀.rs"));
+    }
+}
+
+#[test]
+fn first_line_ending_handles_crlf_cr_and_unicode() {
+    use text::LineEnding;
+
+    assert_eq!(
+        first_line_ending("привет 😀\r\nnext"),
+        Some(LineEnding::Windows)
+    );
+    assert_eq!(first_line_ending("привет\rnext\n"), Some(LineEnding::Unix));
+    assert_eq!(first_line_ending("\n"), Some(LineEnding::Unix));
+    assert_eq!(first_line_ending("\r\n"), Some(LineEnding::Windows));
+    assert_eq!(first_line_ending("без перевода строки"), None);
+}
+
+#[gpui::test]
+async fn graph_data_clamps_ranges_to_the_loaded_commits(cx: &mut gpui::TestAppContext) {
+    use std::sync::Arc;
+
+    use git::{
+        Oid,
+        repository::{InitialGraphCommitData, LogOrder, LogSource},
+    };
+
+    cx.update(|cx| {
+        let store = settings::SettingsStore::test(cx);
+        cx.set_global(store);
+    });
+
+    for commit_count in [0, 3] {
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree(util::path!("/root"), serde_json::json!({ ".git": {} }))
+            .await;
+        let commits = (1..=commit_count)
+            .map(|byte| {
+                Arc::new(InitialGraphCommitData {
+                    sha: Oid::from_bytes(&[byte; 20]).expect("a 20 byte object id"),
+                    parents: Default::default(),
+                    ref_names: Vec::new(),
+                    committer_timestamp: 0,
+                    dotted_parents: Default::default(),
+                })
+            })
+            .collect::<Vec<_>>();
+        fs.set_graph_commits(Path::new(util::path!("/root/.git")), commits);
+        let project = crate::Project::test(fs.clone(), [Path::new(util::path!("/root"))], cx).await;
+        cx.run_until_parked();
+        let repository = project.read_with(cx, |project, cx| {
+            project
+                .repositories(cx)
+                .values()
+                .next()
+                .cloned()
+                .expect("a repository")
+        });
+        let loaded = |range: std::ops::Range<usize>, cx: &mut gpui::TestAppContext| {
+            repository.update(cx, |repository, cx| {
+                repository
+                    .graph_data(LogSource::All, LogOrder::DateOrder, range, cx)
+                    .commits
+                    .len()
+            })
+        };
+        loaded(0..usize::MAX, cx);
+        cx.run_until_parked();
+
+        let len = usize::from(commit_count);
+        for (range, expected) in [
+            (0..0, 0),
+            (0..len, len),
+            (len..len, 0),
+            (len..len + 5, 0),
+            (len + 5..len + 10, 0),
+            (std::ops::Range { start: 10, end: 2 }, 0),
+        ] {
+            assert_eq!(loaded(range.clone(), cx), expected, "{range:?} of {len}");
+        }
+    }
 }

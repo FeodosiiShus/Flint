@@ -83,13 +83,15 @@ impl GitJobDebugQueue {
         });
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
+    fn take_by_id<T>(deque: &mut VecDeque<T>, id: JobId, id_of: impl Fn(&T) -> JobId) -> Option<T> {
+        let index = deque.iter().position(|item| id_of(item) == id)?;
+        deque.remove(index)
+    }
+
     pub fn mark_running(&mut self, id: JobId) {
-        let Some(index) = self.pending.iter().position(|job| job.id == id) else {
+        let Some(pending) = Self::take_by_id(&mut self.pending, id, |job| job.id) else {
             return;
         };
-        // Safe to unwrap: `index` was just found by `position()`, so it's in bounds.
-        let pending = self.pending.remove(index).unwrap();
 
         self.running.push_back(RunningJob {
             id: pending.id,
@@ -112,19 +114,16 @@ impl GitJobDebugQueue {
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn mark_complete(&mut self, id: JobId, status: CompletedJobStatus) {
         let (enqueued_at, started_at, description, key) =
-            if let Some(index) = self.running.iter().position(|job| job.id == id) {
-                let running = self.running.remove(index).unwrap();
+            if let Some(running) = Self::take_by_id(&mut self.running, id, |job| job.id) {
                 (
                     running.enqueued_at,
                     Some(running.started_at),
                     running.description,
                     running.key,
                 )
-            } else if let Some(index) = self.pending.iter().position(|job| job.id == id) {
-                let pending = self.pending.remove(index).unwrap();
+            } else if let Some(pending) = Self::take_by_id(&mut self.pending, id, |job| job.id) {
                 (pending.enqueued_at, None, pending.description, pending.key)
             } else {
                 return;
