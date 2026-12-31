@@ -2753,6 +2753,7 @@ impl Workspace {
             self.center.full_height_column_count().max(1) as f32,
             self.editor_minimum_size(position),
             ui::IslandMetrics::current(cx).gap,
+            self.bounds.size.width,
             window,
             cx,
         )
@@ -8846,7 +8847,15 @@ impl Render for Workspace {
                                     let this = cx.entity();
                                     canvas(
                                         move |bounds, _window, cx| {
-                                            this.update(cx, |this, _cx| {
+                                            this.update(cx, |this, cx| {
+                                                // A flexible side's width was computed from the
+                                                // previous frame's width: draw once more.
+                                                if this.bounds.size.width != bounds.size.width {
+                                                    let workspace = cx.entity();
+                                                    cx.defer(move |cx| {
+                                                        workspace.update(cx, |_, cx| cx.notify())
+                                                    });
+                                                }
                                                 this.bounds = bounds;
                                             })
                                         },
