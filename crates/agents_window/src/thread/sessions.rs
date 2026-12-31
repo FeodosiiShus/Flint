@@ -487,8 +487,13 @@ impl AgentThread {
         if let Some(turn) = self.turn.take() {
             turn.generation.finish();
         }
+        // The card of the lost turn is worked out from its prompt before the
+        // reload takes its transcript away; it waits with the session below.
+        let prompt_entry = self.sent_messages.first().and_then(|sent| sent.entry);
         self.sent_messages.clear();
         self.flush_streamed_text(cx);
+        self.note_turn_ended(prompt_entry);
+        self.finish_turn_files(prompt_entry, cx);
         self.end_thoughts();
         self.restore_effort(cx);
         let title_source = self.title_source;

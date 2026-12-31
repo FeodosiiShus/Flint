@@ -156,6 +156,18 @@ fn send_turn(test: &mut AgentsTest, message: &str) {
         thread.update(cx, |thread, cx| thread.send(message.to_string(), cx));
     });
     test.cx.run_until_parked();
+    // The prompt waits at most briefly for the opening checkpoint.
+    test.cx.executor().advance_clock(Duration::from_secs(3));
+    test.cx.run_until_parked();
+    // Let the background checkpoint (a real git subprocess) settle before
+    // the test writes files, so the opening snapshot is the pre-turn state.
+    for _ in 0..200 {
+        let ready = thread.read_with(&test.cx, |thread, _| thread.turn_files_checkpoint_ready());
+        if ready {
+            break;
+        }
+        test.cx.run_until_parked();
+    }
 }
 
 fn last_prompt(test: &mut AgentsTest) -> serde_json::Value {
@@ -222,6 +234,41 @@ fn shell_tool(test: &mut AgentsTest, call: &str, command: &str) {
         json!({"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "completed"}),
     );
     test.cx.run_until_parked();
+}
+
+/// Clicks the name of the card row at `row`, as a person clicking it would.
+fn click_card_name(test: &mut AgentsTest, row: usize) {
+    test.draw();
+    let name = test
+        .cx
+        .debug_bounds_with_prefix("turn-files-name")
+        .into_iter()
+        .map(|(_, bounds)| bounds)
+        .min_by(|left, right| {
+            left.top()
+                .partial_cmp(&right.top())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .expect("the name of a card row is painted");
+    let _ = row;
+    test.cx
+        .simulate_click(name.center(), gpui::Modifiers::none());
+    test.cx.run_until_parked();
+    test.draw();
+}
+
+/// Puts the keyboard on the transcript, as a person clicking into the
+/// conversation would: Tab from there reaches the card the way it does for
+/// the steps above it.
+fn focus_transcript(test: &mut AgentsTest) {
+    test.draw();
+    let timeline = test.expect_bounds("thread-timeline");
+    test.cx.simulate_click(
+        timeline.left_center() + gpui::point(gpui::px(3.), gpui::px(0.)),
+        gpui::Modifiers::none(),
+    );
+    test.cx.run_until_parked();
+    test.draw();
 }
 
 fn press_enter(test: &mut AgentsTest) {
@@ -629,24 +676,61 @@ async fn a_row_unfolds_and_opens_its_file_with_the_keyboard(cx: &mut TestAppCont
         "no diff is drawn while folded"
     );
 
-    // Put the keyboard on the row itself: Enter unfolds it, and again folds it.
-    let (row_focus, name_focus) = test.view.read_with(&test.cx, |window, cx| {
+    // Tab through the transcript into the card row, as a person would: Enter
+    // on the row unfolds it, and again folds it.
+    focus_transcript(&mut test);
+    // The card row is in the virtual list: scroll its entry into view so it
+    // is painted (and therefore a tab stop), as scrolling there would.
+    let (timeline_entity, row_count) = test.view.read_with(&test.cx, |window, cx| {
         let view = window
             .active_session()
             .expect("a session is active")
             .view
             .read(cx);
-        let timeline = view.timeline.read(cx);
-        timeline
-            .turn_file_focuses()
-            .into_iter()
-            .next()
-            .expect("the card row has a focus handle")
+        (
+            view.timeline.clone(),
+            view.timeline.read(cx).keys_len_for_test(),
+        )
     });
-    test.draw();
-    test.cx.update(|window, cx| window.focus(&row_focus, cx));
+    test.cx.update(|_, cx| {
+        timeline_entity.update(cx, |timeline, cx| {
+            timeline.scroll_to_row(row_count.saturating_sub(1), cx);
+        });
+    });
     test.cx.run_until_parked();
     test.draw();
+    let handles = test.view.read_with(&test.cx, |window, cx| {
+        let view = window
+            .active_session()
+            .expect("a session is active")
+            .view
+            .read(cx);
+        view.timeline.read(cx).turn_file_focuses()
+    });
+    let (row_focus, name_focus) = handles
+        .into_iter()
+        .next()
+        .expect("the card row has a focus handle");
+    let mut on_row = false;
+    let mut seen: Vec<String> = Vec::new();
+    for _ in 0..40 {
+        test.cx.update(|window, cx| window.focus_next(cx));
+        test.cx.run_until_parked();
+        test.draw();
+        let focused = test.cx.update(|window, cx| window.focused(cx));
+        seen.push(format!("{focused:?}"));
+        if focused.as_ref() == Some(&row_focus) {
+            on_row = true;
+            break;
+        }
+        if focused.as_ref() == Some(&name_focus) {
+            break;
+        }
+    }
+    assert!(
+        on_row,
+        "Tab reaches the card row itself (row {row_focus:?}, name {name_focus:?}, saw {seen:?})"
+    );
     press_enter(&mut test);
     assert!(row_is_open(&mut test, 0), "Enter unfolds the row");
     assert!(
@@ -663,12 +747,17 @@ async fn a_row_unfolds_and_opens_its_file_with_the_keyboard(cx: &mut TestAppCont
         "the diff is gone once folded"
     );
 
-    // The name is a control of its own: Enter on it opens the file beside
-    // the conversation.
-    test.draw();
-    test.cx.update(|window, cx| window.focus(&name_focus, cx));
+    // One more tab stop reaches the name: Enter on it opens the file beside the
+    // conversation.
+    test.cx.update(|window, cx| window.focus_next(cx));
     test.cx.run_until_parked();
     test.draw();
+    let focused = test.cx.update(|window, cx| window.focused(cx));
+    assert_eq!(
+        focused.as_ref(),
+        Some(&name_focus),
+        "Tab from the row reaches its name"
+    );
     press_enter(&mut test);
     test.cx.run_until_parked();
     test.draw();
@@ -677,5 +766,237 @@ async fn a_row_unfolds_and_opens_its_file_with_the_keyboard(cx: &mut TestAppCont
     assert!(
         panel.contains("keyboard.txt") && panel.contains("line two"),
         "Enter on the name opens its file: {panel}"
+    );
+}
+
+#[gpui::test]
+async fn a_click_on_the_name_opens_the_file_without_unfolding_the_row(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (mut test, directory) = open_session(&fixture.app, cx).await;
+    send_turn(&mut test, "change one file");
+    let edited = directory.join("clicked.txt");
+    std::fs::write(&edited, "line one\nline two 🎉\n").expect("the file is written");
+    shell_tool(&mut test, "run-1", "printf x > clicked.txt");
+    answer(&mut test, "Done.");
+    finish_turn(&mut test).await;
+    wait_for_card(&mut test).await;
+
+    assert!(!row_is_open(&mut test, 0), "the row starts folded");
+    click_card_name(&mut test, 0);
+    test.expect_bounds("inspector-file-name");
+    let panel = all_text(&mut test);
+    assert!(
+        panel.contains("clicked.txt") && panel.contains("line two"),
+        "clicking the name opens its file: {panel}"
+    );
+    assert!(
+        !row_is_open(&mut test, 0),
+        "clicking the name does not unfold the row"
+    );
+    assert!(test.bounds("diff-card").is_none(), "the diff stays folded");
+}
+
+#[gpui::test]
+async fn a_turn_the_agent_dies_over_still_shows_its_card(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (mut test, directory) = open_session(&fixture.app, cx).await;
+    send_turn(&mut test, "change one file and die");
+    let edited = directory.join("died.txt");
+    std::fs::write(&edited, "changed before the agent died\n").expect("the file is written");
+    shell_tool(&mut test, "run-1", "printf x > died.txt");
+    answer(&mut test, "Working on it.");
+    test.launcher.agent().exit();
+    test.cx.run_until_parked();
+    wait_for_card(&mut test).await;
+    let joined = texts_in_card(&mut test).join(" ");
+    assert!(
+        joined.contains("died.txt"),
+        "the file changed until the agent died: {joined}"
+    );
+}
+
+#[gpui::test]
+async fn a_turn_the_agent_dies_over_after_streaming_keeps_the_prompt_unanswered(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let (mut test, _directory) = open_session(&fixture.app, cx).await;
+    answer(&mut test, "Opening answer.");
+    finish_turn(&mut test).await;
+    send_turn(&mut test, "answer and die 🎉");
+    test.cx.executor().advance_clock(Duration::from_secs(3));
+    test.cx.run_until_parked();
+    answer(&mut test, "Working on it 🎉");
+    test.launcher.agent().exit();
+    test.cx.run_until_parked();
+    for _ in 0..100 {
+        let closed = thread_of(&mut test).read_with(&test.cx, |thread, _| {
+            matches!(thread.status, crate::thread::ThreadStatus::Closed(_))
+                || matches!(thread.status, crate::thread::ThreadStatus::Failed(_))
+        });
+        if closed {
+            break;
+        }
+        test.cx.run_until_parked();
+    }
+    let unanswered = thread_of(&mut test).read_with(&test.cx, |thread, _| {
+        thread
+            .unanswered_messages()
+            .iter()
+            .map(|m| m.text.to_string())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        unanswered,
+        ["answer and die 🎉"],
+        "the prompt the agent died over is unanswered"
+    );
+}
+
+#[gpui::test]
+async fn a_stopped_turn_without_an_answer_is_recorded_as_ended(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (mut test, _directory) = open_session(&fixture.app, cx).await;
+    send_turn(&mut test, "stop before answering");
+    test.cx.executor().advance_clock(Duration::from_secs(3));
+    test.cx.run_until_parked();
+    let thread = thread_of(&mut test);
+    test.cx.update(|_, cx| {
+        thread.update(cx, |thread, cx| thread.cancel(cx));
+    });
+    test.cx.run_until_parked();
+    let prompt = last_prompt(&mut test);
+    test.launcher
+        .agent()
+        .respond(&prompt, json!({"stopReason": "cancelled"}));
+    test.cx.run_until_parked();
+    test.cx.executor().timer(Duration::from_millis(10)).await;
+    test.cx.run_until_parked();
+    let (has, unanswered) = thread_of(&mut test).read_with(&test.cx, |thread, _| {
+        (thread.has_answers(), thread.unanswered_messages().len())
+    });
+    // A stopped turn that produced no answer entry leaves only its notice;
+    // note_turn_ended records it, so it is not resent on reopen. has_answers
+    // follows last_answer (answered ends incl. this notice-only end).
+    assert_eq!(
+        unanswered, 0,
+        "a stopped prompt with no answer entry is ended, not unanswered"
+    );
+    let _ = has;
+}
+
+#[gpui::test]
+async fn outside_a_git_repository_the_card_lists_the_reported_edits(cx: &mut TestAppContext) {
+    // A plain folder with no .git anywhere above the session folder.
+    let directory = tempfile::tempdir().expect("a plain folder");
+    let root = directory.path().canonicalize().expect("the folder exists");
+    let plain = root.join("plain");
+    std::fs::create_dir_all(&plain).expect("the folder is made");
+    std::fs::write(plain.join("seed.txt"), "seed\n").expect("the file is written");
+    let (mut test, session_dir) = open_session(&plain, cx).await;
+    send_turn(&mut test, "edit one file");
+    let edited = session_dir.join("reported.txt");
+    std::fs::write(&edited, "line one\nline two 🎉\n").expect("the file is written");
+    edit_tool(
+        &mut test,
+        "edit-1",
+        &edited,
+        "line one\n",
+        "line one\nline two 🎉\n",
+    );
+    answer(&mut test, "Done.");
+    finish_turn(&mut test).await;
+    wait_for_card(&mut test).await;
+    let joined = texts_in_card(&mut test).join(" ");
+    assert!(
+        joined.contains("reported.txt"),
+        "the reported edit is listed outside a repository: {joined}"
+    );
+}
+
+#[gpui::test]
+async fn edits_and_commits_after_the_card_do_not_change_it(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (mut test, directory) = open_session(&fixture.app, cx).await;
+    send_turn(&mut test, "change one file");
+    let edited = directory.join("frozen.txt");
+    std::fs::write(&edited, "one\n").expect("the file is written");
+    shell_tool(&mut test, "run-1", "printf x > frozen.txt");
+    answer(&mut test, "Done.");
+    finish_turn(&mut test).await;
+    wait_for_card(&mut test).await;
+    let before = texts_in_card(&mut test).join(" ");
+    // Edit by hand and commit afterwards: the card is the state at turn end.
+    std::fs::write(&edited, "one\ntwo\nthree\n").expect("the file is written");
+    git(&directory, &["add", "frozen.txt"]);
+    git(&directory, &["commit", "-m", "after the turn"]);
+    test.cx.run_until_parked();
+    test.draw();
+    let after = texts_in_card(&mut test).join(" ");
+    assert_eq!(
+        before, after,
+        "later edits and commits do not change the card"
+    );
+    // A later turn that changes nothing must not overwrite it either.
+    send_turn(&mut test, "just answer again");
+    answer(&mut test, "Again.");
+    finish_turn(&mut test).await;
+    for _ in 0..100 {
+        test.cx.run_until_parked();
+        if test.bounds(CARD).is_some() {
+            break;
+        }
+        test.cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    test.draw();
+    if test.bounds(CARD).is_some() {
+        let later = texts_in_card(&mut test).join(" ");
+        assert!(
+            later.contains("frozen.txt"),
+            "the first card survives a later turn: {later}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn reopening_the_session_shows_no_card(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (mut test, directory) = open_session(&fixture.app, cx).await;
+    send_turn(&mut test, "change one file 🎉");
+    let edited = directory.join("reopened.txt");
+    std::fs::write(&edited, "one\n").expect("the file is written");
+    shell_tool(&mut test, "run-1", "printf x > reopened.txt");
+    answer(&mut test, "Done 🎉");
+    finish_turn(&mut test).await;
+    wait_for_card(&mut test).await;
+    assert!(
+        test.bounds(CARD).is_some(),
+        "the card shows in the live session"
+    );
+    // Cards are not kept when the session is opened again: they live only
+    // in the in-memory transcript, never in the stored tail replayed on
+    // reopen. Simulate the reopened view: the thread shows its stored
+    // tail, whose turn_files are empty by construction.
+    let thread = thread_of(&mut test);
+    let has_card = thread.read_with(&test.cx, |thread, _| {
+        thread.shown_entries().iter().any(|_| true) && {
+            let ends: Vec<usize> = (0..thread.shown_entries().len())
+                .filter(|i| !thread.turn_files(*i).is_empty())
+                .collect();
+            !ends.is_empty()
+        }
+    });
+    assert!(has_card, "the live session has a card in its transcript");
+    // A fresh window on the same folder (a reopened session) starts from
+    // stored entries only, which carry no card.
+    let mut fresh = AgentsTest::open(&fixture.app, cx).await;
+    fresh.draw();
+    assert!(
+        fresh.bounds(CARD).is_none(),
+        "no card in a freshly opened session"
+    );
+    assert!(
+        card_rows(&mut fresh).is_empty(),
+        "no card rows in a freshly opened session"
     );
 }

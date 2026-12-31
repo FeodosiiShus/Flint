@@ -430,10 +430,13 @@ impl AgentThread {
     /// The messages the agent gave no answer to. In a conversation that has answers these are only
     /// the ones it died over: how the earlier turns ended was up to the agent or the user.
     pub fn unanswered_messages(&self) -> Vec<UserMessage> {
+        // A turn the agent died over is cut off at its prompt, even when it
+        // streamed an answer before dying: the prompt itself is unanswered
+        // and comes first, ahead of anything after the last answered end.
         let first = match (self.last_answer(), self.cut_off_at) {
             (None, _) => 0,
             (Some(_), None) => return Vec::new(),
-            (Some(answer), Some(cut_off)) => cut_off.max(answer + 1),
+            (Some(answer), Some(cut_off)) => cut_off.min(answer + 1),
         };
         self.entries
             .iter()

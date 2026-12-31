@@ -21,21 +21,31 @@ impl AgentThread {
         self.loading_id += 1;
         let was_working = self.turn.as_ref().is_some_and(|turn| !turn.is_stopping());
         let had_lost_prompt = self.lost_prompt.take().is_some();
+        // The prompt of a turn the agent died over, captured before anything
+        // clears the sent messages: its card shows what changed until then.
+        let prompt_entry = self.sent_messages.first().and_then(|sent| sent.entry);
         self.cut_off_at = if was_working {
-            self.sent_messages.first().and_then(|sent| sent.entry)
+            prompt_entry
         } else if had_lost_prompt || self.opening_prompt.is_some() {
             self.last_user_entry()
         } else {
             self.cut_off_at
         };
+        let had_turn = self.turn.is_some();
         if let Some(turn) = self.turn.take() {
             turn.generation.finish();
         }
         self.show_held_kiro_text(cx);
+        self.flush_streamed_text(cx);
+        if had_turn {
+            // A turn that ends because its agent is gone still gets its card
+            // and its end noted, as `finish_turn` does for one that answered.
+            self.note_turn_ended(prompt_entry);
+            self.finish_turn_files(prompt_entry, cx);
+        }
         self.sent_messages.clear();
         self.effort_raise = None;
         self.pending_choices.clear();
-        self.flush_streamed_text(cx);
         self.end_thoughts();
         self.cancel_open_tools();
         let children = self.children.stop_all();

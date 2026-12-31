@@ -17,7 +17,7 @@ impl AgentThread {
             attachments: self.entries.take_attachments(),
             turn_files: self.entries.take_turn_files(),
             turn_files_waiting: std::mem::take(&mut self.turn_files_waiting),
-            turn_files_ends: std::mem::take(&mut self.turn_files_ends),
+            turn_files_ends: self.entries.take_turn_files_ends(),
             answered_ends: self.entries.take_answered_ends(),
             entries: self.entries.take(),
             plan: std::mem::take(&mut self.plan),
@@ -59,9 +59,7 @@ impl AgentThread {
         for (generation, card) in state.turn_files_waiting {
             self.turn_files_waiting.entry(generation).or_insert(card);
         }
-        for (generation, end) in state.turn_files_ends {
-            self.turn_files_ends.entry(generation).or_insert(end);
-        }
+        self.entries.merge_turn_files_ends(state.turn_files_ends);
         // Cards worked out while this session was away now reach it.
         self.take_waiting_turn_files();
         self.plan = state.plan;

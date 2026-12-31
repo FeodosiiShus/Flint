@@ -36,7 +36,7 @@ use super::{
     TextMetrics,
     attachments::{sent_images, shown_text},
     child_session_view::{OpenedSubagent, SubagentClocks},
-    code_blocks::{copy_button, copyable},
+    code_blocks::{PreparedDiff, copy_button, copyable},
     composer::keyword_paint::{self, KeywordShimmer},
     file_cards,
     format::format_duration,
@@ -120,9 +120,14 @@ pub(crate) enum EntryKey {
         ordinal: usize,
     },
     Steps(Box<EntryKey>),
-    /// A row of the card under a finished answer, hung on the turn's last entry.
+    /// A row of the card under a finished answer, hung on the turn's last
+    /// entry. Keyed by the prompt that began the turn (its text and how
+    /// often it was sent before), never by an entry index: indices shift
+    /// when entries are inserted, removed or moved, and the row's open
+    /// state and focus must survive that, as a user entry's key does.
     TurnFile {
-        turn_end: u64,
+        prompt: SharedString,
+        ordinal: usize,
         path: PathBuf,
     },
 }
@@ -237,6 +242,8 @@ pub(crate) struct Timeline {
     this: WeakEntity<Self>,
     pub(super) subagent_focus: FocusHandle,
     pub(super) turn_file_focus: RefCell<HashMap<EntryKey, (FocusHandle, FocusHandle)>>,
+    /// Prepared diffs of unfolded card rows, worked out once per row.
+    pub(super) turn_file_diffs: RefCell<HashMap<EntryKey, (usize, Rc<PreparedDiff>)>>,
     pub(super) clocks: SubagentClocks,
     /// The height at the end of the timeline that other views float over; its last row scrolls
     /// clear of it.
@@ -349,6 +356,7 @@ impl Timeline {
             this: cx.weak_entity(),
             subagent_focus: cx.focus_handle(),
             turn_file_focus: RefCell::new(HashMap::new()),
+            turn_file_diffs: RefCell::new(HashMap::new()),
             clocks,
             bottom_inset,
             markdown_style: MarkdownStyle::default(),
@@ -666,6 +674,8 @@ impl Timeline {
     }
 
     fn reset_rows(&mut self, cx: &mut Context<Self>) {
+        self.turn_file_focus.borrow_mut().clear();
+        self.turn_file_diffs.borrow_mut().clear();
         self.keys.clear();
         self.messages.clear();
         self.report_texts.clear();
@@ -1021,7 +1031,7 @@ impl Timeline {
     }
 
     /// Puts the top of `row` at the top of the screen.
-    pub(super) fn scroll_to_row(&mut self, row: usize, cx: &mut Context<Self>) {
+    pub(crate) fn scroll_to_row(&mut self, row: usize, cx: &mut Context<Self>) {
         self.shown_list().scroll_to(ListOffset {
             item_ix: row,
             offset_in_item: px(0.),
@@ -1152,10 +1162,40 @@ impl Timeline {
             cx.notify();
             return;
         }
-        if let EntryKey::TurnFile { turn_end, .. } = key {
-            // The card hangs on its turn's last entry.
+        if let EntryKey::TurnFile { .. } = key {
+            // The card hangs on its turn's last entry: find that entry by
+            // the prompt the turn began at, whose key survives index shifts.
             let count = self.thread.read(cx).shown_entries().len();
-            let rendered = (*turn_end as usize).min(count);
+            let rendered = self
+                .keys
+                .iter()
+                .position(|row| {
+                    row.as_ref()
+                        == Some(&EntryKey::User {
+                            text: match key {
+                                EntryKey::TurnFile {
+                                    prompt, ordinal: _, ..
+                                } => prompt.clone(),
+                                _ => unreachable!(),
+                            },
+                            ordinal: match key {
+                                EntryKey::TurnFile { ordinal, .. } => *ordinal,
+                                _ => unreachable!(),
+                            },
+                        })
+                })
+                .and_then(|prompt_row| {
+                    // The last entry of the turn: the prompt row itself, or
+                    // the entry before the next user entry.
+                    let next_user = (prompt_row + 1..count).find(|index| {
+                        matches!(
+                            self.thread.read(cx).shown_entries().get(*index),
+                            Some(ThreadEntry::User { .. })
+                        )
+                    });
+                    Some(next_user.map_or(count.saturating_sub(1), |next| next - 1))
+                })
+                .unwrap_or(count.saturating_sub(1));
             if !is_open {
                 self.list.pause_following_tail();
             }
@@ -1282,7 +1322,7 @@ impl Timeline {
                 let body = self.render_entry(index, entry, window, cx);
                 // The card of a finished turn hangs on its last entry, below
                 // what else that entry shows.
-                match self.render_turn_files_card(index, index, window, cx) {
+                match self.render_turn_files_card(index, window, cx) {
                     Some(card) => v_flex()
                         .w_full()
                         .min_w_0()

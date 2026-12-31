@@ -173,15 +173,8 @@ fn next_user(tail: &[ThreadEntry], from: usize) -> Option<(usize, &SharedString)
 }
 
 impl Transcript {
-    /// Puts the marks of `tail` into the turns they belong to, telling
-    /// `on_insert` of every insertion index in the order it happens, so a
-    /// caller whose maps key entries outside the transcript (the pending
-    /// card ends) can remap them with each one.
-    fn keep_marks_inserting(
-        &mut self,
-        tail: &[ThreadEntry],
-        on_insert: &mut dyn FnMut(usize, &Transcript),
-    ) {
+    /// Puts the marks of `tail` into the turns they belong to.
+    fn keep_marks(&mut self, tail: &[ThreadEntry]) {
         for mark in &marks(tail) {
             let already_there = match &mark.kept {
                 Kept::Notice { text, kind } => {
@@ -206,7 +199,6 @@ impl Transcript {
                     Kept::TurnEnd(stats) => ThreadEntry::TurnEnd(stats.clone()),
                 };
                 self.insert(index, entry);
-                on_insert(index, self);
             }
         }
     }
@@ -264,6 +256,14 @@ impl Transcript {
         self.answer_files = with_room(std::mem::take(&mut self.answer_files), index);
         self.turn_files = with_room(std::mem::take(&mut self.turn_files), index);
         self.answered_ends = with_room_set(std::mem::take(&mut self.answered_ends), index);
+        for (end, prompt) in self.turn_files_ends.values_mut() {
+            if *end >= index {
+                *end += 1;
+            }
+            if *prompt >= index {
+                *prompt += 1;
+            }
+        }
         self.tell_again();
     }
 }
@@ -429,31 +429,11 @@ impl AgentThread {
         self.keep_marks_with_pending(&tail);
     }
 
-    /// [`Transcript::keep_marks`], with the pending card ends of this thread
-    /// remapped on every insertion: `Transcript::insert` remaps only its own
-    /// maps, and `turn_files_ends` lives here, so a kept mark inserted before
-    /// a pending end would otherwise leave it pointing at the entry before
-    /// its turn's last.
+    /// [`Transcript::keep_marks`]: the pending card ends live in the
+    /// transcript beside its other index maps, so they are remapped by the
+    /// same insertions that move the entries.
     pub(in crate::thread) fn keep_marks_with_pending(&mut self, tail: &[ThreadEntry]) {
-        // Collect the insertions first, then apply them to the pending ends:
-        // the closure cannot borrow the thread while the transcript does.
-        let mut inserted: Vec<usize> = Vec::new();
-        self.entries
-            .keep_marks_inserting(tail, &mut |index, _| inserted.push(index));
-        // Each insertion index is where the entry landed in the growing
-        // transcript; replaying them in order shifts a pending index that
-        // was at or after it by one, exactly as `Transcript::insert` does
-        // to its own maps.
-        for (end, prompt) in self.turn_files_ends.values_mut() {
-            for index in &inserted {
-                if *end >= *index {
-                    *end += 1;
-                }
-                if *prompt >= *index {
-                    *prompt += 1;
-                }
-            }
-        }
+        self.entries.keep_marks(tail);
     }
 
     fn keep_refusals_of(&mut self, tail: &[ThreadEntry]) {

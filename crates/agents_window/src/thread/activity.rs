@@ -783,6 +783,7 @@ impl AgentThread {
         let Some(mut turn) = self.turn.take_if(|turn| turn.unprompted.is_some()) else {
             return;
         };
+        self.cut_off_at = None;
         self.flush_streamed_text(cx);
         self.end_thoughts();
         std::mem::take(&mut turn.generation).finish();

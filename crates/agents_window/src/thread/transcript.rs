@@ -55,6 +55,10 @@ pub struct Transcript {
     /// that ended without numbers leaves no entry of its own, so this is what
     /// tells a later one from a turn the agent never answered.
     answered_ends: HashSet<usize>,
+    /// Which entry each not-yet-delivered card belongs to, by turn generation,
+    /// with the prompt entry its turn began at. Beside the entries, so the
+    /// one remapping in `remove`/`move_to_end`/`insert` moves them too.
+    turn_files_ends: HashMap<u64, (usize, usize)>,
     /// How many of the entries, from the first on, the listeners know.
     published: usize,
     updated: BTreeSet<usize>,
@@ -237,6 +241,33 @@ impl Transcript {
         self.turn_files = files;
     }
 
+    /// Remembers which entry the card of `generation` belongs to.
+    pub fn note_turn_files_end(&mut self, generation: u64, end: usize, prompt: usize) {
+        self.turn_files_ends.insert(generation, (end, prompt));
+    }
+
+    pub fn take_turn_files_end(&mut self, generation: u64) -> Option<(usize, usize)> {
+        self.turn_files_ends.remove(&generation)
+    }
+
+    pub fn has_turn_files_end(&self, generation: u64) -> bool {
+        self.turn_files_ends.contains_key(&generation)
+    }
+
+    pub fn forget_turn_files_end(&mut self, generation: u64) {
+        self.turn_files_ends.remove(&generation);
+    }
+
+    pub fn take_turn_files_ends(&mut self) -> HashMap<u64, (usize, usize)> {
+        std::mem::take(&mut self.turn_files_ends)
+    }
+
+    pub fn merge_turn_files_ends(&mut self, ends: HashMap<u64, (usize, usize)>) {
+        for (generation, end) in ends {
+            self.turn_files_ends.entry(generation).or_insert(end);
+        }
+    }
+
     pub fn take_attachments(&mut self) -> AnswerAttachments {
         let images = std::mem::take(&mut self.answer_images);
         (images, std::mem::take(&mut self.answer_files))
@@ -378,6 +409,18 @@ impl Transcript {
         self.answer_files = without_entry(std::mem::take(&mut self.answer_files), index);
         self.turn_files = without_entry(std::mem::take(&mut self.turn_files), index);
         self.answered_ends = without_entry_set(std::mem::take(&mut self.answered_ends), index);
+        self.turn_files_ends.retain(|_, (end, prompt)| {
+            if *end == index || *prompt == index {
+                return false;
+            }
+            if *end > index {
+                *end -= 1;
+            }
+            if *prompt > index {
+                *prompt -= 1;
+            }
+            true
+        });
         if index < self.published {
             self.published -= 1;
             self.removed.push(index..index + 1);
@@ -424,6 +467,7 @@ impl Transcript {
         self.answer_files.clear();
         self.turn_files.clear();
         self.answered_ends.clear();
+        self.turn_files_ends.clear();
         self.was_replaced |= self.published > 0;
         self.published = 0;
         self.updated.clear();

@@ -7,7 +7,7 @@ use gpui::App;
 use super::{EntryKey, Timeline};
 
 impl Timeline {
-    pub(super) fn forget_missing_entries(&mut self, cx: &App) {
+    pub(super) fn forget_missing_entries(&mut self, _cx: &App) {
         let keys = self.keys.iter().flatten().collect::<HashSet<_>>();
         let run_keys = self
             .runs
@@ -22,12 +22,13 @@ impl Timeline {
             | EntryKey::ChildSession(_)
             | EntryKey::User { .. }
             | EntryKey::Notice { .. } => keys.contains(key),
-            // A card row is present while its turn still has files under it.
-            EntryKey::TurnFile { turn_end, .. } => !self
-                .thread
-                .read(cx)
-                .turn_files(*turn_end as usize)
-                .is_empty(),
+            // A card row is present while its prompt is still shown.
+            EntryKey::TurnFile {
+                prompt, ordinal, ..
+            } => keys.contains(&EntryKey::User {
+                text: prompt.clone(),
+                ordinal: *ordinal,
+            }),
         };
         self.disclosed.retain(|key, _| is_present(key));
         self.thoughts.retain(|key, _| is_present(key));
@@ -36,5 +37,11 @@ impl Timeline {
             .retain(|tool| is_present(&EntryKey::Tool(tool.clone())));
         self.tools
             .retain(|tool| is_present(&EntryKey::Tool(tool.clone())));
+        self.turn_file_focus
+            .borrow_mut()
+            .retain(|key, _| is_present(key));
+        self.turn_file_diffs
+            .borrow_mut()
+            .retain(|key, _| is_present(key));
     }
 }

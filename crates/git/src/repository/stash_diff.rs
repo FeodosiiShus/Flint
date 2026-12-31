@@ -7,16 +7,16 @@ use crate::commit::{CommitDiffEntry, parse_git_diff_raw};
 use crate::status::StatusCode;
 
 /// The raw diff of a commit, and for a stash that of the untracked files saved with it.
-pub(super) async fn raw_changes(git: &GitBinary, commit: &str) -> Result<(String, String)> {
+pub(super) async fn raw_changes(git: &GitBinary, commit: &str) -> Result<(Vec<u8>, Vec<u8>)> {
     let changes = show_raw(git, commit).await?;
     let untracked = match untracked_commit(git, commit).await? {
         Some(untracked) => show_raw(git, &untracked).await?,
-        None => String::new(),
+        None => Vec::new(),
     };
     Ok((changes, untracked))
 }
 
-async fn show_raw(git: &GitBinary, commit: &str) -> Result<String> {
+async fn show_raw(git: &GitBinary, commit: &str) -> Result<Vec<u8>> {
     let output = git
         .build_command(&[
             "show",
@@ -38,7 +38,7 @@ async fn show_raw(git: &GitBinary, commit: &str) -> Result<String> {
         "git show failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(output.stdout)
 }
 
 /// `git stash --include-untracked` records those files in a third parent of the stash.
@@ -77,8 +77,8 @@ async fn untracked_commit(git: &GitBinary, commit: &str) -> Result<Option<String
 }
 
 pub(super) fn merge_changes<'a>(
-    tracked: &'a str,
-    untracked: &'a str,
+    tracked: &'a [u8],
+    untracked: &'a [u8],
 ) -> Result<Vec<CommitDiffEntry<'a>>> {
     let mut changes = parse_git_diff_raw(tracked).collect::<Result<Vec<_>>>()?;
     for file in parse_git_diff_raw(untracked) {

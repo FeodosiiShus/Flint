@@ -3921,7 +3921,7 @@ impl GitRepository for RealGitRepository {
             for change in changes {
                 let path = change.path;
                 // git-show outputs `/`-delimited paths even on Windows.
-                let Some(rel_path) = RelPath::from_unix_str(path).log_err() else {
+                let Ok(rel_path) = RepoPath::from_unix_bytes(path) else {
                     continue;
                 };
 
@@ -3951,7 +3951,7 @@ impl GitRepository for RealGitRepository {
                 let old_content = old_object.map(|object| object.content);
 
                 files.push(CommitFile {
-                    path: RepoPath(Arc::from(rel_path)),
+                    path: rel_path.clone(),
                     old_content,
                     new_content,
                     is_binary,
@@ -8453,6 +8453,15 @@ impl RepoPath {
     pub fn new<S: AsRef<str> + ?Sized>(s: &S) -> Result<Self> {
         let rel_path = RelPath::from_unix_str(s.as_ref())?;
         Ok(Self::from_rel_path(rel_path))
+    }
+
+    /// A path from the bytes of a `git diff -z` listing, which never quotes
+    /// paths, so a name that is not UTF-8 stays one bad file instead of
+    /// failing the whole listing.
+    pub fn from_unix_bytes(bytes: &[u8]) -> Result<Self> {
+        let text = std::str::from_utf8(bytes)
+            .with_context(|| format!("a path in a git listing is not UTF-8: {bytes:?}"))?;
+        Self::new(text)
     }
 
     pub fn from_std_path(path: &Path, path_style: PathStyle) -> Result<Self> {

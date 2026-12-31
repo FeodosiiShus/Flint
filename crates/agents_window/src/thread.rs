@@ -1664,11 +1664,8 @@ pub struct AgentThread {
     /// Cards worked out while another session was shown, by turn generation;
     /// which entry each belongs to is in `turn_files_ends`.
     turn_files_waiting: HashMap<u64, (Option<schema::SessionId>, Vec<ComputedDiff>)>,
-    /// Which entry each waiting card belongs to, by turn generation.
-    turn_files_ends: HashMap<u64, (usize, usize)>,
-    /// The generation of the last turn whose files were asked for.
-    turn_files_generation: u64,
-    /// The turn whose opening checkpoint is being taken, and that task.
+    /// The turn whose opening checkpoint is being taken, and that task:
+    /// `turn_files_pending` is its generation, told from the next turn's.
     turn_files_pending: u64,
     turn_files_pending_task: Option<Task<Option<turn_files::TurnStart>>>,
     /// The session being opened, if one is.
@@ -2049,10 +2046,8 @@ impl AgentThread {
             fs: workspace::AppState::try_global(cx).map(|app_state| app_state.fs.clone()),
             turn_files_tasks: Vec::new(),
             turn_files_waiting: HashMap::new(),
-            turn_files_ends: HashMap::new(),
             turn_files_pending: 0,
             turn_files_pending_task: None,
-            turn_files_generation: 0,
             _events: Task::ready(()),
             _title: Task::ready(()),
             _turn: Task::ready(()),
@@ -2501,18 +2496,11 @@ impl AgentThread {
             .take()
             .filter(|(entry, _)| *entry != index)
             .map(|(entry, id)| (shifted(entry), id));
-        self.turn_files_ends.retain(|_, (end, prompt)| {
-            if *end == index || *prompt == index {
-                return false;
-            }
-            if *end > index {
-                *end -= 1;
-            }
-            if *prompt > index {
-                *prompt -= 1;
-            }
-            true
-        });
+        self.cut_off_at = self
+            .cut_off_at
+            .take()
+            .filter(|entry| *entry != index)
+            .map(shifted);
         if let Some(kiro) = &mut self.kiro {
             kiro.entry_removed(index);
         }
@@ -2560,8 +2548,7 @@ impl AgentThread {
         }
         self.turn = Some(turn);
         self.turn_credits = None;
-        self.turn_files_generation += 1;
-        let opening_checkpoint = self.begin_turn_files(self.turn_files_generation, cx);
+        let opening_checkpoint = self.begin_turn_files(cx);
         self.note_sent_message(&message.text);
         cx.emit(ThreadEvent::MessageSent);
         self.settle_status(cx);
@@ -2580,15 +2567,31 @@ impl AgentThread {
                 .ok();
             }
             let prompt = prompt.await;
-            // The opening checkpoint must be taken before the agent can
-            // write anything, or its first writes land in the snapshot the
-            // card compares against.
-            let opening = match opening_checkpoint {
-                Some(task) => task.await,
+            // The opening checkpoint runs in the background and must not
+            // hold up the prompt: if it is not ready soon, send anyway and
+            // keep the still-running task, so a checkpoint that lands later
+            // still serves the card. The warning belongs to the timeout
+            // branch only: a checkpoint that simply failed (or no
+            // repository) is not a timeout.
+            let still_running = match opening_checkpoint {
+                Some(task) => {
+                    let timer = cx.background_executor().timer(Duration::from_secs(2));
+                    match futures::future::select(task, timer).await {
+                        futures::future::Either::Left((opened, _)) => {
+                            Some(Task::ready(opened))
+                        }
+                        futures::future::Either::Right((_, task)) => {
+                            log::warn!("the opening checkpoint of a turn was not ready in time; it keeps running for the card");
+                            Some(task)
+                        }
+                    }
+                }
                 None => None,
             };
             this.update(cx, |this, _| {
-                this.turn_files_pending_task = Some(Task::ready(opening));
+                if let Some(task) = still_running {
+                    this.turn_files_pending_task = Some(task);
+                }
             })
             .log_err();
             // A cancel sent before the prompt stops nothing, so a prompt the
@@ -2623,6 +2626,13 @@ impl AgentThread {
     }
 
     /// The files of the turn that ends at `end`, once worked out.
+    #[cfg(test)]
+    pub(crate) fn turn_files_checkpoint_ready(&self) -> bool {
+        self.turn_files_pending_task
+            .as_ref()
+            .is_none_or(|task| task.is_ready())
+    }
+
     pub(crate) fn turn_files(&self, end: usize) -> &[ComputedDiff] {
         if self.stored_tail.is_some() {
             return &[];
@@ -2655,26 +2665,20 @@ impl AgentThread {
     }
 
     /// Notes that the turn that just ended is over at its last entry, so a
-    /// later retry can tell it from a turn the agent never answered. Only a
-    /// turn the agent worked on counts: one that produced answer entries
-    /// after its prompt, or a `TurnEnd` of its own. A turn that failed
-    /// before any answer, or a prompt resent after a lost session that
-    /// failed again, stays unanswered, so the message can be sent again.
+    /// later retry can tell it from a turn the agent never answered. Every
+    /// finished turn that had a prompt counts, even one that produced no
+    /// answer entry (stopped or refused before it said anything, leaving
+    /// only its notice): the message was taken, not lost. A turn the agent
+    /// died over never reaches `finish_turn`; `cut_off_at` separates that
+    /// case in [`Self::unanswered_messages`].
     fn note_turn_ended(&mut self, prompt: Option<usize>) {
         let Some(prompt) = prompt else {
             return;
         };
-        let worked = self.entries.iter().skip(prompt + 1).any(|entry| {
-            matches!(
-                entry,
-                ThreadEntry::Assistant { .. }
-                    | ThreadEntry::Thought { .. }
-                    | ThreadEntry::Tool(_)
-                    | ThreadEntry::Subagent(_)
-                    | ThreadEntry::TurnEnd(_)
-            )
-        });
-        if worked && let Some(end) = self.entries.len().checked_sub(1) {
+        if self.entries.get(prompt).is_some()
+            && let Some(end) = self.entries.len().checked_sub(1)
+            && end >= prompt
+        {
             self.entries.note_turn_ended(end);
         }
     }
@@ -2707,6 +2711,10 @@ impl AgentThread {
         let failed = response.is_err();
         self.end_compacting_notices();
         self.last_turn_failed = failed;
+        // A turn the agent answered is not the turn cut off earlier: a stale
+        // cut_off_at from a death/restore would otherwise resurrect its prompt
+        // as unanswered. The resent-failure branch below sets it again.
+        self.cut_off_at = None;
         let prompt_entry = self.sent_messages.first().and_then(|sent| sent.entry);
         self.sent_messages.clear();
         self.flush_streamed_text(cx);

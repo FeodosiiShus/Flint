@@ -38,7 +38,7 @@ fn config_options(model: &str) -> Value {
 
 /// Answers the session setup the way Kiro and omp do, and hands prompts to
 /// `on_prompt`.
-fn agent(
+pub(super) fn agent(
     on_prompt: impl Fn(&Value, &FakeAgentHandle) + Send + Sync + 'static,
 ) -> Arc<FakeLauncher> {
     Arc::new(FakeLauncher::new(move |message, agent| {
@@ -86,7 +86,7 @@ fn agent(
     }))
 }
 
-fn start(
+pub(super) fn start(
     launcher: &Arc<FakeLauncher>,
     prompt: Option<&str>,
     model: Option<&str>,
@@ -1173,7 +1173,7 @@ pub(super) fn scripted_agent(
     }))
 }
 
-fn requests(launcher: &Arc<FakeLauncher>, name: &str) -> Vec<Value> {
+pub(super) fn requests(launcher: &Arc<FakeLauncher>, name: &str) -> Vec<Value> {
     launcher
         .agent()
         .received

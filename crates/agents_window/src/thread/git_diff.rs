@@ -73,6 +73,10 @@ impl ComputedDiff {
     }
 
     pub(crate) fn with_note(path: PathBuf, is_new: bool, stat: DiffStat, note: String) -> Self {
+        // A note row's counts are unknown, not zero: report them as not yet
+        // counted (a single note line and no counts), so callers do not read
+        // the file as a rename with no lines.
+        let known = stat.added != 0 || stat.deleted != 0;
         Self {
             file: Arc::new(FileDiff {
                 path,
@@ -82,7 +86,11 @@ impl ComputedDiff {
             lines: Arc::from([DiffLine::Hunk(note)]),
             added: 0,
             removed: 0,
-            state: DiffState::Ready,
+            state: if known {
+                DiffState::Ready
+            } else {
+                DiffState::Pending
+            },
             place: None,
             line: None,
             renamed_from: None,

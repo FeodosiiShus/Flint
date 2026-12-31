@@ -4,6 +4,8 @@
 //! control of its own that opens the file. The card is not kept when the
 //! session is opened again.
 
+use std::sync::Arc;
+
 use gpui::{AnyElement, Context, MouseButton, Role, SharedString, Window};
 use ui::{DiffStat, keyboard_focus_ring, prelude::*};
 
@@ -15,32 +17,38 @@ use crate::thread_view::{
 use crate::{inspector::file_icon, thread::ComputedDiff};
 
 impl Timeline {
-    /// The focus handles of the card rows, for tests that put the keyboard on a row.
+    /// The focus handles of the card rows while they are drawn, for tests
+    /// that check where the keyboard stands after Tabbing, never to move it.
     #[cfg(test)]
     pub(crate) fn turn_file_focuses(&self) -> Vec<(gpui::FocusHandle, gpui::FocusHandle)> {
         self.turn_file_focus.borrow().values().cloned().collect()
     }
 
-    /// The card of the turn that ends at `turn_end`, below its answer. `end`
-    /// names the row it hangs on, for the selectors.
+    #[cfg(test)]
+    pub(crate) fn keys_len_for_test(&self) -> usize {
+        self.keys.len()
+    }
+
+    /// The card of the turn that ends at `end`, below its answer.
     pub(super) fn render_turn_files_card(
         &self,
-        turn_end: usize,
         end: usize,
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let thread = self.thread.read(cx);
-        let files = thread.turn_files(turn_end);
+        let files = thread.turn_files(end);
         if files.is_empty() {
             return None;
         }
         let directory = thread.working_directory().to_path_buf();
         let totals = total_counts_if_known(files);
+        let (prompt, ordinal) = prompt_of(thread.shown_entries(), end);
         let mut rows = Vec::new();
         for (index, file) in files.iter().enumerate() {
             let key = EntryKey::TurnFile {
-                turn_end: turn_end as u64,
+                prompt: prompt.clone(),
+                ordinal,
                 path: file.file.path.clone(),
             };
             let is_open = self.is_expanded(&key, false);
@@ -181,7 +189,22 @@ impl Timeline {
         if !is_open {
             return row.into_any_element();
         }
-        let diff = PreparedDiff::with_file(file.lines.clone(), file.file.clone(), file.place);
+        // Keyed by the row's content identity too: a turn asked again from
+        // its own last entry replaces the card under the same key, and the
+        // old delivery's diff must not serve the new numbers.
+        let content_id = Arc::as_ptr(&file.lines) as *const () as usize;
+        let diff = {
+            let mut cache = self.turn_file_diffs.borrow_mut();
+            match cache.get(key) {
+                Some((cached_id, cached)) if *cached_id == content_id => cached.clone(),
+                _ => {
+                    let prepared =
+                        PreparedDiff::with_file(file.lines.clone(), file.file.clone(), file.place);
+                    cache.insert(key.clone(), (content_id, prepared.clone()));
+                    prepared
+                }
+            }
+        };
         let id = SharedString::from(format!("turn-files-diff-{end}-{index}"));
         v_flex()
             .w_full()
@@ -226,4 +249,27 @@ fn parent_name(path: &std::path::Path, directory: &std::path::Path) -> Option<St
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .map(|parent| parent.to_string_lossy().into_owned())
+}
+
+/// The prompt that began the turn ending at `end`, with how often its text
+/// was sent before it: the identity a card row is keyed by, as a user entry
+/// is, so it survives the entries around it moving.
+fn prompt_of(entries: &[crate::thread::ThreadEntry], end: usize) -> (SharedString, usize) {
+    let mut last_user: Option<(usize, SharedString)> = None;
+    for (index, entry) in entries.iter().enumerate().take(end + 1) {
+        if let crate::thread::ThreadEntry::User { text } = entry {
+            last_user = Some((index, text.clone()));
+        }
+    }
+    let Some((prompt_index, text)) = last_user else {
+        return (SharedString::default(), 0);
+    };
+    let ordinal = entries
+        .iter()
+        .take(prompt_index)
+        .filter(|entry| {
+            matches!(entry, crate::thread::ThreadEntry::User { text: other } if other == &text)
+        })
+        .count();
+    (text, ordinal)
 }
