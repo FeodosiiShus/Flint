@@ -278,3 +278,14 @@ pub fn clone_and_open(
         })
         .detach();
 }
+
+pub(crate) fn clone_address_problem(address: &str) -> Option<&'static str> {
+    let address = address.trim();
+    if address.is_empty() {
+        return None;
+    }
+    // A single word is a folder next to the chosen one, which git clones too.
+    let has_remote_prefix = address.contains("://") || address.contains('@');
+    let has_whitespace = has_remote_prefix && address.chars().any(char::is_whitespace);
+    has_whitespace.then_some("This isn\u{2019}t the address of a repository.")
+}
