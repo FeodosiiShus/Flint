@@ -358,33 +358,34 @@ fn is_empty_or_spaces(text: &str) -> bool {
 }
 
 fn split_output_lines(text: &str) -> Vec<&str> {
-    let bytes = text.as_bytes();
     let mut lines = Vec::new();
-    let mut line_start = 0;
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'\n' => {
-                lines.push(&text[line_start..index]);
-                index += 1;
-                line_start = index;
-            }
-            b'\r' => {
-                lines.push(&text[line_start..index]);
-                index += if bytes.get(index + 1) == Some(&b'\n') {
-                    2
-                } else {
-                    1
-                };
-                line_start = index;
-            }
-            _ => index += 1,
-        }
+    let mut rest = text;
+    while let Some((line, remainder)) = split_output_line(rest) {
+        lines.push(line);
+        rest = remainder;
     }
-    if line_start < bytes.len() {
-        lines.push(&text[line_start..]);
+    if !rest.is_empty() {
+        lines.push(rest);
     }
     lines
+}
+
+fn split_output_line(text: &str) -> Option<(&str, &str)> {
+    let (index, separator_len) = text.char_indices().find_map(|(index, character)| {
+        let separator_len = match character {
+            '\n' => 1,
+            '\r' if text
+                .get(index..)
+                .is_some_and(|rest| rest.starts_with("\r\n")) =>
+            {
+                2
+            }
+            '\r' => 1,
+            _ => return None,
+        };
+        Some((index, separator_len))
+    })?;
+    Some((text.get(..index)?, text.get(index + separator_len..)?))
 }
 
 fn strip_ansi_escapes(text: &str) -> String {
@@ -813,5 +814,24 @@ mod tests {
             "b".repeat(SHORTENED_CHUNKS_SUFFIX_LENGTH)
         );
         assert_eq!(end.content_type, GitConsoleContentType::ErrorOutput);
+    }
+
+    #[test]
+    fn output_lines_with_multibyte_text_and_mixed_line_endings() {
+        let lines = output_lines(
+            "привет 😀\r\nмир\nконец\r".as_bytes(),
+            GitConsoleContentType::NormalOutput,
+        );
+        assert_eq!(
+            lines.iter().map(GitConsoleLine::text).collect::<Vec<_>>(),
+            vec!["привет 😀", "мир", "конец"]
+        );
+        assert_eq!(split_output_lines("а\rб\r\nв\n"), vec!["а", "б", "в"]);
+        assert!(split_output_lines("").is_empty());
+        assert!(
+            split_output_lines("\r\n")
+                .iter()
+                .all(|line| line.is_empty())
+        );
     }
 }

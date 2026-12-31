@@ -214,7 +214,10 @@ impl Oid {
         };
 
         let mut oid_bytes = [0u8; SHA256_BYTE_LENGTH];
-        oid_bytes[..bytes.len()].copy_from_slice(bytes);
+        let Some((destination, _)) = oid_bytes.split_at_mut_checked(bytes.len()) else {
+            anyhow::bail!("invalid git oid byte length: {}", bytes.len());
+        };
+        destination.copy_from_slice(bytes);
         Ok(Self {
             bytes: oid_bytes,
             format,
@@ -232,7 +235,9 @@ impl Oid {
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        &self.bytes[..self.format.byte_len()]
+        self.bytes
+            .get(..self.format.byte_len())
+            .unwrap_or(&self.bytes)
     }
 
     pub fn is_zero(&self) -> bool {
@@ -262,13 +267,17 @@ impl Oid {
     #[inline(always)]
     fn hex_digit(&self, index: usize) -> char {
         debug_assert!(index < self.format.hex_len());
-        let byte = self.as_bytes()[index / 2];
+        let Some(&byte) = self.as_bytes().get(index / 2) else {
+            return '0';
+        };
         let nibble = if index & 1 == 0 {
             byte >> 4
         } else {
             byte & 0x0f
         };
-        char::from(HEX_DIGITS[nibble as usize])
+        HEX_DIGITS
+            .get(nibble as usize)
+            .map_or('0', |digit| char::from(*digit))
     }
 }
 
@@ -298,10 +307,13 @@ impl FromStr for Oid {
         for (index, byte) in s.bytes().enumerate() {
             let digit = decode_hex_digit(byte)
                 .ok_or_else(|| anyhow::anyhow!("invalid hex digit at byte {index} for git oid"))?;
+            let Some(slot) = bytes.get_mut(index / 2) else {
+                anyhow::bail!("invalid git oid hex length: {}", s.len());
+            };
             if index % 2 == 0 {
-                bytes[index / 2] = digit << 4;
+                *slot = digit << 4;
             } else {
-                bytes[index / 2] |= digit;
+                *slot |= digit;
             }
         }
 
@@ -352,7 +364,9 @@ impl<'de> Deserialize<'de> for Oid {
 impl From<Oid> for u32 {
     fn from(oid: Oid) -> Self {
         let mut u32_bytes = [0u8; 4];
-        u32_bytes.copy_from_slice(&oid.as_bytes()[..4]);
+        if let Some(prefix) = oid.as_bytes().get(..4) {
+            u32_bytes.copy_from_slice(prefix);
+        }
         u32::from_ne_bytes(u32_bytes)
     }
 }
@@ -360,7 +374,9 @@ impl From<Oid> for u32 {
 impl From<Oid> for usize {
     fn from(oid: Oid) -> Self {
         let mut u64_bytes = [0u8; 8];
-        u64_bytes.copy_from_slice(&oid.as_bytes()[..8]);
+        if let Some(prefix) = oid.as_bytes().get(..8) {
+            u64_bytes.copy_from_slice(prefix);
+        }
         u64::from_ne_bytes(u64_bytes) as usize
     }
 }
