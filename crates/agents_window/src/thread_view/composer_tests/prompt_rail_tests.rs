@@ -60,7 +60,7 @@ fn active_mark_is(cx: &mut VisualTestContext, expected: usize) {
     let active = cx
         .debug_bounds("prompt-rail-active")
         .expect("a mark is highlighted");
-    for index in 0..30 {
+    for index in 0..=expected {
         let selector = format!("prompt-rail-mark-{index}");
         if let Some(bounds) = mark_bounds(cx, &selector)
             && bounds.contains(&active.center())
