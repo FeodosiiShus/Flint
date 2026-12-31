@@ -1,5 +1,6 @@
 use super::*;
 use crate::sidebar::tests::TestWindow;
+use editor::ToPoint as _;
 
 fn init_with_keymap(cx: &mut TestAppContext) {
     init(cx);
@@ -445,4 +446,121 @@ async fn search_keeps_the_panel_controls_in_the_header(cx: &mut TestAppContext) 
     click_at(cx, "inspector-changes-tab");
     assert_bounds(cx, "ICON-DiffUnified");
     assert_bounds(cx, "inspector-toggle-all-changes");
+}
+
+/// The base keymap and Flint's overrides over the default `init_with_keymap` loads.
+fn init_with_jetbrains(cx: &mut TestAppContext) {
+    init_with_keymap(cx);
+    cx.update(|cx| {
+        for keymap in [
+            include_str!("../../../../../assets/keymaps/macos/jetbrains.json"),
+            include_str!("../../../../../assets/keymaps/specific-overrides-macos.json"),
+        ] {
+            let bindings = match settings::KeymapFile::load(keymap, cx) {
+                settings::KeymapFileLoadResult::Success { key_bindings }
+                | settings::KeymapFileLoadResult::SomeFailedToLoad { key_bindings, .. } => {
+                    key_bindings
+                }
+                settings::KeymapFileLoadResult::JsonParseFailure { error } => {
+                    panic!("the keymap does not parse: {error}")
+                }
+            };
+            cx.bind_keys(bindings);
+        }
+    });
+}
+
+/// With the JetBrains keymap loaded, ⇧Enter goes to the previous match in the
+/// file's find field instead of breaking it, and ⌥⌘Enter and ⌘D leave it alone.
+#[gpui::test]
+async fn jetbrains_keys_in_the_files_find_field(cx: &mut TestAppContext) {
+    init_with_jetbrains(cx);
+    let fs = project_fs(cx).await;
+    fs.insert_file(
+        path("src/main.rs"),
+        b"name one\nname two\nname three\n".to_vec(),
+    )
+    .await;
+    let (inspector, cx) = open_changes(
+        fs,
+        vec![computed_file(
+            "src/main.rs",
+            Some("name one\nname two\nname three\n"),
+            "name one\nname two\nname three\n",
+        )],
+        cx,
+    )
+    .await;
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.open_file(path("src/main.rs"), window, cx);
+    });
+    cx.run_until_parked();
+    draw(cx);
+
+    let query = |cx: &mut VisualTestContext| {
+        inspector.read_with(cx, |inspector, cx| {
+            inspector.toolbar.search_bar.read(cx).query(cx)
+        })
+    };
+    let has_match = |cx: &mut VisualTestContext| {
+        inspector.read_with(cx, |inspector, cx| {
+            inspector.toolbar.search_bar.read(cx).has_active_match()
+        })
+    };
+    let editor = inspector.read_with(cx, |inspector, _| match &inspector.tabs[0].content {
+        FileContent::Loaded { editor, .. } => editor.clone(),
+        FileContent::Loading
+        | FileContent::Image(_)
+        | FileContent::Video(_)
+        | FileContent::Failed(_) => {
+            panic!("the file is loaded")
+        }
+    });
+    let selected_line = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, cx| {
+            let rhs_editor = editor.rhs_editor().read(cx);
+            let snapshot = rhs_editor.buffer().read(cx).snapshot(cx);
+            let anchor = rhs_editor.selections.newest_anchor();
+            anchor.range().start.to_point(&snapshot).row
+        })
+    };
+
+    click_document(cx);
+    cx.simulate_keystrokes("cmd-f");
+    draw(cx);
+    cx.simulate_input("name");
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(query(cx), "name", "the query is typed in the find field");
+    assert!(has_match(cx), "an active match is shown");
+    let first_line = selected_line(cx);
+
+    cx.simulate_keystrokes("shift-enter");
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(
+        query(cx),
+        "name",
+        "⇧Enter puts no line break in the find field"
+    );
+    assert!(has_match(cx), "⇧Enter goes to the previous match");
+    assert_ne!(
+        selected_line(cx),
+        first_line,
+        "⇧Enter selects the previous match in the file"
+    );
+
+    cx.simulate_keystrokes("cmd-alt-enter");
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(
+        query(cx),
+        "name",
+        "⌥⌘Enter puts no line break in the find field"
+    );
+
+    cx.simulate_keystrokes("cmd-d");
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(query(cx), "name", "⌘D duplicates nothing in the find field");
 }
