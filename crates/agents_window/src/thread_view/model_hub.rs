@@ -9,35 +9,27 @@ use editor::{Editor, EditorEvent};
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, ScrollStrategy,
-    SharedString, Subscription, Task, UniformListScrollHandle, Window, actions, deferred, px,
-    uniform_list,
+    SharedString, Subscription, Task, UniformListScrollHandle, Window, actions, px, uniform_list,
 };
 use menu::{Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use ui::{
-    ContextMenu, IconPosition, ListItem, PopoverMenu, PopoverMenuHandle, SurfaceMotion, Tooltip,
-    prelude::*,
+    ContextMenu, IconPosition, ListItem, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*,
 };
 use ui_input::InputField;
 use util::ResultExt as _;
 
 use super::{
-    composer::ComposerArea,
     format::format_tokens,
     model_picker::{
         ModelEntry, candidate_text, matched_entries_ranked, model_button_label, provider_for_value,
     },
-    omp_panel::OmpTab,
     pulse::Pulses,
     suggestions::stepped_selection,
 };
-use crate::{
-    harness::Harness,
-    thread::{
-        AgentThread, OptionCategory, OptionChoice,
-        omp::{
-            OmpChooser, catalog::CatalogModel, follows_default, offered_provider_names,
-            split_thinking,
-        },
+use crate::thread::{
+    AgentThread, OptionCategory, OptionChoice,
+    omp::{
+        catalog::CatalogModel, follows_default, offered_provider_names, split_thinking, unavailable,
     },
 };
 
@@ -180,9 +172,33 @@ impl ModelHub {
             thread.load_omp_catalog(cx);
         });
         let search = cx.new(|cx| InputField::new(window, cx, "Search models…").search());
-        let mut subscriptions = vec![cx.observe_in(&thread, window, |this, _, window, cx| {
-            this.refresh(window, cx)
-        })];
+        let mut subscriptions = vec![
+            cx.observe_in(&thread, window, |this, _, window, cx| {
+                this.refresh(window, cx)
+            }),
+            cx.observe_global_in::<unavailable::UnavailableModels>(window, |this, window, cx| {
+                // Like refresh(): rebuild the list, then put the selection
+                // back on the model the user moved to, instead of throwing
+                // them to the current row mid-navigation.
+                let moved_to = this
+                    .has_moved
+                    .then(|| {
+                        this.choice_at(this.selected)
+                            .map(|choice| choice.value.clone())
+                    })
+                    .flatten();
+                // An Enter pressed while the search runs waits in
+                // `confirm_when_found`; filter() clears it, so put it
+                // back for the search this rebuild starts.
+                let confirm_when_found = this.confirm_when_found;
+                this.filter(window, cx);
+                this.confirm_when_found = confirm_when_found;
+                if let Some(row) = moved_to.and_then(|model| this.row_of(&model)) {
+                    this.select_row(row, cx);
+                }
+                cx.notify();
+            }),
+        ];
         if let Some(editor) = input_field_editor(&search, cx) {
             subscriptions.push(cx.subscribe_in(
                 &editor,
@@ -373,7 +389,17 @@ impl ModelHub {
             })
         });
         if query.is_empty() {
-            self.matches = pool
+            let mut indices: Vec<usize> = pool.collect();
+            if unavailable::any_refused(cx) {
+                let current = self.assigned_model(HubTab::Main, cx);
+                indices.sort_by_key(|index| {
+                    self.choices.get(*index).is_some_and(|choice| {
+                        unavailable::is_refused_except(&choice.value, current.as_deref(), cx)
+                    })
+                });
+            }
+            self.matches = indices
+                .into_iter()
                 .map(|index| ModelEntry::Choice {
                     index,
                     positions: Vec::new(),
@@ -413,7 +439,19 @@ impl ModelHub {
         let preferred = self
             .assigned_model(HubTab::Main, cx)
             .and_then(|current| provider_for_value(&self.choices, &current));
-        self.matches = matched_entries_ranked(&self.choices, found, preferred.as_deref());
+        let mut entries = matched_entries_ranked(&self.choices, found, preferred.as_deref());
+        if unavailable::any_refused(cx) {
+            let current = self.assigned_model(HubTab::Main, cx);
+            entries.sort_by_key(|entry| match entry {
+                ModelEntry::Choice { index, .. } => {
+                    self.choices.get(*index).is_some_and(|choice| {
+                        unavailable::is_refused_except(&choice.value, current.as_deref(), cx)
+                    })
+                }
+                ModelEntry::Header(_) => false,
+            });
+        }
+        self.matches = entries;
         self.is_searching = false;
         self.selected = 0;
         self.model_scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -437,7 +475,12 @@ impl ModelHub {
 
     fn take_row(&mut self, row: usize, cx: &mut Context<Self>) {
         let model = match self.choice_at(row) {
-            Some(choice) => Some(choice.value.clone()),
+            Some(choice) => {
+                if unavailable::refused_reason(&choice.value, cx).is_some() {
+                    return;
+                }
+                Some(choice.value.clone())
+            }
             None if self.has_inherit_row && row == 0 => None,
             None => return,
         };
@@ -985,83 +1028,6 @@ fn effort_name(level: &str) -> &str {
 fn dollars(amount: f64) -> String {
     let amount = format!("{amount:.2}");
     format!("${}", amount.trim_end_matches('0').trim_end_matches('.'))
-}
-
-impl ComposerArea {
-    pub(super) fn run_chooser_command(
-        &mut self,
-        text: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let thread = self.thread.read(cx);
-        if !thread.runs_chooser_command(text) {
-            return false;
-        }
-        if thread.harness != Harness::Omp {
-            return self.show_chooser_menu(text, window, cx);
-        }
-        match thread.omp_chooser(text) {
-            Some(OmpChooser::Models) => self.open_model_hub(window, cx),
-            Some(OmpChooser::Agents) => self.open_omp_tab(OmpTab::Agents, cx),
-            Some(OmpChooser::Extensions) => self.open_omp_tab(OmpTab::Extensions, cx),
-            Some(OmpChooser::Effort) => self.effort_menu.show(window, cx),
-            None => return false,
-        }
-        true
-    }
-
-    pub(super) fn open_model_hub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let thread = self.thread.clone();
-        let pulses = self.pulses.clone();
-        let hub = cx.new(|cx| ModelHub::new(thread, pulses, self.width.clone(), window, cx));
-        let subscription = cx.subscribe_in(&hub, window, |this, _, event, window, cx| {
-            this.close_model_hub(*event, window, cx)
-        });
-        window.focus(&hub.focus_handle(cx), cx);
-        self.completion.suggestions = None;
-        self.model_hub = Some((hub, subscription));
-        cx.notify();
-    }
-
-    fn close_model_hub(
-        &mut self,
-        event: ModelHubEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((hub, _)) = self.model_hub.take() else {
-            return;
-        };
-        if hub.focus_handle(cx).is_focused(window) {
-            window.focus(&self.composer.focus_handle(cx), cx);
-        }
-        match event {
-            ModelHubEvent::Closed => {}
-            ModelHubEvent::ShowTaskAgents => self.open_omp_tab(OmpTab::Agents, cx),
-        }
-        cx.notify();
-    }
-
-    pub(super) fn render_model_hub(&self, cx: &App) -> Option<AnyElement> {
-        let (hub, _) = self.model_hub.as_ref()?;
-        Some(
-            deferred(
-                div()
-                    .absolute()
-                    .left_0()
-                    .bottom(relative(1.))
-                    .w_full()
-                    .pb(px(8.))
-                    .child(SurfaceMotion::MENU.present(
-                        ("model-hub", hub.entity_id()),
-                        hub.clone(),
-                        cx,
-                    )),
-            )
-            .into_any_element(),
-        )
-    }
 }
 
 #[cfg(test)]

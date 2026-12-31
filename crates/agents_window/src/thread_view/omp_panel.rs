@@ -718,7 +718,8 @@ fn model_button(
     let menu = PopoverMenu::new(id.clone())
         .with_handle(handle)
         .menu(move |window, cx| {
-            let delegate = ModelPickerDelegate::picking(&option, current.clone(), on_pick.clone());
+            let delegate =
+                ModelPickerDelegate::picking(&option, current.clone(), on_pick.clone()).refused(cx);
             Some(cx.new(|cx| {
                 Picker::list(delegate, window, cx)
                     .popover()

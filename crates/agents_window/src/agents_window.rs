@@ -2319,9 +2319,13 @@ impl AgentsWindow {
                     });
                 }),
             });
-            let delegate = ModelPickerDelegate::picking(&option, current, on_pick)
-                .loading(is_loading)
-                .problem(problem);
+            let delegate = ModelPickerDelegate::picking(&option, current, on_pick);
+            let delegate = if harness == Harness::Omp {
+                delegate.refused(cx)
+            } else {
+                delegate
+            };
+            let delegate = delegate.loading(is_loading).problem(problem);
             Some(cx.new(|cx| {
                 Picker::list(delegate, window, cx)
                     .popover()
