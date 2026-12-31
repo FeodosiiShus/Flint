@@ -12,8 +12,10 @@ copy="$2/code"
 log="$3/$1.log"
 
 # The caller has added every new file to the index. A commit, because git then writes only the files that
-# differ, and Cargo goes by their times.
-commit="$(git -c user.name="agent task" -c user.email="agent@localhost" commit-tree "$(git write-tree)" -p HEAD -m "For $1")"
+# differ, and Cargo goes by their times. Git locks the index while it does that, and the other linter or the
+# review would fail then, so each has its own.
+cp "$(git rev-parse --git-path index)" "$2/index"
+commit="$(git -c user.name="agent task" -c user.email="agent@localhost" commit-tree "$(GIT_INDEX_FILE="$2/index" git write-tree)" -p HEAD -m "For $1")"
 if [ ! -d "$copy" ]; then
     git worktree add --quiet --detach "$copy" "${AGENT_TASK_BASE:-HEAD}"
     mv "$2/target" "$copy/target"
