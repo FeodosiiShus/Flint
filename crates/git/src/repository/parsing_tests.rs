@@ -479,8 +479,7 @@ fn case_insensitive_search_finds_multibyte_text() {
 #[test]
 fn cat_file_headers_with_missing_or_wrong_fields_are_errors() {
     let sha = SHA_A.parse::<Oid>().unwrap();
-    let commit =
-        format!("tree abc\nauthor A <a@x> 1 +0000\ncommitter C <c@x> 2 +0000\n\nПривет 😀\n");
+    let commit = "tree abc\nauthor A <a@x> 1 +0000\ncommitter C <c@x> 2 +0000\n\nПривет 😀\n";
     let good = format!("{SHA_A} commit {}\n{commit}\n", commit.len());
     let parsed = smol::block_on(read_single_commit_response(
         &mut smol::io::Cursor::new(good.into_bytes()),
