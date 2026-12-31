@@ -81,6 +81,8 @@ mod editor_block_comment_tests;
 mod editor_tests;
 #[cfg(test)]
 mod flicker_tests;
+#[cfg(test)]
+mod folding_keys_tests;
 mod input;
 #[cfg(test)]
 mod invisibles_unit_tests;
