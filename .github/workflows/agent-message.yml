@@ -15,7 +15,7 @@ on:
         required: true
         type: string
       message:
-        description: What the session should know or do
+        description: What the session should know or do, at most 480 characters
         required: true
         type: string
 

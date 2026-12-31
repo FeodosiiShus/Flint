@@ -7,7 +7,7 @@ description: Only in a Claude Code cloud session, where CLAUDE_CODE_REMOTE is tr
 
 Only in a Claude Code cloud session (`CLAUDE_CODE_REMOTE` is `true`). Anywhere else, do the task yourself as `ship-change` says. A prompt that starts with `Stage:` is the worker: do the task.
 
-The workflow "Agent task" does the work: one session writes the tests and the code and runs only these tests, a fresh one reviews once, the first one fixes what it found. Then the job opens the pull request, starts "Checks", and if they are red, fixes them by their log, twice at most. Your part is to hand out, to read the diff and to turn on auto-merge.
+The workflow "Agent task" does the work: one session writes the tests and the code and runs only these tests. A fresh one reviews once, while Clippy checks the code, and the first one fixes what they found. Then the job opens the pull request, starts "Checks", and if they are red, fixes them by their log, twice at most. It starts with the fix as soon as a linter is red and doesn't wait for the tests. Your part is to hand out, to read the diff and to turn on auto-merge.
 
 ## Spend little
 
@@ -41,7 +41,7 @@ Run this in the background. It prints what every job of the run does, about 15 s
 script/agent-watch <run id> > <log file>
 ```
 
-Be woken only by what matters, with the tool Monitor on that file: `tail -n +1 -F <log file> | grep -E --line-buffered '=== |Exit code|The time of this stage|error:'`. Step in when a session goes the wrong way, repeats itself, or misses something that you know. It reads your message after its current step:
+Be woken only by what matters, with the tool Monitor on that file: `tail -n +1 -F <log file> | grep -E --line-buffered '=== |Exit code|The time of this stage|error:'`. Step in when a session goes the wrong way, repeats itself, or misses something that you know. It reads your message after its current step. GitHub cuts a message after about 480 characters, so send a longer one in parts:
 
 ```sh
 gh api -X POST repos/FeodosiiShus/Flint/actions/workflows/agent-message.yml/dispatches -f ref=main \
@@ -50,20 +50,21 @@ gh api -X POST repos/FeodosiiShus/Flint/actions/workflows/agent-message.yml/disp
 
 `=== A message for the session` in the output says that it has arrived. The reviewer gets none: a message sent during the review reaches the fix after it, if there is one. If a run can't be saved, cancel it instead of letting it end: `gh api -X POST repos/FeodosiiShus/Flint/actions/runs/<run id>/cancel`.
 
-The run ends when its last issue does. A small task takes about 20 minutes with its checks. The limits are 25 minutes for writing, 10 for the review and 20 for a fix, so a task has to be small: give one behavior or one part of a feature to a run. What isn't finished when the time of a stage is over goes on to the next stage as it is.
+The run ends when its last issue does. A small task takes about 20 minutes with its checks, and 30 if it changes a crate that most others use, such as `util`, `path` or `language`: all of them are tested then. The limits are 25 minutes for writing, 10 for the review and 20 for a fix, so a task has to be small: give one behavior or one part of a feature to a run. What isn't finished when the time of a stage is over goes on to the next stage as it is.
 
 ## Check
 
-A green run has left a pull request with green checks, from `agent/<label>-<run id>`; the label of an issue is `issue-<n>`. Don't copy the change anywhere.
+A green run has left a draft pull request with green checks, from `agent/<label>-<run id>`; the label of an issue is `issue-<n>`. Don't copy the change anywhere.
 
 ```sh
 gh api 'repos/FeodosiiShus/Flint/pulls?head=FeodosiiShus:agent/<label>-<run id>' --jq '.[0].number'
 gh api repos/FeodosiiShus/Flint/pulls/<pr> -H 'Accept: application/vnd.github.diff'
 ```
 
-Read the diff: does it solve the task, does the test prove it without being weakened, does nothing get around a check, do the limits for code and the docs of `AGENTS.md` hold? Nobody reviewed the fixes that came after the review, and the review in the description is a claim, not proof. If it is right, turn on auto-merge and end your turn:
+Read the diff: does it solve the task, does the test prove it without being weakened, does nothing get around a check, do the limits for code and the docs of `AGENTS.md` hold? Nobody reviewed the fixes that came after the review, and the review in the description is a claim, not proof. If it is right, mark it ready, turn on auto-merge and end your turn. The job opens it as a draft because GitHub doesn't merge a pull request of a workflow until a person has started its checks. They skip what passed in the job:
 
 ```sh
+gh api -X POST repos/FeodosiiShus/Flint/pulls/<pr>/ccr/ready_for_review
 gh api -X PUT repos/FeodosiiShus/Flint/pulls/<pr>/ccr/auto_merge -f merge_method=merge
 ```
 
