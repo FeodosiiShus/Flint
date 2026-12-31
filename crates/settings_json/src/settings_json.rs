@@ -8,8 +8,6 @@
     expect(file_too_long, reason = "at most 2928 lines")
 )]
 use anyhow::Result;
-#[cfg(feature = "editing")]
-use serde::Serialize;
 use serde::de::DeserializeOwned;
 #[cfg(feature = "editing")]
 use serde_json::Value;
@@ -114,7 +112,6 @@ pub fn find_value_range_in_json_text<T: AsRef<str>>(
 /// * `replace_key` - When an exact key match according to `key_path` is found, replace the key with `replace_key` if `Some`.
 #[cfg(feature = "editing")]
 #[expect(clippy::too_many_lines, reason = "Has to be split")]
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn replace_value_in_json_text<T: AsRef<str>>(
     text: &str,
     key_path: &[T],
@@ -131,10 +128,15 @@ pub fn replace_value_in_json_text<T: AsRef<str>>(
     });
 
     let mut parser = tree_sitter::Parser::new();
-    parser
+    if parser
         .set_language(&tree_sitter_json::LANGUAGE.into())
-        .unwrap();
-    let syntax_tree = parser.parse(text, None).unwrap();
+        .is_err()
+    {
+        return (0..0, String::new());
+    }
+    let Some(syntax_tree) = parser.parse(text, None) else {
+        return (0..0, String::new());
+    };
 
     let mut cursor = tree_sitter::QueryCursor::new();
 
@@ -146,12 +148,16 @@ pub fn replace_value_in_json_text<T: AsRef<str>>(
 
     let mut matches = cursor.matches(&PAIR_QUERY, syntax_tree.root_node(), text.as_bytes());
     while let Some(mat) = matches.next() {
-        if mat.captures().len() != 2 {
+        let (Some(key_capture), Some(value_capture)) =
+            (mat.captures().get(0), mat.captures().get(1))
+        else {
             continue;
-        }
+        };
+        let key_node = key_capture.node;
+        let value_node = value_capture.node;
 
-        let key_range = mat.captures()[0].node.byte_range();
-        let value_range = mat.captures()[1].node.byte_range();
+        let key_range = key_node.byte_range();
+        let value_range = value_node.byte_range();
 
         // Don't enter sub objects until we find an exact
         // match for the current keypath
@@ -189,10 +195,10 @@ pub fn replace_value_in_json_text<T: AsRef<str>>(
             }
 
             if let Some(array_replacement) = handle_possible_array_value(
-                &mat.captures()[0].node,
-                &mat.captures()[1].node,
+                &key_node,
+                &value_node,
                 text,
-                &key_path[depth..],
+                key_path.get(depth..).unwrap_or(&[]),
                 new_value,
                 replace_key,
                 tab_size,
@@ -262,9 +268,15 @@ pub fn replace_value_in_json_text<T: AsRef<str>>(
     } else {
         if let Some(first_key_start) = first_key_start {
             // We have key paths, construct the sub objects
-            let new_key = serde_json::to_string(key_path[depth].as_ref()).unwrap();
+            let Some(new_key) = key_path
+                .get(depth)
+                .and_then(|key| serde_json::to_string(key.as_ref()).ok())
+            else {
+                return (0..0, String::new());
+            };
             // We don't have the key, construct the nested objects
-            let new_value = construct_json_value(&key_path[(depth + 1)..], new_value);
+            let new_value =
+                construct_json_value(key_path.get(depth + 1..).unwrap_or(&[]), new_value);
 
             let mut row = 0;
             let mut column = 0;
@@ -287,17 +299,18 @@ pub fn replace_value_in_json_text<T: AsRef<str>>(
                 let content = format!("{new_key}: {new_val},\n{space:width$}", width = column);
                 (first_key_start..first_key_start, content)
             } else {
-                let new_val = serde_json::to_string(&new_value).unwrap();
+                let new_val =
+                    serde_json::to_string(&new_value).unwrap_or_else(|_| "null".to_string());
                 let mut content = format!("{new_key}: {new_val},");
                 content.push(' ');
                 (first_key_start..first_key_start, content)
             }
         } else {
             // We don't have the key, construct the nested objects
-            let new_value = construct_json_value(&key_path[depth..], new_value);
+            let new_value = construct_json_value(key_path.get(depth..).unwrap_or(&[]), new_value);
             let indent_prefix_len = tab_size * depth;
             let new_val = to_pretty_json(&new_value, tab_size, indent_prefix_len);
-            let existing_text = &text[existing_value_range.clone()];
+            let existing_text = text.get(existing_value_range.clone()).unwrap_or("");
             let object_range = if depth == 0 {
                 find_value_range_in_json_text::<&str>(text, &[]).unwrap_or(0..text.len())
             } else {
@@ -305,16 +318,17 @@ pub fn replace_value_in_json_text<T: AsRef<str>>(
             };
             // There is no key in the object, so all that is inside its braces are comments.
             // Keep them, and everything around the object.
-            let mut replacement = match existing_text[object_range.clone()]
+            let object_text = existing_text.get(object_range.clone()).unwrap_or("");
+            let mut replacement = match object_text
                 .strip_prefix('{')
                 .and_then(|object| object.strip_suffix('}'))
                 .zip(new_val.strip_prefix('{'))
             {
                 Some((comments, new_members)) => format!(
                     "{}{{{}{new_members}{}",
-                    &existing_text[..object_range.start],
+                    existing_text.get(..object_range.start).unwrap_or(""),
                     comments.trim_end(),
-                    &existing_text[object_range.end..],
+                    existing_text.get(object_range.end..).unwrap_or(""),
                 ),
                 None => new_val,
             };
@@ -328,13 +342,11 @@ pub fn replace_value_in_json_text<T: AsRef<str>>(
 }
 
 #[cfg(feature = "editing")]
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn construct_json_value(
     key_path: &[impl AsRef<str>],
     new_value: Option<&serde_json::Value>,
 ) -> serde_json::Value {
-    let mut new_value =
-        serde_json::to_value(new_value.unwrap_or(&serde_json::Value::Null)).unwrap();
+    let mut new_value = new_value.cloned().unwrap_or(Value::Null);
     for key in key_path.iter().rev() {
         if parse_index_key(key.as_ref()).is_some() {
             new_value = serde_json::json!([new_value]);
@@ -364,19 +376,20 @@ fn handle_possible_array_value(
         return None;
     }
     let key_path = remaining_key_path;
-    let index = parse_index_key(key_path[0].as_ref())?;
+    let first_key = key_path.first()?;
+    let index = parse_index_key(first_key.as_ref())?;
 
     let value_is_array = value_node.kind() == TS_ARRAY_KIND;
 
     let array_str = if value_is_array {
-        &text[value_node.byte_range()]
+        text.get(value_node.byte_range()).unwrap_or("")
     } else {
         ""
     };
 
     let (mut replace_range, mut replace_value) = replace_top_level_array_value_in_json_text(
         array_str,
-        &key_path[1..],
+        key_path.get(1..).unwrap_or(&[]),
         new_value,
         replace_key,
         index,
@@ -426,7 +439,6 @@ const TS_ARRAY_KIND: &str = "array";
 const TS_COMMENT_KIND: &str = "comment";
 
 #[cfg(feature = "editing")]
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn replace_top_level_array_value_in_json_text(
     text: &str,
     key_path: &[impl AsRef<str>],
@@ -436,11 +448,15 @@ pub fn replace_top_level_array_value_in_json_text(
     tab_size: usize,
 ) -> (Range<usize>, String) {
     let mut parser = tree_sitter::Parser::new();
-    parser
+    if parser
         .set_language(&tree_sitter_json::LANGUAGE.into())
-        .unwrap();
-
-    let syntax_tree = parser.parse(text, None).unwrap();
+        .is_err()
+    {
+        return (0..0, String::new());
+    }
+    let Some(syntax_tree) = parser.parse(text, None) else {
+        return (0..0, String::new());
+    };
 
     let mut cursor = syntax_tree.walk();
 
@@ -487,7 +503,7 @@ pub fn replace_top_level_array_value_in_json_text(
     let indent_width = range.start_point.column;
     let offset = range.start_byte;
     let text_range = range.start_byte..range.end_byte;
-    let value_str = &text[text_range.clone()];
+    let value_str = text.get(text_range.clone()).unwrap_or("");
     let needs_indent = range.start_point.row > 0;
 
     if new_value.is_none() && key_path.is_empty() {
@@ -503,9 +519,12 @@ pub fn replace_top_level_array_value_in_json_text(
             }
             if let Some(rest) = text.get(remove_range.end..) {
                 let ws_len = rest.bytes().take_while(|b| b.is_ascii_whitespace()).count();
-                if rest[ws_len..].starts_with(']') {
-                    if rest[..ws_len].contains('\n') {
-                        let trimmed = text[..remove_range.start].trim_end_matches([' ', '\t']);
+                if rest.get(ws_len..).unwrap_or("").starts_with(']') {
+                    if rest.get(..ws_len).unwrap_or("").contains('\n') {
+                        let trimmed = text
+                            .get(..remove_range.start)
+                            .unwrap_or("")
+                            .trim_end_matches([' ', '\t']);
                         if let Some(before_newline) = trimmed.strip_suffix('\n') {
                             remove_range.start = before_newline
                                 .strip_suffix('\r')
@@ -534,18 +553,24 @@ pub fn replace_top_level_array_value_in_json_text(
                 let comma_range = cursor.node().byte_range();
                 // Comments between the comma and the removed element stay, as they may
                 // describe the element before it.
-                let comments = text[comma_range.end..remove_range.start].trim_end();
+                let comments = text
+                    .get(comma_range.end..remove_range.start)
+                    .unwrap_or("")
+                    .trim_end();
                 remove_range.start = comma_range.start;
                 if !comments.is_empty() {
                     // The next element still needs the comma that the comments follow.
                     let comma = if is_last { "" } else { "," };
                     replacement = format!("{comma}{comments}");
                     // A comma or bracket left on a line comment's line would become part of it.
-                    let rest = &text[remove_range.end..];
+                    let rest = text.get(remove_range.end..).unwrap_or("");
                     if rest.trim_start().starts_with(',') {
                         remove_range.end += rest.len() - rest.trim_start().len() + 1;
                     }
-                    let rest = text[remove_range.end..].trim_start_matches([' ', '\t']);
+                    let rest = text
+                        .get(remove_range.end..)
+                        .unwrap_or("")
+                        .trim_start_matches([' ', '\t']);
                     if !rest.starts_with(['\n', '\r']) {
                         replacement.push('\n');
                     }
@@ -588,254 +613,11 @@ pub fn replace_top_level_array_value_in_json_text(
 }
 
 #[cfg(feature = "editing")]
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
-pub fn append_top_level_array_value_in_json_text(
-    text: &str,
-    new_value: &Value,
-    tab_size: usize,
-) -> (Range<usize>, String) {
-    let mut parser = tree_sitter::Parser::new();
-    parser
-        .set_language(&tree_sitter_json::LANGUAGE.into())
-        .unwrap();
-    let syntax_tree = parser.parse(text, None).unwrap();
-
-    let mut cursor = syntax_tree.walk();
-
-    if cursor.node().kind() == TS_DOCUMENT_KIND {
-        cursor.goto_first_child();
-    }
-
-    while cursor.node().kind() != TS_ARRAY_KIND {
-        if !cursor.goto_next_sibling() {
-            let json_value = serde_json::json!([new_value]);
-            return (0..text.len(), to_pretty_json(&json_value, tab_size, 0));
-        }
-    }
-
-    let went_to_last_child = cursor.goto_last_child();
-    debug_assert!(
-        went_to_last_child && cursor.node().kind() == "]",
-        "Malformed JSON syntax tree, expected `]` at end of array"
-    );
-    let close_bracket_start = cursor.node().start_byte();
-    while cursor.goto_previous_sibling()
-        && (cursor.node().is_extra() || cursor.node().is_missing())
-        && !cursor.node().is_error()
-    {}
-
-    let mut comma_range = None;
-    let mut prev_item_range = None;
-
-    if cursor.node().kind() == "," || is_error_of_kind(&mut cursor, ",") {
-        comma_range = Some(cursor.node().byte_range());
-        while cursor.goto_previous_sibling()
-            && (cursor.node().is_extra() || cursor.node().is_missing())
-        {}
-
-        debug_assert_ne!(cursor.node().kind(), "[");
-        prev_item_range = Some(cursor.node().range());
-    } else {
-        while (cursor.node().is_extra() || cursor.node().is_missing())
-            && cursor.goto_previous_sibling()
-        {}
-        if cursor.node().kind() != "[" {
-            prev_item_range = Some(cursor.node().range());
-        }
-    }
-
-    let (mut replace_range, mut replace_value) =
-        replace_value_in_json_text::<&str>("", &[], tab_size, Some(new_value), None);
-
-    replace_range.start = close_bracket_start;
-    replace_range.end = close_bracket_start;
-
-    let space = ' ';
-    if let Some(prev_item_range) = prev_item_range {
-        let needs_newline = prev_item_range.start_point.row > 0;
-        let indent_width = text[..prev_item_range.start_byte].rfind('\n').map_or(
-            prev_item_range.start_point.column,
-            |idx| {
-                prev_item_range.start_point.column
-                    - text[idx + 1..prev_item_range.start_byte].trim_start().len()
-            },
-        );
-
-        let prev_item_end = comma_range
-            .as_ref()
-            .map_or(prev_item_range.end_byte, |range| range.end);
-        if text[prev_item_end..replace_range.start].trim().is_empty() {
-            replace_range.start = prev_item_end;
-        }
-
-        if needs_newline {
-            let increased_indent = format!("\n{space:width$}", width = indent_width);
-            replace_value = replace_value.replace('\n', &increased_indent);
-            replace_value.push('\n');
-            replace_value.insert_str(0, &format!("\n{space:width$}", width = indent_width));
-        } else {
-            while let Some(idx) = replace_value.find("\n ") {
-                replace_value.remove(idx + 1);
-            }
-            while let Some(idx) = replace_value.find('\n') {
-                replace_value.replace_range(idx..idx + 1, " ");
-            }
-            replace_value.insert(0, ' ');
-        }
-
-        if comma_range.is_none() {
-            replace_value.insert(0, ',');
-        }
-    } else if replace_value.contains('\n') || text.contains('\n') {
-        if let Some(prev_newline) = text[..replace_range.start].rfind('\n')
-            && text[prev_newline..replace_range.start].trim().is_empty()
-        {
-            replace_range.start = prev_newline;
-        }
-        let indent = format!("\n{space:width$}", width = tab_size);
-        replace_value = replace_value.replace('\n', &indent);
-        replace_value.insert_str(0, &indent);
-        replace_value.push('\n');
-    }
-    return (replace_range, replace_value);
-}
-
+mod indent;
 #[cfg(feature = "editing")]
-fn is_error_of_kind(cursor: &mut tree_sitter::TreeCursor<'_>, kind: &str) -> bool {
-    if cursor.node().kind() != "ERROR" {
-        return false;
-    }
-
-    let descendant_index = cursor.descendant_index();
-    let res = cursor.goto_first_child() && cursor.node().kind() == kind;
-    cursor.goto_descendant(descendant_index);
-    res
-}
-
-/// Infers the indentation size used in JSON text by analyzing the tree structure.
-/// Returns the detected indent size, or a default of 2 if no indentation is found.
-#[cfg(feature = "editing")]
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
-pub fn infer_json_indent_size(text: &str) -> usize {
-    const MAX_INDENT_SIZE: usize = 64;
-
-    let mut parser = tree_sitter::Parser::new();
-    parser
-        .set_language(&tree_sitter_json::LANGUAGE.into())
-        .unwrap();
-
-    let Some(syntax_tree) = parser.parse(text, None) else {
-        return 4;
-    };
-
-    let mut cursor = syntax_tree.walk();
-    let mut indent_counts = [0u32; MAX_INDENT_SIZE];
-
-    // Traverse the tree to find indentation patterns
-    fn visit_node(
-        cursor: &mut tree_sitter::TreeCursor,
-        indent_counts: &mut [u32; MAX_INDENT_SIZE],
-        depth: usize,
-    ) {
-        if depth >= 3 {
-            return;
-        }
-        let node = cursor.node();
-        let node_kind = node.kind();
-
-        // For objects and arrays, check the indentation of their first content child
-        if matches!(node_kind, "object" | "array") {
-            let container_column = node.start_position().column;
-            let container_row = node.start_position().row;
-
-            if cursor.goto_first_child() {
-                // Skip the opening bracket
-                loop {
-                    let child = cursor.node();
-                    let child_kind = child.kind();
-
-                    // Look for the first actual content (pair for objects, value for arrays)
-                    if (node_kind == "object" && child_kind == "pair")
-                        || (node_kind == "array"
-                            && !matches!(child_kind, "[" | "]" | "," | "comment"))
-                    {
-                        let child_column = child.start_position().column;
-                        let child_row = child.start_position().row;
-
-                        // Only count if the child is on a different line
-                        if child_row > container_row && child_column > container_column {
-                            let indent = child_column - container_column;
-                            if indent > 0 && indent < MAX_INDENT_SIZE {
-                                indent_counts[indent] += 1;
-                            }
-                        }
-                        break;
-                    }
-
-                    if !cursor.goto_next_sibling() {
-                        break;
-                    }
-                }
-                cursor.goto_parent();
-            }
-        }
-
-        // Recurse to children
-        if cursor.goto_first_child() {
-            loop {
-                visit_node(cursor, indent_counts, depth + 1);
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
-            cursor.goto_parent();
-        }
-    }
-
-    visit_node(&mut cursor, &mut indent_counts, 0);
-
-    // Find the indent size with the highest count
-    let mut max_count = 0;
-    let mut max_indent = 4;
-
-    for (indent, &count) in indent_counts.iter().enumerate() {
-        if count > max_count {
-            max_count = count;
-            max_indent = indent;
-        }
-    }
-
-    if max_count == 0 { 2 } else { max_indent }
-}
-
-#[cfg(feature = "editing")]
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
-pub fn to_pretty_json(
-    value: &impl Serialize,
-    indent_size: usize,
-    indent_prefix_len: usize,
-) -> String {
-    let mut output = Vec::new();
-    let indent = " ".repeat(indent_size);
-    let mut ser = serde_json::Serializer::with_formatter(
-        &mut output,
-        serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes()),
-    );
-
-    value.serialize(&mut ser).unwrap();
-    let text = String::from_utf8(output).unwrap();
-
-    let mut adjusted_text = String::new();
-    for (i, line) in text.split('\n').enumerate() {
-        if i > 0 {
-            adjusted_text.extend(std::iter::repeat(' ').take(indent_prefix_len));
-        }
-        adjusted_text.push_str(line);
-        adjusted_text.push('\n');
-    }
-    adjusted_text.pop();
-    adjusted_text
-}
+pub use indent::{
+    append_top_level_array_value_in_json_text, infer_json_indent_size, to_pretty_json,
+};
 
 pub fn parse_json_with_comments<T: DeserializeOwned>(content: &str) -> Result<T> {
     let mut deserializer = serde_json_lenient::Deserializer::from_str(content);
