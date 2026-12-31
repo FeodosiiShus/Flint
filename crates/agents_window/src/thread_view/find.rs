@@ -248,6 +248,7 @@ impl FindBar {
         this
     }
 
+    #[cfg(test)]
     pub(super) fn query_text(&self, cx: &App) -> String {
         self.query.read(cx).text(cx)
     }
