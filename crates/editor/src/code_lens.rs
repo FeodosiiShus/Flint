@@ -2,33 +2,28 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 3467 lines")
 )]
-use std::{
-    iter,
-    ops::{Range, RangeInclusive},
-    sync::Arc,
-    time::Duration,
-};
+use std::{iter, ops::Range, sync::Arc, time::Duration};
 
-use ::git::status::{FileStatus, StatusCode, TrackedStatus};
-use buffer_diff::BufferDiffSnapshot;
 use collections::HashMap;
-use futures::{StreamExt as _, future::join_all, stream::FuturesUnordered};
-use gpui::{Entity, Focusable as _, Font, Hsla, MouseButton, Task, TaskExt, WeakEntity, svg};
+use futures::{FutureExt as _, StreamExt as _, future::join_all, stream::FuturesUnordered};
+use gpui::{Entity, Focusable as _, Font, Hsla, MouseButton, Task, TaskExt, WeakEntity};
 use itertools::Itertools;
 use language::{BufferId, BufferSnapshot, ClientCommand, Node, point_from_lsp};
-use multi_buffer::{
-    Anchor, MultiBuffer, MultiBufferRow, MultiBufferSnapshot, RowInfo, ToPoint as _,
+use multi_buffer::{Anchor, MultiBufferRow, MultiBufferSnapshot, ToPoint as _};
+use project::{
+    CodeAction, LspAction,
+    lsp_store::code_lens::{CodeLensActionId, CodeLensActions},
 };
-use project::{CodeAction, LspAction, Project, lsp_store::code_lens::CodeLensActions};
 use serde::Deserialize;
 use settings::Settings as _;
-use text::{Bias, Point, ToOffset as _};
+use text::{Bias, ToOffset as _};
 use theme_settings::ThemeSettings;
 use ui::prelude::*;
 
 use crate::{
-    DisplayPoint, DisplayRow, Editor, GitBlame, LSP_REQUEST_DEBOUNCE_TIMEOUT,
+    DisplayPoint, DisplayRow, Editor, LSP_REQUEST_DEBOUNCE_TIMEOUT,
     actions::ToggleCodeLens,
+    code_author::{CodeAuthorContext, CodeAuthorLabel, CodeAuthorsCache, render_code_author},
     display_map::{DisplaySnapshot, ToDisplayPoint as _},
     hover_links::{HoverLink, ShowUsagesOfLocations, UsageLocations, UsageLocationsKind},
 };
@@ -37,9 +32,6 @@ pub(crate) const CODE_VISION_GAP: Pixels = px(20.);
 /// Resolving a usages lens is a find-all-references in the server, so after edits the lenses
 /// are resolved again only once typing pauses for IntelliJ's default autoreparse delay.
 pub(crate) const CODE_LENS_RESOLVE_DEBOUNCE: Duration = Duration::from_millis(300);
-const CODE_AUTHOR_ICON_GAP: Pixels = px(4.);
-const CODE_AUTHOR_GROUP: &str = "code-vision-author";
-const NEW_CODE_TEXT: &str = "new *";
 const IMPLEMENTATIONS_TITLE_MARKER: &[u8] = b"implementation";
 const REFERENCES_TITLE_MARKER: &[u8] = b"reference";
 const MEMBER_DECLARATIONS_WITHOUT_CODE_VISION: [&str; 4] = [
@@ -126,43 +118,10 @@ struct CodeVisionEntry {
 
 #[derive(Clone, Debug)]
 pub(crate) struct CodeVisionLine {
-    position: Anchor,
-    entries: Arc<[CodeVisionEntry]>,
-    declaration: Option<Range<text::Anchor>>,
-    authors: Option<CodeAuthorsCache>,
-}
-
-#[derive(Clone, Debug)]
-struct CodeAuthorsCache {
-    blame_epoch: usize,
-    rows: RangeInclusive<u32>,
-    authors: Option<CodeAuthors>,
-    label: Option<CachedCodeAuthorLabel>,
-}
-
-#[derive(Clone, Debug)]
-struct CachedCodeAuthorLabel {
-    modified: bool,
-    label: CodeAuthorLabel,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct CodeAuthors {
-    main_author: Option<SharedString>,
-    other_authors: usize,
-    has_uncommitted_rows: bool,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct DeclarationRow<'a> {
-    blank: bool,
-    author: Option<&'a str>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct CodeAuthorLabel {
-    text: SharedString,
-    show_icon: bool,
+    pub(crate) position: Anchor,
+    pub(crate) entries: Arc<[CodeVisionEntry]>,
+    pub(crate) declaration: Option<Range<text::Anchor>>,
+    pub(crate) authors: Option<CodeAuthorsCache>,
 }
 
 pub(crate) struct VisibleCodeVisionLine {
@@ -180,19 +139,12 @@ impl VisibleCodeVisionLine {
     }
 }
 
-struct CodeAuthorContext {
-    blame: Entity<GitBlame>,
-    project: Entity<Project>,
-    multi_buffer: Entity<MultiBuffer>,
-    blame_epoch: usize,
-}
-
 pub(crate) struct CodeVisionStyle {
-    font: Font,
-    font_size: Pixels,
-    line_height: Pixels,
-    text_color: Hsla,
-    hover_color: Hsla,
+    pub(crate) font: Font,
+    pub(crate) font_size: Pixels,
+    pub(crate) line_height: Pixels,
+    pub(crate) text_color: Hsla,
+    pub(crate) hover_color: Hsla,
 }
 
 impl CodeVisionStyle {
@@ -226,223 +178,6 @@ impl Default for CodeLensState {
             blame_epoch: 0,
         }
     }
-}
-
-impl CodeAuthorContext {
-    fn new(
-        blame: Entity<GitBlame>,
-        project: Entity<Project>,
-        multi_buffer: Entity<MultiBuffer>,
-        blame_epoch: usize,
-    ) -> Self {
-        Self {
-            blame,
-            project,
-            multi_buffer,
-            blame_epoch,
-        }
-    }
-
-    fn label(
-        &self,
-        line: &mut CodeVisionLine,
-        buffer: &BufferSnapshot,
-        multi_buffer_snapshot: &MultiBufferSnapshot,
-        cx: &mut App,
-    ) -> Option<CodeAuthorLabel> {
-        let rows = declaration_rows(buffer, line.declaration.as_ref()?);
-        let cache_is_current = line
-            .authors
-            .as_ref()
-            .is_some_and(|cache| cache.blame_epoch == self.blame_epoch && cache.rows == rows);
-        if !cache_is_current {
-            line.authors = Some(CodeAuthorsCache {
-                blame_epoch: self.blame_epoch,
-                rows: rows.clone(),
-                authors: self.authors(buffer, rows.clone(), cx),
-                label: None,
-            });
-        }
-        let cache = line.authors.as_mut()?;
-        let authors = cache.authors.as_ref()?;
-        let modified = authors.main_author.is_some()
-            && self.is_modified(buffer, multi_buffer_snapshot, &rows, authors, cx);
-        if cache
-            .label
-            .as_ref()
-            .is_none_or(|cached| cached.modified != modified)
-        {
-            cache.label = Some(CachedCodeAuthorLabel {
-                modified,
-                label: code_author_label(authors, modified),
-            });
-        }
-        cache.label.as_ref().map(|cached| cached.label.clone())
-    }
-
-    fn authors(
-        &self,
-        buffer: &BufferSnapshot,
-        rows: RangeInclusive<u32>,
-        cx: &mut App,
-    ) -> Option<CodeAuthors> {
-        let buffer_id = buffer.remote_id();
-        let project = self.project.read(cx);
-        let ignored = buffer.file().is_some_and(|file| {
-            project
-                .worktree_for_id(file.worktree_id(cx), cx)
-                .is_some_and(|worktree| worktree.read(cx).is_path_ignored(file.path()))
-        });
-        if ignored {
-            return None;
-        }
-        let git_store = project.git_store().read(cx);
-        git_store.repository_and_path_for_buffer_id(buffer_id, cx)?;
-        match git_store.status_for_buffer_id(buffer_id, cx) {
-            Some(FileStatus::Untracked | FileStatus::Ignored) => return None,
-            Some(FileStatus::Tracked(TrackedStatus {
-                index_status: StatusCode::Added,
-                ..
-            })) => return Some(CodeAuthors::default()),
-            _ => {}
-        }
-        if !self.blame.read(cx).has_generated_entries() {
-            return None;
-        }
-
-        let row_infos = rows
-            .clone()
-            .map(|row| RowInfo {
-                buffer_id: Some(buffer_id),
-                buffer_row: Some(row),
-                ..RowInfo::default()
-            })
-            .collect::<Vec<_>>();
-        let row_authors = self.blame.update(cx, |blame, cx| {
-            blame
-                .blame_for_rows(&row_infos, cx)
-                .map(|entry| entry.map(|(_, entry)| entry.author.unwrap_or_default()))
-                .collect::<Vec<_>>()
-        });
-        Some(code_authors(rows.zip(&row_authors).map(|(row, author)| {
-            DeclarationRow {
-                blank: buffer.is_line_blank(row),
-                author: author.as_deref(),
-            }
-        })))
-    }
-
-    fn is_modified(
-        &self,
-        buffer: &BufferSnapshot,
-        multi_buffer_snapshot: &MultiBufferSnapshot,
-        rows: &RangeInclusive<u32>,
-        authors: &CodeAuthors,
-        cx: &App,
-    ) -> bool {
-        match self.uncommitted_diff(buffer.remote_id(), multi_buffer_snapshot, cx) {
-            Some(diff) => has_uncommitted_changes(diff, buffer, rows),
-            None => authors.has_uncommitted_rows,
-        }
-    }
-
-    fn uncommitted_diff<'snapshot>(
-        &self,
-        buffer_id: BufferId,
-        multi_buffer_snapshot: &'snapshot MultiBufferSnapshot,
-        cx: &App,
-    ) -> Option<&'snapshot BufferDiffSnapshot> {
-        let displayed_diff = self.multi_buffer.read(cx).diff_for(buffer_id)?;
-        let uncommitted_diff = self
-            .project
-            .read(cx)
-            .git_store()
-            .read(cx)
-            .get_uncommitted_diff(buffer_id, cx)?;
-        if displayed_diff != uncommitted_diff {
-            return None;
-        }
-        multi_buffer_snapshot.diff_for_buffer_id(buffer_id)
-    }
-}
-
-fn declaration_rows(
-    buffer: &BufferSnapshot,
-    declaration: &Range<text::Anchor>,
-) -> RangeInclusive<u32> {
-    let start_row = buffer.summary_for_anchor::<Point>(&declaration.start).row;
-    let end_row = buffer.summary_for_anchor::<Point>(&declaration.end).row;
-    start_row..=end_row.max(start_row)
-}
-
-fn code_authors<'a>(rows: impl IntoIterator<Item = DeclarationRow<'a>>) -> CodeAuthors {
-    let mut rows_by_author = HashMap::<&str, usize>::default();
-    let mut has_uncommitted_rows = false;
-    for row in rows {
-        if row.blank {
-            continue;
-        }
-        match row.author {
-            None => has_uncommitted_rows = true,
-            Some("") => {}
-            Some(author) => *rows_by_author.entry(author).or_default() += 1,
-        }
-    }
-    let main_author = rows_by_author
-        .iter()
-        .max_by(|(author, author_rows), (other_author, other_author_rows)| {
-            author_rows
-                .cmp(other_author_rows)
-                .then_with(|| other_author.cmp(author))
-        })
-        .map(|(author, _)| SharedString::from(author.to_string()));
-    CodeAuthors {
-        main_author,
-        other_authors: rows_by_author.len().saturating_sub(1),
-        has_uncommitted_rows,
-    }
-}
-
-fn code_author_label(authors: &CodeAuthors, modified: bool) -> CodeAuthorLabel {
-    let Some(main_author) = authors.main_author.as_ref() else {
-        return CodeAuthorLabel {
-            text: SharedString::new_static(NEW_CODE_TEXT),
-            show_icon: false,
-        };
-    };
-    let text = match (authors.other_authors, modified) {
-        (0, false) => main_author.clone(),
-        (0, true) => format!("{main_author} *").into(),
-        (other_authors, false) => format!("{main_author} +{other_authors}").into(),
-        (other_authors, true) => format!("{main_author} +{other_authors} *").into(),
-    };
-    CodeAuthorLabel {
-        text,
-        show_icon: true,
-    }
-}
-
-fn has_uncommitted_changes(
-    diff: &BufferDiffSnapshot,
-    buffer: &BufferSnapshot,
-    rows: &RangeInclusive<u32>,
-) -> bool {
-    let start = buffer.anchor_before(Point::new(*rows.start(), 0));
-    let end = buffer.anchor_after(Point::new(*rows.end(), buffer.line_len(*rows.end())));
-    diff.raw_hunks_intersecting_range(start..end, buffer)
-        .any(|hunk| hunk_changes_rows(&hunk.range, rows))
-}
-
-fn hunk_changes_rows(hunk: &Range<Point>, rows: &RangeInclusive<u32>) -> bool {
-    if hunk.start == hunk.end {
-        return *rows.start() < hunk.start.row && hunk.start.row <= *rows.end();
-    }
-    let end_row = if hunk.end.column == 0 {
-        hunk.end.row
-    } else {
-        hunk.end.row.saturating_add(1)
-    };
-    hunk.start.row <= *rows.end() && *rows.start() < end_row
 }
 
 pub(super) fn try_handle_client_command(
@@ -643,17 +378,38 @@ fn is_declaration_lens(action: &CodeAction) -> bool {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times a lens's syntax node has been looked up.
+    pub(crate) static LENS_SYNTAX_LOOKUPS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+    /// How many times all lenses of a buffer have been (re-)applied.
+    pub(crate) static LENS_APPLIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn lens_syntax_node<'a>(buffer: &'a BufferSnapshot, action: &CodeAction) -> Option<Node<'a>> {
+    #[cfg(test)]
+    LENS_SYNTAX_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
     let offset = action.range.start.to_offset(buffer);
     buffer
         .syntax_layer_at(offset)
         .and_then(|layer| layer.node().named_descendant_for_byte_range(offset, offset))
 }
 
-fn is_member_without_code_vision(buffer: &BufferSnapshot, action: &CodeAction) -> bool {
-    let Some(node) = lens_syntax_node(buffer, action) else {
-        return false;
-    };
+/// The syntax node at a lens's offset, looked up once per distinct offset and
+/// reused for the member filter and the declaration range of that lens.
+fn syntax_node_for_offset<'a>(
+    buffer: &'a BufferSnapshot,
+    action: &CodeAction,
+    nodes: &mut HashMap<usize, Option<Node<'a>>>,
+) -> Option<Node<'a>> {
+    let offset = action.range.start.to_offset(buffer);
+    *nodes
+        .entry(offset)
+        .or_insert_with(|| lens_syntax_node(buffer, action))
+}
+
+fn is_member_without_code_vision(node: Node<'_>) -> bool {
     let declares_member_without_code_vision =
         |kind: &str| MEMBER_DECLARATIONS_WITHOUT_CODE_VISION.contains(&kind);
     declares_member_without_code_vision(node.kind())
@@ -662,18 +418,21 @@ fn is_member_without_code_vision(buffer: &BufferSnapshot, action: &CodeAction) -
         })
 }
 
-fn declaration_range(buffer: &BufferSnapshot, action: &CodeAction) -> Range<text::Anchor> {
-    lens_syntax_node(buffer, action)
-        .and_then(|node| {
-            iter::successors(Some(node), |node| node.parent())
-                .find(|node| DECLARATIONS_WITH_CODE_AUTHOR.contains(&node.kind()))
-        })
-        .map(|declaration| {
-            let start = buffer.clip_offset(declaration.start_byte(), Bias::Left);
-            let end = buffer.clip_offset(declaration.end_byte(), Bias::Left);
-            buffer.anchor_after(start)..buffer.anchor_before(end)
-        })
-        .unwrap_or_else(|| action.range.clone())
+fn declaration_range(
+    buffer: &BufferSnapshot,
+    action: &CodeAction,
+    node: Option<Node<'_>>,
+) -> Range<text::Anchor> {
+    node.and_then(|node| {
+        iter::successors(Some(node), |node| node.parent())
+            .find(|node| DECLARATIONS_WITH_CODE_AUTHOR.contains(&node.kind()))
+    })
+    .map(|declaration| {
+        let start = buffer.clip_offset(declaration.start_byte(), Bias::Left);
+        let end = buffer.clip_offset(declaration.end_byte(), Bias::Left);
+        buffer.anchor_after(start)..buffer.anchor_before(end)
+    })
+    .unwrap_or_else(|| action.range.clone())
 }
 
 fn lens_rows<'a>(
@@ -736,43 +495,6 @@ pub(crate) fn render_code_vision_line(
                 .map(|author| render_code_author(author, display_row, style, editor)),
         )
         .into_any_element()
-}
-
-fn render_code_author(
-    author: &CodeAuthorLabel,
-    display_row: DisplayRow,
-    style: &CodeVisionStyle,
-    editor: &WeakEntity<Editor>,
-) -> impl IntoElement {
-    let hover_color = style.hover_color;
-    let editor = editor.clone();
-    h_flex()
-        .id("code-author")
-        .debug_selector(move || format!("code_vision_author_{}", display_row.0))
-        .group(CODE_AUTHOR_GROUP)
-        .gap(CODE_AUTHOR_ICON_GAP)
-        .cursor_pointer()
-        .hover(move |hovered| hovered.text_color(hover_color).underline())
-        .on_click(move |_, window, cx| {
-            let Some(editor) = editor.upgrade() else {
-                return;
-            };
-            let focus_handle = editor.read(cx).focus_handle(cx);
-            window.defer(cx, move |window, cx| {
-                focus_handle.dispatch_action(&::git::Blame, window, cx);
-            });
-        })
-        .when(author.show_icon, |entry| {
-            entry.child(
-                svg()
-                    .path(IconName::VcsAuthor.path())
-                    .flex_none()
-                    .size(style.font_size)
-                    .text_color(style.text_color)
-                    .group_hover(CODE_AUTHOR_GROUP, move |icon| icon.text_color(hover_color)),
-            )
-        })
-        .child(author.text.clone())
 }
 
 impl Editor {
@@ -886,8 +608,18 @@ impl Editor {
         snapshot: &MultiBufferSnapshot,
         cx: &mut Context<Self>,
     ) {
-        if let Some(buffer_snapshot) = snapshot.buffer_for_id(buffer_id) {
-            actions.retain(|_, action| !is_member_without_code_vision(buffer_snapshot, action));
+        #[cfg(test)]
+        LENS_APPLIES.with(|applies| applies.set(applies.get() + 1));
+        // One syntax lookup per row, shared by the member filter and the
+        // declaration range: a file can hold tens of thousands of lenses, and
+        // syntax_layer_at over its layers is the expensive part.
+        let buffer_snapshot = snapshot.buffer_for_id(buffer_id);
+        let mut syntax_nodes: HashMap<usize, Option<Node<'_>>> = HashMap::default();
+        if let Some(buffer_snapshot) = buffer_snapshot {
+            actions.retain(|_, action| {
+                let node = syntax_node_for_offset(buffer_snapshot, action, &mut syntax_nodes);
+                !node.is_some_and(|node| is_member_without_code_vision(node))
+            });
         }
 
         let code_lens = self.code_lens.get_or_insert_with(CodeLensState::default);
@@ -899,7 +631,6 @@ impl Editor {
             .map(|line| (MultiBufferRow(line.position.to_point(snapshot).row), line))
             .collect::<HashMap<_, _>>();
 
-        let buffer_snapshot = snapshot.buffer_for_id(buffer_id);
         let mut lines = Vec::new();
         for (row, position, row_actions) in lens_rows(&actions, snapshot) {
             let mut previous_line = previous_lines_by_row.remove(&row);
@@ -913,7 +644,10 @@ impl Editor {
                 .iter()
                 .find(|action| is_declaration_lens(action))
                 .zip(buffer_snapshot)
-                .map(|(action, buffer)| declaration_range(buffer, action));
+                .map(|(action, buffer)| {
+                    let node = syntax_node_for_offset(buffer, action, &mut syntax_nodes);
+                    declaration_range(buffer, action, node)
+                });
             let mut entries = row_actions
                 .into_iter()
                 .filter_map(code_vision_entry)
@@ -1134,6 +868,93 @@ impl Editor {
             return;
         };
 
+        let (lenses_to_resolve, edited_since_last_resolve) = self.visible_lenses_to_resolve(cx);
+        if lenses_to_resolve.is_empty() {
+            return;
+        }
+
+        let lsp_store = project.read(cx).lsp_store().downgrade();
+        let code_lens = self.code_lens.get_or_insert_with(CodeLensState::default);
+        code_lens.resolve_task = cx.spawn(async move |editor, cx| {
+            if edited_since_last_resolve {
+                cx.background_executor()
+                    .timer(CODE_LENS_RESOLVE_DEBOUNCE)
+                    .await;
+            }
+            let Ok(pending_resolves) = editor.update(cx, |editor, cx| {
+                let mut pending_resolves = Vec::with_capacity(lenses_to_resolve.len());
+                for (buffer, server_id, lens_id) in lenses_to_resolve {
+                    let buffer_id = buffer.read(cx).remote_id();
+                    let requested_version = buffer.read(cx).version();
+                    let Ok(resolve_task) = lsp_store.update(cx, |lsp_store, cx| {
+                        lsp_store.resolve_code_lens(&buffer, server_id, lens_id, cx)
+                    }) else {
+                        continue;
+                    };
+                    if let Some(code_lens) = editor.code_lens.as_mut() {
+                        code_lens
+                            .resolved_versions
+                            .insert(buffer_id, requested_version.clone());
+                    }
+                    pending_resolves.push((buffer_id, requested_version, resolve_task));
+                }
+                pending_resolves
+            }) else {
+                return;
+            };
+            let mut resolves_in_progress = pending_resolves
+                .into_iter()
+                .map(|(buffer_id, requested_version, task)| async move {
+                    (buffer_id, requested_version, task.await)
+                })
+                .collect::<FuturesUnordered<_>>();
+            // Apply each batch of already-finished resolves once per buffer:
+            // applying after every single result re-does the syntax lookups
+            // for all lenses of the buffer, which files with tens of
+            // thousands of lenses cannot afford on the foreground thread.
+            let mut batch: Vec<(BufferId, CodeLensActionId, clock::Global, CodeAction)> =
+                Vec::new();
+            while let Some((buffer_id, requested_version, resolve_result)) =
+                resolves_in_progress.next().await
+            {
+                if let Some((resolved_id, resolved)) = resolve_result {
+                    batch.push((buffer_id, resolved_id, requested_version, resolved));
+                }
+                // Drain everything that has finished in the meantime (the
+                // await above woke us for at least one), so a buffer whose
+                // lenses all resolved together is applied once, not per lens.
+                while let Some(Some((
+                    buffer_id,
+                    requested_version,
+                    Some((resolved_id, resolved)),
+                ))) = resolves_in_progress.next().now_or_never()
+                {
+                    batch.push((buffer_id, resolved_id, requested_version, resolved));
+                }
+                if batch.is_empty() {
+                    continue;
+                }
+                let drained = std::mem::take(&mut batch);
+                editor
+                    .update(cx, |editor, cx| {
+                        editor.apply_resolved_code_lenses(drained, cx)
+                    })
+                    .ok();
+            }
+        });
+    }
+
+    fn visible_lenses_to_resolve(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> (
+        Vec<(
+            Entity<language::Buffer>,
+            language::LanguageServerId,
+            CodeLensActionId,
+        )>,
+        bool,
+    ) {
         let mut lenses_to_resolve = Vec::new();
         let mut edited_since_last_resolve = false;
         for (buffer_snapshot, visible_range, _) in self.visible_buffer_ranges(cx) {
@@ -1175,74 +996,52 @@ impl Editor {
                 edited_since_last_resolve = true;
             }
         }
-        if lenses_to_resolve.is_empty() {
+        (lenses_to_resolve, edited_since_last_resolve)
+    }
+
+    fn apply_resolved_code_lenses(
+        &mut self,
+        resolved: Vec<(BufferId, CodeLensActionId, clock::Global, CodeAction)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.code_lens.is_none() {
             return;
         }
-
-        let lsp_store = project.read(cx).lsp_store().downgrade();
-        let code_lens = self.code_lens.get_or_insert_with(CodeLensState::default);
-        code_lens.resolve_task = cx.spawn(async move |editor, cx| {
-            if edited_since_last_resolve {
-                cx.background_executor()
-                    .timer(CODE_LENS_RESOLVE_DEBOUNCE)
-                    .await;
-            }
-            let Ok(pending_resolves) = editor.update(cx, |editor, cx| {
-                let mut pending_resolves = Vec::with_capacity(lenses_to_resolve.len());
-                for (buffer, server_id, lens_id) in lenses_to_resolve {
-                    let buffer_id = buffer.read(cx).remote_id();
-                    let requested_version = buffer.read(cx).version();
-                    let Ok(resolve_task) = lsp_store.update(cx, |lsp_store, cx| {
-                        lsp_store.resolve_code_lens(&buffer, server_id, lens_id, cx)
-                    }) else {
-                        continue;
-                    };
-                    if let Some(code_lens) = editor.code_lens.as_mut() {
-                        code_lens
-                            .resolved_versions
-                            .insert(buffer_id, requested_version.clone());
-                    }
-                    pending_resolves.push((buffer, requested_version, resolve_task));
-                }
-                pending_resolves
-            }) else {
-                return;
+        let snapshot = self.buffer().read(cx).snapshot(cx);
+        let mut touched: Vec<BufferId> = Vec::new();
+        for (buffer_id, resolved_id, requested_version, resolved_action) in resolved {
+            let Some(buffer) = self.buffer().read(cx).buffer(buffer_id) else {
+                continue;
             };
-            let mut resolves_in_progress = pending_resolves
-                .into_iter()
-                .map(|(buffer, requested_version, task)| async move {
-                    (buffer, requested_version, task.await)
-                })
-                .collect::<FuturesUnordered<_>>();
-            while let Some((buffer, requested_version, resolve_result)) =
-                resolves_in_progress.next().await
-            {
-                let Some((resolved_id, resolved)) = resolve_result else {
-                    continue;
-                };
-                editor
-                    .update(cx, |editor, cx| {
-                        if buffer.read(cx).version().changed_since(&requested_version) {
-                            return;
-                        }
-                        let buffer_id = buffer.read(cx).remote_id();
-                        let snapshot = editor.buffer().read(cx).snapshot(cx);
-                        let Some(mut actions) = editor
-                            .code_lens
-                            .as_ref()
-                            .and_then(|state| state.actions.get(&buffer_id))
-                            .cloned()
-                        else {
-                            return;
-                        };
-                        if let Some(slot) = actions.get_mut(&resolved_id) {
-                            *slot = resolved;
-                        }
-                        editor.apply_lens_actions_for_buffer(buffer_id, actions, &snapshot, cx);
-                    })
-                    .ok();
+            if buffer.read(cx).version().changed_since(&requested_version) {
+                continue;
             }
-        });
+            let written = if let Some(actions) = self
+                .code_lens
+                .as_mut()
+                .and_then(|state| state.actions.get_mut(&buffer_id))
+                && let Some(slot) = actions.get_mut(&resolved_id)
+            {
+                *slot = resolved_action;
+                true
+            } else {
+                false
+            };
+            if written && !touched.contains(&buffer_id) {
+                touched.push(buffer_id);
+            }
+        }
+        for buffer_id in touched {
+            let Some(actions) = self
+                .code_lens
+                .as_ref()
+                .and_then(|state| state.actions.get(&buffer_id))
+                .cloned()
+            else {
+                continue;
+            };
+            self.apply_lens_actions_for_buffer(buffer_id, actions, &snapshot, cx);
+        }
     }
 
     pub(super) fn clear_code_lenses(&mut self, cx: &mut Context<Self>) {
@@ -1291,9 +1090,10 @@ mod tests {
     use text::Point;
 
     use super::{
-        CODE_LENS_RESOLVE_DEBOUNCE, CODE_VISION_GAP, CodeVisionKind, DeclarationRow,
-        code_author_label, code_authors, hunk_changes_rows,
+        CODE_LENS_RESOLVE_DEBOUNCE, CODE_VISION_GAP, CodeVisionKind, LENS_APPLIES,
+        LENS_SYNTAX_LOOKUPS,
     };
+    use crate::code_author::{DeclarationRow, code_author_label, code_authors, hunk_changes_rows};
     use crate::{
         DisplayPoint, DisplayRow, Editor, LSP_REQUEST_DEBOUNCE_TIMEOUT,
         display_map::ToDisplayPoint as _,
@@ -3411,6 +3211,182 @@ mod tests {
                 })
                 .collect()
         })
+    }
+
+    #[gpui::test]
+    async fn test_code_vision_many_lenses_with_comments_resolve(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        update_test_editor_settings(cx, &|settings| {
+            settings.code_lens = Some(CodeLens::On);
+        });
+
+        let mut cx = EditorLspTestContext::new_typescript(
+            lsp::ServerCapabilities {
+                code_lens_provider: Some(lsp::CodeLensOptions {
+                    resolve_provider: Some(true),
+                }),
+                ..lsp::ServerCapabilities::default()
+            },
+            cx,
+        )
+        .await;
+
+        // One exported constant and one trailing comment per line, like the
+        // 40,000-declaration file in the report; the comments make the
+        // grammar inject a syntax layer per line.
+        let declaration_count = 300u32;
+        let lens_count = declaration_count;
+        let mut code_lens_request = cx.set_request_handler::<lsp::request::CodeLensRequest, _, _>(
+            move |_, _, _| async move {
+                Ok(Some(
+                    (0..lens_count)
+                        .map(|line| lsp::CodeLens {
+                            range: lsp::Range::new(
+                                lsp::Position::new(line, 0),
+                                lsp::Position::new(line, 20),
+                            ),
+                            command: None,
+                            data: Some(serde_json::json!({ "line": line })),
+                        })
+                        .collect(),
+                ))
+            },
+        );
+
+        let resolved_lines = Arc::new(Mutex::new(Vec::new()));
+        let resolved_lines_for_handler = resolved_lines.clone();
+        cx.lsp
+            .set_request_handler::<lsp::request::CodeLensResolve, _, _>(move |lens, cx| {
+                let resolved_lines = resolved_lines_for_handler.clone();
+                async move {
+                    // Answer after a delay, like a real server, so the
+                    // visible lenses' resolves finish together and the
+                    // editor applies them in one batch.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(10))
+                        .await;
+                    let line = lens
+                        .data
+                        .as_ref()
+                        .and_then(|d| d.get("line"))
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0) as u32;
+                    resolved_lines.lock().push(line);
+                    Ok(lsp::CodeLens {
+                        command: Some(lsp::Command {
+                            title: format!("{} references", line % 7),
+                            command: format!("show_refs_{line}"),
+                            arguments: None,
+                        }),
+                        ..lens
+                    })
+                }
+            });
+
+        let source = (0..declaration_count)
+            .map(|index| format!("export const value{index} = {index}; // note {index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        cx.set_state(&format!("ˇ{source}"));
+
+        assert!(
+            code_lens_request.next().await.is_some(),
+            "should have received a code lens request"
+        );
+        // Applying lenses looks up each one's syntax node. With several
+        // hundred lenses here, resolving them one by one and re-applying all
+        // of them every time made opening the file freeze; the resolves must
+        // be applied together, so a phase costs about one lookup per lens
+        // per apply, not one per lens per resolved lens.
+        let lookups_before = LENS_SYNTAX_LOOKUPS.get();
+        let applies_before = LENS_APPLIES.get();
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+
+        let resolved_count = resolved_lines.lock().len();
+        assert!(
+            resolved_count >= 10,
+            "expected the visible lenses to resolve, got {resolved_count}"
+        );
+        // One apply for the fetch plus one per finished batch. Applying
+        // after every single resolve would be resolved_count + 1 applies.
+        let applies = LENS_APPLIES.get() - applies_before;
+        assert!(
+            applies <= resolved_count,
+            "resolving {resolved_count} lenses took {applies} applies; \
+             resolved lenses must be applied together"
+        );
+        // One syntax lookup per lens per apply: the member filter and the
+        // declaration range of a lens share one lookup. Looking a resolved
+        // lens's node up again for its declaration would add one lookup per
+        // already-resolved lens on every apply.
+        let lookups = LENS_SYNTAX_LOOKUPS.get() - lookups_before;
+        assert!(
+            lookups <= applies * declaration_count as usize + resolved_count,
+            "resolving {resolved_count} lenses took {lookups} syntax lookups in \
+             {applies} applies for {declaration_count} lenses; each lens's node \
+             must be looked up once per apply"
+        );
+
+        cx.editor(|editor, _, cx| {
+            assert_eq!(
+                code_vision_line_count(editor),
+                declaration_count as usize,
+                "every declaration keeps its lens line"
+            );
+            let text = code_vision_assertion_text(editor, cx);
+            let first = text.lines().next().unwrap_or_default();
+            assert!(
+                first.contains("[no usages]"),
+                "first line should show its resolved lens, got: {first}"
+            );
+        });
+
+        // Only visible lenses resolve, so scroll to the end for the last one.
+        let lookups_before = LENS_SYNTAX_LOOKUPS.get();
+        let applies_before = LENS_APPLIES.get();
+        let resolved_before = resolved_lines.lock().len();
+        cx.update_editor(|editor, window, cx| {
+            editor.move_to_end(&crate::actions::MoveToEnd, window, cx);
+        });
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+
+        let resolved_now = resolved_lines.lock().len() - resolved_before;
+        assert!(
+            resolved_now >= 10,
+            "expected the lenses at the end to resolve, got {resolved_now}"
+        );
+        // No fetch in this window, so applying after every single resolve
+        // would be exactly resolved_now applies.
+        let applies = LENS_APPLIES.get() - applies_before;
+        assert!(
+            applies < resolved_now,
+            "resolving {resolved_now} lenses took {applies} applies; \
+             resolved lenses must be applied together"
+        );
+        let lookups = LENS_SYNTAX_LOOKUPS.get() - lookups_before;
+        assert!(
+            lookups <= applies * declaration_count as usize + resolved_now,
+            "resolving {resolved_now} lenses took {lookups} syntax lookups in \
+             {applies} applies for {declaration_count} lenses; each lens's node \
+             must be looked up once per apply"
+        );
+
+        cx.editor(|editor, _, cx| {
+            let text = code_vision_assertion_text(editor, cx);
+            let last = text.lines().last().unwrap_or_default();
+            let last_count = (declaration_count - 1) % 7;
+            let last_expected = if last_count == 1 {
+                "[1 usage]".to_string()
+            } else {
+                format!("[{last_count} usages]")
+            };
+            assert!(
+                last.contains(&last_expected),
+                "last line should show its resolved lens, got: {last}"
+            );
+        });
     }
 
     fn code_vision_line_count(editor: &Editor) -> usize {

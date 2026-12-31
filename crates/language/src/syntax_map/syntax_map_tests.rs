@@ -97,8 +97,6 @@ fn test_query_text_inside_multibyte_character() -> anyhow::Result<()> {
 
 #[test]
 fn test_layer_summary_min_depth_tracks_injected_layers() {
-    use sum_tree::Summary as _;
-
     // layers_for_range prunes a subtree by range only when min_depth equals
     // max_depth, so aggregated summaries must keep the smallest depth seen —
     // otherwise every lookup visits all injected layers (one per comment).
