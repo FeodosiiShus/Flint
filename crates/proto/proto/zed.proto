@@ -323,6 +323,8 @@ message Envelope {
 
     GitDeleteBranch git_delete_branch = 400;
 
+    GitCheckoutIndexFiles git_checkout_index_files = 401;
+
     GitCreateRemote git_create_remote = 402;
     GitRemoveRemote git_remove_remote = 403;
 

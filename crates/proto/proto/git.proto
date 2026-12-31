@@ -346,6 +346,13 @@ message GitCheckoutFiles {
   repeated string paths = 5;
 }
 
+message GitCheckoutIndexFiles {
+  uint64 project_id = 1;
+  reserved 2;
+  uint64 repository_id = 3;
+  repeated string paths = 4;
+}
+
 message GitAddPathToGitignore {
   uint64 project_id = 1;
   reserved 2;

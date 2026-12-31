@@ -1,7 +1,6 @@
-use std::{borrow::Cow, ops::Range, path::PathBuf, sync::Arc};
+use std::{ops::Range, path::PathBuf, sync::Arc};
 
 use git::status::DiffStat;
-use language::LineEnding;
 
 use super::{
     ComputedDiff, DiffLine, DiffState, FileDiff, MAX_DIFF_BYTES, UNPLACED_HUNK, trim_newline,
@@ -59,15 +58,10 @@ impl ComputedDiff {
                 too_large_note(size),
             );
         }
-        let note = file.old_text.as_deref().and_then(|old_text| {
-            if old_text == file.new_text.as_str() {
-                Some("No text changes")
-            } else if line_endings_match(old_text, &file.new_text) {
-                Some("Only line endings changed")
-            } else {
-                None
-            }
-        });
+        let note = git_ui_core::no_text_change::no_text_change_reason(
+            file.old_text.as_deref(),
+            &file.new_text,
+        );
         if let Some(note) = note {
             return Self::with_note(file.path, false, stat.unwrap_or_default(), note.to_string());
         }
@@ -100,21 +94,6 @@ impl ComputedDiff {
         self.added = stat.added as usize;
         self.removed = stat.deleted as usize;
         self
-    }
-}
-
-fn line_endings_match(old_text: &str, new_text: &str) -> bool {
-    if !old_text.contains('\r') && !new_text.contains('\r') {
-        return false;
-    }
-    normalize_line_endings(old_text) == normalize_line_endings(new_text)
-}
-
-fn normalize_line_endings(text: &str) -> Cow<'_, str> {
-    if text.contains('\r') {
-        LineEnding::normalize_cow(Cow::Borrowed(text))
-    } else {
-        Cow::Borrowed(text)
     }
 }
 

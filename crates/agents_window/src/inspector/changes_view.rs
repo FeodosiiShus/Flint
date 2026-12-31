@@ -810,7 +810,7 @@ fn note_of(change: &ChangedFile) -> Option<String> {
             if change.diff.new_text.is_empty() {
                 Some("Empty file".to_string())
             } else {
-                Some("No text changes".to_string())
+                Some(git_ui_core::no_text_change::NO_TEXT_CHANGES.to_string())
             }
         }
     }

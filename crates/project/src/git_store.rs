@@ -226,6 +226,7 @@ struct BufferGitState {
 
     head_text: Option<Arc<str>>,
     index_text: Option<Arc<str>>,
+    head_line_ending: Option<text::LineEnding>,
     index_line_ending: Option<text::LineEnding>,
     /// The optimistic, in-flight index state: the sole input to the index write,
     /// expressed relative to the currently-loaded index text (`I0`). Never shown
@@ -260,6 +261,14 @@ struct SharedHeadText {
     head_text_buffer_version: clock::Global,
 }
 
+fn normalized_text(text: Option<String>) -> (Option<Arc<str>>, Option<text::LineEnding>) {
+    let line_ending = text.as_deref().and_then(first_line_ending);
+    let text = text.map(|mut t| {
+        text::LineEnding::normalize(&mut t);
+        Arc::from(t.as_str())
+    });
+    (text, line_ending)
+}
 pub(crate) fn first_line_ending(text: &str) -> Option<text::LineEnding> {
     let (first_line, _) = text.split_once('\n')?;
     Some(if first_line.ends_with('\r') {
@@ -1240,6 +1249,7 @@ impl GitStore {
         client.add_entity_request_handler(Self::handle_diff_checkpoints);
         client.add_entity_request_handler(Self::handle_load_commit_diff);
         client.add_entity_request_handler(Self::handle_checkout_files);
+        client.add_entity_request_handler(Self::handle_checkout_index_files);
         client.add_entity_request_handler(Self::handle_add_path_to_gitignore);
         client.add_entity_request_handler(Self::handle_add_path_to_git_info_exclude);
         client.add_entity_request_handler(Self::handle_open_commit_message_buffer);
@@ -1887,6 +1897,15 @@ impl GitStore {
         Ok(self.prepare_optimistic_index_write(buffer_id, cx))
     }
 
+    /// Line endings of the committed and staged texts (see [`normalized_text`]).
+    pub fn base_line_endings(
+        &self,
+        buffer_id: BufferId,
+        cx: &App,
+    ) -> (Option<text::LineEnding>, Option<text::LineEnding>) {
+        let state = self.diffs.get(&buffer_id).map(|d| d.read(cx));
+        state.map_or((None, None), |s| (s.head_line_ending, s.index_line_ending))
+    }
     fn index_line_ending(&self, buffer_id: BufferId, cx: &App) -> text::LineEnding {
         self.diffs
             .get(&buffer_id)
@@ -5178,6 +5197,28 @@ impl GitStore {
         Ok(proto::Ack {})
     }
 
+    async fn handle_checkout_index_files(
+        this: Entity<Self>,
+        envelope: TypedEnvelope<proto::GitCheckoutIndexFiles>,
+        mut cx: AsyncApp,
+    ) -> Result<proto::Ack> {
+        let repository_id = RepositoryId::from_proto(envelope.payload.repository_id);
+        let repository_handle = Self::repository_for_request(&this, repository_id, &mut cx)?;
+        let paths = envelope
+            .payload
+            .paths
+            .iter()
+            .map(|s| RepoPath::from_proto(s))
+            .collect::<Result<Vec<_>>>()?;
+
+        repository_handle
+            .update(&mut cx, |repository_handle, cx| {
+                repository_handle.checkout_index_files(paths, cx)
+            })
+            .await?;
+        Ok(proto::Ack {})
+    }
+
     async fn handle_add_path_to_gitignore(
         this: Entity<Self>,
         envelope: TypedEnvelope<proto::GitAddPathToGitignore>,
@@ -5922,6 +5963,7 @@ impl BufferGitState {
             index_written_since_load: false,
             head_text: Default::default(),
             index_text: Default::default(),
+            head_line_ending: None,
             index_line_ending: None,
             pending_index_edits: Some(Vec::new()),
             oid_texts: Default::default(),
@@ -6217,42 +6259,23 @@ impl BufferGitState {
         self.index_written_since_load = false;
         match diff_bases_change {
             Some(DiffBasesChange::SetIndex(index)) => {
-                self.index_line_ending = index.as_deref().and_then(first_line_ending);
-                self.index_text = index.map(|mut index| {
-                    text::LineEnding::normalize(&mut index);
-                    Arc::from(index.as_str())
-                });
+                (self.index_text, self.index_line_ending) = normalized_text(index);
                 self.index_changed = true;
             }
             Some(DiffBasesChange::SetHead(head)) => {
-                self.head_text = head.map(|mut head| {
-                    text::LineEnding::normalize(&mut head);
-                    Arc::from(head.as_str())
-                });
+                (self.head_text, self.head_line_ending) = normalized_text(head);
                 self.head_changed = true;
             }
             Some(DiffBasesChange::SetBoth(text)) => {
-                self.index_line_ending = text.as_deref().and_then(first_line_ending);
-                let text = text.map(|mut text| {
-                    text::LineEnding::normalize(&mut text);
-                    Arc::from(text.as_str())
-                });
-                self.head_text = text.clone();
-                self.index_text = text;
+                (self.head_text, self.head_line_ending) = normalized_text(text.clone());
+                (self.index_text, self.index_line_ending) = normalized_text(text);
                 self.head_changed = true;
                 self.index_changed = true;
             }
             Some(DiffBasesChange::SetEach { index, head }) => {
-                self.index_line_ending = index.as_deref().and_then(first_line_ending);
-                self.index_text = index.map(|mut index| {
-                    text::LineEnding::normalize(&mut index);
-                    Arc::from(index.as_str())
-                });
+                (self.index_text, self.index_line_ending) = normalized_text(index);
                 self.index_changed = true;
-                self.head_text = head.map(|mut head| {
-                    text::LineEnding::normalize(&mut head);
-                    Arc::from(head.as_str())
-                });
+                (self.head_text, self.head_line_ending) = normalized_text(head);
                 self.head_changed = true;
             }
             None => {}
@@ -7770,6 +7793,56 @@ impl Repository {
                                 project_id: project_id.0,
                                 repository_id: id.to_proto(),
                                 commit,
+                                paths: paths
+                                    .into_iter()
+                                    .map(|p| p.as_unix_str().to_owned())
+                                    .collect(),
+                            })
+                            .await?;
+
+                        Ok(())
+                    }
+                }
+            },
+        );
+
+        self.spawn_job_with_tracking(
+            tracked_paths,
+            pending_op::GitStatus::Reverted,
+            cx,
+            async move |_, _| checked_out.await?,
+        )
+    }
+
+    /// Discards worktree changes of the paths, restoring them from the
+    /// index. The index itself is not changed.
+    pub fn checkout_index_files(
+        &mut self,
+        paths: Vec<RepoPath>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let id = self.id;
+        let tracked_paths = paths.clone();
+
+        let checked_out: oneshot::Receiver<Result<()>> = self.send_git_operation(
+            "checkout_index_files",
+            Some("git checkout --".into()),
+            move |git_repo, _| async move {
+                match git_repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => {
+                        backend
+                            .checkout_index_files(paths, environment.clone())
+                            .await
+                    }
+                    RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                        client
+                            .request(proto::GitCheckoutIndexFiles {
+                                project_id: project_id.0,
+                                repository_id: id.to_proto(),
                                 paths: paths
                                     .into_iter()
                                     .map(|p| p.as_unix_str().to_owned())
