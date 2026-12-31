@@ -412,3 +412,156 @@ async fn an_interrupted_retry_does_not_bring_back_the_default_model(cx: &mut Tes
         "the default model never replaces the chosen one"
     );
 }
+
+/// The model omp offers and the provider accepts, and the one it rejects.
+const WORKING_MODEL: &str = "opencode-go/fake-large";
+const REJECTED_MODEL: &str = "opencode-go/fake-small";
+
+fn omp_session_model(window: &TestWindow, id: ThreadId) -> Option<String> {
+    session_thread(window, id).read_with(&window.cx, |thread, _| {
+        thread
+            .option(OptionCategory::Model)
+            .map(|option| option.current.to_string())
+    })
+}
+
+fn open_model_picker(window: &mut TestWindow) {
+    if window
+        .bounds(&format!("model-choice-{WORKING_MODEL}"))
+        .is_none()
+    {
+        window.click("thread-model-picker");
+        let_menu_open(window);
+    }
+}
+
+#[gpui::test]
+async fn a_model_the_provider_rejects_cannot_be_chosen_in_any_omp_session(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    // The message names a model the session is not on: the session's own
+    // model is the one that has to be remembered, not the message's.
+    let launcher = agent(Harness::Omp, |message, agent| {
+        if method(message) == Some("session/prompt")
+            && message["params"]["prompt"][0]["text"] == "go on"
+        {
+            agent.fail(
+                &message["id"],
+                "HTTP 400: Model deepseek-v4-flash isn't included in OpenCode Go",
+            );
+            return true;
+        }
+        false
+    });
+    let mut window = open(app_state, launcher.clone(), cx);
+    let first = add_session(&window.view, Harness::Omp, "fix the build", &mut window.cx);
+    window.cx.run_until_parked();
+    assert_eq!(
+        omp_session_model(&window, first).as_deref(),
+        Some(WORKING_MODEL)
+    );
+
+    window.click("thread-model-picker");
+    let_menu_open(&mut window);
+    window.click(&format!("model-choice-{REJECTED_MODEL}"));
+    window.cx.run_until_parked();
+    assert_eq!(
+        omp_session_model(&window, first).as_deref(),
+        Some(REJECTED_MODEL)
+    );
+
+    focus_composer(&mut window);
+    window.type_text("go on");
+    window.press("enter");
+    window.cx.run_until_parked();
+    session_thread(&window, first).read_with(&window.cx, |thread, _| {
+        assert!(thread.last_turn_failed(), "the turn failed");
+        assert!(
+            thread.entries.iter().any(|entry| matches!(
+                entry,
+                ThreadEntry::Notice { text, .. }
+                    if text.contains("Model deepseek-v4-flash isn't included in OpenCode Go")
+            )),
+            "the failure is the provider rejecting the model"
+        );
+        assert_eq!(
+            thread.chosen_model().as_deref(),
+            Some(REJECTED_MODEL),
+            "the session goes on with the rejected model as its model"
+        );
+    });
+
+    // The rejected model stays listed, and choosing it does nothing, while
+    // the working model can still be chosen.
+    open_model_picker(&mut window);
+    assert_eq!(
+        listed_models(&mut window),
+        [WORKING_MODEL, REJECTED_MODEL],
+        "no model is hidden"
+    );
+    let working_sets = model_sets(&launcher, WORKING_MODEL);
+    window.click(&format!("model-choice-{WORKING_MODEL}"));
+    window.cx.run_until_parked();
+    assert_eq!(
+        model_sets(&launcher, WORKING_MODEL),
+        working_sets + 1,
+        "another model can be chosen"
+    );
+    assert_eq!(
+        omp_session_model(&window, first).as_deref(),
+        Some(WORKING_MODEL)
+    );
+
+    open_model_picker(&mut window);
+    assert_eq!(listed_models(&mut window), [WORKING_MODEL, REJECTED_MODEL]);
+    let rejected_sets = model_sets(&launcher, REJECTED_MODEL);
+    window.click(&format!("model-choice-{REJECTED_MODEL}"));
+    window.cx.run_until_parked();
+    assert_eq!(
+        model_sets(&launcher, REJECTED_MODEL),
+        rejected_sets,
+        "choosing the rejected model with a click does nothing"
+    );
+    assert_eq!(
+        omp_session_model(&window, first).as_deref(),
+        Some(WORKING_MODEL)
+    );
+
+    open_model_picker(&mut window);
+    window.press("down");
+    window.press("enter");
+    window.cx.run_until_parked();
+    assert_eq!(
+        model_sets(&launcher, REJECTED_MODEL),
+        rejected_sets,
+        "choosing the rejected model with the keyboard does nothing"
+    );
+    assert_eq!(
+        omp_session_model(&window, first).as_deref(),
+        Some(WORKING_MODEL)
+    );
+
+    // In another omp session the mark is there too.
+    let second = add_session(&window.view, Harness::Omp, "second", &mut window.cx);
+    assert_eq!(
+        omp_session_model(&window, second).as_deref(),
+        Some(WORKING_MODEL)
+    );
+    open_model_picker(&mut window);
+    assert_eq!(
+        listed_models(&mut window),
+        [WORKING_MODEL, REJECTED_MODEL],
+        "the rejected model is listed in the other session too"
+    );
+    let rejected_sets = model_sets(&launcher, REJECTED_MODEL);
+    window.click(&format!("model-choice-{REJECTED_MODEL}"));
+    window.cx.run_until_parked();
+    assert_eq!(
+        model_sets(&launcher, REJECTED_MODEL),
+        rejected_sets,
+        "choosing the rejected model does nothing in the other session either"
+    );
+    assert_eq!(
+        omp_session_model(&window, second).as_deref(),
+        Some(WORKING_MODEL)
+    );
+}
