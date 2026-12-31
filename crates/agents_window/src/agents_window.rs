@@ -2596,13 +2596,7 @@ impl AgentsWindow {
                     self.start_modes.learn(harness, access, cx);
                 }
                 if probe.lists_models {
-                    let mut models = offer.models;
-                    // The agent lists a refused model still, such as one OpenCode Go
-                    // does not include in the plan.
-                    if let Some(catalog) = self.store.read(cx).model_catalog(harness) {
-                        model_rejections::without_refused(&mut models, catalog);
-                    }
-                    self.keep_models(harness, models, directory, cx);
+                    self.keep_models(harness, offer.models, directory, cx);
                 }
                 if !offer.effort_model.is_empty() {
                     self.learn_effort(harness, offer.effort_model, offer.effort, cx);
@@ -2661,7 +2655,8 @@ impl AgentsWindow {
             .filter(|catalog| catalog.agent_version == agent_version)
             .map(|catalog| catalog.rejected.clone())
             .unwrap_or_default();
-        let models = model_rejections::without_refused_models(models, &rejected);
+        let mut models = models;
+        model_rejections::without_refused_models(&mut models, &rejected);
         let mut efforts = self
             .store
             .read(cx)
@@ -2734,14 +2729,11 @@ impl AgentsWindow {
         } else {
             Some(std::mem::replace(&mut session.model, model.clone()))
         };
-        if let Some(mut option) = option
+        if let Some(option) = option
             && !option.choices.is_empty()
             && (self.model_catalogs.get(&harness) != Some(&option)
                 || self.are_models_stale(harness, OPENED_MODELS_MAX_AGE, cx))
         {
-            if let Some(catalog) = self.store.read(cx).model_catalog(harness) {
-                model_rejections::without_refused(&mut option, catalog);
-            }
             self.keep_models(harness, option, directory, cx);
         }
         self.refuse_models(harness, &rejected, cx);

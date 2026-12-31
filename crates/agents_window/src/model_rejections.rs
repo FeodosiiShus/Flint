@@ -10,10 +10,8 @@ use super::{AgentsWindow, forget, model_key};
 use crate::{harness::Harness, thread::ThreadOption, thread_store::ModelCatalog};
 
 impl AgentsWindow {
-    /// Records `refused` with the catalog of `harness` and drops them from it
-    /// and the remembered choice. Without a stored catalog only the
-    /// remembered choice and the in-memory entry are forgotten: the next
-    /// probe will be kept out of the refused models by then.
+    /// Records the refused models with the catalog and drops them from it
+    /// and from the remembered choice.
     pub(crate) fn refuse_models(
         &mut self,
         harness: Harness,
@@ -34,16 +32,20 @@ impl AgentsWindow {
                 rejected.push(model.clone());
             }
         }
-        if let Some(catalog) = self.store.read(cx).model_catalog(harness).cloned() {
-            let mut catalog = catalog;
+        if let Some(mut catalog) = self.store.read(cx).model_catalog(harness).cloned() {
             catalog.rejected = rejected.clone();
-            catalog.models = without_refused_models(catalog.models, &rejected);
+            without_refused_models(&mut catalog.models, &rejected);
             catalog.efforts.retain(|model, _| !rejected.contains(model));
             self.store
                 .update(cx, |store, _| store.save_model_catalog(harness, catalog));
         } else {
+            let agent_version = self
+                .agent_versions
+                .get(&harness)
+                .cloned()
+                .unwrap_or_default();
             self.store.update(cx, |store, _| {
-                store.save_model_catalog(harness, empty_catalog(harness, rejected.clone()))
+                store.save_model_catalog(harness, empty_catalog(rejected.clone(), agent_version))
             });
         }
         self.forget_refused(harness, &rejected, cx);
@@ -65,16 +67,15 @@ impl AgentsWindow {
             self.forget_model_label(harness, cx);
         }
         if let Some(models) = self.model_catalogs.get_mut(&harness) {
-            *models = without_refused_models(models.clone(), rejected);
+            without_refused_models(models, rejected);
         }
         cx.notify();
     }
 }
 
 /// A catalog with nowhere to record a refusal yet: an empty one, which the
-/// next probe replaces, keeping `rejected` aside from the agent's answer.
-pub(crate) fn empty_catalog(harness: Harness, rejected: Vec<SharedString>) -> ModelCatalog {
-    let _ = harness;
+/// next listing replaces, keeping `rejected` of the current agent version.
+pub(crate) fn empty_catalog(rejected: Vec<SharedString>, agent_version: String) -> ModelCatalog {
     ModelCatalog {
         models: ThreadOption {
             id: "model".into(),
@@ -86,7 +87,7 @@ pub(crate) fn empty_catalog(harness: Harness, rejected: Vec<SharedString>) -> Mo
         },
         efforts: Default::default(),
         rejected,
-        agent_version: String::new(),
+        agent_version,
         directory: PathBuf::new(),
         fetched_at: Utc::now(),
     }
@@ -94,10 +95,7 @@ pub(crate) fn empty_catalog(harness: Harness, rejected: Vec<SharedString>) -> Mo
 
 /// Drops `rejected` from `models`, moving `current` to a remaining choice
 /// when it was one of them.
-pub(crate) fn without_refused_models(
-    mut models: ThreadOption,
-    rejected: &[SharedString],
-) -> ThreadOption {
+pub(crate) fn without_refused_models(models: &mut ThreadOption, rejected: &[SharedString]) {
     models
         .choices
         .retain(|choice| !rejected.contains(&choice.value));
@@ -106,12 +104,4 @@ pub(crate) fn without_refused_models(
     {
         models.current = choice.value.clone();
     }
-    models
-}
-
-/// Drops the models `catalog` has refused from a probe answer the agent
-/// still lists them in.
-pub(crate) fn without_refused(models: &mut ThreadOption, catalog: &ModelCatalog) {
-    let filtered = without_refused_models(models.clone(), &catalog.rejected);
-    *models = filtered;
 }

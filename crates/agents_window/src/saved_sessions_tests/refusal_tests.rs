@@ -178,3 +178,58 @@ async fn a_model_a_provider_refuses_leaves_the_picker(cx: &mut TestAppContext) {
         "a restart does not bring the refused model back"
     );
 }
+
+#[gpui::test]
+async fn a_refusal_without_a_stored_catalog_is_not_offered_again(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    let launcher = refusing_launcher();
+    let mut window = open(app_state, launcher.clone(), cx);
+    // The version keep_models will compare with, as detection would set it.
+    window.view.update(&mut window.cx, |this, _| {
+        this.agent_versions.insert(Harness::Omp, "v1".to_string());
+        this.is_window_active = false;
+    });
+    assert!(
+        stored_rejected(&window).is_none(),
+        "no catalog is stored yet"
+    );
+    // A provider refuses the model before any catalog was stored.
+    window.view.update(&mut window.cx, |this, cx| {
+        this.refuse_models(Harness::Omp, &[REFUSED.into()], cx);
+    });
+    window.cx.run_until_parked();
+    assert_eq!(
+        stored_rejected(&window),
+        Some(vec![REFUSED.to_string()]),
+        "the refusal is stored"
+    );
+    // The agent lists its models again, with the refused one among them.
+    window
+        .view
+        .update(&mut window.cx, |this, _| this.is_window_active = true);
+    window.click("harness-pill-omp");
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    assert!(
+        !refused_is_listed(&mut window),
+        "a refused model stored without a catalog is not offered again"
+    );
+    // After a restart the agent lists its models again, and the refused
+    // model is still not offered.
+    let mut window = restart(window, launcher);
+    window.view.update(&mut window.cx, |this, _| {
+        this.agent_versions.insert(Harness::Omp, "v1".to_string());
+    });
+    window.click("harness-pill-omp");
+    window.click("start-page-model-picker");
+    let_menu_open(&mut window);
+    assert!(
+        !refused_is_listed(&mut window),
+        "the listing after the restart does not bring the refused model back"
+    );
+    assert_eq!(
+        stored_rejected(&window),
+        Some(vec![REFUSED.to_string()]),
+        "the refusal survives the listing"
+    );
+}
