@@ -13,12 +13,10 @@ use ui_input::InputField;
 use workspace::ModalView;
 
 use super::BranchContext;
+use super::branch_name::{BranchNameProblem, clean_up_branch_name_on_apply, has_lock_suffix};
 use super::input_helpers::input_field_editor;
 use super::manage::perform_rename_with_completion;
-use super::new_branch_dialog::{
-    BranchNameProblem, branch_name_input, clean_up_branch_name_on_apply,
-    clean_up_typed_name_in_editor, has_lock_suffix,
-};
+use super::new_branch_dialog::{branch_name_input, clean_up_typed_name_in_editor};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum RenameValidation {
@@ -411,6 +409,22 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(text_and_caret(&editor, cx), ("to-pic".to_string(), 3));
+    }
+
+    #[gpui::test]
+    async fn typing_at_before_a_brace_in_the_old_name_keeps_the_caret_in_the_text(
+        cx: &mut TestAppContext,
+    ) {
+        let (dialog, cx) = open_rename_dialog(cx, path!("/rename-dialog-at-brace"), "a{b").await;
+        let editor = dialog.read_with(cx, |dialog, _| dialog.editor.clone());
+        editor.update_in(cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([MultiBufferOffset(1)..MultiBufferOffset(1)]);
+            });
+            editor.insert("@", window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(text_and_caret(&editor, cx), ("ab".to_string(), 1));
     }
 
     #[gpui::test]

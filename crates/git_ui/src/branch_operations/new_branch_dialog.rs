@@ -1,9 +1,7 @@
 use std::rc::Rc;
 
-use collections::HashSet;
 use editor::{Editor, EditorEvent, MultiBufferOffset};
 use futures::channel::oneshot;
-use git::repository::Branch;
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
     Subscription, Window,
@@ -17,18 +15,17 @@ use ui_input::InputField;
 use workspace::ModalView;
 
 use crate::branch_operations::BranchContext;
+pub use crate::branch_operations::branch_name::{
+    BranchNameProblem, ExistingBranches, clean_up_branch_name_on_apply,
+    clean_up_branch_name_on_typing, initial_branch_name, validate_branch_name,
+};
 use crate::branch_operations::input_helpers::input_field_editor;
 use crate::branch_operations::ref_suggestions::{
     HighlightMove, MAX_SUGGESTIONS, RefSuggestion, branch_name_candidates, highlighted_suggestion,
     move_highlight, render_suggestion_list, suggest, suggestion_for_tab,
 };
-use crate::branch_refs::RefTarget;
 
-const HEAD_KEYWORD: &str = "HEAD";
 const BRANCH_NAME_LABEL: &str = "Branch Name:";
-const NAME_REPLACEMENT: char = '-';
-const INVALID_NAME_CHARACTERS: [char; 8] = ['~', ':', '^', '?', '*', '"', '[', '\\'];
-const LOCK_SUFFIX: &str = ".lock";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewBranchRequest {
@@ -43,128 +40,6 @@ pub struct NewBranchDialogOptions {
     pub confirm_label: SharedString,
     pub initial_name: String,
     pub show_checkout_option: bool,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ExistingBranches {
-    local: HashSet<String>,
-    remote: HashSet<String>,
-}
-
-impl ExistingBranches {
-    pub fn new(branches: &[Branch]) -> Self {
-        let mut existing = Self::default();
-        for branch in branches {
-            let name = branch.name().to_string();
-            if branch.is_remote() {
-                existing.remote.insert(name);
-            } else {
-                existing.local.insert(name);
-            }
-        }
-        existing
-    }
-
-    pub fn has_local(&self, name: &str) -> bool {
-        self.local.contains(name)
-    }
-
-    fn has_remote(&self, name: &str) -> bool {
-        self.remote.contains(name)
-    }
-
-    fn has_local_branch_inside(&self, directory: &str) -> bool {
-        let prefix = format!("{directory}/");
-        self.local.iter().any(|name| name.starts_with(&prefix))
-    }
-
-    fn local_branch_containing<'a>(&self, name: &'a str) -> Option<&'a str> {
-        name.match_indices('/')
-            .map(|(index, _)| &name[..index])
-            .find(|ancestor| self.local.contains(*ancestor))
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BranchNameProblem {
-    Empty,
-    ReservedHead,
-    LockSuffix,
-    ConflictsWithRemoteBranch,
-    ConflictsWithBranchDirectory,
-    ConflictsWithBranchAsDirectory { branch: String },
-    AlreadyExists,
-}
-
-impl BranchNameProblem {
-    pub fn message(&self, name: &str) -> String {
-        match self {
-            BranchNameProblem::Empty => "Specify name for the new branch".to_string(),
-            BranchNameProblem::ReservedHead => "HEAD is a reserved keyword".to_string(),
-            BranchNameProblem::LockSuffix => {
-                format!("Branch name {name} has a part that ends with {LOCK_SUFFIX}")
-            }
-            BranchNameProblem::ConflictsWithRemoteBranch => {
-                format!("Branch name {name} conflicts with remote branch with the same name")
-            }
-            BranchNameProblem::ConflictsWithBranchDirectory => {
-                format!(
-                    "Branch name {name} conflicts with local branch directory with the same name"
-                )
-            }
-            BranchNameProblem::ConflictsWithBranchAsDirectory { branch } => {
-                format!("Branch name {name} conflicts with local branch {branch}")
-            }
-            BranchNameProblem::AlreadyExists => {
-                format!(
-                    "Branch name {name} already exists. Change the name or overwrite existing \
-                     branch"
-                )
-            }
-        }
-    }
-}
-
-pub fn initial_branch_name(start: &RefTarget, remotes: &[SharedString]) -> String {
-    start.name_without_remote(remotes).to_string()
-}
-
-pub fn clean_up_branch_name_on_typing(input: &str) -> String {
-    let mut output = String::with_capacity(input.len());
-    for character in input.chars() {
-        let character = if character.is_whitespace() || character.is_control() {
-            NAME_REPLACEMENT
-        } else {
-            character
-        };
-        if INVALID_NAME_CHARACTERS.contains(&character) {
-            continue;
-        }
-        match (output.chars().last(), character) {
-            (None, '.' | '-' | '/') => continue,
-            // IntelliJ drops the dot before a slash (`\.(?=/)`) and keeps the slash.
-            (Some('.'), '/') => {
-                output.pop();
-                if output.is_empty() || output.ends_with('/') {
-                    continue;
-                }
-            }
-            (Some('.'), '.') | (Some('/'), '/' | '.') => continue,
-            (Some('@'), '{') => {
-                output.pop();
-                continue;
-            }
-            _ => {}
-        }
-        output.push(character);
-    }
-    output
-}
-
-/// Where the caret goes after cleaning up typed text: IntelliJ cleans the text before the caret
-/// on its own and puts the caret at the end of it, so editing inside a name keeps the caret there.
-pub fn caret_after_clean_up(typed: &str, caret: usize) -> usize {
-    clean_up_branch_name_on_typing(typed.get(..caret).unwrap_or(typed)).len()
 }
 
 pub(crate) fn branch_name_input(
@@ -184,71 +59,23 @@ pub(crate) fn clean_up_typed_name_in_editor(
     cx: &mut Context<Editor>,
 ) {
     let typed = editor.text(cx);
-    let cleaned = clean_up_branch_name_on_typing(&typed);
-    if cleaned == typed {
-        return;
-    }
     let caret = editor
         .selections
         .newest::<MultiBufferOffset>(&editor.display_snapshot(cx))
         .head()
         .0;
-    let caret = MultiBufferOffset(caret_after_clean_up(&typed, caret));
+    let (cleaned, caret) =
+        crate::branch_operations::branch_name::clean_up_branch_name_on_typing_with_caret(
+            &typed, caret,
+        );
+    if cleaned == typed {
+        return;
+    }
+    let caret = MultiBufferOffset(caret);
     editor.set_text(cleaned, window, cx);
     editor.change_selections(Default::default(), window, cx, |selections| {
         selections.select_ranges([caret..caret]);
     });
-}
-
-pub fn clean_up_branch_name_on_apply(name: &str) -> String {
-    let mut cleaned = name.trim().to_string();
-    loop {
-        let without_separators =
-            cleaned.trim_end_matches(|character: char| character == '.' || character == '/');
-        let without_lock = without_separators
-            .strip_suffix(LOCK_SUFFIX)
-            .unwrap_or(without_separators);
-        if without_lock.len() == cleaned.len() {
-            return cleaned;
-        }
-        cleaned = without_lock.to_string();
-    }
-}
-
-/// Git refuses a ref with any part ending in `.lock`, not only the last one.
-pub(crate) fn has_lock_suffix(name: &str) -> bool {
-    name.split('/').any(|part| part.ends_with(LOCK_SUFFIX))
-}
-
-pub fn validate_branch_name(
-    name: &str,
-    existing: &ExistingBranches,
-    overwrite: bool,
-) -> Option<BranchNameProblem> {
-    if name.is_empty() {
-        return Some(BranchNameProblem::Empty);
-    }
-    if name.eq_ignore_ascii_case(HEAD_KEYWORD) {
-        return Some(BranchNameProblem::ReservedHead);
-    }
-    if has_lock_suffix(name) {
-        return Some(BranchNameProblem::LockSuffix);
-    }
-    if existing.has_remote(name) {
-        return Some(BranchNameProblem::ConflictsWithRemoteBranch);
-    }
-    if existing.has_local_branch_inside(name) {
-        return Some(BranchNameProblem::ConflictsWithBranchDirectory);
-    }
-    if let Some(branch) = existing.local_branch_containing(name) {
-        return Some(BranchNameProblem::ConflictsWithBranchAsDirectory {
-            branch: branch.to_string(),
-        });
-    }
-    if existing.has_local(name) && !overwrite {
-        return Some(BranchNameProblem::AlreadyExists);
-    }
-    None
 }
 
 pub fn open(
@@ -634,6 +461,7 @@ impl Render for NewBranchDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::branch_operations::branch_name::ExistingBranches;
     use gpui::{TestAppContext, VisualTestContext};
     use settings::SettingsStore;
 
@@ -642,11 +470,6 @@ mod tests {
             local: local.iter().map(|name| name.to_string()).collect(),
             remote: remote.iter().map(|name| name.to_string()).collect(),
         }
-    }
-
-    #[test]
-    fn a_folder_ending_in_lock_is_refused() {
-        assert!(validate_branch_name("a.lock/b", &existing(&["main"], &[]), false).is_some());
     }
 
     fn init_test(cx: &mut TestAppContext) {
@@ -692,89 +515,6 @@ mod tests {
         })
     }
 
-    #[test]
-    fn typing_replaces_whitespace_and_drops_characters_git_rejects() {
-        assert_eq!(clean_up_branch_name_on_typing("feature x"), "feature-x");
-        assert_eq!(clean_up_branch_name_on_typing("tab\tx"), "tab-x");
-        assert_eq!(
-            clean_up_branch_name_on_typing("a~b^c:d?e*f[g\"h\\i"),
-            "abcdefghi"
-        );
-    }
-
-    #[test]
-    fn typing_drops_leading_separators_and_repeated_dots_and_slashes() {
-        assert_eq!(clean_up_branch_name_on_typing(".hidden"), "hidden");
-        assert_eq!(clean_up_branch_name_on_typing("-flag"), "flag");
-        assert_eq!(clean_up_branch_name_on_typing("/root"), "root");
-        assert_eq!(clean_up_branch_name_on_typing(" spaced"), "spaced");
-        assert_eq!(clean_up_branch_name_on_typing("a..b"), "a.b");
-        assert_eq!(clean_up_branch_name_on_typing("a//b"), "a/b");
-        assert_eq!(clean_up_branch_name_on_typing("a/.b"), "a/b");
-        assert_eq!(clean_up_branch_name_on_typing("a./b"), "a/b");
-        assert_eq!(clean_up_branch_name_on_typing("release./x"), "release/x");
-        assert_eq!(clean_up_branch_name_on_typing("a@{b"), "ab");
-        assert_eq!(clean_up_branch_name_on_typing("a@{1}"), "a1}");
-    }
-
-    #[test]
-    fn typing_keeps_valid_names_untouched() {
-        for name in [
-            "main",
-            "feature/login",
-            "release-1.2.3",
-            "user/jane/fix_bug",
-            "v1",
-        ] {
-            assert_eq!(clean_up_branch_name_on_typing(name), name);
-        }
-    }
-
-    #[test]
-    fn applying_strips_trailing_dots_slashes_and_lock_suffixes() {
-        assert_eq!(clean_up_branch_name_on_apply("feature/"), "feature");
-        assert_eq!(clean_up_branch_name_on_apply("feature."), "feature");
-        assert_eq!(clean_up_branch_name_on_apply("topic.lock"), "topic");
-        assert_eq!(clean_up_branch_name_on_apply("topic.lock."), "topic");
-        assert_eq!(clean_up_branch_name_on_apply("topic.lock.lock"), "topic");
-        assert_eq!(clean_up_branch_name_on_apply("  name  "), "name");
-        assert_eq!(clean_up_branch_name_on_apply("."), "");
-        assert_eq!(clean_up_branch_name_on_apply("./."), "");
-        assert_eq!(clean_up_branch_name_on_apply(""), "");
-        assert_eq!(clean_up_branch_name_on_apply("topic.lock/"), "topic");
-    }
-
-    #[test]
-    fn empty_and_reserved_names_are_rejected_first() {
-        let existing = existing(&[], &[]);
-        assert_eq!(
-            validate_branch_name("", &existing, false),
-            Some(BranchNameProblem::Empty)
-        );
-        assert_eq!(
-            validate_branch_name("HEAD", &existing, true),
-            Some(BranchNameProblem::ReservedHead)
-        );
-        assert_eq!(
-            validate_branch_name("head", &existing, false),
-            Some(BranchNameProblem::ReservedHead)
-        );
-        assert_eq!(
-            validate_branch_name("Head", &existing, false),
-            Some(BranchNameProblem::ReservedHead)
-        );
-        assert_eq!(validate_branch_name("heads", &existing, false), None);
-    }
-
-    #[test]
-    fn the_caret_stays_where_it_was_relative_to_the_cleaned_text() {
-        assert_eq!(caret_after_clean_up("feature x", 8), 8);
-        assert_eq!(caret_after_clean_up("ab//cd", 4), 3);
-        assert_eq!(caret_after_clean_up("a..b.c", 3), 2);
-        assert_eq!(caret_after_clean_up("feature x", 9), 9);
-        assert_eq!(caret_after_clean_up("caf\u{e9} x", 6), 6);
-    }
-
     #[gpui::test]
     fn typing_at_before_a_brace_drops_both_and_keeps_the_caret_in_the_text(
         cx: &mut TestAppContext,
@@ -782,8 +522,9 @@ mod tests {
         // Typing `@` before an existing `{` makes the cleanup drop the `@{` pair. The caret
         // stays after `a`; it must not end up past the end of the cleaned text or inside a
         // multi-byte character.
-        let cases: [(&str, &str, usize); 3] = [
+        let cases: [(&str, &str, usize); 4] = [
             ("a{", "a", 1),
+            ("a{b", "ab", 1),
             ("a{\u{446}", "a\u{446}", 1),
             ("a{\u{1f600}", "a\u{1f600}", 1),
         ];
@@ -882,94 +623,6 @@ mod tests {
             .debug_bounds("INPUT_FIELD_ERROR")
             .expect("the error is painted");
         assert!(error.top() >= field.bottom(), "{error:?} vs {field:?}");
-    }
-
-    #[test]
-    fn names_equal_to_a_remote_branch_conflict_with_it() {
-        let existing = existing(&["main"], &["origin/main"]);
-        assert_eq!(
-            validate_branch_name("origin/main", &existing, false),
-            Some(BranchNameProblem::ConflictsWithRemoteBranch)
-        );
-    }
-
-    #[test]
-    fn a_name_that_is_a_directory_of_existing_branches_conflicts() {
-        let existing = existing(&["feature/login"], &[]);
-        assert_eq!(
-            validate_branch_name("feature", &existing, false),
-            Some(BranchNameProblem::ConflictsWithBranchDirectory)
-        );
-        assert_eq!(validate_branch_name("feat", &existing, false), None);
-    }
-
-    #[test]
-    fn a_name_nested_below_an_existing_branch_conflicts_with_that_branch() {
-        let existing = existing(&["main", "feature/login"], &[]);
-        assert_eq!(
-            validate_branch_name("main/fix", &existing, false),
-            Some(BranchNameProblem::ConflictsWithBranchAsDirectory {
-                branch: "main".to_string()
-            })
-        );
-        assert_eq!(
-            validate_branch_name("feature/login/retry", &existing, false),
-            Some(BranchNameProblem::ConflictsWithBranchAsDirectory {
-                branch: "feature/login".to_string()
-            })
-        );
-        assert_eq!(
-            validate_branch_name("feature/signup", &existing, false),
-            None
-        );
-    }
-
-    #[test]
-    fn an_existing_local_name_is_only_accepted_when_overwriting() {
-        let existing = existing(&["main"], &[]);
-        assert_eq!(
-            validate_branch_name("main", &existing, false),
-            Some(BranchNameProblem::AlreadyExists)
-        );
-        assert_eq!(validate_branch_name("main", &existing, true), None);
-        assert_eq!(validate_branch_name("other", &existing, false), None);
-    }
-
-    #[test]
-    fn problem_messages_match_the_ide_wording() {
-        assert_eq!(
-            BranchNameProblem::Empty.message(""),
-            "Specify name for the new branch"
-        );
-        assert_eq!(
-            BranchNameProblem::ReservedHead.message("HEAD"),
-            "HEAD is a reserved keyword"
-        );
-        assert_eq!(
-            BranchNameProblem::ConflictsWithRemoteBranch.message("origin/main"),
-            "Branch name origin/main conflicts with remote branch with the same name"
-        );
-        assert_eq!(
-            BranchNameProblem::ConflictsWithBranchDirectory.message("feature"),
-            "Branch name feature conflicts with local branch directory with the same name"
-        );
-        assert_eq!(
-            BranchNameProblem::AlreadyExists.message("main"),
-            "Branch name main already exists. Change the name or overwrite existing branch"
-        );
-    }
-
-    #[test]
-    fn initial_name_keeps_local_names_and_drops_the_remote_prefix() {
-        assert_eq!(
-            initial_branch_name(&RefTarget::local("feature/x"), &[]),
-            "feature/x"
-        );
-        assert_eq!(
-            initial_branch_name(&RefTarget::remote("origin/feature/x"), &[]),
-            "feature/x"
-        );
-        assert_eq!(initial_branch_name(&RefTarget::tag("v1.0"), &[]), "v1.0");
     }
 
     #[gpui::test]
