@@ -52,11 +52,13 @@ mod project_transaction_save;
 mod project_transaction_tab;
 mod project_transaction_undo;
 mod prompt_editor;
+mod register_buffers;
 mod rust_analyzer_ext;
 mod save_caret;
 #[cfg(test)]
 mod save_caret_tests;
 pub mod scroll;
+mod scroll_data_update;
 mod selections_collection;
 pub mod semantic_tokens;
 mod split;
@@ -901,6 +903,7 @@ pub struct Editor {
     delegate_expand_excerpts: bool,
     delegate_open_excerpts: bool,
     enable_lsp_data: bool,
+    register_buffers_with_lsp: bool,
     needs_initial_data_update: bool,
     enable_code_lens: bool,
     enable_mouse_wheel_zoom: bool,
@@ -1811,6 +1814,7 @@ impl Editor {
             self.buffers_with_disabled_indent_guides.clone();
         clone.enable_mouse_wheel_zoom = self.enable_mouse_wheel_zoom;
         clone.enable_lsp_data = self.enable_lsp_data;
+        clone.register_buffers_with_lsp = self.register_buffers_with_lsp;
         clone.needs_initial_data_update = self.enable_lsp_data;
         clone.enable_code_lens = self.enable_code_lens;
         if let Some(bookmarks_tab_state) = self.bookmarks_tab_state.clone() {
@@ -2281,6 +2285,7 @@ impl Editor {
             delegate_expand_excerpts: false,
             delegate_open_excerpts: false,
             enable_lsp_data: full_mode,
+            register_buffers_with_lsp: true,
             needs_initial_data_update: full_mode,
             enable_code_lens: full_mode,
             enable_mouse_wheel_zoom: full_mode,
@@ -10692,7 +10697,7 @@ impl Editor {
         self.enable_lsp_data && self.mode().is_full()
     }
 
-    fn update_lsp_data(
+    pub(crate) fn update_lsp_data(
         &mut self,
         for_buffer: Option<BufferId>,
         window: &mut Window,
@@ -10760,41 +10765,6 @@ impl Editor {
                 });
             }
         });
-    }
-
-    fn register_visible_buffers(&mut self, cx: &mut Context<Self>) {
-        if !self.lsp_data_enabled() {
-            return;
-        }
-        let visible_buffers: Vec<_> = self
-            .visible_buffers(cx)
-            .into_iter()
-            .filter(|buffer| self.is_lsp_relevant(buffer.read(cx).file(), cx))
-            .collect();
-        for visible_buffer in visible_buffers {
-            self.register_buffer(visible_buffer.read(cx).remote_id(), cx);
-        }
-    }
-
-    fn register_buffer(&mut self, buffer_id: BufferId, cx: &mut Context<Self>) {
-        if !self.lsp_data_enabled() {
-            return;
-        }
-
-        if !self.registered_buffers.contains_key(&buffer_id)
-            && let Some(project) = self.project.as_ref()
-        {
-            if let Some(buffer) = self.buffer.read(cx).buffer(buffer_id) {
-                project.update(cx, |project, cx| {
-                    self.registered_buffers.insert(
-                        buffer_id,
-                        project.register_buffer_with_language_servers(&buffer, cx),
-                    );
-                });
-            } else {
-                self.registered_buffers.remove(&buffer_id);
-            }
-        }
     }
 
     fn create_style(&self, cx: &App) -> EditorStyle {
@@ -10896,8 +10866,15 @@ impl Editor {
         }
     }
 
-    fn disable_lsp_data(&mut self) {
+    pub fn disable_lsp_data(&mut self) {
         self.enable_lsp_data = false;
+    }
+
+    /// Stops registering visible buffers with language servers, while
+    /// keeping LSP-backed rendering (diagnostics, underlines) enabled.
+    /// For editors that only display excerpts owned by other editors.
+    pub fn disable_buffer_registration(&mut self) {
+        self.register_buffers_with_lsp = false;
     }
 
     pub fn disable_code_lens(&mut self, cx: &mut Context<Self>) {
@@ -10907,41 +10884,6 @@ impl Editor {
 
     pub fn disable_mouse_wheel_zoom(&mut self) {
         self.enable_mouse_wheel_zoom = false;
-    }
-
-    fn update_data_on_scroll(
-        &mut self,
-        debounce: bool,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if debounce {
-            self.post_scroll_update = cx.spawn_in(window, async move |editor, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
-                editor
-                    .update_in(cx, |editor, window, cx| {
-                        editor.do_update_data_on_scroll(window, cx);
-                    })
-                    .ok();
-            });
-        } else {
-            self.post_scroll_update = Task::ready(());
-            self.do_update_data_on_scroll(window, cx);
-        }
-    }
-
-    fn do_update_data_on_scroll(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.register_visible_buffers(cx);
-        self.colorize_brackets(false, cx);
-        self.refresh_inlay_hints(InlayHintRefreshReason::NewLinesShown, cx);
-        self.resolve_visible_code_lenses(cx);
-
-        if !self.buffer().read(cx).is_singleton() || self.needs_initial_data_update {
-            self.needs_initial_data_update = false;
-            self.update_lsp_data(None, window, cx);
-        }
     }
 
     /// Returns the current cursor's vertical offset, in display rows, from the

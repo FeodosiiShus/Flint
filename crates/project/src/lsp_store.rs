@@ -10634,6 +10634,34 @@ impl LspStore {
         }
 
         if !cleared_paths.is_empty() {
+            // The buffer a deleted file's diagnostics were applied to may
+            // outlive the file on disk: the Problems panel opens the path
+            // again on this very update and would read the stale buffer
+            // diagnostics back. Clear it only when no tab Editor still
+            // registers it with language servers — registration is what a
+            // still-open tab does, and the panel no longer registers its
+            // buffers. A tab-open file keeps its underlines and diagnostic
+            // actions, as before; the panel's own gone/tab checks drop its
+            // section otherwise. A recreated file gets fresh messages.
+            let registered_buffer_ids: HashSet<BufferId> = self
+                .as_local()
+                .map(|local| local.registered_buffers.keys().copied().collect())
+                .unwrap_or_default();
+            for server_id in &cleared_server_ids {
+                for path in &cleared_paths {
+                    if let Some(buffer) = self.buffer_store.read(cx).get_by_path(path)
+                        && !registered_buffer_ids.contains(&buffer.read(cx).remote_id())
+                    {
+                        buffer.update(cx, |buffer, cx| {
+                            buffer.update_diagnostics(
+                                *server_id,
+                                DiagnosticSet::new([], buffer),
+                                cx,
+                            );
+                        });
+                    }
+                }
+            }
             for server_id in cleared_server_ids {
                 cx.emit(LspStoreEvent::DiagnosticsUpdated {
                     server_id,

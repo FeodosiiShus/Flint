@@ -16,8 +16,7 @@ use editor::{
 };
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
-    Task, TaskExt, Window, actions, div,
+    IntoElement, ParentElement, SharedString, Styled, Subscription, Task, Window, actions,
 };
 use language::{Buffer, Capability, DiagnosticEntry, DiagnosticEntryRef, Point};
 use project::{
@@ -32,10 +31,7 @@ use std::{
     sync::Arc,
 };
 use text::{Anchor, BufferSnapshot, OffsetRangeExt};
-use ui::{
-    Button, ButtonLink, ButtonStyle, Icon, IconName, Label, danger_color, h_flex, prelude::*,
-    waiting_color,
-};
+use ui::{Icon, IconName, Label, danger_color, h_flex, prelude::*, waiting_color};
 use workspace::{
     ItemHandle, ItemNavHistory, Workspace,
     item::{Item, ItemEvent, TabContentParams},
@@ -54,8 +50,8 @@ actions!(
 /// where diagnostics are available are displayed.
 pub(crate) struct BufferDiagnosticsEditor {
     pub project: Entity<Project>,
-    focus_handle: FocusHandle,
-    editor: Entity<Editor>,
+    pub(crate) focus_handle: FocusHandle,
+    pub(crate) editor: Entity<Editor>,
     /// The current diagnostic entries in the `BufferDiagnosticsEditor`. Used to
     /// allow quick comparison of updated diagnostics, to confirm if anything
     /// has changed.
@@ -65,15 +61,15 @@ pub(crate) struct BufferDiagnosticsEditor {
     blocks: Vec<CustomBlockId>,
     /// Multibuffer to contain all excerpts that contain diagnostics, which are
     /// to be rendered in the editor.
-    multibuffer: Entity<MultiBuffer>,
+    pub(crate) multibuffer: Entity<MultiBuffer>,
     /// The buffer for which the editor is displaying diagnostics and excerpts
     /// for.
     buffer: Option<Entity<Buffer>>,
     /// The path for which the editor is displaying diagnostics for.
-    project_path: ProjectPath,
+    pub(crate) project_path: ProjectPath,
     /// Summary of the number of warnings and errors for the path. Used to
     /// display the number of warnings and errors in the tab's content.
-    summary: DiagnosticSummary,
+    pub(crate) summary: DiagnosticSummary,
     /// Whether to include warnings in the list of diagnostics shown in the
     /// editor.
     pub(crate) include_warnings: bool,
@@ -163,6 +159,7 @@ impl BufferDiagnosticsEditor {
                 cx,
             );
             editor.set_vertical_scroll_margin(5, cx);
+            editor.disable_buffer_registration();
             editor.disable_inline_diagnostics();
             editor.set_max_diagnostics_severity(max_severity, cx);
             editor.set_all_diagnostics_active(cx);
@@ -916,85 +913,5 @@ impl Item for BufferDiagnosticsEditor {
 
     fn to_item_events(event: &EditorEvent, f: &mut dyn FnMut(ItemEvent)) {
         Editor::to_item_events(event, f)
-    }
-}
-
-impl Render for BufferDiagnosticsEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let background = cx.theme().colors().editor_background;
-        let path_style = self.project.read(cx).path_style(cx);
-        let filename = self.project_path.path.display(path_style).to_string();
-        let error_count = self.summary.error_count;
-        let warning_count = match self.include_warnings {
-            true => self.summary.warning_count,
-            false => 0,
-        };
-
-        let child = if error_count + warning_count == 0 {
-            let label = match warning_count {
-                0 => "No problems in",
-                _ => "No errors in",
-            };
-            let icon = if self.summary.warning_count == 0 {
-                IconName::InspectionsOk
-            } else {
-                IconName::Warning
-            };
-            let action: AnyElement = if self.summary.warning_count > 0 {
-                let label = match self.summary.warning_count {
-                    1 => "Show 1 warning".to_string(),
-                    warning_count => format!("Show {} warnings", warning_count),
-                };
-                Button::new("diagnostics-show-warning-label", label)
-                    .size(ButtonSize::Medium)
-                    .style(ButtonStyle::Secondary)
-                    .on_click(cx.listener(|buffer_diagnostics_editor, _, window, cx| {
-                        buffer_diagnostics_editor.toggle_warnings(&Default::default(), window, cx);
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            } else {
-                ButtonLink::action(
-                    "open-file",
-                    "Open File",
-                    cx.listener(|buffer_diagnostics, _, window, cx| {
-                        if let Some(workspace) = Workspace::for_window(window, cx) {
-                            workspace.update(cx, |workspace, cx| {
-                                workspace
-                                    .open_path(
-                                        buffer_diagnostics.project_path.clone(),
-                                        None,
-                                        true,
-                                        window,
-                                        cx,
-                                    )
-                                    .detach_and_log_err(cx);
-                            })
-                        }
-                    }),
-                )
-                .into_any_element()
-            };
-            v_flex()
-                .key_context("EmptyPane")
-                .size_full()
-                .bg(background)
-                .child(ui::background_image_layer(
-                    ui::BackgroundImageTarget::EditorAndTools,
-                    ui::BackgroundImageArea::Window,
-                    background,
-                    true,
-                    gpui::Corners::default(),
-                ))
-                .child(ui::EmptyState::new(icon, format!("{label} {filename}")).action(action))
-        } else {
-            div().size_full().child(self.editor.clone())
-        };
-
-        div()
-            .key_context("Diagnostics")
-            .track_focus(&self.focus_handle(cx))
-            .size_full()
-            .child(child)
     }
 }
