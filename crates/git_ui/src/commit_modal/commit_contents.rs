@@ -1,13 +1,17 @@
 use gpui::*;
 use ui::prelude::*;
 
+use crate::changes_panel::{status_color, status_letter};
 use crate::git_panel::GitPanel;
+use git::status::{FileStatus, StatusCode, TrackedStatus};
 
-const MAX_VISIBLE_FILES: usize = 4;
+struct CommitFile {
+    status: FileStatus,
+    path: SharedString,
+}
 
 struct CommitContents {
-    files: Vec<SharedString>,
-    file_count: usize,
+    files: Vec<CommitFile>,
     untracked_excluded: usize,
     staged_only: bool,
 }
@@ -18,14 +22,12 @@ impl GitPanel {
         let Some(repository_entity) = self.active_repository.as_ref() else {
             return CommitContents {
                 files: Vec::new(),
-                file_count: 0,
                 untracked_excluded: 0,
                 staged_only: use_staged_only,
             };
         };
         let repository = repository_entity.read(cx);
         let mut files = Vec::new();
-        let mut file_count = 0usize;
         let mut untracked_excluded = 0usize;
         for entry in &self.status_entries {
             let stage_status = Self::stage_status_for_entry(entry, repository);
@@ -37,10 +39,15 @@ impl GitPanel {
                 !entry.status.is_created() && !conflicted
             };
             if included {
-                file_count += 1;
-                if files.len() < MAX_VISIBLE_FILES {
-                    files.push(SharedString::from(entry.repo_path.as_unix_str()));
-                }
+                files.push(CommitFile {
+                    // The entry may be stale; the repository's own status is the fresher one
+                    // that inclusion above already relied on.
+                    status: repository
+                        .status_for_path(&entry.repo_path)
+                        .map(|status| status.status)
+                        .unwrap_or(entry.status),
+                    path: SharedString::from(entry.repo_path.as_unix_str()),
+                });
             } else if !conflicted && entry.status.is_created() {
                 untracked_excluded += 1;
             }
@@ -62,15 +69,21 @@ impl GitPanel {
                 if already_included {
                     continue;
                 }
-                file_count += 1;
-                if files.len() < MAX_VISIBLE_FILES {
-                    files.push(SharedString::from(repo_path.as_unix_str()));
-                }
+                let status = repository
+                    .status_for_path(&repo_path)
+                    .map(|status| status.status)
+                    .unwrap_or(FileStatus::Tracked(TrackedStatus {
+                        index_status: StatusCode::Unmodified,
+                        worktree_status: StatusCode::Modified,
+                    }));
+                files.push(CommitFile {
+                    status,
+                    path: SharedString::from(repo_path.as_unix_str()),
+                });
             }
         }
         CommitContents {
             files,
-            file_count,
             untracked_excluded,
             staged_only: use_staged_only,
         }
@@ -82,11 +95,14 @@ pub(super) fn render(
     staged_only: bool,
     cx: &App,
 ) -> Option<AnyElement> {
-    let contents = git_panel.read(cx).commit_contents(staged_only, cx);
-    if contents.file_count == 0 && contents.untracked_excluded == 0 {
+    render_contents(&git_panel.read(cx).commit_contents(staged_only, cx))
+}
+
+fn render_contents(contents: &CommitContents) -> Option<AnyElement> {
+    if contents.files.is_empty() && contents.untracked_excluded == 0 {
         return None;
     }
-    let header = match contents.file_count {
+    let header = match contents.files.len() {
         1 => "1 file to commit".to_string(),
         count => format!("{count} files to commit"),
     };
@@ -108,12 +124,25 @@ pub(super) fn render(
                 .size(LabelSize::Small)
                 .color(Color::Muted),
         );
-    for path in &contents.files {
-        section = section.child(Label::new(path.clone()).size(LabelSize::Small).truncate());
-    }
-    if contents.file_count > MAX_VISIBLE_FILES {
-        let more = format!("+{} more", contents.file_count - MAX_VISIBLE_FILES);
-        section = section.child(Label::new(more).size(LabelSize::Small).color(Color::Muted));
+    for file in &contents.files {
+        section = section.child(
+            h_flex()
+                .min_w_0()
+                .gap(px(6.))
+                .child(
+                    Label::new(status_letter(file.status))
+                        .size(LabelSize::Small)
+                        .color(status_color(file.status))
+                        .flex_none(),
+                )
+                .child(
+                    div().min_w_0().flex_1().child(
+                        Label::new(file.path.clone())
+                            .size(LabelSize::Small)
+                            .truncate(),
+                    ),
+                ),
+        );
     }
     if contents.untracked_excluded > 0 {
         let note = match contents.untracked_excluded {
