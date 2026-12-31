@@ -194,10 +194,10 @@ pub fn strip_path_suffix<'a>(base: &'a Path, suffix: &Path) -> Option<&'a Path> 
             .last()
             .is_none_or(|last_byte| std::path::is_separator(*last_byte as char))
         {
+            let trimmed = remainder.split_last().map_or(remainder, |(_, rest)| rest);
             // SAFETY: `remainder` is a prefix of `base`'s encoded bytes that is empty or
             // ends in an ASCII separator, so dropping that separator cuts right before an
             // ASCII character, which is a valid `OsStr` boundary.
-            let trimmed = remainder.split_last().map_or(remainder, |(_, rest)| rest);
             let os_str = unsafe { OsStr::from_encoded_bytes_unchecked(trimmed) };
             return Some(Path::new(os_str));
         }

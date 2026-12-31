@@ -360,10 +360,7 @@ impl ShellKind {
                 }
                 // `end` comes from `char_indices` on this same string (or is
                 // `source.len()`), so `end..` always slices.
-                match source.get(end..) {
-                    Some(rest) => rest,
-                    None => "",
-                }
+                source.get(end..).unwrap_or_default()
             }
             _ => {
                 text.push('$');
