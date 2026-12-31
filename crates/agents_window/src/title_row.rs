@@ -79,6 +79,17 @@ impl AgentsWindow {
             .max(MIN_SIDEBAR_WIDTH)
     }
 
+    /// Where the list starts that lies over the session: at the session's edge in a narrow
+    /// window, and where it stood beside the session while it fades out of a wide one.
+    pub(super) fn covering_sidebar_left(&self, width: Pixels, cx: &App) -> Pixels {
+        let metrics = IslandMetrics::current(cx);
+        if width >= self.beside_width(cx) {
+            metrics.column_gap
+        } else {
+            metrics.gap
+        }
+    }
+
     pub(super) fn toggle_sidebar_for_width(
         &mut self,
         width: Pixels,

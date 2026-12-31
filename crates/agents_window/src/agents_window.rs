@@ -5910,7 +5910,7 @@ impl AgentsWindow {
                 .absolute()
                 .top_0()
                 .bottom(metrics.gap)
-                .left(metrics.column_gap)
+                .left(self.covering_sidebar_left(window.viewport_size().width, cx))
                 .w(self.fitted_sidebar_width_at(window.viewport_size().width, cx))
                 .occlude()
                 .child(panel),
