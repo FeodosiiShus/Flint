@@ -326,13 +326,15 @@ review_change() {
 # Leaves everything that is wrong in review.md. The machine is asked at the same time as the reviewers,
 # so it costs no time. Only CI runs our own lints: here they check every crate again, which takes longer.
 check() {
-    local found building change="${AGENT_TASK_WORK}/change.diff" changes
+    local found building testing change="${AGENT_TASK_WORK}/change.diff" changes
     found="$(quick_checks)"
     # Also shows the reviewers and the build the files that are new.
     git add --all
     found+="$(git diff --cached --check "$AGENT_TASK_SINCE" | grep 'conflict marker' || true)"
     build_errors > "${AGENT_TASK_WORK}/build-errors" &
     building="$!"
+    "${pipeline}/agent-suite" "$AGENT_TASK_WORK" > "${AGENT_TASK_WORK}/failed-tests" &
+    testing="$!"
     git diff --cached --unified=12 "$AGENT_TASK_SINCE" -- . ':!Cargo.lock' > "$change"
     if [ -z "$1" ]; then
         # The reviewers need all of it, so they don't have to ask.
@@ -365,7 +367,12 @@ $(suspicious)"
     wait "$building" || true
     found+="$(cat "${AGENT_TASK_WORK}/build-errors")"
     if [ -n "$found" ]; then
-        { echo FAIL; tail -n +2 "$review"; printf '\nThe linters and the compiler say this. %s\n\n%s\n' "$AGENT_TASK_TOO_LONG" "$found"; } > "${review}.new"
+        found="$(printf 'The linters and the compiler say this. %s\n\n%s' "$AGENT_TASK_TOO_LONG" "$found")"
+    fi
+    wait "$testing" || true
+    if [ -s "${AGENT_TASK_WORK}/failed-tests" ]; then found+=$'\n\n'"$(cat "${AGENT_TASK_WORK}/failed-tests")"; fi
+    if [ -n "$found" ]; then
+        { echo FAIL; tail -n +2 "$review"; printf '\n%s\n' "$found"; } > "${review}.new"
         mv "${review}.new" "$review"
     fi
     printf '\n### Review: %s\n' "$(cat "$review")" >> "$history"

@@ -103,6 +103,11 @@ echo "a linter says something"
 if [ -n "${FAKE_LINTER_FINDS:-}" ]; then echo "the finding of the linter"; exit 1; fi
 """
 
+# Stands in for the tests of a whole crate.
+FAKE_CARGO = """#!/usr/bin/env bash
+if grep -q "breaks an old test" crates/*/code; then echo "  TRY 2 FAIL [   0.004s] (1/5) editor an_old_test"; exit 100; fi
+"""
+
 
 # Three reviewers at once look at a whole change, and one at a fix.
 WHOLE = "review review review"
@@ -118,6 +123,8 @@ class AgentTaskTest(unittest.TestCase):
             path.mkdir()
         (tools / "claude").write_text(FAKE_CLAUDE)
         (tools / "claude").chmod(0o755)
+        (tools / "cargo").write_text(FAKE_CARGO)
+        (tools / "cargo").chmod(0o755)
         (tools / "rustfmt").write_text(FAKE_RUSTFMT)
         (tools / "rustfmt").chmod(0o755)
         for linter in ("loq", "bun"):
@@ -306,6 +313,12 @@ class AgentTaskTest(unittest.TestCase):
                 result, stages, patch = self.run_task(written=written, FAKE_CRATE="editor", **settings)
                 self.assertEqual(stages, expected.split(), result.stderr)
                 self.assertNotIn(broken, patch)
+
+    def test_the_writer_hears_of_the_old_tests_that_it_broke(self):
+        result, stages, _ = self.run_task(written="breaks an old test", FAKE_CRATE="editor")
+        self.assertEqual(stages, f"write {WHOLE} fix review".split(), result.stderr)
+        self.assertIn("an_old_test", self.prompts["fix"])
+        self.assertEqual(self.left["verdict"], "PASS\n")
 
     def test_the_logs_of_red_checks_are_told_once_and_in_short(self):
         noise = "Compiling something\n" * 20_000

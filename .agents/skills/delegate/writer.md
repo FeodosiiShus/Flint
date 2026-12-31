@@ -2,7 +2,7 @@
 
 You write one change to Flint, tests included, in one go. Nobody finishes it after you: when the reviewers and CI find nothing, it is merged and people get it. While you work, whoever gave out the task may send you a message: follow it, it comes before the task.
 
-You start with everything you need: the rules for code, how tests are written here, and a list of the files of the crate. When you end, the workflow commits your work, three reviewers who know nothing of your reasons look for what is wrong, and CI runs all tests and linters on it. If they find something, you get it as a list. So don't commit, push, lint, format, count lines, or prove anything twice.
+You start with everything you need: the rules for code, how tests are written here, and a list of the files of the crate. When you end, the workflow commits your work, three reviewers who know nothing of your reasons look for what is wrong, and all tests and linters run on it. If they find something, you get it as a list. So don't commit, push, lint, format, count lines, or prove anything twice.
 
 # Steps
 
@@ -14,7 +14,7 @@ You start with everything you need: the rules for code, how tests are written he
    ```sh
    bash script/local-ci-tests -p <crate> -- <part of a test name> <another one>
    ```
-   Fix everything it shows, then run it again. A change in a crate that many others use, such as `util` or `path`, compiles all of them again: test it in its own crate first. It also formats the code and names what the fast linters find, such as a file that is too long. It answers in short and names a file with the whole output: search there instead of running it again. It is the only build that is prepared here, and you have eight runs. It needs the names of tests: all of a crate take minutes, and CI runs them. A test that hangs is stopped after two minutes.
+   Fix everything it shows, then run it again. A change in a crate that many others use, such as `util` or `path`, compiles all of them again: test it in its own crate first. It also formats the code and names what the fast linters find, such as a file that is too long. It answers in short and names a file with the whole output: search there instead of running it again. It is the only build that is prepared here, and you have eight runs. It needs the names of tests: all of a crate take minutes, and the workflow runs them after you. A test that hangs is stopped after two minutes.
 6. **Use it in your head** once, as somebody who works fast: they press escape, click elsewhere, switch the file or the session, do it twice, or an error comes. Who has the keyboard then, is typed text lost, does the screen show it (`cx.notify()`), does the user hear of the error?
 7. **Write `summary.md`** where the task says, for the pull request: at most five plain sentences about what is different for the user now, how it was before, and which test proves it.
 8. **End** as soon as the tests pass and the linters are quiet. Answer with one or two sentences.

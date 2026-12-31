@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# agent-suite <folder of the task>: runs the tests of the crates that a task changed while the reviewers
+# read its change, and says which fail. The session that writes runs only the tests it knows of, and each
+# old one that it broke cost a whole round of CI. It ends after some minutes, whatever is left: CI runs
+# everything again. After a fix only what failed runs once more, and what is near the change.
+set -euo pipefail
+
+log="$1/suite.log"
+failed="$1/suite-failed"
+
+changed="$(git diff --cached --name-only "$AGENT_TASK_SINCE" -- crates)"
+packages=()
+features=""
+while IFS= read -r crate; do
+    # The app takes minutes to link, and this runs the tests of the crates it is made of.
+    if [ "$crate" = "zed" ] || [ ! -f "crates/${crate}/Cargo.toml" ]; then continue; fi
+    packages+=(-p "$crate")
+    # As in script/local-ci-tests.
+    case "$crate" in fs | project | worktree) features+="${features:+,}${crate}/test-support" ;; esac
+done < <(cut -d / -f 2 <<< "$changed" | sort -u)
+if [ "${#packages[@]}" = 0 ]; then exit; fi
+
+# The tests in the modules that the change touches come first: they fail most often.
+near="$(sed -nE 's|^crates/[^/]+/src/([^/.]+)(\.rs)?(/.*)?$|\1|p' <<< "$changed" | sort -u | paste -sd '|')"
+near="test(/^(${near:-nothing})::/)"
+if [ -e "$failed" ]; then
+    seconds="${SUITE_AGAIN_LIMIT:-150}"
+    while IFS= read -r name; do near+=" or test(=${name})"; done < "$failed"
+    filters=("$near")
+else
+    seconds="${SUITE_LIMIT:-300}"
+    filters=("$near" "not ${near}")
+fi
+
+: > "$log"
+end=$((SECONDS + seconds))
+for filter in "${filters[@]}"; do
+    left=$((end - SECONDS))
+    if [ "$left" -le 0 ]; then break; fi
+    # The computer is busy with Clippy as well, so a test that waits gets a second try.
+    RUST_BACKTRACE=0 timeout --kill-after=10 "$left" cargo nextest run --locked --profile ci --tests \
+        "${packages[@]}" ${features:+--features "$features"} --no-tests=pass --retries 1 --max-fail 30 \
+        --color never --status-level fail --final-status-level fail --failure-output immediate \
+        -E "$filter" >> "$log" 2>&1 || true
+done
+grep -E '^ +Summary ' "$log" >&2 || echo "No test of ${packages[*]} ran in ${seconds} seconds." >&2
+
+awk '/^ +TRY 2 / && !/ SIGTERM / && !seen[$NF]++ { print $NF }' "$log" > "$failed"
+if [ -s "$failed" ]; then
+    printf 'These tests pass on main and failed twice in a row with the change. The whole log is in %s.\n\n' "$log"
+    awk '
+        /^ +TRY 2 / { if (!seen[$NF]++) print; next }
+        /panicked at/ { lines = 6 }
+        lines > 0 { print; lines -= 1 }' "$log" | head -c 12000
+fi
