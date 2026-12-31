@@ -143,3 +143,126 @@ pub(super) fn legacy_models(session: &Value) -> Option<ThreadOption> {
         source: OptionSource::LegacyModel,
     })
 }
+
+pub(super) fn permission_mode_option(options: &[ThreadOption]) -> Option<&ThreadOption> {
+    options
+        .iter()
+        .find(|option| {
+            option.category == OptionCategory::Mode && option.source == OptionSource::ConfigOption
+        })
+        .or_else(|| {
+            options
+                .iter()
+                .find(|option| option.category == OptionCategory::Mode)
+        })
+}
+
+pub(super) fn access_option(harness: Harness, options: &[ThreadOption]) -> Option<&ThreadOption> {
+    match harness {
+        Harness::ClaudeCode | Harness::Codex => permission_mode_option(options),
+        Harness::KiroCli => options
+            .iter()
+            .find(|option| option.id == kiro::AUTOPILOT_OPTION),
+        Harness::Omp => options.iter().find(|option| offers_yolo(option)),
+    }
+}
+
+/// The modes a new session is put into, the first the agent offers.
+pub(crate) fn default_modes(harness: Harness) -> &'static [&'static str] {
+    match harness {
+        Harness::ClaudeCode => &["bypassPermissions", "auto", "acceptEdits"],
+        Harness::Codex => &["agent-full-access", "agent", "workspace-write"],
+        Harness::KiroCli | Harness::Omp => &[YOLO],
+    }
+}
+
+/// The choice Flint adds for an agent that has no mode without questions while it runs: Flint
+/// answers yes to all of them.
+pub(super) const YOLO: &str = "yolo";
+
+/// The value of the option with the [`YOLO`] choice under which the agent does the ordinary work
+/// by itself and asks about the rest. The agent runs under it in either case.
+pub(super) fn asking_value(harness: Harness) -> Option<&'static str> {
+    match harness {
+        Harness::KiroCli => Some("on"),
+        Harness::Omp => Some("default"),
+        Harness::ClaudeCode | Harness::Codex => None,
+    }
+}
+
+/// Whether `asked` is the name of a model or whole words of it: `opus` is `claude-opus-5-6`, `op`
+/// is not.
+pub(super) fn is_called(name: &str, asked: &str) -> bool {
+    let (name, asked) = (name.to_lowercase(), asked.to_lowercase());
+    let is_in_word = |next: Option<char>| next.is_some_and(char::is_alphanumeric);
+    !asked.is_empty()
+        && name.match_indices(&asked).any(|(start, found)| {
+            let before = name.get(..start).and_then(|text| text.chars().next_back());
+            let after = name
+                .get(start + found.len()..)
+                .and_then(|text| text.chars().next());
+            !is_in_word(before) && !is_in_word(after)
+        })
+}
+
+pub(super) fn offers_yolo(option: &ThreadOption) -> bool {
+    option.choices.iter().any(|choice| choice.value == YOLO)
+}
+
+/// Names what the agent does under `asking_value`, and adds [`YOLO`] beside it.
+pub(super) fn offer_yolo(
+    option: &mut ThreadOption,
+    asking_value: &str,
+    name: &'static str,
+    description: &'static str,
+) {
+    let mut group = None;
+    for choice in &mut option.choices {
+        if choice.value == asking_value {
+            choice.name = name.into();
+            choice.description = Some(description.into());
+            group = Some(choice.group.clone());
+        }
+    }
+    if let Some(group) = group
+        && !offers_yolo(option)
+    {
+        option.choices.push(OptionChoice {
+            value: YOLO.into(),
+            name: "YOLO".into(),
+            description: Some("Auto-approve all tools".into()),
+            group,
+        });
+    }
+}
+
+/// `replaced` are the modes the choice is made in place of.
+pub(crate) fn preferred_mode_choice(
+    option: &ThreadOption,
+    candidates: &[&str],
+    replaced: &[&str],
+) -> Option<SharedString> {
+    let matches = |choice: &OptionChoice, candidate: &str| {
+        choice.value.as_ref().eq_ignore_ascii_case(candidate)
+            || choice.name.as_ref().eq_ignore_ascii_case(candidate)
+    };
+    let current_is_replaced = replaced
+        .iter()
+        .copied()
+        .any(|value| option.current.eq_ignore_ascii_case(value))
+        || option
+            .choices
+            .iter()
+            .find(|choice| choice.value == option.current || choice.name == option.current)
+            .is_some_and(|choice| replaced.iter().copied().any(|value| matches(choice, value)));
+    if !current_is_replaced {
+        return None;
+    }
+    candidates.iter().copied().find_map(|candidate| {
+        option
+            .choices
+            .iter()
+            .find(|choice| matches(choice, candidate))
+            .map(|choice| choice.value.clone())
+    })
+}

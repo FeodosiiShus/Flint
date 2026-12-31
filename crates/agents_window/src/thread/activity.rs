@@ -1294,6 +1294,11 @@ impl AgentThread {
             return;
         }
         let Some(loading) = self.loading.take() else {
+            // The load was already given up on, and its kept end handed to
+            // the replay that is still coming in: what it kept of that end
+            // is flushed here, so a last turn that never got an answer keeps
+            // its notice and its numbers.
+            self.flush_kept_tail();
             return;
         };
         let was_reattaching = std::mem::replace(&mut self.reattaching, false);

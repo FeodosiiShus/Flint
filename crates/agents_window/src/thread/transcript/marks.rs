@@ -173,7 +173,26 @@ fn next_user(tail: &[ThreadEntry], from: usize) -> Option<(usize, &SharedString)
 impl Transcript {
     /// Puts the marks of `tail` into the turns they belong to.
     fn keep_marks(&mut self, tail: &[ThreadEntry]) {
-        for mark in marks(tail) {
+        let all = marks(tail);
+        self.keep_given_marks(&all);
+    }
+
+    /// Puts the marks whose turn has closed into their turns, and says which
+    /// marks those were, by their place in [`marks`] of `tail`.
+    fn keep_closed_marks(&mut self, tail: &[ThreadEntry]) -> Vec<usize> {
+        let closed = closed_marks(self, tail);
+        let shown = marks(tail)
+            .into_iter()
+            .enumerate()
+            .filter(|(position, _)| closed.contains(position))
+            .map(|(_, mark)| mark)
+            .collect::<Vec<_>>();
+        self.keep_given_marks(&shown);
+        closed
+    }
+
+    fn keep_given_marks(&mut self, given: &[Mark]) {
+        for mark in given {
             let already_there = match &mark.kept {
                 Kept::Notice { text, kind } => {
                     let is_known = text == STOPPED || text.starts_with(QUESTION_PREFIX);
@@ -202,15 +221,7 @@ impl Transcript {
     }
 
     fn place_of(&self, mark: &Mark) -> Option<usize> {
-        let start = self
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(
-                |(_, entry)| matches!(entry, ThreadEntry::User { text } if *text == mark.prompt),
-            )
-            .nth(mark.later_alike)?
-            .0;
+        let start = alike_start(self, mark)?;
         if mark.at_turn_start {
             return Some(start);
         }
@@ -374,56 +385,238 @@ impl AgentThread {
     /// without replaying it, and then what was kept of it is all there is to show.
     pub(in crate::thread) fn leave_stored_tail(&mut self) {
         let Some(tail) = self.stored_tail.take() else {
+            // An early handover in [[Self::replace_stored_tail]] may already
+            // have taken the kept end while the replay was still coming in:
+            // what it kept of that end is flushed here, so a last turn that
+            // never got an answer keeps its notice and its numbers.
+            self.flush_kept_tail();
             return;
         };
         if self.has_conversation() {
-            for entry in tail.iter() {
-                let ThreadEntry::Tool(kept) = entry else {
-                    continue;
-                };
-                if kept.failure == Some(ToolFailure::Denied)
-                    && let Some(tool) = self.entries.tool_mut(&kept.id)
-                    && tool.status == ToolCallStatus::Failed
-                    && tool.failure != Some(ToolFailure::Cancelled)
-                {
-                    tool.failure = Some(ToolFailure::Denied);
-                    tool.output = None;
-                }
-                if kept.failure == Some(ToolFailure::StoppedBeforeAllowed)
-                    && let Some(tool) = self.entries.tool_mut(&kept.id)
-                    && tool.status == ToolCallStatus::Failed
-                    && tool.failure == Some(ToolFailure::Cancelled)
-                {
-                    tool.failure = Some(ToolFailure::StoppedBeforeAllowed);
-                }
-            }
+            self.keep_refusals_of(&tail);
+            self.apply_kept_refusals();
             self.entries.keep_marks(&tail);
         } else {
             let replayed = self.entries.take();
             self.entries.extend(tail.iter().cloned().chain(replayed));
             self.tool_diffs_may_wait = true;
         }
-        self.entries.tell_again();
+        self.flush_kept_tail();
+    }
+
+    /// Puts the last marks of an early handover into their turns.
+    pub(in crate::thread) fn flush_kept_tail(&mut self) {
+        self.place_kept_marks();
     }
 
     /// Drops the kept end of the conversation for the one the agent goes on to tell.
     pub(in crate::thread) fn replace_stored_tail(&mut self) {
         if let Some(tail) = self.stored_tail.take() {
-            for entry in tail.iter() {
-                let ThreadEntry::Tool(kept) = entry else {
-                    continue;
-                };
-                if kept.failure == Some(ToolFailure::Denied)
-                    && let Some(tool) = self.entries.tool_mut(&kept.id)
-                    && tool.status == ToolCallStatus::Failed
-                    && tool.failure != Some(ToolFailure::Cancelled)
-                {
-                    tool.failure = Some(ToolFailure::Denied);
-                    tool.output = None;
-                }
-            }
-            self.entries.keep_marks(&tail);
+            // A replay may arrive in several parts, so a refused tool can turn
+            // up only after this handover: keep what the kept end knows of
+            // refusals, and of its notices and numbers, until the tool, the
+            // notice or the turn they belong to has arrived.
+            self.keep_refusals_of(&tail);
+            self.kept_marks = tail.iter().cloned().collect();
+            self.apply_kept_refusals();
+            self.apply_kept_marks();
             self.entries.tell_again();
         }
     }
+
+    fn keep_refusals_of(&mut self, tail: &[ThreadEntry]) {
+        self.kept_refusals = tail
+            .iter()
+            .filter_map(|entry| match entry {
+                ThreadEntry::Tool(tool) => match tool.failure {
+                    Some(ToolFailure::Denied | ToolFailure::StoppedBeforeAllowed) => {
+                        tool.failure.map(|failure| (tool.id.clone(), failure))
+                    }
+                    Some(ToolFailure::Cancelled) | None => None,
+                },
+                ThreadEntry::User { .. }
+                | ThreadEntry::Assistant { .. }
+                | ThreadEntry::Thought { .. }
+                | ThreadEntry::Notice { .. }
+                | ThreadEntry::TurnEnd(_)
+                | ThreadEntry::Subagent(_) => None,
+            })
+            .collect();
+    }
+
+    pub(in crate::thread) fn apply_kept_tail(&mut self) {
+        self.apply_kept_refusals();
+        self.apply_kept_marks();
+    }
+
+    /// Puts the refusals the kept end knows onto tools that have arrived since,
+    /// and says so in the steps of the agent. A tool the agent reports as
+    /// cancelled stays cancelled.
+    fn apply_kept_refusals(&mut self) {
+        let mut matched = Vec::new();
+        for (id, failure) in &self.kept_refusals {
+            let Some(tool) = self.entries.tool_mut(id) else {
+                continue;
+            };
+            if tool.status != ToolCallStatus::Failed {
+                continue;
+            }
+            matched.push(id.clone());
+            match failure {
+                ToolFailure::Denied if tool.failure != Some(ToolFailure::Cancelled) => {
+                    tool.failure = Some(ToolFailure::Denied);
+                    tool.output = None;
+                }
+                ToolFailure::StoppedBeforeAllowed
+                    if tool.failure == Some(ToolFailure::Cancelled) =>
+                {
+                    tool.failure = Some(ToolFailure::StoppedBeforeAllowed);
+                }
+                ToolFailure::Denied
+                | ToolFailure::StoppedBeforeAllowed
+                | ToolFailure::Cancelled => {}
+            }
+        }
+        self.kept_refusals.retain(|(id, _)| !matched.contains(id));
+    }
+
+    /// Puts the notices and numbers the kept end knows into a turn once the
+    /// whole of it has arrived; before that a turn is still taking shape, so
+    /// a notice would stand in the wrong place and stay there. Marks that
+    /// are placed are dropped from what is kept, so they are not inserted
+    /// twice.
+    fn apply_kept_marks(&mut self) {
+        if self.kept_marks.is_empty() {
+            return;
+        }
+        let tail = self.kept_marks.clone();
+        let done = self.entries.keep_closed_marks(&tail);
+        if done.is_empty() {
+            return;
+        }
+        let dropped = placed_entries(&tail, &done);
+        let mut kept = Vec::new();
+        for (index, entry) in tail.into_iter().enumerate() {
+            if !dropped.contains(&index) {
+                kept.push(entry);
+            }
+        }
+        self.kept_marks = kept;
+    }
+
+    fn place_kept_marks(&mut self) {
+        if self.kept_marks.is_empty() {
+            return;
+        }
+        let tail = std::mem::take(&mut self.kept_marks);
+        self.entries.keep_marks(&tail);
+    }
+
+    /// Drops what the kept end knows when a new prompt of the user starts, so
+    /// it cannot reach a later turn of the same words.
+    pub(in crate::thread) fn forget_kept_tail(&mut self) {
+        self.kept_refusals.clear();
+        self.kept_marks.clear();
+    }
+
+    /// Drops what the kept end knows when a new kept end is shown or the
+    /// session changes, so it cannot reach a conversation it was not kept
+    /// from.
+    pub(in crate::thread) fn forget_kept_tail_for_new_session(&mut self) {
+        self.forget_kept_tail();
+        self.stored_tail = None;
+    }
+}
+
+/// The marks of `tail` whose turn is whole in `entries`: the next user
+/// message has arrived after it, or it is the last turn and carries an
+/// answer whose turn has no tools still to come, so no tool call of it is
+/// still to come. Before that a notice would stand before tool calls that
+/// have not arrived yet and stay there. A mark at the very start of a turn
+/// stands before whatever follows in it, so it is whole as soon as its turn
+/// has begun.
+/// The entry a mark's turn starts at, counted from the end of the replayed
+/// conversation just as [`Transcript::place_of`] counts it: only the end of
+/// a conversation is kept, so `later_alike` turns of the same words stand
+/// after this one in the kept end, and alike turns before it may have
+/// arrived already.
+fn alike_start(entries: &[ThreadEntry], mark: &Mark) -> Option<usize> {
+    entries
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, entry)| matches!(entry, ThreadEntry::User { text } if *text == mark.prompt))
+        .nth(mark.later_alike)
+        .map(|(index, _)| index)
+}
+
+fn closed_marks(entries: &[ThreadEntry], tail: &[ThreadEntry]) -> Vec<usize> {
+    let done = marks(tail);
+    let mut closed = Vec::new();
+    for (position, mark) in done.iter().enumerate() {
+        let Some(start) = alike_start(entries, mark) else {
+            continue;
+        };
+        let turn: Vec<&ThreadEntry> = entries
+            .iter()
+            .skip(start + 1)
+            .take_while(|entry| !matches!(entry, ThreadEntry::User { .. }))
+            .collect();
+        let has_next_turn = entries.get(start + 1 + turn.len()).is_some();
+        let is_last = !has_next_turn;
+        let has_answer = turn
+            .iter()
+            .any(|entry| matches!(entry, ThreadEntry::Assistant { .. }));
+        // A mark at the very start of a turn stands before whatever follows
+        // in it, so it is whole as soon as its turn has begun.
+        if mark.at_turn_start || has_next_turn || is_last && has_answer {
+            closed.push(position);
+        }
+    }
+    closed
+}
+
+/// The tail entries the marks at `done` were made for, by their place in
+/// `tail`. Each notice that matches counts once per mark, in order.
+fn placed_entries(tail: &[ThreadEntry], done: &[usize]) -> Vec<usize> {
+    let all = marks(tail);
+    let mut dropped = Vec::new();
+    let mut used = vec![false; tail.len()];
+    for (position, mark) in all.iter().enumerate() {
+        if !done.contains(&position) {
+            continue;
+        }
+        let found = tail.iter().enumerate().find(|(index, entry)| {
+            !used.get(*index).copied().unwrap_or(true)
+                && match (&mark.kept, entry) {
+                    (Kept::TurnEnd(_), ThreadEntry::TurnEnd(_)) => true,
+                    (
+                        Kept::Notice { text, kind },
+                        ThreadEntry::Notice {
+                            text: kept,
+                            kind: kept_kind,
+                        },
+                    ) => kept == text && kept_kind == kind,
+                    (Kept::TurnEnd(_), ThreadEntry::User { .. })
+                    | (Kept::TurnEnd(_), ThreadEntry::Assistant { .. })
+                    | (Kept::TurnEnd(_), ThreadEntry::Thought { .. })
+                    | (Kept::TurnEnd(_), ThreadEntry::Tool(_))
+                    | (Kept::TurnEnd(_), ThreadEntry::Notice { .. })
+                    | (Kept::TurnEnd(_), ThreadEntry::Subagent(_))
+                    | (Kept::Notice { .. }, ThreadEntry::User { .. })
+                    | (Kept::Notice { .. }, ThreadEntry::Assistant { .. })
+                    | (Kept::Notice { .. }, ThreadEntry::Thought { .. })
+                    | (Kept::Notice { .. }, ThreadEntry::Tool(_))
+                    | (Kept::Notice { .. }, ThreadEntry::TurnEnd(_))
+                    | (Kept::Notice { .. }, ThreadEntry::Subagent(_)) => false,
+                }
+        });
+        if let Some((index, _)) = found {
+            if let Some(slot) = used.get_mut(index) {
+                *slot = true;
+            }
+            dropped.push(index);
+        }
+    }
+    dropped
 }

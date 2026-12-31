@@ -770,64 +770,112 @@ async fn a_refusal_the_replay_calls_a_plain_failure_is_denied_again_from_the_kep
     });
 }
 
-#[gpui::test]
-async fn a_refusal_is_denied_again_when_the_load_is_handed_to_what_ran(cx: &mut TestAppContext) {
-    // When the load ends without its usual finish — the session fails to set up
-    // while the replay is still coming in — the kept end is handed to what has
-    // already run instead. The refusal still comes back from the kept end.
-    let app_state = init(cx);
-    let (view, cx) = open_thread(Harness::Omp, asking_agent(), &app_state, cx);
-    push_entries(
-        &view,
-        cx,
-        vec![
-            crate::thread::ThreadEntry::User {
-                text: "внеси правки 🚀".into(),
-            },
-            done_edit("edit-one", "src/файл-🚀.txt"),
-            denied_edit("edit-two", "src/сбой-🚀.txt"),
-        ],
-    );
-    let tail = view
-        .read_with(cx, |view, cx| view.thread.read(cx).tail_to_store())
-        .expect("the conversation is kept");
+fn same_prompt_turns(cx: &mut TestAppContext, has_answer: bool) -> Vec<crate::thread::ThreadEntry> {
+    let first = cx.new(|cx| markdown::Markdown::new_answer("First.".into(), None, cx));
+    let mut entries = vec![
+        crate::thread::ThreadEntry::User {
+            text: "продолжай 🚀".into(),
+        },
+        crate::thread::ThreadEntry::Assistant {
+            text: "First.".into(),
+            markdown: first,
+        },
+        crate::thread::ThreadEntry::TurnEnd(crate::thread::TurnStats {
+            duration: std::time::Duration::from_secs(3),
+            total_tokens: Some(300),
+            ..crate::thread::TurnStats::default()
+        }),
+        crate::thread::ThreadEntry::User {
+            text: "продолжай 🚀".into(),
+        },
+        crate::thread::ThreadEntry::Notice {
+            text: "Remote Control connected 🚀".into(),
+            kind: crate::thread::NoticeKind::Info,
+        },
+        done_edit("edit-one", "src/файл-🚀.txt"),
+        denied_edit("edit-two", "src/сбой-🚀.txt"),
+    ];
+    if has_answer {
+        let done = cx.new(|cx| markdown::Markdown::new_answer("Done.".into(), None, cx));
+        entries.push(crate::thread::ThreadEntry::Assistant {
+            text: "Done.".into(),
+            markdown: done,
+        });
+    }
+    entries.push(crate::thread::ThreadEntry::TurnEnd(
+        crate::thread::TurnStats {
+            duration: std::time::Duration::from_secs(12),
+            total_tokens: Some(1200),
+            cost: Some(0.42),
+            ..crate::thread::TurnStats::default()
+        },
+    ));
+    entries
+}
 
-    let held = Arc::new(parking_lot::Mutex::new(false));
-    let held_for_agent = held.clone();
-    let hold_load = Arc::new(FakeLauncher::new(move |message, agent| {
+fn held_load_agent() -> (Arc<FakeLauncher>, Arc<parking_lot::Mutex<Option<Value>>>) {
+    let load_id = Arc::new(parking_lot::Mutex::new(None));
+    let load_for_agent = load_id.clone();
+    let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
         let id = &message["id"];
         match method(message) {
             Some("initialize") => agent.respond(
                 id,
                 json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}),
             ),
-            Some("session/load") if *held_for_agent.lock() => {}
-            Some("session/load") => {
-                agent.update(
-                    "session-1",
-                    json!({"sessionUpdate": "user_message_chunk",
-                        "content": {"type": "text", "text": "внеси правки 🚀"}}),
-                );
-                agent.update("session-1", edit_call("edit-one", "src/файл-🚀.txt"));
-                agent.update("session-1", edit_done("edit-one"));
-                let mut call = edit_call("edit-two", "src/сбой-🚀.txt");
-                call["status"] = json!("failed");
-                call["content"] = json!([{"type": "content", "content":
-                    {"type": "text", "text": "не удалось записать файл 🚀"}}]);
-                agent.update("session-1", call);
-                agent.update(
-                    "session-1",
-                    json!({"sessionUpdate": "agent_message_chunk",
-                        "content": {"type": "text", "text": "Done."}}),
-                );
-                agent.respond(id, json!({}));
-            }
+            Some("session/load") => *load_for_agent.lock() = Some(id.clone()),
             _ => {}
         }
     }));
-    *held.lock() = true;
+    (launcher, load_id)
+}
+
+fn replay_user(agent: &crate::acp::tests::FakeAgentHandle, text: &str) {
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": text}}),
+    );
+}
+
+fn replay_agent(agent: &crate::acp::tests::FakeAgentHandle, text: &str) {
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": text}}),
+    );
+}
+
+fn replay_refused_edit(agent: &crate::acp::tests::FakeAgentHandle) {
+    let mut call = edit_call("edit-two", "src/сбой-🚀.txt");
+    call["status"] = json!("failed");
+    call["content"] = json!([{"type": "content", "content":
+        {"type": "text", "text": "не удалось записать файл 🚀"}}]);
+    agent.update("session-1", call);
+}
+
+#[gpui::test]
+async fn a_refusal_is_denied_again_when_the_load_is_handed_to_what_ran(cx: &mut TestAppContext) {
+    // When the load ends without its usual finish — the session fails to set up
+    // while the replay is still coming in — entries run so far take the place
+    // of the kept end, and the rest of the replay arrives after that handover,
+    // as it does for a long conversation in several parts. The refusal still
+    // comes back from what was kept, and so do the notice and the numbers of
+    // the turn. The same prompt twice: what is kept belongs to the later turn,
+    // whose last part here is answered only after the load itself finished, so
+    // its notice and numbers are flushed when the load finishes.
+    let app_state = init(cx);
+    let (view, cx) = open_thread(Harness::Omp, asking_agent(), &app_state, cx);
+    let entries = same_prompt_turns(cx, true);
+    push_entries(&view, cx, entries);
+    let tail = view
+        .read_with(cx, |view, cx| view.thread.read(cx).tail_to_store())
+        .expect("the conversation is kept");
+
+    let (hold_load, load_id) = held_load_agent();
     let (view, cx) = open_restored(hold_load.clone(), &app_state, tail, cx);
     cx.run_until_parked();
+    let agent = hold_load.agent();
     view.read_with(cx, |view, cx| {
         let thread = view.thread.read(cx);
         assert!(
@@ -841,21 +889,48 @@ async fn a_refusal_is_denied_again_when_the_load_is_handed_to_what_ran(cx: &mut 
         })
     });
     cx.run_until_parked();
-    *held.lock() = false;
-    hold_load.agent().update(
-        "session-1",
-        json!({"sessionUpdate": "user_message_chunk",
-            "content": {"type": "text", "text": "внеси правки 🚀"}}),
-    );
-    hold_load
-        .agent()
-        .update("session-1", edit_call("edit-one", "src/файл-🚀.txt"));
-    hold_load.agent().update("session-1", edit_done("edit-one"));
-    let mut call = edit_call("edit-two", "src/сбой-🚀.txt");
-    call["status"] = json!("failed");
-    call["content"] = json!([{"type": "content", "content":
-        {"type": "text", "text": "не удалось записать файл 🚀"}}]);
-    hold_load.agent().update("session-1", call);
+    // The first part of the replay runs and is published: the kept end gives
+    // way to it then, long before the refused edit has arrived. It already
+    // holds both turns of the same words, so the later turn is the last one.
+    replay_user(&agent, "продолжай 🚀");
+    replay_agent(&agent, "First.");
+    replay_user(&agent, "продолжай 🚀");
+    cx.run_until_parked();
+    view.read_with(cx, |view, cx| {
+        let thread = view.thread.read(cx);
+        assert!(
+            thread.stored_tail().is_none(),
+            "the first part has taken the place of the kept end"
+        );
+        assert_eq!(
+            shown_of(thread),
+            [
+                "user: продолжай 🚀",
+                "agent: First.",
+                "turn: 3s 300 tok",
+                "user: продолжай 🚀",
+            ],
+            "the later turn's notice and numbers are not in this turn"
+        );
+    });
+    agent.update("session-1", edit_call("edit-one", "src/файл-🚀.txt"));
+    agent.update("session-1", edit_done("edit-one"));
+    cx.run_until_parked();
+    view.read_with(cx, |view, cx| {
+        let thread = view.thread.read(cx);
+        assert_eq!(
+            shown_of(thread),
+            [
+                "user: продолжай 🚀",
+                "agent: First.",
+                "turn: 3s 300 tok",
+                "user: продолжай 🚀",
+                "tool: edit-one",
+            ],
+            "its notice is not placed before its tools have arrived"
+        );
+    });
+    replay_refused_edit(&agent);
     cx.run_until_parked();
 
     let line = steps_line(&view, cx);
@@ -863,13 +938,72 @@ async fn a_refusal_is_denied_again_when_the_load_is_handed_to_what_ran(cx: &mut 
     assert!(line.failed_range.is_none(), "a refusal is not a failure");
     view.read_with(cx, |view, cx| {
         let thread = view.thread.read(cx);
-        assert!(
-            thread.stored_tail().is_none(),
-            "the kept end has been handed over"
-        );
         let tool = thread.tool("edit-two").expect("the replayed call");
         assert_eq!(tool.failure, Some(ToolFailure::Denied));
         assert_eq!(tool.output, None, "the failure is not shown as output");
     });
-    let _ = &hold_load;
+    // The load ends now, before the answer of the last turn has arrived: its
+    // notice and numbers are flushed into that turn.
+    let Some(id) = load_id.lock().clone() else {
+        panic!("the load was asked for");
+    };
+    agent.respond(&id, json!({}));
+    cx.run_until_parked();
+    view.read_with(cx, |view, cx| {
+        let thread = view.thread.read(cx);
+        assert_eq!(
+            shown_of(thread),
+            [
+                "user: продолжай 🚀",
+                "agent: First.",
+                "turn: 3s 300 tok",
+                "user: продолжай 🚀",
+                "notice: Remote Control connected 🚀",
+                "tool: edit-one",
+                "tool: edit-two",
+                "turn: 12s 1200 tok",
+            ],
+            "the notice and numbers stand in the later turn"
+        );
+    });
+    replay_agent(&agent, "Done.");
+    cx.run_until_parked();
+    view.read_with(cx, |view, cx| {
+        let thread = view.thread.read(cx);
+        assert_eq!(
+            shown_of(thread),
+            [
+                "user: продолжай 🚀",
+                "agent: First.",
+                "turn: 3s 300 tok",
+                "user: продолжай 🚀",
+                "notice: Remote Control connected 🚀",
+                "tool: edit-one",
+                "tool: edit-two",
+                "turn: 12s 1200 tok",
+                "agent: Done.",
+            ],
+            "the first turn keeps its own numbers, and nothing is shown twice"
+        );
+    });
+}
+
+fn shown_of(thread: &crate::thread::AgentThread) -> Vec<String> {
+    thread
+        .shown_entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            crate::thread::ThreadEntry::User { text } => Some(format!("user: {text}")),
+            crate::thread::ThreadEntry::Notice { text, .. } => Some(format!("notice: {text}")),
+            crate::thread::ThreadEntry::Tool(tool) => Some(format!("tool: {}", tool.id)),
+            crate::thread::ThreadEntry::Assistant { text, .. } => Some(format!("agent: {text}")),
+            crate::thread::ThreadEntry::TurnEnd(stats) => Some(format!(
+                "turn: {}s {} tok",
+                stats.duration.as_secs(),
+                stats.total_tokens.unwrap_or_default()
+            )),
+            crate::thread::ThreadEntry::Thought { .. }
+            | crate::thread::ThreadEntry::Subagent(_) => None,
+        })
+        .collect()
 }

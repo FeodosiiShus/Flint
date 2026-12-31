@@ -435,6 +435,13 @@ impl AgentThread {
         // made, but not to another one.
         let keeps_queue = is_same || matches!(self.loading, Some(Loading::Fork));
         let previous = Box::new(self.leave_session(keeps_queue, change));
+        // Another session: what the kept end of the conversation left
+        // behind knows belongs to it alone. Leave_session put it into the
+        // previous session, so a switch that fails brings it back with the
+        // transcript, and nothing of it reaches the session shown now.
+        if !is_same {
+            self.forget_kept_tail_for_new_session();
+        }
         let loading = if is_same {
             Loading::Reload(previous)
         } else {
@@ -1785,6 +1792,14 @@ impl AgentThread {
             reported_message: self.reported_message.take(),
             turn_credits: self.turn_credits.take(),
             kiro,
+            // What the kept end knows goes with its session: a switch that
+            // fails brings it back with the entries, and one that succeeds
+            // leaves nothing of it behind for the next session. The kept end
+            // itself stays where it is shown until the next session takes
+            // its place or the switch fails and this session is shown again.
+            kept_refusals: std::mem::take(&mut self.kept_refusals),
+            kept_marks: std::mem::take(&mut self.kept_marks),
+            stored_tail: self.stored_tail.clone(),
         }
     }
 
@@ -1808,6 +1823,9 @@ impl AgentThread {
         self.assistant_message_id = state.assistant_message_id;
         self.reported_message = state.reported_message;
         self.turn_credits = state.turn_credits;
+        self.kept_refusals = state.kept_refusals;
+        self.kept_marks = state.kept_marks;
+        self.stored_tail = state.stored_tail;
         if let (Some(kiro), Some(snapshot)) = (self.kiro.as_mut(), state.kiro) {
             kiro.restore_session(snapshot);
         }
