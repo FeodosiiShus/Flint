@@ -1,0 +1,57 @@
+name: Measure the build of an agent task
+on:
+  push:
+    branches: [claude/friendly-noether-0t8xbm]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: now, flags: "" }
+          - { name: no debug info, flags: "--config profile.dev.package.agents_window.debug=false" }
+          - { name: no debug info and 256 units, flags: "--config profile.dev.package.agents_window.debug=false --config profile.dev.package.agents_window.codegen-units=256" }
+          - { name: parallel front end, flags: "--config profile.dev.package.agents_window.debug=false", threads: "4" }
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-tests
+          test-environment: "true"
+      - name: Measure
+        shell: bash
+        env:
+          FLAGS: ${{ matrix.flags }}
+          THREADS: ${{ matrix.threads }}
+        run: |
+          nproc; free -g | head -2
+          unset CARGO_INCREMENTAL
+          export RUSTC="$(rustup which --toolchain "$(awk -F'"' '/^channel/ {print $2}' rust-toolchain.toml)" rustc)"
+          if [ -n "$THREADS" ]; then
+            # The option is unstable, and only the crate itself may get it.
+            export RUSTC_WORKSPACE_WRAPPER="$PWD/wrap"
+            printf '#!/bin/bash\nif [[ " $* " == *" --crate-name agents_window "* ]]; then RUSTC_BOOTSTRAP=1 exec "$@" -Zthreads=4; fi\nexec "$@"\n' > wrap
+            chmod +x wrap
+          fi
+          build() {
+            local start=$(date +%s)
+            # shellcheck disable=SC2086
+            cargo +nightly-2026-03-21 test --locked --no-run -p agents_window --config profile.dev.incremental=false \
+              --config profile.dev.package.agents_window.incremental=true $FLAGS > log 2>&1 || tail -30 log
+            echo "RESULT $1: $(($(date +%s) - start))s, $(grep -c Compiling log) crates"
+          }
+          build first
+          for i in 1 2 3; do
+            printf 'fn probe_%s() -> usize { %s }\n#[test]\nfn probe_test_%s() { assert_eq!(probe_%s(), %s) }\n' $i $i $i $i $i >> crates/agents_window/src/thread_view/timeline.rs
+            build "after edit $i"
+          done
+          build "nothing changed"
+          start=$(date +%s)
+          cargo +nightly-2026-03-21 test --locked -p agents_window --config profile.dev.incremental=false --config profile.dev.package.agents_window.incremental=true $FLAGS -- probe_test > log 2>&1 || tail log
+          echo "RESULT run: $(($(date +%s) - start))s"
+          ls -la target/debug/deps/agents_window-* | sort -k5 -n | tail -2
