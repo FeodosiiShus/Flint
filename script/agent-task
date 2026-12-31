@@ -377,6 +377,8 @@ $(suspicious)"
     if [ -n "$found" ]; then
         found="$(printf 'The linters and the compiler say this. %s\n\n%s' "$AGENT_TASK_TOO_LONG" "$found")"
     fi
+    # The next stage waits for no build: what was built until now is kept, and CI runs the tests anyway.
+    if ! grep -q '^ *Starting ' "${AGENT_TASK_WORK}/suite.log" 2> /dev/null; then kill "$testing" 2> /dev/null || true; fi
     wait "$testing" || true
     if [ -s "${AGENT_TASK_WORK}/failed-tests" ]; then found+=$'\n\n'"$(cat "${AGENT_TASK_WORK}/failed-tests")"; fi
     if [ -n "$found" ]; then

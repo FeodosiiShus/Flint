@@ -239,6 +239,9 @@ Usage:
       Run cargo test with the given arguments, for example:
       local-ci-tests -p fs some_filter -- --nocapture
 
+  local-ci-tests nextest <cargo nextest run args...>
+      The same with cargo-nextest. It goes on with the build of the line above.
+
   local-ci-tests --affected [options] [-- <libtest args...>]
       Run tests for packages affected by changed files (tracked changes
       relative to HEAD plus untracked files), including reverse dependents.
@@ -318,11 +321,14 @@ case "$1" in
         run_macos_tests "$@"
         ;;
     *)
-        passthrough_features="$(features_for_args "$@")"
-        if [[ -n "$passthrough_features" ]]; then
-            exec cargo "+${nightly}" test --locked ${incremental[@]+"${incremental[@]}"} --features "$passthrough_features" "$@"
+        runner=(test)
+        if [[ "$1" == "nextest" ]]; then
+            runner=(nextest run)
+            shift
         fi
-        exec cargo "+${nightly}" test --locked ${incremental[@]+"${incremental[@]}"} "$@"
+        passthrough_features="$(features_for_args "$@")"
+        exec cargo "+${nightly}" "${runner[@]}" --locked ${incremental[@]+"${incremental[@]}"} \
+            ${passthrough_features:+--features "$passthrough_features"} "$@"
         ;;
     esac
 

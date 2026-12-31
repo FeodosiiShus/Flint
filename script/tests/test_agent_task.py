@@ -76,6 +76,11 @@ case "$stage" in
     ;;
   review)
     git diff --cached > "$FAKE_REVIEWED"
+    # A reviewer takes longer than a small build.
+    for _ in $(seq 500); do
+      if [ -z "${FAKE_CRATE:-}" ] || [ "$FAKE_CODE" = "builds for minutes" ] || [ -s "$AGENT_TASK_WORK/suite.log" ]; then break; fi
+      sleep 0.01
+    done
     # A reviewer that tries something out.
     echo "tried out" > code
     echo "tried out" > "tried-$part"
@@ -103,8 +108,16 @@ echo "a linter says something"
 if [ -n "${FAKE_LINTER_FINDS:-}" ]; then echo "the finding of the linter"; exit 1; fi
 """
 
-# Stands in for the tests of a whole crate.
-FAKE_CARGO = """#!/usr/bin/env bash
+# Stands in for script/local-ci-tests.
+FAKE_TESTS = """#!/usr/bin/env bash
+if [ "$1" != nextest ]; then
+  echo "$*" >> "$FAKE_BUILT"
+  # As a compiler: it stops at code that is broken.
+  if grep -q "does not compile" crates/*/code 2> /dev/null; then echo "error: the finding"; exit 101; fi
+  exit
+fi
+if grep -q "builds for minutes" crates/*/code; then exec sleep 300; fi
+echo "    Starting 5 tests across 1 binary"
 if grep -q "breaks an old test" crates/*/code; then echo "  TRY 2 FAIL [   0.004s] (1/5) editor an_old_test"; exit 100; fi
 """
 
@@ -123,8 +136,6 @@ class AgentTaskTest(unittest.TestCase):
             path.mkdir()
         (tools / "claude").write_text(FAKE_CLAUDE)
         (tools / "claude").chmod(0o755)
-        (tools / "cargo").write_text(FAKE_CARGO)
-        (tools / "cargo").chmod(0o755)
         (tools / "rustfmt").write_text(FAKE_RUSTFMT)
         (tools / "rustfmt").chmod(0o755)
         for linter in ("loq", "bun"):
@@ -158,9 +169,7 @@ class AgentTaskTest(unittest.TestCase):
             (repository / "crates" / crate / f"{crate}.rs").write_text("a line\n")
         (repository / "crates/AGENTS.md").write_text("about Rust\n")
         (repository / "script").mkdir()
-        (repository / "script/local-ci-tests").write_text('#!/usr/bin/env bash\necho "$*" >> "$FAKE_BUILT"\n'
-            # As a compiler: it stops at code that is broken.
-            'if grep -q "does not compile" crates/*/code 2> /dev/null; then echo "error: the finding"; exit 101; fi\n')
+        (repository / "script/local-ci-tests").write_text(FAKE_TESTS)
         (repository / "script/local-ci-tests").chmod(0o755)
 
         def git(*arguments):
@@ -322,6 +331,11 @@ class AgentTaskTest(unittest.TestCase):
         self.assertEqual(stages, f"write {WHOLE} fix review".split(), result.stderr)
         self.assertIn("an_old_test", self.prompts["fix"])
         self.assertEqual(self.left["verdict"], "PASS\n")
+
+    def test_no_stage_waits_for_tests_that_are_still_being_built(self):
+        result, stages, _ = self.run_task(written="builds for minutes", review="FAIL", FAKE_CRATE="editor")
+        self.assertEqual(stages[:5], f"write {WHOLE} fix".split(), result.stderr)
+        self.assertIn("The tests were stopped.", result.stdout + result.stderr)
 
     def test_the_logs_of_red_checks_are_told_once_and_in_short(self):
         noise = "Compiling something\n" * 20_000

@@ -139,6 +139,14 @@ class LocalCiTestsTest(unittest.TestCase):
         # Cargo compiles these again as well after each change.
         self.assertIn("profile.dev.package.markdown_preview.incremental=true", calls[2])
         self.assertNotIn("only_its_tests", calls[2])
+        # The other tests of the crate must not start with a build of their own.
+        subprocess.run(
+            ["script/local-ci-tests", "nextest", "-p", "markdown", "-E", "all()"],
+            cwd=repository, env={name: value for name, value in environment.items() if name != "AGENT_TASK_WORK"},
+        )
+        calls = (tools / "compiler.calls").read_text().splitlines()
+        self.assertEqual(calls.pop(), calls[-1].replace(" test ", " nextest run ").replace("-- a b", "-E all()"))
+        (tools / "compiler.calls").write_text("\n".join(calls) + "\n")
         git("commit", "--quiet", "--all", "--message", "The same code")
         self.assertEqual(len(run("a", "b")), 3, "a commit changes no code")
         environment["PENDING_TRACES"] = "1"

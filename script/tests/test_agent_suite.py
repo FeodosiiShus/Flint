@@ -6,8 +6,10 @@ from pathlib import Path
 
 from script_loader import SCRIPT_DIRECTORY
 
-# Prints what cargo-nextest 0.9.155 does with the options of the script.
-FAKE_CARGO = """#!/usr/bin/env bash
+# Stands in for script/local-ci-tests, and prints what cargo-nextest 0.9.155 does with the options of the script.
+FAKE_TESTS = """#!/usr/bin/env bash
+# With this it would ask for the names of the tests.
+if [ -n "${AGENT_TASK_WORK:-}" ]; then exit 1; fi
 echo "$*" >> "$FAKE_CALLS"
 if [[ "$*" == *" -E not "* ]]; then exit; fi
 cat <<'END'
@@ -40,11 +42,10 @@ class AgentSuiteTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
-        repository, tools = root / "repository", root / "tools"
-        for path in (repository, tools):
-            path.mkdir()
-        (tools / "cargo").write_text(FAKE_CARGO)
-        (tools / "cargo").chmod(0o755)
+        repository = root / "repository"
+        (repository / "script").mkdir(parents=True)
+        (repository / "script/local-ci-tests").write_text(FAKE_TESTS)
+        (repository / "script/local-ci-tests").chmod(0o755)
         for crate in ("editor", "project", "zed"):
             (repository / "crates" / crate).mkdir(parents=True)
             (repository / "crates" / crate / "Cargo.toml").write_text("")
@@ -63,7 +64,7 @@ class AgentSuiteTest(unittest.TestCase):
         calls = root / "calls"
         environment = dict(
             os.environ,
-            PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
+            AGENT_TASK_WORK=str(root),
             FAKE_CALLS=str(calls),
             AGENT_TASK_SINCE="HEAD",
         )
@@ -85,7 +86,8 @@ class AgentSuiteTest(unittest.TestCase):
         near = "test(/^(display_map|movement|project)::/)"
         self.assertEqual([call.partition(" -E ")[2] for call in calls], [near, f"not {near}"])
         for call in calls:
-            self.assertIn(" -p editor -p project --features project/test-support ", call)
+            self.assertTrue(call.startswith("nextest "), call)
+            self.assertIn(" -p editor -p project ", call)
         self.assertEqual(said.count("movement::a_word"), 2, "once as failed and once where it panicked")
         self.assertIn("слово 🔥", said)
 
