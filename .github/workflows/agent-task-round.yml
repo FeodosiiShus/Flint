@@ -197,7 +197,6 @@ jobs:
             tee "${RUNNER_TEMP}/agent-task/live.log"
 
       - name: Wait until all of it is shown
-        if: ${{ !cancelled() }}
         wait: live
 
       - name: Upload the patch
