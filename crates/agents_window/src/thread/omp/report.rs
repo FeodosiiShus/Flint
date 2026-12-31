@@ -1,4 +1,4 @@
-use super::super::ThreadEntry;
+use super::super::{ThreadEntry, ToolFailure};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommandReport {
@@ -71,6 +71,13 @@ pub(crate) fn command_report(entries: &[ThreadEntry], index: usize) -> Option<Co
     } else {
         None
     }
+}
+
+pub(crate) fn refusal(text: &str) -> Option<ToolFailure> {
+    let rest = text
+        .trim_start()
+        .strip_prefix("Tool call rejected by user")?;
+    (rest.is_empty() || rest.starts_with(" (")).then_some(ToolFailure::Denied)
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ use workspace::Workspace;
 
 pub mod askpass_modal;
 pub mod file_diff_view;
+pub mod no_text_change;
 pub mod notifications;
 pub mod worktree_dialog;
 pub mod worktree_names;

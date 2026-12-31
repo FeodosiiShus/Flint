@@ -144,7 +144,7 @@ pub(super) fn legacy_models(session: &Value) -> Option<ThreadOption> {
     })
 }
 
-pub(crate) fn permission_mode_option(options: &[ThreadOption]) -> Option<&ThreadOption> {
+pub(super) fn permission_mode_option(options: &[ThreadOption]) -> Option<&ThreadOption> {
     options
         .iter()
         .find(|option| {
@@ -157,7 +157,7 @@ pub(crate) fn permission_mode_option(options: &[ThreadOption]) -> Option<&Thread
         })
 }
 
-pub(crate) fn access_option(harness: Harness, options: &[ThreadOption]) -> Option<&ThreadOption> {
+pub(super) fn access_option(harness: Harness, options: &[ThreadOption]) -> Option<&ThreadOption> {
     match harness {
         Harness::ClaudeCode | Harness::Codex => permission_mode_option(options),
         Harness::KiroCli => options
@@ -178,11 +178,11 @@ pub(crate) fn default_modes(harness: Harness) -> &'static [&'static str] {
 
 /// The choice Flint adds for an agent that has no mode without questions while it runs: Flint
 /// answers yes to all of them.
-pub(crate) const YOLO: &str = "yolo";
+pub(super) const YOLO: &str = "yolo";
 
 /// The value of the option with the [`YOLO`] choice under which the agent does the ordinary work
 /// by itself and asks about the rest. The agent runs under it in either case.
-pub(crate) fn asking_value(harness: Harness) -> Option<&'static str> {
+pub(super) fn asking_value(harness: Harness) -> Option<&'static str> {
     match harness {
         Harness::KiroCli => Some("on"),
         Harness::Omp => Some("default"),
@@ -190,12 +190,27 @@ pub(crate) fn asking_value(harness: Harness) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn offers_yolo(option: &ThreadOption) -> bool {
+/// Whether `asked` is the name of a model or whole words of it: `opus` is `claude-opus-5-6`, `op`
+/// is not.
+pub(super) fn is_called(name: &str, asked: &str) -> bool {
+    let (name, asked) = (name.to_lowercase(), asked.to_lowercase());
+    let is_in_word = |next: Option<char>| next.is_some_and(char::is_alphanumeric);
+    !asked.is_empty()
+        && name.match_indices(&asked).any(|(start, found)| {
+            let before = name.get(..start).and_then(|text| text.chars().next_back());
+            let after = name
+                .get(start + found.len()..)
+                .and_then(|text| text.chars().next());
+            !is_in_word(before) && !is_in_word(after)
+        })
+}
+
+pub(super) fn offers_yolo(option: &ThreadOption) -> bool {
     option.choices.iter().any(|choice| choice.value == YOLO)
 }
 
 /// Names what the agent does under `asking_value`, and adds [`YOLO`] beside it.
-pub(crate) fn offer_yolo(
+pub(super) fn offer_yolo(
     option: &mut ThreadOption,
     asking_value: &str,
     name: &'static str,
@@ -219,6 +234,37 @@ pub(crate) fn offer_yolo(
             group,
         });
     }
+}
+
+/// `replaced` are the modes the choice is made in place of.
+pub(crate) fn preferred_mode_choice(
+    option: &ThreadOption,
+    candidates: &[&str],
+    replaced: &[&str],
+) -> Option<SharedString> {
+    let matches = |choice: &OptionChoice, candidate: &str| {
+        choice.value.as_ref().eq_ignore_ascii_case(candidate)
+            || choice.name.as_ref().eq_ignore_ascii_case(candidate)
+    };
+    let current_is_replaced = replaced
+        .iter()
+        .copied()
+        .any(|value| option.current.eq_ignore_ascii_case(value))
+        || option
+            .choices
+            .iter()
+            .find(|choice| choice.value == option.current || choice.name == option.current)
+            .is_some_and(|choice| replaced.iter().copied().any(|value| matches(choice, value)));
+    if !current_is_replaced {
+        return None;
+    }
+    candidates.iter().copied().find_map(|candidate| {
+        option
+            .choices
+            .iter()
+            .find(|choice| matches(choice, candidate))
+            .map(|choice| choice.value.clone())
+    })
 }
 
 impl super::AgentThread {

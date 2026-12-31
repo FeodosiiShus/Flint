@@ -109,12 +109,19 @@ fn init_test_theme(cx: &mut TestAppContext) {
 struct ContextMenuHost {
     handle: PopoverMenuHandle<ContextMenu>,
     probe: Entity<CachedProbe>,
+    entries: usize,
 }
 
 impl Render for ContextMenuHost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let build_menu = |window: &mut Window, cx: &mut App| {
-            ContextMenu::build(window, cx, |menu, _, _| menu.entry("Copy", None, |_, _| {}))
+        let entries = self.entries;
+        let build_menu = move |window: &mut Window, cx: &mut App| {
+            ContextMenu::build(window, cx, move |mut menu, _, _| {
+                for index in 0..entries {
+                    menu = menu.entry(format!("Entry {index}"), None, |_, _| {});
+                }
+                menu
+            })
         };
         v_flex()
             .size_full()
@@ -188,6 +195,7 @@ fn right_click_and_context_menus_do_not_redraw_unrelated_cached_views(cx: &mut T
     let (host, visual_cx) = cx.add_window_view(|_, cx| ContextMenuHost {
         handle: PopoverMenuHandle::default(),
         probe: cx.new(|_| CachedProbe(probe_count)),
+        entries: 1,
     });
     draw(visual_cx);
     let trigger_bounds = visual_cx
@@ -201,23 +209,23 @@ fn right_click_and_context_menus_do_not_redraw_unrelated_cached_views(cx: &mut T
         Modifiers::none(),
     );
     draw(visual_cx);
-    assert!(visual_cx.debug_bounds("MENU_ITEM-Copy").is_some());
+    assert!(visual_cx.debug_bounds("MENU_ITEM-Entry 0").is_some());
     assert_eq!(render_count.get(), 0, "opening the right-click menu");
 
     visual_cx.simulate_click(point(px(10.), px(600.)), Modifiers::none());
     draw(visual_cx);
-    assert!(visual_cx.debug_bounds("MENU_ITEM-Copy").is_none());
+    assert!(visual_cx.debug_bounds("MENU_ITEM-Entry 0").is_none());
     assert_eq!(render_count.get(), 0, "closing the right-click menu");
 
     let handle = visual_cx.read(|cx| host.read(cx).handle.clone());
     visual_cx.update(|window, cx| handle.show(window, cx));
     draw(visual_cx);
-    assert!(visual_cx.debug_bounds("MENU_ITEM-Copy").is_some());
+    assert!(visual_cx.debug_bounds("MENU_ITEM-Entry 0").is_some());
     assert_eq!(render_count.get(), 0, "opening the context menu");
 
     visual_cx.update(|_, cx| handle.hide(cx));
     draw(visual_cx);
-    assert!(visual_cx.debug_bounds("MENU_ITEM-Copy").is_none());
+    assert!(visual_cx.debug_bounds("MENU_ITEM-Entry 0").is_none());
     assert_eq!(render_count.get(), 0, "closing the context menu");
 }
 
@@ -438,4 +446,78 @@ fn closing_a_refreshed_menu_focuses_what_had_the_focus_before_the_first_one(
     draw(cx);
     assert!(!handle.is_deployed());
     assert!(cx.update(|window, _| previous_focus.is_focused(window)));
+}
+
+#[gpui::test]
+fn a_long_menu_in_the_smallest_window_stays_inside_and_its_last_entry_is_reached(
+    cx: &mut TestAppContext,
+) {
+    init_test_theme(cx);
+    let entries = 40;
+    let (host, visual_cx) = cx.add_window_view(|_, cx| ContextMenuHost {
+        handle: PopoverMenuHandle::default(),
+        probe: cx.new(|_| CachedProbe(Rc::default())),
+        entries,
+    });
+    let smallest_window = size(px(405.), px(277.));
+    visual_cx.simulate_resize(smallest_window);
+    draw(visual_cx);
+    let trigger = visual_cx
+        .debug_bounds("context-menu-trigger")
+        .expect("the trigger is painted");
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            draw(cx);
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        draw(cx);
+    };
+    visual_cx.simulate_click(trigger.center(), Modifiers::none());
+    // A keyboard user opens the menu without the mouse over a row.
+    visual_cx.simulate_mouse_move(point(px(400.), px(270.)), None, Modifiers::none());
+    visual_cx.run_until_parked();
+    settle(visual_cx);
+    let handle = visual_cx.read(|cx| host.read(cx).handle.clone());
+    assert!(
+        visual_cx.update(|window, cx| handle.is_focused(window, cx)),
+        "the menu has focus, so SelectLast reaches its last entry"
+    );
+    visual_cx.dispatch_action(menu::SelectLast);
+    visual_cx.run_until_parked();
+    // The click left the mouse over a row; the next draw would hover it and
+    // clear the selection. Move away first, as a keyboard user would not hover.
+    visual_cx.simulate_mouse_move(point(px(400.), px(270.)), None, Modifiers::none());
+    visual_cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let selected = handle
+        .deployed_menu()
+        .and_then(|menu| menu.read_with(visual_cx, |menu, _| menu.selected_index()));
+    assert_eq!(
+        selected,
+        Some(entries - 1),
+        "SelectLast selects the last entry"
+    );
+    let surface = visual_cx
+        .debug_bounds("SURFACE-Popup")
+        .expect("the menu surface is painted");
+    let last_selector: &'static str =
+        Box::leak(format!("MENU_ITEM-Entry {}", entries - 1).into_boxed_str());
+    let last = visual_cx
+        .debug_bounds(last_selector)
+        .expect("the last entry is painted");
+    let title_bar_extent =
+        visual_cx.update(|window, cx| crate::utils::title_bar_extent(window, cx));
+    assert!(
+        surface.top() >= title_bar_extent,
+        "the menu {surface:?} starts below the {title_bar_extent:?} title bar"
+    );
+    assert!(
+        surface.bottom() <= smallest_window.height
+            && surface.left() >= px(0.)
+            && surface.right() <= smallest_window.width
+            && last.top() >= surface.top()
+            && last.bottom() <= surface.bottom(),
+        "the menu {surface:?} stays inside the {smallest_window:?} window and \
+         the last entry {last:?} is painted inside it"
+    );
 }

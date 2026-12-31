@@ -45,6 +45,7 @@ use crate::{
 mod delete_session;
 mod open_session;
 mod sign_in_command;
+mod transcript_state;
 pub(super) use delete_session::request_delete;
 use open_session::{request_new_session, request_stored_session};
 use sign_in_command::{SIGN_IN_FAILED, terminal_command};
@@ -435,6 +436,13 @@ impl AgentThread {
         // made, but not to another one.
         let keeps_queue = is_same || matches!(self.loading, Some(Loading::Fork));
         let previous = Box::new(self.leave_session(keeps_queue, change));
+        // Another session: what the kept end of the conversation left
+        // behind knows belongs to it alone. Leave_session put it into the
+        // previous session, so a switch that fails brings it back with the
+        // transcript, and nothing of it reaches the session shown now.
+        if !is_same {
+            self.forget_kept_tail_for_new_session();
+        }
         let loading = if is_same {
             Loading::Reload(previous)
         } else {
@@ -1757,60 +1765,6 @@ impl AgentThread {
             response.await.log_err();
         })
         .detach();
-    }
-
-    /// Empties what the transcript shows for a session, returning its
-    /// entries.
-    pub(in crate::thread) fn reset_transcript(&mut self) -> super::TranscriptState {
-        self.changes.revision += 1;
-        let kiro = self.kiro.as_ref().map(|kiro| kiro.session_snapshot());
-        self.reset_kiro_session();
-        self.joining_messages.clear();
-        super::TranscriptState {
-            user_images: self.entries.take_user_images(),
-            user_image_numbers: self.entries.take_user_image_numbers(),
-            attachments: self.entries.take_attachments(),
-            entries: self.entries.take(),
-            plan: std::mem::take(&mut self.plan),
-            permissions: std::mem::take(&mut self.permissions),
-            elicitations: std::mem::take(&mut self.elicitations),
-            children: std::mem::take(&mut self.children),
-            context: self.context.take(),
-            context_percent: self.context_percent.take(),
-            last_turn: self.last_turn.take(),
-            last_turn_failed: std::mem::replace(&mut self.last_turn_failed, false),
-            thoughts_may_be_open: std::mem::replace(&mut self.thoughts_may_be_open, false),
-            streaming_text: self.streaming_text.take(),
-            assistant_message_id: self.assistant_message_id.take(),
-            reported_message: self.reported_message.take(),
-            turn_credits: self.turn_credits.take(),
-            kiro,
-        }
-    }
-
-    pub(in crate::thread) fn restore_transcript(&mut self, state: super::TranscriptState) {
-        self.changes.revision += 1;
-        self.entries.replace(state.entries);
-        self.entries.replace_user_images(state.user_images);
-        self.entries
-            .replace_user_image_numbers(state.user_image_numbers);
-        self.entries.replace_attachments(state.attachments);
-        self.plan = state.plan;
-        self.permissions = state.permissions;
-        self.elicitations = state.elicitations;
-        self.children = state.children;
-        self.context = state.context;
-        self.context_percent = state.context_percent;
-        self.last_turn = state.last_turn;
-        self.last_turn_failed = state.last_turn_failed;
-        self.thoughts_may_be_open = state.thoughts_may_be_open;
-        self.streaming_text = state.streaming_text;
-        self.assistant_message_id = state.assistant_message_id;
-        self.reported_message = state.reported_message;
-        self.turn_credits = state.turn_credits;
-        if let (Some(kiro), Some(snapshot)) = (self.kiro.as_mut(), state.kiro) {
-            kiro.restore_session(snapshot);
-        }
     }
 }
 

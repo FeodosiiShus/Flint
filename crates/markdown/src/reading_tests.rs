@@ -426,6 +426,315 @@ fn folded_code_block_in_a_list_hides_lines_past_the_visible_count(cx: &mut TestA
     );
 }
 
+fn bounds_for_text(rendered: &RenderedText, source: &str, needle: &str) -> Bounds<Pixels> {
+    let start = source.find(needle).expect("the text is in the source");
+    let bounds = rendered.bounds_for_source_range(start..start + needle.len());
+    assert!(!bounds.is_empty(), "{needle:?} should be painted");
+    let top = bounds
+        .iter()
+        .map(|bound| bound.top())
+        .min()
+        .expect("a painted bound exists");
+    let bottom = bounds
+        .iter()
+        .map(|bound| bound.bottom())
+        .max()
+        .expect("a painted bound exists");
+    let left = bounds
+        .iter()
+        .map(|bound| bound.left())
+        .min()
+        .expect("a painted bound exists");
+    let right = bounds
+        .iter()
+        .map(|bound| bound.right())
+        .max()
+        .expect("a painted bound exists");
+    Bounds::from_corners(point(left, top), point(right, bottom))
+}
+
+fn painted_quote_boxes(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
+    cx.update(|window, _| {
+        let scale_factor = window.scale_factor();
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background.as_solid() == Some(gpui::black()))
+            .map(|quad| {
+                let bounds = quad.bounds;
+                Bounds::new(
+                    point(
+                        px(bounds.origin.x.as_f32() / scale_factor),
+                        px(bounds.origin.y.as_f32() / scale_factor),
+                    ),
+                    size(
+                        px(bounds.size.width.as_f32() / scale_factor),
+                        px(bounds.size.height.as_f32() / scale_factor),
+                    ),
+                )
+            })
+            .collect()
+    })
+}
+
+fn quote_box_containing(
+    cx: &mut VisualTestContext,
+    top: Pixels,
+    bottom: Pixels,
+) -> Option<Bounds<Pixels>> {
+    let mut quote_box: Option<Bounds<Pixels>> = None;
+    for candidate in painted_quote_boxes(cx) {
+        if candidate.top() <= top
+            && candidate.bottom() >= bottom
+            && quote_box.is_none_or(|found| candidate.size.height < found.size.height)
+        {
+            quote_box = Some(candidate);
+        }
+    }
+    quote_box
+}
+
+enum QuoteCaseKind {
+    Quote { between_paragraphs: bool },
+    ListItems { inside_quote: bool },
+    AfterQuoteParagraph,
+    ListBefore { anchor_text: &'static str },
+}
+
+fn assert_list_items_gap(name: &str, first: Bounds<Pixels>, last: Bounds<Pixels>) {
+    let gap = last.top() - first.bottom();
+    assert!(
+        (gap - px(6.)).abs() <= px(0.5),
+        "{name}: the gap between the items is {gap:?}, list item spacing is 6"
+    );
+}
+
+fn assert_list_after_quote(
+    name: &str,
+    rendered: &RenderedText,
+    source: &str,
+    anchor_text: &str,
+    first: Bounds<Pixels>,
+    last: Bounds<Pixels>,
+    cx: &mut VisualTestContext,
+) {
+    assert_list_items_gap(name, first, last);
+    let anchor = bounds_for_text(rendered, source, anchor_text);
+    let before = first.top() - anchor.top();
+    if anchor_text == "quoted words here" {
+        let quote_box = quote_box_containing(cx, anchor.top(), anchor.bottom())
+            .expect("the quote box is painted");
+        let expected = (quote_box.bottom() - anchor.top()) + px(6.);
+        assert!(
+            (before - expected).abs() <= px(0.5),
+            "{name}: the first item starts {before:?} below the top of the quoted text, expected {expected:?} (quote box {quote_box:?}, first item {first:?})"
+        );
+    } else {
+        let quote_box =
+            quote_box_containing(cx, first.top(), last.bottom()).expect("the quote box is painted");
+        let after_box = first.top() - quote_box.top();
+        assert!(
+            (after_box - px(12.)).abs() <= px(0.5),
+            "{name}: the first item starts {after_box:?} below the top of the quote box, expected the quote padding 12 (quote box {quote_box:?}, first item {first:?})"
+        );
+    }
+}
+
+fn assert_paragraph_after_quote(
+    name: &str,
+    first: Bounds<Pixels>,
+    last: Bounds<Pixels>,
+    baseline: &mut Option<(Pixels, Pixels, Pixels)>,
+    cx: &mut VisualTestContext,
+) {
+    let quote_box =
+        quote_box_containing(cx, first.top(), first.bottom()).expect("the quote box is painted");
+    let above = first.top() - quote_box.top();
+    let below = quote_box.bottom() - first.bottom();
+    let gap = last.top() - quote_box.bottom();
+    let (base_above, base_below, _) = *baseline.get_or_insert((above, below, px(0.)));
+    assert!(
+        (above - base_above).abs() <= px(0.5),
+        "{name}: the space above the quoted text is {above:?}, at the top level it is {base_above:?}"
+    );
+    assert!(
+        (below - base_below).abs() <= px(0.5),
+        "{name}: the space below the quoted text is {below:?}, at the top level it is {base_below:?}"
+    );
+    assert!(
+        (gap - px(8.)).abs() <= px(0.5),
+        "{name}: the gap after the quote box is {gap:?}, paragraph spacing in the item is 8 (quote box {quote_box:?}, paragraph {last:?})"
+    );
+}
+
+fn assert_quote_case(
+    name: &str,
+    first: Bounds<Pixels>,
+    last: Bounds<Pixels>,
+    between_paragraphs: bool,
+    baseline: &mut Option<(Pixels, Pixels, Pixels)>,
+    cx: &mut VisualTestContext,
+) {
+    let quote_box =
+        quote_box_containing(cx, first.top(), first.bottom()).expect("the quote box is painted");
+    let above = first.top() - quote_box.top();
+    let below = quote_box.bottom() - last.bottom();
+    let between = last.top() - first.bottom();
+    let (base_above, base_below, base_between) = *baseline.get_or_insert((above, below, between));
+    assert!(
+        (above - base_above).abs() <= px(0.5),
+        "{name}: the space above the first text is {above:?}, at the top level it is {base_above:?} (quote box {quote_box:?}, first text {first:?})"
+    );
+    assert!(
+        (below - base_below).abs() <= px(0.5),
+        "{name}: the space below the last text is {below:?}, at the top level it is {base_below:?} (quote box {quote_box:?}, last text {last:?})"
+    );
+    if between_paragraphs {
+        assert!(
+            (between - base_between).abs() <= px(0.5),
+            "{name}: the space between the paragraphs is {between:?}, at the top level it is {base_between:?}"
+        );
+    }
+}
+
+fn quote_cases() -> [(
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    QuoteCaseKind,
+); 11] {
+    [
+        (
+            "at the top level",
+            "> first quoted paragraph\n>\n> second quoted paragraph\n",
+            "first quoted paragraph",
+            "second quoted paragraph",
+            QuoteCaseKind::Quote {
+                between_paragraphs: true,
+            },
+        ),
+        (
+            "in a bullet",
+            "- item text\n  > quote in a bullet\n",
+            "quote in a bullet",
+            "quote in a bullet",
+            QuoteCaseKind::Quote {
+                between_paragraphs: false,
+            },
+        ),
+        (
+            "after a paragraph in a numbered item",
+            "1. first paragraph\n\n   second paragraph\n\n   > quote after a paragraph\n",
+            "quote after a paragraph",
+            "quote after a paragraph",
+            QuoteCaseKind::Quote {
+                between_paragraphs: false,
+            },
+        ),
+        (
+            "in a bullet with two paragraphs",
+            "- item text\n  > first quoted paragraph\n  >\n  > second quoted paragraph\n",
+            "first quoted paragraph",
+            "second quoted paragraph",
+            QuoteCaseKind::Quote {
+                between_paragraphs: true,
+            },
+        ),
+        (
+            "in a bullet starting with a code block",
+            "- item text\n  > ```\n  > let answer = 1;\n  > ```\n",
+            "let answer = 1;",
+            "let answer = 1;",
+            QuoteCaseKind::Quote {
+                between_paragraphs: false,
+            },
+        ),
+        (
+            "nested in another quote in a bullet",
+            "- item text\n  > outer quote words\n  >\n  > > inner quote words\n",
+            "inner quote words",
+            "inner quote words",
+            QuoteCaseKind::Quote {
+                between_paragraphs: false,
+            },
+        ),
+        (
+            "a quote in a list in a quote",
+            "> - item text\n>   > deep quote words\n",
+            "deep quote words",
+            "deep quote words",
+            QuoteCaseKind::Quote {
+                between_paragraphs: false,
+            },
+        ),
+        (
+            "a list in a quote",
+            "> - first item words\n> - second item words\n",
+            "first item words",
+            "second item words",
+            QuoteCaseKind::ListItems { inside_quote: true },
+        ),
+        (
+            "a paragraph after a quote in a bullet",
+            "- item text\n  > quoted words here\n\n  after quote words\n",
+            "quoted words here",
+            "after quote words",
+            QuoteCaseKind::AfterQuoteParagraph,
+        ),
+        (
+            "a list after a quote in a bullet",
+            "- item text\n  > quoted words here\n\n  - nested first item\n  - nested second item\n",
+            "nested first item",
+            "nested second item",
+            QuoteCaseKind::ListBefore {
+                anchor_text: "quoted words here",
+            },
+        ),
+        (
+            "a list in a quote in a bullet",
+            "- item text\n  > - quoted first item\n  > - quoted second item\n",
+            "quoted first item",
+            "quoted second item",
+            QuoteCaseKind::ListBefore {
+                anchor_text: "item text",
+            },
+        ),
+    ]
+}
+
+#[gpui::test]
+fn reading_quote_in_a_list_has_the_same_space_around_its_text_as_at_the_top_level(
+    cx: &mut TestAppContext,
+) {
+    let cases = quote_cases();
+    let mut baseline: Option<(Pixels, Pixels, Pixels)> = None;
+    for (name, source, first_text, last_text, kind) in cases {
+        let (_, rendered, cx) = render_in_window(source, reading_style(), px(600.), cx);
+        let rendered_guard = rendered.borrow();
+        let rendered = rendered_guard
+            .as_ref()
+            .expect("markdown should be rendered");
+        let first = bounds_for_text(rendered, source, first_text);
+        let last = bounds_for_text(rendered, source, last_text);
+        match kind {
+            QuoteCaseKind::ListItems { inside_quote } => {
+                assert_list_items_gap(name, first, last);
+                assert!(inside_quote, "{name}: only a list in a quote uses this");
+            }
+            QuoteCaseKind::ListBefore { anchor_text } => {
+                assert_list_after_quote(name, rendered, source, anchor_text, first, last, cx);
+            }
+            QuoteCaseKind::AfterQuoteParagraph => {
+                assert_paragraph_after_quote(name, first, last, &mut baseline, cx);
+            }
+            QuoteCaseKind::Quote { between_paragraphs } => {
+                assert_quote_case(name, first, last, between_paragraphs, &mut baseline, cx);
+            }
+        }
+    }
+}
+
 #[gpui::test]
 fn folded_code_block_with_cyrillic_and_emoji_hides_lines_past_the_visible_count(
     cx: &mut TestAppContext,
