@@ -862,3 +862,15 @@ fn the_host_of_a_remote_url_is_found_or_reported_missing() {
         );
     }
 }
+
+#[test]
+fn a_remote_path_that_looks_like_an_address_still_gives_a_permalink() {
+    // `http:/[/...` read as an address of its own has a broken host and can't be parsed.
+    let github = provider("github");
+    let remote = github
+        .parse_remote_url("git@github.com:http:/[.git")
+        .unwrap();
+    let permalink =
+        github.build_commit_permalink(&remote, BuildCommitPermalinkParams { sha: "abc" });
+    assert_eq!(permalink.as_str(), "https://github.com/http:/[/commit/abc");
+}
