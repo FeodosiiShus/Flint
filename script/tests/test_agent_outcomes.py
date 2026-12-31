@@ -130,6 +130,21 @@ class AgentOutcomesTests(unittest.TestCase):
         self.assertEqual(rows["#752"][0], 1)
         self.assertIn("52997817414", rows["#581"][2])
 
+    def test_a_round_that_was_retried_within_a_run_is_no_new_attempt(self):
+        names = ("Plan", "issue-901 / Look for a merge", "issue-901 / Round 1 / Write the code", "issue-901 / Round 1 / What next",
+                 "issue-901 / Round 1b / Write the code", "issue-901 / Round 1b / What next")
+        jobs = [{"id": 80 + place, "name": name, "conclusion": "failure" if name.endswith("Write the code") else "success",
+                 "run_attempt": 1, "steps": [], "started_at": "2026-12-31T19:00:00Z",
+                 "completed_at": "2026-12-31T19:10:00Z"} for place, name in enumerate(names)]
+        annotations = RECORDED["annotations"] | {
+            str(job["id"]): [{"annotation_level": "failure", "message": "The hosted runner lost communication with the server."}]
+            for job in jobs if job["conclusion"] == "failure"}
+        report = self.report(runs=RECORDED["runs"] + [run(7, "Agent task: 901", "failure")],
+                             jobs=RECORDED["jobs"] | {"7": jobs}, annotations=annotations)
+        attempts, result, row = self.rows(report)["#901"]
+        self.assertEqual((attempts, result), (1, "not merged"))
+        self.assertEqual(row.count("lost communication"), 2)
+
     def test_one_session_for_several_issues_is_an_attempt_at_each(self):
         # Older revisions gave several issues to one session, so no job is named after an issue.
         names = ("Plan", "issues-901-902 / Write the code", "issues-901-902 / Open a draft pull request")
