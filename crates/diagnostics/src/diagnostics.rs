@@ -7,8 +7,15 @@ mod project_diagnostics_panel;
 mod toolbar_controls;
 
 mod buffer_diagnostics;
+mod buffer_diagnostics_render;
+mod close_diagnosticless;
+mod context_range;
 mod diagnostic_header_counts;
 mod diagnostic_renderer;
+
+pub(crate) use context_range::context_range_for_entry;
+#[cfg(test)]
+pub(crate) use context_range::is_line_blank_or_indented_less;
 
 #[cfg(test)]
 mod diagnostics_tests;
@@ -27,11 +34,13 @@ mod project_diagnostics_panel_tests;
 mod context_range_tests;
 
 #[cfg(test)]
+mod deleted_file_tests;
+#[cfg(test)]
 mod diagnostics_narrow_tests;
 
 use anyhow::Result;
 use buffer_diagnostics::BufferDiagnosticsEditor;
-use collections::{BTreeSet, HashMap, HashSet};
+use collections::{BTreeSet, HashMap};
 use diagnostic_header_counts::DiagnosticHeaderCounts;
 use diagnostic_renderer::DiagnosticBlock;
 use editor::{
@@ -40,15 +49,14 @@ use editor::{
     multibuffer_context_lines,
 };
 use gpui::{
-    AnyElement, App, AsyncApp, Context, Entity, EventEmitter, FocusHandle, FocusOutEvent,
-    Focusable, Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    Styled, Subscription, Task, WeakEntity, Window, actions, div,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, FocusOutEvent, Focusable, Global,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
+    Task, WeakEntity, Window, actions, div,
 };
 use itertools::Itertools as _;
-use language::{
-    Bias, Buffer, BufferRow, BufferSnapshot, DiagnosticEntry, DiagnosticEntryRef, Point,
-    ToTreeSitterPoint,
-};
+#[cfg(test)]
+use language::Bias;
+use language::{Buffer, BufferSnapshot, DiagnosticEntry, DiagnosticEntryRef, Point};
 use project::{
     DiagnosticSummary, Project, ProjectPath,
     project_settings::{DiagnosticSeverity, ProjectSettings},
@@ -58,7 +66,7 @@ use settings::Settings;
 use std::{
     any::{Any, TypeId},
     cmp,
-    ops::{Range, RangeInclusive},
+    ops::Range,
     sync::Arc,
     time::Duration,
 };
@@ -254,6 +262,7 @@ impl ProjectDiagnosticsEditor {
             let mut editor =
                 Editor::for_multibuffer(excerpts.clone(), Some(project_handle.clone()), window, cx);
             editor.set_vertical_scroll_margin(5, cx);
+            editor.disable_buffer_registration();
             editor.disable_inline_diagnostics();
             editor.set_max_diagnostics_severity(
                 if include_warnings {
@@ -326,49 +335,14 @@ impl ProjectDiagnosticsEditor {
         this
     }
 
-    /// Closes all excerpts of buffers that:
-    ///  - have no diagnostics anymore
-    ///  - are saved (not dirty)
-    ///  - and, if `retain_selections` is true, do not have selections within them
     fn close_diagnosticless_buffers(&mut self, cx: &mut Context<Self>, retain_selections: bool) {
-        let snapshot = self
-            .editor
-            .update(cx, |editor, cx| editor.display_snapshot(cx));
-        let selected_buffers = self.editor.update(cx, |editor, _| {
-            editor
-                .selections
-                .all_anchors(&snapshot)
-                .iter()
-                .filter_map(|anchor| {
-                    Some(snapshot.anchor_to_buffer_anchor(anchor.start)?.0.buffer_id)
-                })
-                .collect::<HashSet<_>>()
-        });
-        for buffer_id in snapshot
-            .excerpts()
-            .map(|excerpt| excerpt.context.start.buffer_id)
-            .dedup()
-        {
-            if retain_selections && selected_buffers.contains(&buffer_id) {
-                continue;
-            }
-            let has_no_blocks = self
-                .blocks
-                .get(&buffer_id)
-                .is_none_or(|blocks| blocks.is_empty());
-            if !has_no_blocks {
-                continue;
-            }
-            let Some(buffer) = self.multibuffer.read(cx).buffer(buffer_id) else {
-                continue;
-            };
-            if buffer.read(cx).is_dirty() {
-                continue;
-            }
-            self.multibuffer.update(cx, |b, cx| {
-                b.remove_excerpts(PathKey::for_buffer(&buffer, cx), cx);
-            });
-        }
+        close_diagnosticless::close_diagnosticless_buffers(
+            &self.editor,
+            &self.multibuffer,
+            &self.blocks,
+            retain_selections,
+            cx,
+        );
     }
 
     fn update_stale_excerpts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -395,11 +369,118 @@ impl ProjectDiagnosticsEditor {
                     break;
                 };
 
-                if let Some(buffer) = project_handle
-                    .update(cx, |project, cx| project.open_buffer(path.clone(), cx))
-                    .await
-                    .log_err()
-                {
+                // Prefer the buffer the panel already holds for this path;
+                // a deleted file may no longer open, and its section must
+                // still leave whether the panel was open or is reopened.
+                let held_buffer = this.update(cx, |this, cx| {
+                    this.multibuffer.read(cx).all_buffers_iter().find(|buffer| {
+                        use project::ProjectItem as _;
+                        buffer.read(cx).project_path(cx).as_ref() == Some(&path)
+                    })
+                })?;
+                let buffer = match held_buffer {
+                    Some(buffer) => Some(buffer),
+                    None => project_handle
+                        .update(cx, |project, cx| project.open_buffer(path.clone(), cx))
+                        .await
+                        .log_err(),
+                };
+                // With no buffer at all, a zero summary and a missing
+                // worktree entry still mean the file is gone: drop any
+                // held section for this path directly instead of skipping.
+                let gone_without_buffer = buffer.is_none()
+                    && this.update(cx, |this, cx| {
+                        let summary = this.project.read(cx).diagnostic_summary_for_path(&path, cx);
+                        summary.error_count == 0
+                            && summary.warning_count == 0
+                            && this.project.read(cx).entry_for_path(&path, cx).is_none()
+                    })?;
+                if gone_without_buffer {
+                    this.update(cx, |this, cx| {
+                        let buffer_ids: Vec<BufferId> = this
+                            .multibuffer
+                            .read(cx)
+                            .all_buffers_iter()
+                            .filter(|held| {
+                                use project::ProjectItem as _;
+                                held.read(cx).project_path(cx).as_ref() == Some(&path)
+                            })
+                            .map(|held| held.read(cx).remote_id())
+                            .collect();
+                        for buffer_id in buffer_ids {
+                            this.diagnostics.remove(&buffer_id);
+                            if let Some(block_ids) = this.blocks.remove(&buffer_id) {
+                                this.editor.update(cx, |editor, cx| {
+                                    editor.display_map.update(cx, |display_map, cx| {
+                                        display_map
+                                            .remove_blocks(block_ids.into_iter().collect(), cx)
+                                    });
+                                });
+                            }
+                            this.multibuffer.update(cx, |multibuffer, cx| {
+                                multibuffer.remove_excerpts_for_buffer(buffer_id, cx);
+                            });
+                        }
+                        cx.notify();
+                    })?;
+                    continue;
+                }
+                if let Some(buffer) = buffer {
+                    // A path with no project diagnostics whose file is gone
+                    // leaves the panel, unless it is open in a tab or dirty.
+                    // A tab-open file keeps its section as before: its
+                    // buffer diagnostics were not cleared (the file is
+                    // removed from the summaries, but a buffer a tab still
+                    // registers keeps its diagnostics), so keep the panel's
+                    // recorded entries instead of re-reading the buffer.
+                    let (gone, open_in_tab) = this.update(cx, |this, cx| {
+                        let summary = this.project.read(cx).diagnostic_summary_for_path(&path, cx);
+                        let open_in_tab = this.workspace.upgrade().is_some_and(|workspace| {
+                            workspace
+                                .read(cx)
+                                .items_of_type::<Editor>(cx)
+                                .any(|editor| {
+                                    use project::ProjectItem as _;
+                                    editor.read(cx).buffer().read(cx).all_buffers_iter().any(
+                                        |held| {
+                                            held.read(cx).project_path(cx).as_ref() == Some(&path)
+                                        },
+                                    )
+                                })
+                        });
+                        let deleted = buffer
+                            .read(cx)
+                            .file()
+                            .is_some_and(|file| file.disk_state().is_deleted());
+                        let gone = summary.error_count == 0
+                            && summary.warning_count == 0
+                            && !open_in_tab
+                            && !buffer.read(cx).is_dirty()
+                            && deleted;
+                        (gone, open_in_tab && deleted && summary.error_count == 0)
+                    })?;
+                    if open_in_tab {
+                        continue;
+                    }
+                    if gone {
+                        this.update(cx, |this, cx| {
+                            let buffer_id = buffer.read(cx).remote_id();
+                            this.diagnostics.remove(&buffer_id);
+                            if let Some(block_ids) = this.blocks.remove(&buffer_id) {
+                                this.editor.update(cx, |editor, cx| {
+                                    editor.display_map.update(cx, |display_map, cx| {
+                                        display_map
+                                            .remove_blocks(block_ids.into_iter().collect(), cx)
+                                    });
+                                });
+                            }
+                            this.multibuffer.update(cx, |multibuffer, cx| {
+                                multibuffer.remove_excerpts_for_buffer(buffer_id, cx);
+                            });
+                            cx.notify();
+                        })?;
+                        continue;
+                    }
                     this.update_in(cx, |this, window, cx| {
                         let focused = this.editor.focus_handle(cx).contains_focused(window, cx)
                             || this.focus_handle.contains_focused(window, cx);
@@ -457,6 +538,15 @@ impl ProjectDiagnosticsEditor {
 
     /// Clears all diagnostics in this view, and refetches them from the project.
     pub(crate) fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Queue every deleted buffer the panel still holds, not only those
+        // with diagnostics recorded, so a section left behind by a refresh
+        // race is dropped when the panel is reopened later.
+        let stale_buffer_ids: Vec<BufferId> = self
+            .multibuffer
+            .read(cx)
+            .all_buffers_iter()
+            .map(|buffer| buffer.read(cx).remote_id())
+            .collect();
         self.diagnostics.clear();
         self.editor.update(cx, |editor, cx| {
             cx.notify();
@@ -472,6 +562,26 @@ impl ProjectDiagnosticsEditor {
                 .diagnostic_summaries(false, cx)
                 .map(|(project_path, _, _)| project_path)
                 .collect::<BTreeSet<_>>();
+            // A deleted file's section survives the block clearing above;
+            // queue its path so update_stale_excerpts drops it.
+            for buffer_id in stale_buffer_ids {
+                let Some(buffer) = self.multibuffer.read(cx).buffer(buffer_id) else {
+                    continue;
+                };
+                let Some(file) = buffer.read(cx).file().cloned() else {
+                    continue;
+                };
+                if !file.disk_state().is_deleted() {
+                    continue;
+                }
+                let Some(file) = project::File::from_dyn(Some(&file)) else {
+                    continue;
+                };
+                self.paths_to_update.insert(ProjectPath {
+                    worktree_id: file.worktree_id(cx),
+                    path: file.path.clone(),
+                });
+            }
         });
 
         self.update_stale_excerpts(window, cx);
@@ -957,180 +1067,4 @@ impl Item for ProjectDiagnosticsEditor {
             editor.added_to_workspace(workspace, window, cx)
         });
     }
-}
-
-const DIAGNOSTIC_EXPANSION_ROW_LIMIT: u32 = 32;
-
-async fn context_range_for_entry(
-    range: Range<Point>,
-    context: u32,
-    snapshot: BufferSnapshot,
-    cx: &mut AsyncApp,
-) -> Range<text::Anchor> {
-    let expanded_range = heuristic_syntactic_expand(
-        range.clone(),
-        DIAGNOSTIC_EXPANSION_ROW_LIMIT,
-        snapshot.clone(),
-        cx,
-    )
-    .await;
-    let row_range = expanded_range.unwrap_or_else(|| range.start.row..=range.end.row);
-    let row_count = row_range.end().saturating_sub(*row_range.start()) + 1;
-    let target_row_count = context.saturating_mul(2).saturating_add(1);
-    let row_range = if let Some(rows_to_add) = target_row_count.checked_sub(row_count) {
-        let rows_before = rows_to_add.div_ceil(2);
-        let rows_after = rows_to_add / 2;
-        row_range.start().saturating_sub(rows_before)..=row_range.end().saturating_add(rows_after)
-    } else {
-        row_range
-    };
-    let range = Range {
-        start: Point::new(*row_range.start(), 0),
-        end: snapshot.clip_point(Point::new(*row_range.end(), u32::MAX), Bias::Left),
-    };
-    snapshot.anchor_after(range.start)..snapshot.anchor_before(range.end)
-}
-
-/// Expands the input range using syntax information from TreeSitter. This expansion will be limited
-/// to the specified `max_row_count`.
-///
-/// If there is a containing outline item that is less than `max_row_count`, it will be returned.
-/// Otherwise fairly arbitrary heuristics are applied to attempt to return a logical block of code.
-async fn heuristic_syntactic_expand(
-    input_range: Range<Point>,
-    max_row_count: u32,
-    snapshot: BufferSnapshot,
-    cx: &mut AsyncApp,
-) -> Option<RangeInclusive<BufferRow>> {
-    let start = snapshot.clip_point(input_range.start, Bias::Right);
-    let end = snapshot.clip_point(input_range.end, Bias::Left);
-    let input_row_count = input_range.end.row - input_range.start.row;
-    if input_row_count > max_row_count {
-        return None;
-    }
-
-    let input_range = start..end;
-    // If the outline node contains the diagnostic and is small enough, just use that.
-    let outline_range = snapshot.outline_range_containing(input_range.clone());
-    if let Some(outline_range) = outline_range.clone() {
-        // Remove blank lines from start and end
-        if let Some(start_row) = (outline_range.start.row..outline_range.end.row)
-            .find(|row| !snapshot.line_indent_for_row(*row).is_line_blank())
-            && let Some(end_row) = (outline_range.start.row..outline_range.end.row + 1)
-                .rev()
-                .find(|row| !snapshot.line_indent_for_row(*row).is_line_blank())
-        {
-            let row_count = end_row.saturating_sub(start_row);
-            if row_count <= max_row_count {
-                return Some(RangeInclusive::new(
-                    outline_range.start.row,
-                    outline_range.end.row,
-                ));
-            }
-        }
-    }
-
-    let mut node = snapshot.syntax_ancestor(input_range.clone())?;
-
-    loop {
-        let node_start = Point::from_ts_point(node.start_position());
-        let node_end = Point::from_ts_point(node.end_position());
-        let node_range = node_start..node_end;
-        let row_count = node_end.row - node_start.row + 1;
-        let mut ancestor_range = None;
-        // Stop if we've exceeded the row count or reached an outline node. Then, find the interval
-        // of node children which contains the query range. For example, this allows just returning
-        // the header of a declaration rather than the entire declaration.
-        if row_count > max_row_count || outline_range == Some(node_range.clone()) {
-            let mut cursor = node.walk();
-            let mut included_child_start = None;
-            let mut included_child_end = None;
-            let mut previous_end = node_start;
-            if cursor.goto_first_child() {
-                loop {
-                    let child_node = cursor.node();
-                    let child_range = previous_end..Point::from_ts_point(child_node.end_position());
-                    if included_child_start.is_none() && child_range.contains(&input_range.start) {
-                        included_child_start = Some(child_range.start);
-                    }
-                    if child_range.contains(&input_range.end) {
-                        included_child_end = Some(child_range.end);
-                    }
-                    previous_end = child_range.end;
-                    if !cursor.goto_next_sibling() {
-                        break;
-                    }
-                }
-            }
-            let end = included_child_end.unwrap_or(node_range.end);
-            if let Some(start) = included_child_start {
-                let row_count = end.row - start.row;
-                if row_count < max_row_count {
-                    ancestor_range = Some(Some(RangeInclusive::new(start.row, end.row)));
-                }
-            }
-            if ancestor_range.is_none() {
-                ancestor_range = Some(None);
-            }
-        }
-        if let Some(node) = ancestor_range {
-            return node;
-        }
-
-        let node_name = node.grammar_name();
-        let node_row_range = RangeInclusive::new(node_range.start.row, node_range.end.row);
-        if node_name.ends_with("block") {
-            return Some(node_row_range);
-        } else if node_name.ends_with("statement") || node_name.ends_with("declaration") {
-            // Expand to the nearest dedent or blank line for statements and declarations.
-            let tab_size =
-                cx.update(|cx| snapshot.settings_at(node_range.start, cx).tab_size.get());
-            let indent_level = snapshot
-                .line_indent_for_row(node_range.start.row)
-                .len(tab_size);
-            let rows_remaining = max_row_count.saturating_sub(row_count);
-            let Some(start_row) = (node_range.start.row.saturating_sub(rows_remaining)
-                ..node_range.start.row)
-                .rev()
-                .find(|row| {
-                    is_line_blank_or_indented_less(indent_level, *row, tab_size, &snapshot.clone())
-                })
-            else {
-                return Some(node_row_range);
-            };
-            let rows_remaining = max_row_count.saturating_sub(node_range.end.row - start_row);
-            let Some(end_row) = (node_range.end.row + 1
-                ..cmp::min(
-                    node_range.end.row + rows_remaining + 1,
-                    snapshot.row_count(),
-                ))
-                .find(|row| {
-                    is_line_blank_or_indented_less(indent_level, *row, tab_size, &snapshot.clone())
-                })
-            else {
-                return Some(node_row_range);
-            };
-            return Some(RangeInclusive::new(start_row, end_row));
-        }
-
-        // TODO: doing this instead of walking a cursor as that doesn't work - why?
-        let Some(parent) = node.parent() else {
-            log::info!(
-                "Expanding to ancestor reached the top node, so using default context line count.",
-            );
-            return None;
-        };
-        node = parent;
-        futures_lite::future::yield_now().await;
-    }
-}
-
-fn is_line_blank_or_indented_less(
-    indent_level: u32,
-    row: u32,
-    tab_size: u32,
-    snapshot: &BufferSnapshot,
-) -> bool {
-    let line_indent = snapshot.line_indent_for_row(row);
-    line_indent.is_line_blank() || line_indent.len(tab_size) < indent_level
 }

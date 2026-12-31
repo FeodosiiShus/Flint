@@ -860,7 +860,7 @@ impl Editor {
         }
     }
 
-    pub(super) fn resolve_visible_code_lenses(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn resolve_visible_code_lenses(&mut self, cx: &mut Context<Self>) {
         if !self.lsp_data_enabled() || self.code_lens.is_none() {
             return;
         }
