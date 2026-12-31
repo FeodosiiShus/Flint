@@ -136,7 +136,7 @@ settings="$(printf '{"disableAllHooks": true, "claudeMdExcludes": ["%s/CLAUDE.md
 # which script/agent-test runs, would fail for every test.
 exclude="$(git rev-parse --git-path info/exclude)"
 mkdir -p "$(dirname "$exclude")"
-for placeholder in .bash_profile .bashrc .gitconfig .idea .mcp.json .profile .ripgreprc .vscode .zprofile .zshrc scripts; do
+for placeholder in .bash_profile .bashrc .gitconfig .github .idea .mcp.json .profile .ripgreprc .vscode .zprofile .zshrc scripts; do
     if [ ! -e "$placeholder" ]; then echo "/${placeholder}" >> "$exclude"; fi
 done
 
