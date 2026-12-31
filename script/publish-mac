@@ -47,8 +47,11 @@ main_checkout="$(dirname "${common_git_directory}")"
 git -C "${script_directory}" fetch origin main
 commit="$(git -C "${script_directory}" rev-parse --verify "refs/remotes/origin/main^{commit}")"
 
+tag=""
 if [[ "${build_only}" == false ]]; then
-  "${script_directory}/publish-mac-release" --check "${commit}"
+  next_release="$("${script_directory}/publish-mac-release" --check "${commit}")"
+  echo "${next_release}"
+  tag="${next_release##* }"
 fi
 
 publish_worktree="${FLINT_PUBLISH_WORKTREE:-/Users/Shared/Flint-publish}"
@@ -109,7 +112,12 @@ if [[ "${build_only}" == true ]]; then
   exit 0
 fi
 
+tested="$(<"${tested_record}")"
+tested_checksum="${tested##* }"
 "${script_directory}/publish-mac-release" "${commit}" "${dmg}"
+
+verification=(script/verify-mac-release "${tag}" "${commit}" "${tested_checksum}" "${release_directory}/release-test")
+"${verification[@]}" || fail "${tag} is published, but the file that people download failed the check. To check it again, run in ${PWD}: ${verification[*]}"
 
 echo "Install with:"
 echo "curl -fsSL ${install_script_url} | sh"

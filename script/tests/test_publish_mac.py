@@ -1,3 +1,4 @@
+import hashlib
 import os
 import shutil
 import stat
@@ -17,7 +18,8 @@ STUBS = {
     '[ -e "$FAIL/stale" ] || git rev-parse HEAD > "$programs/flint"\n'
     f'echo "app of build $(grep -c build "$CALLS")" > {DMG}',
     "test-mac-app": 'echo "app $(cat "$1")" >> "$CALLS"\n[ ! -e "$FAIL/app" ]',
-    "publish-mac-release": 'if [ "$1" = --check ]; then exit 0; fi\n'
+    "verify-mac-release": 'echo "verify $1 $2 $3" >> "$CALLS"\n[ ! -e "$FAIL/verify" ]',
+    "publish-mac-release": 'if [ "$1" = --check ]; then echo "Next release: v9.9.9"; exit 0; fi\n'
     'echo "publish $(cat "$2")" >> "$CALLS"\n[ ! -e "$FAIL/publish" ]',
 }
 COMMANDS = {
@@ -92,11 +94,19 @@ class PublishMacTest(unittest.TestCase):
         self.calls.write_text("")
         return completed, calls
 
+    def verification(self):
+        commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=self.checkout, capture_output=True, text=True, check=True
+        ).stdout.strip()
+        checksum = hashlib.sha256(b"app of build 1\n").hexdigest()
+        return f"verify v9.9.9 {commit} {checksum}"
+
     def test_the_app_that_was_tested_is_the_one_that_is_published(self):
         completed, calls = self.publish()
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(
-            calls, ["tests --macos --all", "build", "app app of build 1", "publish app of build 1"]
+            calls,
+            ["tests --macos --all", "build", "app app of build 1", "publish app of build 1", self.verification()],
         )
 
     def test_a_failed_test_publishes_nothing(self):
@@ -129,14 +139,20 @@ class PublishMacTest(unittest.TestCase):
         (self.failures / "publish").unlink()
         completed, calls = self.publish()
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(calls, ["publish app of build 1"])
+        self.assertEqual(calls, ["publish app of build 1", self.verification()])
+
+    def test_a_published_file_that_fails_verification_fails_the_publication(self):
+        (self.failures / "verify").touch()
+        completed, _ = self.publish()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn(f"script/{self.verification().replace('verify', 'verify-mac-release', 1)}", completed.stderr)
 
     def test_a_build_made_without_publishing_is_published_later(self):
         completed, calls = self.publish("--build-only")
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(calls, ["tests --macos --all", "build", "app app of build 1"])
         _, calls = self.publish()
-        self.assertEqual(calls, ["publish app of build 1"])
+        self.assertEqual(calls, ["publish app of build 1", self.verification()])
 
     def test_an_app_that_failed_its_test_is_not_reused(self):
         (self.failures / "app").touch()
@@ -158,6 +174,91 @@ class PublishMacTest(unittest.TestCase):
         _, calls = self.publish()
         self.assertIn("build", calls)
         self.assertNotIn("publish something else", calls)
+
+
+class PublishMacReleaseTest(unittest.TestCase):
+    """The release script with a GitHub that may already have the tag of this version."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name).resolve()
+        commands = root / "bin"
+        self.checkout = root / "checkout"
+        for path in (commands, self.checkout / "script", self.checkout / "crates" / "zed"):
+            path.mkdir(parents=True)
+        shutil.copy2(SCRIPT_DIRECTORY / "publish-mac-release", self.checkout / "script")
+        (self.checkout / "crates" / "zed" / "Cargo.toml").write_text('version = "1.2.3"\n')
+        write_script(
+            commands / "gh",
+            'echo "$*" >> "$CALLS"\n'
+            'case "$*" in\n'
+            '*matching-refs*) printf "%s" "$TAGGED" ;;\n'
+            '*releases/tags/*) printf "%s" "$DIGEST" ;;\n'
+            "esac",
+        )
+        self.disk_image = root / "Flint-aarch64.dmg"
+        self.disk_image.write_bytes(b"disk image")
+        self.calls = root / "calls"
+        self.outputs = root / "outputs"
+        self.environment = {
+            **os.environ,
+            "PATH": f"{commands}:{os.environ['PATH']}",
+            "CALLS": str(self.calls),
+            "GITHUB_OUTPUT": str(self.outputs),
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "TAGGED": "",
+            "DIGEST": "",
+        }
+        identity = ("-c", "user.name=Test", "-c", "user.email=test@example.com")
+        for arguments in (("init", "--quiet"), ("add", "--all"), ("commit", "--quiet", "--message", "First")):
+            subprocess.run(["git", *identity, *arguments], cwd=self.checkout, env=self.environment, check=True)
+        self.commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=self.checkout, capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    def release(self, *arguments):
+        self.calls.write_text("")
+        self.outputs.write_text("")
+        completed = subprocess.run(
+            [str(self.checkout / "script" / "publish-mac-release"), *arguments],
+            env=self.environment,
+            capture_output=True,
+            text=True,
+        )
+        created = [call for call in self.calls.read_text().splitlines() if call.startswith("release create")]
+        return completed, created, self.outputs.read_text()
+
+    def test_a_new_release_passes_its_tag_on(self):
+        completed, created, outputs = self.release(self.commit, str(self.disk_image))
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(len(created), 1)
+        self.assertEqual(outputs, "tag=v1.2.3\n")
+
+    def test_a_release_that_is_already_there_is_passed_on_to_verification(self):
+        self.environment["TAGGED"] = self.commit
+        self.environment["DIGEST"] = f"sha256:{hashlib.sha256(b'disk image').hexdigest()}"
+        completed, created, outputs = self.release(self.commit, str(self.disk_image))
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(created, [])
+        self.assertEqual(outputs, "tag=v1.2.3\n")
+
+    def test_another_release_of_the_same_version_is_refused(self):
+        ours = f"sha256:{hashlib.sha256(b'disk image').hexdigest()}"
+        cases = {
+            "other file": (self.commit, "sha256:" + "0" * 64),
+            "no digest": (self.commit, ""),
+            "other commit": ("f" * 40, ours),
+        }
+        for name, (tagged, digest) in cases.items():
+            with self.subTest(name):
+                self.environment.update(TAGGED=tagged, DIGEST=digest)
+                completed, created, outputs = self.release(self.commit, str(self.disk_image))
+                self.assertNotEqual(completed.returncode, 0)
+                self.assertIn("already published", completed.stderr)
+                self.assertEqual((created, outputs), ([], ""))
+        completed, _, _ = self.release("--check", self.commit)
+        self.assertNotEqual(completed.returncode, 0)
 
 
 if __name__ == "__main__":

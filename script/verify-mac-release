@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Verifies the file that people download from a published release. It only reads from GitHub.
+
+readonly asset_name="Flint-aarch64.dmg"
+
+fail() {
+  echo "error: ${tag}: $*" >&2
+  exit 1
+}
+
+if [[ $# -ne 4 ]]; then
+  echo "Usage: ${0##*/} TAG COMMIT TESTED_SHA256 SCREENSHOT_DIRECTORY" >&2
+  exit 2
+fi
+
+tag="$1"
+commit="$2"
+tested_checksum="$3"
+screenshots="$4"
+
+[[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "TAG must look like v1.2.3"
+[[ "${commit}" =~ ^[0-9a-fA-F]{40}$ ]] || fail "COMMIT must be 40 hex characters, got: ${commit}"
+[[ "${tested_checksum}" =~ ^[0-9a-f]{64}$ ]] || fail "expected the SHA-256 checksum of the tested DMG, got: ${tested_checksum}"
+
+export GH_REPO="${GH_REPO:-FeodosiiShus/Flint}"
+script_directory="$(cd "$(dirname "$0")" && pwd -P)"
+temporary_directory="$(mktemp -d)"
+mount_point="${temporary_directory}/image"
+mounted=false
+
+cleanup() {
+  local status=$?
+  [[ "${mounted}" == false ]] || hdiutil detach -quiet -force "${mount_point}" 2>/dev/null || true
+  rm -rf "${temporary_directory}"
+  [[ "${status}" -eq 0 ]] || echo "error: the verification of release ${tag} failed" >&2
+}
+trap cleanup EXIT
+
+digest="$(gh api "repos/${GH_REPO}/releases/tags/${tag}" --jq ".assets[] | select(.name == \"${asset_name}\") | .digest // \"\"")"
+[[ -n "${digest}" ]] || fail "GitHub shows no digest for ${asset_name}"
+
+gh release download "${tag}" --pattern "${asset_name}" --dir "${temporary_directory}"
+dmg="${temporary_directory}/${asset_name}"
+checksum="$(shasum -a 256 "${dmg}")"
+checksum="${checksum%% *}"
+[[ "${checksum}" == "${tested_checksum}" ]] ||
+  fail "the download is not the DMG that was tested: ${checksum}, tested ${tested_checksum}"
+[[ "sha256:${checksum}" == "${digest}" ]] ||
+  fail "the download does not match the digest of the release asset: sha256:${checksum}, GitHub shows ${digest}"
+
+# The version in Info.plist is right even around an old program, so look into the program.
+hdiutil attach -quiet -nobrowse -readonly -mountpoint "${mount_point}" "${dmg}"
+mounted=true
+grep -qaF "${commit}" "${mount_point}/Flint.app/Contents/MacOS/flint" || fail "the app was not built from ${commit}"
+hdiutil detach -quiet -force "${mount_point}"
+mounted=false
+
+"${script_directory}/test-mac-app" "${dmg}" "${screenshots}"
+
+echo "OK: release ${tag} is the tested build of ${commit}"
