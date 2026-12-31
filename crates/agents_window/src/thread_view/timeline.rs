@@ -45,7 +45,7 @@ use super::{
     pictures::render_pictures,
     pulse::Pulses,
     steps,
-    tool_body::{ToolCache, ToolLook},
+    tool_body::{ToolCache, ToolLook, ToolSection},
     turn::prompt_before,
 };
 use crate::{
@@ -65,6 +65,7 @@ mod chevron;
 mod notices;
 mod report;
 mod reveal;
+mod searchable;
 mod sizes;
 mod status_icon;
 mod step_line;
@@ -130,6 +131,40 @@ pub(super) enum CardPart {
     Thought(usize),
 }
 
+/// The command and output of an open tool call, as Markdown, so that ⌘F finds their text
+/// where it is on the screen, as it does for a report.
+#[derive(Clone)]
+pub(super) struct ToolTexts {
+    pub(super) command: Option<Entity<Markdown>>,
+    pub(super) output: Option<Entity<Markdown>>,
+}
+
+/// The tool calls whose command or output ⌘F searches because their body is drawn.
+#[derive(Default)]
+pub(super) struct ToolTextsById(HashMap<SharedString, ToolTexts>);
+
+impl ToolTextsById {
+    pub(super) fn get(&self, tool: &SharedString) -> Option<&ToolTexts> {
+        self.0.get(tool)
+    }
+
+    pub(super) fn entry(
+        &mut self,
+        tool: SharedString,
+    ) -> std::collections::hash_map::Entry<'_, SharedString, ToolTexts> {
+        self.0.entry(tool)
+    }
+
+    /// Forgets the texts of a call whose body is no longer drawn as searchable.
+    pub(super) fn clear_for(&mut self, tool: &SharedString) {
+        self.0.remove(tool);
+    }
+
+    pub(super) fn retain(&mut self, is_present: impl Fn(&SharedString) -> bool) {
+        self.0.retain(|tool, _| is_present(tool));
+    }
+}
+
 type CardKey = (EntryKey, CardPart);
 
 /// Markdown a row shows, which has to be measured again once its text was parsed.
@@ -186,6 +221,8 @@ pub(crate) struct Timeline {
     /// The finished thoughts that are or were open, as Markdown.
     pub(super) thoughts: HashMap<EntryKey, Entity<Markdown>>,
     pub(super) card_texts: HashMap<CardKey, Entity<Markdown>>,
+    /// The commands and outputs of the tool calls that are or were open, as Markdown.
+    pub(super) tool_texts: ToolTextsById,
     pub(super) permission_prompts: Entity<PermissionPrompts>,
     pub(super) tools: ToolCache,
     pub(super) pulses: Pulses,
@@ -296,6 +333,7 @@ impl Timeline {
             disclosed: HashMap::default(),
             thoughts: HashMap::default(),
             card_texts: HashMap::default(),
+            tool_texts: ToolTextsById::default(),
             permission_prompts,
             tools: ToolCache::default(),
             pulses,
@@ -705,6 +743,8 @@ impl Timeline {
         self.disclosed.retain(|key, _| is_present(key));
         self.thoughts.retain(|key, _| is_present(key));
         self.card_texts.retain(|(card, _), _| is_present(card));
+        self.tool_texts
+            .retain(|tool| is_present(&EntryKey::Tool(tool.clone())));
         self.tools
             .retain(|tool| is_present(&EntryKey::Tool(tool.clone())));
     }
@@ -801,7 +841,9 @@ impl Timeline {
             }
             Some(ThreadEntry::Tool(_)) => {
                 self.note_running_subagents(row, cx);
-                return self.sync_card_texts(row, cx);
+                self.sync_card_texts(row, cx);
+                self.sync_tool_texts(row, cx);
+                return;
             }
             Some(
                 ThreadEntry::Thought { .. }
@@ -1005,73 +1047,6 @@ impl Timeline {
         cx.notify();
     }
 
-    pub(super) fn searchable_texts(&self, cx: &App) -> Vec<(usize, Entity<Markdown>)> {
-        if let Some(opened) = &self.opened {
-            let mut texts = Vec::new();
-            if let Some(task) = opened.texts.get(&CardPart::Task) {
-                texts.push((super::child_session_view::TASK_ROW, task.markdown.clone()));
-            }
-            let mut messages = opened
-                .texts
-                .iter()
-                .filter_map(|(part, text)| match part {
-                    CardPart::Message(place) => Some((
-                        super::child_session_view::TASK_ROW + 1 + *place,
-                        text.markdown.clone(),
-                    )),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            messages.sort_by_key(|(row, _)| *row);
-            texts.extend(messages);
-            if let Some(reply) = opened.texts.get(&CardPart::Reply) {
-                texts.push((
-                    super::child_session_view::TASK_ROW + 1 + opened.entry_count + 1,
-                    reply.markdown.clone(),
-                ));
-            }
-            return texts;
-        }
-        let thread = self.thread.read(cx);
-        let entries = thread.shown_entries();
-        let mut texts = Vec::new();
-        for (row, entry) in entries.iter().enumerate() {
-            let markdown = match entry {
-                ThreadEntry::User { .. } => self
-                    .messages
-                    .get(row)
-                    .and_then(Option::as_ref)
-                    .map(|message| message.markdown.clone()),
-                ThreadEntry::Assistant { markdown, .. } => {
-                    if report::is_plain_report(entries, thread.harness, row) {
-                        self.report_texts.get(row).and_then(Option::as_ref).cloned()
-                    } else {
-                        Some(markdown.clone())
-                    }
-                }
-                ThreadEntry::Tool(tool) => self
-                    .card_texts
-                    .get(&(EntryKey::Tool(tool.id.clone()), CardPart::Plan))
-                    .cloned(),
-                ThreadEntry::Thought { .. }
-                | ThreadEntry::Notice { .. }
-                | ThreadEntry::TurnEnd(_)
-                | ThreadEntry::Subagent(_) => None,
-            };
-            if let Some(markdown) = markdown {
-                texts.push((row, markdown));
-            }
-        }
-        texts
-    }
-
-    fn searchable_markdown(&self, row: usize, cx: &App) -> Option<Entity<Markdown>> {
-        self.searchable_texts(cx)
-            .into_iter()
-            .find(|(found, _)| *found == row)
-            .map(|(_, markdown)| markdown)
-    }
-
     pub(super) fn scroll_to_tool(&mut self, id: &str, cx: &mut Context<Self>) {
         let row = self
             .thread
@@ -1179,6 +1154,7 @@ impl Timeline {
 
     pub(super) fn toggle(&mut self, key: &EntryKey, is_open: bool, cx: &mut Context<Self>) {
         self.disclosed.insert(key.clone(), !is_open);
+        cx.emit(TimelineEvent::TextsChanged);
         if matches!(key, EntryKey::Steps(_)) {
             if let Some(index) = self
                 .runs

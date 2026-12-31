@@ -21,8 +21,8 @@ use settings::Settings;
 use std::sync::Arc;
 use ui::prelude::*;
 
-const HORIZONTAL_MIN_SIZE: f32 = 160.;
-const VERTICAL_MIN_SIZE: f32 = 80.;
+pub(crate) const HORIZONTAL_MIN_SIZE: f32 = 160.;
+pub(crate) const VERTICAL_MIN_SIZE: f32 = 80.;
 
 /// One or many panes, arranged in a horizontal or vertical axis due to a split.
 /// Panes have all their tabs and capabilities preserved, and can be split again or resized.

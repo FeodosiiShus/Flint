@@ -11,13 +11,14 @@ use std::{
 
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::{AnyElement, WeakEntity};
+use markdown::Markdown;
 use ui::{DiffStat, Tooltip, prelude::*};
 use util::paths::PathWithPosition;
 
 use super::{
     child_session_view::{SubagentState, subagent_name},
     code_blocks::{
-        MAX_SHOWN_LINES, PreparedDiff, PreparedLines, PreparedOutput, render_command,
+        CommandTexts, MAX_SHOWN_LINES, PreparedDiff, PreparedLines, PreparedOutput, render_command,
         render_diff_card, render_lines, render_output,
     },
     format::{format_duration, one_line, relative_path, tool_label, total_counts_if_known},
@@ -574,14 +575,48 @@ pub(super) fn tool_running(tool: &ToolEntry) -> bool {
         )
 }
 
-/// Draws a body; `prefix` tells the parts of one body from those of every other. The paths in it
-/// are shown and opened from `directory`. A command that `title` above the body already says
-/// whole is not said again.
+/// The Markdown of a body's command and output, when ⌘F searches them.
+#[derive(Clone)]
+pub(super) struct BodyTexts {
+    pub(super) command: Option<gpui::Entity<Markdown>>,
+    pub(super) output: Option<gpui::Entity<Markdown>>,
+}
+
+/// Draws a body that ⌘F does not search.
 pub(super) fn render_sections(
     prefix: &str,
     sections: &[ToolSection],
     directory: &Path,
     title: Option<&str>,
+    running: bool,
+    scroll_outputs: bool,
+    timeline: Option<&WeakEntity<Timeline>>,
+    window: &Window,
+    cx: &App,
+) -> Vec<AnyElement> {
+    render_sections_with_texts(
+        prefix,
+        sections,
+        directory,
+        title,
+        None,
+        running,
+        scroll_outputs,
+        timeline,
+        window,
+        cx,
+    )
+}
+
+/// Draws a body; `prefix` tells the parts of one body from those of every other. The paths in it
+/// are shown and opened from `directory`. A command that `title` above the body already says
+/// whole is not said again.
+pub(super) fn render_sections_with_texts(
+    prefix: &str,
+    sections: &[ToolSection],
+    directory: &Path,
+    title: Option<&str>,
+    texts: Option<&BodyTexts>,
     running: bool,
     scroll_outputs: bool,
     timeline: Option<&WeakEntity<Timeline>>,
@@ -614,23 +649,36 @@ pub(super) fn render_sections(
                     .child(render_file_name(&id, path, directory, *counts, cx))
                     .child(render_diff_card(id, diff, window, cx))
                     .into_any_element(),
-                ToolSection::Output(output) => {
-                    render_output(id, output, None, running, scroll_outputs, cx)
-                }
-                ToolSection::Command {
-                    selector,
-                    command,
-                    output,
-                } => render_command(
+                ToolSection::Output(output) => render_output(
                     id,
-                    selector,
-                    command,
-                    !is_said_by(title, command),
-                    output.as_ref(),
+                    output,
+                    texts.and_then(|texts| texts.output.clone()),
                     running,
                     scroll_outputs,
                     cx,
                 ),
+                ToolSection::Command {
+                    selector,
+                    command,
+                    output,
+                } => {
+                    let said_by_title = is_said_by(title, command);
+                    let command_texts = texts.map(|texts| CommandTexts {
+                        command: (!said_by_title).then(|| texts.command.clone()).flatten(),
+                        output: texts.output.clone(),
+                    });
+                    render_command(
+                        id,
+                        selector,
+                        command,
+                        !said_by_title,
+                        output.as_ref(),
+                        command_texts.as_ref(),
+                        running,
+                        scroll_outputs,
+                        cx,
+                    )
+                }
                 ToolSection::Lines { selector, lines } => render_lines(id, selector, lines, cx),
                 ToolSection::Todo(phases) => omp_tools::render_todo(phases, cx),
                 ToolSection::Answers(answers) => omp_tools::render_answers(answers),
@@ -646,7 +694,7 @@ pub(super) fn render_sections(
         .collect()
 }
 
-fn is_said_by(title: Option<&str>, command: &str) -> bool {
+pub(super) fn is_said_by(title: Option<&str>, command: &str) -> bool {
     let command = command.trim();
     title == Some(command) && command.chars().count() <= MAX_TITLE_COMMAND_CHARS
 }

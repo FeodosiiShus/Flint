@@ -183,7 +183,7 @@ impl Fixture {
             .unwrap_or_else(|| panic!("no notification {message:?}: {:?}", self.notice_texts()))
     }
 
-    fn click_action(&mut self, message: &str, label: &str) {
+    pub(super) fn click_action(&mut self, message: &str, label: &str) {
         let notification = self.find_notification(message);
         let index = notification.read_with(&self.cx, |notification, _| {
             notification

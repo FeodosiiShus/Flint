@@ -3,11 +3,18 @@
     expect(file_too_long, reason = "at most 2545 lines")
 )]
 #[cfg(test)]
+mod layer_range_tests;
+mod query_cursor;
+#[cfg(test)]
 mod syntax_map_tests;
 
+pub use query_cursor::ToTreeSitterPoint;
+pub(crate) use query_cursor::{
+    LogAnchorRange, LogChangedRegions, LogIncludedRanges, LogOffsetRanges, QueryCursorHandle,
+};
+
 use crate::{
-    CaptureId, Grammar, InjectionConfig, Language, LanguageId, LanguageRegistry, QUERY_CURSORS,
-    with_parser,
+    CaptureId, Grammar, InjectionConfig, Language, LanguageId, LanguageRegistry, with_parser,
 };
 use collections::HashMap;
 use futures::FutureExt;
@@ -18,8 +25,8 @@ use std::{
     borrow::Cow,
     cmp::{self, Ordering, Reverse},
     collections::BinaryHeap,
-    fmt, iter,
-    ops::{ControlFlow, Deref, DerefMut, Range},
+    iter,
+    ops::{ControlFlow, DerefMut, Range},
     sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
@@ -71,7 +78,7 @@ impl Drop for SyntaxSnapshot {
         let _ = DROP_TX.send(std::mem::replace(
             &mut self.layers,
             SumTree::from_summary(SyntaxLayerSummary {
-                min_depth: Default::default(),
+                min_depth: usize::MAX,
                 max_depth: Default::default(),
                 // Deliberately bogus anchors, doesn't matter in this context
                 range: Anchor::min_min_range_for_buffer(BufferId::new(1).unwrap()),
@@ -359,8 +366,6 @@ struct ChangedRegion {
 struct ChangeRegionSet(Vec<ChangedRegion>);
 
 struct TextProvider<'a>(&'a Rope);
-
-pub(crate) struct QueryCursorHandle(Option<QueryCursor>);
 
 impl SyntaxMap {
     pub fn new(text: &BufferSnapshot) -> Self {
@@ -1289,6 +1294,8 @@ impl SyntaxSnapshot {
         let end = buffer.anchor_after(end_offset);
 
         let mut cursor = self.layers.filter::<_, ()>(buffer, move |summary| {
+            #[cfg(test)]
+            LAYER_RANGE_SUMMARY_VISITS.with(|visits| visits.set(visits.get() + 1));
             if summary.max_depth > summary.min_depth {
                 true
             } else {
@@ -1757,6 +1764,13 @@ impl std::fmt::Display for ParseTimeout {
 thread_local! {
     /// The length of all texts that were parsed, for the first time or again after an edit.
     pub static PARSED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many layer summaries the `layers_for_range` filter has examined.
+    pub static LAYER_RANGE_SUMMARY_VISITS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 #[ztracing::instrument(skip_all)]
@@ -2342,7 +2356,9 @@ impl sum_tree::Summary for SyntaxLayerSummary {
     fn zero(buffer: &BufferSnapshot) -> Self {
         Self {
             max_depth: 0,
-            min_depth: 0,
+            // Identity for the minimum in add_summary, so a subtree of only
+            // injected layers keeps min_depth > 0 and can be pruned by range.
+            min_depth: usize::MAX,
             range: Anchor::max_for_buffer(buffer.remote_id())
                 ..Anchor::min_for_buffer(buffer.remote_id()),
             last_layer_range: Anchor::min_for_buffer(buffer.remote_id())
@@ -2353,6 +2369,7 @@ impl sum_tree::Summary for SyntaxLayerSummary {
     }
 
     fn add_summary(&mut self, other: &Self, buffer: Self::Context<'_>) {
+        self.min_depth = self.min_depth.min(other.min_depth);
         if other.max_depth > self.max_depth {
             self.max_depth = other.max_depth;
             self.range = other.range.clone();
@@ -2435,111 +2452,5 @@ impl<'a> tree_sitter::TextProvider<&'a [u8]> for TextProvider<'a> {
 
     fn text(&mut self, node: tree_sitter::Node) -> Self::I {
         self.0.bytes_in_range(node.byte_range())
-    }
-}
-
-impl QueryCursorHandle {
-    pub fn new() -> Self {
-        let mut cursor = QUERY_CURSORS.lock().pop().unwrap_or_default();
-        cursor.set_match_limit(64);
-        QueryCursorHandle(Some(cursor))
-    }
-}
-
-impl Deref for QueryCursorHandle {
-    type Target = QueryCursor;
-
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    fn deref(&self) -> &Self::Target {
-        self.0.as_ref().unwrap()
-    }
-}
-
-impl DerefMut for QueryCursorHandle {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.0.as_mut().unwrap()
-    }
-}
-
-impl Drop for QueryCursorHandle {
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    fn drop(&mut self) {
-        let mut cursor = self.0.take().unwrap();
-        cursor.set_byte_range(0..usize::MAX);
-        cursor.set_point_range(Point::zero().to_ts_point()..Point::MAX.to_ts_point());
-        cursor.set_containing_byte_range(0..usize::MAX);
-        cursor.set_max_start_depth(None);
-        cursor.set_containing_point_range(Point::zero().to_ts_point()..Point::MAX.to_ts_point());
-        QUERY_CURSORS.lock().push(cursor)
-    }
-}
-
-pub trait ToTreeSitterPoint {
-    fn to_ts_point(self) -> tree_sitter::Point;
-    fn from_ts_point(point: tree_sitter::Point) -> Self;
-}
-
-impl ToTreeSitterPoint for Point {
-    fn to_ts_point(self) -> tree_sitter::Point {
-        tree_sitter::Point::new(self.row as usize, self.column as usize)
-    }
-
-    fn from_ts_point(point: tree_sitter::Point) -> Self {
-        Point::new(point.row as u32, point.column as u32)
-    }
-}
-
-struct LogIncludedRanges<'a>(&'a [tree_sitter::Range]);
-struct LogPoint(Point);
-struct LogAnchorRange<'a>(&'a Range<Anchor>, &'a text::BufferSnapshot);
-struct LogOffsetRanges<'a>(&'a [Range<usize>], &'a text::BufferSnapshot);
-struct LogChangedRegions<'a>(&'a ChangeRegionSet, &'a text::BufferSnapshot);
-
-impl fmt::Debug for LogIncludedRanges<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list()
-            .entries(self.0.iter().map(|range| {
-                let start = range.start_point;
-                let end = range.end_point;
-                (start.row, start.column)..(end.row, end.column)
-            }))
-            .finish()
-    }
-}
-
-impl fmt::Debug for LogAnchorRange<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let range = self.0.to_point(self.1);
-        (LogPoint(range.start)..LogPoint(range.end)).fmt(f)
-    }
-}
-
-impl fmt::Debug for LogOffsetRanges<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list()
-            .entries(self.0.iter().map(|range| {
-                LogPoint(range.start.to_point(self.1))..LogPoint(range.end.to_point(self.1))
-            }))
-            .finish()
-    }
-}
-
-impl fmt::Debug for LogChangedRegions<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list()
-            .entries(
-                self.0
-                    .0
-                    .iter()
-                    .map(|region| LogAnchorRange(&region.range, self.1)),
-            )
-            .finish()
-    }
-}
-
-impl fmt::Debug for LogPoint {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        (self.0.row, self.0.column).fmt(f)
     }
 }
