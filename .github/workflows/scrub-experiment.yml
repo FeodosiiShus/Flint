@@ -31,15 +31,16 @@ jobs:
               return self.last
           t.AgentTaskTest.run_task = keep
           failed = 0
-          for number in range(60):
-              case = t.AgentTaskTest("test_the_writer_hears_of_the_old_tests_that_it_broke")
-              result = unittest.TestResult()
-              case.run(result)
-              if not result.wasSuccessful():
-                  failed += 1
-                  if failed == 1:
-                      print(case.last[0].stdout[-12000:], case.last[0].stderr[-3000:])
-          print("failed", failed, "of 60")
+          for number in range(8):
+              suite = unittest.defaultTestLoader.loadTestsFromTestCase(t.AgentTaskTest)
+              for case in suite:
+                  result = unittest.TestResult()
+                  case.run(result)
+                  if not result.wasSuccessful():
+                      failed += 1
+                      print(case.id(), (result.failures + result.errors)[0][1][-2000:])
+                      if failed < 3:
+                          print(case.last[0].stdout[-14000:])
+              print("round", number, "failed", failed, flush=True)
           END
           echo "=== branch"; python3 -B "${RUNNER_TEMP}/repeat.py" script/tests
-          echo "=== main"; python3 -B "${RUNNER_TEMP}/repeat.py" "${RUNNER_TEMP}/main/script/tests"
