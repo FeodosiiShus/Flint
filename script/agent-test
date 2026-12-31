@@ -26,10 +26,23 @@ if [ "$named" = false ]; then
     exit 1
 fi
 
-# A test that hangs would hold the stage until the time of its command is over. This limits only the
-# tests, not the build before them, and after 60 seconds they say themselves which one still runs.
-runner="CARGO_TARGET_$(uname -m | tr '[:lower:]' '[:upper:]')_UNKNOWN_LINUX_GNU_RUNNER"
-export "$runner=timeout --verbose ${TEST_SECONDS:-120}"
+# cargo-nextest gives each test a process and a time of its own, so that one that hangs is stopped alone and
+# the others still answer. These options of `cargo test` mean nothing to it.
+options=(--color never --tool-config-file "agent:${PWD}/script/agent-test.toml" --profile agent)
+# Many seeds in one test may take their time.
+if [ -n "${ITERATIONS:-}" ]; then options=(--color never --profile ci); fi
+tests=()
+separated=false
+value=false
+for argument in "$@"; do
+    if [ "$value" = true ]; then value=false; continue; fi
+    case "$argument" in
+        --test-threads) value=true; continue ;;
+        --test-threads=*) continue ;;
+        --) if [ "$separated" = true ]; then continue; fi; separated=true ;;
+    esac
+    tests+=("$argument")
+done
 
 # Before the code gets its name, because this formats it.
 found=""
@@ -53,9 +66,9 @@ if [ -s "${log}.status" ]; then
     echo "Neither the code nor the arguments changed since these tests ran, so this is the result from then. To repeat them, for a test that fails only sometimes, delete ${log}.status first."
 else
     status=0
-    env -u AGENT_TASK_WORK script/local-ci-tests "$@" > "$log" 2>&1 || status=$?
+    env -u AGENT_TASK_WORK script/local-ci-tests nextest "${options[@]}" "${tests[@]}" > "$log" 2>&1 || status=$?
     echo "$status" > "${log}.status"
-    sed -nE "s/^test (.*) \.\.\. ok$/\1 ${code}/p" "$log" >> "${AGENT_TASK_WORK}/suite-passed"
+    awk -v code="$code" '/^ +PASS \[/ { print $NF, code }' "$log" >> "${AGENT_TASK_WORK}/suite-passed"
 fi
 
 # Every error of the build, or every test that failed with its message.
@@ -63,15 +76,22 @@ errors() {
     sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E "$@" "$AGENT_TASK_ERRORS" || true
 }
 errors -A 12 | head -c 16000 || true
-mapfile -t failed < <(sed -nE 's/^test (.*) \.\.\. FAILED$/\1/p' "$log" | head -n 15)
+mapfile -t failed < <(awk '/^ +(FAIL|TIMEOUT|SIG[A-Z]+|ABORT) \[/ && !seen[$NF]++ { print $NF }' "$log" | head -n 15)
 when_green="$(script/agent-when-green "$code" "${failed[@]}")"
 echo "$when_green"
 # script/agent-task doesn't let a session end with this.
 if [ "$(cat "${log}.status")" = 0 ]; then
     rm -f "${runs}/red"
 else
-    { errors | head -n 40; echo "$when_green"; } > "${runs}/red" || true
+    { if [ "${#failed[@]}" -gt 0 ]; then printf 'test %s ... FAILED\n' "${failed[@]}"; fi; errors | head -n 40; echo "$when_green"; } > "${runs}/red" || true
 fi
+# Every single test of one task took 22 seconds, also the green ones, and the session never noticed.
+awk '/^ +(PASS|FAIL|TIMEOUT) \[ *[0-9.]+s\]/ {
+    split($0, time, /[][s]+/)
+    if (time[2] + 0 >= 10) print "- " $NF ":" time[2] " s"
+}' "$log" | awk '
+    NR == 1 { print "These tests are slow. Almost every test here ends within 3 seconds, so a wait in them, or in what they wait for, runs to its end. Find it before you run them again: it costs this time in each run." }
+    { print }'
 if [ -n "$found" ]; then
     printf 'The fast linters say this. Fix it in one go together with the rest. %s\n%s\n' "$AGENT_TASK_TOO_LONG" "$found"
 fi
