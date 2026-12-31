@@ -2,6 +2,9 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 2753 lines")
 )]
+#[cfg(unix)]
+pub(crate) mod cli_socket;
+
 use crate::handle_open_request;
 use crate::restore_or_create_workspace;
 use anyhow::{Context as _, Result, anyhow};
@@ -1032,9 +1035,9 @@ pub async fn derive_paths_with_position(
 mod tests {
     mod launch_tests;
 
-    use super::*;
     #[cfg(unix)]
-    use crate::zed::cli_socket::listen_for_cli_connections_in;
+    use super::cli_socket::listen_for_cli_connections_in;
+    use super::*;
     use crate::zed::{open_listener::open_local_workspace, tests::init_test};
     use cli::CliResponse;
     use editor::Editor;
