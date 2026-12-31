@@ -32,6 +32,7 @@ mod input;
 mod inspector;
 mod interactive;
 mod key_dispatch;
+mod key_dispatch_shown;
 mod keymap;
 mod path_builder;
 mod platform;

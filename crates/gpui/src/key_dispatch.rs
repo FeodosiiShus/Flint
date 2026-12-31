@@ -413,11 +413,8 @@ impl DispatchTree {
         // Ideally this would return a `DoubleEndedIterator` to avoid `highest_precedence_*`
         // methods, but this can't be done very cleanly since keymap must be borrowed.
         let keymap = self.keymap.borrow();
-        keymap
-            .bindings_for_action(action)
-            .filter(|binding| {
-                Self::binding_matches_predicate_and_not_shadowed(&keymap, binding, context_stack)
-            })
+        Self::shown_bindings(&keymap, action, context_stack, false)
+            .into_iter()
             .cloned()
             .collect()
     }
@@ -430,26 +427,9 @@ impl DispatchTree {
         context_stack: &[KeyContext],
     ) -> Option<KeyBinding> {
         let keymap = self.keymap.borrow();
-        keymap
-            .bindings_for_action(action)
-            .rev()
-            .find(|binding| {
-                Self::binding_matches_predicate_and_not_shadowed(&keymap, binding, context_stack)
-            })
+        Self::shown_bindings(&keymap, action, context_stack, true)
+            .pop()
             .cloned()
-    }
-
-    fn binding_matches_predicate_and_not_shadowed(
-        keymap: &Keymap,
-        binding: &KeyBinding,
-        context_stack: &[KeyContext],
-    ) -> bool {
-        let (bindings, _) = keymap.bindings_for_input(&binding.keystrokes, context_stack);
-        if let Some(found) = bindings.iter().next() {
-            found.action.partial_eq(binding.action.as_ref())
-        } else {
-            false
-        }
     }
 
     fn bindings_for_input(
