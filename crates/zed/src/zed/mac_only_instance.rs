@@ -209,6 +209,57 @@ mod tests {
         assert!(claim_instance(address, data_dir.path()).is_some());
     }
 
+    /// Every copy asks on the same port, so the copies differ only in their data folder:
+    /// the one in use keeps the second copy out, a free folder lets a copy start, and
+    /// once the running copy is gone – as after a crash, when its lock goes with the
+    /// process – the next copy starts on the folder it used.
+    #[test]
+    fn a_second_flint_starts_on_a_free_data_folder_but_not_on_one_in_use() {
+        let data_dir = tempfile::tempdir().expect("a temporary directory can be made");
+        let other_data_dir = tempfile::tempdir().expect("a temporary directory can be made");
+        let (listener, address) = silent_listener();
+        drop(listener);
+
+        let first = claim_instance(address, data_dir.path()).expect("nothing runs yet");
+        assert!(
+            claim_instance(address, data_dir.path()).is_none(),
+            "a second copy on the same data folder writes to the database of the running one"
+        );
+        assert!(
+            claim_instance(address, other_data_dir.path()).is_some(),
+            "a copy with another data folder has a database of its own"
+        );
+
+        drop(first);
+        assert!(
+            claim_instance(address, data_dir.path()).is_some(),
+            "the next copy starts on the folder once the running one is gone"
+        );
+    }
+
+    /// The published app is built with the `dev` channel and bundled
+    /// (`ZED_BUNDLE=true` in `script/bundle-mac`), and must be checked all the
+    /// same. A development build that is not bundled stays excepted, and a
+    /// stateless run never checks, because it writes to no shared database.
+    #[test]
+    fn the_published_app_must_be_the_only_instance_on_its_data_folder() {
+        for (channel, bundled, stateless, checked) in [
+            (ReleaseChannel::Dev, true, false, true),
+            (ReleaseChannel::Dev, false, false, false),
+            (ReleaseChannel::Dev, true, true, false),
+            (ReleaseChannel::Preview, false, false, true),
+            (ReleaseChannel::Stable, false, false, true),
+            (ReleaseChannel::Nightly, false, false, true),
+            (ReleaseChannel::Stable, true, true, false),
+        ] {
+            assert_eq!(
+                should_be_the_only_instance(channel, bundled, stateless),
+                checked,
+                "channel {channel:?}, bundled {bundled}, stateless {stateless}"
+            );
+        }
+    }
+
     /// Copies of different versions only find each other if they agree on the port.
     #[test]
     fn a_user_keeps_the_port_of_earlier_versions() {

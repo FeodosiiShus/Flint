@@ -1,6 +1,8 @@
 //! What a launch of the app shows.
 
 use super::*;
+use std::os::unix::net::UnixDatagram;
+use std::time::Duration;
 
 /// Some platforms show a window as soon as it exists, so its first frame already has to be
 /// what stays there.
@@ -100,4 +102,118 @@ async fn test_e2e_new_window_setting_restores_workspace_when_no_paths(cx: &mut T
             );
         })
         .unwrap();
+}
+
+/// A `cli` call with `--user-data-dir` opens its project in the Flint that
+/// already uses that folder: the running Flint listens on the socket of its
+/// data folder and handles the call like any other open request. A socket
+/// file left behind by a crashed Flint is taken over, not left to keep the
+/// next start from listening.
+#[gpui::test]
+async fn test_a_cli_call_with_a_data_folder_reaches_the_flint_that_uses_it(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init_test(cx);
+    let data_dir = tempfile::tempdir().expect("a temporary directory can be made");
+
+    // The remains of a Flint that crashed on this folder.
+    let socket = data_dir.path().join(format!(
+        "zed-{}.sock",
+        *release_channel::RELEASE_CHANNEL_NAME
+    ));
+    drop(UnixDatagram::bind(&socket).expect("a socket can be bound"));
+
+    cx.spawn({
+        let app_state = app_state.clone();
+        async move |cx| {
+            let _ = crate::restore_or_create_workspace(app_state, &mut cx).await;
+        }
+    })
+    .detach();
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1, "the running Flint has its window");
+
+    let (first_window_tx, first_window_rx) = oneshot::channel();
+    let _ = first_window_tx.send(());
+    let restore_finished = cx.spawn(async move |_cx| ()).shared();
+    let (open_listener, open_rx) = OpenListener::new();
+    listen_for_cli_connections_in(open_listener.clone(), data_dir.path())
+        .expect("the running Flint listens for cli calls");
+    cx.update(|cx| OpenListener::set_global(cx, open_listener));
+    cx.spawn({
+        let restore_finished = restore_finished.clone();
+        async move |cx| {
+            crate::serve_open_requests(
+                open_rx,
+                restore_finished,
+                first_window_rx.shared(),
+                app_state,
+                &mut cx,
+            )
+            .await
+        }
+    })
+    .detach();
+
+    // What a second `cli --user-data-dir <folder> <project>` call sends.
+    let (server, server_name) =
+        ipc::IpcOneShotServer::<IpcHandshake>::new().expect("a cli server can be made");
+    let sender = UnixDatagram::unbound().expect("a socket can be made");
+    sender
+        .connect(&socket)
+        .expect("the running Flint answers on its socket");
+    sender
+        .send(format!("zed-cli://{server_name}").as_bytes())
+        .expect("the call reaches the running Flint");
+
+    let project = data_dir.path().join("project-b");
+    std::fs::create_dir(&project).expect("a project folder can be made");
+    let project_path = project.to_str().expect("a path is text").to_string();
+    let cli_thread = std::thread::spawn(move || {
+        let (_, handshake) = server.accept().expect("the running Flint connects back");
+        handshake
+            .requests
+            .send(make_cli_open_request(
+                vec![project_path],
+                cli::OpenBehavior::Default,
+            ))
+            .expect("an open request can be sent");
+        loop {
+            match handshake.responses.recv().expect("a response can be read") {
+                CliResponse::Exit { status } => return status,
+                CliResponse::PromptOpenBehavior => handshake
+                    .requests
+                    .send(CliRequest::SetOpenBehavior {
+                        behavior: cli::CliBehaviorSetting::ExistingWindow,
+                    })
+                    .expect("an answer can be sent"),
+                CliResponse::Ping | CliResponse::Stdout { .. } | CliResponse::Stderr { .. } => {}
+            }
+        }
+    });
+    while !cli_thread.is_finished() {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(cli_thread.join().unwrap(), 0, "the call was answered");
+    cx.run_until_parked();
+    let opened_project = cx.windows().iter().any(|window| {
+        let Some(window) = window.downcast::<MultiWorkspace>() else {
+            return false;
+        };
+        window
+            .read_with(cx, |multi_workspace, cx| {
+                multi_workspace
+                    .workspace()
+                    .read(cx)
+                    .root_paths(cx)
+                    .iter()
+                    .any(|root| root.ends_with("project-b"))
+            })
+            .unwrap_or(false)
+    });
+    assert!(
+        opened_project,
+        "the running Flint opened the project the second call named"
+    );
 }
