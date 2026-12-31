@@ -61,6 +61,7 @@ case "$stage" in
       sleep 0.01
     done
     echo "$FAKE_CODE" > code
+    echo ugly > new.rs
     if [ -n "${FAKE_CRATE:-}" ]; then echo "$FAKE_CODE" > "crates/$FAKE_CRATE/code"; fi
     ;;
   fix)
@@ -68,7 +69,7 @@ case "$stage" in
     # Only a fix that was told what was found gets the code right.
     if grep -qE "the finding|the failed check" <<< "$prompt"; then echo fixed > code; fi
     if [ -n "${FAKE_CRATE:-}" ]; then
-      if grep -q "broke the build" <<< "$prompt"; then echo fixed; else echo "${FAKE_FIX:-fixed}"; fi > "crates/$FAKE_CRATE/code"
+      if grep -q "isn't right yet" <<< "$prompt"; then echo fixed; else echo "${FAKE_FIX:-fixed}"; fi > "crates/$FAKE_CRATE/code"
     fi
     ;;
   review)
@@ -80,10 +81,11 @@ esac
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"working on %s"},{"type":"tool_use","name":"Bash","input":{"command":"ls crates"}}]}}\\n' "$stage"
 """
 
-# Stands in for cargo: a formatter that belongs to the toolchain of the repository, not to the
-# one that the job sets for the tests.
-FAKE_CARGO = """#!/usr/bin/env bash
-if [ "$*" = "fmt --all" ] && [ -z "${RUSTUP_TOOLCHAIN:-}" ]; then echo formatted > format; fi
+# Stands in for the formatter that belongs to the toolchain of the repository, not to the one that the
+# job sets for the tests.
+FAKE_RUSTFMT = """#!/usr/bin/env bash
+if [ -n "${RUSTUP_TOOLCHAIN:-}" ]; then exit 1; fi
+sed 's/ugly/formatted/'
 """
 
 # Stands in for the linters that take seconds.
@@ -103,8 +105,8 @@ class AgentTaskTest(unittest.TestCase):
             path.mkdir()
         (tools / "claude").write_text(FAKE_CLAUDE)
         (tools / "claude").chmod(0o755)
-        (tools / "cargo").write_text(FAKE_CARGO)
-        (tools / "cargo").chmod(0o755)
+        (tools / "rustfmt").write_text(FAKE_RUSTFMT)
+        (tools / "rustfmt").chmod(0o755)
         for linter in ("loq", "bun"):
             (tools / linter).write_text(FAKE_LINTER)
             (tools / linter).chmod(0o755)
@@ -192,7 +194,7 @@ class AgentTaskTest(unittest.TestCase):
         cases = [
             ("the review finds nothing", {}, "write review", "broken"),
             ("the review finds something", {"review": "FAIL"}, "write review fix", "fixed"),
-            ("a quick linter finds something", {"FAKE_LINTER_FINDS": "yes"}, "write review fix", "fixed"),
+            ("a quick linter finds something twice", {"FAKE_LINTER_FINDS": "yes"}, "write review fix fix", "fixed"),
             ("CI found something", {"FIX_CHECKS": "true"}, "fix", "fixed"),
         ]
         for name, arguments, expected, code in cases:
