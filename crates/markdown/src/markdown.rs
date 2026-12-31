@@ -591,11 +591,7 @@ impl Markdown {
         active: Option<usize>,
         cx: &mut Context<Self>,
     ) {
-        debug_assert!(
-            highlights
-                .windows(2)
-                .all(|ranges| (ranges[0].start, ranges[0].end) <= (ranges[1].start, ranges[1].end))
-        );
+        debug_assert!(highlights.is_sorted_by(|a, b| (a.start, a.end) <= (b.start, b.end)));
         let active = active.filter(|active| *active < highlights.len());
         if *self.search_highlights == *highlights && self.active_search_highlight == active {
             return;
@@ -1131,9 +1127,8 @@ fn compute_code_block_highlights(parsed: &ParsedMarkdown) -> CodeBlockHighlights
             }
             MarkdownEvent::Text => {
                 if let Some(block) = &mut pending_block {
-                    block
-                        .texts
-                        .push((range.clone(), &parsed.source[range.clone()]));
+                    let text = parsed.source.get(range.clone()).unwrap_or("");
+                    block.texts.push((range.clone(), text));
                 }
             }
             MarkdownEvent::SubstitutedText(text) => {
@@ -1701,7 +1696,8 @@ impl MarkdownElement {
             builder.push_text_style(self.style.code_block.text.to_owned());
             builder.push_code_block(None);
             builder.push_div(metadata_block, content_range, markdown_end);
-            builder.push_text(&source[content_range.clone()], content_range.clone());
+            let text = source.get(content_range.clone()).unwrap_or("");
+            builder.push_text(text, content_range.clone());
             builder.trim_trailing_newline();
             builder.pop_div();
             builder.pop_code_block();
@@ -1746,7 +1742,7 @@ impl MarkdownElement {
             TextStyleRefinement::default()
         };
         builder.push_text_style(text_style);
-        builder.push_text(&source[text_range.clone()], text_range);
+        builder.push_text(source.get(text_range.clone()).unwrap_or(""), text_range);
         builder.pop_text_style();
         builder.pop_div();
     }
@@ -2042,7 +2038,6 @@ impl MarkdownElement {
         });
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn autoscroll(
         &self,
         rendered_text: &RenderedText,
@@ -2085,7 +2080,7 @@ impl MarkdownElement {
                 let text_style = self.style.base_text_style.clone();
                 let font_id = window.text_system().resolve_font(&text_style.font());
                 let font_size = text_style.font_size.to_pixels(window.rem_size());
-                let em_width = window.text_system().em_width(font_id, font_size).unwrap();
+                let em_width = reading_layout::em_width_or_log(window, font_id, font_size)?;
                 window.request_autoscroll(Bounds::from_corners(
                     point(position.x - 3. * em_width, position.y - 3. * line_height),
                     point(position.x + 3. * em_width, position.y + 3. * line_height),
@@ -2240,7 +2235,7 @@ impl Element for MarkdownElement {
                     match tag {
                         MarkdownTag::Image { dest_url, .. } => {
                             let alt_text = collect_image_alt_text(
-                                &parsed_markdown.events[index..],
+                                parsed_markdown.events.get(index..).unwrap_or(&[]),
                                 &parsed_markdown.source,
                             );
                             if let Some(image) = images.get(&range.start) {
@@ -2480,7 +2475,8 @@ impl Element for MarkdownElement {
                                     self.style.paragraph_spacing,
                                 )
                             });
-                            builder.push_list(*bullet_index, &parsed_markdown.events[index..]);
+                            let rest = parsed_markdown.events.get(index..).unwrap_or(&[]);
+                            builder.push_list(*bullet_index, rest);
                             let list = div().when(is_top_level && reading.is_none(), |this| {
                                 this.mb(self.style.list_spacing)
                             });
@@ -2511,10 +2507,11 @@ impl Element for MarkdownElement {
                             let bullet = if let Some((task_range, checked)) =
                                 task_list_marker_for_item(&parsed_markdown.events, index)
                             {
+                                let text =
+                                    parsed_markdown.source().get(range.clone()).unwrap_or("");
+                                let task_label: SharedString = text.into();
                                 list_marker::task(
-                                    ElementId::Name(
-                                        parsed_markdown.source()[range.clone()].to_string().into(),
-                                    ),
+                                    ElementId::Name(task_label),
                                     checked,
                                     self.on_checkbox_toggle
                                         .clone()
@@ -2777,7 +2774,7 @@ impl Element for MarkdownElement {
                     _ => log::debug!("unsupported markdown tag end: {:?}", tag),
                 },
                 MarkdownEvent::Text => {
-                    let text = &parsed_markdown.source[range.clone()];
+                    let text = parsed_markdown.source.get(range.clone()).unwrap_or("");
                     if !self.push_named_file(&mut builder, text, range.clone(), cx) {
                         builder.push_folded_code_block_text(text, range.clone());
                     }
@@ -2801,7 +2798,7 @@ impl Element for MarkdownElement {
                 MarkdownEvent::Code => {
                     self.push_markdown_code_span(
                         &mut builder,
-                        &parsed_markdown.source[range.clone()],
+                        parsed_markdown.source.get(range.clone()).unwrap_or(""),
                         range.clone(),
                         cx,
                     );
@@ -2810,7 +2807,7 @@ impl Element for MarkdownElement {
                     self.push_markdown_code_span(&mut builder, text, range.clone(), cx);
                 }
                 MarkdownEvent::Html => {
-                    let html = &parsed_markdown.source[range.clone()];
+                    let html = parsed_markdown.source.get(range.clone()).unwrap_or("");
                     if html.starts_with("<!--") {
                         builder.html_comment = true;
                     }
@@ -2824,7 +2821,7 @@ impl Element for MarkdownElement {
                     builder.push_text(html, range.clone());
                 }
                 MarkdownEvent::InlineHtml => {
-                    let html = &parsed_markdown.source[range.clone()];
+                    let html = parsed_markdown.source.get(range.clone()).unwrap_or("");
                     if let Some(code) = html
                         .strip_prefix("<code>")
                         .and_then(|html| html.strip_suffix("</code>"))
@@ -2846,7 +2843,8 @@ impl Element for MarkdownElement {
                         builder.pop_text_style();
                         continue;
                     }
-                    builder.push_text(&parsed_markdown.source[range.clone()], range.clone());
+                    let text = parsed_markdown.source.get(range.clone()).unwrap_or("");
+                    builder.push_text(text, range.clone());
                 }
                 MarkdownEvent::Rule => {
                     let rule = if let Some(reading) = self.style.reading.as_ref() {
@@ -2885,7 +2883,7 @@ impl Element for MarkdownElement {
                 MarkdownEvent::FootnoteReference(label) => {
                     builder.push_footnote_ref(label.clone(), range.clone());
                     if self.style.reading.is_some() {
-                        let reference = &parsed_markdown.source()[range.clone()];
+                        let reference = &parsed_markdown.source().get(range.clone()).unwrap_or("");
                         let content_range = reference
                             .find(label.as_ref())
                             .map(|offset| range.start + offset..range.start + offset + label.len())
@@ -3009,7 +3007,7 @@ fn collect_image_alt_text(
     for (range, event) in events_from_image_start.iter().skip(1) {
         match event {
             MarkdownEvent::End(MarkdownTagEnd::Image) => break,
-            MarkdownEvent::Text => alt_text.push_str(&source[range.clone()]),
+            MarkdownEvent::Text => alt_text.push_str(source.get(range.clone()).unwrap_or("")),
             _ => {}
         }
     }
@@ -3166,10 +3164,15 @@ impl MarkdownHighlights {
     ) -> SmallVec<[(Range<usize>, Hsla); 1]> {
         let mut highlights = SmallVec::new();
 
-        self.next_search_highlight_ix += self.search_highlights[self.next_search_highlight_ix..]
-            .iter()
-            .take_while(|range| range.end <= source_range.start)
-            .count();
+        let ix = self
+            .next_search_highlight_ix
+            .min(self.search_highlights.len());
+        let rest = self.search_highlights.get(ix..).unwrap_or(&[]);
+        self.next_search_highlight_ix = ix
+            + rest
+                .iter()
+                .take_while(|r| r.end <= source_range.start)
+                .count();
 
         for (ix, range) in self
             .search_highlights
@@ -3308,7 +3311,12 @@ impl MarkdownElementBuilder {
             && !chip.is_empty()
         {
             let mut expanded = chip;
-            for padding in &self.pending_line.code_padding[padding_start..] {
+            let padding = self
+                .pending_line
+                .code_padding
+                .get(padding_start..)
+                .unwrap_or(&[]);
+            for padding in padding {
                 if padding.rendered.end == expanded.start {
                     expanded.start = padding.rendered.start;
                 }
@@ -3368,7 +3376,6 @@ impl MarkdownElementBuilder {
         self.div_stack.push(DivStackEntry::new(div));
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn push_image_child(&mut self, child: impl IntoElement) {
         let table_cell_alignment = self
             .table
@@ -3397,7 +3404,9 @@ impl MarkdownElementBuilder {
                 None => el.items_start(),
             }
         });
-        self.div_stack.last_mut().unwrap().line_break_mode = LineBreakMode::FlexWrap;
+        if let Some(entry) = self.div_stack.last_mut() {
+            entry.line_break_mode = LineBreakMode::FlexWrap;
+        }
         self.append_child(child.into_any_element());
     }
 
@@ -3418,9 +3427,10 @@ impl MarkdownElementBuilder {
         self.push_text(" ", source_range);
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn append_child(&mut self, child: AnyElement) {
-        self.div_stack.last_mut().unwrap().div.extend([child]);
+        if let Some(entry) = self.div_stack.last_mut() {
+            entry.div.extend([child]);
+        }
     }
 
     fn uses_flex_line_breaks(&self) -> bool {
@@ -3437,11 +3447,11 @@ impl MarkdownElementBuilder {
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn pop_div(&mut self) {
         self.flush_text();
-        let div = self.div_stack.pop().unwrap().div.into_any_element();
-        self.append_child(div);
+        if let Some(entry) = self.div_stack.pop() {
+            self.append_child(entry.div.into_any_element());
+        }
     }
 
     fn begin_list_item(&mut self) -> bool {
@@ -3625,13 +3635,14 @@ impl MarkdownElementBuilder {
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn trim_trailing_newline(&mut self) {
         if self.pending_line.text.ends_with('\n') {
             self.pending_line
                 .text
                 .truncate(self.pending_line.text.len() - 1);
-            self.pending_line.runs.last_mut().unwrap().len -= 1;
+            if let Some(run) = self.pending_line.runs.last_mut() {
+                run.len = run.len.saturating_sub(1);
+            }
             self.current_source_index -= 1;
         }
     }
@@ -3743,12 +3754,11 @@ impl MarkdownElementBuilder {
         );
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build(mut self) -> RenderedMarkdown {
         debug_assert_eq!(self.div_stack.len(), 1);
         self.flush_text();
         RenderedMarkdown {
-            element: self.div_stack.pop().unwrap().div.into_any_element(),
+            element: reading_layout::div_element(self.div_stack.pop()),
             text: RenderedText {
                 lines: self.rendered_lines.into(),
                 links: self.rendered_links.into(),
@@ -3952,10 +3962,9 @@ impl RenderedLine {
             let row_ends = wrapped_line
                 .wrap_boundaries()
                 .iter()
-                .map(|wrap_boundary| {
-                    let glyph =
-                        &unwrapped_layout.runs[wrap_boundary.run_ix].glyphs[wrap_boundary.glyph_ix];
-                    (wrapped_line_start + glyph.index, glyph.position.x)
+                .filter_map(|b| {
+                    reading_layout::glyph_at_or_log(unwrapped_layout, b)
+                        .map(|g| (wrapped_line_start + g.index, g.position.x))
                 })
                 .chain([(wrapped_line_end, unwrapped_layout.width)]);
 
@@ -4048,18 +4057,18 @@ impl RenderedLine {
             return self.source_end;
         }
 
-        let mapping = match self
+        let search = self
             .source_mappings
-            .binary_search_by_key(&rendered_index, |probe| probe.rendered_index)
-        {
-            Ok(ix) => &self.source_mappings[ix],
-            Err(0) => {
-                return self
-                    .source_mappings
-                    .first()
-                    .map_or(0, |mapping| mapping.source_index);
-            }
-            Err(ix) => &self.source_mappings[ix - 1],
+            .binary_search_by_key(&rendered_index, |p| p.rendered_index);
+        let found = match search {
+            Ok(ix) => self.source_mappings.get(ix).copied(),
+            Err(0) => return self.source_mappings.first().map_or(0, |m| m.source_index),
+            Err(ix) => ix
+                .checked_sub(1)
+                .and_then(|i| self.source_mappings.get(i).copied()),
+        };
+        let Some(mapping) = found else {
+            return self.source_end;
         };
         mapping.source_index + (rendered_index - mapping.rendered_index)
     }
@@ -4178,20 +4187,18 @@ impl RenderedLine {
                 boundaries
                     .get(wrapped_row_ix - 1)
                     .map(|b| {
-                        wrapped_line.unwrapped_layout.runs[b.run_ix].glyphs[b.glyph_ix]
-                            .position
-                            .x
+                        reading_layout::glyph_at_x_or_log(&wrapped_line.unwrapped_layout, b)
+                            .unwrap_or(px(0.))
                     })
                     .unwrap_or(px(0.))
             };
-            let segment_end_x = boundaries
-                .get(wrapped_row_ix)
-                .map(|b| {
-                    wrapped_line.unwrapped_layout.runs[b.run_ix].glyphs[b.glyph_ix]
-                        .position
-                        .x
-                })
-                .unwrap_or(wrapped_line.unwrapped_layout.width);
+            let segment_end_x =
+                boundaries
+                    .get(wrapped_row_ix)
+                    .map_or(wrapped_line.unwrapped_layout.width, |b| {
+                        reading_layout::glyph_at_x_or_log(&wrapped_line.unwrapped_layout, b)
+                            .unwrap_or(wrapped_line.unwrapped_layout.width)
+                    });
 
             let alignment_offset = self.alignment_offset_for_segment(
                 bounds.size.width,
@@ -4456,14 +4463,15 @@ impl RenderedText {
         })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn position_for_source_index(&self, source_index: usize) -> Option<(Point<Pixels>, Pixels)> {
         for line in self.lines.iter() {
             if source_index > line.source_end {
                 continue;
             }
-            let line_source_start = line.source_mappings.first().unwrap().source_index;
-            let source_index = source_index.max(line_source_start);
+            let Some(start) = reading_layout::first_source_index(line) else {
+                continue;
+            };
+            let source_index = source_index.max(start);
             let line_height = line.layout.line_height();
             let rendered_index_within_line = line.rendered_index_for_source_index(source_index);
             let position = line.layout.position_for_index(rendered_index_within_line)?;
@@ -4472,14 +4480,15 @@ impl RenderedText {
         None
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn surrounding_line_range(&self, source_index: usize) -> Range<usize> {
         for line in self.lines.iter() {
             if source_index > line.source_end {
                 continue;
             }
-            let line_source_start = line.source_mappings.first().unwrap().source_index;
-            return line_source_start..line.source_end;
+            let Some(start) = reading_layout::first_source_index(line) else {
+                continue;
+            };
+            return start..line.source_end;
         }
 
         source_index..source_index
