@@ -1332,7 +1332,7 @@ async fn a_file_selected_while_the_checkout_ran_stays_selected_after_the_restore
     fixture.open_file("a.txt");
     let pending = fixture
         .cx
-        .update(|_, cx| branch_workspace::branch_will_change(&fixture.context, cx));
+        .update(|window, cx| branch_workspace::branch_will_change(&fixture.context, window, cx));
     fixture.cx.run_until_parked();
     fixture.open_file("b.txt");
 

@@ -100,8 +100,9 @@ pub use pane_group::{
 pub use persistence::{
     RecentWorkspace, WorkspaceDb, delete_unloaded_items,
     model::{
-        DockData, DockStructure, ItemId, MultiWorkspaceState, SerializedMultiWorkspace,
-        SerializedProjectGroup, SerializedWorkspaceLocation, SessionWorkspace,
+        DockData, DockStructure, ItemId, MultiWorkspaceState, SerializedItem,
+        SerializedMultiWorkspace, SerializedPane, SerializedPaneGroup, SerializedProjectGroup,
+        SerializedWorkspaceLocation, SessionWorkspace,
     },
     move_to_current_session, read_serialized_multi_workspaces,
 };
@@ -172,13 +173,7 @@ pub use workspace_settings::{
 use zed_actions::theme::ToggleMode;
 
 use crate::{dock::PanelSizeState, item::ItemBufferKind, notifications::NotificationId};
-use crate::{
-    persistence::{
-        SerializedAxis,
-        model::{SerializedItem, SerializedPane, SerializedPaneGroup},
-    },
-    security_modal::SecurityModal,
-};
+use crate::{persistence::SerializedAxis, security_modal::SecurityModal};
 
 pub const SERIALIZATION_THROTTLE_TIME: Duration = Duration::from_millis(200);
 /// The smallest size of the windows that switch places with each other, which have to agree on it
@@ -4867,6 +4862,144 @@ impl Workspace {
         self.add_item(new_pane, item, None, true, true, window, cx);
     }
 
+    /// The center pane group as it would be stored for a restart: sides,
+    /// sizes, tab order, pinned and active tabs. Items that cannot be stored
+    /// are left out. Storing an item in the database is the caller's job: a
+    /// captured editor can only be brought back once its row exists, see
+    /// `flush_serialization`.
+    pub fn capture_center_group(&self, window: &mut Window, cx: &App) -> SerializedPaneGroup {
+        build_serialized_pane_group(&self.center.root, window, cx)
+    }
+
+    /// Replaces the center pane group with `group`, as `load_workspace` does
+    /// for a restart, but keeps the docks and everything else of this
+    /// workspace, and the items in `keep` are put back into the new sides
+    /// where the group held them. Returns false when there is nothing to put
+    /// in place of the current group, so the caller can keep the tabs as
+    /// they are.
+    pub async fn replace_center_group(
+        group: SerializedPaneGroup,
+        keep: Vec<(Box<dyn ItemHandle>, usize)>,
+        workspace: WeakEntity<Self>,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<bool> {
+        let workspace_id = workspace
+            .update_in(cx, |workspace, _, _| workspace.database_id())
+            .log_err()
+            .flatten()
+            .context("cannot restore panes without a workspace id")?;
+        workspace.update(cx, |workspace, _| {
+            workspace.restoring_workspace = true;
+            workspace.items_changed_while_restoring.clear();
+        })?;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone())?;
+        let Some((center_group, active_pane, items)) = group
+            .deserialize(&project, workspace_id, workspace.clone(), cx)
+            .await
+        else {
+            workspace.update(cx, |workspace, _| {
+                workspace.restoring_workspace = false;
+                for item in std::mem::take(&mut workspace.items_changed_while_restoring) {
+                    workspace.enqueue_item_serialization(item).log_err();
+                }
+            })?;
+            return Ok(false);
+        };
+
+        let _ = items;
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            for (item, _) in &keep {
+                if let Some(pane) = workspace.pane_for_item_id(item.item_id()) {
+                    pane.update(cx, |pane, cx| {
+                        pane.remove_item(item.item_id(), false, false, window, cx)
+                    });
+                }
+            }
+            workspace.remove_panes(workspace.center.root.clone(), window, cx);
+            workspace.center = PaneGroup::with_root(center_group);
+            workspace.center.set_is_center(true);
+            workspace.center.mark_positions(cx);
+            let mut panes: Vec<Entity<Pane>> =
+                workspace.center.panes().into_iter().cloned().collect();
+            let active_index = active_pane
+                .as_ref()
+                .and_then(|active| panes.iter().position(|pane| pane == active));
+            let saved_active: Vec<usize> = panes
+                .iter()
+                .map(|pane| pane.read(cx).active_item_index())
+                .collect();
+            let mut saved_panes = panes.clone();
+            for (item, pane_index) in keep {
+                let Some(pane) = saved_panes
+                    .get(pane_index)
+                    .cloned()
+                    .or_else(|| saved_panes.first().cloned())
+                    .or_else(|| panes.first().cloned())
+                else {
+                    continue;
+                };
+                let at = pane.read(cx).items_len();
+                pane.update(cx, |pane, cx| {
+                    pane.add_item_inner(item, false, false, false, Some(at), window, cx)
+                });
+            }
+            for (pane, index) in saved_panes.iter().zip(saved_active.iter()) {
+                pane.update(cx, |pane, cx| {
+                    let index = (*index).min(pane.items_len().saturating_sub(1));
+                    pane.activate_item(index, false, false, window, cx)
+                });
+            }
+            if let Some(index) = active_index
+                && let Some(pane) = saved_panes.get(index)
+            {
+                let pane = pane.clone();
+                pane.update(cx, |pane, cx| {
+                    let focus_handle = pane.focus_handle(cx);
+                    window.focus(&focus_handle, cx);
+                });
+            }
+            if let Some(index) = active_index
+                && let Some(pane) = saved_panes.get(index)
+            {
+                let pane = pane.clone();
+                workspace.set_active_pane(&pane, window, cx);
+            }
+            let active_pane = active_pane.unwrap_or_else(|| workspace.center.first_pane());
+            workspace.set_active_pane(&active_pane, window, cx);
+            cx.focus_self(window);
+            cx.notify();
+        })?;
+
+        let stored_items = workspace.update(cx, |workspace, cx| {
+            workspace.items_changed_while_restoring.clear();
+            workspace.serialize_all_items(cx)
+        })?;
+        for result in futures::future::join_all(stored_items).await {
+            result.log_err();
+        }
+        workspace.update(cx, |workspace, _| {
+            workspace.restoring_workspace = false;
+            for item in std::mem::take(&mut workspace.items_changed_while_restoring) {
+                workspace.enqueue_item_serialization(item).log_err();
+            }
+        })?;
+
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.serialize_workspace_internal(window, cx)
+            })?
+            .await;
+
+        workspace
+            .update_in(cx, |workspace, window, _| {
+                workspace.update_window_edited(window);
+            })
+            .ok();
+
+        Ok(true)
+    }
+
     pub fn open_abs_path(
         &mut self,
         abs_path: PathBuf,
@@ -6782,31 +6915,6 @@ impl Workspace {
                     .await
                     .log_err();
             });
-        }
-
-        fn build_serialized_pane_group(
-            pane_group: &Member,
-            window: &mut Window,
-            cx: &mut App,
-        ) -> SerializedPaneGroup {
-            match pane_group {
-                Member::Axis(PaneAxis {
-                    axis,
-                    members,
-                    flexes,
-                    bounding_boxes: _,
-                }) => SerializedPaneGroup::Group {
-                    axis: SerializedAxis(*axis),
-                    children: members
-                        .iter()
-                        .map(|member| build_serialized_pane_group(member, window, cx))
-                        .collect::<Vec<_>>(),
-                    flexes: Some(flexes.lock().clone()),
-                },
-                Member::Pane(pane_handle) => {
-                    SerializedPaneGroup::Pane(serialize_pane_handle(pane_handle, window, cx))
-                }
-            }
         }
 
         fn build_serialized_docks(
@@ -9466,10 +9574,35 @@ actions!(
     ]
 );
 
+fn build_serialized_pane_group(
+    pane_group: &Member,
+    window: &mut Window,
+    cx: &App,
+) -> SerializedPaneGroup {
+    match pane_group {
+        Member::Axis(PaneAxis {
+            axis,
+            members,
+            flexes,
+            bounding_boxes: _,
+        }) => SerializedPaneGroup::Group {
+            axis: SerializedAxis(*axis),
+            children: members
+                .iter()
+                .map(|member| build_serialized_pane_group(member, window, cx))
+                .collect::<Vec<_>>(),
+            flexes: Some(flexes.lock().clone()),
+        },
+        Member::Pane(pane_handle) => {
+            SerializedPaneGroup::Pane(serialize_pane_handle(pane_handle, window, cx))
+        }
+    }
+}
+
 fn serialize_pane_handle(
     pane_handle: &Entity<Pane>,
     window: &mut Window,
-    cx: &mut App,
+    cx: &App,
 ) -> SerializedPane {
     let (items, active, pinned_count) = {
         let pane = pane_handle.read(cx);

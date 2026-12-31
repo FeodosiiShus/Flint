@@ -675,10 +675,22 @@ async fn run_step_async(context: BranchContext, run: StepRun, cx: &mut AsyncWind
         .filter(|reference| head_before.as_deref() != Some(*reference))
         .map(str::to_string);
     let pending_switch = match &checked_out {
-        Some(_) => cx
-            .update(|_, cx| branch_workspace::branch_will_change(&context, cx))
-            .log_err()
-            .flatten(),
+        Some(_) => {
+            let workspace = context.workspace.upgrade();
+            let flushed = workspace.as_ref().and_then(|workspace| {
+                workspace
+                    .update_in(cx, |workspace, window, cx| {
+                        workspace.flush_serialization(window, cx)
+                    })
+                    .log_err()
+            });
+            if let Some(flushed) = flushed {
+                flushed.await;
+            }
+            cx.update(|window, cx| branch_workspace::branch_will_change(&context, window, cx))
+                .log_err()
+                .flatten()
+        }
         None => None,
     };
     let outcome = run_step(context.clone(), run.clone(), cx).await;
