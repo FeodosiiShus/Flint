@@ -162,12 +162,16 @@ MINIMUM_SHARD_BUDGET_SECONDS = 120
 # How many Linux jobs GitHub runs at once for this repository, x86 and ARM together. Measured with
 # 80 jobs at once; no three days of runs ever had more.
 RUNNERS = 40
-# How many full runs of checks.yml work at once, and into how many shards each splits its tests when
-# it is alone and when it is not. Next to its tests a full run has four jobs, which end after about
-# three minutes. The shards of every place take 8 * 4 = 32 runners, which leaves 8 for the four jobs
-# of the two runs that began last. Fewer shards than 4 would hardly save a runner: each one needs
-# some minutes before its first test, so the run would hold its place much longer.
-FULL_RUN_SLOTS, MAXIMUM_SHARDS, MAXIMUM_SHARDS_WHEN_BUSY = 8, 9, 4
+# How many full runs of checks.yml work at once.
+FULL_RUN_SLOTS = 8
+# Into how many shards a run splits its tests when none, one, two, or more others are unfinished. With
+# nine it ends after seven minutes, with four after eleven. Next to its tests a full run has four jobs,
+# which end after about three minutes. Five runs that begin one after the other fit into the runners:
+# 9 + 9 + 6 + 4 + 4 shards and the four jobs of the two that began last. If more come, some shards wait
+# until a run has ended. Fewer shards than 4 would hardly save a runner: each one needs some minutes
+# before its first test, so the run would hold its place much longer.
+SHARDS_BESIDE_OTHERS = (9, 9, 6, 4)
+MAXIMUM_SHARDS, MAXIMUM_SHARDS_WHEN_BUSY = SHARDS_BESIDE_OTHERS[0], SHARDS_BESIDE_OTHERS[-1]
 SLOT_ARTIFACT = "full-checks-{}"
 UNFINISHED_STATUSES = ("in_progress", "queued", "pending", "waiting", "requested")
 MAXIMUM_PLAUSIBLE_TEST_SECONDS = 1_000_000_000
@@ -902,12 +906,14 @@ def load(repository: str, own_run: int) -> None:
         counts = count_full_runs(repository, own_run)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"::warning::Could not count the other full runs: {error}", file=sys.stderr)
-        slot, is_busy = own_run % FULL_RUN_SLOTS + 1, True
+        slot, shards = own_run % FULL_RUN_SLOTS + 1, MAXIMUM_SHARDS_WHEN_BUSY
     else:
         report(f"other full runs in each place: {counts}")
-        slot, is_busy = min(counts, key=lambda slot: (counts[slot], slot)), any(counts.values())
+        slot = min(counts, key=lambda slot: (counts[slot], slot))
+        others = min(sum(counts.values()), len(SHARDS_BESIDE_OTHERS) - 1)
+        shards = SHARDS_BESIDE_OTHERS[others]
     print(f"slot={slot}")
-    print(f"maximum-shards={MAXIMUM_SHARDS_WHEN_BUSY if is_busy else MAXIMUM_SHARDS}")
+    print(f"maximum-shards={shards}")
 
 
 def list_macos_packages(base_revision: str | None) -> None:
