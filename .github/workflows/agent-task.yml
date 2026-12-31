@@ -1,8 +1,8 @@
 name: Agent task
 
 # Gives issues or a task to a cheap model, each issue on a machine of its own, see
-# agent-task-one.yml. Every one ends as a draft pull request. The agent that gave out the work
-# checks it and marks it ready, which starts the checks: see the skill `delegate`.
+# agent-task-one.yml. Every one ends as a pull request with green checks. The agent that gave out the
+# work reads it and turns on auto-merge: see the skill `delegate`.
 on:
   workflow_dispatch:
     inputs:
@@ -12,10 +12,6 @@ on:
       task:
         description: What to do, on top of the issue or without one
         type: string
-      test_first:
-        description: Write a failing test first; turn off for a follow-up of a change
-        default: true
-        type: boolean
       fix_checks:
         description: Fix the failed checks of the branch in ref; the job reads their log itself
         default: false
@@ -33,12 +29,12 @@ on:
         type: string
       effort:
         description: How long the model thinks while it writes
-        default: xhigh
+        default: medium
         type: choice
         options: [low, medium, high, xhigh, max]
       review_effort:
         description: How long the model thinks while it reviews
-        default: xhigh
+        default: high
         type: choice
         options: [low, medium, high, xhigh, max]
 
@@ -90,13 +86,12 @@ jobs:
       contents: write
       pull-requests: write
       issues: read
-      actions: read
+      actions: write
     uses: ./.github/workflows/agent-task-one.yml
     with:
       issue: ${{ matrix.issue }}
       label: ${{ matrix.label }}
       task: ${{ inputs.task }}
-      test_first: ${{ inputs.test_first }}
       fix_checks: ${{ inputs.fix_checks }}
       ref: ${{ inputs.ref }}
       model: ${{ inputs.model }}

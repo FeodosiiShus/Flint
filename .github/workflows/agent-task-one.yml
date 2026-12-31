@@ -1,10 +1,8 @@
 name: One agent task
 
-# One task of the workflow "Agent task": Claude Code on a cheap model of OpenCode Go writes a failing
-# test, the code and a review, see script/agent-task. The job of the model can't write to the
-# repository, because the model runs commands in it. A second job, which runs nothing that the
-# model wrote, opens a draft pull request with the result, also with one that the reviews rejected,
-# so that a follow-up can go on from there.
+# One task of the workflow "Agent task", from the issue to a pull request with green checks. If the
+# checks are red, the model gets their log and fixes them, twice at most: what is still red then
+# needs somebody else.
 on:
   workflow_call:
     inputs:
@@ -12,12 +10,10 @@ on:
         type: string
       task:
         type: string
-      test_first:
-        type: boolean
       fix_checks:
         type: boolean
       label:
-        description: Names the branch and the artifact, so only letters, digits, dots and dashes
+        description: Names the branch and the artifacts, so only letters, digits, dots and dashes
         required: true
         type: string
       ref:
@@ -32,223 +28,73 @@ on:
       OPENCODE_API_KEY:
         required: true
 
-defaults:
-  run:
-    shell: bash
+permissions:
+  contents: write
+  pull-requests: write
+  issues: read
+  actions: write
 
 jobs:
-  work:
-    name: Write the code
-    outputs:
-      base: ${{ steps.base.outputs.sha }}
-      main: ${{ steps.base.outputs.main }}
-    # Only the owner spends the model's limits. A Claude session runs under the owner's name,
-    # and a re-run counts as its author's, not as the first one's.
-    if: github.triggering_actor == github.repository_owner
-    permissions:
-      contents: read
-      issues: read
-      actions: read
-    # The machine that saves the build restored below.
-    runs-on: ubuntu-24.04-arm
-    # The script stops after four hours; the rest is for setting up and for saving the work.
-    timeout-minutes: 270
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ inputs.ref }}
-          # The history says where a branch left main. Its files are fetched when git needs them.
-          fetch-depth: 0
-          filter: tree:0
-          persist-credentials: false
+  write:
+    name: Write
+    uses: ./.github/workflows/agent-task-round.yml
+    with:
+      round: "1"
+      issue: ${{ inputs.issue }}
+      task: ${{ inputs.task }}
+      fix_checks: ${{ inputs.fix_checks }}
+      label: ${{ inputs.label }}
+      ref: ${{ inputs.ref }}
+      model: ${{ inputs.model }}
+      effort: ${{ inputs.effort }}
+      review_effort: ${{ inputs.review_effort }}
+    secrets:
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
 
-      # A second run on a branch works with the newest main. The job below repeats the merge.
-      - name: Remember where the work starts and merge main
-        id: base
-        run: |
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          main="$(git rev-parse origin/main)"
-          if git -c user.name="agent task" -c user.email="agent@localhost" merge --no-edit "$main"; then
-            echo "main=${main}" >> "$GITHUB_OUTPUT"
-          else
-            git merge --abort
-            echo "::warning::The branch conflicts with main, so the work goes on without the newest main."
-          fi
+  fix:
+    name: Fix the checks
+    needs: write
+    if: ${{ !cancelled() && needs.write.outputs.checks == 'failure' }}
+    uses: ./.github/workflows/agent-task-round.yml
+    with:
+      round: "2"
+      issue: ${{ inputs.issue }}
+      task: ${{ inputs.task }}
+      fix_checks: true
+      label: ${{ inputs.label }}
+      ref: ${{ needs.write.outputs.branch }}
+      model: ${{ inputs.model }}
+      effort: ${{ inputs.effort }}
+      review_effort: ${{ inputs.review_effort }}
+    secrets:
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
 
-      # The linters of the pull request need the builds that their own jobs restore, see
-      # script/agent-task-checks. Each one stays in a copy of the repository.
-      - name: Restore the build for Clippy
-        uses: ./.github/actions/setup-rust
-        with:
-          cache-key: linux-check
+  fix-again:
+    name: Fix the checks again
+    needs: fix
+    if: ${{ !cancelled() && needs.fix.outputs.checks == 'failure' }}
+    uses: ./.github/workflows/agent-task-round.yml
+    with:
+      round: "3"
+      issue: ${{ inputs.issue }}
+      task: ${{ inputs.task }}
+      fix_checks: true
+      label: ${{ inputs.label }}
+      ref: ${{ needs.fix.outputs.branch }}
+      model: ${{ inputs.model }}
+      effort: ${{ inputs.effort }}
+      review_effort: ${{ inputs.review_effort }}
+    secrets:
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
 
-      - name: Put it aside
-        run: |
-          copy="${RUNNER_TEMP}/copies/clippy"
-          mkdir -p "${copy}/tooling/lints"
-          for folder in target tooling/lints/target; do
-            if [ -d "$folder" ]; then mv "$folder" "${copy}/${folder}"; fi
-          done
-          # With the times of the files, by which Cargo sees what is new.
-          cp --archive --no-clobber . "$copy"
-
-      - name: Restore the build for our lints
-        uses: ./.github/actions/setup-rust
-        with:
-          cache-key: linux-dylint
-          lint-toolchain: "true"
-
-      - name: Put it aside as well
-        run: |
-          script/install-dylint
-          copy="${RUNNER_TEMP}/copies/dylint"
-          mkdir -p "${copy}/tooling/lints"
-          for folder in target tooling/lints/target; do
-            if [ -d "$folder" ]; then mv "$folder" "${copy}/${folder}"; fi
-          done
-          # With the times of the files, by which Cargo sees what is new.
-          cp --archive --no-clobber . "$copy"
-
-      - name: Set up Rust
-        uses: ./.github/actions/setup-rust
-        with:
-          cache-key: linux-tests
-          test-environment: "true"
-
-      - name: Install Claude Code and the linters that its hooks run
-        run: |
-          npm install --global @anthropic-ai/claude-code@2.1.358 bun@1.5.0 @ast-grep/cli@0.51.4 &
-          pipx install loq==0.2.0
-          wait $!
-          bun --version
-          ast-grep --version
-          loq --version
-
-      - name: Write down the task
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ISSUE: ${{ inputs.issue }}
-          TASK: ${{ inputs.task }}
-          FIX_CHECKS: ${{ inputs.fix_checks }}
-          REF: ${{ inputs.ref }}
-        run: |
-          mkdir "${RUNNER_TEMP}/agent-task"
-          if [ -n "$ISSUE" ]; then
-            gh api "repos/${GITHUB_REPOSITORY}/issues/${ISSUE}" --jq '"# \(.title)\n\n\(.body // "")"' > "${RUNNER_TEMP}/task.md"
-          fi
-          if [ "$FIX_CHECKS" = "true" ]; then
-            failed="$(gh run list --workflow checks.yml --commit "$(git rev-parse HEAD)" \
-              --status failure --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
-            test -n "$failed"
-            {
-              printf '# Fix the failing checks of %s\n\nThe end of their log:\n\n' "$REF"
-              gh run view "$failed" --log-failed | tail -n 300
-            } >> "${RUNNER_TEMP}/task.md"
-          fi
-          printf '\n%s\n' "$TASK" >> "${RUNNER_TEMP}/task.md"
-          grep -q '[^[:space:]]' "${RUNNER_TEMP}/task.md"
-
-      - name: Test, code and review
-        env:
-          # Claude Code sends its requests to OpenCode Go, not to Anthropic:
-          # https://opencode.ai/docs/console/harnesses/claude-code/
-          ANTHROPIC_BASE_URL: https://opencode.ai/inference/go/anthropic
-          ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENCODE_API_KEY }}
-          # Subagents and background work ask for these names, so they use the chosen model too.
-          ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ inputs.model }}
-          ANTHROPIC_DEFAULT_SONNET_MODEL: ${{ inputs.model }}
-          ANTHROPIC_DEFAULT_HAIKU_MODEL: ${{ inputs.model }}
-          CLAUDE_CODE_SUBAGENT_MODEL: ${{ inputs.model }}
-          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
-          # Both are for models that Claude Code doesn't know: always send the effort, and leave
-          # room for the reasoning, which counts as output.
-          CLAUDE_CODE_ALWAYS_ENABLE_EFFORT: "1"
-          CLAUDE_CODE_MAX_OUTPUT_TOKENS: "128000"
-          # A session ends with its answer and takes background commands with it, and a build
-          # of Flint can take longer than the default limit of a command.
-          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
-          BASH_DEFAULT_TIMEOUT_MS: "900000"
-          BASH_MAX_TIMEOUT_MS: "1800000"
-          MODEL: ${{ inputs.model }}
-          TEST_FIRST: ${{ inputs.test_first && !inputs.fix_checks }}
-          EFFORT: ${{ inputs.effort }}
-          REVIEW_EFFORT: ${{ inputs.review_effort }}
-        # The script of this workflow, not the one that an older branch in ref still has.
-        run: |
-          git fetch --quiet origin "$GITHUB_SHA"
-          for script in agent-task agent-task-checks; do
-            git show "${GITHUB_SHA}:script/${script}" > "${RUNNER_TEMP}/${script}.sh"
-          done
-          COMPARE_WITH="$(git merge-base HEAD origin/main)"
-          export COMPARE_WITH
-          export CHECKS="bash '${RUNNER_TEMP}/agent-task-checks.sh' '${RUNNER_TEMP}/copies'"
-          bash "${RUNNER_TEMP}/agent-task.sh" "${RUNNER_TEMP}/task.md" "${RUNNER_TEMP}/agent-task"
-
-      - name: Upload the patch
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: agent-task-${{ inputs.label }}
-          path: ${{ runner.temp }}/agent-task
-          retention-days: 3
-
-  publish:
-    name: Open a draft pull request
-    needs: work
-    if: ${{ !cancelled() && needs.work.outputs.base != '' }}
+  result:
+    name: Green checks
+    needs: [write, fix, fix-again]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-      pull-requests: write
+    timeout-minutes: 5
+    permissions: {}
     steps:
-      - name: Check out where the work started
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ needs.work.outputs.base }}
-          fetch-depth: 0
-          filter: tree:0
-
-      - name: Fetch the patch
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: agent-task-${{ inputs.label }}
-          path: ${{ runner.temp }}/agent-task
-
-      - name: Open a draft pull request
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ISSUE: ${{ inputs.issue }}
-          LABEL: ${{ inputs.label }}
-          REF: ${{ inputs.ref }}
-          MAIN: ${{ needs.work.outputs.main }}
-          RESULT: ${{ needs.work.result }}
-        run: |
-          patch="${RUNNER_TEMP}/agent-task/agent-task.patch"
-          if [ ! -s "$patch" ]; then
-            echo "The task changed nothing."
-            exit 0
-          fi
-          git config user.name "agent task"
-          git config user.email "agent@localhost"
-          # The patch was made on top of this merge.
-          if [ -n "$MAIN" ]; then git merge --no-edit "$MAIN"; fi
-          git am --3way "$patch"
-          if [ "$REF" != "main" ]; then
-            git push origin "HEAD:refs/heads/${REF}"
-            exit 0
-          fi
-          review="${RUNNER_TEMP}/agent-task/review.md"
-          title="$(git log -1 --format=%s)"
-          if [ "$RESULT" != "success" ]; then title="Rejected: ${title}"; fi
-          branch="agent/${LABEL}-${GITHUB_RUN_ID}"
-          git push origin "HEAD:refs/heads/${branch}"
-          {
-            if [ -n "$ISSUE" ]; then printf 'Closes #%s\n\n' "$ISSUE"; fi
-            printf 'Written by "Agent task": %s/%s/actions/runs/%s\n\nIts own review:\n\n' \
-              "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
-            cat "$review" 2> /dev/null || echo "It ended without one."
-          } > "${RUNNER_TEMP}/body.md"
-          gh pr create --draft --base main --head "$branch" \
-            --title "$title" --body-file "${RUNNER_TEMP}/body.md"
+      - name: Fail unless the checks of the last round passed
+        if: ${{ !contains(needs.*.outputs.checks, 'success') }}
+        run: exit 1
