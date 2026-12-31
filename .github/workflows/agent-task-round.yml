@@ -69,7 +69,7 @@ jobs:
       GO_ON: ${{ inputs.round != '1' || (inputs.ref != 'main' && inputs.task == '') }}
     # The machine that saves the build restored below.
     runs-on: ubuntu-24.04-arm
-    # The script limits each stage, the longest way takes 80 minutes.
+    # The script limits each stage and begins no fix after 55 minutes, so the longest way takes 80.
     timeout-minutes: 95
     steps:
       - name: Check out repository
@@ -220,6 +220,7 @@ jobs:
           BASH_DEFAULT_TIMEOUT_MS: "480000"
           BASH_MAX_TIMEOUT_MS: "900000"
           CLIPPY_BUILD: ${{ runner.temp }}/clippy
+          MOST_FIXES: ${{ inputs.round == '1' && '4' || '2' }}
           MODEL: ${{ inputs.model }}
           MAIN: origin/main
           EFFORT: ${{ inputs.effort }}

@@ -481,21 +481,21 @@ class ShardTest(PlanTest):
 
 
 class RunnerTest(unittest.TestCase):
-    """The arithmetic in the comment of FULL_RUN_SLOTS."""
+    """The arithmetic in the comment of SHARDS_BESIDE_OTHERS."""
 
-    # Every job of run-checks.yml that is not a shard of the tests.
-    OTHER_JOBS = len({ci_plan.SHARED_JOBS.get(job, job) for job in ci_plan.JOBS})
+    # Every job of run-checks.yml that is not a shard of the tests, for the two runs that began last.
+    SHORT_JOBS = 2 * len({ci_plan.SHARED_JOBS.get(job, job) for job in ci_plan.JOBS})
 
     def test_six_full_runs_and_more_work_at_once(self):
         self.assertGreaterEqual(ci_plan.FULL_RUN_SLOTS, 6)
 
-    def test_the_tests_of_every_place_leave_runners_for_the_short_jobs(self):
+    def test_runs_in_every_place_leave_runners_for_the_short_jobs(self):
         shards = ci_plan.FULL_RUN_SLOTS * ci_plan.MAXIMUM_SHARDS_WHEN_BUSY
-        # The other jobs of the two runs that began last.
-        self.assertLessEqual(shards + 2 * self.OTHER_JOBS, ci_plan.RUNNERS)
+        self.assertLessEqual(shards + self.SHORT_JOBS, ci_plan.RUNNERS)
 
-    def test_a_run_alone_fits(self):
-        self.assertLessEqual(ci_plan.MAXIMUM_SHARDS + self.OTHER_JOBS, ci_plan.RUNNERS)
+    def test_five_runs_that_begin_one_after_the_other_wait_for_no_runner(self):
+        shards = [*ci_plan.SHARDS_BESIDE_OTHERS, ci_plan.MAXIMUM_SHARDS_WHEN_BUSY][:5]
+        self.assertLessEqual(sum(shards) + self.SHORT_JOBS, ci_plan.RUNNERS)
 
 
 class LoadTest(unittest.TestCase):
@@ -527,10 +527,16 @@ class LoadTest(unittest.TestCase):
         self.assertEqual(self.load(finished, set()), ["slot=1", self.ALONE])
 
     def test_a_run_takes_the_place_with_the_shortest_queue(self):
-        self.assertEqual(
-            self.load({1: {1, 2}, 2: {3}}, {1, 2, 3}), ["slot=2", self.BUSY]
-        )
-        self.assertEqual(self.load({1: {1}, 2: {3}}, {3}), ["slot=1", self.BUSY])
+        self.assertEqual(self.load({1: {1, 2}, 2: {3}}, {1, 2, 3})[0], "slot=2")
+        self.assertEqual(self.load({1: {1}, 2: {3}}, {3})[0], "slot=1")
+
+    def test_the_more_runs_are_unfinished_the_fewer_shards_a_run_gets(self):
+        runs = {1: {1, 2, 3}, 2: {4, 5}}
+        shards = [
+            int(self.load(runs, set(range(1, others + 1)))[1].removeprefix("maximum-shards="))
+            for others in range(6)
+        ]
+        self.assertEqual(shards, [9, 9, 6, 4, 4, 4])
 
     def test_a_run_does_not_wait_for_itself(self):
         self.assertEqual(self.load({1: {9}, 2: set()}, {9}), ["slot=1", self.ALONE])
