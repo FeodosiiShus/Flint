@@ -121,6 +121,18 @@ impl SurfaceKind {
                 .round(),
         )
     }
+
+    /// Like [`Self::fit_to_viewport`], but the window is first shrunk from the top by
+    /// `top_inset` — the title bar, say — so the surface never reaches under it.
+    pub fn fit_below_top(
+        self,
+        preferred: Size<Pixels>,
+        viewport: Size<Pixels>,
+        top_inset: Pixels,
+    ) -> Size<Pixels> {
+        let available = size(viewport.width, (viewport.height - top_inset).max(px(0.)));
+        self.fit_to_viewport(preferred, available)
+    }
 }
 
 /// The widest a content-sized popup (a menu, the branches popup) may grow before its rows elide.
@@ -395,6 +407,27 @@ mod tests {
                 "{kind:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_surface_fitted_below_the_top_keeps_clear_of_the_title_bar() {
+        let viewport = size(px(405.), px(277.));
+        let fitted =
+            SurfaceKind::Popup.fit_below_top(size(px(2000.), px(2000.)), viewport, px(40.));
+        let margin = SurfaceKind::Popup.standard().viewport_margin;
+        assert_eq!(fitted.height, viewport.height - px(40.) - margin * 2.);
+        assert_eq!(fitted.width, viewport.width - margin * 2.);
+        let small = size(px(200.), px(100.));
+        assert_eq!(
+            SurfaceKind::Popup.fit_below_top(small, viewport, px(40.)),
+            small
+        );
+        assert_eq!(
+            SurfaceKind::Popup
+                .fit_below_top(small, size(px(405.), px(30.)), px(40.))
+                .height,
+            px(0.)
+        );
     }
 
     #[test]

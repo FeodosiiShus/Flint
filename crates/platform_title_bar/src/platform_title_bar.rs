@@ -14,8 +14,8 @@ use gpui::{
 use smallvec::SmallVec;
 use std::mem;
 use ui::{
-    TITLE_ROW_BUTTON_GAP, TITLE_ROW_BUTTON_SIDE, TITLE_ROW_EDGE_PADDING, prelude::*,
-    utils::platform_title_bar_height,
+    TITLE_ROW_BUTTON_GAP, TITLE_ROW_EDGE_PADDING, prelude::*,
+    utils::title_bar_extent as ui_title_bar_extent,
 };
 use workspace::{MultiWorkspace, SidebarRenderState, SidebarSide};
 
@@ -33,7 +33,7 @@ const DEFAULT_TITLE_BAR_HEIGHT: Pixels = px(34.);
 
 /// How far a window's title bar reaches from its top edge, down to where its islands begin.
 pub fn title_bar_extent(window: &Window, cx: &App) -> Pixels {
-    platform_title_bar_height(window, cx).max(TITLE_ROW_BUTTON_SIDE)
+    ui_title_bar_extent(window, cx)
 }
 
 /// The free room before the title bar's content: the macOS window buttons, or a plain margin.
@@ -158,7 +158,7 @@ impl Render for PlatformTitleBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let supported_controls = window.window_controls();
         let decorations = window.window_decorations();
-        let height = platform_title_bar_height(window, cx).max(TITLE_ROW_BUTTON_SIDE);
+        let height = ui_title_bar_extent(window, cx);
         self.update_traffic_light_position(height, window);
         let close_action = Box::new(workspace::CloseWindow);
         let children = mem::take(&mut self.children);

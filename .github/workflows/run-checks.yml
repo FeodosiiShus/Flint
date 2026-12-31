@@ -32,6 +32,10 @@ on:
       shards:
         type: string
         required: true
+      record:
+        description: Save what passed, so that the next run for the same change skips it
+        type: boolean
+        required: true
 
 permissions:
   contents: read
@@ -340,7 +344,7 @@ jobs:
           path: ${{ runner.temp }}/reports
 
       - name: Restore what already passed in this pull request
-        if: always() && github.event_name == 'pull_request'
+        if: always() && inputs.record
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/passed-checks.json
@@ -349,7 +353,7 @@ jobs:
 
       - name: Record what passed
         id: record
-        if: always() && github.event_name == 'pull_request'
+        if: always() && inputs.record
         env:
           JOB_RESULTS: ${{ toJSON(needs) }}
         run: |

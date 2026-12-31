@@ -1,5 +1,7 @@
 use super::*;
 
+mod sides;
+
 use gpui::TaskExt as _;
 
 async fn open_file(fixture: &mut GitFixture, root: &Path, name: &str) {

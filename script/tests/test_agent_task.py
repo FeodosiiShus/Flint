@@ -16,6 +16,8 @@ while [ "$#" -gt 0 ]; do
     -p) prompt="$2"; shift ;;
     --model) model="$2"; shift ;;
     --effort) effort="$2"; shift ;;
+    --session-id) session="new"; echo "$2" > "$FAKE_SESSION-$2"; shift ;;
+    --resume) session="continued"; test -e "$FAKE_SESSION-$2"; shift ;;
     --output-format) output="$2"; shift ;;
     --verbose) verbose=yes ;;
     --dangerously-skip-permissions) unattended=yes ;;
@@ -26,6 +28,7 @@ stage="$(sed -n 's/^Stage: //p' <<< "$prompt" | head -n 1)"
 echo "$stage" >> "$FAKE_STAGES"
 echo "$model" >> "$FAKE_MODELS"
 echo "$stage=$effort" >> "$FAKE_EFFORTS"
+echo "$stage=$session" >> "$FAKE_SESSION"
 # Real Claude Code shows its steps, uses its tools and reaches its model only with all of these.
 if [ "${output:-} ${verbose:-} ${unattended:-}" != "stream-json yes yes" ] ||
   [ "${ANTHROPIC_AUTH_TOKEN:-}" != "the key" ] || [ -z "${ANTHROPIC_BASE_URL:-}" ]; then
@@ -42,23 +45,15 @@ if [ "$stage" = "${FAKE_FAILING_STAGE:-}" ]; then
 fi
 if [ "$stage" = "${FAKE_HANGING_STAGE:-}" ]; then sleep 300; fi
 case "$stage" in
-  test)
-    echo "a test" > new_test
-    # A test command that can read the key never passes.
-    echo 'test -z "${ANTHROPIC_AUTH_TOKEN:-}" && grep -q fixed code' > "$AGENT_TASK_WORK/test-command"
-    # A test for another system doesn't run here, until the writer is told what came out.
-    if [ -n "${FAKE_SKIPPED_TEST:-}" ] && ! grep -q "running 0 tests" <<< "$prompt"; then
-      echo 'echo "running 0 tests"' > "$AGENT_TASK_WORK/test-command"
-    fi
-    ;;
-  code) echo "$FAKE_CODE" > code ;;
+  write) echo "$FAKE_CODE" > code ;;
   fix)
-    # Only a fix that was told what the review found gets the code right.
-    if grep -q "the finding" <<< "$prompt"; then echo "$FAKE_FIX" > code; fi
+    echo "the answer of the fix" >> "$AGENT_TASK_WORK/answers.md"
+    # Only a fix that was told what was found gets the code right.
+    if grep -qE "the finding|the failed check" <<< "$prompt"; then echo fixed > code; fi
     ;;
   review)
-    read -ra reviews <<< "$FAKE_REVIEWS"
-    printf '%s\nthe finding\n' "${reviews[$(grep -c review "$FAKE_STAGES") - 1]}" > "$AGENT_TASK_WORK/review.md"
+    git diff --cached > "$FAKE_REVIEWED"
+    printf '%s\nthe finding\n' "$FAKE_REVIEW" > "$AGENT_TASK_WORK/review.md"
     ;;
 esac
 # What "--output-format stream-json" prints, cut to what a reader needs.
@@ -71,9 +66,15 @@ FAKE_CARGO = """#!/usr/bin/env bash
 if [ "$*" = "fmt --all" ] && [ -z "${RUSTUP_TOOLCHAIN:-}" ]; then echo formatted > format; fi
 """
 
+# Stands in for the linters that take seconds.
+FAKE_LINTER = """#!/usr/bin/env bash
+echo "a linter says something"
+if [ -n "${FAKE_LINTER_FINDS:-}" ]; then echo "the finding"; exit 1; fi
+"""
+
 
 class AgentTaskTest(unittest.TestCase):
-    def run_task(self, code="broken", written="fixed", reviews="PASS", test_first="true", **settings):
+    def run_task(self, written="broken", review="PASS", **settings):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -84,9 +85,12 @@ class AgentTaskTest(unittest.TestCase):
         (tools / "claude").chmod(0o755)
         (tools / "cargo").write_text(FAKE_CARGO)
         (tools / "cargo").chmod(0o755)
-        (repository / "code").write_text(code + "\n")
+        for linter in ("loq", "bun"):
+            (tools / linter).write_text(FAKE_LINTER)
+            (tools / linter).chmod(0o755)
+        (repository / "code").write_text("before\n")
         # As the workflow writes it for an issue, after an empty line for a task without one.
-        (root / "task.md").write_text("\n# Fix the code.\nMore about it.\n")
+        (root / "task.md").write_text("\n# Fix the code.\nMore about it.\nthe failed check\n")
 
         def git(*arguments):
             identity = ["-c", "user.name=test", "-c", "user.email=test@localhost"]
@@ -96,22 +100,22 @@ class AgentTaskTest(unittest.TestCase):
         git("add", "code")
         git("commit", "--quiet", "--message", "Start")
         # A worker of the pipeline runs this test with its own effort set.
-        inherited = {k: v for k, v in os.environ.items() if k not in ("EFFORT", "REVIEW_EFFORT")}
+        inherited = {k: v for k, v in os.environ.items() if k not in ("EFFORT", "REVIEW_EFFORT", "MAIN", "FIX_CHECKS")}
         environment = dict(
             inherited,
             PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
             FAKE_STAGES=str(root / "stages"),
             FAKE_CODE=written,
-            FAKE_FIX="fixed",
             FAKE_MODELS=str(root / "models"),
             MODEL="test/model",
             ANTHROPIC_AUTH_TOKEN="the key",
             ANTHROPIC_BASE_URL="https://model.invalid",
-            FAKE_REVIEWS=reviews,
-            TEST_FIRST=test_first,
+            FAKE_REVIEW=review,
+            FAKE_REVIEWED=str(root / "reviewed"),
             RETRY_SECONDS="0",
             RUSTUP_TOOLCHAIN="nightly",
             FAKE_EFFORTS=str(root / "efforts"),
+            FAKE_SESSION=str(root / "session"),
             **settings,
         )
         result = subprocess.run(
@@ -126,99 +130,85 @@ class AgentTaskTest(unittest.TestCase):
         self.assertEqual(models, ["test/model"] * len(stages), result.stderr)
         efforts = root / "efforts"
         self.efforts = efforts.read_text().split() if efforts.exists() else []
+        sessions = root / "session"
+        self.sessions = sessions.read_text().split() if sessions.exists() else []
+        reviewed = root / "reviewed"
+        self.reviewed = reviewed.read_text() if reviewed.exists() else ""
         patch = work / "agent-task.patch"
         return result, stages, patch.read_text() if patch.exists() else ""
 
-    def test_the_code_is_reviewed_until_it_passes(self):
+    def test_one_review_and_one_fix_follow_the_code(self):
         cases = [
-            ("passes at once", {}, True, "test code review"),
-            ("is fixed after a rejection", {"reviews": "FAIL PASS"}, True, "test code review fix review"),
-            (
-                "is given up after three rejections",
-                {"reviews": "FAIL FAIL FAIL"},
-                False,
-                "test code review fix review fix review",
-            ),
-            (
-                "tests again after a fix",
-                {"written": "broken", "reviews": "PASS PASS"},
-                True,
-                "test code review fix review",
-            ),
-            (
-                "tells the fix what the review found",
-                {"written": "broken", "reviews": "FAIL PASS"},
-                True,
-                "test code review fix review",
-            ),
-            ("needs no new test for a follow-up", {"test_first": "false"}, True, "code review"),
+            ("the review finds nothing", {}, "write review", "broken"),
+            ("the review finds something", {"review": "FAIL"}, "write review fix", "fixed"),
+            ("a quick linter finds something", {"FAKE_LINTER_FINDS": "yes"}, "write review fix", "fixed"),
+            ("CI found something", {"FIX_CHECKS": "true"}, "fix", "fixed"),
         ]
-        for name, arguments, passes, expected in cases:
+        for name, arguments, expected, code in cases:
             with self.subTest(name):
                 result, stages, patch = self.run_task(**arguments)
                 self.assertEqual(stages, expected.split(), result.stderr)
-                self.assertEqual(result.returncode == 0, passes, result.stderr)
-                self.assertIn("\n+fixed\n", patch)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"\n+{code}\n", patch)
+
+    def test_the_review_sees_new_files(self):
+        result, _, _ = self.run_task()
+        self.assertIn("\n+formatted\n", self.reviewed, result.stderr)
 
     def test_a_call_that_fails_is_made_once_more(self):
         cases = [
-            ("once", "1", True, "test code code review"),
-            ("twice", "2", False, "test code code"),
+            ("once", "1", True, "write review fix fix"),
+            ("twice", "2", False, "write review fix fix"),
         ]
         for name, failures, passes, expected in cases:
             with self.subTest(name):
-                result, stages, patch = self.run_task(FAKE_FAILING_STAGE="code", FAKE_FAILURES=failures)
+                result, stages, patch = self.run_task(
+                    review="FAIL", FAKE_FAILING_STAGE="fix", FAKE_FAILURES=failures
+                )
                 self.assertEqual(stages, expected.split(), result.stderr)
                 self.assertEqual(result.returncode == 0, passes, result.stderr)
                 # What was done before the service failed isn't lost.
-                self.assertIn("\n+a test\n", patch)
+                self.assertIn("\n+fixed\n" if passes else "\n+broken\n", patch)
 
-    def test_work_that_runs_out_of_time_is_saved(self):
-        result, stages, patch = self.run_task(FAKE_HANGING_STAGE="review", TIME_LIMIT="5")
-        self.assertEqual(stages, "test code review".split(), result.stderr)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("\n+fixed\n", patch)
+    def test_a_stage_that_runs_out_of_time_hands_on_what_it_wrote(self):
+        result, stages, patch = self.run_task(FAKE_HANGING_STAGE="review", REVIEW_LIMIT="2")
+        self.assertEqual(stages, ["write", "review"], result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("\n+broken\n", patch)
 
     def test_every_stage_runs_at_the_effort_chosen_for_it(self):
         cases = [
-            ("by default", {}, "test=xhigh code=xhigh review=xhigh fix=xhigh review=xhigh"),
+            ("by default", {}, "write=medium review=high fix=medium"),
+            ("as chosen", {"EFFORT": "low", "REVIEW_EFFORT": "xhigh"}, "write=low review=xhigh fix=low"),
+        ]
+        for name, settings, expected in cases:
+            with self.subTest(name):
+                result, _, _ = self.run_task(review="FAIL", **settings)
+                self.assertEqual(self.efforts, expected.split(), result.stderr)
+
+    def test_only_the_stages_that_write_continue_a_session(self):
+        cases = [
+            ("all go on", {}, "write=new review=new fix=continued"),
             (
-                "as chosen",
-                {"EFFORT": "low", "REVIEW_EFFORT": "medium"},
-                "test=low code=low review=medium fix=low review=medium",
+                "a new one after a failure",
+                {"FAKE_FAILING_STAGE": "fix", "FAKE_FAILURES": "1"},
+                "write=new review=new fix=continued fix=new",
             ),
         ]
         for name, settings, expected in cases:
             with self.subTest(name):
-                result, _, _ = self.run_task(reviews="FAIL PASS", **settings)
-                self.assertEqual(self.efforts, expected.split(), result.stderr)
+                result, _, _ = self.run_task(review="FAIL", **settings)
+                self.assertEqual(self.sessions, expected.split(), result.stderr)
 
     def test_the_log_shows_what_the_model_does(self):
         result, _, _ = self.run_task()
-        for line in ("=== review", "working on code", 'Bash {"command":"ls crates"}'):
+        for line in ("=== review", "working on write", 'Bash {"command":"ls crates"}'):
             self.assertIn(line, result.stdout)
 
-    def test_the_test_is_a_commit_before_the_code(self):
+    def test_the_commit_is_formatted_and_named_after_the_task(self):
         result, _, patch = self.run_task()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        # The commits end up in main, so they are named after the task.
-        test = patch.index("Subject: [PATCH 1/2] Test: Fix the code.\n")
-        self.assertLess(test, patch.index("Subject: [PATCH 2/2] Fix the code.\n"))
-
-    def test_the_result_is_formatted(self):
-        result, _, patch = self.run_task()
-        self.assertIn("\n+formatted\n", patch, result.stderr)
-
-    def test_a_test_that_passes_without_the_change_is_written_once_more(self):
-        cases = [
-            ("the second one fails", {"FAKE_SKIPPED_TEST": "yes"}, True, "test test code review"),
-            ("the second one passes too", {"code": "fixed"}, False, "test test"),
-        ]
-        for name, arguments, passes, expected in cases:
-            with self.subTest(name):
-                result, stages, _ = self.run_task(**arguments)
-                self.assertEqual(stages, expected.split(), result.stderr)
-                self.assertEqual(result.returncode == 0, passes, result.stderr)
+        self.assertIn("Subject: [PATCH] Fix the code.\n", patch, result.stderr)
+        self.assertIn("\n+formatted\n", patch)
 
 
 if __name__ == "__main__":
