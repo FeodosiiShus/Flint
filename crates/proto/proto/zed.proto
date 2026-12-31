@@ -323,8 +323,6 @@ message Envelope {
 
     GitDeleteBranch git_delete_branch = 400;
 
-    GitCheckoutIndexFiles git_checkout_index_files = 401;
-
     GitCreateRemote git_create_remote = 402;
     GitRemoveRemote git_remove_remote = 403;
 
@@ -448,6 +446,8 @@ message Envelope {
   reserved 95 to 101;
   reserved 113 to 144, 147 to 148, 156 to 157, 170 to 171, 186 to 187, 207;
   reserved 261 to 262, 349;
+  reserved 401;
+  reserved "git_checkout_index_files";
 }
 
 message Hello {

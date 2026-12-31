@@ -1932,54 +1932,6 @@ impl GitRepository for FakeGitRepository {
         .boxed()
     }
 
-    fn checkout_index_files(
-        &self,
-        paths: Vec<RepoPath>,
-        _env: Arc<HashMap<String, String>>,
-    ) -> BoxFuture<'_, Result<()>> {
-        async move {
-            // Like `git checkout -- <paths>`: restore the worktree from the
-            // index, leaving the index itself unchanged.
-            let restored = self
-                .with_state_async(true, move |state| {
-                    let mut restored = Vec::new();
-                    if let Some(path) = paths
-                        .iter()
-                        .find(|path| !state.index_contents.contains_key(path))
-                    {
-                        return Err(git_failure(
-                            GitFailureKind::RevisionNotFound,
-                            format!(
-                                "error: pathspec '{}' did not match any file(s) known to git",
-                                path.as_unix_str()
-                            ),
-                        ));
-                    }
-                    for path in paths {
-                        if let Some(contents) = state.index_contents.get(&path).cloned() {
-                            restored.push((path, contents));
-                        }
-                    }
-                    Ok(restored)
-                })
-                .await?;
-            let working_directory = self
-                .dot_git_path
-                .parent()
-                .context("repository has no working directory")?
-                .to_path_buf();
-            for (path, contents) in restored {
-                self.fs.write_file_internal(
-                    working_directory.join(path.as_std_path()),
-                    contents,
-                    false,
-                )?;
-            }
-            Ok(())
-        }
-        .boxed()
-    }
-
     fn path(&self) -> PathBuf {
         self.repository_dir_path.clone()
     }

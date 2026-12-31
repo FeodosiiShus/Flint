@@ -26,8 +26,8 @@ use editor::{
 use futures::{FutureExt as _, StreamExt as _, stream};
 use futures_lite::future::yield_now;
 use git::{
-    Amend, Commit, Restore, StageAll, ToggleStaged, UnstageAll, repository::RepoPath,
-    status::FileStatus,
+    Amend, Commit, Restore, StageAll, StageAndNext, ToggleStaged, UnstageAll, UnstageAndNext,
+    repository::RepoPath, status::FileStatus,
 };
 use gpui::{
     App, AppContext as _, AsyncWindowContext, Entity, EventEmitter, FocusHandle, Focusable, Render,
@@ -437,8 +437,8 @@ impl DiffMultibuffer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A file shown whole behind a reason has no hunk to restore; its
-        // Restore button restores the file from this view's base.
+        // A file shown whole behind a reason has no hunk to restore; in
+        // Uncommitted Changes its Restore button restores the file to HEAD.
         if self.restore_file_at_cursor(window, cx) {
             return;
         }
@@ -576,15 +576,14 @@ impl DiffMultibuffer {
         // normalized to the same text. It still gets a row (the whole file,
         // folded behind the reason) so that it can be seen, staged and
         // restored in this view like every other changed file.
-        let (excerpt_ranges, no_text_reason) = no_text_changes::excerpt_ranges_and_reason(
-            self,
-            &display_buffer,
-            &main_buffer,
-            &diff,
-            &repo_path,
-            &conflict_set,
-            cx,
-        );
+        let registered = no_text_changes::RegisteredBuffer {
+            display_buffer: display_buffer.clone(),
+            main_buffer: main_buffer.clone(),
+            diff: diff.clone(),
+            conflict_set: conflict_set.clone(),
+        };
+        let (excerpt_ranges, no_text_reason) =
+            no_text_changes::excerpt_ranges_and_reason(self, &registered, &repo_path, cx);
         let mut needs_fold = false;
 
         let (was_empty, is_excerpt_newly_added) = self.editor.update(cx, |editor, cx| {
@@ -972,6 +971,22 @@ impl Render for DiffMultibuffer {
             // as before.
             .capture_action(cx.listener(|this, _: &ToggleStaged, window, cx| {
                 if this.toggle_staged_file_at_cursor(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            // The toolbar's Stage and Unstage buttons dispatch these; on a
+            // row without hunks the editor would find nothing to stage, so
+            // take the whole file here, as Toggle Staged does. With hunks
+            // they bubble to the editor, which stages and moves on.
+            .capture_action(cx.listener(|this, _: &StageAndNext, window, cx| {
+                if this.whole_file_stage_matches(true, cx) {
+                    this.stage_or_unstage_selected_hunks(true, true, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &UnstageAndNext, window, cx| {
+                if this.whole_file_stage_matches(false, cx) {
+                    this.stage_or_unstage_selected_hunks(false, true, window, cx);
                     cx.stop_propagation();
                 }
             }))

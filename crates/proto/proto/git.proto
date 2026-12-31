@@ -346,11 +346,12 @@ message GitCheckoutFiles {
   repeated string paths = 5;
 }
 
+// Removed: restoring a file without changed lines goes back to HEAD
+// (`GitCheckoutFiles`), staged or not, so no message only checked out the
+// index. Its field numbers stay reserved so an old peer's message is never
+// read as a new one.
 message GitCheckoutIndexFiles {
-  uint64 project_id = 1;
-  reserved 2;
-  uint64 repository_id = 3;
-  repeated string paths = 4;
+  reserved 1 to 4;
 }
 
 message GitAddPathToGitignore {

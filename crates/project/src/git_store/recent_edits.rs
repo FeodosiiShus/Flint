@@ -9,7 +9,6 @@ const WRITES_FILES: &[&str] = &[
     "checkout_branch_in_worktree",
     "checkout_detached",
     "checkout_files",
-    "checkout_index_files",
     "checkout_force",
     "checkout_ignoring_other_worktrees",
     "cherry_pick",

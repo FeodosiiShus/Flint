@@ -698,7 +698,7 @@ impl GitPanel {
             .unwrap_or(entry.staging)
     }
 
-    fn pending_stage_status(path: &RepoPath, repo: &Repository) -> Option<StageStatus> {
+    pub(crate) fn pending_stage_status(path: &RepoPath, repo: &Repository) -> Option<StageStatus> {
         repo.pending_ops_for_path(path).and_then(|ops| {
             // In case the last operation in the list of pending operations
             // failed, we can't assume the stage status for this entry and

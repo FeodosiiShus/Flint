@@ -3343,15 +3343,6 @@ pub trait GitRepository: ForcedCheckout {
         env: Arc<HashMap<String, String>>,
     ) -> BoxFuture<'_, Result<()>>;
 
-    /// Discards the worktree changes of the paths, restoring them from the
-    /// index (`git checkout -- <paths>`). The index itself is not changed,
-    /// unlike [`Self::checkout_files`] from a commit.
-    fn checkout_index_files(
-        &self,
-        paths: Vec<RepoPath>,
-        env: Arc<HashMap<String, String>>,
-    ) -> BoxFuture<'_, Result<()>>;
-
     fn show(&self, commit: String) -> BoxFuture<'_, Result<CommitDetails>>;
 
     fn load_commit(
@@ -4069,21 +4060,6 @@ impl GitRepository for RealGitRepository {
         async move {
             let git = git?;
             run_pathspec_command(&git, &["checkout", &commit], &paths, &env)
-                .await
-                .map_err(|error| with_failure_prefix("Failed to checkout files:", error))
-        }
-        .boxed()
-    }
-
-    fn checkout_index_files(
-        &self,
-        paths: Vec<RepoPath>,
-        env: Arc<HashMap<String, String>>,
-    ) -> BoxFuture<'_, Result<()>> {
-        let git = self.git_binary_in_worktree();
-        async move {
-            let git = git?;
-            run_pathspec_command(&git, &["checkout"], &paths, &env)
                 .await
                 .map_err(|error| with_failure_prefix("Failed to checkout files:", error))
         }

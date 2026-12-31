@@ -5,12 +5,15 @@ use editor::{
     Inlay,
     display_map::{Crease, FoldPlaceholder},
 };
-use git::repository::RepoPath;
+use git::{repository::RepoPath, status::StageStatus};
 use gpui::{App, Context, Entity, Window};
 use language::{Anchor, Buffer, BufferId, OffsetRangeExt as _, Point};
 use project::{ConflictSet, InlayId, git_store::diff_buffer_list::DiffBase};
 use ui::prelude::*;
+use util::ResultExt as _;
 use workspace::notifications::NotifyTaskExt;
+
+use crate::git_panel::GitPanel;
 
 use super::DiffMultibuffer;
 
@@ -149,19 +152,12 @@ pub(crate) enum WholeFileStageAction {
     Unstage,
 }
 
-/// What restoring the whole file at the cursor means in this view.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WholeFileRestoreAction {
-    /// Restore the worktree file from the index (`git checkout --`): the
-    /// Unstaged view, discarding only what the index has not taken.
-    FromIndex,
-    /// Restore the worktree file from HEAD: the Uncommitted view, when the
-    /// file has no unstaged changes that a HEAD checkout would destroy.
-    FromHead,
-}
-
 /// Whether `repo_path` has no hunks to show in this view (a file with hunks
-/// or conflicts keeps the editor's hunk actions).
+/// or conflicts keeps the editor's hunk actions). The excerpt ranges come
+/// from the primary diff only; the secondary (unstaged) side only annotates
+/// those hunks. So a primary-empty file has no lines to show even when its
+/// secondary side has hunks (a change staged, then the worktree file put
+/// back to HEAD), and whole-file stage/restore must take over there too.
 fn is_without_hunks<'a>(
     diff: &'a DiffMultibuffer,
     repo_path: &RepoPath,
@@ -176,6 +172,26 @@ fn is_without_hunks<'a>(
         .then_some(subscriptions)
 }
 
+/// The staging state `repo_path` is effectively in: the last stage or
+/// unstage job this repository ran for it wins over the status snapshot,
+/// which only catches up when git status runs again. Without that, a
+/// second Toggle Staged on a row staged a moment ago reads the stale
+/// snapshot, decides to stage again, and does nothing visible. The same
+/// `GitPanel::pending_stage_status` decides the panel's checkboxes, so a
+/// Restore registers as unstaged here too.
+fn effective_staging(
+    diff: &DiffMultibuffer,
+    repo_path: &RepoPath,
+    status: git::status::FileStatus,
+    cx: &App,
+) -> StageStatus {
+    let Some(repository) = diff.repo(cx) else {
+        return status.staging();
+    };
+    GitPanel::pending_stage_status(repo_path, repository.read(cx))
+        .unwrap_or_else(|| status.staging())
+}
+
 /// The whole-file stage action for `repo_path` in this view, or `None` when
 /// the file has hunks, when its status is gone, or when this view does not
 /// stage whole files (a branch diff is read-only).
@@ -186,9 +202,18 @@ pub(super) fn whole_file_stage_action(
 ) -> Option<WholeFileStageAction> {
     is_without_hunks(diff, repo_path, cx)?;
     let entry = diff.repo(cx)?.read(cx).status_for_path(repo_path)?;
-    let staging = entry.status.staging();
+    let staging = effective_staging(diff, repo_path, entry.status, cx);
     match diff.diff_base(cx) {
-        DiffBase::Head | DiffBase::Index => staging
+        DiffBase::Head => {
+            if staging.has_unstaged() {
+                Some(WholeFileStageAction::Stage)
+            } else if staging.has_staged() {
+                Some(WholeFileStageAction::Unstage)
+            } else {
+                None
+            }
+        }
+        DiffBase::Index => staging
             .has_unstaged()
             .then_some(WholeFileStageAction::Stage),
         DiffBase::Staged => (staging.has_staged() && !staging.has_unstaged())
@@ -197,28 +222,30 @@ pub(super) fn whole_file_stage_action(
     }
 }
 
-/// The whole-file restore action for `repo_path` in this view, or `None`
-/// when the file has hunks, when its status is gone, when restoring would
-/// discard unsaved edits or work the view does not show, or when this view
-/// does not restore from disk (a branch diff, and the Staged view, whose
-/// file content is the index's, not the worktree's).
+/// Whether restoring [`restore_file_at_cursor`] would discard the whole
+/// file at `repo_path` in this view. Only Uncommitted Changes (the `Head`
+/// base) restores a file that shows no lines: it brings the file back to
+/// HEAD, staged, unstaged or both, like Restore does for hunks there. In
+/// every other view such a row has nothing to restore from disk (the
+/// Staged view shows the index's content, a branch diff is read-only), and
+/// a file with unsaved edits is never discarded under the user.
 pub(super) fn whole_file_restore_action(
     diff: &DiffMultibuffer,
     repo_path: &RepoPath,
     cx: &App,
-) -> Option<WholeFileRestoreAction> {
-    let subscriptions = is_without_hunks(diff, repo_path, cx)?;
-    let entry = diff.repo(cx)?.read(cx).status_for_path(repo_path)?;
-    let staging = entry.status.staging();
-    match diff.diff_base(cx) {
-        DiffBase::Head => (staging.has_staged()
-            && !staging.has_unstaged()
-            && !subscriptions.has_unsaved_edits(cx))
-        .then_some(WholeFileRestoreAction::FromHead),
-        DiffBase::Index => (staging.has_unstaged() && !subscriptions.has_unsaved_edits(cx))
-            .then_some(WholeFileRestoreAction::FromIndex),
-        DiffBase::Staged | DiffBase::Merge { .. } | DiffBase::WorkingTree { .. } => None,
+) -> bool {
+    if !matches!(diff.diff_base(cx), DiffBase::Head) {
+        return false;
     }
+    let Some(subscriptions) = is_without_hunks(diff, repo_path, cx) else {
+        return false;
+    };
+    let changed = diff.repo(cx).is_some_and(|repo| {
+        repo.read(cx)
+            .status_for_path(repo_path)
+            .is_some_and(|entry| entry.status.has_changes())
+    });
+    changed && !subscriptions.has_unsaved_edits(cx)
 }
 
 pub(super) type ReasonsByBuffer = HashMap<BufferId, ReasonState>;
@@ -230,11 +257,12 @@ pub(super) type ReasonsByBuffer = HashMap<BufferId, ReasonState>;
 /// a line-ending-only change looks unchanged to the text alone).
 ///
 /// A reason is only ever returned for a file the view shows nothing else
-/// for: no primary-diff hunks and no conflicts (the caller checks conflicts
-/// by only applying a reason to an excerpt it built from the whole file).
-/// In particular a purely staged file in the Uncommitted view has primary
-/// hunks, so the secondary (unstaged) side being empty must not fold it
-/// behind "No text changes".
+/// for: the primary diff has no hunks — the excerpt ranges come from it
+/// alone, so nothing else is shown — and no conflicts (the caller checks
+/// conflicts by only applying a reason to an excerpt it built from the
+/// whole file). In particular a purely staged file in the Uncommitted
+/// view has primary hunks, so its empty secondary (unstaged) side never
+/// folds it behind "No text changes".
 pub(super) fn reason_for_file(
     diff: &DiffMultibuffer,
     repo_path: &RepoPath,
@@ -284,7 +312,7 @@ pub(super) fn reason_for_file(
     )
 }
 
-/// The lines git counts for a file that shows no hunks in this view, for the
+/// The lines git counts for a file that shows no lines in this view, for the
 /// header totals: a line-ending-only file counts every line as added and
 /// removed, exactly as `git diff --numstat` counts it in the Changes list,
 /// while a permission-only file counts nothing. Files with hunks contribute
@@ -297,7 +325,8 @@ pub(super) fn no_text_changed_lines(
     let Some(subscriptions) = diff.buffer_subscriptions.get(repo_path) else {
         return (0, 0);
     };
-    if !subscriptions._diff.read(cx).snapshot(cx).is_empty() {
+    let diff_snapshot = subscriptions._diff.read(cx).snapshot(cx);
+    if !diff_snapshot.is_empty() {
         return (0, 0);
     }
     let Some(repository) = diff.repo(cx) else {
@@ -315,6 +344,16 @@ pub(super) fn no_text_changed_lines(
         .unwrap_or((0, 0))
 }
 
+/// The entities that belong to one registered buffer: everything
+/// [`excerpt_ranges_and_reason`] and `register_buffer`'s subscriptions need
+/// from the caller, passed as one value instead of a fence of arguments.
+pub(super) struct RegisteredBuffer {
+    pub(super) display_buffer: Entity<Buffer>,
+    pub(super) main_buffer: Entity<Buffer>,
+    pub(super) diff: Entity<buffer_diff::BufferDiff>,
+    pub(super) conflict_set: Option<Entity<ConflictSet>>,
+}
+
 /// The excerpt ranges for one registered buffer, and its reason if it has
 /// none to show: the file's hunks, or — when it has none and a reason
 /// explains why — the whole file, which [`apply_reason`] then folds behind
@@ -323,24 +362,17 @@ pub(super) fn no_text_changed_lines(
 /// never folded behind a reason that belongs to the other side of the view.
 /// The previous reason of the file (inlay and fold) is taken away here, so
 /// a file that gained lines loses its reason row.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "registration of one buffer needs its entities and path"
-)]
 pub(super) fn excerpt_ranges_and_reason(
     diff: &mut DiffMultibuffer,
-    display_buffer: &Entity<Buffer>,
-    main_buffer: &Entity<Buffer>,
-    diff_entity: &Entity<buffer_diff::BufferDiff>,
+    buffer: &RegisteredBuffer,
     repo_path: &RepoPath,
-    conflict_set: &Option<Entity<ConflictSet>>,
     cx: &mut Context<DiffMultibuffer>,
 ) -> (Vec<std::ops::Range<Point>>, Option<&'static str>) {
-    let snapshot = display_buffer.read(cx).snapshot();
-    let diff_snapshot = diff_entity.read(cx).snapshot(cx);
+    let snapshot = buffer.display_buffer.read(cx).snapshot();
+    let diff_snapshot = buffer.diff.read(cx).snapshot(cx);
     let buffer_id = snapshot.remote_id();
 
-    let conflict_ranges = conflict_set.as_ref().and_then(|conflict_set| {
+    let conflict_ranges = buffer.conflict_set.as_ref().and_then(|conflict_set| {
         let conflicts = conflict_set.read(cx).snapshot();
         let conflicts = conflicts
             .conflicts
@@ -349,6 +381,7 @@ pub(super) fn excerpt_ranges_and_reason(
             .collect::<Vec<_>>();
         (!conflicts.is_empty()).then_some(conflicts)
     });
+    let has_conflicts = conflict_ranges.is_some();
     let hunks: Vec<_> = conflict_ranges.unwrap_or_else(|| {
         diff_snapshot
             .hunks_intersecting_range(Anchor::min_max_range_for_buffer(buffer_id), &snapshot)
@@ -356,8 +389,15 @@ pub(super) fn excerpt_ranges_and_reason(
             .collect()
     });
 
-    let reason = reason_for_file(diff, repo_path, &snapshot, &diff_snapshot, main_buffer, cx)
-        .filter(|_| conflict_ranges.is_none());
+    let reason = reason_for_file(
+        diff,
+        repo_path,
+        &snapshot,
+        &diff_snapshot,
+        &buffer.main_buffer,
+        cx,
+    )
+    .filter(|_| !has_conflicts);
     let excerpt_ranges = if hunks.is_empty() && reason.is_some() {
         vec![Point::zero()..snapshot.max_point()]
     } else {
@@ -365,9 +405,10 @@ pub(super) fn excerpt_ranges_and_reason(
     };
 
     if let Some(previous) = diff.no_text_reasons.remove(&buffer_id) {
-        clear_reason(diff, display_buffer, &previous, cx);
+        clear_reason(diff, &buffer.display_buffer, &previous, cx);
     }
-    (excerpt_ranges, reason.filter(|_| excerpt_ranges.len() == 1))
+    let reason = reason.filter(|_| excerpt_ranges.len() == 1);
+    (excerpt_ranges, reason)
 }
 
 /// Shows `reason` on the whole-file excerpt of `display_buffer`, which the
@@ -395,15 +436,6 @@ impl DiffMultibuffer {
         cx: &App,
     ) -> Option<WholeFileStageAction> {
         whole_file_stage_action(self, &repo_path_at_cursor(self, cx)?, cx)
-    }
-
-    /// The whole-file restore action for the file at the cursor, for the
-    /// toolbar buttons of the views wrapping this diff.
-    pub(crate) fn whole_file_restore_action_at_cursor(
-        &self,
-        cx: &App,
-    ) -> Option<WholeFileRestoreAction> {
-        whole_file_restore_action(self, &repo_path_at_cursor(self, cx)?, cx)
     }
 
     /// Whether the whole-file stage action at the cursor is the staging
@@ -471,9 +503,10 @@ impl DiffMultibuffer {
         true
     }
 
-    /// Restores the whole file at the cursor from the view's own base, when
-    /// it has no hunks to restore. Returns whether it acted, so the caller
-    /// can keep the action from bubbling to the editor.
+    /// Restores the whole file at the cursor back to HEAD, when it has no
+    /// hunks to restore and this view is Uncommitted Changes. Returns
+    /// whether it acted, so the caller can keep the action from bubbling
+    /// to the editor.
     pub(super) fn restore_file_at_cursor(
         &mut self,
         window: &mut Window,
@@ -482,19 +515,18 @@ impl DiffMultibuffer {
         let Some(repo_path) = repo_path_at_cursor(self, cx) else {
             return false;
         };
-        let Some(action) = whole_file_restore_action(self, &repo_path, cx) else {
+        if !whole_file_restore_action(self, &repo_path, cx) {
             return false;
-        };
+        }
         let Some(repository) = self.repo(cx) else {
             return false;
         };
-        self.restore_file_from_disk(action, repo_path, repository, window, cx);
+        self.restore_file_from_head(repo_path, repository, window, cx);
         true
     }
 
-    fn restore_file_from_disk(
+    fn restore_file_from_head(
         &mut self,
-        action: WholeFileRestoreAction,
         repo_path: RepoPath,
         repository: Entity<project::git_store::Repository>,
         window: &mut Window,
@@ -504,17 +536,33 @@ impl DiffMultibuffer {
             .buffer_subscriptions
             .get(&repo_path)
             .map(|subscription| subscription.display_buffer.clone());
-        let task = repository.update(cx, |repository, cx| match action {
-            WholeFileRestoreAction::FromIndex => {
-                repository.checkout_index_files(vec![repo_path], cx)
-            }
-            WholeFileRestoreAction::FromHead => {
-                repository.checkout_files("HEAD", vec![repo_path], cx)
-            }
-        });
         let workspace = self.workspace.clone();
         cx.spawn_in(window, async move |this, cx| -> Result<()> {
-            task.await?;
+            // The checkout waits on the repository's git queue, so the
+            // unsaved-edits check at dispatch is not enough: an edit typed
+            // (or an external change) since then must not be overwritten.
+            // Re-check and enqueue in one foreground update, so nothing can
+            // run between the two. The queue wait itself stays unguarded;
+            // the reload below preserves conflicts instead of discarding.
+            let checkout = this.update(cx, |this, cx| {
+                if whole_file_restore_action(this, &repo_path, cx) {
+                    Some(repository.update(cx, |repository, cx| {
+                        // `git checkout HEAD -- <path>` also resets the
+                        // index entry for a purely staged file, so this one
+                        // spelling restores a file whether its change is
+                        // staged, unstaged or both.
+                        repository.checkout_files("HEAD", vec![repo_path], cx)
+                    }))
+                } else {
+                    None
+                }
+            });
+            let Some(Some(checkout)) = checkout.log_err() else {
+                return Ok(());
+            };
+            checkout.await?;
+            // A released diff entity (the view was closed mid-restore)
+            // leaves nothing to reload; log it instead of dropping it.
             let reload_task = this.update(cx, |this, cx| {
                 if let Some(display_buffer) = reload.as_ref()
                     && this
@@ -526,8 +574,8 @@ impl DiffMultibuffer {
                 } else {
                     None
                 }
-            })?;
-            if let Some(reload_task) = reload_task {
+            });
+            if let Some(Some(reload_task)) = reload_task.log_err() {
                 reload_task.await??;
             }
             Ok(())
