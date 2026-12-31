@@ -776,6 +776,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn typing_at_before_a_brace_drops_both_and_keeps_the_caret_in_the_text(
+        cx: &mut TestAppContext,
+    ) {
+        // Typing `@` before an existing `{` makes the cleanup drop the `@{` pair. The caret
+        // stays after `a`; it must not end up past the end of the cleaned text or inside a
+        // multi-byte character.
+        let cases: [(&str, &str, usize); 3] = [
+            ("a{", "a", 1),
+            ("a{\u{446}", "a\u{446}", 1),
+            ("a{\u{1f600}", "a\u{1f600}", 1),
+        ];
+        for (initial, expected_text, expected_caret) in cases {
+            let (dialog, cx) = open_dialog(cx, initial);
+            let editor = dialog.read_with(cx, |dialog, _| dialog.editor.clone());
+            editor.update_in(cx, |editor, window, cx| {
+                editor.change_selections(Default::default(), window, cx, |selections| {
+                    selections.select_ranges([MultiBufferOffset(1)..MultiBufferOffset(1)]);
+                });
+                editor.insert("@", window, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                text_and_caret(&editor, cx),
+                (expected_text.to_string(), expected_caret),
+                "typing @ in {initial:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
     fn cleaning_up_a_name_typed_in_the_middle_keeps_the_caret_there(cx: &mut TestAppContext) {
         let (dialog, cx) = open_dialog(cx, "featurex");
         let editor = dialog.read_with(cx, |dialog, _| dialog.editor.clone());
