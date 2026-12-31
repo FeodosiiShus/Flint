@@ -53,7 +53,7 @@ writer=""
 title="$(grep -m 1 '[^[:space:]]' "$task" | sed 's/^#* *//' | cut -c 1-100)"
 
 # The lines of a build or a test run that say what is wrong. script/agent-test uses it as well.
-export AGENT_TASK_ERRORS='^(error|warning: unused|warning: .* never |Diff in )|panicked at|has been running for over|^timeout: |^test .* FAILED$|^test result: |^ +FAIL \['
+export AGENT_TASK_ERRORS='^(error|warning: unused|warning: .* never |Diff in )|panicked at|has been running for over|^timeout: |^test .* FAILED$|^test result: |^ +(FAIL|TIMEOUT|SIG[A-Z]+|ABORT) \['
 
 # What the job log shows of a session: what the model says, the tools it calls, the start and
 # the end of what they answer, and at the end how long it took and how many tokens.
@@ -74,7 +74,7 @@ show='
 # commit for many minutes, because the job clones without it. check.js waits for the end of its input,
 # which never comes in a session that takes messages, and runs after the session anyway. Words in a prompt don't stop them reliably.
 forbidden=("Bash(cargo build *)" "Bash(cargo check *)" "Bash(cargo clippy *)" "Bash(cargo dylint *)"
-    "Bash(cargo test *)" "Bash(git push *)" "Bash(git log *)" "Bash(git blame *)"
+    "Bash(cargo test *)" "Bash(cargo nextest *)" "Bash(git push *)" "Bash(git log *)" "Bash(git blame *)"
     "Bash(*fast-lints/bin/check.js*)" "Skill(ship-change)" "Skill(delegate)" "Skill(ui-check)")
 
 # The part of AGENTS.md about code. The rest is about pull requests, CI and releases, which the
@@ -141,6 +141,8 @@ All tests pass on main, so this comes from the change, whichever stage it began 
             # was stopped in the middle of an edit, and the tests couldn't run after it.
             if [ "$called" = 0 ] && ((SECONDS >= end - ${LAST_CALL:-300})); then
                 called=1
+                # With red tests it would only stop in the middle of finding out why.
+                if [ -s "$red" ]; then continue; fi
                 message <<< "This stage ends in $((${LAST_CALL:-300} / 60)) minutes. Finish what you are writing, run the tests of the change, fix what they show, and end."
             elif [ "$called" = 1 ] && ((SECONDS >= end - ${VERY_LAST_CALL:-90})); then
                 called=2

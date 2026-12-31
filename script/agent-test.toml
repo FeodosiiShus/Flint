@@ -1,0 +1,7 @@
+# How script/agent-test runs cargo-nextest. A test that needs longer hangs.
+[profile.agent]
+fail-fast = { max-fail = 8 }
+slow-timeout = { period = "10s", terminate-after = 3 }
+status-level = "pass"
+final-status-level = "none"
+failure-output = "immediate"
