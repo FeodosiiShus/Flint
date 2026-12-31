@@ -657,7 +657,7 @@ impl WorktreeStore {
                                     cx,
                                 ),
                                 None => Task::ready(Err(anyhow!(
-                                    "worktree is not remote in remote copy_entry"
+                                    "worktree is not remote in remote rename_entry"
                                 ))),
                             })
                             .await

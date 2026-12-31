@@ -540,7 +540,10 @@ impl SearchQuery {
 
                     let mat = match mat {
                         Ok(mat) => mat,
-                        Err(_) => continue,
+                        Err(error) => {
+                            log::error!("A text search ended early: {error}");
+                            break;
+                        }
                     };
                     if *whole_word {
                         let start = range_offset + mat.start();

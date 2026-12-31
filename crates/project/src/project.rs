@@ -2002,10 +2002,9 @@ impl Project {
         project_searchable: bool,
         cx: &mut Context<Self>,
     ) -> Entity<Buffer> {
-        assert!(
-            !self.is_remote(),
-            "called create_local_buffer on a remote project"
-        );
+        if self.is_remote() {
+            log::error!("called create_local_buffer on a remote project");
+        }
         self.buffer_store.update(cx, |buffer_store, cx| {
             buffer_store.create_local_buffer(text, language, project_searchable, cx)
         })
