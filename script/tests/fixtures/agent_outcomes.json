@@ -1,0 +1,166 @@
+{
+ "runs": [
+  {"attempt": 1, "conclusion": "success", "createdAt": "2026-12-31T19:28:27Z", "databaseId": 53025427115, "displayTitle": "Agent task: 752 753 758", "headSha": "5bd7da7bb0fb9c44984a8c23ac17be6df22be372", "status": "completed", "url": "https://github.com/FeodosiiShus/Flint/actions/runs/53025427115"},
+  {"attempt": 1, "conclusion": "failure", "createdAt": "2026-12-31T18:27:02Z", "databaseId": 53016889674, "displayTitle": "Agent task: 581", "headSha": "18af3990c16462b6aaa0382acd584384134d6411", "status": "completed", "url": "https://github.com/FeodosiiShus/Flint/actions/runs/53016889674"},
+  {"attempt": 1, "conclusion": "failure", "createdAt": "2026-12-31T18:21:55Z", "databaseId": 53016161157, "displayTitle": "Agent task: 581", "headSha": "26dbc2b571433d12ac800b8866da548f9c893c94", "status": "completed", "url": "https://github.com/FeodosiiShus/Flint/actions/runs/53016161157"},
+  {"attempt": 1, "conclusion": "failure", "createdAt": "2026-12-31T17:45:56Z", "databaseId": 53011004652, "displayTitle": "Agent task: 584", "headSha": "26dbc2b571433d12ac800b8866da548f9c893c94", "status": "completed", "url": "https://github.com/FeodosiiShus/Flint/actions/runs/53011004652"},
+  {"attempt": 1, "conclusion": "failure", "createdAt": "2026-12-31T16:16:05Z", "databaseId": 52997817414, "displayTitle": "Agent task: 581", "headSha": "c612b737cb4bc9f9f00d6c225fb9a264a3edb2a4", "status": "completed", "url": "https://github.com/FeodosiiShus/Flint/actions/runs/52997817414"},
+  {"attempt": 1, "conclusion": "success", "createdAt": "2026-12-31T15:58:50Z", "databaseId": 52995187319, "displayTitle": "Agent task: 273", "headSha": "b87973505387bb7f7fdf93f4153d79e896a7de8e", "status": "completed", "url": "https://github.com/FeodosiiShus/Flint/actions/runs/52995187319"},
+  {"attempt": 1, "conclusion": "cancelled", "createdAt": "2026-12-31T15:58:48Z", "databaseId": 52995182260, "displayTitle": "Agent task: 584", "headSha": "b87973505387bb7f7fdf93f4153d79e896a7de8e", "status": "completed", "url": "https://github.com/FeodosiiShus/Flint/actions/runs/52995182260"},
+  {"attempt": 1, "conclusion": "success", "createdAt": "2026-12-31T15:27:00Z", "databaseId": 52990505536, "displayTitle": "Trial of the review: review-2", "headSha": "2d2a229bb5df58b45c24da69539543be07b1247a", "status": "completed", "url": "https://github.com/FeodosiiShus/Flint/actions/runs/52990505536"},
+  {"attempt": 1, "conclusion": "success", "createdAt": "2026-12-31T15:14:37Z", "databaseId": 52988642063, "displayTitle": "Agent task: 749", "headSha": "23efc21efde8d61f7c074b5dd61595b9f399f111", "status": "completed", "url": "https://github.com/FeodosiiShus/Flint/actions/runs/52988642063"},
+  {"attempt": 1, "conclusion": "cancelled", "createdAt": "2026-12-31T15:13:22Z", "databaseId": 52988459054, "displayTitle": "Agent task: 749", "headSha": "4eae335ada021cd39851633cf58f5f9eb4bc2d70", "status": "completed", "url": "https://github.com/FeodosiiShus/Flint/actions/runs/52988459054"},
+  {"attempt": 1, "conclusion": "cancelled", "createdAt": "2026-12-31T14:51:43Z", "databaseId": 52985235657, "displayTitle": "Agent task: 581", "headSha": "ef848c5201adf71eb2618659aa2a7804ce58ffcc", "status": "completed", "url": "https://github.com/FeodosiiShus/Flint/actions/runs/52985235657"},
+  {"attempt": 1, "conclusion": "success", "createdAt": "2026-12-31T14:39:28Z", "databaseId": 52983451930, "displayTitle": "Agent task: 751", "headSha": "cb0197558370711ecbc0b11b82ddecfd5fc1dd3a", "status": "completed", "url": "https://github.com/FeodosiiShus/Flint/actions/runs/52983451930"},
+  {"attempt": 1, "conclusion": "failure", "createdAt": "2026-12-31T14:39:28Z", "databaseId": 52983451870, "displayTitle": "Agent task: 749", "headSha": "cb0197558370711ecbc0b11b82ddecfd5fc1dd3a", "status": "completed", "url": "https://github.com/FeodosiiShus/Flint/actions/runs/52983451870"}
+ ],
+ "jobs": {
+  "53025427115": [
+   {"id": 164188653218, "name": "Plan", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T19:28:37Z", "completed_at": "2026-12-31T19:28:40Z", "steps": []},
+   {"id": 164188738088, "name": "issue-752 / Round 1 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T19:28:46Z", "completed_at": "2026-12-31T20:04:54Z", "steps": []},
+   {"id": 164188738163, "name": "issue-758 / Round 1 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T19:28:43Z", "completed_at": "2026-12-31T20:08:24Z", "steps": []},
+   {"id": 164188738186, "name": "issue-752 / Round 1 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T19:28:47Z", "completed_at": "2026-12-31T20:05:15Z", "steps": []},
+   {"id": 164188738193, "name": "issue-753 / Round 1 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T19:28:56Z", "completed_at": "2026-12-31T19:56:39Z", "steps": []},
+   {"id": 164188738196, "name": "issue-758 / Round 1 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T19:28:46Z", "completed_at": "2026-12-31T20:08:13Z", "steps": []},
+   {"id": 164188738217, "name": "issue-753 / Round 1 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T19:28:46Z", "completed_at": "2026-12-31T19:56:27Z", "steps": []},
+   {"id": 164201073273, "name": "issue-753 / Merge", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T19:56:46Z", "completed_at": "2026-12-31T19:57:06Z", "steps": []},
+   {"id": 164201074700, "name": "issue-753 / Round 2", "conclusion": "skipped", "run_attempt": 1, "started_at": "2026-12-31T19:56:40Z", "completed_at": "2026-12-31T19:56:40Z", "steps": []},
+   {"id": 164204820751, "name": "issue-752 / Merge", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T20:05:30Z", "completed_at": "2026-12-31T20:05:58Z", "steps": []},
+   {"id": 164204823145, "name": "issue-752 / Round 2", "conclusion": "skipped", "run_attempt": 1, "started_at": "2026-12-31T20:05:15Z", "completed_at": "2026-12-31T20:05:15Z", "steps": []},
+   {"id": 164206258105, "name": "issue-758 / Round 2 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T20:08:30Z", "completed_at": "2026-12-31T20:23:11Z", "steps": []},
+   {"id": 164206258116, "name": "issue-758 / Round 2 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T20:08:31Z", "completed_at": "2026-12-31T20:23:30Z", "steps": []},
+   {"id": 164213014922, "name": "issue-758 / Merge", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T20:23:33Z", "completed_at": "2026-12-31T20:24:09Z", "steps": []}
+  ],
+  "53016889674": [
+   {"id": 164160181679, "name": "Plan", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T18:27:06Z", "completed_at": "2026-12-31T18:27:08Z", "steps": []},
+   {"id": 164160223861, "name": "issue-581 / Round 1 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T18:27:14Z", "completed_at": "2026-12-31T19:41:03Z", "steps": []},
+   {"id": 164194290937, "name": "issue-581 / Round 1 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T19:41:06Z", "completed_at": "2026-12-31T19:41:25Z", "steps": []},
+   {"id": 164194456029, "name": "issue-581 / Round 2 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T19:41:30Z", "completed_at": "2026-12-31T20:05:52Z", "steps": []},
+   {"id": 164205120461, "name": "issue-581 / Round 2 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T20:05:55Z", "completed_at": "2026-12-31T20:06:12Z", "steps": []},
+   {"id": 164205267306, "name": "issue-581 / Round 3 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T20:06:17Z", "completed_at": "2026-12-31T20:27:00Z", "steps": []},
+   {"id": 164214540723, "name": "issue-581 / Round 3 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T20:27:07Z", "completed_at": "2026-12-31T20:32:44Z", "steps": []},
+   {"id": 164217015325, "name": "issue-581 / Merge", "conclusion": "failure", "run_attempt": 1, "started_at": "2026-12-31T20:32:46Z", "completed_at": "2026-12-31T20:32:55Z", "steps": [{"name": "Fetch what the round says about its change", "conclusion": "failure"}]}
+  ],
+  "53016161157": [
+   {"id": 164157769339, "name": "Plan", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T18:21:59Z", "completed_at": "2026-12-31T18:22:02Z", "steps": []},
+   {"id": 164157810313, "name": "issue-581 / Round 1 / Write the code", "conclusion": "failure", "run_attempt": 1, "started_at": "2026-12-31T18:22:07Z", "completed_at": "2026-12-31T18:22:23Z", "steps": [{"name": "Remember where the work starts and merge main", "conclusion": "failure"}]},
+   {"id": 164157981913, "name": "issue-581 / Round 1 / Push it and run the checks", "conclusion": "failure", "run_attempt": 1, "started_at": "2026-12-31T18:22:26Z", "completed_at": "2026-12-31T18:22:40Z", "steps": [{"name": "Push the change", "conclusion": "failure"}]},
+   {"id": 164158121091, "name": "issue-581 / Merge", "conclusion": "failure", "run_attempt": 1, "started_at": "2026-12-31T18:22:47Z", "completed_at": "2026-12-31T18:22:55Z", "steps": [{"name": "Fetch what the round says about its change", "conclusion": "failure"}]},
+   {"id": 164158122472, "name": "issue-581 / Round 2", "conclusion": "skipped", "run_attempt": 1, "started_at": "2026-12-31T18:22:41Z", "completed_at": "2026-12-31T18:22:41Z", "steps": []},
+   {"id": 164158122844, "name": "issue-581 / Round 3", "conclusion": "skipped", "run_attempt": 1, "started_at": "2026-12-31T18:22:41Z", "completed_at": "2026-12-31T18:22:41Z", "steps": []}
+  ],
+  "53011004652": [
+   {"id": 164140538327, "name": "Plan", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T17:46:00Z", "completed_at": "2026-12-31T17:46:04Z", "steps": []},
+   {"id": 164140591867, "name": "issue-584 / Round 1 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T17:46:09Z", "completed_at": "2026-12-31T18:57:07Z", "steps": []},
+   {"id": 164174224883, "name": "issue-584 / Round 1 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T18:57:13Z", "completed_at": "2026-12-31T18:57:27Z", "steps": []},
+   {"id": 164174376597, "name": "issue-584 / Round 2 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T18:57:31Z", "completed_at": "2026-12-31T19:40:56Z", "steps": []},
+   {"id": 164194232519, "name": "issue-584 / Round 2 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T19:41:04Z", "completed_at": "2026-12-31T19:41:17Z", "steps": []},
+   {"id": 164194397091, "name": "issue-584 / Round 3 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T19:41:23Z", "completed_at": "2026-12-31T20:27:24Z", "steps": []},
+   {"id": 164214713253, "name": "issue-584 / Round 3 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T20:27:32Z", "completed_at": "2026-12-31T20:27:46Z", "steps": []},
+   {"id": 164214868809, "name": "issue-584 / Merge", "conclusion": "failure", "run_attempt": 1, "started_at": "2026-12-31T20:27:52Z", "completed_at": "2026-12-31T20:27:59Z", "steps": [{"name": "Fetch what the round says about its change", "conclusion": "failure"}]}
+  ],
+  "52997817414": [
+   {"id": 164096216143, "name": "Plan", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T16:16:14Z", "completed_at": "2026-12-31T16:16:16Z", "steps": []},
+   {"id": 164096295443, "name": "issue-581 / Round 1 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T16:16:22Z", "completed_at": "2026-12-31T17:02:53Z", "steps": []},
+   {"id": 164119411152, "name": "issue-581 / Round 1 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T17:02:55Z", "completed_at": "2026-12-31T17:03:11Z", "steps": []},
+   {"id": 164119561367, "name": "issue-581 / Round 2 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T17:03:16Z", "completed_at": "2026-12-31T17:41:21Z", "steps": []},
+   {"id": 164138349294, "name": "issue-581 / Round 2 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T17:41:28Z", "completed_at": "2026-12-31T17:41:42Z", "steps": []},
+   {"id": 164138515231, "name": "issue-581 / Round 3 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T17:41:47Z", "completed_at": "2026-12-31T18:20:21Z", "steps": []},
+   {"id": 164157001846, "name": "issue-581 / Round 3 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T18:20:24Z", "completed_at": "2026-12-31T18:20:40Z", "steps": []},
+   {"id": 164157151894, "name": "issue-581 / Merge", "conclusion": "failure", "run_attempt": 1, "started_at": "2026-12-31T18:20:42Z", "completed_at": "2026-12-31T18:20:50Z", "steps": [{"name": "Fetch what the round says about its change", "conclusion": "failure"}]}
+  ],
+  "52995187319": [
+   {"id": 164087459493, "name": "Plan", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:58:55Z", "completed_at": "2026-12-31T15:58:58Z", "steps": []},
+   {"id": 164087507562, "name": "issue-273 / Round 1 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:59:02Z", "completed_at": "2026-12-31T16:29:26Z", "steps": []},
+   {"id": 164102872240, "name": "issue-273 / Round 1 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T16:29:30Z", "completed_at": "2026-12-31T16:29:49Z", "steps": []},
+   {"id": 164103055629, "name": "issue-273 / Round 2 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T16:29:54Z", "completed_at": "2026-12-31T16:47:05Z", "steps": []},
+   {"id": 164111718082, "name": "issue-273 / Round 2 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T16:47:09Z", "completed_at": "2026-12-31T16:54:26Z", "steps": []},
+   {"id": 164115314265, "name": "issue-273 / Merge", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T16:54:34Z", "completed_at": "2026-12-31T16:54:57Z", "steps": []},
+   {"id": 164115315497, "name": "issue-273 / Round 3", "conclusion": "skipped", "run_attempt": 1, "started_at": "2026-12-31T16:54:27Z", "completed_at": "2026-12-31T16:54:26Z", "steps": []}
+  ],
+  "52995182260": [
+   {"id": 164087442580, "name": "Plan", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:58:52Z", "completed_at": "2026-12-31T15:58:55Z", "steps": []},
+   {"id": 164087486777, "name": "issue-584 / Round 1 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:59:00Z", "completed_at": "2026-12-31T16:40:28Z", "steps": []},
+   {"id": 164108444188, "name": "issue-584 / Round 1 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T16:40:31Z", "completed_at": "2026-12-31T16:40:43Z", "steps": []},
+   {"id": 164108567792, "name": "issue-584 / Round 2 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T16:40:49Z", "completed_at": "2026-12-31T17:15:08Z", "steps": []},
+   {"id": 164125568772, "name": "issue-584 / Round 2 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T17:15:11Z", "completed_at": "2026-12-31T17:15:22Z", "steps": []},
+   {"id": 164125691280, "name": "issue-584 / Round 3 / Write the code", "conclusion": "cancelled", "run_attempt": 1, "started_at": "2026-12-31T17:15:28Z", "completed_at": "2026-12-31T17:44:31Z", "steps": []},
+   {"id": 164139841863, "name": "issue-584 / Round 3 / Push it and run the checks", "conclusion": "cancelled", "run_attempt": 1, "started_at": "2026-12-31T17:44:32Z", "completed_at": "2026-12-31T17:44:31Z", "steps": []},
+   {"id": 164139842563, "name": "issue-584 / Merge", "conclusion": "cancelled", "run_attempt": 1, "started_at": "2026-12-31T17:44:32Z", "completed_at": "2026-12-31T17:44:31Z", "steps": []}
+  ],
+  "52990505536": [
+   {"id": 164071618711, "name": "749", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:27:15Z", "completed_at": "2026-12-31T15:32:50Z", "steps": []},
+   {"id": 164071619063, "name": "733", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:27:07Z", "completed_at": "2026-12-31T15:34:21Z", "steps": []},
+   {"id": 164071619082, "name": "694", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:27:08Z", "completed_at": "2026-12-31T15:32:09Z", "steps": []},
+   {"id": 164071619085, "name": "742", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:27:09Z", "completed_at": "2026-12-31T15:30:57Z", "steps": []},
+   {"id": 164071619214, "name": "740", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:27:09Z", "completed_at": "2026-12-31T15:33:25Z", "steps": []}
+  ],
+  "52988642063": [
+   {"id": 164065359607, "name": "Plan", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:14:42Z", "completed_at": "2026-12-31T15:14:46Z", "steps": []},
+   {"id": 164065412550, "name": "issue-749 / Round 1 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:14:51Z", "completed_at": "2026-12-31T15:41:40Z", "steps": []},
+   {"id": 164078999672, "name": "issue-749 / Round 1 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:41:46Z", "completed_at": "2026-12-31T15:42:00Z", "steps": []},
+   {"id": 164079172998, "name": "issue-749 / Round 2 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:42:05Z", "completed_at": "2026-12-31T15:51:13Z", "steps": []},
+   {"id": 164083753536, "name": "issue-749 / Round 2 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:51:16Z", "completed_at": "2026-12-31T16:04:40Z", "steps": []},
+   {"id": 164090393721, "name": "issue-749 / Merge", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T16:04:43Z", "completed_at": "2026-12-31T16:05:07Z", "steps": []},
+   {"id": 164090395940, "name": "issue-749 / Round 3", "conclusion": "skipped", "run_attempt": 1, "started_at": "2026-12-31T16:04:41Z", "completed_at": "2026-12-31T16:04:40Z", "steps": []}
+  ],
+  "52988459054": [
+   {"id": 164064742082, "name": "Plan", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:13:30Z", "completed_at": "2026-12-31T15:13:32Z", "steps": []},
+   {"id": 164064811791, "name": "issue-749 / Round 1 / Write the code", "conclusion": "cancelled", "run_attempt": 1, "started_at": "2026-12-31T15:13:37Z", "completed_at": "2026-12-31T15:14:21Z", "steps": []},
+   {"id": 164065214351, "name": "issue-749 / Round 2", "conclusion": "skipped", "run_attempt": 1, "started_at": "2026-12-31T15:14:21Z", "completed_at": "2026-12-31T15:14:21Z", "steps": []},
+   {"id": 164065214411, "name": "issue-749 / Round 1 / Push it and run the checks", "conclusion": "cancelled", "run_attempt": 1, "started_at": "2026-12-31T15:14:21Z", "completed_at": "2026-12-31T15:14:21Z", "steps": []},
+   {"id": 164065214921, "name": "issue-749 / Round 3", "conclusion": "skipped", "run_attempt": 1, "started_at": "2026-12-31T15:14:21Z", "completed_at": "2026-12-31T15:14:21Z", "steps": []},
+   {"id": 164065216245, "name": "issue-749 / Merge", "conclusion": "cancelled", "run_attempt": 1, "started_at": "2026-12-31T15:14:21Z", "completed_at": "2026-12-31T15:14:21Z", "steps": []}
+  ],
+  "52985235657": [
+   {"id": 164054010025, "name": "Plan", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T14:51:52Z", "completed_at": "2026-12-31T14:51:56Z", "steps": []},
+   {"id": 164054096731, "name": "issue-581 / Round 1 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T14:52:01Z", "completed_at": "2026-12-31T15:31:39Z", "steps": []},
+   {"id": 164073939868, "name": "issue-581 / Round 1 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:32:01Z", "completed_at": "2026-12-31T15:32:19Z", "steps": []},
+   {"id": 164074278518, "name": "issue-581 / Round 2 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:32:25Z", "completed_at": "2026-12-31T16:00:16Z", "steps": []},
+   {"id": 164088133112, "name": "issue-581 / Round 2 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T16:00:20Z", "completed_at": "2026-12-31T16:13:25Z", "steps": []},
+   {"id": 164094831315, "name": "issue-581 / Round 3 / Write the code", "conclusion": "cancelled", "run_attempt": 1, "started_at": "2026-12-31T16:13:30Z", "completed_at": "2026-12-31T16:15:59Z", "steps": []},
+   {"id": 164096152098, "name": "issue-581 / Round 3 / Push it and run the checks", "conclusion": "cancelled", "run_attempt": 1, "started_at": "2026-12-31T16:16:00Z", "completed_at": "2026-12-31T16:15:59Z", "steps": []},
+   {"id": 164096154221, "name": "issue-581 / Merge", "conclusion": "cancelled", "run_attempt": 1, "started_at": "2026-12-31T16:16:00Z", "completed_at": "2026-12-31T16:15:59Z", "steps": []}
+  ],
+  "52983451930": [
+   {"id": 164048027560, "name": "Plan", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T14:39:39Z", "completed_at": "2026-12-31T14:39:43Z", "steps": []},
+   {"id": 164048127780, "name": "issue-751 / Round 1 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T14:39:48Z", "completed_at": "2026-12-31T15:12:32Z", "steps": []},
+   {"id": 164064294733, "name": "issue-751 / Round 1 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:12:53Z", "completed_at": "2026-12-31T15:13:06Z", "steps": []},
+   {"id": 164064588261, "name": "issue-751 / Round 2 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:13:11Z", "completed_at": "2026-12-31T15:26:21Z", "steps": []},
+   {"id": 164071286749, "name": "issue-751 / Round 2 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:26:28Z", "completed_at": "2026-12-31T15:30:57Z", "steps": []},
+   {"id": 164073569511, "name": "issue-751 / Round 3 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:31:02Z", "completed_at": "2026-12-31T15:37:13Z", "steps": []},
+   {"id": 164076753454, "name": "issue-751 / Round 3 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:37:16Z", "completed_at": "2026-12-31T15:44:29Z", "steps": []},
+   {"id": 164080418885, "name": "issue-751 / Merge", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:44:52Z", "completed_at": "2026-12-31T15:45:20Z", "steps": []}
+  ],
+  "52983451870": [
+   {"id": 164048027579, "name": "Plan", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T14:39:33Z", "completed_at": "2026-12-31T14:39:37Z", "steps": []},
+   {"id": 164048084371, "name": "issue-749 / Round 1 / Write the code", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T14:39:43Z", "completed_at": "2026-12-31T15:03:07Z", "steps": []},
+   {"id": 164059538701, "name": "issue-749 / Round 1 / Push it and run the checks", "conclusion": "success", "run_attempt": 1, "started_at": "2026-12-31T15:03:28Z", "completed_at": "2026-12-31T15:12:27Z", "steps": []},
+   {"id": 164064256566, "name": "issue-749 / Merge", "conclusion": "failure", "run_attempt": 1, "started_at": "2026-12-31T15:12:33Z", "completed_at": "2026-12-31T15:12:43Z", "steps": [{"name": "Merge the change", "conclusion": "failure"}]},
+   {"id": 164064257014, "name": "issue-749 / Round 2", "conclusion": "skipped", "run_attempt": 1, "started_at": "2026-12-31T15:12:28Z", "completed_at": "2026-12-31T15:12:27Z", "steps": []},
+   {"id": 164064257342, "name": "issue-749 / Round 3", "conclusion": "skipped", "run_attempt": 1, "started_at": "2026-12-31T15:12:28Z", "completed_at": "2026-12-31T15:12:27Z", "steps": []}
+  ]
+ },
+ "annotations": {
+  "164217015325": [{"annotation_level": "failure", "message": "Unable to download artifact(s): Artifact not found for name: agent-task-issue-581-"}],
+  "164157810313": [{"annotation_level": "failure", "message": "Process completed with exit code 1."}],
+  "164157981913": [{"annotation_level": "failure", "message": "Process completed with exit code 1."}],
+  "164158121091": [{"annotation_level": "failure", "message": "Unable to download artifact(s): Artifact not found for name: agent-task-issue-581-"}],
+  "164214868809": [{"annotation_level": "failure", "message": "Unable to download artifact(s): Artifact not found for name: agent-task-issue-584-"}],
+  "164157151894": [{"annotation_level": "failure", "message": "Unable to download artifact(s): Artifact not found for name: agent-task-issue-581-"}],
+  "164064256566": [{"annotation_level": "failure", "message": "Process completed with exit code 1."}, {"annotation_level": "failure", "message": "The change isn't merged: it touches files that check or build the code. Somebody has to read it."}]
+ },
+ "pulls": [
+  {"body": "Closes #758\n\nWritten, reviewed and checked by \"Agent task\": https://github.com/FeodosiiShus/Flint/actions/runs/53025427115", "closingIssuesReferences": [{"number": 758}], "headRefName": "agent/issue-758-53025427115", "mergedAt": "2026-12-31T20:24:00Z", "number": 784, "state": "MERGED"},
+  {"body": "Closes #752\n\nWritten, reviewed and checked by \"Agent task\": https://github.com/FeodosiiShus/Flint/actions/runs/53025427115", "closingIssuesReferences": [{"number": 752}], "headRefName": "agent/issue-752-53025427115", "mergedAt": "2026-12-31T20:05:49Z", "number": 783, "state": "MERGED"},
+  {"body": "Closes #753\n\nWritten, reviewed and checked by \"Agent task\": https://github.com/FeodosiiShus/Flint/actions/runs/53025427115", "closingIssuesReferences": [{"number": 753}], "headRefName": "agent/issue-753-53025427115", "mergedAt": "2026-12-31T19:56:59Z", "number": 777, "state": "MERGED"},
+  {"body": "Closes #273\n\nWritten, reviewed and checked by \"Agent task\": https://github.com/FeodosiiShus/Flint/actions/runs/52995187319", "closingIssuesReferences": [{"number": 273}], "headRefName": "agent/issue-273-52995187319", "mergedAt": "2026-12-31T16:54:48Z", "number": 762, "state": "MERGED"},
+  {"body": "Closes #749\n\nWritten, reviewed and checked by \"Agent task\": https://github.com/FeodosiiShus/Flint/actions/runs/52988642063", "closingIssuesReferences": [{"number": 749}], "headRefName": "agent/issue-749-52983451870", "mergedAt": "2026-12-31T16:04:58Z", "number": 754, "state": "MERGED"},
+  {"body": "Closes #722", "closingIssuesReferences": [{"number": 722}], "headRefName": "agent/issue-722-52968645461", "mergedAt": "2026-12-31T14:47:15Z", "number": 744, "state": "MERGED"},
+  {"body": "Closes #273", "closingIssuesReferences": [{"number": 273}], "headRefName": "agent/issue-273-52961480509", "mergedAt": null, "number": 742, "state": "CLOSED"},
+  {"body": "Closes #718", "closingIssuesReferences": [{"number": 718}], "headRefName": "agent/issue-718-52953369369", "mergedAt": "2026-12-31T15:00:35Z", "number": 734, "state": "MERGED"},
+  {"body": "Closes #751\n\nWritten, reviewed and checked by \"Agent task\": https://github.com/FeodosiiShus/Flint/actions/runs/52983451930", "closingIssuesReferences": [{"number": 751}], "headRefName": "agent/issue-582-part-1-52946933386", "mergedAt": "2026-12-31T15:45:11Z", "number": 733, "state": "MERGED"},
+  {"body": "", "closingIssuesReferences": [], "headRefName": "agent/issue-581-52931453679", "mergedAt": null, "number": 728, "state": "OPEN"},
+  {"body": "", "closingIssuesReferences": [], "headRefName": "agent/issue-584-52927658688", "mergedAt": null, "number": 693, "state": "OPEN"}
+ ]
+}

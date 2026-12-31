@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""How many issues the workflow "Agent task" brought to a merge, for one window of time.
+
+Usage: script/agent-outcomes --from <time> --to <time> --until <time>
+
+--from and --to select the runs by the time they were created, both included. --until is the end of
+the observation: what was merged or ran after it doesn't count. Times are UTC, such as
+2026-12-31T14:38:00Z. Reads GitHub with gh, in the repository that gh picks (GH_REPO). Prints Markdown.
+
+A pull request belongs to an attempt if it closes the issue and either its text names the run
+(script/agent-merge writes that) or its branch is the one that the run began. An issue counts as
+merged if such a pull request of one of its attempts was merged by --until.
+"""
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from datetime import datetime
+
+# GitHub's search gives out no more than this.
+MOST = 1000
+
+
+def gh(*arguments):
+    finished = subprocess.run(["gh", *arguments], capture_output=True, text=True)
+    if finished.returncode != 0:
+        sys.exit(f"gh {' '.join(arguments)} failed:\n{finished.stderr}")
+    return json.loads(finished.stdout)
+
+
+def whole_list(*arguments):
+    found = gh(*arguments, "--limit", str(MOST))
+    if len(found) >= MOST:
+        sys.exit(f"gh {' '.join(arguments)} has {MOST} results or more: choose a shorter window.")
+    return found
+
+
+def time(text):
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def issues_in_title(title):
+    """The issues that the name of a run says, see run-name and "Plan" in agent-task.yml."""
+    name = title.removeprefix("Agent task: ")
+    if re.fullmatch(r"\d+( \d+)*", name):
+        return name.split()
+    if several := re.match(r"issues-(\d+(-\d+)*)", name):
+        return several[1].split("-")
+    one = re.match(r"issue-(\d+)", name)
+    return [one[1]] if one else []
+
+
+def group_of(run):
+    if not run["displayTitle"].startswith("Agent task: "):
+        return "Trials"
+    if re.fullmatch(r"Agent task: pr-\d+", run["displayTitle"]):
+        return "Pull requests only"
+    return None
+
+
+def links(pull, issue, run):
+    """How the pull request says that it has the change of this run."""
+    if issue not in [str(closed["number"]) for closed in pull["closingIssuesReferences"]]:
+        return []
+    number = run["databaseId"]
+    found = []
+    if re.search(rf'by "Agent task": \S+/actions/runs/{number}(?!\d)', pull["body"]):
+        found.append(f"body names {number}")
+    if pull["headRefName"].startswith("agent/") and pull["headRefName"].endswith(f"-{number}"):
+        found.append(f"branch of {number}")
+    return found
+
+
+def jobs_of(run):
+    """All jobs of the run, also those of the attempts before a re-run."""
+    pages = gh("api", "--paginate", "--slurp",
+               f"repos/{{owner}}/{{repo}}/actions/runs/{run['databaseId']}/jobs?filter=all&per_page=100")
+    return [job for page in pages for job in page["jobs"]]
+
+
+def attempts_of(run, jobs, issues, until):
+    """One attempt for each issue and each time that the run, or a part of it, ran."""
+    ran, seen = {}, set()
+    for job in sorted(jobs, key=lambda job: job["run_attempt"]):
+        # A later attempt repeats the jobs that weren't run again, with their old times.
+        times = (job["name"], job["started_at"], job["completed_at"])
+        if job["name"] == "Plan" or job["conclusion"] == "skipped" or times in seen:
+            continue
+        seen.add(times)
+        if time(job["started_at"]) <= until:
+            ran.setdefault(job["run_attempt"], []).append(job)
+    # Only the jobs of a matrix are named after their issue. Without one, a session had all of them.
+    matrix = len(issues) > 1 and any(re.match(r"issue-\d+ / ", job["name"]) for job in jobs)
+    for number, of_attempt in sorted(ran.items()):
+        for issue in issues:
+            prefix = f"issue-{issue} / "
+            own = [job for job in of_attempt if not matrix or job["name"].startswith(prefix)]
+            if own:
+                yield {"issue": issue, "run": run, "number": number, "jobs": own}
+
+
+def running(attempt, until):
+    return any(job["completed_at"] is None or time(job["completed_at"]) > until for job in attempt["jobs"])
+
+
+def reason_for(attempt, pulls, until):
+    if running(attempt, until):
+        return "still running at the end of the observation"
+    for pull, _ in attempt["pulls"]:
+        if pull["mergedAt"]:
+            return f"#{pull['number']} merged after the observation"
+        return f"#{pull['number']} not merged, now {pull['state'].lower()}"
+    said = []
+    for job in attempt["jobs"]:
+        if job["conclusion"] != "failure":
+            continue
+        notes = gh("api", f"repos/{{owner}}/{{repo}}/check-runs/{job['id']}/annotations")
+        messages = [note["message"].split("\n")[0] for note in notes if note["annotation_level"] == "failure"]
+        messages = [text for text in messages if not text.startswith("Process completed with exit code")]
+        messages = messages or [step["name"] for step in job["steps"] if step["conclusion"] == "failure"]
+        said.append(f"{job['name'].split(' / ', 1)[-1]}: {'; '.join(messages) or 'failed'}")
+    return ". ".join(said) or "no pull request names this run"
+
+
+def is_merged(pull, until):
+    return bool(pull["mergedAt"]) and time(pull["mergedAt"]) <= until
+
+
+def collect(runs, pulls, until):
+    """The attempts that count by issue, and the lines of what doesn't count by group."""
+    issues, apart = {}, {"Cancelled": [], "Trials": [], "Pull requests only": [], "No issue known": [], "No job of a task ran": []}
+    for run in sorted(runs, key=lambda run: run["createdAt"]):
+        line = f"- [{run['databaseId']}]({run['url']}) {run['displayTitle']}: {run['conclusion'] or run['status']}, {run['headSha'][:10]}"
+        if group := group_of(run):
+            apart[group].append(line)
+            continue
+        named = issues_in_title(run["displayTitle"])
+        if not named:
+            # A run with a free name says its issue only through its pull request.
+            named = sorted({str(closed["number"]) for pull in pulls for closed in pull["closingIssuesReferences"]
+                            if links(pull, str(closed["number"]), run)})
+        if not named:
+            apart["No issue known"].append(line)
+            continue
+        attempts = list(attempts_of(run, jobs_of(run), named, until))
+        if not attempts:
+            apart["No job of a task ran"].append(line)
+        for attempt in attempts:
+            attempt["pulls"] = [(pull, found) for pull in pulls if (found := links(pull, attempt["issue"], run))]
+            cancelled = any(job["conclusion"] == "cancelled" for job in attempt["jobs"])
+            if cancelled and not running(attempt, until) and not any(is_merged(pull, until) for pull, _ in attempt["pulls"]):
+                apart["Cancelled"].append(f"- #{attempt['issue']} {line[2:]}")
+            else:
+                issues.setdefault(attempt["issue"], []).append(attempt)
+    return issues, apart
+
+
+def row(issue, attempts, until):
+    linked = {}
+    for attempt in attempts:
+        for pull, found in attempt["pulls"]:
+            linked.setdefault(pull["number"], (pull, []))[1].extend(found)
+    merged = any(is_merged(pull, until) for pull, _ in linked.values())
+    runs = [f"[{a['run']['databaseId']}]({a['run']['url']})" + (f" attempt {a['number']}" if a["number"] > 1 else "")
+            for a in attempts]
+    requests = [f"#{number}: {', '.join(sorted(dict.fromkeys(found), key=lambda how: how.startswith('branch')))}"
+                for number, (_, found) in sorted(linked.items())]
+    reasons = [] if merged else [f"{a['run']['databaseId']}: {reason_for(a, linked, until)}" for a in attempts]
+    cells = [f"#{issue}", str(len(attempts)), "<br>".join(runs),
+             "<br>".join(a["run"]["headSha"][:10] for a in attempts), "<br>".join(requests) or "none",
+             "merged" if merged else "not merged", "<br>".join(reason.replace("|", "\\|") for reason in reasons)]
+    return merged, f"| {' | '.join(cells)} |"
+
+
+def report(window, issues, apart, until):
+    rows = [row(issue, issues[issue], until) for issue in sorted(issues, key=int)]
+    merged = sum(merged for merged, _ in rows)
+    attempts = sum(len(of_issue) for of_issue in issues.values())
+    lines = [f"Runs created {window.start} to {window.to}, observed until {window.until}.", "",
+             f"**{merged} of {len(rows)} issues merged**, {attempts} attempts.", "",
+             "| Issue | Attempts | Runs | Revision | Pull request | Result | Reason |",
+             "| --- | --- | --- | --- | --- | --- | --- |", *(line for _, line in rows)]
+    for group, of_group in apart.items():
+        if of_group:
+            lines += ["", f"## {group} (not in the rate)", "", *of_group]
+    return "\n".join(lines)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="script/agent-outcomes", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--from", dest="start", required=True)
+    parser.add_argument("--to", required=True)
+    parser.add_argument("--until", required=True)
+    window = parser.parse_args()
+    until = time(window.until)
+    runs = whole_list("run", "list", "--workflow", "agent-task.yml", "--created", f"{window.start}..{window.to}",
+                      "--json", "conclusion,createdAt,databaseId,displayTitle,headSha,status,url")
+    runs = [run for run in runs if time(window.start) <= time(run["createdAt"]) <= time(window.to)]
+    # A pull request that belongs to a run was opened or changed after the run was created.
+    pulls = whole_list("pr", "list", "--state", "all", "--search", f"updated:>={window.start}",
+                       "--json", "number,state,mergedAt,headRefName,body,closingIssuesReferences")
+    issues, apart = collect(runs, pulls, until)
+    print(report(window, issues, apart, until))
+
+
+if __name__ == "__main__":
+    main()
