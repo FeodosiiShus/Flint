@@ -106,3 +106,56 @@ async fn closing_the_conflicts_and_aborting_restores_the_branch(cx: &mut TestApp
     assert_eq!(read_file(root.join("file.txt")), FIRST_LINE_OTHER);
     assert!(!root.join(".git/MERGE_HEAD").exists());
 }
+
+async fn during_an_unfinished_merge(cx: &mut TestAppContext) -> (GitFixture, PathBuf, String) {
+    let Sandbox { directory, root } = sandbox(cx).await;
+    git(&root, &["branch", "-q", "spare"]).await;
+    start_conflicting_merge(&root).await;
+    let merge_head = tip(&root, "MERGE_HEAD").await;
+    let fixture = GitFixture::open(cx, directory).await;
+    (fixture, root, merge_head)
+}
+
+#[gpui::test]
+async fn a_second_merge_is_refused_during_an_unfinished_one(cx: &mut TestAppContext) {
+    let (mut fixture, root, merge_head) = during_an_unfinished_merge(cx).await;
+
+    menu(
+        &mut fixture,
+        MenuAction::MergeIntoCurrent,
+        RefTarget::local("spare"),
+    );
+    reported(&mut fixture, "Cannot Merge").await;
+
+    assert_eq!(tip(&root, "MERGE_HEAD").await, merge_head);
+}
+
+#[gpui::test]
+async fn a_rebase_is_refused_during_an_unfinished_merge(cx: &mut TestAppContext) {
+    let (mut fixture, root, merge_head) = during_an_unfinished_merge(cx).await;
+
+    menu(
+        &mut fixture,
+        MenuAction::RebaseCurrentOnto,
+        RefTarget::local("spare"),
+    );
+    reported(&mut fixture, "Rebase not allowed").await;
+
+    assert_eq!(tip(&root, "MERGE_HEAD").await, merge_head);
+    assert_eq!(current(&root).await, "main");
+}
+
+#[gpui::test]
+async fn checkout_is_refused_while_files_are_unmerged(cx: &mut TestAppContext) {
+    let (mut fixture, root, merge_head) = during_an_unfinished_merge(cx).await;
+
+    menu(
+        &mut fixture,
+        MenuAction::Checkout,
+        RefTarget::local("spare"),
+    );
+    reported(&mut fixture, "Cannot checkout because of unmerged files").await;
+
+    assert_eq!(current(&root).await, "main");
+    assert_eq!(tip(&root, "MERGE_HEAD").await, merge_head);
+}

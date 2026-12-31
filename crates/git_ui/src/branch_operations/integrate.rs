@@ -6,9 +6,15 @@ mod listed_files;
 mod merge_notification;
 
 pub(super) use self::listed_files::{listed_files, untracked_files_message};
+#[cfg(test)]
 pub(super) use self::merge_notification::{
-    resolve_unfinished_merge_action, unfinished_merge_conflict_params,
-    update_merge_conflict_params, user_merge_conflict_params,
+    delete_merged_branch_label, merge_success_message, pluralize, update_message, update_title,
+    updated_commits_range,
+};
+pub(super) use self::merge_notification::{
+    merge_is_unfinished, merge_restore_labels, merged_notice, resolve_unfinished_merge_action,
+    restore_stash, unfinished_merge_conflict_params, update_merge_conflict_params, update_notice,
+    user_merge_conflict_params,
 };
 
 use anyhow::Result;
@@ -32,8 +38,8 @@ use super::ongoing::{
 use super::push_dialog::RejectedPushOutcome;
 use super::smart_operation::{
     RestoreLabels, SmartChoice, SmartOperation, UPDATE_OPERATION_TITLE, confirm_smart_operation,
-    forget_operation_stash, local_changes_not_restored_notice, report_failed_restore,
-    restore_local_changes, stash_local_changes, stash_message_now,
+    forget_operation_stash, local_changes_not_restored_notice, stash_local_changes,
+    stash_message_now,
 };
 use super::update_dialog::{
     FixTrackedBranchDialog, ResetTarget, TrackedBranchChoice, UpdateOptionsDialog,
@@ -571,31 +577,6 @@ fn rebases_published_commit(
         .any(|unpublished| rebased.iter().any(|sha| !unpublished.contains(sha)))
 }
 
-fn pluralize(count: usize, singular: &str, plural: &str) -> String {
-    let noun = if count == 1 { singular } else { plural };
-    format!("{count} {noun}")
-}
-
-fn merge_success_message(reference: &str, current: &str) -> String {
-    format!("Merged {reference} to {current}")
-}
-
-fn update_title(files: Option<usize>, commits: usize) -> String {
-    let commits = pluralize(commits, "commit", "commits");
-    match files {
-        Some(files) => format!("{} updated in {commits}", pluralize(files, "file", "files")),
-        None => format!("Updated in {commits}"),
-    }
-}
-
-fn update_message(branch: Option<&str>, onto: Option<&str>) -> String {
-    match (branch, onto) {
-        (Some(branch), Some(onto)) => format!("Updated {branch} from {onto}"),
-        (Some(branch), None) => format!("Updated {branch}"),
-        (None, _) => "Updated the current branch".to_string(),
-    }
-}
-
 fn fetched_targets_message(count: usize) -> String {
     format!("Fetched {count} targets")
 }
@@ -636,69 +617,14 @@ async fn count_commits(
     Ok(receiver.await??.len())
 }
 
-async fn head_sha(context: &BranchContext, cx: &mut AsyncWindowContext) -> Result<Option<String>> {
+pub(super) async fn head_sha(
+    context: &BranchContext,
+    cx: &mut AsyncWindowContext,
+) -> Result<Option<String>> {
     let receiver = context
         .repository
         .update(cx, |repository, _| repository.head_sha());
     receiver.await?
-}
-
-async fn updated_file_count(
-    context: &BranchContext,
-    before: Option<&str>,
-    cx: &mut AsyncWindowContext,
-) -> Result<usize> {
-    let after = head_sha(context, cx).await?;
-    let (Some(before), Some(after)) = (before, after) else {
-        return Ok(0);
-    };
-    if before == after {
-        return Ok(0);
-    }
-    let diff_type = DiffTreeType::Since {
-        base: SharedString::from(before.to_string()),
-        head: SharedString::from(after),
-    };
-    let receiver = context
-        .repository
-        .update(cx, |repository, cx| repository.diff_tree(diff_type, cx));
-    Ok(receiver.await??.entries.len())
-}
-
-pub(super) async fn update_notice(
-    context: &BranchContext,
-    branch: Option<&str>,
-    onto: Option<&str>,
-    progress: &UpdateProgress,
-    cx: &mut AsyncWindowContext,
-) -> BranchNotice {
-    let files = updated_file_count(context, progress.head_before.as_deref(), cx)
-        .await
-        .log_err();
-    let head_after = head_sha(context, cx).await.log_err().flatten();
-    let notice = BranchNotice::success(update_message(branch, onto))
-        .title(update_title(files, progress.commits));
-    match updated_commits_range(progress.head_before.as_deref(), head_after.as_deref()) {
-        Some(range) => {
-            let workspace = context.workspace.clone();
-            notice.action_keeping_notice(VIEW_COMMITS_LABEL, move |window, cx| {
-                crate::git_panel::show_log_for_revisions(
-                    &workspace,
-                    vec![SharedString::from(range.clone())],
-                    window,
-                    cx,
-                );
-            })
-        }
-        None => notice,
-    }
-}
-
-pub(super) fn updated_commits_range(before: Option<&str>, after: Option<&str>) -> Option<String> {
-    match (before, after) {
-        (Some(before), Some(after)) if before != after => Some(format!("{before}..{after}")),
-        _ => None,
-    }
 }
 
 async fn commit_shas_between(
@@ -803,31 +729,6 @@ async fn reset_hard(
     receiver.await?
 }
 
-pub(super) async fn restore_stash(
-    context: &BranchContext,
-    stash: Option<Oid>,
-    labels: RestoreLabels,
-    cx: &mut AsyncWindowContext,
-) {
-    if stash.is_none() {
-        return;
-    }
-    let restoring =
-        cx.update(|window, app| restore_local_changes(context, stash, labels, window, app));
-    match restoring {
-        Ok(task) => {
-            if let Err(error) = task.await {
-                report_failed_restore(context, &error, cx);
-            }
-        }
-        Err(error) => {
-            log::error!("could not restore stashed local changes: {error:#}");
-        }
-    }
-    cx.update(|_, app| forget_operation_stash(&context.repository, app))
-        .log_err();
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StashAfterConflicts {
     Restore,
@@ -843,10 +744,6 @@ fn stash_after_conflicts(stashed: bool, conflicts_resolved: bool) -> StashAfterC
         (true, true) => StashAfterConflicts::Restore,
         (true, false) => StashAfterConflicts::KeepAndReport,
     }
-}
-
-pub(super) fn merge_restore_labels(reference: &str) -> RestoreLabels {
-    RestoreLabels::new(MERGE_OPERATION_TITLE, reference.to_string())
 }
 
 enum MergeAttempt {
@@ -930,31 +827,6 @@ async fn resolve_merge_conflicts(
     Ok(resolution.await)
 }
 
-pub(super) fn merged_notice(
-    context: &BranchContext,
-    target: &RefTarget,
-    current: &str,
-    protected_branches: &[String],
-) -> BranchNotice {
-    let mut notice = BranchNotice::success(merge_success_message(&target.name, current));
-    if target.kind == RefKind::Local && !is_protected_branch_name(&target.name, protected_branches)
-    {
-        let delete_context = context.clone();
-        let delete_target = target.clone();
-        notice = notice.action(
-            delete_merged_branch_label(&target.name),
-            move |window, cx| {
-                super::manage::delete_ref(delete_context.clone(), delete_target.clone(), window, cx)
-            },
-        );
-    }
-    notice
-}
-
-fn delete_merged_branch_label(name: &str) -> String {
-    format!("Delete {name}")
-}
-
 fn merge_reference(context: &BranchContext, target: &RefTarget, cx: &App) -> String {
     let branches = &context.repository.read(cx).branch_list;
     let shares_branch_name = match target.kind {
@@ -969,13 +841,6 @@ fn merge_reference(context: &BranchContext, target: &RefTarget, cx: &App) -> Str
     } else {
         target.name.to_string()
     }
-}
-
-pub(super) async fn merge_is_unfinished(
-    context: &BranchContext,
-    cx: &mut AsyncWindowContext,
-) -> Result<bool> {
-    Ok(operation_in_progress(context, cx).await? == Some(RepositoryOperation::Merge))
 }
 
 fn report_uncommitted_merge(

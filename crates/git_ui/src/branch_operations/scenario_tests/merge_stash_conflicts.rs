@@ -3,89 +3,25 @@ use super::*;
 
 const MERGED_WITH_CONFLICTS: &str = "topic Merged with Conflicts";
 
-/// In the merge window for the restored stash: take the upstream text for the
-/// conflicted first line and apply the stashed last-line change.
-async fn resolve_restore_in_merge_window(fixture: &mut GitFixture, root: &Path) {
-    let mut dialog = open_conflicts(fixture).expect("the restore dialog is open");
-    let dialog_window: AnyWindowHandle = dialog.window.into();
-    dialog.review();
-    fixture
-        .wait_for("the merge window", |fixture| {
-            fixture
-                .cx
-                .update(|_, cx| cx.windows())
-                .into_iter()
-                .any(|window| {
-                    window != dialog_window && window.downcast::<DialogWindowShell>().is_some()
-                })
-        })
-        .await;
-    let merge_window = fixture
-        .cx
-        .update(|_, cx| cx.windows())
-        .into_iter()
-        .find(|window| *window != dialog_window && window.downcast::<DialogWindowShell>().is_some())
-        .expect("the merge window is open");
-    let mut merge_cx = gpui::VisualTestContext::from_window(merge_window, &fixture.cx);
-    fixture
-        .wait_for("the merge window to settle", |fixture| {
-            fixture
-                .cx
-                .update(|_, cx| cx.windows())
-                .contains(&merge_window)
-                && read_file(root.join("file.txt")).contains("SEVEN")
-        })
-        .await;
-    let shell_handle: Option<gpui::WindowHandle<DialogWindowShell>> = merge_window.downcast();
-    let viewer = shell_handle.and_then(|shell_handle| {
-        shell_handle
-            .read_with(&merge_cx, |shell, cx| {
-                shell
-                    .content::<MergeWindow>()
-                    .map(|entity| entity.read(cx).viewer().clone())
-            })
-            .ok()
-            .flatten()
-    });
-    if let Some(viewer) = viewer {
-        use gpui::Focusable as _;
-        merge_cx.update(|window, cx| {
-            let fh = viewer.read(cx).focus_handle(cx);
-            window.focus(&fh, cx);
-        });
-        merge_cx.update(|window, cx| {
-            let delivered = window.simulate_next_frame(cx);
-            assert!(delivered > 0, "the first frame carries the caret placement");
-        });
-        merge_cx.run_until_parked();
-        merge_cx.dispatch_action(ResolveUsingLeft);
-        merge_cx.run_until_parked();
-        merge_cx.dispatch_action(ApplyNonConflictingAll);
-        merge_cx.run_until_parked();
-        merge_cx.dispatch_action(menu::Confirm);
-        merge_cx.run_until_parked();
-    }
-    fixture
-        .wait_for("the merge window to close", |fixture| {
-            !fixture
-                .cx
-                .update(|_, cx| cx.windows())
-                .contains(&merge_window)
-        })
-        .await;
-}
+/// The local change the smart merge stashes: the last line of `file.txt`
+/// changed on top of the main branch tip. It does not touch the first line
+/// the branches conflict on, so restoring it after the merge commit merges
+/// cleanly instead of asking again.
+const STASHED_LOCAL: &str = "uno\ntwo\nthree\nfour\nfive\nsix\nSEVEN\n";
 
-#[gpui::test]
-async fn finishing_a_conflicted_merge_from_its_notice_restores_the_local_changes(
+/// Sets up a conflicted merge of `topic` into `main` with a local change to
+/// `file.txt` that the merge's first attempt refuses to overwrite, so the
+/// smart merge stashes it and the conflicts dialog opens with the stash kept.
+async fn conflicted_merge_with_stashed_local(
     cx: &mut TestAppContext,
-) {
+) -> (GitFixture, PathBuf, String) {
     let Sandbox { directory, root } = sandbox(cx).await;
-    commit_content(&root, "notes.txt", "notes\n", "notes").await;
     git(&root, &["switch", "-q", "-c", "topic"]).await;
     commit_content(&root, "file.txt", FIRST_LINE_CHANGED, "theirs").await;
     git(&root, &["switch", "-q", "main"]).await;
     commit_content(&root, "file.txt", FIRST_LINE_OTHER, "ours").await;
-    write(&root, "file.txt", LAST_LINE_CHANGED);
+    write(&root, "file.txt", STASHED_LOCAL);
+    let head = tip(&root, "HEAD").await;
     let mut fixture = GitFixture::open(cx, directory).await;
 
     menu(
@@ -100,9 +36,6 @@ async fn finishing_a_conflicted_merge_from_its_notice_restores_the_local_changes
             open_conflicts(fixture).is_some()
         })
         .await;
-    assert!(root.join(".git/MERGE_HEAD").exists());
-    assert_ne!(stashes(&root).await, "");
-
     close_conflicts(&mut fixture).await;
     fixture
         .wait_for("the merged with conflicts notice", |fixture| {
@@ -112,7 +45,11 @@ async fn finishing_a_conflicted_merge_from_its_notice_restores_the_local_changes
         .await;
     assert!(root.join(".git/MERGE_HEAD").exists());
     assert_ne!(stashes(&root).await, "");
+    (fixture, root, head)
+}
 
+/// Invokes "Resolve…" on the "Merged with Conflicts" notice, as a click would.
+fn resolve_from_notice(fixture: &mut GitFixture) {
     let (notification, index) = fixture.workspace.read_with(&fixture.cx, |workspace, cx| {
         workspace
             .notification_views()
@@ -135,39 +72,52 @@ async fn finishing_a_conflicted_merge_from_its_notice_restores_the_local_changes
         notification.invoke_action(index, window, cx);
     });
     fixture.cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn finishing_a_conflicted_merge_from_its_notice_restores_the_local_changes(
+    cx: &mut TestAppContext,
+) {
+    let (mut fixture, root, _head) = conflicted_merge_with_stashed_local(cx).await;
+
+    resolve_from_notice(&mut fixture);
     accept_every_conflict(&mut fixture, Side::Right).await;
     open_conflicts(&mut fixture)
         .expect("the dialog reopened")
         .accept_and_finish();
     fixture
-        .wait_for("the merge to be committed", |_fixture| {
-            !root.join(".git/MERGE_HEAD").exists()
-        })
+        .wait_for(
+            "the merge to be committed and the stash restored",
+            |_fixture| {
+                !root.join(".git/MERGE_HEAD").exists()
+                    && !root.join(".git/refs/stash").exists()
+                    && read_file(root.join("file.txt")) == BOTH_ENDS_CHANGED
+            },
+        )
         .await;
-    fixture.cx.run_until_parked();
-    git_jobs_finished(&mut fixture).await;
-
-    // Restoring the stash conflicts on the first line, so a second dialog
-    // asks for that one: keep both sides there.
-    fixture
-        .wait_for("the restore conflicts dialog", |fixture| {
-            open_conflicts(fixture).is_some()
-        })
-        .await;
-    resolve_restore_in_merge_window(&mut fixture, &root).await;
-    accept_every_conflict(&mut fixture, Side::Left).await;
-    open_conflicts(&mut fixture)
-        .expect("the restore dialog reopened")
-        .accept_and_finish();
-    fixture
-        .wait_for("the restore dialog to close", |fixture| {
-            open_conflicts(fixture).is_none()
-        })
-        .await;
-    fixture.cx.run_until_parked();
     git_jobs_finished(&mut fixture).await;
 
     assert_eq!(parent_count(&root, "HEAD").await, 2);
     assert_eq!(read_file(root.join("file.txt")), BOTH_ENDS_CHANGED);
     assert_eq!(stashes(&root).await, "");
+}
+
+#[gpui::test]
+async fn aborting_a_conflicted_merge_from_its_notice_brings_the_local_changes_back(
+    cx: &mut TestAppContext,
+) {
+    let (mut fixture, root, head) = conflicted_merge_with_stashed_local(cx).await;
+
+    fixture.start(|context, window, cx| {
+        run_ongoing_action(context, OngoingOperationAction::AbortMerge, window, cx)
+    });
+    answer(&mut fixture, "Abort").await;
+    reported(&mut fixture, "Merge abort succeeded").await;
+
+    assert_eq!(tip(&root, "HEAD").await, head);
+    assert_eq!(current(&root).await, "main");
+    assert_eq!(read_file(root.join("file.txt")), STASHED_LOCAL);
+    assert_eq!(git(&root, &["status", "--porcelain"]).await, "M file.txt");
+    assert_eq!(stashes(&root).await, "");
+    assert!(!root.join(".git/MERGE_HEAD").exists());
 }

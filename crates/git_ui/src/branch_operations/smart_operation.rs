@@ -361,7 +361,7 @@ pub fn restore_local_changes(
                             .repository
                             .update(cx, |repository, cx| repository.stash_drop(Some(oid), cx))
                     })?;
-                    drop.await?;
+                    drop.await??;
                 }
                 Ok(())
             }
