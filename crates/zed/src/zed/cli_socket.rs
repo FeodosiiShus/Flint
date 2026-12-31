@@ -43,6 +43,7 @@ pub fn listen_for_cli_connections_in(opener: OpenListener, data_dir: &Path) -> R
                         log::warn!("cannot answer a cli call over the socket: {error}");
                     }
                 }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(error) => {
                     log::error!("listening for cli calls over the socket has ended: {error}");
                     return;

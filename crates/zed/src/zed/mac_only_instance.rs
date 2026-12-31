@@ -1,6 +1,6 @@
 use std::{
     fs::{File, OpenOptions, TryLockError},
-    io::{Read, Write},
+    io::{ErrorKind, Write},
     net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream},
     path::Path,
     sync::OnceLock,
@@ -12,7 +12,6 @@ use release_channel::ReleaseChannel;
 
 const LOCALHOST: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 1);
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(10);
-const RECEIVE_TIMEOUT: Duration = Duration::from_millis(35);
 const SEND_TIMEOUT: Duration = Duration::from_millis(20);
 const USER_BLOCK: u16 = 100;
 
@@ -115,7 +114,7 @@ pub(crate) fn should_be_the_only_instance(
 /// start beside the running one.
 pub(crate) fn claim_instance(address: SocketAddr, data_dir: &Path) -> Option<InstanceClaim> {
     // A busy Flint doesn't answer in time, but it keeps its lock.
-    let lock = match lock_data_dir(data_dir) {
+    let mut lock = match lock_data_dir(data_dir) {
         Ok(lock) => Some(lock),
         Err(TryLockError::WouldBlock) => return None,
         Err(TryLockError::Error(error)) => {
@@ -124,20 +123,24 @@ pub(crate) fn claim_instance(address: SocketAddr, data_dir: &Path) -> Option<Ins
         }
     };
 
+    // Without a lock this copy shares a database with any Flint that holds
+    // one, and the port cannot tell the folders apart. Something already
+    // listening on the port there is a Flint of this user running somewhere
+    // — busy or not — or another program there by chance, which nobody can
+    // tell from the outside. The port being held is therefore the only
+    // signal left: it keeps this copy off every database, at the cost of a
+    // start when the holder is no Flint, never of a shared database.
     let listener = match TcpListener::bind(address) {
         Ok(listener) => listener,
 
         Err(err) => {
             log::warn!("Error binding to single instance port: {err}");
-            // The port may be held by a Flint with another data folder, or by
-            // another program by chance. The lock above is what keeps two
-            // copies off one database, so it alone decides here — unless
-            // there is no lock: then only a Flint answering the handshake
-            // on this folder's port keeps this copy off its database.
-            if lock.is_none() && check_got_handshake(address) {
+            if lock.is_none() && port_is_held(address) {
                 return None;
             }
-            return Some(InstanceClaim { _lock: lock });
+            // The lock above is what keeps two copies off one database, so
+            // it alone decides here when this copy holds it.
+            return Some(InstanceClaim { _lock: lock.take() });
         }
     };
 
@@ -178,29 +181,32 @@ fn lock_data_dir(data_dir: &Path) -> Result<File, TryLockError> {
     Ok(file)
 }
 
-/// Whether a Flint answers the handshake on `address_where`. Only asked
-/// when this copy holds no lock of its data folder, so it cannot tell the
-/// folders apart by the lock.
-fn check_got_handshake(address_where: SocketAddr) -> bool {
-    let mut stream = match TcpStream::connect_timeout(&address_where, CONNECT_TIMEOUT) {
-        Ok(stream) => stream,
-        Err(_) => return false,
-    };
-    if let Err(error) = stream.set_read_timeout(Some(RECEIVE_TIMEOUT)) {
-        log::warn!("Connected to single instance port but no read timeout: {error}");
-        return false;
+/// Whether something holds `address_where`, or the probe cannot prove
+/// that nothing does. Only asked when this copy holds no lock of its data
+/// folder: a Flint too busy to answer the handshake still holds the port,
+/// and this copy must not write beside it. A silent holder that is no
+/// Flint — another program there by chance — also holds it, which keeps
+/// this copy out; that costs a start, never a database. Nothing outside
+/// can tell the two apart: a busy Flint answers no handshake either.
+///
+/// Only a refused connection proves the port free. A probe that times out
+/// proves nothing — a live holder's backlog may merely be full for a
+/// moment — so it is retried a bounded number of times, and a port still
+/// undetermined after that counts as held: refusing a start costs a
+/// start, freeing the port beside a live holder would share a database.
+fn port_is_held(address_where: SocketAddr) -> bool {
+    for _ in 0..3 {
+        match TcpStream::connect_timeout(&address_where, CONNECT_TIMEOUT) {
+            Ok(_) => return true,
+            Err(error) if error.kind() == ErrorKind::ConnectionRefused => return false,
+            Err(error) => {
+                log::warn!(
+                    "Probing the single instance port at {address_where} did not decide: {error}"
+                );
+            }
+        }
     }
-    let mut buf = vec![0u8; instance_handshake().len()];
-    if let Err(err) = stream.read_exact(&mut buf) {
-        log::warn!("Connected to single instance port but failed to read: {err}");
-        return false;
-    }
-    if buf == instance_handshake().as_bytes() {
-        log::info!("Got instance handshake");
-        return true;
-    }
-    log::warn!("Got wrong instance handshake value");
-    false
+    true
 }
 
 #[cfg(test)]
@@ -228,14 +234,16 @@ mod tests {
         assert!(claim_instance(address, data_dir.path()).is_none());
     }
 
-    /// When the lock of the data folder itself could not be taken, the
-    /// handshake is the only thing left that can keep a second copy off the
-    /// database of the running one.
+    /// A data folder whose lock file cannot be created — a directory of
+    /// that name stands in its place — leaves nothing that keeps a second
+    /// copy off the database of the running one but the port it holds. A
+    /// Flint running there, busy or answering, holds the port, so the
+    /// second copy does not start. Nothing is held there, and the copy
+    /// starts on its own folder: the lock failure alone keeps it off
+    /// nothing.
     #[test]
-    fn a_second_flint_does_not_start_when_the_lock_failed_and_a_flint_answers() {
+    fn a_second_flint_does_not_start_when_the_lock_failed_and_a_flint_holds_the_port() {
         let data_dir = tempfile::tempdir().expect("a temporary directory can be made");
-        // A data folder whose lock file cannot be created: a directory of
-        // that name stands in its place.
         let lock_name = format!(
             "instance-{}.lock",
             release_channel::RELEASE_CHANNEL.dev_name()
@@ -243,20 +251,18 @@ mod tests {
         std::fs::create_dir(data_dir.path().join(lock_name))
             .expect("a directory can be made in place of the lock file");
 
-        let listener = TcpListener::bind(free_address()).expect("a port is free");
-        let address = listener.local_addr().expect("the listener has an address");
-        let answer = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("a copy asks");
-            stream
-                .write_all(instance_handshake().as_bytes())
-                .expect("the handshake can be answered");
-        });
-
+        let (_busy_flint, address) = silent_listener();
         assert!(
             claim_instance(address, data_dir.path()).is_none(),
-            "the running Flint answered, so this copy must not use its database"
+            "the running Flint holds the port, so this copy must not use its database"
         );
-        answer.join().expect("the answering thread ends");
+
+        let (listener, free) = silent_listener();
+        drop(listener);
+        assert!(
+            claim_instance(free, data_dir.path()).is_some(),
+            "nothing holds the port, so this copy starts on its own folder"
+        );
     }
 
     #[test]

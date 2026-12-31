@@ -26,7 +26,26 @@ pub(crate) fn deliver_to_running_instance(ipc_url: &str) -> bool {
     deliver_to(paths::data_dir(), ipc_url)
 }
 
-pub(crate) fn deliver_to(data_dir: &Path, ipc_url: &str) -> bool {
+/// The message for a connect error worth showing the user, or `None` when
+/// nobody is there: "nobody is there" is the ordinary case on a cold start
+/// — no socket file, or the file a crashed Flint left behind — and needs
+/// no message. Every other error is worth seeing, including a data folder
+/// whose path is too long for a Unix socket.
+fn cannot_reach_message(target: &Path, error: &io::Error) -> Option<String> {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    ) {
+        None
+    } else {
+        Some(format!(
+            "cannot reach a running Flint on {}: {error}",
+            target.display()
+        ))
+    }
+}
+
+fn deliver_to(data_dir: &Path, ipc_url: &str) -> bool {
     let socket = match answer_socket() {
         Ok(socket) => socket,
         Err(error) => {
@@ -36,13 +55,9 @@ pub(crate) fn deliver_to(data_dir: &Path, ipc_url: &str) -> bool {
     };
     let target = running_instance_socket(data_dir);
     if let Err(error) = socket.connect(&target) {
-        // No Flint listens there, or the folder cannot be named at all: the
-        // caller starts its own copy either way, but the user should see
-        // why the running one was not reached.
-        eprintln!(
-            "cannot reach a running Flint on {}: {error}",
-            target.display()
-        );
+        if let Some(message) = cannot_reach_message(&target, &error) {
+            eprintln!("{message}");
+        }
         return false;
     }
     if let Err(error) = socket.send(ipc_url.as_bytes()) {
@@ -170,11 +185,78 @@ mod tests {
 
         // Something bound to the socket that never reads or answers must
         // not keep the caller waiting: the call falls back to starting
-        // its own Flint.
+        // its own Flint. This goes through the production `deliver_to`,
+        // so it waits the full `ANSWER_TIMEOUT`; the proof that the real
+        // `cli` binary falls back after that wait is
+        // `cli_with_a_data_dir_does_not_wait_for_a_socket_that_never_answers`
+        // in `crates/cli/tests/launch_running_instance.rs`.
         let _silent = UnixDatagram::bind(running_instance_socket(&data_dir)).unwrap();
         assert!(
             !deliver_to(&data_dir, "zed-cli://nowhere"),
             "a socket that never answers cannot be trusted with the project"
+        );
+    }
+
+    /// A cold start is silent — no socket file, or the file a crashed
+    /// Flint left behind — while every other connect error reaches the
+    /// user, including a data folder whose path is too long for a Unix
+    /// socket. The decision is table-tested here; the long path goes
+    /// through a real connect, the ordinary cases through the errors
+    /// they produce, so a regression that prints the cold-start noise
+    /// again or swallows the too-long path fails this test.
+    #[test]
+    fn only_errors_other_than_nobody_there_are_reported_to_the_user() {
+        // The errors a cold start and a crashed Flint produce: silent.
+        for kind in [io::ErrorKind::NotFound, io::ErrorKind::ConnectionRefused] {
+            let error = io::Error::from(kind);
+            assert_eq!(
+                cannot_reach_message(Path::new("/data"), &error),
+                None,
+                "kind {kind:?} is the ordinary cold start and needs no message"
+            );
+        }
+
+        // Any other error is shown, naming the socket it could not reach.
+        for kind in [
+            io::ErrorKind::InvalidInput,
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::AddrInUse,
+        ] {
+            let error = io::Error::from(kind);
+            let message = cannot_reach_message(Path::new("/data/zed-dev.sock"), &error)
+                .expect("an error other than nobody-there reaches the user");
+            assert!(
+                message.starts_with("cannot reach a running Flint on /data/zed-dev.sock: "),
+                "the message names the socket: {message}"
+            );
+        }
+
+        // A data folder whose socket path is too long for a Unix socket:
+        // reaches nobody, falls back to starting its own copy, and the
+        // error is reported. Cyrillic letters take two bytes each and the
+        // emoji four, so the byte limit arrives early; each part stays
+        // short enough for the file system.
+        let directory = tempfile::tempdir().unwrap();
+        let mut long_data_dir = directory.path().to_path_buf();
+        for _ in 0..30 {
+            long_data_dir = long_data_dir.join("данные🙂");
+            std::fs::create_dir(&long_data_dir).unwrap();
+        }
+        let target = running_instance_socket(&long_data_dir);
+        let probe = UnixDatagram::unbound().unwrap();
+        let error = probe
+            .connect(&target)
+            .err()
+            .expect("a path too long for a Unix socket cannot be connected to");
+        let message = cannot_reach_message(&target, &error)
+            .expect("the too-long path is reported, not swallowed");
+        assert!(
+            message.contains("cannot reach a running Flint"),
+            "the user sees why the running Flint was not reached: {message}"
+        );
+        assert!(
+            !deliver_to(&long_data_dir, "zed-cli://nowhere"),
+            "a folder no socket can be bound in starts its own Flint"
         );
     }
 }
