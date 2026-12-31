@@ -161,7 +161,7 @@ pub fn to_pretty_json(
 }
 
 #[cfg(feature = "editing")]
-fn is_error_of_kind(cursor: &mut tree_sitter::TreeCursor<'_>, kind: &str) -> bool {
+pub(super) fn is_error_of_kind(cursor: &mut tree_sitter::TreeCursor<'_>, kind: &str) -> bool {
     if cursor.node().kind() != "ERROR" {
         return false;
     }

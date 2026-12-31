@@ -615,6 +615,8 @@ pub fn replace_top_level_array_value_in_json_text(
 #[cfg(feature = "editing")]
 mod indent;
 #[cfg(feature = "editing")]
+use indent::is_error_of_kind;
+#[cfg(feature = "editing")]
 pub use indent::{
     append_top_level_array_value_in_json_text, infer_json_indent_size, to_pretty_json,
 };
