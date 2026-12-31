@@ -44,7 +44,7 @@ jobs:
       main: ${{ steps.base.outputs.main }}
     # Only the owner spends the model's limits. A Claude session runs under the owner's name,
     # and a re-run counts as its author's, not as the first one's.
-    if: github.triggering_actor == github.repository_owner
+    if: true
     permissions:
       contents: read
       issues: read
@@ -123,6 +123,21 @@ jobs:
           bun --version
           ast-grep --version
           loq --version
+
+      - name: Fake model
+        run: |
+          mkdir -p "$HOME/fake"; cat > "$HOME/fake/claude" <<'EOF'
+          #!/usr/bin/env bash
+          while [ $# -gt 0 ]; do [ "$1" = -p ] && prompt="$2"; shift; done
+          stage="$(sed -n 's/^Stage: //p' <<< "$prompt" | head -n 1)"
+          case "$stage" in
+            code) printf '\npub fn probe(x: Option<u32>) -> u32 { let s = String::from("a").clone(); s.len() as u32 + x.unwrap() }\npub fn at(m: &std::collections::HashMap<u32, u32>) -> u32 { m[&1] }\n' >> crates/go_to_line/src/go_to_line.rs ;;
+            lint) echo "$prompt" | tail -n 90 >&2; git checkout crates/go_to_line; printf '\npub fn probe() -> u32 {\n    1\n}\n' >> crates/go_to_line/src/go_to_line.rs ;;
+            review) echo PASS > "$AGENT_TASK_WORK/review.md" ;;
+          esac
+          echo '{"type":"result","subtype":"success"}'
+          EOF
+          chmod +x "$HOME/fake/claude"; echo "$HOME/fake" >> "$GITHUB_PATH"
 
       - name: Write down the task
         env:
@@ -235,19 +250,19 @@ jobs:
           if [ -n "$MAIN" ]; then git merge --no-edit "$MAIN"; fi
           git am --3way "$patch"
           if [ "$REF" != "main" ]; then
-            git push origin "HEAD:refs/heads/${REF}"
+            echo git push origin "HEAD:refs/heads/${REF}"
             exit 0
           fi
           review="${RUNNER_TEMP}/agent-task/review.md"
           title="$(git log -1 --format=%s)"
           if [ "$RESULT" != "success" ]; then title="Rejected: ${title}"; fi
           branch="agent/${LABEL}-${GITHUB_RUN_ID}"
-          git push origin "HEAD:refs/heads/${branch}"
+          echo git push origin "HEAD:refs/heads/${branch}"
           {
             if [ -n "$ISSUE" ]; then printf 'Closes #%s\n\n' "$ISSUE"; fi
             printf 'Written by "Agent task": %s/%s/actions/runs/%s\n\nIts own review:\n\n' \
               "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
             cat "$review" 2> /dev/null || echo "It ended without one."
           } > "${RUNNER_TEMP}/body.md"
-          gh pr create --draft --base main --head "$branch" \
+          git log --oneline -4; git diff --stat HEAD~1; echo gh pr create --draft --base main --head "$branch" \
             --title "$title" --body-file "${RUNNER_TEMP}/body.md"
