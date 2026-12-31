@@ -229,8 +229,9 @@ class AgentTaskTest(unittest.TestCase):
         (tools / "cargo").write_text(WITNESS)
         (tools / "cargo").chmod(0o755)
         # Git starts hooks and filters, and the script starts git all the time.
-        (tools / "git").write_text(WITNESS + f'exec {shutil.which("git")} "$@"\n')
-        (tools / "git").chmod(0o755)
+        if "WITNESS_GIT" in settings:
+            (tools / "git").write_text(WITNESS + f'exec {shutil.which("git")} "$@"\n')
+            (tools / "git").chmod(0o755)
         if "CLIPPY_BUILD" in settings:
             (root / "clippy/target").mkdir(parents=True)
             settings["CLIPPY_BUILD"] = str(root / "clippy")
@@ -337,7 +338,7 @@ class AgentTaskTest(unittest.TestCase):
         for name, settings, started, builds in cases:
             with self.subTest(name):
                 task = "# Fix the code.\nIn crates/editor/editor.rs"
-                result, stages, _ = self.run_task(review="FAIL", task=task, FAKE_CRATE="editor", **settings)
+                result, stages, _ = self.run_task(review="FAIL", task=task, FAKE_CRATE="editor", WITNESS_GIT="yes", **settings)
                 self.assertEqual(stages, f"write {WHOLE} fix review".split(), result.stderr)
                 self.assertEqual(self.built, ["--no-run -p editor"] * builds)
                 self.assertEqual(self.started & started, started, "each of them ran")
