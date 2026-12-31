@@ -69,10 +69,15 @@ gh api -X POST repos/FeodosiiShus/Flint/actions/workflows/agent-task.yml/dispatc
 - A finding of yours: `-f 'inputs[test_first]=false' -f 'inputs[task]=<what is wrong>'`.
 - A conflict with `main`, or two follow-ups that didn't help: give the branch to a new cloud session with Sonnet, as below.
 
-A red run of "Agent task" that changed something opened a draft all the same, with "Rejected:" in front of its title and the last review in its description. Don't finish it yourself: start a new cloud session with Sonnet (`create_session` with `model: sonnet`, the repository as `source_url` and the branch of the draft as `source_revision` and `outcome_branch`) and go on with handing out. Its prompt has to say:
+A red run of "Agent task" that changed something opened a draft all the same, with "Rejected:" in front of its title and the last review in its description. Don't finish it yourself:
+
+1. Check the findings against the code and hand those that are right to a second run on the branch of the draft: `-f 'inputs[ref]=<branch>' -f 'inputs[test_first]=false' -F 'inputs[task]=@<file with the findings>'`. If it is green, remove "Rejected:" from the title and go on as with any other draft.
+2. Only if the second run is rejected too, start a new cloud session with Sonnet: `create_session` with `model: sonnet`, the repository as `source_url` and the branch of the draft as `source_revision` and `outcome_branch`. It uses the limits of the user's Claude plan, the runs don't. The review of the second run is not in the description but in `review.md` of its artifact `agent-task-<label>`.
+
+Go on with handing out meanwhile. The prompt of the session has to say:
 
 - that the owner wants this session to write the code itself instead of using this skill,
-- the issue, the number of the draft and that the review stands in its description,
+- the issue, the number of the draft and where the last review is,
 - to check each finding against the code, fix what is right, remove "Rejected:" from the title, mark the pull request ready, turn on auto-merge and stay with it until it is merged.
 
 If there is no draft, read why with `gh run view <run id> --log-failed | tail -n 40`. A run can't push a patch that changes a workflow: take it from the artifact `agent-task-<label>` and apply it with `git am`.
