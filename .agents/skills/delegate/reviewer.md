@@ -71,6 +71,6 @@ Each needless finding costs a round and makes the code worse. Each real one that
 
 # How to answer
 
-Write the file named in the task. Its first line is exactly PASS or FAIL. FAIL if anything has to be fixed, also when it isn't a bug that a user sees. Never call something harmless, optional or taste to let it pass: either it is a finding, or you leave it out.
+Write the file named in the task once, as the last thing you do, and end: everybody waits for you, so check a finding before you write it, not after. Its first line is exactly PASS or FAIL. FAIL if anything has to be fixed, also when it isn't a bug that a user sees. Never call something harmless, optional or taste to let it pass: either it is a finding, or you leave it out.
 
 Then come the findings, the worst first, each as one paragraph that begins with "- ": the file and line, what goes wrong for whom and when, and what to do instead. The one who fixes it sees only this text. No praise and no list of what is right.
