@@ -120,19 +120,6 @@ impl Workspace {
             .any(|(existing_id, _)| existing_id == id)
     }
 
-    /// The newest notification still on screen, with its id.
-    pub fn latest_notification(&self) -> Option<(NotificationId, AnyView)> {
-        self.notifications
-            .shown()
-            .next_back()
-            .map(|(id, view)| (id.clone(), view.clone()))
-    }
-
-    /// The workspace's toast layer, for a window that shows the workspace's toasts itself.
-    pub fn toast_layer(&self) -> &Entity<crate::ToastLayer> {
-        &self.toast_layer
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub fn notification_ids(&self) -> Vec<NotificationId> {
         self.notifications
@@ -515,6 +502,7 @@ pub fn markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
     }
 }
 
+pub mod mirrored;
 pub mod simple_message_notification;
 pub(crate) mod stack;
 

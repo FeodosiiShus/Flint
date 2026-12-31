@@ -6,6 +6,7 @@
 )]
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     AnyView, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Global,
@@ -128,15 +129,30 @@ pub fn open_file_history(
 /// [`open_commit_dialog_with_panel`] is a no-op. The caller decides which repository a
 /// session's changes go to, and passes the layer of its own window to show the dialog in.
 /// `agent_working` adds the line that the agent may still change files.
-type CommitDialogOpener =
-    dyn Fn(PathBuf, bool, Entity<Repository>, Entity<ModalLayer>, &mut Window, &mut App);
+pub type DetachedPanelAlive = Arc<dyn Fn(&App) -> bool + Send + Sync>;
+
+type CommitDialogOpener = dyn Fn(
+    PathBuf,
+    bool,
+    Entity<Repository>,
+    Entity<ModalLayer>,
+    &mut Window,
+    &mut App,
+) -> Option<(Entity<Workspace>, DetachedPanelAlive)>;
 
 struct CommitDialogOpenerGlobal(Rc<CommitDialogOpener>);
 
 impl Global for CommitDialogOpenerGlobal {}
 
 pub fn set_commit_dialog_opener(
-    opener: impl Fn(PathBuf, bool, Entity<Repository>, Entity<ModalLayer>, &mut Window, &mut App)
+    opener: impl Fn(
+        PathBuf,
+        bool,
+        Entity<Repository>,
+        Entity<ModalLayer>,
+        &mut Window,
+        &mut App,
+    ) -> Option<(Entity<Workspace>, DetachedPanelAlive)>
     + 'static,
     cx: &mut App,
 ) {
@@ -150,7 +166,10 @@ pub fn has_commit_dialog_opener(cx: &App) -> bool {
 }
 
 /// Opens the commit dialog for `repository` in `modal_layer`, if an opener was installed
-/// via [`set_commit_dialog_opener`]. Returns whether one was.
+/// via [`set_commit_dialog_opener`]. Returns the editor workspace the dialog works for,
+/// whose notes the caller shows in its own window, and a check whether the dialog's
+/// detached panel is still held while its commit or push runs; `None` when no opener
+/// was installed.
 pub fn open_commit_dialog_with_panel(
     folder: PathBuf,
     agent_working: bool,
@@ -158,15 +177,11 @@ pub fn open_commit_dialog_with_panel(
     modal_layer: Entity<ModalLayer>,
     window: &mut Window,
     cx: &mut App,
-) -> bool {
-    let Some(opener) = cx
+) -> Option<(Entity<Workspace>, DetachedPanelAlive)> {
+    let opener = cx
         .try_global::<CommitDialogOpenerGlobal>()
-        .map(|opener| opener.0.clone())
-    else {
-        return false;
-    };
-    opener(folder, agent_working, repository, modal_layer, window, cx);
-    true
+        .map(|opener| opener.0.clone())?;
+    opener(folder, agent_working, repository, modal_layer, window, cx)
 }
 
 /// IntelliJ leaves branch names up to this many characters over the limit untouched.

@@ -1,26 +1,29 @@
-//! The commit dialog over the Agents window: the editor's own dialog and Git panel, hosted
-//! on layers of this window so committing never switches to the editor.
+//! The commit dialog over the Agents window: the editor's own dialog, on a panel of
+//! its own, hosted on layers of this window so committing never switches to the editor.
 //!
-//! The panel that owns the dialog lives in an editor workspace, so the dialog is built
-//! there and shown here. A session's folder is often outside that workspace's project (a
-//! linked worktree, say); the panel then works in a repository created for that folder
-//! until the dialog closes. The editor's git notes (a rejected push, a failed hook) are
-//! notifications and toasts of that workspace; while the dialog is open their newest is
+//! The panel is made by the crate that owns the dialog, for the one repository it
+//! commits in, and never touches a panel of the editor. A session's folder is often
+//! outside an editor's project (a linked worktree, say); the panel still works in that
+//! folder's repository. The editor's git notes (a rejected push, a failed hook) are
+//! notifications and toasts of the workspace the panel borrowed; while the dialog is
+//! open, and while its commit or push still runs after it closed, their newest is
 //! mirrored here, so it appears over the Agents window too.
+//! Closing the note here closes it there, and a note that stood before the dialog
+//! opened is not shown here.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
+use git_ui_core::notifications::StatusToast;
 use gpui::{
     AnyElement, App, AppContext as _, AsyncWindowContext, Context, Entity, Subscription, Window,
     div, px,
 };
-use notifications::status_toast::StatusToast;
 use project::git_store::Repository;
 use ui::prelude::*;
 use workspace::notifications::DetachAndPromptErr as _;
-use workspace::{AppState, ModalLayer, ToastLayer, Workspace};
+use workspace::{ModalLayer, ToastLayer, Workspace};
 
 use crate::{AgentsWindow, agents_window_handle, worktree};
 
@@ -41,6 +44,9 @@ struct MirroredWorkspace {
     seen_notification: Option<workspace::notifications::NotificationId>,
     /// The newest notification of the workspace, drawn over this window while it stands.
     shown_notification: Option<gpui::AnyView>,
+    /// Keeps mirroring while the detached panel's commit or push still runs,
+    /// after the dialog itself has closed.
+    panel_alive: Option<git_ui_core::DetachedPanelAlive>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -59,6 +65,18 @@ impl CommitLayers {
 
     pub(crate) fn toast_layer(&self) -> Entity<ToastLayer> {
         self.toast_layer.clone()
+    }
+
+    /// Whether to keep mirroring: the dialog is open, or its detached panel's
+    /// commit or push still runs.
+    pub(crate) fn should_keep_mirroring(&self, cx: &App) -> bool {
+        if self.modal_layer.read(cx).has_active_modal() {
+            return true;
+        }
+        self.mirrored
+            .as_ref()
+            .and_then(|mirrored| mirrored.panel_alive.as_ref())
+            .is_some_and(|alive| alive(cx))
     }
 
     /// The modal layer and the toast layer over the whole window, the toast at its corner.
@@ -95,33 +113,42 @@ impl CommitLayers {
     }
 
     /// Mirrors the notes of `workspace`: whatever it shows next appears here as well,
-    /// until [`Self::stop_mirroring`]. The subscriptions live on the Agents window, which
-    /// owns these layers.
+    /// until [`Self::stop_mirroring`]. What already stood there is not shown here.
+    /// The subscriptions live on the Agents window, which owns these layers.
     pub(crate) fn mirror_workspace(
         &mut self,
         workspace: Entity<Workspace>,
+        panel_alive: git_ui_core::DetachedPanelAlive,
         cx: &mut Context<AgentsWindow>,
     ) {
         self.stop_mirroring();
-        let toast_layer = workspace.read(cx).toast_layer().clone();
+        let toast_layer =
+            workspace::notifications::mirrored::toast_layer(workspace.read(cx)).clone();
         let toast_subscription = cx.observe(&toast_layer, |agents, _, cx| {
             agents.mirror_latest_toast(cx);
         });
         let workspace_subscription = cx.observe(&workspace, |agents, _, cx| {
             agents.mirror_latest_notification(cx);
+            agents.stop_mirroring_when_done(cx);
         });
-        let (seen_notification, shown_notification) = workspace
-            .read(cx)
-            .latest_notification()
-            .map(|(id, view)| (Some(id), Some(view)))
-            .unwrap_or((None, None));
+        let modal_subscription = cx.observe(&self.modal_layer.clone(), |agents, _, cx| {
+            agents.stop_mirroring_when_done(cx);
+        });
+        let seen_notification =
+            workspace::notifications::mirrored::latest_notification(workspace.read(cx))
+                .map(|(id, _)| id);
         self.mirrored = Some(MirroredWorkspace {
-            seen_toast: workspace.read(cx).toast_layer().read(cx).active_toast(),
+            seen_toast: toast_layer.read(cx).active_toast(),
             seen_notification,
-            shown_notification,
+            shown_notification: None,
+            panel_alive: Some(panel_alive),
             workspace,
             toast_layer,
-            _subscriptions: vec![toast_subscription, workspace_subscription],
+            _subscriptions: vec![
+                toast_subscription,
+                workspace_subscription,
+                modal_subscription,
+            ],
         });
     }
 
@@ -151,7 +178,8 @@ impl CommitLayers {
         let Some(mirrored) = self.mirrored.as_mut() else {
             return;
         };
-        let latest = mirrored.workspace.read(cx).latest_notification();
+        let latest =
+            workspace::notifications::mirrored::latest_notification(mirrored.workspace.read(cx));
         let Some((id, view)) = latest else {
             mirrored.seen_notification = None;
             mirrored.shown_notification = None;
@@ -162,7 +190,8 @@ impl CommitLayers {
         }
         mirrored.seen_notification = Some(id);
         // The view itself stands in the editor too; drawing it here as well is what puts
-        // the editor's note over this window.
+        // the editor's note over this window. Its own close button emits the same
+        // dismiss in either window, so both copies go.
         mirrored.shown_notification = Some(view);
     }
 }
@@ -181,12 +210,28 @@ impl AgentsWindow {
         }
         cx.notify();
     }
+
+    fn stop_mirroring_when_done(&mut self, cx: &mut Context<Self>) {
+        let keep = self
+            .commit_layers
+            .as_ref()
+            .is_some_and(|layers| layers.should_keep_mirroring(cx));
+        if keep {
+            return;
+        }
+        if let Some(layers) = self.commit_layers.as_mut() {
+            if layers.mirrored.is_none() {
+                return;
+            }
+            layers.stop_mirroring();
+        }
+        cx.notify();
+    }
 }
 
 /// Opens the commit dialog for `session_folder` over the Agents window. `agent_working`
 /// adds the line that the agent may still change files. Returns whether a dialog could be
-/// opened: an opener has to be installed by `git_ui`, and an editor workspace with a Git
-/// panel has to exist for it to work in.
+/// opened: an opener has to be installed by the crate that owns the dialog.
 pub(crate) fn open_commit_dialog(
     session_folder: PathBuf,
     agent_working: bool,
@@ -194,48 +239,45 @@ pub(crate) fn open_commit_dialog(
     cx: &mut App,
 ) -> bool {
     if !git_ui_core::has_commit_dialog_opener(cx) {
-        log::warn!("commit dialog: no opener installed");
+        prompt_could_not_open(window, cx, "Committing is not available here.");
         return false;
     }
-    let Some(agents_window) = agents_window_handle(cx) else {
-        log::warn!("commit dialog: no agents window global");
-        return false;
-    };
-    let Ok(Some(layers)) = agents_window.read_with(cx, |agents, _| {
-        agents.commit_layers.as_ref().map(|layers| {
-            (
-                layers.modal_layer(),
-                layers.toast_layer(),
-                agents.app_state.clone(),
-                agents.services.git_binary.clone(),
-            )
-        })
-    }) else {
-        log::warn!("commit dialog: no commit layers");
-        return false;
-    };
-    let Some(workspace) = git_panel_workspace(cx) else {
-        log::warn!("commit dialog: no editor workspace with a Git panel");
-        return false;
-    };
-    let (modal_layer, _toast_layer, app_state, git_binary) = layers;
-    let folder_for_dialog = session_folder.clone();
-    let message = format!(
-        "Could not open the commit dialog for {}",
-        session_folder.display()
-    );
-    window
-        .spawn(cx, async move |cx| -> Result<()> {
+    // The click runs with this window on the stack, so the Agents window itself
+    // cannot be read here; defer the read to the next frame.
+    let window_handle = window.window_handle();
+    window.defer(cx, move |window, cx| {
+        let Some(agents_window) = window
+            .root::<AgentsWindow>()
+            .flatten()
+            .or_else(|| agents_window_handle(cx).and_then(|handle| handle.entity(cx).ok()))
+        else {
+            prompt_could_not_open(window, cx, "The Agents window went away.");
+            return;
+        };
+        let Some(layers) = agents_window.read_with(cx, |agents, _| {
+            agents.commit_layers.as_ref().map(|layers| {
+                (
+                    layers.modal_layer(),
+                    layers.toast_layer(),
+                    agents.app_state.clone(),
+                    agents.services.git_binary.clone(),
+                )
+            })
+        }) else {
+            prompt_could_not_open(window, cx, "The commit dialog layers are not ready.");
+            return;
+        };
+        let (modal_layer, _toast_layer, app_state, git_binary) = layers;
+        let folder_for_dialog = session_folder.clone();
+        let message = format!(
+            "Could not open the commit dialog for {}",
+            session_folder.display()
+        );
+        let spawned = window.spawn(cx, async move |cx| -> Result<()> {
             let repository =
                 repository_for_folder(app_state.fs.clone(), session_folder, git_binary, cx).await?;
-            log::warn!("commit dialog: repository opened");
             cx.update(|window, cx| {
-                agents_window.update(cx, |agents, _, cx| {
-                    if let Some(layers) = agents.commit_layers.as_mut() {
-                        layers.mirror_workspace(workspace.clone(), cx);
-                    }
-                });
-                git_ui_core::open_commit_dialog_with_panel(
+                let workspace = git_ui_core::open_commit_dialog_with_panel(
                     folder_for_dialog,
                     agent_working,
                     repository,
@@ -243,45 +285,40 @@ pub(crate) fn open_commit_dialog(
                     window,
                     cx,
                 );
-            });
+                if let Some((workspace, panel_alive)) = workspace {
+                    agents_window.update(cx, |agents, cx| {
+                        if let Some(layers) = agents.commit_layers.as_mut() {
+                            layers.mirror_workspace(workspace, panel_alive, cx);
+                        }
+                    });
+                } else {
+                    agents_window.update(cx, |agents, _cx| {
+                        if let Some(layers) = agents.commit_layers.as_mut() {
+                            layers.stop_mirroring();
+                        }
+                    });
+                }
+            })?;
             anyhow::Ok(())
-        })
-        .detach_and_prompt_err(&message, window, cx, |_, _, _| None);
+        });
+        spawned.detach_and_prompt_err(&message, window, cx, |_, _, _| None);
+        let _ = window_handle;
+    });
     true
 }
-
-fn git_panel_workspace(cx: &App) -> Option<Entity<Workspace>> {
-    let app_state = AppState::try_global(cx)?;
-    let from_store = app_state
-        .workspace_store
-        .read(cx)
-        .workspaces_with_windows()
-        .filter_map(|(_, workspace)| workspace.upgrade())
-        .find(|workspace| {
-            workspace
-                .read(cx)
-                .panel::<git_ui::git_panel::GitPanel>(cx)
-                .is_some()
-        });
-    if from_store.is_some() {
-        return from_store;
-    }
-    // A workspace made outside the global store (a test's editor window) is still an
-    // editor window: find it among the windows on screen.
-    cx.windows()
-        .into_iter()
-        .filter_map(|handle| handle.downcast::<workspace::MultiWorkspace>())
-        .find_map(|handle| {
-            handle
-                .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
-                .ok()
-        })
-        .filter(|workspace| {
-            workspace
-                .read(cx)
-                .panel::<git_ui::git_panel::GitPanel>(cx)
-                .is_some()
-        })
+fn prompt_could_not_open(window: &mut Window, cx: &mut App, detail: &str) {
+    let detail = detail.to_owned();
+    let answer = window.prompt(
+        gpui::PromptLevel::Critical,
+        "Could not open the commit dialog",
+        Some(&detail),
+        &["OK"],
+        cx,
+    );
+    cx.spawn(async move |_| {
+        answer.await.ok();
+    })
+    .detach();
 }
 
 async fn repository_for_folder(

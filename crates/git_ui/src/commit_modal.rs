@@ -68,7 +68,7 @@ impl EventEmitter<DismissEvent> for CommitModal {}
 impl ModalView for CommitModal {
     fn on_before_dismiss(
         &mut self,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) -> workspace::DismissDecision {
         // A running commit still has to answer the batch, or the batch would drop the rest.
@@ -76,10 +76,14 @@ impl ModalView for CommitModal {
             drop(self.completion.take());
         }
         self.dismissed = true;
-        if self.commit_folder.is_some() {
+        // A detached panel of another window's dialog is forgotten once nothing it
+        // started still runs; while it runs, the holder in `commit_dialog` keeps it.
+        if !self.working {
             let git_panel = self.git_panel.clone();
-            git_panel.update(cx, |git_panel, cx| {
-                git_panel.clear_detached_repository(window, cx)
+            git_panel.update(cx, |panel, cx| {
+                if panel.is_detached_idle() {
+                    crate::commit_dialog::forget_self_idle(panel, &cx.entity(), cx);
+                }
             });
         }
         workspace::DismissDecision::Dismiss(true)
@@ -149,6 +153,12 @@ impl CommitModal {
             let error_output = result.as_ref().err().map(|error| format!("{error:#}"));
             this.update(cx, |this, cx| {
                 this.working = false;
+                let git_panel = this.git_panel.clone();
+                git_panel.update(cx, |panel, cx| {
+                    if panel.is_detached_idle() {
+                        crate::commit_dialog::forget_self_idle(panel, &cx.entity(), cx);
+                    }
+                });
                 match error_message {
                     None => {
                         this.answer_completion(Ok(()));
@@ -240,9 +250,8 @@ impl CommitModal {
     }
 
     /// Opens the commit dialog for `git_panel` in `modal_layer`, naming `folder` and, when
-    /// `agent_working`, saying that the agent may still change files. For a window without
-    /// a workspace of its own: the panel then works in the repository the caller adopted
-    /// for it, and closing the dialog hands it back.
+    /// `agent_working`, saying that the agent may still change files. The caller keeps
+    /// `git_panel` alive for as long as the dialog and anything it started run.
     pub fn open_in_layer(
         git_panel: Entity<GitPanel>,
         folder: std::path::PathBuf,

@@ -25,10 +25,12 @@ impl Inspector {
             ChangesState::Reading => Some("Git is still reading the changes"),
             ChangesState::Read if self.changes.is_empty() => Some("No changes to commit"),
             ChangesState::Read => {
-                if git_ui_core::has_commit_dialog_opener(cx) {
-                    None
-                } else {
+                if !git_ui_core::has_commit_dialog_opener(cx) {
                     Some("Committing is not available here")
+                } else if workspace::last_used_workspace(cx).is_none() {
+                    Some("Open the editor first to commit from here")
+                } else {
+                    None
                 }
             }
         }

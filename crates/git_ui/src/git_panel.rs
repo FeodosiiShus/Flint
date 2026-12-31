@@ -16,6 +16,10 @@ use crate::git_panel_settings::GitPanelSettings;
 use crate::git_tool_window::GitToolWindow;
 use crate::merge_tool::{self, conflict_resolution::ConflictContext};
 mod commit_buffer;
+mod detached_idle;
+mod register_actions;
+mod status_entries;
+pub use register_actions::register;
 pub(crate) mod commit_editor;
 
 use crate::remote_output::{self, RemoteAction, SuccessMessage};
@@ -66,7 +70,7 @@ use ui_input::InputField;
 use util::{ResultExt, TryFutureExt, maybe};
 use workspace::SERIALIZATION_THROTTLE_TIME;
 use workspace::{
-    ModalLayer, ModalView, Workspace,
+    ModalView, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
     notifications::NotificationId,
 };
@@ -250,32 +254,6 @@ pub(crate) fn show_log_for_revisions(
         .log_err();
 }
 
-pub fn register(workspace: &mut Workspace) {
-    workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
-        workspace.toggle_panel_focus::<GitPanel>(window, cx);
-    });
-    workspace.register_action(|workspace, _: &Toggle, window, cx| {
-        if !workspace.toggle_panel_focus::<GitPanel>(window, cx) {
-            workspace.close_panel::<GitPanel>(window, cx);
-        }
-    });
-    workspace.register_action(|workspace, _: &ExpandCommitEditor, window, cx| {
-        CommitModal::toggle(workspace, None, window, cx)
-    });
-    workspace.register_action(|workspace, _: &git::Init, window, cx| {
-        if let Some(panel) = workspace.panel::<GitPanel>(cx) {
-            panel.update(cx, |panel, cx| panel.git_init(window, cx));
-        }
-    });
-    workspace.register_action(|workspace, _: &ShowGitJobQueue, window, cx| {
-        if let Some(panel) = workspace.panel::<GitPanel>(cx) {
-            panel.update(cx, |panel, cx| {
-                panel.show_git_job_queue(window, cx);
-            });
-        }
-    });
-}
-
 #[derive(Debug, Clone)]
 pub enum Event {
     Focus,
@@ -336,10 +314,10 @@ pub struct GitPanel {
     /// repository, so that text typed for one can't reach another.
     loading_commit_buffers: HashMap<EntityId, Entity<Buffer>>,
     pub(crate) pending_commit_modal: Option<(Entity<Repository>, ForceMode)>,
-    /// A repository outside the project, committed to from another window. While it is set
-    /// the panel works in it instead of the project's active repository, so that a window
-    /// without the repository in its project can still commit there.
+    /// Set only on the panel a commit dialog of another window owns: the one repository
+    /// it works in, instead of the project's active one, for its whole life.
     pub(crate) detached_repository: Option<Entity<Repository>>,
+    pub(crate) detached_work_pending: bool,
     pub(crate) workspace: WeakEntity<Workspace>,
     commit_template: Option<GitCommitTemplate>,
     /// The hidden Git Commit Message language, whose # lines are message text, not comments.
@@ -387,8 +365,8 @@ impl GitPanel {
     }
 
     /// A panel that works in `detached` instead of the project's repositories, for a
-    /// commit opened from a window without the repository in its project. It is adopted
-    /// before the first update, so the project's repository is never shown.
+    /// commit opened from a window without the repository in its project. It is never
+    /// added to a dock, so the project's repository is never shown through it.
     pub fn new_detached(
         workspace: &mut Workspace,
         detached: Entity<Repository>,
@@ -537,6 +515,7 @@ impl GitPanel {
                 loading_commit_buffers: HashMap::default(),
                 pending_commit_modal: None,
                 detached_repository: detached,
+                detached_work_pending: false,
                 workspace: workspace_handle,
                 commit_template: None,
                 git_commit_message_language: None,
@@ -548,54 +527,6 @@ impl GitPanel {
             this.schedule_update(window, cx);
             this
         })
-    }
-
-    fn serialization_key(workspace: &Workspace) -> Option<String> {
-        workspace
-            .database_id()
-            .map(|id| i64::from(id).to_string())
-            .or(workspace.session_id())
-            .map(|id| format!("{}-{:?}", GIT_PANEL_KEY, id))
-    }
-
-    fn serialize(&mut self, cx: &mut Context<Self>) {
-        let signoff_enabled = self.signoff_enabled;
-        let commit_messages = self.serialized_commit_messages(cx);
-        let kvp = KeyValueStore::global(cx);
-
-        self.pending_serialization = cx.spawn(async move |git_panel, cx| {
-            cx.background_executor()
-                .timer(SERIALIZATION_THROTTLE_TIME)
-                .await;
-            let Some(serialization_key) = git_panel
-                .update(cx, |git_panel, cx| {
-                    git_panel
-                        .workspace
-                        .read_with(cx, |workspace, _| Self::serialization_key(workspace))
-                        .ok()
-                        .flatten()
-                })
-                .ok()
-                .flatten()
-            else {
-                return;
-            };
-            cx.background_spawn(
-                async move {
-                    kvp.write_kvp(
-                        serialization_key,
-                        serde_json::to_string(&SerializedGitPanel {
-                            signoff_enabled,
-                            commit_messages,
-                        })?,
-                    )
-                    .await?;
-                    anyhow::Ok(())
-                }
-                .log_err(),
-            )
-            .await;
-        });
     }
 
     fn close_panel(&mut self, _: &Close, _window: &mut Window, cx: &mut Context<Self>) {
@@ -658,78 +589,6 @@ impl GitPanel {
         // The `ActiveRepositoryChanged` event emitted above reopens the commit buffer, which then
         // opens the modal. Reopening it here as well could create two buffers for one repository.
         self.pending_commit_modal = Some((repository, force_mode));
-    }
-
-    /// Works in a repository outside the project, for a commit opened from another window.
-    /// The panel stays on it until [`Self::clear_detached_repository`], so editor commits in
-    /// the project are not offered while it is set.
-    pub(crate) fn adopt_detached_repository(
-        &mut self,
-        repository: Entity<Repository>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.detached_repository = Some(repository);
-        self.pending_commit_modal = None;
-        self.schedule_update(window, cx);
-    }
-
-    pub(crate) fn clear_detached_repository(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.detached_repository.take().is_some() {
-            self.pending_commit_modal = None;
-            self.schedule_update(window, cx);
-        }
-    }
-
-    pub(crate) fn is_detached_repository(&self, repository: &Entity<Repository>) -> bool {
-        self.detached_repository.as_ref() == Some(repository)
-    }
-
-    /// Opens the commit dialog for a repository outside the project, in the modal layer of
-    /// the window that asked. The panel adopts the repository until the dialog closes, and
-    /// a repository that is not scanned yet is waited for here, so the dialog never names
-    /// the project's repository by mistake.
-    pub(crate) fn open_detached_commit(
-        &mut self,
-        repository: Entity<Repository>,
-        folder: std::path::PathBuf,
-        agent_working: bool,
-        modal_layer: Entity<ModalLayer>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.adopt_detached_repository(repository.clone(), window, cx);
-        eprintln!("DEBUG open_detached_commit: adopted");
-        let barrier = repository.update(cx, |repository, _cx| repository.barrier());
-        cx.spawn_in(window, async move |this, cx| {
-            eprintln!("DEBUG open_detached_commit: spawned");
-            let _ = barrier.await;
-            eprintln!("DEBUG open_detached_commit: barrier done");
-            this.update_in(cx, |this, window, cx| {
-                if !this.is_detached_repository(&repository) {
-                    return;
-                }
-                this.update_status_entries(cx);
-                if this.active_repository.as_ref() != Some(&repository) {
-                    return;
-                }
-                crate::commit_modal::CommitModal::open_in_layer(
-                    cx.entity(),
-                    folder,
-                    agent_working,
-                    &modal_layer,
-                    window,
-                    cx,
-                );
-            })
-            .ok();
-            anyhow::Ok(())
-        })
-        .detach();
     }
 
     fn open_commit_modal(&self, force_mode: ForceMode, window: &Window, cx: &mut Context<Self>) {
@@ -1013,27 +872,71 @@ impl GitPanel {
         let options = self.commit_options();
         let Some(completion) = self.commit_changes_with_completion(options, false, window, cx)
         else {
+            if self.detached_repository.is_some() {
+                crate::commit_dialog::forget_self_idle(self, &cx.entity(), cx);
+            }
             return;
         };
+        if self.detached_repository.is_some() {
+            self.detached_work_pending = true;
+            crate::commit_dialog::remember(&cx.entity(), cx);
+        }
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(())) = completion.await {
-                this.update_in(cx, |this, window, cx| {
+                let pushed = this.update_in(cx, |this, window, cx| {
                     if repository.read(cx).branch.is_some() {
-                        this.push_repository(repository, false, false, window, cx);
+                        this.push_repository(repository.clone(), false, false, window, cx)
                     } else {
-                        BranchContext::new(this.workspace.clone(), repository).notify(
+                        BranchContext::new(this.workspace.clone(), repository.clone()).notify(
                             BranchNotice::warning("There is no checked-out branch to push.")
                                 .title("Cannot Push"),
                             cx,
                         );
+                        false
                     }
-                })?;
+                });
+                match pushed {
+                    Ok(true) => {
+                        // The push itself forgets the panel when it finishes.
+                        return anyhow::Ok(());
+                    }
+                    Ok(false) => {
+                        // The push never started; nothing else will forget it.
+                        if let Err(error) = this.update(cx, |this, cx| {
+                            this.detached_work_pending = false;
+                            if this.detached_repository.is_some() {
+                                crate::commit_dialog::forget_self_idle(this, &cx.entity(), cx);
+                            }
+                        }) {
+                            log::error!("could not forget a detached panel after its push did not start: {error:#}");
+                        }
+                    }
+                    Err(error) => {
+                        log::error!("could not start the push of a detached panel: {error:#}");
+                        if let Err(error) = this.update(cx, |this, cx| {
+                            this.detached_work_pending = false;
+                            if this.detached_repository.is_some() && this.is_detached_idle() {
+                                crate::commit_dialog::forget_self_idle(this, &cx.entity(), cx);
+                            }
+                        }) {
+                            log::error!("could not forget a detached panel after its push could not start: {error:#}");
+                        }
+                    }
+                }
+            } else {
+                if let Err(error) = this.update(cx, |this, cx| {
+                    this.detached_work_pending = false;
+                    if this.detached_repository.is_some() {
+                        crate::commit_dialog::forget_self_idle(this, &cx.entity(), cx);
+                    }
+                }) {
+                    log::error!("could not forget a detached panel after its commit failed: {error:#}");
+                }
             }
             anyhow::Ok(())
         })
         .detach_and_log_err(cx);
     }
-
     /// Enters the amend state on first invocation, loading the last commit
     /// message for editing. On second invocation, performs the amend commit
     /// by delegating to [`Self::commit`]. Returns `true` if a commit was
@@ -1767,8 +1670,11 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(repository) = self.active_repository.clone() {
-            self.push_repository(repository, force_push, select_remote, window, cx);
+        if let Some(repository) = self.active_repository.clone()
+            && !self.push_repository(repository, force_push, select_remote, window, cx)
+            && self.detached_repository.is_some()
+        {
+            crate::commit_dialog::forget_self_idle(self, &cx.entity(), cx);
         }
     }
 
@@ -1779,15 +1685,15 @@ impl GitPanel {
         select_remote: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if !self.can_push_and_pull(cx) {
-            return;
+            return false;
         }
         let Some(branch) = repo.read(cx).branch.clone() else {
-            return;
+            return false;
         };
         if !self.start_remote_operation(RemoteOperationKind::Push, cx) {
-            return;
+            return false;
         }
 
         let options = if force_push {
@@ -1850,8 +1756,8 @@ impl GitPanel {
             anyhow::Ok(())
         })
         .detach_and_log_err(cx);
+        true
     }
-
     pub(crate) fn show_console(
         workspace: &mut Workspace,
         window: &mut Window,
@@ -1969,6 +1875,10 @@ impl GitPanel {
 
     fn clear_remote_operation(&mut self, cx: &mut Context<Self>) {
         self.pending_remote_operation.take();
+        self.detached_work_pending = false;
+        if self.detached_repository.is_some() {
+            crate::commit_dialog::forget_self_idle(self, &cx.entity(), cx);
+        }
         cx.notify();
     }
 
@@ -2243,95 +2153,6 @@ impl GitPanel {
         });
     }
 
-    fn update_status_entries(&mut self, cx: &mut Context<Self>) {
-        self.active_repository = self
-            .detached_repository
-            .clone()
-            .or_else(|| self.project.read(cx).active_repository(cx));
-        self.abandon_stale_amend(cx);
-        self.status_entries.clear();
-        self.single_staged_entry = None;
-        self.single_tracked_entry = None;
-        self.changes_count = 0;
-        self.conflicted_staged_count = 0;
-        self.new_staged_count = 0;
-        self.tracked_count = 0;
-        self.tracked_staged_count = 0;
-
-        let Some(repo) = self.active_repository.as_ref() else {
-            cx.notify();
-            return;
-        };
-        let repo = repo.read(cx);
-
-        let mut has_conflicts = false;
-        let mut staged_count = 0;
-        let mut last_staged_index = None;
-        let mut tracked_change_count = 0;
-        let mut last_tracked_index = None;
-        for status_entry in repo.cached_status() {
-            if let Some(pending) = repo.pending_ops_for_path(&status_entry.repo_path)
-                && pending
-                    .ops
-                    .iter()
-                    .any(|op| op.git_status == pending_op::GitStatus::Reverted && op.finished())
-            {
-                continue;
-            }
-            self.changes_count += 1;
-
-            let is_conflict = repo.had_conflict_on_last_merge_head_change(&status_entry.repo_path);
-            let staging = status_entry.status.staging();
-            has_conflicts |= is_conflict;
-            if !is_conflict && !status_entry.status.is_created() {
-                tracked_change_count += 1;
-                last_tracked_index = Some(self.status_entries.len());
-            }
-            if staging.has_staged() {
-                staged_count += 1;
-                last_staged_index = Some(self.status_entries.len());
-            }
-            self.status_entries.push(GitStatusEntry {
-                repo_path: status_entry.repo_path,
-                status: status_entry.status,
-                staging,
-            });
-        }
-
-        if !has_conflicts {
-            if staged_count == 1
-                && let Some(entry) =
-                    last_staged_index.and_then(|index| self.status_entries.get(index))
-            {
-                if repo
-                    .pending_ops_for_path(&entry.repo_path)
-                    .is_none_or(|ops| ops.staged())
-                {
-                    self.single_staged_entry = Some(entry.clone());
-                }
-            } else if repo.pending_ops_summary().item_summary.staging_count == 1
-                && let Some(ops) = repo.pending_ops().find(|ops| ops.staging())
-            {
-                self.single_staged_entry =
-                    repo.status_for_path(&ops.repo_path)
-                        .map(|status| GitStatusEntry {
-                            repo_path: ops.repo_path.clone(),
-                            status: status.status,
-                            staging: StageStatus::Staged,
-                        });
-            }
-        }
-
-        if tracked_change_count == 1 {
-            self.single_tracked_entry = last_tracked_index
-                .and_then(|index| self.status_entries.get(index))
-                .cloned();
-        }
-
-        self.update_counts(repo);
-        cx.notify();
-    }
-
     fn update_counts(&mut self, repo: &Repository) {
         self.conflicted_staged_count = 0;
         self.new_staged_count = 0;
@@ -2380,7 +2201,7 @@ impl GitPanel {
         show_error_toast(workspace, action, e, cx)
     }
 
-    fn show_git_job_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_git_job_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repo) = self.active_repository.as_ref() else {
             let workspace = self.workspace.clone();
             cx.defer(move |cx| {

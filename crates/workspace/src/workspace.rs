@@ -9486,6 +9486,40 @@ pub fn last_used_workspace_window(cx: &App) -> Option<WindowHandle<MultiWorkspac
     workspace_windows_by_last_use(cx).into_iter().next()
 }
 
+/// The workspace the user worked in last, in the window the user worked in last.
+/// `None` when no editor window is open.
+pub fn last_used_workspace(cx: &App) -> Option<Entity<Workspace>> {
+    let window = last_used_workspace_window(cx)?;
+    window
+        .read(cx)
+        .ok()
+        .map(|multi_workspace| multi_workspace.workspace().clone())
+}
+
+/// The workspace the user worked in last, for a caller already inside a window's
+/// update (a click, a render): the window to borrow is taken from that window,
+/// not read back out of the app while it is on the stack.
+pub fn last_used_workspace_in(current: &Window, cx: &App) -> Option<Entity<Workspace>> {
+    // The caller runs inside `current`'s update, so that window cannot be read
+    // back out of the app. Another editor window can: it is not on the stack.
+    // A caller in the editor itself already has its workspace and needs none.
+    if current
+        .window_handle()
+        .downcast::<MultiWorkspace>()
+        .is_some()
+    {
+        return current
+            .root::<MultiWorkspace>()
+            .flatten()
+            .map(|multi_workspace| multi_workspace.read(cx).workspace().clone());
+    }
+    let window = last_used_workspace_window(cx)?;
+    window
+        .read(cx)
+        .ok()
+        .map(|multi_workspace| multi_workspace.workspace().clone())
+}
+
 /// The workspace window that is hidden because `front_window` took its place.
 fn workspace_window_replaced_by(
     front_window: AnyWindowHandle,

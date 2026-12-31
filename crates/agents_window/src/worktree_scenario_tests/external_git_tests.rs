@@ -5,7 +5,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualContext as _, VisualTestContext};
+use gpui::{
+    AppContext as _, Entity, Modifiers, TestAppContext, VisualContext as _, VisualTestContext,
+};
 use project::Project;
 use project::trusted_worktrees::{DbTrustedPaths, TrustedWorktrees};
 use serde_json::json;
@@ -444,14 +446,14 @@ fn status_lines(root: &Path) -> Vec<String> {
 }
 
 fn install_failing_hook(root: &Path) {
-    // A linked worktree's `.git` is a file; its hooks live in the common Git directory.
-    let common_dir = git(root, &["rev-parse", "--git-common-dir"]);
-    let common = if Path::new(&common_dir).is_absolute() {
-        Path::new(&common_dir).to_path_buf()
+    // The fixture points core.hooksPath at the main clone's hooks folder, which
+    // a linked worktree shares; the hook belongs there.
+    let hooks = git(root, &["config", "--get", "core.hooksPath"]);
+    let hooks = if Path::new(&hooks).is_absolute() {
+        Path::new(&hooks).to_path_buf()
     } else {
-        root.join(&common_dir)
+        root.join(&hooks)
     };
-    let hooks = common.join("hooks");
     std::fs::create_dir_all(&hooks).expect("the hooks directory is created");
     let hook = hooks.join("pre-commit");
     std::fs::write(&hook, "#!/bin/sh\necho hook refused >&2\nexit 1\n")
@@ -581,7 +583,8 @@ fn open_editor_window(
         project::trusted_worktrees::init(DbTrustedPaths::default(), cx);
     });
     let fs_handle: Arc<dyn fs::Fs> = fs::RealFs::new(None, cx.executor());
-    let app_state = cx.update(|cx| {
+    // The app's own state is the global one, as in the app.
+    cx.update(|cx| {
         let state = AppState::test(cx);
         let state = Arc::new(AppState {
             fs: fs_handle.clone(),
@@ -593,10 +596,8 @@ fn open_editor_window(
             node_runtime: state.node_runtime.clone(),
             session: state.session.clone(),
         });
-        AppState::set_global(state.clone(), cx);
-        state
+        AppState::set_global(state, cx);
     });
-    let _ = app_state;
     let project = cx.foreground_executor().clone().block_test(async {
         let project = Project::test_with_worktree_trust(fs_handle.clone(), [folder], cx).await;
         project
@@ -658,6 +659,15 @@ async fn open_commit_dialog_from_changes(test: &mut AgentsTest) {
 fn type_commit_message(test: &mut AgentsTest, message: &str) {
     test.cx.simulate_input(message);
     test.cx.run_until_parked();
+    // The message field takes focus in a deferred call; typing costs a frame
+    // occasionally, so repeat until the text is in the field.
+    for _ in 0..100 {
+        if window_texts(test).iter().any(|text| text.contains(message)) {
+            return;
+        }
+        test.cx.simulate_input(message);
+        test.cx.run_until_parked();
+    }
 }
 
 async fn wait_until_head_moves(test: &mut AgentsTest, root: &Path, head_before: &str) {
@@ -704,7 +714,14 @@ async fn committing_from_changes_in_a_linked_worktree_commits_there(cx: &mut Tes
     write_file(&untracked, "untracked\n");
     git(&worktree, &["add", "packages/web/index.ts"]);
 
-    let (_project, _editor_cx, _workspace, _panel) = open_editor_window(cx, &fixture.app);
+    let (_project, _editor_cx, _workspace, panel) = open_editor_window(cx, &fixture.app);
+    let editor_repository = panel
+        .read_with(cx, |panel, cx| {
+            panel
+                .active_repository()
+                .map(|repository| repository.read(cx).work_directory_abs_path.clone())
+        })
+        .expect("the editor panel has its repository");
 
     let mut test = session_with_changes_shown(&worktree, cx).await;
     test.expect_changes(&[chosen.as_path(), unchosen.as_path(), untracked.as_path()])
@@ -714,6 +731,13 @@ async fn committing_from_changes_in_a_linked_worktree_commits_there(cx: &mut Tes
     assert!(agents_window_is_active(&mut test));
 
     open_commit_dialog_from_changes(&mut test).await;
+    assert_eq!(
+        panel.read_with(cx, |panel, cx| panel
+            .active_repository()
+            .map(|repository| repository.read(cx).work_directory_abs_path.clone())),
+        Some(editor_repository.clone()),
+        "the editor's Git panel still has its own repository while the dialog is open"
+    );
     assert!(
         agents_window_is_active(&mut test),
         "no editor window comes to the front"
@@ -729,9 +753,19 @@ async fn committing_from_changes_in_a_linked_worktree_commits_there(cx: &mut Tes
         joined.contains("wt-commit"),
         "the dialog names the worktree folder: {texts:?}"
     );
+    // The count lands with the panel's status entries, a frame after the dialog.
+    let mut joined = joined;
+    for _ in 0..500 {
+        test.draw();
+        joined = dialog_texts(&mut test).join(" ");
+        if joined.contains("1 untracked file not included") {
+            break;
+        }
+        test.cx.executor().timer(Duration::from_millis(10)).await;
+    }
     assert!(
         joined.contains("1 untracked file not included"),
-        "untracked files are counted: {texts:?}"
+        "untracked files are counted: {joined}"
     );
 
     type_commit_message(&mut test, "Commit the chosen file");
@@ -759,12 +793,21 @@ async fn committing_from_changes_in_a_linked_worktree_commits_there(cx: &mut Tes
     );
     assert_eq!(
         status_lines(&worktree),
-        [" M packages/web/other.txt", "?? scratch.txt"],
+        ["?? scratch.txt", "M packages/web/other.txt"],
         "the unchosen and untracked files stay uncommitted"
     );
     assert_eq!(
         git(&worktree, &["show", "HEAD:packages/web/index.ts"]),
         "export {}\nexport const one = 1"
+    );
+    test.draw();
+    test.cx.run_until_parked();
+    assert_eq!(
+        panel.read_with(cx, |panel, cx| panel
+            .active_repository()
+            .map(|repository| repository.read(cx).work_directory_abs_path.clone())),
+        Some(editor_repository),
+        "the editor's Git panel still has its own repository after the dialog"
     );
 }
 
@@ -844,5 +887,115 @@ async fn a_failing_hook_shows_its_output_over_the_agents_window(cx: &mut TestApp
             .any(|text| text.contains("Refused by the hook")),
         "the message is kept: {texts:?}"
     );
+    test.cx.update(|window, _| window.activate_window());
+    test.cx.run_until_parked();
     assert!(agents_window_is_active(&mut test));
+}
+
+fn show_note(
+    workspace: &Entity<Workspace>,
+    cx: &mut TestAppContext,
+    message: &str,
+) -> workspace::notifications::NotificationId {
+    let id = workspace::notifications::NotificationId::named(message.into());
+    workspace.update(cx, |workspace, cx| {
+        workspace.show_notification(id.clone(), cx, |cx| {
+            cx.new(|cx| {
+                workspace::notifications::simple_message_notification::MessageNotification::new(
+                    message, cx,
+                )
+            })
+        });
+    });
+    id
+}
+
+#[gpui::test]
+async fn a_note_that_was_already_there_is_not_shown_over_the_agents_window(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let worktree = fixture.linked_worktree("linked");
+    let file = worktree.join("packages/web/index.ts");
+    write_file(&file, "export {}\nexport const one = 1\n");
+    git(&worktree, &["add", "packages/web/index.ts"]);
+
+    let (_project, _editor_cx, workspace, _panel) = open_editor_window(cx, &fixture.app);
+    show_note(&workspace, cx, "already standing note");
+
+    let mut test = session_with_changes_shown(&worktree, cx).await;
+    test.expect_changes(&[file.as_path()]).await;
+
+    open_commit_dialog_from_changes(&mut test).await;
+    test.draw();
+    let texts = window_texts(&mut test);
+    assert!(
+        !texts.iter().any(|t| t.contains("already standing note")),
+        "a note from before the dialog is not shown over the Agents window: {texts:?}"
+    );
+    assert!(test.cx.debug_bounds(COMMIT_MODAL_BODY).is_some());
+}
+
+#[gpui::test]
+async fn closing_a_mirrored_note_in_the_agents_window_closes_it_in_the_editor(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let worktree = fixture.linked_worktree("linked");
+    let file = worktree.join("packages/web/index.ts");
+    write_file(&file, "export {}\nexport const one = 1\n");
+    git(&worktree, &["add", "packages/web/index.ts"]);
+
+    let (_project, mut editor_cx, workspace, _panel) = open_editor_window(cx, &fixture.app);
+
+    let mut test = session_with_changes_shown(&worktree, cx).await;
+    test.expect_changes(&[file.as_path()]).await;
+
+    open_commit_dialog_from_changes(&mut test).await;
+
+    let id = show_note(&workspace, cx, "mirrored note text");
+    // The note arrives over the Agents window while the dialog is open.
+    for _ in 0..500 {
+        test.draw();
+        if window_texts(&mut test)
+            .iter()
+            .any(|t| t.contains("mirrored note text"))
+        {
+            break;
+        }
+        test.cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    assert!(
+        window_texts(&mut test)
+            .iter()
+            .any(|t| t.contains("mirrored note text")),
+        "the new note is mirrored over the Agents window"
+    );
+
+    // Close it where the user sees it: the Agents window. The same entity
+    // stands in the editor, so its dismiss closes it there too.
+    let close = test
+        .cx
+        .debug_bounds("CLOSE_BUTTON-balloon-close")
+        .expect("the mirrored note's close button is painted");
+    test.cx.simulate_click(close.center(), Modifiers::none());
+    test.cx.run_until_parked();
+    editor_cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    editor_cx.run_until_parked();
+    test.draw();
+    assert!(
+        !workspace.read_with(cx, |workspace, _| workspace.has_notification(&id)),
+        "closing it in the Agents window closes it in the editor"
+    );
+    assert!(
+        !window_texts(&mut test)
+            .iter()
+            .any(|t| t.contains("mirrored note text")),
+        "and it is gone over the Agents window"
+    );
 }
