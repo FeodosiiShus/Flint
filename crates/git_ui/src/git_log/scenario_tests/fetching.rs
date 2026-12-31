@@ -261,9 +261,7 @@ pub(super) async fn wait_for_stash_offer(scenario: &mut Scenario) {
     scenario
         .wait_for("the offer to stash", |scenario| {
             scenario.workspace.read_with(&scenario.cx, |workspace, cx| {
-                workspace
-                    .active_modal::<SmartOperationDialog>(cx)
-                    .is_some()
+                workspace.active_modal::<SmartOperationDialog>(cx).is_some()
             })
         })
         .await;

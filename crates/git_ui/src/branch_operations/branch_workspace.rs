@@ -880,12 +880,8 @@ mod tests {
     async fn a_checkout_in_one_window_is_not_saved_again_by_another(cx: &mut TestAppContext) {
         let mut fixture = Fixture::open(cx, |_, _| {}).await;
         watched(&mut fixture);
-        let project = Project::test(
-            fixture.fs.clone(),
-            [Path::new("/project")],
-            &mut fixture.cx,
-        )
-        .await;
+        let project =
+            Project::test(fixture.fs.clone(), [Path::new("/project")], &mut fixture.cx).await;
         let second = fixture.cx.add_window(|window, cx| {
             workspace::MultiWorkspace::test_new(project.clone(), window, cx)
         });
