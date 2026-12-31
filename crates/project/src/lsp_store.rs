@@ -14,10 +14,12 @@
     expect(file_too_long, reason = "at most 18183 lines")
 )]
 pub mod code_lens;
+mod completion_label;
 mod document_colors;
 mod document_links;
 mod document_symbols;
 mod dynamic_registration;
+mod dynamic_registration_triggers;
 pub mod emmet_ext;
 mod folding_ranges;
 mod inlay_hints;
@@ -156,6 +158,7 @@ use util::{
     union_json_value_into,
 };
 
+pub use completion_label::ensure_uniform_list_compatible_label;
 pub use document_colors::DocumentColors;
 pub use document_links::{
     BufferDocumentLinks, DocumentLinkId, DocumentLinkResolveTask, LspDocumentLink,
@@ -1668,7 +1671,6 @@ impl LocalLspStore {
             })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn execute_code_action_kind_locally(
         lsp_store: WeakEntity<LspStore>,
         mut buffers: Vec<Entity<Buffer>>,
@@ -1679,9 +1681,9 @@ impl LocalLspStore {
         // Do not allow multiple concurrent code actions requests for the
         // same buffer.
         lsp_store.update(cx, |this, cx| {
-            let this = this.as_local_mut().unwrap();
             buffers.retain(|buffer| {
-                this.buffers_being_formatted
+                this.local
+                    .buffers_being_formatted
                     .insert(buffer.read(cx).remote_id())
             });
         })?;
@@ -1691,9 +1693,9 @@ impl LocalLspStore {
             let buffers = &buffers;
             move || {
                 this.update(&mut cx, |this, cx| {
-                    let this = this.as_local_mut().unwrap();
                     for buffer in buffers {
-                        this.buffers_being_formatted
+                        this.local
+                            .buffers_being_formatted
                             .remove(&buffer.read(cx).remote_id());
                     }
                 })
@@ -1706,8 +1708,7 @@ impl LocalLspStore {
             let adapters_and_servers = lsp_store.update(cx, |lsp_store, cx| {
                 buffer.update(cx, |buffer, cx| {
                     lsp_store
-                        .as_local()
-                        .unwrap()
+                        .local
                         .language_servers_for_buffer(buffer, cx)
                         .map(|(adapter, lsp)| (adapter.clone(), lsp.clone()))
                         .collect::<Vec<_>>()
@@ -1737,7 +1738,6 @@ impl LocalLspStore {
         Ok(project_transaction)
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn format_locally(
         lsp_store: WeakEntity<LspStore>,
         mut buffers: Vec<FormattableBuffer>,
@@ -1749,9 +1749,9 @@ impl LocalLspStore {
         // Do not allow multiple concurrent formatting requests for the
         // same buffer.
         lsp_store.update(cx, |this, cx| {
-            let this = this.as_local_mut().unwrap();
             buffers.retain(|buffer| {
-                this.buffers_being_formatted
+                this.local
+                    .buffers_being_formatted
                     .insert(buffer.handle.read(cx).remote_id())
             });
         })?;
@@ -1762,9 +1762,9 @@ impl LocalLspStore {
             let buffers = &buffers;
             move || {
                 this.update(&mut cx, |this, cx| {
-                    let this = this.as_local_mut().unwrap();
                     for buffer in buffers {
-                        this.buffers_being_formatted
+                        this.local
+                            .buffers_being_formatted
                             .remove(&buffer.handle.read(cx).remote_id());
                     }
                 })
@@ -1840,7 +1840,6 @@ impl LocalLspStore {
     }
 
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn format_buffer_locally(
         lsp_store: WeakEntity<LspStore>,
         buffer: &FormattableBuffer,
@@ -1859,8 +1858,7 @@ impl LocalLspStore {
                             Vec::new()
                         } else {
                             lsp_store
-                                .as_local()
-                                .unwrap()
+                                .local
                                 .language_servers_for_buffer(buffer, cx)
                                 .map(|(adapter, lsp)| (adapter.clone(), lsp.clone()))
                                 .collect::<Vec<_>>()
@@ -2087,7 +2085,6 @@ impl LocalLspStore {
     }
 
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn apply_formatter(
         formatter: &Formatter,
         lsp_store: &WeakEntity<LspStore>,
@@ -2143,9 +2140,9 @@ impl LocalLspStore {
                     _ => (None, None),
                 };
 
-                let prettier = lsp_store.read_with(cx, |lsp_store, _cx| {
-                    lsp_store.prettier_store().unwrap().downgrade()
-                })?;
+                let prettier = lsp_store
+                    .read_with(cx, |lsp_store, _cx| lsp_store.local.prettier_store.clone())?;
+                let prettier = prettier.downgrade();
                 let diff = prettier_store::format_with_prettier(
                     &prettier,
                     &buffer.handle,
@@ -2421,9 +2418,16 @@ impl LocalLspStore {
                     return Ok(());
                 }
 
-                'actions: for (mut action, server_index) in actions_and_servers {
-                    let server = &adapters_and_servers[server_index].1;
+                let actions_and_servers = actions_and_servers
+                    .into_iter()
+                    .filter_map(|(action, server_index)| {
+                        adapters_and_servers
+                            .get(server_index)
+                            .map(|(_, server)| (action, server))
+                    })
+                    .collect::<Vec<_>>();
 
+                'actions: for (mut action, server) in actions_and_servers {
                     let describe_code_action = |action: &CodeAction| {
                         format!(
                             "code action '{}' with title \"{}\" on server {}",
@@ -2579,7 +2583,7 @@ impl LocalLspStore {
                             }
                             let edits_result = lsp_store
                                 .update(cx, |lsp_store, cx| {
-                                    lsp_store.as_local_mut().unwrap().edits_from_lsp(
+                                    lsp_store.local.edits_from_lsp(
                                         &buffer.handle,
                                         lsp_edits,
                                         server.server_id(),
@@ -2651,8 +2655,7 @@ impl LocalLspStore {
                     zlog::info!(logger => "Executing command {}", &command.command);
 
                     lsp_store.update(cx, |this, _| {
-                        this.as_local_mut()
-                            .unwrap()
+                        this.local
                             .last_workspace_edits_by_language_server
                             .remove(&server.server_id());
                     })?;
@@ -2680,8 +2683,7 @@ impl LocalLspStore {
                     }
 
                     let mut project_transaction_command = lsp_store.update(cx, |this, _| {
-                        this.as_local_mut()
-                            .unwrap()
+                        this.local
                             .last_workspace_edits_by_language_server
                             .remove(&server.server_id())
                             .unwrap_or_default()
@@ -2745,7 +2747,6 @@ impl LocalLspStore {
         Ok(())
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn format_ranges_via_lsp(
         this: &WeakEntity<LspStore>,
         buffer_handle: &Entity<Buffer>,
@@ -2853,10 +2854,11 @@ impl LocalLspStore {
                     let response_start = kept_edits.len();
                     let mut dropped_within_response = 0_usize;
                     for edit in new_edits {
-                        if kept_edits[response_start..]
-                            .iter()
-                            .any(|kept| lsp_ranges_overlap(&edit.range, &kept.range))
-                        {
+                        if kept_edits.get(response_start..).is_some_and(|new_kept| {
+                            new_kept
+                                .iter()
+                                .any(|kept| lsp_ranges_overlap(&edit.range, &kept.range))
+                        }) {
                             dropped_within_response += 1;
                             continue;
                         }
@@ -2875,7 +2877,7 @@ impl LocalLspStore {
 
         if let Some(lsp_edits) = lsp_edits {
             this.update(cx, |this, cx| {
-                this.as_local_mut().unwrap().edits_from_lsp(
+                this.local.edits_from_lsp(
                     buffer_handle,
                     lsp_edits,
                     language_server.server_id(),
@@ -2890,7 +2892,6 @@ impl LocalLspStore {
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn format_via_lsp(
         this: &WeakEntity<LspStore>,
         buffer: &Entity<Buffer>,
@@ -2999,13 +3000,8 @@ impl LocalLspStore {
 
         if let Some(lsp_edits) = lsp_edits {
             this.update(cx, |this, cx| {
-                this.as_local_mut().unwrap().edits_from_lsp(
-                    buffer,
-                    lsp_edits,
-                    language_server.server_id(),
-                    None,
-                    cx,
-                )
+                this.local
+                    .edits_from_lsp(buffer, lsp_edits, language_server.server_id(), None, cx)
             })?
             .await
         } else {
@@ -3713,8 +3709,10 @@ impl LocalLspStore {
 
             let found_snapshot = snapshots
                     .binary_search_by_key(&version, |e| e.version)
-                    .map(|ix| snapshots[ix].snapshot.clone())
-                    .map_err(|_| {
+                    .ok()
+                    .and_then(|ix| snapshots.get(ix))
+                    .map(|snapshot| snapshot.snapshot.clone())
+                    .ok_or_else(|| {
                         anyhow!("snapshot not found for buffer {buffer_id} server {server_id} at version {version}")
                     })?;
 
@@ -3850,7 +3848,6 @@ impl LocalLspStore {
         Ok(())
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn deserialize_text_edits(
         this: Entity<LspStore>,
         buffer_to_edit: Entity<Buffer>,
@@ -3862,7 +3859,7 @@ impl LocalLspStore {
     ) -> Result<Option<Transaction>> {
         let edits = this
             .update(cx, |this, cx| {
-                this.as_local_mut().unwrap().edits_from_lsp(
+                this.local.edits_from_lsp(
                     &buffer_to_edit,
                     edits,
                     language_server.server_id(),
@@ -3879,12 +3876,16 @@ impl LocalLspStore {
                 buffer.edit([(range, text)], None, cx);
             }
 
-            if buffer.end_transaction(cx).is_some() {
-                let transaction = buffer.finalize_last_transaction().unwrap().clone();
-                if !push_to_history {
-                    buffer.forget_transaction(transaction.id);
+            if let Some(transaction_id) = buffer.end_transaction(cx) {
+                buffer.finalize_last_transaction();
+                let transaction = buffer.get_transaction(transaction_id).cloned();
+                if let Some(transaction) = transaction {
+                    if !push_to_history {
+                        buffer.forget_transaction(transaction.id);
+                    }
+                    return Some(transaction);
                 }
-                Some(transaction)
+                None
             } else {
                 None
             }
@@ -3978,7 +3979,6 @@ impl LocalLspStore {
     }
 
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) async fn deserialize_workspace_edit(
         this: Entity<LspStore>,
         edit: lsp::WorkspaceEdit,
@@ -3986,7 +3986,7 @@ impl LocalLspStore {
         language_server: Arc<LanguageServer>,
         cx: &mut AsyncApp,
     ) -> Result<ProjectTransaction> {
-        let fs = this.read_with(cx, |this, _| this.as_local().unwrap().fs.clone());
+        let fs = this.read_with(cx, |this, _| this.local.fs.clone());
 
         let mut operations = Vec::new();
         if let Some(document_changes) = edit.document_changes {
@@ -4159,7 +4159,7 @@ impl LocalLspStore {
                                     .entry_for_path(&project_path, cx)
                                     .is_some_and(|entry| Some(entry.id) == active_entry)
                             });
-                            let local = this.as_local_mut().unwrap();
+                            let local = &mut this.local;
 
                             let (mut edits, mut snippet_edits) = (vec![], vec![]);
                             for edit in op.edits {
@@ -4261,7 +4261,6 @@ impl LocalLspStore {
         Ok(project_transaction)
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn on_lsp_workspace_edit(
         this: WeakEntity<LspStore>,
         params: lsp::ApplyWorkspaceEditParams,
@@ -4285,8 +4284,7 @@ impl LocalLspStore {
             if let Some(transaction) = transaction {
                 cx.emit(LspStoreEvent::WorkspaceEditApplied(transaction.clone()));
 
-                this.as_local_mut()
-                    .unwrap()
+                this.local
                     .last_workspace_edits_by_language_server
                     .insert(server_id, transaction);
             }
@@ -5201,7 +5199,6 @@ impl LspStore {
         None
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn new_local(
         buffer_store: Entity<BufferStore>,
         worktree_store: Entity<WorktreeStore>,
@@ -5273,11 +5270,8 @@ impl LspStore {
                 yarn,
                 next_diagnostic_group_id: Default::default(),
                 diagnostics: Default::default(),
-                _subscription: cx.on_app_quit(|this, _| {
-                    this.as_local_mut()
-                        .unwrap()
-                        .shutdown_language_servers_on_quit()
-                }),
+                _subscription: cx
+                    .on_app_quit(|this, _| this.local.shutdown_language_servers_on_quit()),
                 _binary_status_task: binary_status_task,
                 lsp_tree: LanguageServerTree::new(
                     manifest_tree,
@@ -5703,7 +5697,6 @@ impl LspStore {
         self.buffer_reload_tasks.insert(buffer_id, task);
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn register_buffer_with_language_servers(
         &mut self,
         buffer: &Entity<Buffer>,
@@ -5742,7 +5735,7 @@ impl LspStore {
             if !ignore_refcounts {
                 cx.observe_release(&handle.0, move |lsp_store, buffer, cx| {
                     let refcount = {
-                        let local = lsp_store.as_local_mut().unwrap();
+                        let local = &mut lsp_store.local;
                         let Some(refcount) = local.registered_buffers.get_mut(&buffer_id) else {
                             debug_panic!("bad refcounting");
                             return;
@@ -5757,7 +5750,7 @@ impl LspStore {
                         lsp_store.buffer_save_diagnostics_pulls.remove(&buffer_id);
                         lsp_store.buffer_edit_times.remove(&buffer_id);
                         lsp_store.deferred_diagnostics_pulls.remove(&buffer_id);
-                        let local = lsp_store.as_local_mut().unwrap();
+                        let local = &mut lsp_store.local;
                         local.registered_buffers.remove(&buffer_id);
                         local.partially_registered_buffers.remove(&buffer_id);
 
@@ -7000,7 +6993,6 @@ impl LspStore {
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn apply_code_action(
         &self,
         buffer_handle: Entity<Buffer>,
@@ -7009,10 +7001,14 @@ impl LspStore {
         cx: &mut Context<Self>,
     ) -> Task<Result<ProjectTransaction>> {
         if let Some((upstream_client, project_id)) = self.upstream_client() {
+            let serialized_action = match Self::serialize_code_action(&action) {
+                Ok(action) => action,
+                Err(error) => return Task::ready(Err(error)),
+            };
             let request = proto::ApplyCodeAction {
                 project_id,
                 buffer_id: buffer_handle.read(cx).remote_id().into(),
-                action: Some(Self::serialize_code_action(&action)),
+                action: Some(serialized_action),
             };
             let buffer_store = self.buffer_store();
             cx.spawn(async move |_, cx| {
@@ -7109,8 +7105,7 @@ impl LspStore {
                 });
 
                 this.update(cx, |this, _| {
-                    this.as_local_mut()
-                        .unwrap()
+                    this.local
                         .last_workspace_edits_by_language_server
                         .remove(&lang_server.server_id());
                 })?;
@@ -7129,8 +7124,7 @@ impl LspStore {
                     .context("execute command")?;
 
                 return this.update(cx, |this, _| {
-                    this.as_local_mut()
-                        .unwrap()
+                    this.local
                         .last_workspace_edits_by_language_server
                         .remove(&lang_server.server_id())
                         .unwrap_or_default()
@@ -7212,10 +7206,14 @@ impl LspStore {
             return Task::ready(Ok(action));
         }
         if let Some((upstream_client, project_id)) = self.upstream_client() {
+            let serialized_action = match Self::serialize_code_action(&action) {
+                Ok(action) => action,
+                Err(error) => return Task::ready(Err(error)),
+            };
             let request = proto::ResolveCodeAction {
                 project_id,
                 buffer_id: buffer.read(cx).remote_id().into(),
-                action: Some(Self::serialize_code_action(&action)),
+                action: Some(serialized_action),
             };
             cx.background_spawn(async move {
                 let response = upstream_client
@@ -7268,7 +7266,7 @@ impl LspStore {
             .await
             .context("resolving code action")?;
         Ok(proto::ResolveCodeActionResponse {
-            action: Some(Self::serialize_code_action(&resolved)),
+            action: Some(Self::serialize_code_action(&resolved)?),
         })
     }
 
@@ -8396,7 +8394,10 @@ impl LspStore {
         let resolvable_servers = completion_indices
             .iter()
             .filter_map(|&completion_index| {
-                completions.borrow()[completion_index].source.server_id()
+                completions
+                    .borrow()
+                    .get(completion_index)
+                    .and_then(|completion| completion.source.server_id())
             })
             .filter(|&server_id| {
                 self.text_document_capability_matches_for_server(
@@ -8421,10 +8422,10 @@ impl LspStore {
             let mut did_resolve = false;
             if let Some((client, project_id)) = client {
                 for completion_index in completion_indices {
-                    let server_id = {
-                        let completion = &completions.borrow()[completion_index];
-                        completion.source.server_id()
-                    };
+                    let server_id = completions
+                        .borrow()
+                        .get(completion_index)
+                        .and_then(|completion| completion.source.server_id());
                     if let Some(server_id) = server_id {
                         if !resolvable_servers.contains(&server_id) {
                             continue;
@@ -8444,18 +8445,18 @@ impl LspStore {
                             did_resolve = true;
                         }
                     } else {
-                        resolve_word_completion(
-                            &buffer_snapshot,
-                            &mut completions.borrow_mut()[completion_index],
-                        );
+                        if let Some(completion) = completions.borrow_mut().get_mut(completion_index)
+                        {
+                            resolve_word_completion(&buffer_snapshot, completion);
+                        }
                     }
                 }
             } else {
                 for completion_index in completion_indices {
-                    let server_id = {
-                        let completion = &completions.borrow()[completion_index];
-                        completion.source.server_id()
-                    };
+                    let server_id = completions
+                        .borrow()
+                        .get(completion_index)
+                        .and_then(|completion| completion.source.server_id());
                     if let Some(server_id) = server_id {
                         if !resolvable_servers.contains(&server_id) {
                             continue;
@@ -8495,10 +8496,10 @@ impl LspStore {
                             did_resolve = true;
                         }
                     } else {
-                        resolve_word_completion(
-                            &buffer_snapshot,
-                            &mut completions.borrow_mut()[completion_index],
-                        );
+                        if let Some(completion) = completions.borrow_mut().get_mut(completion_index)
+                        {
+                            resolve_word_completion(&buffer_snapshot, completion);
+                        }
                     }
                 }
             }
@@ -8520,7 +8521,10 @@ impl LspStore {
         }
 
         let request = {
-            let completion = &completions.borrow()[completion_index];
+            let completions_ref = completions.borrow();
+            let Some(completion) = completions_ref.get(completion_index) else {
+                return Ok(());
+            };
             match &completion.source {
                 CompletionSource::Lsp {
                     lsp_completion,
@@ -8553,7 +8557,9 @@ impl LspStore {
             .context("resolve completion")?;
 
         let mut completions = completions.borrow_mut();
-        let completion = &mut completions[completion_index];
+        let Some(completion) = completions.get_mut(completion_index) else {
+            return Ok(());
+        };
         if let CompletionSource::Lsp {
             lsp_completion,
             resolved,
@@ -8614,7 +8620,10 @@ impl LspStore {
         completions: Rc<RefCell<Box<[Completion]>>>,
         completion_index: usize,
     ) -> Result<()> {
-        let completion_item = completions.borrow()[completion_index]
+        let Some(existing_completion) = completions.borrow().get(completion_index).cloned() else {
+            return Ok(());
+        };
+        let completion_item = existing_completion
             .source
             .lsp_completion(true)
             .map(Cow::into_owned);
@@ -8623,12 +8632,14 @@ impl LspStore {
             .and_then(|completion_item| completion_item.documentation.clone())
         {
             let mut completions = completions.borrow_mut();
-            let completion = &mut completions[completion_index];
-            completion.documentation = Some(lsp_documentation.into());
+            if let Some(completion) = completions.get_mut(completion_index) {
+                completion.documentation = Some(lsp_documentation.into());
+            }
         } else {
             let mut completions = completions.borrow_mut();
-            let completion = &mut completions[completion_index];
-            completion.documentation = Some(CompletionDocumentation::Undocumented);
+            if let Some(completion) = completions.get_mut(completion_index) {
+                completion.documentation = Some(CompletionDocumentation::Undocumented);
+            }
         }
 
         let mut new_label = match completion_item {
@@ -8657,21 +8668,18 @@ impl LspStore {
                     )
                 })
             }
-            None => CodeLabel::plain(
-                completions.borrow()[completion_index].new_text.clone(),
-                None,
-            ),
+            None => CodeLabel::plain(existing_completion.new_text.clone(), None),
         };
         ensure_uniform_list_compatible_label(&mut new_label);
 
         let mut completions = completions.borrow_mut();
-        let completion = &mut completions[completion_index];
-        completion.label = new_label;
+        if let Some(completion) = completions.get_mut(completion_index) {
+            completion.label = new_label;
+        }
 
         Ok(())
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn resolve_completion_remote(
         project_id: u64,
         server_id: LanguageServerId,
@@ -8681,7 +8689,10 @@ impl LspStore {
         client: AnyProtoClient,
     ) -> Result<()> {
         let lsp_completion = {
-            let completion = &completions.borrow()[completion_index];
+            let completions_ref = completions.borrow();
+            let Some(completion) = completions_ref.get(completion_index) else {
+                return Ok(());
+            };
             match &completion.source {
                 CompletionSource::Lsp {
                     lsp_completion,
@@ -8696,7 +8707,7 @@ impl LspStore {
                     if *resolved {
                         return Ok(());
                     }
-                    serde_json::to_string(lsp_completion).unwrap().into_bytes()
+                    serde_json::to_string(lsp_completion)?.into_bytes()
                 }
                 CompletionSource::Custom
                 | CompletionSource::Dap { .. }
@@ -8733,7 +8744,9 @@ impl LspStore {
         };
 
         let mut completions = completions.borrow_mut();
-        let completion = &mut completions[completion_index];
+        let Some(completion) = completions.get_mut(completion_index) else {
+            return Ok(());
+        };
         completion.documentation = Some(documentation);
         if let CompletionSource::Lsp {
             insert_range,
@@ -8772,7 +8785,6 @@ impl LspStore {
         Ok(())
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn apply_additional_edits_for_completion(
         &self,
         buffer_handle: Entity<Buffer>,
@@ -8787,7 +8799,10 @@ impl LspStore {
             let buffer_id = buffer.remote_id();
             cx.spawn(async move |_, cx| {
                 let request = {
-                    let completion = completions.borrow()[completion_index].clone();
+                    let Some(completion) = completions.borrow().get(completion_index).cloned()
+                    else {
+                        return Ok(None);
+                    };
                     proto::ApplyCompletionAdditionalEdits {
                         project_id,
                         buffer_id: buffer_id.into(),
@@ -8795,7 +8810,7 @@ impl LspStore {
                             replace_range: completion.replace_range,
                             new_text: completion.new_text,
                             source: completion.source,
-                        })),
+                        })?),
                         all_commit_ranges: all_commit_ranges
                             .iter()
                             .cloned()
@@ -8827,7 +8842,11 @@ impl LspStore {
                 .global_lsp_settings
                 .get_request_timeout();
 
-            let Some(server_id) = completions.borrow()[completion_index].source.server_id() else {
+            let Some(server_id) = completions
+                .borrow()
+                .get(completion_index)
+                .and_then(|completion| completion.source.server_id())
+            else {
                 return Task::ready(Ok(None));
             };
             let can_resolve = self.text_document_capability_matches_for_server(
@@ -8856,7 +8875,9 @@ impl LspStore {
                 )
                 .await
                 .context("resolving completion")?;
-                let completion = completions.borrow()[completion_index].clone();
+                let Some(completion) = completions.borrow().get(completion_index).cloned() else {
+                    return Ok(None);
+                };
                 let additional_text_edits = completion
                     .source
                     .lsp_completion(true)
@@ -8865,7 +8886,7 @@ impl LspStore {
                 if let Some(edits) = additional_text_edits {
                     let edits = this
                         .update(cx, |this, cx| {
-                            this.as_local_mut().unwrap().edits_from_lsp(
+                            this.local.edits_from_lsp(
                                 &buffer_handle,
                                 edits,
                                 server.server_id(),
@@ -8912,12 +8933,15 @@ impl LspStore {
                             }
                         }
 
-                        let transaction = if buffer.end_transaction(cx).is_some() {
-                            let transaction = buffer.finalize_last_transaction().unwrap().clone();
-                            if !push_to_history {
-                                buffer.forget_transaction(transaction.id);
+                        let transaction = if let Some(transaction_id) = buffer.end_transaction(cx) {
+                            buffer.finalize_last_transaction();
+                            let transaction = buffer.get_transaction(transaction_id).cloned();
+                            if let Some(ref transaction) = transaction {
+                                if !push_to_history {
+                                    buffer.forget_transaction(transaction.id);
+                                }
                             }
-                            Some(transaction)
+                            transaction
                         } else {
                             None
                         };
@@ -9019,7 +9043,10 @@ impl LspStore {
         servers.retain(
             |(adapter, _)| match adapter.adapter.diagnostics_pull_delay() {
                 Some(delay) if idle < delay => {
-                    let remaining = delay - idle;
+                    let remaining = match delay.checked_sub(idle) {
+                        Some(remaining) => remaining,
+                        None => return true,
+                    };
                     wait = Some(wait.map_or(remaining, |wait| wait.max(remaining)));
                     false
                 }
@@ -9128,7 +9155,9 @@ impl LspStore {
         let mut chunk_hint_tasks = HashMap::default();
         for chunk in applicable_chunks {
             let cached_hints = existing_inlay_hints.cached_hints(&chunk).cloned();
-            let running_fetch = existing_inlay_hints.fetched_hints(&chunk).clone();
+            let running_fetch = existing_inlay_hints
+                .fetched_hints(&chunk)
+                .and_then(|fetch| fetch.clone());
             let servers_to_query = if cached_hints.is_none() && running_fetch.is_none() {
                 Some(None)
             } else if missing_servers.is_empty() {
@@ -9232,7 +9261,9 @@ impl LspStore {
                 })
                 .shared();
 
-            *existing_inlay_hints.fetched_hints(&chunk) = Some(new_inlay_hints.clone());
+            if let Some(fetch) = existing_inlay_hints.fetched_hints(&chunk) {
+                *fetch = Some(new_inlay_hints.clone());
+            }
             chunk_hint_tasks.insert(chunk.row_range(), ChunkFetch::Running(new_inlay_hints));
         }
 
@@ -10811,7 +10842,8 @@ impl LspStore {
                         diagnostics_by_server_id
                             .binary_search_by_key(&server_id, |e| e.0)
                             .ok()
-                            .map(|ix| &diagnostics_by_server_id[ix].1)
+                            .and_then(|ix| diagnostics_by_server_id.get(ix))
+                            .map(|(_, diagnostics)| diagnostics)
                     })
                     .into_iter()
                     .flatten()
@@ -10919,7 +10951,9 @@ impl LspStore {
                 .or_default();
             match diagnostics_by_server_id.binary_search_by_key(&server_id, |e| e.0) {
                 Ok(ix) => {
-                    diagnostics_by_server_id[ix] = (server_id, diagnostics);
+                    if let Some(entry) = diagnostics_by_server_id.get_mut(ix) {
+                        *entry = (server_id, diagnostics);
+                    }
                 }
                 Err(ix) => {
                     diagnostics_by_server_id.insert(ix, (server_id, diagnostics));
@@ -11355,13 +11389,13 @@ impl LspStore {
             })
             .await?;
         this.update(&mut cx, |this, cx| {
-            Ok(GetCompletions::response_to_proto(
+            GetCompletions::response_to_proto(
                 response,
                 this,
                 sender_id,
                 &buffer_handle.read(cx).version(),
                 cx,
-            ))
+            )
         })
     }
 
@@ -11409,13 +11443,13 @@ impl LspStore {
             })
             .await?;
         this.update(&mut cx, |this, cx| {
-            Ok(T::response_to_proto(
+            T::response_to_proto(
                 response,
                 this,
                 sender_id,
                 &buffer_handle.read(cx).version(),
                 cx,
-            ))
+            )
         })
     }
 
@@ -12979,12 +13013,11 @@ impl LspStore {
         })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn symbol_signature(&self, abs_path: &Path) -> [u8; 32] {
         let mut hasher = Sha256::new();
         hasher.update(abs_path.to_string_lossy().as_bytes());
         hasher.update(self.nonce.to_be_bytes());
-        hasher.finalize().as_slice().try_into().unwrap()
+        hasher.finalize().into()
     }
 
     pub async fn handle_get_project_symbols(
@@ -13461,7 +13494,6 @@ impl LspStore {
 
     // Returns a list of all of the worktrees which no longer have a language server and the root path
     // for the stopped server
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn stop_local_language_server(
         &mut self,
         server_id: LanguageServerId,
@@ -13518,7 +13550,7 @@ impl LspStore {
             });
         }
 
-        let local = self.as_local_mut().unwrap();
+        let local = &mut self.local;
         for diagnostics in local.diagnostics.values_mut() {
             diagnostics.retain(|_, diagnostics_by_server_id| {
                 if let Ok(ix) = diagnostics_by_server_id.binary_search_by_key(&server_id, |e| e.0) {
@@ -13930,7 +13962,53 @@ impl LspStore {
         Ok(())
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the fields of the diagnostic it builds"
+    )]
+    fn related_info_diagnostic_entry(
+        info: &lsp::DiagnosticRelatedInformation,
+        diagnostic: &lsp::Diagnostic,
+        uri: &lsp::Uri,
+        source_kind: DiagnosticSourceKind,
+        group_id: usize,
+        is_disk_based: bool,
+        underline: bool,
+        registration_id: &Option<SharedString>,
+        adapter: Option<&CachedLspAdapter>,
+    ) -> Option<DiagnosticEntry<Unclipped<PointUtf16>>> {
+        if info.location.uri != *uri || info.message.is_empty() {
+            return None;
+        }
+        Some(DiagnosticEntry {
+            range: range_from_lsp(info.location.range),
+            related_information: None,
+            diagnostic: Diagnostic {
+                source: diagnostic.source.clone(),
+                source_kind,
+                code: diagnostic.code.clone(),
+                code_description: diagnostic
+                    .code_description
+                    .as_ref()
+                    .and_then(|d| d.href.clone()),
+                severity: DiagnosticSeverity::INFORMATION,
+                message: DiagnosticMessage::plain_with_adapter_markdown(
+                    info.message.trim(),
+                    adapter
+                        .and_then(|adapter| adapter.diagnostic_message_to_markdown(&info.message))
+                        .map(SharedString::from),
+                ),
+                group_id,
+                is_primary: false,
+                is_disk_based,
+                is_unnecessary: false,
+                underline,
+                data: diagnostic.data.clone(),
+                registration_id: registration_id.clone(),
+            },
+        })
+    }
+
     fn lsp_to_document_diagnostics(
         &mut self,
         document_abs_path: PathBuf,
@@ -13987,7 +14065,7 @@ impl LspStore {
                     ),
                 );
             } else {
-                let group_id = post_inc(&mut self.as_local_mut().unwrap().next_diagnostic_group_id);
+                let group_id = post_inc(&mut self.local.next_diagnostic_group_id);
                 let is_disk_based =
                     source.is_some_and(|source| disk_based_sources.contains(source));
 
@@ -14035,49 +14113,29 @@ impl LspStore {
                     },
                 });
                 if let Some(infos) = &diagnostic.related_information {
-                    for info in infos {
-                        if info.location.uri == lsp_diagnostics.uri && !info.message.is_empty() {
-                            let range = range_from_lsp(info.location.range);
-                            diagnostics.push(DiagnosticEntry {
-                                range,
-                                related_information: None,
-                                diagnostic: Diagnostic {
-                                    source: diagnostic.source.clone(),
-                                    source_kind,
-                                    code: diagnostic.code.clone(),
-                                    code_description: diagnostic
-                                        .code_description
-                                        .as_ref()
-                                        .and_then(|d| d.href.clone()),
-                                    severity: DiagnosticSeverity::INFORMATION,
-                                    message: DiagnosticMessage::plain_with_adapter_markdown(
-                                        info.message.trim(),
-                                        adapter
-                                            .as_ref()
-                                            .and_then(|adapter| {
-                                                adapter
-                                                    .diagnostic_message_to_markdown(&info.message)
-                                            })
-                                            .map(SharedString::from),
-                                    ),
-                                    group_id,
-                                    is_primary: false,
-                                    is_disk_based,
-                                    is_unnecessary: false,
-                                    underline,
-                                    data: diagnostic.data.clone(),
-                                    registration_id: registration_id.clone(),
-                                },
-                            });
-                        }
-                    }
+                    diagnostics.extend(infos.iter().filter_map(|info| {
+                        Self::related_info_diagnostic_entry(
+                            info,
+                            diagnostic,
+                            &lsp_diagnostics.uri,
+                            source_kind,
+                            group_id,
+                            is_disk_based,
+                            underline,
+                            &registration_id,
+                            adapter.as_deref(),
+                        )
+                    }));
                 }
             }
         }
 
         for entry in &mut diagnostics {
             if !entry.diagnostic.is_primary {
-                let source = *sources_by_group_id.get(&entry.diagnostic.group_id).unwrap();
+                let Some(source) = sources_by_group_id.get(&entry.diagnostic.group_id).copied()
+                else {
+                    continue;
+                };
                 if let Some((severity, is_unnecessary, related_information)) =
                     supporting_diagnostics.get(&(
                         source,
@@ -14102,7 +14160,6 @@ impl LspStore {
     }
 
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn insert_newly_running_language_server(
         &mut self,
         adapter: Arc<CachedLspAdapter>,
@@ -14287,7 +14344,7 @@ impl LspStore {
                     None => continue,
                 };
 
-                let local = self.as_local_mut().unwrap();
+                let local = &mut self.local;
 
                 let buffer_id = buffer.remote_id();
                 if local.registered_buffers.contains_key(&buffer_id) {
@@ -14321,7 +14378,12 @@ impl LspStore {
                             snapshots
                         });
 
-                    let snapshot = versions.last().unwrap();
+                    let Some(snapshot) = versions.last() else {
+                        log::warn!(
+                            "skipping buffer {buffer_id:?} for server {server_id:?}: no snapshot"
+                        );
+                        continue;
+                    };
                     let version = snapshot.version;
                     let initial_snapshot = &snapshot.snapshot;
                     language_server.register_buffer(
@@ -14786,8 +14848,7 @@ impl LspStore {
         })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    pub(crate) fn serialize_completion(completion: &CoreCompletion) -> proto::Completion {
+    pub(crate) fn serialize_completion(completion: &CoreCompletion) -> Result<proto::Completion> {
         let mut serialized_completion = proto::Completion {
             old_replace_start: Some(serialize_anchor(&completion.replace_range.start)),
             old_replace_end: Some(serialize_anchor(&completion.replace_range.end)),
@@ -14811,10 +14872,11 @@ impl LspStore {
                 serialized_completion.old_insert_end = old_insert_end;
                 serialized_completion.source = proto::completion::Source::Lsp as i32;
                 serialized_completion.server_id = server_id.0 as u64;
-                serialized_completion.lsp_completion = serde_json::to_vec(lsp_completion).unwrap();
+                serialized_completion.lsp_completion = serde_json::to_vec(lsp_completion)?;
                 serialized_completion.lsp_defaults = lsp_defaults
                     .as_deref()
-                    .map(|lsp_defaults| serde_json::to_vec(lsp_defaults).unwrap());
+                    .map(serde_json::to_vec)
+                    .transpose()?;
                 serialized_completion.resolved = *resolved;
             }
             CompletionSource::BufferWord {
@@ -14836,7 +14898,7 @@ impl LspStore {
             }
         }
 
-        serialized_completion
+        Ok(serialized_completion)
     }
 
     pub(crate) fn deserialize_completion(completion: proto::Completion) -> Result<CoreCompletion> {
@@ -14898,31 +14960,30 @@ impl LspStore {
         })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    pub(crate) fn serialize_code_action(action: &CodeAction) -> proto::CodeAction {
+    pub(crate) fn serialize_code_action(action: &CodeAction) -> Result<proto::CodeAction> {
         let (kind, lsp_action) = match &action.lsp_action {
             LspAction::Action(code_action) => (
                 proto::code_action::Kind::Action as i32,
-                serde_json::to_vec(code_action).unwrap(),
+                serde_json::to_vec(code_action)?,
             ),
             LspAction::Command(command) => (
                 proto::code_action::Kind::Command as i32,
-                serde_json::to_vec(command).unwrap(),
+                serde_json::to_vec(command)?,
             ),
             LspAction::CodeLens(code_lens) => (
                 proto::code_action::Kind::CodeLens as i32,
-                serde_json::to_vec(code_lens).unwrap(),
+                serde_json::to_vec(code_lens)?,
             ),
         };
 
-        proto::CodeAction {
+        Ok(proto::CodeAction {
             server_id: action.server_id.0 as u64,
             start: Some(serialize_anchor(&action.range.start)),
             end: Some(serialize_anchor(&action.range.end)),
             lsp_action,
             kind,
             resolved: action.resolved,
-        }
+        })
     }
 
     pub(crate) fn deserialize_code_action(action: proto::CodeAction) -> Result<CodeAction> {
@@ -15335,12 +15396,12 @@ impl LspStore {
             };
 
             for (rel_path, diagnostics_by_server_id) in diagnostics_for_tree.iter() {
-                if let Ok(ix) = diagnostics_by_server_id.binary_search_by_key(&server_id, |e| e.0) {
-                    let has_matching_registration =
-                        diagnostics_by_server_id[ix].1.iter().any(|entry| {
-                            entry.diagnostic.registration_id.as_ref()
-                                == Some(&cleared_registration_id)
-                        });
+                if let Ok(ix) = diagnostics_by_server_id.binary_search_by_key(&server_id, |e| e.0)
+                    && let Some((_, entries)) = diagnostics_by_server_id.get(ix)
+                {
+                    let has_matching_registration = entries.iter().any(|entry| {
+                        entry.diagnostic.registration_id.as_ref() == Some(&cleared_registration_id)
+                    });
                     if has_matching_registration {
                         let abs_path = worktree.read(cx).absolutize(rel_path);
                         affected_abs_paths.insert(abs_path);
@@ -15509,18 +15570,23 @@ impl LspStore {
                             {
                                 let response = response
                                     .into_iter()
-                                    .map(|(server_id, response)| {
-                                        (
-                                            server_id.to_proto(),
-                                            T::response_to_proto(
-                                                response,
-                                                lsp_store,
-                                                sender_id,
-                                                &buffer_version,
-                                                cx,
-                                            )
-                                            .into(),
-                                        )
+                                    .filter_map(|(server_id, response)| match T::response_to_proto(
+                                        response,
+                                        lsp_store,
+                                        sender_id,
+                                        &buffer_version,
+                                        cx,
+                                    ) {
+                                        Ok(response) => {
+                                            Some((server_id.to_proto(), response.into()))
+                                        }
+                                        Err(error) => {
+                                            log::error!(
+                                                "Failed to send {} LSP response: {error:#}",
+                                                std::any::type_name::<T>()
+                                            );
+                                            None
+                                        }
                                     })
                                     .collect::<HashMap<_, _>>();
                                 match client.send_lsp_response::<T::ProtoRequest>(
@@ -15580,18 +15646,23 @@ impl LspStore {
                     .update(cx, |lsp_store, cx| {
                         let response = by_server
                             .into_iter()
-                            .map(|(server_id, response)| {
-                                (
-                                    server_id.to_proto(),
-                                    T::response_to_proto(
-                                        response,
-                                        lsp_store,
-                                        sender_id,
-                                        &buffer_version,
-                                        cx,
-                                    )
-                                    .into(),
-                                )
+                            .filter_map(|(server_id, response)| {
+                                match T::response_to_proto(
+                                    response,
+                                    lsp_store,
+                                    sender_id,
+                                    &buffer_version,
+                                    cx,
+                                ) {
+                                    Ok(response) => Some((server_id.to_proto(), response.into())),
+                                    Err(error) => {
+                                        log::error!(
+                                            "Failed to send {} LSP response: {error:#}",
+                                            std::any::type_name::<T>()
+                                        );
+                                        None
+                                    }
+                                }
                             })
                             .collect::<HashMap<_, _>>();
                         if let Err(e) = client.send_lsp_response::<T::ProtoRequest>(
@@ -17604,113 +17675,6 @@ fn include_text(server: &lsp::LanguageServer) -> Option<bool> {
     }
 }
 
-/// Completion items are displayed in a `UniformList`.
-/// Usually, those items are single-line strings, but in LSP responses,
-/// completion items `label`, `detail` and `label_details.description` may contain newlines or long spaces.
-/// Many language plugins construct these items by joining these parts together, and we may use `CodeLabel::fallback_for_completion` that uses `label` at least.
-/// All that may lead to a newline being inserted into resulting `CodeLabel.text`, which will force `UniformList` to bloat each entry to occupy more space,
-/// breaking the completions menu presentation.
-///
-/// Sanitize the text to ensure there are no newlines, or, if there are some, remove them and also remove long space sequences if there were newlines.
-pub fn ensure_uniform_list_compatible_label(label: &mut CodeLabel) {
-    let mut new_text = String::with_capacity(label.text.len());
-    let mut offset_map = vec![0; label.text.len() + 1];
-    let mut last_char_was_space = false;
-    let mut new_idx = 0;
-    let chars = label.text.char_indices().fuse();
-    let mut newlines_removed = false;
-
-    for (idx, c) in chars {
-        offset_map[idx] = new_idx;
-
-        match c {
-            '\r' | '\n' if last_char_was_space => {
-                newlines_removed = true;
-            }
-            '\t' | ' ' if last_char_was_space => {}
-            '\r' | '\n' if !last_char_was_space => {
-                new_text.push(' ');
-                new_idx += 1;
-                last_char_was_space = true;
-                newlines_removed = true;
-            }
-            ' ' | '\t' => {
-                new_text.push(' ');
-                new_idx += 1;
-                last_char_was_space = true;
-            }
-            _ => {
-                new_text.push(c);
-                new_idx += c.len_utf8();
-                last_char_was_space = false;
-            }
-        }
-    }
-    offset_map[label.text.len()] = new_idx;
-
-    // Only modify the label if newlines were removed.
-    if !newlines_removed {
-        return;
-    }
-
-    let last_index = new_idx;
-    let mut run_ranges_errors = Vec::new();
-    label.runs.retain_mut(|(range, _)| {
-        match offset_map.get(range.start) {
-            Some(&start) => range.start = start,
-            None => {
-                run_ranges_errors.push(range.clone());
-                return false;
-            }
-        }
-
-        match offset_map.get(range.end) {
-            Some(&end) => range.end = end,
-            None => {
-                run_ranges_errors.push(range.clone());
-                range.end = last_index;
-            }
-        }
-        true
-    });
-    if !run_ranges_errors.is_empty() {
-        log::error!(
-            "Completion label has errors in its run ranges: {run_ranges_errors:?}, label text: {}",
-            label.text
-        );
-    }
-
-    let mut wrong_filter_range = None;
-    if label.filter_range == (0..label.text.len()) {
-        label.filter_range = 0..new_text.len();
-    } else {
-        let mut original_filter_range = Some(label.filter_range.clone());
-        match offset_map.get(label.filter_range.start) {
-            Some(&start) => label.filter_range.start = start,
-            None => {
-                wrong_filter_range = original_filter_range.take();
-                label.filter_range.start = last_index;
-            }
-        }
-
-        match offset_map.get(label.filter_range.end) {
-            Some(&end) => label.filter_range.end = end,
-            None => {
-                wrong_filter_range = original_filter_range.take();
-                label.filter_range.end = last_index;
-            }
-        }
-    }
-    if let Some(wrong_filter_range) = wrong_filter_range {
-        log::error!(
-            "Completion label has an invalid filter range: {wrong_filter_range:?}, label text: {}",
-            label.text
-        );
-    }
-
-    label.text = new_text;
-}
-
 /// Apply edits to the buffer that will become part of the formatting transaction.
 /// Fails if the buffer has been edited since the start of that transaction.
 fn extend_formatting_transaction(
@@ -17838,6 +17802,9 @@ async fn apply_dotnet_root_fallback(env: &mut HashMap<String, String>, fs: &dyn 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Project;
+    use fs::FakeFs;
+    use gpui::TestAppContext;
 
     #[test]
     fn adapter_default_env_never_overrides_the_shell_or_the_user_binary_env() {
@@ -18148,5 +18115,36 @@ mod tests {
         let mut response_error = lsp::ResponseError::server_cancelled();
         response_error.data = data;
         anyhow::Error::new(response_error)
+    }
+
+    #[gpui::test]
+    async fn test_apply_additional_edits_with_out_of_range_completion_index_is_none(
+        cx: &mut TestAppContext,
+    ) {
+        // The editor can ask for additional edits for a completion that is no
+        // longer in the list (e.g. after the list was replaced); that used to
+        // panic here and must now simply apply nothing.
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+        });
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [Path::new("/root")], cx).await;
+        let lsp_store = project.read_with(cx, |project, _| project.lsp_store());
+        let completions = Rc::new(RefCell::new(Box::<[Completion]>::default()));
+
+        let buffer = cx.new(|cx| Buffer::local("привет 🦀", cx));
+        let result = lsp_store.update(cx, |lsp_store, cx| {
+            lsp_store.apply_additional_edits_for_completion(
+                buffer,
+                completions,
+                0,
+                false,
+                Vec::new(),
+                cx,
+            )
+        });
+
+        assert!(result.await.unwrap().is_none());
     }
 }
