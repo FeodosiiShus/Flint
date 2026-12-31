@@ -44,6 +44,7 @@ mod kiro_steps_tests;
 mod link_menu_tests;
 mod omp_task_approval_tests;
 mod option_names;
+mod prompt_rail_tests;
 mod rejected_omp_command;
 mod session_open_tests;
 mod single_step_names_tests;
@@ -76,8 +77,7 @@ fn init(cx: &mut TestAppContext) -> Arc<AppState> {
     })
 }
 
-/// An agent offering `commands` and `config_options` that answers every
-/// prompt at once.
+/// An agent offering `commands` and `config_options` that answers every prompt at once.
 fn agent(commands: Value, config_options: Value) -> Arc<FakeLauncher> {
     Arc::new(FakeLauncher::new(move |message, agent| {
         let id = &message["id"];
