@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# What script/local-ci-tests runs in a stage of script/agent-task. The model started almost half of
+# its builds without having changed anything, to see another part of the output or one more test.
+# So this answers in short, keeps the whole output in a file, and doesn't run the same tests of the
+# same code twice.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+runs="${AGENT_TASK_WORK}/runs"
+mkdir -p "$runs"
+
+# All tests of a large crate take five minutes, and CI runs them anyway.
+named=false
+value=false
+for argument in "$@"; do
+    case "$argument" in
+        --no-run) named=true ;;
+        -p | --package | --bin | --test | --features | --test-threads | --skip) value=true; continue ;;
+        -*) ;;
+        *) if [ "$value" = false ]; then named=true; fi ;;
+    esac
+    value=false
+done
+if [ "$named" = false ]; then
+    echo "Name the tests of this change, as in: bash script/local-ci-tests -p <crate> -- <part of a test name> <another one>. CI runs all the others." >&2
+    exit 1
+fi
+
+# A test that hangs would hold the stage until the time of its command is over. This limits only the
+# tests, not the build before them, and after 60 seconds they say themselves which one still runs.
+runner="CARGO_TARGET_$(uname -m | tr '[:lower:]' '[:upper:]')_UNKNOWN_LINUX_GNU_RUNNER"
+export "$runner=timeout --verbose ${TEST_SECONDS:-120}"
+
+# Before the code gets its name, because this formats it.
+found=""
+if [ -n "${AGENT_TASK_CHECKS:-}" ]; then
+    found="$("$AGENT_TASK_CHECKS" "$AGENT_TASK_SINCE" 2>&1 | tail -n 60 || true)"
+fi
+
+# An index of its own, because the one of the repository belongs to the task.
+GIT_INDEX_FILE="$(mktemp)"
+export GIT_INDEX_FILE
+git read-tree HEAD
+git add --all
+code="$(git write-tree)"
+rm -f "$GIT_INDEX_FILE"
+unset GIT_INDEX_FILE
+# The variables of the skill gpui-test change what runs or what it prints.
+settings="$(env | grep -E '^(SEED|ITERATIONS|PENDING_TRACES|DEBUG_SCHEDULER|GPUI_RUN_UNTIL_PARKED_LOG|RUST_LOG|RUST_BACKTRACE)=' | sort || true)"
+log="${runs}/$(printf '%s\n' "$code" "$settings" "$@" | git hash-object --stdin | cut -c 1-12).log"
+
+if [ -s "${log}.status" ]; then
+    echo "Neither the code nor the arguments changed since these tests ran, so this is the result from then. To repeat them, for a test that fails only sometimes, delete ${log}.status first."
+else
+    # Each build costs a minute or more, and CI runs all tests anyway.
+    builds="$(($(cat "${AGENT_TASK_WORK}/builds" 2> /dev/null || echo 0) + 1))"
+    most="${MOST_BUILDS:-8}"
+    if ((builds > most)); then
+        echo "All ${most} test runs of this stage are used up. Finish the change by reading the code, and end: CI runs the tests, and you get the log of what fails." >&2
+        exit 1
+    fi
+    echo "$builds" > "${AGENT_TASK_WORK}/builds"
+    status=0
+    env -u AGENT_TASK_WORK script/local-ci-tests "$@" > "$log" 2>&1 || status=$?
+    echo "$status" > "${log}.status"
+fi
+
+# Every error of the build, or every test that failed with its message.
+sed 's/\x1b\[[0-9;]*m//g' "$log" |
+    grep -E -A 12 "$AGENT_TASK_ERRORS" |
+    head -c 16000 || true
+if [ -n "$found" ]; then
+    printf 'The fast linters say this. Fix it in one go together with the rest. %s\n%s\n' "$AGENT_TASK_TOO_LONG" "$found"
+fi
+echo "Exit code $(cat "${log}.status"). The whole output is in ${log}."
+exit "$(cat "${log}.status")"

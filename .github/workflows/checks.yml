@@ -2,10 +2,15 @@ name: Checks
 
 on:
   pull_request:
-    # "Agent task" opens drafts with the token of its workflow, which starts no checks. Marking
-    # one ready does.
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+    inputs:
+      # The token of a workflow starts no checks by opening a pull request or pushing to it, but it
+      # may start them this way: "Agent task" does.
+      only-changes:
+        description: Skip what is the same as on main, like for a pull request, instead of a full run
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -46,7 +51,8 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 2
+          fetch-depth: ${{ inputs.only-changes != true && 2 || 0 }}
+          filter: ${{ inputs.only-changes && 'tree:0' || '' }}
           persist-credentials: false
 
       - name: Test the scripts
@@ -54,9 +60,10 @@ jobs:
         background: true
         run: python3 -B -m unittest discover --start-directory script/tests
 
-      # Caches written by a pull request can only be read by the same pull request.
+      # Caches written by a pull request can only be read by the same pull request, and those of a
+      # branch only by that branch.
       - name: Restore what already passed in this pull request
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || inputs.only-changes
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/passed-checks.json
@@ -94,6 +101,7 @@ jobs:
         id: plan
         env:
           EVENT_NAME: ${{ github.event_name }}
+          ONLY_CHANGES: ${{ inputs.only-changes }}
           MAXIMUM_SHARDS: ${{ steps.load.outputs.maximum-shards }}
         run: |
           mkdir -p "${RUNNER_TEMP}/plan"
@@ -101,6 +109,9 @@ jobs:
           arguments+=(--maximum-shards "$MAXIMUM_SHARDS")
           if [ "$EVENT_NAME" = "pull_request" ]; then
             arguments+=(--base HEAD^1 --passed "${RUNNER_TEMP}/passed-checks.json")
+          elif [ "$ONLY_CHANGES" = "true" ]; then
+            base="$(git merge-base HEAD origin/main)"
+            arguments+=(--base "$base" --passed "${RUNNER_TEMP}/passed-checks.json")
           fi
           script/ci-plan "${arguments[@]}" >> "$GITHUB_OUTPUT"
 
@@ -147,6 +158,7 @@ jobs:
       lint-tests: ${{ needs.plan.outputs.lint-tests == 'true' }}
       audit: ${{ needs.plan.outputs.audit == 'true' }}
       shards: ${{ needs.plan.outputs.shards }}
+      record: ${{ github.event_name == 'pull_request' || inputs.only-changes == true }}
 
   result:
     # The ruleset of main requires a check with this name, and auto-merge waits for it. It has to end

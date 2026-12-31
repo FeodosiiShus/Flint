@@ -136,6 +136,19 @@ async fn wait_for_empty_changes(test: &mut AgentsTest) {
     );
 }
 
+/// The list is also empty before the commit, until Git has read the branch again.
+async fn wait_for_committed_changes(test: &mut AgentsTest, commits: &str) {
+    for _ in 0..1000 {
+        wait_for_empty_changes(test).await;
+        if branch_review_text(test).contains(commits) {
+            return;
+        }
+        test.cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    let text = branch_review_text(test);
+    panic!("timed out waiting for {commits:?}: {text}");
+}
+
 #[gpui::test]
 async fn committing_a_branch_offers_branch_review_with_committed_files_and_counts(
     cx: &mut TestAppContext,
@@ -163,7 +176,7 @@ async fn committing_a_branch_offers_branch_review_with_committed_files_and_count
     git(&worktree, &["add", "packages/web/index.ts", "feature.ts"]);
     git(&worktree, &["commit", "-m", "add the wishlist"]);
     refresh_branch_changes(&mut test);
-    wait_for_empty_changes(&mut test).await;
+    wait_for_committed_changes(&mut test, "1 commit on feature/wishlist").await;
     let text = branch_review_text(&mut test);
     assert!(text.contains("No uncommitted changes"), "{text}");
     assert!(text.contains("1 commit on feature/wishlist"), "{text}");
@@ -192,7 +205,7 @@ async fn committing_a_branch_offers_branch_review_with_committed_files_and_count
     assert!(test.expect_bounds("toggle-review").size.width > review_before);
 
     test.click(UNCOMMITTED_SCOPE);
-    wait_for_empty_changes(&mut test).await;
+    wait_for_committed_changes(&mut test, "1 commit on feature/wishlist").await;
     test.expect_bounds(SHOW_BRANCH_CHANGES);
     assert!(test.bounds("thread-edits-header").is_none());
 
@@ -258,7 +271,7 @@ async fn branch_review_lists_committed_and_uncommitted_changes_without_newer_mai
     git(&worktree, &["commit", "-m", "second branch commit"]);
     refresh_branch_changes(&mut test);
     test.click(UNCOMMITTED_SCOPE);
-    wait_for_empty_changes(&mut test).await;
+    wait_for_committed_changes(&mut test, "2 commits on feature/wishlist").await;
     let text = branch_review_text(&mut test);
     assert!(text.contains("2 commits on feature/wishlist"), "{text}");
     test.click(SHOW_BRANCH_CHANGES);
@@ -275,7 +288,7 @@ async fn branch_review_pairs_a_renamed_file_into_one_entry(cx: &mut TestAppConte
     );
     git(&worktree, &["commit", "-m", "rename the entry"]);
     refresh_branch_changes(&mut test);
-    wait_for_empty_changes(&mut test).await;
+    wait_for_committed_changes(&mut test, "1 commit on feature/wishlist").await;
     test.click(SHOW_BRANCH_CHANGES);
     wait_for_changed_rows(&mut test, 1, "the renamed file is one branch change").await;
     let text = branch_review_text(&mut test);
@@ -308,7 +321,7 @@ async fn branch_review_uses_the_chosen_base_after_pushing_to_upstream(cx: &mut T
         "origin/feature/wishlist"
     );
     refresh_branch_changes(&mut test);
-    wait_for_empty_changes(&mut test).await;
+    wait_for_committed_changes(&mut test, "1 commit on feature/wishlist").await;
     test.click(SHOW_BRANCH_CHANGES);
     wait_for_changed_rows(&mut test, 1, "the committed file stays on the branch").await;
     let text = branch_review_text(&mut test);
@@ -336,7 +349,7 @@ async fn branch_review_uses_the_chosen_base_branch_not_the_default_branch(cx: &m
     git(&worktree, &["add", "wishlist.ts"]);
     git(&worktree, &["commit", "-m", "add the wishlist"]);
     refresh_branch_changes(&mut test);
-    wait_for_empty_changes(&mut test).await;
+    wait_for_committed_changes(&mut test, "1 commit on feature/wishlist").await;
     test.click(SHOW_BRANCH_CHANGES);
     wait_for_changed_rows(&mut test, 1, "only the branch's own file is listed").await;
     let text = branch_review_text(&mut test);
