@@ -78,6 +78,10 @@ async fn project_tabs_start_at_the_drawn_sidebar_edge_in_a_narrow_window(cx: &mu
         workspace.add_panel(panel, window, cx);
         workspace.toggle_dock(workspace::dock::DockPosition::Right, window, cx);
     });
+    let left_dock = workspace.read_with(cx, |workspace, _| workspace.left_dock().clone());
+    left_dock.update_in(cx, |dock, window, cx| {
+        dock.resize_panel_sizes(Some(px(600.)), None, window, cx);
+    });
     cx.run_until_parked();
     cx.simulate_resize(size(px(640.), px(800.)));
     draw_title_bar(cx);
