@@ -254,7 +254,7 @@ $3"
     # The workflow runs a round once more if the service answered with an error of its own, not if the request
     # was wrong or a limit is reached: https://code.claude.com/docs/en/headless
     if jq --raw-input --exit-status \
-        'fromjson? | select(.type == "result" and .is_error) | (.api_error_status // 0) >= 500' "$ended" > /dev/null 2>&1; then
+        'fromjson? | objects | select(.type == "result" and .is_error) | (.api_error_status // 0) >= 500' "$ended" > /dev/null 2>&1; then
         touch "$service_failed"
     fi
     return 1

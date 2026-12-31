@@ -105,13 +105,18 @@ def evaluate(expression, context):
                                  "contains": lambda list_, item: item in list_})
 
 
+def text_of(value):
+    """As GitHub writes a value into text."""
+    return str(value).lower() if isinstance(value, bool) else str(value)
+
+
 def resolve(text, context):
     """A value of `with` or `env`: one expression keeps its type, text around it makes it text."""
     if not isinstance(text, str):
         return text
     if re.fullmatch(r"\$\{\{(?:(?!\}\}).)*\}\}", text):
         return evaluate(text, context)
-    return re.sub(r"\$\{\{.*?\}\}", lambda found: str(evaluate(found[0], context)), text)
+    return re.sub(r"\$\{\{.*?\}\}", lambda found: text_of(evaluate(found[0], context)), text)
 
 
 def job(number, name, conclusion="success", failed=None):
@@ -167,7 +172,7 @@ class AgentRetryTest(unittest.TestCase):
             output.write_text("")
             self.assertNotIn("${{", step["run"])
             (self.root / "step.sh").write_text(step["run"])
-            environment = {key: str(resolve(value, context)) for key, value in step.get("env", {}).items()}
+            environment = {key: text_of(resolve(value, context)) for key, value in step.get("env", {}).items()}
             ran = subprocess.run(
                 [*SHELLS["bash"], str(self.root / "step.sh")], cwd=SCRIPT_DIRECTORY.parent, capture_output=True, text=True,
                 timeout=60, env=dict(
@@ -207,7 +212,7 @@ class AgentRetryTest(unittest.TestCase):
         said = self.job_outputs(self.round, "judge", context)
         published = {"result": what.result, "branch": BRANCH if what.result else "", "commit": "abc", "checks": "77"}
         context["jobs"] = {"publish": {"outputs": published}, "judge": {"outputs": said}}
-        outputs = self.round[True]["workflow_call"]["outputs"]
+        outputs = self.round["true"]["workflow_call"]["outputs"]
         return {key: resolve(value["value"], context) for key, value in outputs.items()}
 
     def run_task(self, rounds=(), merge=True, ref="main", task="", merge_jobs=()):
@@ -232,7 +237,7 @@ class AgentRetryTest(unittest.TestCase):
                 continue
             if "uses" in definition:
                 sent = {key: resolve(value, context) for key, value in definition["with"].items()}
-                declared = self.round[True]["workflow_call"]["inputs"]
+                declared = self.round["true"]["workflow_call"]["inputs"]
                 sent = {key: sent.get(key, False if spec["type"] == "boolean" else "") for key, spec in declared.items()}
                 self.started.append((definition["name"], sent))
                 what = rounds.pop(0)
