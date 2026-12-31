@@ -2,9 +2,17 @@
 //! final newline it adds, and an unasked-for save (idle, switching away) must
 //! not remove the spaces in front of a caret. See #588 and #589.
 
-use super::*;
+use crate::{
+    MoveDown, Redo, Undo, editor_tests::init_test,
+    test::editor_lsp_test_context::EditorLspTestContext,
+};
+use fs::Fs as _;
+use gpui::{TestAppContext, UpdateGlobal as _};
 use pretty_assertions::assert_eq;
+use project::FakeFs;
+use settings::SettingsStore;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{sync::Arc, time::Duration};
 
 fn formatting_capabilities() -> lsp::ServerCapabilities {
     lsp::ServerCapabilities {
