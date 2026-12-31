@@ -52,7 +52,7 @@ For each function, field, parameter, type and file that the change adds ask: wou
 
 You were there before: the task says what was wrong with the change, what the writer answers, and what the fix changed.
 
-- Take each finding. Is it solved at its cause, in every place where the same mistake is, and does a test show it? If the writer says that a finding is wrong, read the named line: if that proves it, the finding is settled for good.
+- Take each finding. Is it solved at its cause, in every place where the same mistake is? If people meet the mistake in ordinary use, does a test show that it is gone? For one that needs a rare moment, such as two things within the same second, code that you have followed and found right is enough: a missing test for that is no finding. If the writer says that a finding is wrong, read the named line: if that proves it, the finding is settled for good.
 - Does the fix only make a check quiet? A weaker or removed assertion, a longer wait, a new `allow`, `expect` or `#[ignore]`, a limit, a default in place of an error, code that asks whether it runs in a test, or a test that was changed to expect the mistake. This is always a finding, and worse than the one it answers.
 - Is the same place wrong again after a fix? Then the way it is built is the mistake. Say which simpler one can't go wrong like this, not which condition is missing.
 - Did the fix break something? Go through what it changed with the questions of the parts "behavior", "failures" and "code".

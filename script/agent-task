@@ -13,7 +13,8 @@
 # The files that conflict with main are named in the file conflicts, with the marks of git in the code.
 # CLIPPY_BUILD is a folder with a build for script/agent-clippy. Without it only the compiler checks the code.
 # WRITE_LIMIT, REVIEW_LIMIT and FIX_LIMIT are how many seconds a stage may take. What a stage has
-# written until then goes on to the next one. MOST_FIXES is how often the change goes back.
+# written until then goes on to the next one. MOST_FIXES is how often the change goes back, and LAST_FIX
+# after how many seconds it doesn't any more.
 # Whoever gave out the task can write to it while it works: each file in <work folder>/inbox reaches
 # the session that writes after its current step.
 # For the pull request it leaves summary.md, what the change does, and history.md, what each review said.
@@ -435,12 +436,14 @@ ${wrong}"
     fi
     check "$before" "$wrong"
     if [ "$(head -n 1 "$review")" = "PASS" ]; then break; fi
-    if [ "$fixes" -ge "${MOST_FIXES:-2}" ]; then
+    if [ "$fixes" -ge "${MOST_FIXES:-4}" ] || [ "$SECONDS" -ge "${LAST_FIX:-3300}" ]; then
         echo "=== Still not right after ${fixes} fixes"
         echo FAIL > "${AGENT_TASK_WORK}/verdict"
         exit 0
     fi
     wrong="$(tail -n +2 "$review")"
+    # A session that was wrong twice believes in its way. A new one reads the code and the findings afresh.
+    if [ "$fixes" = 2 ]; then writer=""; fi
 done
 echo "=== Nothing is wrong any more"
 echo PASS > "${AGENT_TASK_WORK}/verdict"

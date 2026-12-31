@@ -118,6 +118,7 @@ if [ "$1" != nextest ]; then
   exit
 fi
 if grep -q "builds for minutes" crates/*/code; then exec sleep 300; fi
+if [[ "$*" == *" --no-run" ]]; then exit; fi
 echo "    Starting 5 tests across 1 binary"
 if grep -q "breaks an old test" crates/*/code; then echo "  TRY 2 FAIL [   0.004s] (1/5) editor an_old_test"; exit 100; fi
 """
@@ -233,8 +234,15 @@ class AgentTaskTest(unittest.TestCase):
             (
                 "the fix isn't right either",
                 {"review": "FAIL", "FAKE_FINDER": "fixes", "FAKE_LINTER_FINDS": "yes"},
-                f"write {WHOLE} fix review fix review",
+                f"write {WHOLE}" + " fix review" * 4,
                 "fixed",
+                "FAIL",
+            ),
+            (
+                "no fix begins late",
+                {"review": "FAIL", "LAST_FIX": "0"},
+                f"write {WHOLE}",
+                "broken",
                 "FAIL",
             ),
             ("a linter finds something", {"FAKE_LINTER_FINDS": "yes", "MOST_FIXES": "1"}, f"write {WHOLE} fix review", "fixed", "FAIL"),
@@ -436,6 +444,11 @@ class AgentTaskTest(unittest.TestCase):
                 "a new one after a failure",
                 {"FAKE_FAILING_STAGE": "fix", "FAKE_FAILURES": "1"},
                 f"write=new {new} fix=continued fix=new review=new",
+            ),
+            (
+                "a new one after two fixes that weren't right",
+                {"FAKE_FINDER": "fixes", "FAKE_LINTER_FINDS": "yes"},
+                f"write=new {new}" + " fix=continued review=new" * 2 + " fix=new review=new fix=continued review=new",
             ),
         ]
         for name, settings, expected in cases:
