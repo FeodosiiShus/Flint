@@ -2,10 +2,14 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 6712 lines")
 )]
+mod autoindent_entry;
 mod bracket_ranges;
 mod decode;
 mod language_choice;
+#[cfg(test)]
+mod preview_tests;
 mod replaced_edits;
+mod words;
 pub use replaced_edits::*;
 pub mod row_chunk;
 
@@ -79,7 +83,7 @@ pub use text::{
 use theme::{ActiveTheme as _, SyntaxTheme};
 #[cfg(any(test, feature = "test-support"))]
 use util::RandomCharIter;
-use util::{RangeExt, debug_panic, maybe, paths::PathStyle, rel_path::RelPath};
+use util::{RangeExt, ResultExt, debug_panic, maybe, paths::PathStyle, rel_path::RelPath};
 
 #[cfg(any(test, feature = "test-support"))]
 pub use {tree_sitter_python, tree_sitter_rust, tree_sitter_typescript};
@@ -711,7 +715,7 @@ impl HighlightedText {
     /// and a boolean indicating if there are more lines after
     pub fn first_line_preview(self) -> (Self, bool) {
         let newline_ix = self.text.find('\n').unwrap_or(self.text.len());
-        let first_line = &self.text[..newline_ix];
+        let first_line = self.text.get(..newline_ix).unwrap_or(&self.text);
 
         // Trim leading whitespace, unless an edit starts prior to it.
         let mut preview_start_ix = first_line.len() - first_line.trim_start().len();
@@ -719,7 +723,14 @@ impl HighlightedText {
             preview_start_ix = preview_start_ix.min(first_highlight_range.start);
         }
 
-        let preview_text = &first_line[preview_start_ix..];
+        let clamped = first_line.ceil_char_boundary(preview_start_ix.min(first_line.len()));
+        if clamped != preview_start_ix {
+            log::warn!(
+                "highlight range starts at {preview_start_ix}, not on a char boundary in {first_line:?}; clamping preview to {clamped}"
+            );
+            preview_start_ix = clamped;
+        }
+        let preview_text = first_line.get(preview_start_ix..).unwrap_or("");
         let preview_highlights = self
             .highlights
             .into_iter()
@@ -1466,7 +1477,6 @@ impl Buffer {
     ///
     /// If `ranges` is empty, then all changes will be applied. This buffer must
     /// be a branch buffer to call this method.
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn merge_into_base(&mut self, ranges: Vec<Range<usize>>, cx: &mut Context<Self>) {
         let Some(base_buffer) = self.base_buffer() else {
             debug_panic!("not a branch buffer");
@@ -1486,7 +1496,9 @@ impl Buffer {
             let mut is_included = false;
             while let Some(range) = ranges.peek() {
                 if range.end < edit.new.start {
-                    ranges.next().unwrap();
+                    if ranges.next().is_none() {
+                        break;
+                    }
                 } else {
                     if range.start <= edit.new.end {
                         is_included = true;
@@ -2087,7 +2099,6 @@ impl Buffer {
     /// for the same buffer, we only initiate a new parse if we are not already
     /// parsing in the background.
     #[ztracing::instrument(skip_all)]
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn reparse(&mut self, cx: &mut Context<Self>, may_block: bool) {
         if self.text.version() != *self.tree_sitter_data.version() {
             Self::invalidate_tree_sitter_data(&mut self.tree_sitter_data, self.text.snapshot());
@@ -2110,7 +2121,7 @@ impl Buffer {
         let mut syntax_snapshot = syntax_map.snapshot();
         drop(syntax_map);
 
-        self.parse_status.0.send(ParseStatus::Parsing).unwrap();
+        self.parse_status.0.send(ParseStatus::Parsing).log_err();
         let sync_parse_timeout = if self.is_new_line_waiting_for_indentation() {
             self.sync_parse_timeout
                 .map(|timeout| timeout.max(NEW_LINE_PARSE_TIMEOUT))
@@ -2214,7 +2225,6 @@ impl Buffer {
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn did_finish_parsing(
         &mut self,
         syntax_snapshot: SyntaxSnapshot,
@@ -2232,7 +2242,7 @@ impl Buffer {
         }
         if parsing_complete {
             self.request_autoindent(cx, block_budget);
-            self.parse_status.0.send(ParseStatus::Idle).unwrap();
+            self.parse_status.0.send(ParseStatus::Idle).log_err();
         }
         Self::invalidate_tree_sitter_data(&mut self.tree_sitter_data, &self.text.snapshot());
         cx.emit(BufferEvent::Reparsed);
@@ -2328,7 +2338,6 @@ impl Buffer {
 
     #[expect(clippy::excessive_nesting, reason = "Has to be split")]
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn compute_autoindents(
         &self,
     ) -> Option<impl Future<Output = BTreeMap<u32, IndentSize>> + use<>> {
@@ -2379,8 +2388,9 @@ impl Buffer {
                         .flatten();
                     for (old_row, suggestion) in old_edited_range.zip(suggestions) {
                         if let Some(suggestion) = suggestion {
-                            let new_row = *old_to_new_rows.get(&old_row).unwrap();
-
+                            let Some(new_row) = old_to_new_rows.get(&old_row).copied() else {
+                                continue;
+                            };
                             // Find the indent size based on the language for this row.
                             while let Some((row, size)) = language_indent_sizes.peek() {
                                 if *row > new_row {
@@ -2883,7 +2893,6 @@ impl Buffer {
         self.end_transaction_at_internal(now, BufferEditSource::User, cx)
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn end_transaction_at_internal(
         &mut self,
         now: Instant,
@@ -2893,7 +2902,9 @@ impl Buffer {
         assert!(self.transaction_depth > 0);
         self.transaction_depth -= 1;
         let was_dirty = if self.transaction_depth == 0 {
-            self.was_dirty_before_starting_transaction.take().unwrap()
+            self.was_dirty_before_starting_transaction
+                .take()
+                .unwrap_or_else(|| self.is_dirty())
         } else {
             false
         };
@@ -3150,7 +3161,6 @@ impl Buffer {
         )
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn edit_internal<I, S, T>(
         &mut self,
         edits_iter: I,
@@ -3209,10 +3219,14 @@ impl Buffer {
         if let Some((before_edit, mode)) = autoindent_request {
             let mut delta = 0isize;
             let mut previous_setting = None;
-            let entries: Vec<_> = edits
+            let new_texts: &[_] = edit_operation
+                .as_edit()
+                .map(|edit| edit.new_text.as_slice())
+                .unwrap_or_default();
+            let filtered_edits: Vec<_> = edits
                 .into_iter()
                 .enumerate()
-                .zip(&edit_operation.as_edit().unwrap().new_text)
+                .zip(new_texts)
                 .filter(|((_, (range, _)), _)| {
                     let language = before_edit.language_at(range.start);
                     let language_id = language.map(|l| l.id());
@@ -3234,93 +3248,21 @@ impl Buffer {
                         apply_syntax_indent
                     }
                 })
+                .collect();
+            let entries: Vec<_> = filtered_edits
+                .into_iter()
                 .map(|((ix, (range, _)), new_text)| {
-                    let new_text_length = new_text.len();
-                    let old_start = range.start.to_point(&before_edit);
-                    let old_end = range.end.to_point(&before_edit);
-                    let new_start = (delta + range.start as isize) as usize;
-                    let range_len = range.end - range.start;
-                    delta += new_text_length as isize - range_len as isize;
-
-                    // Decide what range of the insertion to auto-indent, and whether
-                    // the first line of the insertion should be considered a newly-inserted line
-                    // or an edit to an existing line.
-                    let mut range_of_insertion_to_indent = 0..new_text_length;
-                    let mut first_line_is_new = true;
-
-                    let old_line_start = before_edit.indent_size_for_line(old_start.row).len;
-                    let old_line_end = before_edit.line_len(old_start.row);
-
-                    if old_start.column > old_line_start {
-                        first_line_is_new = false;
-                    }
-
-                    if !new_text.contains('\n')
-                        && (old_end.row == old_start.row || old_line_end == old_line_start)
-                    {
-                        first_line_is_new = false;
-                    }
-
-                    // When the insertion introduces a line boundary, exclude
-                    // the adjacent pre-existing line from auto-indentation.
-                    match autoindent_exclusion {
-                        AutoIndentExclusion::PrecedingLine => {
-                            if new_text.starts_with('\n') {
-                                range_of_insertion_to_indent.start += 1;
-                                first_line_is_new = true;
-                            }
-                        }
-                        AutoIndentExclusion::FollowingLine => {
-                            if new_text.ends_with('\n') {
-                                range_of_insertion_to_indent.end -= 1;
-                                first_line_is_new = true;
-                            }
-                        }
-                    }
-
-                    let mut original_indent_column = None;
-                    if let AutoindentMode::Block {
-                        original_indent_columns,
-                    } = &mode
-                    {
-                        original_indent_column = Some(if new_text.starts_with('\n') {
-                            indent_size_for_text(
-                                new_text[range_of_insertion_to_indent.clone()].chars(),
-                            )
-                            .len
-                        } else {
-                            original_indent_columns
-                                .get(ix)
-                                .copied()
-                                .flatten()
-                                .unwrap_or_else(|| {
-                                    indent_size_for_text(
-                                        new_text[range_of_insertion_to_indent.clone()].chars(),
-                                    )
-                                    .len
-                                })
-                        });
-
-                        // Avoid auto-indenting the line after the edit.
-                        if new_text[range_of_insertion_to_indent.clone()].ends_with('\n') {
-                            range_of_insertion_to_indent.end -= 1;
-                        }
-                    }
-
-                    AutoindentRequestEntry {
-                        only_explicit_outdents: matches!(mode, AutoindentMode::PreserveSingleLine)
-                            && old_start.row == old_end.row
-                            && !new_text.contains('\n'),
-                        original_indent_column,
-                        old_row: if first_line_is_new {
-                            None
-                        } else {
-                            Some(old_start.row)
-                        },
-                        indent_size: before_edit.language_indent_size_at(range.start, cx),
-                        range: self.anchor_before(new_start + range_of_insertion_to_indent.start)
-                            ..self.anchor_after(new_start + range_of_insertion_to_indent.end),
-                    }
+                    autoindent_entry::autoindent_entry(
+                        self,
+                        &before_edit,
+                        &mode,
+                        autoindent_exclusion,
+                        ix,
+                        range,
+                        new_text,
+                        &mut delta,
+                        cx,
+                    )
                 })
                 .collect();
 
@@ -4105,7 +4047,6 @@ impl BufferSnapshot {
     }
 
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn suggest_autoindents(
         &self,
         row_range: Range<u32>,
@@ -4182,18 +4123,17 @@ impl BufferSnapshot {
                     match indent_ranges.binary_search_by_key(&range.start, |r| r.start) {
                         Err(ix) => indent_ranges.insert(ix, range),
                         Ok(ix) => {
-                            let prev_range = &mut indent_ranges[ix];
-                            prev_range.end = prev_range.end.max(range.end);
+                            if let Some(prev_range) = indent_ranges.get_mut(ix) {
+                                prev_range.end = prev_range.end.max(range.end);
+                            }
                         }
                     }
                 }
             };
         while let Some(mat) = matches.peek() {
-            collect_indents(
-                &mat.language,
-                indent_configs[mat.grammar_index],
-                mat.captures,
-            );
+            if let Some(config) = indent_configs.get(mat.grammar_index).copied() {
+                collect_indents(&mat.language, config, mat.captures);
+            }
             matches.advance();
         }
         self.syntax.for_each_long_node_match(
@@ -4212,7 +4152,11 @@ impl BufferSnapshot {
             .syntax
             .matches(range, &self.text, |grammar| grammar.error_query.as_ref());
         while let Some(mat) = matches.peek() {
-            let node = mat.captures[0].node;
+            let Some(first_capture) = mat.captures.first() else {
+                matches.advance();
+                continue;
+            };
+            let node = first_capture.node;
             let start = Point::from_ts_point(node.start_position());
             let end = Point::from_ts_point(node.end_position());
             let range = start..end;
@@ -4278,7 +4222,9 @@ impl BufferSnapshot {
                 }
                 while let Some(pos) = start_positions_iter.peek() {
                     if pos.start.row < row {
-                        let pos = start_positions_iter.next().unwrap().clone();
+                        let Some(pos) = start_positions_iter.next().cloned() else {
+                            break;
+                        };
                         last_seen_suffix
                             .entry(pos.suffix.to_string())
                             .or_default()
@@ -5084,7 +5030,6 @@ impl BufferSnapshot {
         items
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn outline_ranges_containing<T: ToOffset>(
         &self,
         range: Range<T>,
@@ -5096,12 +5041,15 @@ impl BufferSnapshot {
         let configs = matches
             .grammars()
             .iter()
-            .map(|g| g.outline_config.as_ref().unwrap())
+            .map(|g| g.outline_config.as_ref())
             .collect::<Vec<_>>();
 
         std::iter::from_fn(move || {
             while let Some(mat) = matches.peek() {
-                let config = &configs[mat.grammar_index];
+                let Some(Some(config)) = configs.get(mat.grammar_index) else {
+                    matches.advance();
+                    continue;
+                };
                 let containing_item_node = maybe!({
                     let item_node = mat.captures.iter().find_map(|cap| {
                         if cap.index == config.item_capture_ix {
@@ -5175,7 +5123,6 @@ impl BufferSnapshot {
         )
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn outline_items_containing_internal<T: ToOffset, U>(
         &self,
         range: Range<T>,
@@ -5191,10 +5138,14 @@ impl BufferSnapshot {
         let mut items = Vec::new();
         let mut annotation_row_ranges: Vec<Range<u32>> = Vec::new();
         while let Some(mat) = matches.peek() {
-            let config = matches.grammars()[mat.grammar_index]
-                .outline_config
-                .as_ref()
-                .unwrap();
+            let Some(config) = matches
+                .grammars()
+                .get(mat.grammar_index)
+                .and_then(|grammar| grammar.outline_config.as_ref())
+            else {
+                matches.advance();
+                continue;
+            };
             if let Some(item) =
                 self.next_outline_item(config, &mat, &range, include_extra_context, theme)
             {
@@ -5274,7 +5225,6 @@ impl BufferSnapshot {
         anchor_items
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn next_outline_item(
         &self,
         config: &OutlineConfig,
@@ -5330,11 +5280,9 @@ impl BufferSnapshot {
             }
         }
 
-        if buffer_ranges.is_empty() {
-            return None;
-        }
-        let source_range_for_text =
-            buffer_ranges.first().unwrap().0.start..buffer_ranges.last().unwrap().0.end;
+        let (first_range, _) = buffer_ranges.first()?;
+        let (last_range, _) = buffer_ranges.last()?;
+        let source_range_for_text = first_range.start..last_range.end;
         let selection_range = buffer_ranges
             .iter()
             .filter(|(_, node_is_name)| *node_is_name)
@@ -5365,7 +5313,7 @@ impl BufferSnapshot {
             chunks.seek(buffer_range.clone());
             for mut chunk in chunks.by_ref() {
                 if chunk.text.len() > buffer_range.end - offset {
-                    chunk.text = &chunk.text[0..(buffer_range.end - offset)];
+                    chunk.text = chunk.text.get(..(buffer_range.end - offset)).unwrap_or("");
                     offset = buffer_range.end;
                 } else {
                     offset += chunk.text.len();
@@ -5523,20 +5471,22 @@ impl BufferSnapshot {
 
                 let mat = matches.peek()?;
 
-                let Some(config) = configs[mat.grammar_index].as_ref() else {
+                let Some(config) = configs.get(mat.grammar_index).copied().flatten() else {
                     matches.advance();
                     continue;
                 };
 
                 for capture in mat.captures {
-                    let Some(ix) = config
+                    let Ok(ix) = config
                         .objects_by_capture_ix
                         .binary_search_by_key(&capture.index, |e| e.0)
-                        .ok()
                     else {
                         continue;
                     };
-                    let text_object = config.objects_by_capture_ix[ix].1;
+                    let Some(text_object) = config.objects_by_capture_ix.get(ix).map(|e| e.1)
+                    else {
+                        continue;
+                    };
                     let byte_range = capture.node.byte_range();
 
                     let mut found = false;
@@ -5591,20 +5541,22 @@ impl BufferSnapshot {
 
                 let mat = matches.peek()?;
 
-                let Some(config) = configs[mat.grammar_index].as_ref() else {
+                let Some(config) = configs.get(mat.grammar_index).copied().flatten() else {
                     matches.advance();
                     continue;
                 };
 
                 for capture in mat.captures {
-                    let Some(ix) = config
+                    let Ok(ix) = config
                         .text_objects_by_capture_ix
                         .binary_search_by_key(&capture.index, |e| e.0)
-                        .ok()
                     else {
                         continue;
                     };
-                    let text_object = config.text_objects_by_capture_ix[ix].1;
+                    let Some(text_object) = config.text_objects_by_capture_ix.get(ix).map(|e| e.1)
+                    else {
+                        continue;
+                    };
                     let byte_range = capture.node.byte_range();
 
                     let mut found = false;
@@ -5652,11 +5604,15 @@ impl BufferSnapshot {
             let redacted_range = syntax_matches
                 .peek()
                 .and_then(|mat| {
-                    configs[mat.grammar_index].and_then(|config| {
-                        mat.captures
-                            .iter()
-                            .find(|capture| capture.index == config.redaction_capture_ix)
-                    })
+                    configs
+                        .get(mat.grammar_index)
+                        .copied()
+                        .flatten()
+                        .and_then(|config| {
+                            mat.captures
+                                .iter()
+                                .find(|capture| capture.index == config.redaction_capture_ix)
+                        })
                 })
                 .map(|mat| mat.node.byte_range());
             syntax_matches.advance();
@@ -5685,7 +5641,7 @@ impl BufferSnapshot {
 
         iter::from_fn(move || {
             let ranges = syntax_matches.peek().and_then(|mat| {
-                let config = &configs[mat.grammar_index]?;
+                let config = configs.get(mat.grammar_index).copied().flatten()?;
                 let content_capture_range = mat.captures.iter().find_map(|capture| {
                     if capture.index == config.content_capture_ix {
                         Some(capture.node.byte_range())
@@ -5737,7 +5693,7 @@ impl BufferSnapshot {
                     *replica_id,
                     set.line_mode,
                     set.cursor_shape,
-                    set.selections[start_ix..end_ix].iter(),
+                    set.selections.get(start_ix..end_ix).unwrap_or(&[]).iter(),
                 )
             })
     }
@@ -5840,9 +5796,22 @@ impl BufferSnapshot {
         }
 
         groups.sort_by(|(id_a, group_a), (id_b, group_b)| {
-            let a_start = &group_a.entries[group_a.primary_ix].range.start;
-            let b_start = &group_b.entries[group_b.primary_ix].range.start;
-            a_start.cmp(b_start, self).then_with(|| id_a.cmp(id_b))
+            let a_start = group_a
+                .entries
+                .get(group_a.primary_ix)
+                .map(|entry| &entry.range.start);
+            let b_start = group_b
+                .entries
+                .get(group_b.primary_ix)
+                .map(|entry| &entry.range.start);
+            match (a_start, b_start) {
+                (Some(a_start), Some(b_start)) => {
+                    a_start.cmp(b_start, self).then_with(|| id_a.cmp(id_b))
+                }
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => id_a.cmp(id_b),
+            }
         });
 
         groups
@@ -5887,68 +5856,6 @@ impl BufferSnapshot {
         } else {
             None
         }
-    }
-
-    pub fn words_in_range(&self, query: WordsQuery) -> BTreeMap<String, Range<Anchor>> {
-        let query_str = query.fuzzy_contents;
-        if query_str.is_some_and(|query| query.is_empty()) {
-            return BTreeMap::default();
-        }
-
-        let classifier = CharClassifier::new(self.language.clone().map(|language| LanguageScope {
-            language,
-            override_id: None,
-        }));
-
-        let mut query_ix = 0;
-        let query_chars = query_str.map(|query| query.chars().collect::<Vec<_>>());
-        let query_len = query_chars.as_ref().map_or(0, |query| query.len());
-
-        let mut words = BTreeMap::default();
-        let mut current_word_start_ix = None;
-        let mut chunk_ix = query.range.start;
-        for chunk in self.chunks(
-            query.range,
-            LanguageAwareStyling {
-                tree_sitter: false,
-                diagnostics: false,
-            },
-        ) {
-            for (i, c) in chunk.text.char_indices() {
-                let ix = chunk_ix + i;
-                if classifier.is_word(c) {
-                    if current_word_start_ix.is_none() {
-                        current_word_start_ix = Some(ix);
-                    }
-
-                    if let Some(query_chars) = &query_chars
-                        && query_ix < query_len
-                        && c.to_lowercase().eq(query_chars[query_ix].to_lowercase())
-                    {
-                        query_ix += 1;
-                    }
-                    continue;
-                } else if let Some(word_start) = current_word_start_ix.take()
-                    && query_ix == query_len
-                {
-                    let word_range = self.anchor_before(word_start)..self.anchor_after(ix);
-                    let mut word_text = self.text_for_range(word_start..ix).peekable();
-                    let first_char = word_text
-                        .peek()
-                        .and_then(|first_chunk| first_chunk.chars().next());
-                    // Skip empty and "words" starting with digits as a heuristic to reduce useless completions
-                    if !query.skip_digits
-                        || first_char.is_none_or(|first_char| !first_char.is_digit(10))
-                    {
-                        words.insert(word_text.collect(), word_range);
-                    }
-                }
-                query_ix = 0;
-            }
-            chunk_ix += chunk.text.len();
-        }
-
-        words
     }
 }
 
@@ -6125,8 +6032,10 @@ impl<'a> BufferChunks<'a> {
                 {
                     let next_capture_end = capture.node.end_byte();
                     if range.start < next_capture_end
-                        && let Some(capture_id) = highlights.highlight_maps[capture.grammar_index]
-                            .get(CaptureId(capture.index))
+                        && let Some(capture_id) = highlights
+                            .highlight_maps
+                            .get(capture.grammar_index)
+                            .and_then(|map| map.get(CaptureId(capture.index)))
                     {
                         highlights.stack.push((next_capture_end, capture_id));
                     }
@@ -6239,7 +6148,6 @@ impl<'a> BufferChunks<'a> {
 impl<'a> Iterator for BufferChunks<'a> {
     type Item = Chunk<'a>;
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn next(&mut self) -> Option<Self::Item> {
         let mut next_capture_start = usize::MAX;
         let mut next_diagnostic_endpoint = usize::MAX;
@@ -6262,8 +6170,10 @@ impl<'a> Iterator for BufferChunks<'a> {
                     next_capture_start = capture.node.start_byte();
                     break;
                 } else {
-                    let highlight_id = highlights.highlight_maps[capture.grammar_index]
-                        .get(CaptureId(capture.index));
+                    let highlight_id = highlights
+                        .highlight_maps
+                        .get(capture.grammar_index)
+                        .and_then(|map| map.get(CaptureId(capture.index)));
                     if let Some(highlight_id) = highlight_id {
                         highlights
                             .stack
@@ -6332,7 +6242,13 @@ impl<'a> Iterator for BufferChunks<'a> {
             let bit_start = chunk_start - self.chunks.offset();
             let bit_end = chunk_end - self.chunks.offset();
 
-            let slice = &chunk[bit_start..bit_end];
+            let slice = chunk.get(bit_start..bit_end).unwrap_or_else(|| {
+                log::warn!(
+                    "buffer chunk range {bit_start}..{bit_end} is not on char boundaries of a {}-byte chunk",
+                    chunk.len()
+                );
+                ""
+            });
 
             let mask = 1u128
                 .unbounded_shl((bit_end - bit_start) as u32)
@@ -6343,7 +6259,7 @@ impl<'a> Iterator for BufferChunks<'a> {
 
             self.range.start = chunk_end;
             if self.range.start == self.chunks.offset() + chunk.len() {
-                self.chunks.next().unwrap();
+                self.chunks.next();
             }
 
             Some(Chunk {
