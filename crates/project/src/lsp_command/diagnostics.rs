@@ -20,12 +20,16 @@ use super::{
 fn severity_from_proto(severity: i32) -> Option<lsp::DiagnosticSeverity> {
     use lsp::DiagnosticSeverity as DS;
     use proto::lsp_diagnostic::Severity as PS;
-    match PS::try_from(severity).ok() {
-        Some(PS::Error) => Some(DS::ERROR),
-        Some(PS::Warning) => Some(DS::WARNING),
-        Some(PS::Information) => Some(DS::INFORMATION),
-        Some(PS::Hint) => Some(DS::HINT),
-        _ => None,
+    match PS::try_from(severity) {
+        Ok(PS::Error) => Some(DS::ERROR),
+        Ok(PS::Warning) => Some(DS::WARNING),
+        Ok(PS::Information) => Some(DS::INFORMATION),
+        Ok(PS::Hint) => Some(DS::HINT),
+        Ok(PS::None) => None,
+        Err(error) => {
+            log::warn!("unknown diagnostic severity {severity}: {error}");
+            None
+        }
     }
 }
 

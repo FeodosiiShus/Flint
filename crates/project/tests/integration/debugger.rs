@@ -247,6 +247,15 @@ mod go_locator {
     }
 
     #[gpui::test]
+    async fn test_go_locator_cannot_be_run(cx: &mut TestAppContext) {
+        let build_config = task::SpawnInTerminal::default();
+
+        let result = GoLocator.run(build_config, cx.executor()).await;
+
+        assert!(result.is_err());
+    }
+
+    #[gpui::test]
     async fn test_skip_unsupported_go_commands(_: &mut TestAppContext) {
         let locator = GoLocator;
         let task = TaskTemplate {
@@ -353,8 +362,8 @@ mod python_locator {
 
         assert_eq!(scenario.config["program"], "\"$ZED_FILE\"");
         assert_eq!(scenario.config["python"], "python3");
-        // The locator's pre-existing behaviour drops the args after the
-        // script file here; this test only pins the program branch.
+        // Without `-m` the locator forwards no arguments, so the ones after the
+        // script file are lost. That is outside what this test protects.
         assert_eq!(scenario.config["args"], json!([]));
     }
 }

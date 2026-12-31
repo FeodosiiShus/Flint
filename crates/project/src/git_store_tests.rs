@@ -385,3 +385,68 @@ fn first_line_ending_handles_crlf_cr_and_unicode() {
     assert_eq!(first_line_ending("\r\n"), Some(LineEnding::Windows));
     assert_eq!(first_line_ending("без перевода строки"), None);
 }
+
+#[gpui::test]
+async fn graph_data_clamps_ranges_to_the_loaded_commits(cx: &mut gpui::TestAppContext) {
+    use std::sync::Arc;
+
+    use git::{
+        Oid,
+        repository::{InitialGraphCommitData, LogOrder, LogSource},
+    };
+
+    cx.update(|cx| {
+        let store = settings::SettingsStore::test(cx);
+        cx.set_global(store);
+    });
+
+    for commit_count in [0, 3] {
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree(util::path!("/root"), serde_json::json!({ ".git": {} }))
+            .await;
+        let commits = (1..=commit_count)
+            .map(|byte| {
+                Arc::new(InitialGraphCommitData {
+                    sha: Oid::from_bytes(&[byte; 20]).expect("a 20 byte object id"),
+                    parents: Default::default(),
+                    ref_names: Vec::new(),
+                    committer_timestamp: 0,
+                    dotted_parents: Default::default(),
+                })
+            })
+            .collect::<Vec<_>>();
+        fs.set_graph_commits(Path::new(util::path!("/root/.git")), commits);
+        let project = crate::Project::test(fs.clone(), [Path::new(util::path!("/root"))], cx).await;
+        cx.run_until_parked();
+        let repository = project.read_with(cx, |project, cx| {
+            project
+                .repositories(cx)
+                .values()
+                .next()
+                .cloned()
+                .expect("a repository")
+        });
+        let loaded = |range: std::ops::Range<usize>, cx: &mut gpui::TestAppContext| {
+            repository.update(cx, |repository, cx| {
+                repository
+                    .graph_data(LogSource::All, LogOrder::DateOrder, range, cx)
+                    .commits
+                    .len()
+            })
+        };
+        loaded(0..usize::MAX, cx);
+        cx.run_until_parked();
+
+        let len = usize::from(commit_count);
+        for (range, expected) in [
+            (0..0, 0),
+            (0..len, len),
+            (len..len, 0),
+            (len..len + 5, 0),
+            (len + 5..len + 10, 0),
+            (std::ops::Range { start: 10, end: 2 }, 0),
+        ] {
+            assert_eq!(loaded(range.clone(), cx), expected, "{range:?} of {len}");
+        }
+    }
+}

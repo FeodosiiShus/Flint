@@ -454,9 +454,7 @@ impl RunningMode {
                         )
                     })?;
                 initialized_rx.await?;
-                let ignore = session
-                    .read_with(cx, |session, _| session.ignore_breakpoints)
-                    .unwrap_or(false);
+                let ignore = session.read_with(cx, |session, _| session.ignore_breakpoints)?;
                 let errors_by_path = cx
                     .update(|cx| this.send_source_breakpoints(ignore, &breakpoint_store, cx))
                     .await;
