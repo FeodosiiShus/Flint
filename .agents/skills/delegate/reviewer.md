@@ -26,7 +26,7 @@ Everything else you leave out, without a word: taste, names, comments, formattin
 
 - Go through the task sentence by sentence. Which line does it? Is it the whole of it, also in the case that the task doesn't name but its words include?
 - The writer names the cause of a bug. Open that place: is it the cause, or only where it shows? Where else is the same mistake?
-- For each new test: would it also pass without the change? The task lists the new tests that never failed while the change was written: these need the closest look. Does it click and type as a user does, and look at what the user sees?
+- For each new test: would it also pass without the change? The task lists the new tests that never failed while the change was written: these need the closest look. Does it reproduce the failure at the right level? For pure logic, such as parsing or a text range calculation, a plain `#[test]` with input and output cases is enough. If the bug depends on focus, input, action routing, rendering or the platform, the test has to click, type or draw as the app does and look at what the user sees: a test of a helper proves nothing there.
 - Which old test, page in `docs/` or other text still says what was before?
 - The task ends with a list of lines that may hide an error or get around a check. Judge each.
 - Search for a function that does the same as a new one, in this file, this crate and the ones it uses.

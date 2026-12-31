@@ -12,6 +12,13 @@ description: >-
 
 `#[gpui::test]` is a normal Rust test whose body runs on a deterministic scheduler. A seed decides the order in which tasks run, so a failure with a known seed can be repeated exactly. That is what makes flaky tests fixable: find the seed first, then debug.
 
+## Which test
+
+Take the cheapest test that still fails for the reported reason.
+
+- **Plain `#[test]`:** the failure is in logic that needs no window, input or platform, such as parsing, a text range calculation or a state transition. Extend a table test beside the code before you add a GPUI harness.
+- **GPUI, pixel or native test:** the failure depends on focus, input, action routing, rendering or the platform, or the code only runs with GPUI's context, tasks or clock. Test the real interaction.
+
 ## Run
 
 Always through `script/local-ci-tests`, which sets the toolchain and features that plain cargo gets wrong here. For the app crate add `--bin flint` after `-p zed`. When to run tests by hand is in `AGENTS.md`.
