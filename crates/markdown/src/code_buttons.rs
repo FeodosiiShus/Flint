@@ -51,17 +51,36 @@ impl MarkdownElement {
         ),
         cx: &App,
     ) {
-        let content_range =
-            parser::extract_code_block_content_range(&parsed_markdown.source()[range.clone()]);
-        let content_range = content_range.start + range.start..content_range.end + range.start;
-        let code = parsed_markdown.source()[content_range].to_string();
+        let Some(block) = parsed_markdown.source().get(range.clone()) else {
+            return;
+        };
+        let inner = parser::extract_code_block_content_range(block);
+        let Some(content_range) = range
+            .start
+            .checked_add(inner.start)
+            .zip(range.start.checked_add(inner.end))
+            .map(|(start, end)| start..end)
+        else {
+            return;
+        };
+        let Some(code) = parsed_markdown
+            .source()
+            .get(content_range)
+            .map(ToString::to_string)
+        else {
+            return;
+        };
         let note = self.diagram_note(&code, range.start, cx);
 
         let own_button = self.code_block_button.as_ref().and_then(|own| {
             let source = parsed_markdown.source();
             // From the start of its line, with what a quote puts there.
-            let line = source[..range.start].rfind('\n');
-            own(range.start, &source[line.map_or(0, |end| end + 1)..], cx)
+            let line_end = source
+                .get(..range.start)
+                .and_then(|before| before.rfind('\n'));
+            let line_start = line_end.map_or(0, |end| end + 1);
+            let line_text = source.get(line_start..).unwrap_or("");
+            own(range.start, line_text, cx)
         });
         if copy_button_visibility != CopyButtonVisibility::Hidden
             || wrap_button_visibility != WrapButtonVisibility::Hidden
@@ -185,6 +204,75 @@ pub(crate) fn render_code_block_fold_row(
                 cx.notify();
             });
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{TestAppContext, size};
+
+    use super::*;
+    use crate::{CodeBlockRenderer, MarkdownElement, MarkdownStyle};
+
+    #[gpui::test]
+    fn code_block_buttons_render_for_a_block_with_cyrillic_and_emoji(cx: &mut TestAppContext) {
+        struct TestWindow;
+
+        impl Render for TestWindow {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+
+        cx.update(|cx| {
+            if !cx.has_global::<settings::SettingsStore>() {
+                settings::init(cx);
+            }
+            if !cx.has_global::<theme::GlobalTheme>() {
+                theme_settings::init(theme::LoadThemes::JustBase, cx);
+            }
+        });
+
+        let seen_lines = Rc::new(RefCell::new(Vec::<String>::new()));
+        let (_, cx) = cx.add_window_view(|_, _| TestWindow);
+        let source = "текст 💡\n```rust\nlet строка = \"привет 💡\";\n```\n";
+        let markdown = cx.new(|cx| Markdown::new(source.to_string().into(), None, None, cx));
+        cx.run_until_parked();
+        let seen = seen_lines.clone();
+        let (rendered, _) = cx.draw(
+            Default::default(),
+            size(px(600.0), px(600.0)),
+            |_window, _cx| {
+                MarkdownElement::new(markdown, MarkdownStyle::default())
+                    .code_block_button(move |_start, line, _cx| {
+                        seen.borrow_mut().push(line.to_string());
+                        None
+                    })
+                    .code_block_renderer(CodeBlockRenderer::Default {
+                        copy_button_visibility: CopyButtonVisibility::Hidden,
+                        wrap_button_visibility: WrapButtonVisibility::Hidden,
+                        border: false,
+                    })
+            },
+        );
+        let text = rendered
+            .text
+            .lines
+            .iter()
+            .map(|line| line.layout.wrapped_text())
+            .collect::<Vec<_>>()
+            .concat();
+        assert!(text.contains("привет 💡"), "{text:?}");
+        let seen = seen_lines.borrow();
+        assert_eq!(seen.len(), 1, "the own button saw the block once");
+        assert!(
+            seen[0].starts_with("```rust"),
+            "the own button got the line the block starts on: {:?}",
+            seen[0]
+        );
+    }
 }
 
 pub(crate) fn render_copy_code_block_button(
