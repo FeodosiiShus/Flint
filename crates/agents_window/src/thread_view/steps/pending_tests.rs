@@ -384,6 +384,83 @@ fn a_group_counts_only_the_steps_that_have_run() {
 }
 
 #[test]
+fn an_edit_that_failed_is_not_said_to_be_edited() {
+    let failed = vec![tool_with(
+        "failed",
+        ToolKind::Edit,
+        ToolCallStatus::Failed,
+        &["/code/app/src/сбой-🚀.txt"],
+        &[("/code/app/src/сбой-🚀.txt", 3)],
+        None,
+        None,
+        None,
+    )];
+    let line = lines(&failed, 0..failed.len());
+    assert_eq!(
+        line.text.as_ref(),
+        "Requested edit of src/сбой-🚀.txt, 1 failed"
+    );
+    assert_eq!(line.counts, None);
+    assert!(
+        line.failed_range.is_some(),
+        "the failure is still named: {}",
+        line.text
+    );
+
+    let mixed = vec![
+        tool(
+            "done",
+            ToolKind::Edit,
+            ToolCallStatus::Completed,
+            &["/code/app/src/файл-🚀.txt"],
+            &[("/code/app/src/файл-🚀.txt", 1)],
+        ),
+        tool_with(
+            "failed",
+            ToolKind::Edit,
+            ToolCallStatus::Failed,
+            &["/code/app/src/сбой-🚀.txt"],
+            &[("/code/app/src/сбой-🚀.txt", 3)],
+            None,
+            None,
+            None,
+        ),
+    ];
+    let line = lines(&mixed, 0..mixed.len());
+    assert_eq!(line.text.as_ref(), "Edited src/файл-🚀.txt, 1 failed");
+    assert_eq!(line.counts, Some((1, 0)));
+
+    let denied_and_failed = vec![
+        tool_with(
+            "denied",
+            ToolKind::Edit,
+            ToolCallStatus::Failed,
+            &["/code/app/src/файл-🚀.txt"],
+            &[("/code/app/src/файл-🚀.txt", 1)],
+            Some(crate::thread::ToolFailure::Denied),
+            None,
+            None,
+        ),
+        tool_with(
+            "failed",
+            ToolKind::Edit,
+            ToolCallStatus::Failed,
+            &["/code/app/src/сбой-🚀.txt"],
+            &[("/code/app/src/сбой-🚀.txt", 3)],
+            None,
+            None,
+            None,
+        ),
+    ];
+    let line = lines(&denied_and_failed, 0..denied_and_failed.len());
+    assert_eq!(
+        line.text.as_ref(),
+        "Requested edit of 2 files, 1 denied, 1 failed"
+    );
+    assert_eq!(line.counts, None);
+}
+
+#[test]
 fn a_denied_edit_next_to_a_pending_one_still_waits_for_the_pending_one() {
     let entries = vec![
         tool_with(
