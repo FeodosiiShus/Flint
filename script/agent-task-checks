@@ -29,11 +29,20 @@ in_copy() {
         - "${copy}" "${repository}" "$@"
 }
 
+# Cargo warns about unused dependencies in every run, also of crates that nobody touched. The job
+# "Clippy" looks for these with cargo-shear.
+without_noise() {
+    awk '
+        /^(error|warning)|^$|^===/ { skipped = /^warning: (unused dependency|`.*` \(manifest\))/ }
+        /^ *(Compiling|Checking|Fresh|Blocking|Finished) / { next }
+        !skipped'
+}
+
 check() {
     local output
     if ! output="$("$@" 2>&1)"; then
         failed=1
-        printf '=== %s\n%s\n' "$*" "$(grep -vE '^ *(Compiling|Checking|Fresh|Blocking|Finished) ' <<< "$output" | tail -n 150)"
+        printf '=== %s\n%s\n' "$*" "$(without_noise <<< "$output" | tail -n 150)"
     fi
 }
 
