@@ -64,6 +64,19 @@ pub enum IsOnlyInstance {
     No,
 }
 
+/// Runs the check `main` asks for: the published app always, a development
+/// build that is not bundled never, a stateless run never.
+pub fn ensure_only_instance_for_current_build() -> IsOnlyInstance {
+    if !should_be_the_only_instance(
+        *release_channel::RELEASE_CHANNEL,
+        option_env!("ZED_BUNDLE").as_deref() == Some("true"),
+        *zed_env_vars::ZED_STATELESS,
+    ) {
+        return IsOnlyInstance::Yes;
+    }
+    ensure_only_instance()
+}
+
 pub fn ensure_only_instance() -> IsOnlyInstance {
     static CLAIM: OnceLock<InstanceClaim> = OnceLock::new();
     match claim_instance(address(), paths::data_dir()) {
@@ -82,12 +95,25 @@ pub(crate) struct InstanceClaim {
     _lock: Option<File>,
 }
 
-/// Returns `None` if another Flint runs already.
-pub(crate) fn claim_instance(address: SocketAddr, data_dir: &Path) -> Option<InstanceClaim> {
-    if check_got_handshake(address) {
-        return None;
-    }
+/// Whether this copy must be the only one on its data folder.
+///
+/// The published app is built with the `dev` channel, so it is told apart from a
+/// development build by being bundled. A stateless run writes to no shared
+/// database and never checks.
+pub(crate) fn should_be_the_only_instance(
+    channel: ReleaseChannel,
+    bundled: bool,
+    stateless: bool,
+) -> bool {
+    !stateless && (bundled || channel != ReleaseChannel::Dev)
+}
 
+/// Returns `None` if another Flint runs on this data folder.
+///
+/// The lock of the data folder decides, because every copy asks on the same
+/// port: a copy with another data folder has a database of its own and may
+/// start beside the running one.
+pub(crate) fn claim_instance(address: SocketAddr, data_dir: &Path) -> Option<InstanceClaim> {
     // A busy Flint doesn't answer in time, but it keeps its lock.
     let lock = match lock_data_dir(data_dir) {
         Ok(lock) => Some(lock),
@@ -103,14 +129,14 @@ pub(crate) fn claim_instance(address: SocketAddr, data_dir: &Path) -> Option<Ins
 
         Err(err) => {
             log::warn!("Error binding to single instance port: {err}");
-            if check_got_handshake(address) {
+            // The port may be held by a Flint with another data folder, or by
+            // another program by chance. The lock above is what keeps two
+            // copies off one database, so it alone decides here — unless
+            // there is no lock: then only a Flint answering the handshake
+            // on this folder's port keeps this copy off its database.
+            if lock.is_none() && check_got_handshake(address) {
                 return None;
             }
-
-            // Avoid failing to start when some other application by chance already has
-            // a claim on the port. This is sub-par as any other instance that gets launched
-            // will be unable to communicate with this instance and will duplicate
-            log::warn!("Backup handshake request failed, continuing without handshake");
             return Some(InstanceClaim { _lock: lock });
         }
     };
@@ -152,29 +178,29 @@ fn lock_data_dir(data_dir: &Path) -> Result<File, TryLockError> {
     Ok(file)
 }
 
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
-fn check_got_handshake(address: SocketAddr) -> bool {
-    match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
-        Ok(mut stream) => {
-            let mut buf = vec![0u8; instance_handshake().len()];
-
-            stream.set_read_timeout(Some(RECEIVE_TIMEOUT)).unwrap();
-            if let Err(err) = stream.read_exact(&mut buf) {
-                log::warn!("Connected to single instance port but failed to read: {err}");
-                return false;
-            }
-
-            if buf == instance_handshake().as_bytes() {
-                log::info!("Got instance handshake");
-                return true;
-            }
-
-            log::warn!("Got wrong instance handshake value");
-            false
-        }
-
-        Err(_) => false,
+/// Whether a Flint answers the handshake on `address_where`. Only asked
+/// when this copy holds no lock of its data folder, so it cannot tell the
+/// folders apart by the lock.
+fn check_got_handshake(address_where: SocketAddr) -> bool {
+    let mut stream = match TcpStream::connect_timeout(&address_where, CONNECT_TIMEOUT) {
+        Ok(stream) => stream,
+        Err(_) => return false,
+    };
+    if let Err(error) = stream.set_read_timeout(Some(RECEIVE_TIMEOUT)) {
+        log::warn!("Connected to single instance port but no read timeout: {error}");
+        return false;
     }
+    let mut buf = vec![0u8; instance_handshake().len()];
+    if let Err(err) = stream.read_exact(&mut buf) {
+        log::warn!("Connected to single instance port but failed to read: {err}");
+        return false;
+    }
+    if buf == instance_handshake().as_bytes() {
+        log::info!("Got instance handshake");
+        return true;
+    }
+    log::warn!("Got wrong instance handshake value");
+    false
 }
 
 #[cfg(test)]
@@ -200,6 +226,37 @@ mod tests {
         let _first = claim_instance(free_address(), data_dir.path()).expect("nothing runs yet");
         let (_busy, address) = silent_listener();
         assert!(claim_instance(address, data_dir.path()).is_none());
+    }
+
+    /// When the lock of the data folder itself could not be taken, the
+    /// handshake is the only thing left that can keep a second copy off the
+    /// database of the running one.
+    #[test]
+    fn a_second_flint_does_not_start_when_the_lock_failed_and_a_flint_answers() {
+        let data_dir = tempfile::tempdir().expect("a temporary directory can be made");
+        // A data folder whose lock file cannot be created: a directory of
+        // that name stands in its place.
+        let lock_name = format!(
+            "instance-{}.lock",
+            release_channel::RELEASE_CHANNEL.dev_name()
+        );
+        std::fs::create_dir(data_dir.path().join(lock_name))
+            .expect("a directory can be made in place of the lock file");
+
+        let listener = TcpListener::bind(free_address()).expect("a port is free");
+        let address = listener.local_addr().expect("the listener has an address");
+        let answer = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("a copy asks");
+            stream
+                .write_all(instance_handshake().as_bytes())
+                .expect("the handshake can be answered");
+        });
+
+        assert!(
+            claim_instance(address, data_dir.path()).is_none(),
+            "the running Flint answered, so this copy must not use its database"
+        );
+        answer.join().expect("the answering thread ends");
     }
 
     #[test]

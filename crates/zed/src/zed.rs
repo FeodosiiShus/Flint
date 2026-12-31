@@ -4,6 +4,8 @@
 )]
 mod about;
 mod app_menus;
+#[cfg(unix)]
+pub(crate) mod cli_socket;
 #[cfg(test)]
 mod design_tests;
 #[cfg(any(target_os = "macos", test))]
@@ -23,11 +25,9 @@ pub mod ui_script;
 #[cfg(test)]
 mod ui_standard_tests;
 mod window_handlers;
-
 use anyhow::Context as _;
 pub use app_menus::*;
 use assets::Assets;
-
 use breadcrumbs::Breadcrumbs;
 use collections::VecDeque;
 use diagnostics::ProjectDiagnosticsPanel;

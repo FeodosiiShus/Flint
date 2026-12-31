@@ -27,6 +27,10 @@ use cli::{CliRequest, CliResponse, IpcHandshake, ipc};
 
 const DEADLINE: Duration = Duration::from_secs(20);
 
+/// `cli` waits 30s for Flint to answer before it reports that nobody did;
+/// a test for that wait has to outlast it.
+const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(45);
+
 struct CliProcess {
     child: Child,
     stopped: bool,
@@ -177,8 +181,16 @@ fn cli_with_a_data_dir_opens_the_project_in_the_flint_that_uses_it() {
     let mut buf = [0u8; 4096];
     let deadline = Instant::now() + DEADLINE;
     while delivered.is_empty() {
-        match listener.recv(&mut buf) {
-            Ok(len) => delivered.extend_from_slice(&buf[..len]),
+        match listener.recv_from(&mut buf) {
+            Ok((len, sender)) => {
+                delivered.extend_from_slice(&buf[..len]);
+                let Some(sender_path) = sender.as_pathname() else {
+                    panic!("the cli call did not arrive from a socket");
+                };
+                listener
+                    .send_to(b"ok", sender_path)
+                    .expect("the cli call can be answered");
+            }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 assert!(
                     !flint_started.exists(),
@@ -269,4 +281,64 @@ fn cli_with_a_data_dir_starts_when_the_socket_is_left_behind_by_a_crashed_flint(
         thread::sleep(Duration::from_millis(50));
     }
     cli.stop().unwrap();
+}
+
+/// Something holds the socket of this data folder but never answers: the
+/// call must not wait for it forever. `cli` starts its own Flint instead.
+#[test]
+fn cli_with_a_data_dir_does_not_wait_for_a_socket_that_never_answers() {
+    let directory = tempfile::tempdir().unwrap();
+    let data_dir = directory.path().join("data");
+    fs::create_dir(&data_dir).unwrap();
+    let (flint, flint_started) = fake_flint(directory.path());
+
+    // Bound and held, but never read from and never answered.
+    let _silent = UnixDatagram::bind(socket_path(&data_dir)).unwrap();
+
+    let mut cli = run_cli(directory.path(), &data_dir, &flint);
+
+    let deadline = Instant::now() + DEADLINE;
+    while !flint_started.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "cli waits for a socket that never answers instead of starting its own Flint"
+        );
+        assert!(
+            cli.child.try_wait().unwrap().is_none(),
+            "cli ended without starting a Flint for this data folder"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    cli.stop().unwrap();
+}
+
+/// The Flint this call starts ends at once without ever connecting back —
+/// on the published app that is the second copy the single-instance check
+/// ends. `cli` must report that instead of waiting for it forever.
+#[test]
+fn cli_ends_when_the_flint_it_started_never_answers() {
+    let directory = tempfile::tempdir().unwrap();
+    let data_dir = directory.path().join("data");
+    fs::create_dir(&data_dir).unwrap();
+    let (flint, _flint_started) = fake_flint(directory.path());
+
+    let mut cli = run_cli(directory.path(), &data_dir, &flint);
+
+    // `cli` gives Flint 30s to answer before it reports the failure.
+    let deadline = Instant::now() + HANDSHAKE_DEADLINE;
+    let status = loop {
+        if let Some(status) = cli.child.try_wait().unwrap() {
+            cli.stopped = true;
+            break status.code().unwrap_or(-1);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "cli did not finish: it waits for a Flint that never answers"
+        );
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert_ne!(
+        status, 0,
+        "cli reported success although no Flint ever answered its call"
+    );
 }

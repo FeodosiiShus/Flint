@@ -23,6 +23,8 @@ To open projects in new windows instead, set Settings → General → Default Op
 }
 ```
 
+A data folder belongs to one Flint copy. Starting Flint again with `--user-data-dir` naming the folder of a Flint that is already running ends at once, after printing that Flint is already running; the database stays with the running copy. A `cli` call with `--user-data-dir` instead hands its project to the running Flint on that folder and starts no copy of its own. With a data folder no Flint is using yet, the call starts its own Flint on it, beside any Flint running with another folder.
+
 ## Search Everywhere
 
 Press `Shift` twice to search files, classes, symbols, actions and text in one popup.

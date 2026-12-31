@@ -3,6 +3,18 @@ use std::process::Command;
 
 #[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn main() {
+    println!("cargo:rerun-if-env-changed=ZED_BUNDLE");
+    match std::env::var("ZED_BUNDLE") {
+        // `script/bundle-mac` sets this; anything else is a typo that would
+        // silently unbundle a published build, so name it instead.
+        Ok(bundled) if bundled == "true" || bundled == "false" => {
+            println!("cargo:rustc-env=ZED_BUNDLE={bundled}");
+        }
+        Ok(other) => panic!("ZED_BUNDLE must be \"true\" or \"false\", not {other:?}"),
+        Err(std::env::VarError::NotPresent) => {}
+        Err(error) => panic!("ZED_BUNDLE is not valid text: {error}"),
+    }
+
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-env=MACOSX_DEPLOYMENT_TARGET=10.15.7");
 

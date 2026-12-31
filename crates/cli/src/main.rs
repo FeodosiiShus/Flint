@@ -14,6 +14,8 @@
 mod completions;
 #[cfg(target_os = "macos")]
 mod mac_os_launch;
+#[cfg(unix)]
+mod running_instance;
 
 use crate::completions::Shell;
 
@@ -29,8 +31,12 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     process::ExitStatus,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 use tempfile::{NamedTempFile, TempDir};
 use util::paths::PathWithPosition;
@@ -819,13 +825,16 @@ fn run() -> Result<()> {
         .build_global()
         .unwrap();
 
+    let flint_answered = Arc::new(AtomicBool::new(false));
     let sender: JoinHandle<anyhow::Result<()>> = thread::Builder::new()
         .name("CliReceiver".to_string())
         .spawn({
             let exit_status = exit_status.clone();
+            let flint_answered = flint_answered.clone();
             let user_data_dir_for_thread = user_data_dir.clone();
             move || {
                 let (_, handshake) = server.accept().context("Handshake after Flint spawn")?;
+                flint_answered.store(true, Ordering::Release);
                 let (tx, rx) = (handshake.requests, handshake.responses);
 
                 let open_request = CliRequest::Open {
@@ -892,6 +901,7 @@ fn run() -> Result<()> {
         app.run_foreground(url, user_data_dir.as_deref())?;
     } else {
         app.launch(url, user_data_dir.as_deref())?;
+        wait_for_flint(&sender, &flint_answered, paths::data_dir())?;
         sender.join().unwrap()?;
         if let Some(handle) = stdin_pipe_handle {
             handle.join().unwrap()?;
@@ -903,6 +913,37 @@ fn run() -> Result<()> {
 
     if let Some(exit_status) = exit_status.lock().take() {
         std::process::exit(exit_status);
+    }
+    Ok(())
+}
+
+/// How long `cli` waits for the Flint it handed the project to before it
+/// reports that nobody answered. A starting Flint connects back once its
+/// window exists, which takes seconds, never minutes.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Waits until the receiver thread heard from Flint. Without a bound, a
+/// Flint that ended at once — a second copy on a data folder a Flint
+/// already uses — would leave `cli` waiting for a handshake that never
+/// comes. `sender` is the receiver thread itself; dropping it at the
+/// deadline ends the process, which is the report the user gets.
+fn wait_for_flint(
+    sender: &JoinHandle<anyhow::Result<()>>,
+    flint_answered: &AtomicBool,
+    data_dir: &Path,
+) -> anyhow::Result<()> {
+    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+    while !flint_answered.load(Ordering::Acquire) && !sender.is_finished() {
+        if Instant::now() >= deadline {
+            anyhow::bail!(
+                "Flint did not answer this call within {}s: \
+                 no Flint opened the project in {}. \
+                 Another Flint may already use that data folder.",
+                HANDSHAKE_TIMEOUT.as_secs(),
+                data_dir.display()
+            );
+        }
+        thread::sleep(Duration::from_millis(25));
     }
     Ok(())
 }
@@ -994,17 +1035,15 @@ mod linux {
         env,
         ffi::OsString,
         io,
-        os::unix::net::{SocketAddr, UnixDatagram},
         path::{Path, PathBuf},
         process::{self, ExitStatus},
-        thread,
-        time::Duration,
     };
 
     use anyhow::{Context as _, anyhow};
     use cli::FORCE_CLI_MODE_ENV_VAR_NAME;
     use fork::Fork;
 
+    use crate::running_instance::deliver_to_running_instance;
     use crate::{Detect, InstalledApp};
 
     struct App(PathBuf);
@@ -1052,21 +1091,10 @@ mod linux {
         }
 
         fn launch(&self, ipc_url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
-            let data_dir = user_data_dir
-                .map(PathBuf::from)
-                .unwrap_or_else(|| paths::data_dir().clone());
-
-            let sock_path = data_dir.join(format!(
-                "zed-{}.sock",
-                *release_channel::RELEASE_CHANNEL_NAME
-            ));
-            let sock = UnixDatagram::unbound()?;
-            if sock.connect(&sock_path).is_err() {
-                self.boot_background(ipc_url, user_data_dir)?;
-            } else {
-                sock.send(ipc_url.as_bytes())?;
+            if deliver_to_running_instance(&ipc_url) {
+                return Ok(());
             }
-            Ok(())
+            self.boot_background(ipc_url, user_data_dir)
         }
 
         fn run_foreground(
@@ -1117,20 +1145,6 @@ mod linux {
                 Err(_) => Err(anyhow!(io::Error::last_os_error())),
             }
         }
-
-        fn wait_for_socket(
-            &self,
-            sock_addr: &SocketAddr,
-            sock: &mut UnixDatagram,
-        ) -> Result<(), std::io::Error> {
-            for _ in 0..100 {
-                thread::sleep(Duration::from_millis(10));
-                if sock.connect_addr(sock_addr).is_ok() {
-                    return Ok(());
-                }
-            }
-            sock.connect_addr(sock_addr)
-        }
     }
 }
 
@@ -1155,6 +1169,7 @@ mod mac_os {
         ptr,
     };
 
+    use crate::running_instance::deliver_to_running_instance;
     use crate::{Detect, InstalledApp, mac_os_launch::launch_executable};
 
     #[derive(Debug, Deserialize)]
@@ -1220,6 +1235,12 @@ mod mac_os {
         }
 
         fn launch(&self, url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
+            // A Flint running with this data folder opens the project itself,
+            // also with `--user-data-dir`, where LaunchServices cannot carry
+            // the folder. Only when none answers is a copy started below.
+            if deliver_to_running_instance(&url) {
+                return Ok(());
+            }
             match self {
                 Self::App { app_bundle, .. } => {
                     if user_data_dir.is_some() {
