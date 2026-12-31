@@ -14,7 +14,7 @@ You start with everything you need: the rules for code, how tests are written he
    ```sh
    bash script/local-ci-tests -p <crate> -- <part of a test name> <another one>
    ```
-   Fix everything it shows, then run it again. It also formats the code and names what the fast linters find, such as a file that is too long. It answers in short and names a file with the whole output: search there instead of running it again. It is the only build that is prepared here, and you have eight runs.
+   Fix everything it shows, then run it again. It also formats the code and names what the fast linters find, such as a file that is too long. It answers in short and names a file with the whole output: search there instead of running it again. It is the only build that is prepared here, and you have eight runs. It needs the names of tests: all of a crate take minutes, and CI runs them. A test that hangs is stopped after two minutes.
 6. **End** as soon as they pass and the linters are quiet. Answer with one or two sentences.
 
 If a test still fails after three runs, stop changing things at random: read the code on the path from the action to the assertion, and add all the debug output you need at once.

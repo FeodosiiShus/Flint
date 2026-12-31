@@ -1,0 +1,35 @@
+name: Trial of the linters beside the tests
+on:
+  push:
+    branches: [claude/friendly-noether-0t8xbm]
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          filter: tree:0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-tests
+          test-environment: "true"
+          lint-toolchain: "true"
+          linter-builds: ${{ runner.temp }}/linters
+      - name: Run it
+        run: |
+          df -h / | tail -1; ls "${RUNNER_TEMP}/linters"
+          AGENT_TASK_SINCE="$(git rev-parse HEAD)"; export AGENT_TASK_SINCE
+          lint() { time script/agent-lint "$1" "${RUNNER_TEMP}/linters/$1" "${RUNNER_TEMP}"; }
+          both() { git add --all; lint clippy & lint dylint; wait; }
+          echo 'pub fn a_trial(text: &String, items: &[u8]) -> (String, u8) { let copy = text.clone(); (copy.clone(), items[3]) }' >> crates/agents_window/src/agents_window.rs
+          (time bash script/local-ci-tests -p agents_window --no-run) 2>&1 | tail -5 &
+          both
+          wait
+          echo "=== clean"; git checkout -q HEAD -- crates; both
+          grep -cE "Checking|Compiling" "${RUNNER_TEMP}/clippy.log" "${RUNNER_TEMP}/dylint.log" || true
+          tail -5 "${RUNNER_TEMP}/dylint.log"; df -h / | tail -1

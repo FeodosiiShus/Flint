@@ -92,7 +92,8 @@ jobs:
         with:
           cache-key: linux-tests
           test-environment: "true"
-          clippy-build: ${{ runner.temp }}/clippy
+          lint-toolchain: "true"
+          linter-builds: ${{ runner.temp }}/linters
 
       - name: Install Claude Code and the linters that its hooks run
         run: |
@@ -121,18 +122,21 @@ jobs:
           printf '\n%s\n' "$TASK" >> "${RUNNER_TEMP}/task.md"
           if [ "$FIX_CHECKS" = "true" ]; then
             if [ -z "$ISSUE$TASK" ]; then printf '# Fix the failing checks of %s\n' "$REF" >> "${RUNNER_TEMP}/task.md"; fi
-            run="$(gh run list --workflow checks.yml --commit "$HEAD" \
-              --status failure --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
-            test -n "$run"
-            mkdir "${RUNNER_TEMP}/agent-task/checks"
+            # GitHub also lists runs that never started, and one that was stopped counts as cancelled.
             # "Checks result" only repeats that another job failed.
-            gh run view "$run" --json jobs --jq '
-              .jobs[] | select(.conclusion == "failure" and .name != "Checks result") | "\(.databaseId) \(.name)"' |
-              while read -r job name; do
-                # script/agent-task tells the model what they say.
-                gh run view --job "$job" --log-failed < /dev/null | cut -f 3- | sed -E 's/^\S+Z //' \
-                  > "${RUNNER_TEMP}/agent-task/checks/${name//\//-}.log"
-              done
+            failed=""
+            for run in $(gh run list --workflow checks.yml --commit "$HEAD" --limit 10 --json databaseId --jq '.[].databaseId'); do
+              failed="$(gh run view "$run" --json jobs --jq '
+                .jobs[] | select(.conclusion == "failure" and .name != "Checks result") | "\(.databaseId) \(.name)"')"
+              if [ -n "$failed" ]; then break; fi
+            done
+            test -n "$failed"
+            mkdir "${RUNNER_TEMP}/agent-task/checks"
+            while read -r job name; do
+              # script/agent-task tells the model what they say.
+              gh run view --job "$job" --log-failed < /dev/null | cut -f 3- | sed -E 's/^\S+Z //' \
+                > "${RUNNER_TEMP}/agent-task/checks/${name//\//-}.log"
+            done <<< "$failed"
           fi
           grep -q '[^[:space:]]' "${RUNNER_TEMP}/task.md"
 
@@ -141,7 +145,7 @@ jobs:
         run: |
           mkdir "${RUNNER_TEMP}/pipeline"
           git fetch --quiet origin "$GITHUB_SHA"
-          git archive "$GITHUB_SHA" script/agent-task script/agent-checks script/agent-clippy script/agent-live.mjs .agents/skills/delegate |
+          git archive "$GITHUB_SHA" script/agent-task script/agent-checks script/agent-lint script/agent-live.mjs .agents/skills/delegate |
             tar --extract --directory "${RUNNER_TEMP}/pipeline"
 
       - name: Show the work while it runs and take messages for it
@@ -189,7 +193,7 @@ jobs:
           CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1"
           BASH_DEFAULT_TIMEOUT_MS: "480000"
           BASH_MAX_TIMEOUT_MS: "900000"
-          CLIPPY_BUILD: ${{ runner.temp }}/clippy
+          LINTER_BUILDS: ${{ runner.temp }}/linters
           MODEL: ${{ inputs.model }}
           FIX_CHECKS: ${{ inputs.fix_checks }}
           MAIN: ${{ steps.base.outputs.main }}
@@ -306,6 +310,19 @@ jobs:
             -f "ref=${BRANCH}" -f 'inputs[only-changes]=true' -F return_run_details=true --jq .workflow_run_id)"
           test -n "$run"
           echo "The checks: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${run}" | tee -a "$GITHUB_STEP_SUMMARY"
-          gh run watch "$run" --interval 20 > /dev/null
-          result="$(gh run view "$run" --json conclusion --jq .conclusion)"
+          # The tests of a deep crate take ten minutes longer than the linters. When one of these fails, the
+          # fix doesn't wait for the tests: they have to start again after it anyway.
+          result=""
+          while [ -z "$result" ]; do
+            sleep 15
+            result="$(gh run view "$run" --json conclusion,jobs --jq '
+              ([.jobs[] | select(.name | test("^Checks / (Tests|Record)|^Checks result") | not)]) as $quick
+              | if .conclusion != "" then .conclusion
+                elif any($quick[]; .conclusion == "failure") and all($quick[]; .status == "completed") then "failure"
+                else "" end' || true)"
+          done
+          if [ "$result" = "failure" ]; then
+            gh run cancel "$run" 2> /dev/null || true
+            gh run watch "$run" --interval 5 > /dev/null || true
+          fi
           echo "result=${result}" | tee -a "$GITHUB_OUTPUT"

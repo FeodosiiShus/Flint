@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# What Clippy or our own lints say about the code, or nothing when all is well. For script/agent-task: an
+# error of theirs in CI costs a whole round, and here they take a minute or two, while the review runs.
+#
+# Works in a copy of the repository with a build of its own, the one that the job of CI goes on with. The
+# tests are built with other features, so with their build a linter would start from nothing.
+#
+# Usage: script/agent-lint clippy|dylint <folder with that build in "target"> <folder for the log>
+set -euo pipefail
+
+copy="$2/code"
+log="$3/$1.log"
+
+# The caller has added every new file to the index. A commit, because git then writes only the files that
+# differ, and Cargo goes by their times.
+commit="$(git -c user.name="agent task" -c user.email="agent@localhost" commit-tree "$(git write-tree)" -p HEAD -m "For $1")"
+if [ ! -d "$copy" ]; then
+    git worktree add --quiet --detach "$copy" "${AGENT_TASK_BASE:-HEAD}"
+    mv "$2/target" "$copy/target"
+    "${copy}/script/ci-source-times" restore > /dev/null
+fi
+cd "$copy"
+git checkout --quiet --detach "$commit"
+
+if [ "$1" = "clippy" ]; then
+    lint=(cargo clippy --workspace --all-targets -- --deny warnings)
+else
+    lint=(script/lint-own-rules)
+    # They report only what is new since then.
+    export COMPARE_WITH="${AGENT_TASK_SINCE:-HEAD}"
+fi
+# The job sets these for the tests.
+unset CARGO_UNSTABLE_FEATURE_UNIFICATION CARGO_RESOLVER_FEATURE_UNIFICATION GPUI_LEAK_DETECTION RUSTC RUSTDOC RUSTUP_TOOLCHAIN
+if ! "${lint[@]}" > "$log" 2>&1; then
+    # Each error comes for the crate and once more for its tests.
+    said="$(sed 's/\x1b\[[0-9;]*m//g' "$log" | awk '
+        /^(error|warning)/ { block = ""; wanted = /^error/ && !/could not compile/ }
+        wanted { block = block $0 "\n" }
+        /^$/ && wanted { if (!seen[block]++) printf "%s", block; wanted = 0 }
+        END { if (wanted && !seen[block]++) printf "%s", block }')"
+    printf '\n%s says:\n\n%s\n' "$1" "${said:-$(tail -n 30 "$log")}" | head -c 16000
+fi
