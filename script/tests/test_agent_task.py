@@ -49,7 +49,13 @@ fi
 if [ "$stage" = "${FAKE_FAILING_STAGE:-}" ]; then
   if [ "$(grep -c "^$stage$" "$FAKE_STAGES")" -le "$FAKE_FAILURES" ]; then exit 1; fi
 fi
-if [ "$stage" = "${FAKE_HANGING_STAGE:-}" ]; then sleep 300; fi
+if [ "$stage" = "${FAKE_HANGING_STAGE:-}" ]; then
+  if [ -n "${FAKE_LEAVES_RED:-}" ]; then
+    mkdir -p "$AGENT_TASK_WORK/runs"
+    echo "test a_red_test ... FAILED" > "$AGENT_TASK_WORK/runs/red"
+  fi
+  sleep 300
+fi
 if [ "$stage" = "${FAKE_LISTENING_STAGE:-}" ]; then
   IFS= read -r line
   jq --raw-output .message.content <<< "$line" > "$FAKE_STAGES.message"
@@ -444,9 +450,20 @@ class AgentTaskTest(unittest.TestCase):
                 self.assertIn("\n+fixed\n" if passes else "\n+broken\n", patch)
 
     def test_a_stage_that_runs_out_of_time_hands_on_what_it_wrote(self):
-        result, stages, patch = self.run_task(FAKE_HANGING_STAGE="write", WRITE_LIMIT="2")
-        self.assertEqual(stages, f"write {WHOLE}".split(), result.stderr)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        cases = [
+            ("no test is red", {}, "write"),
+            ("the tests are red", {"FAKE_LEAVES_RED": "1"}, "write write"),
+        ]
+        for name, settings, expected in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(
+                    FAKE_HANGING_STAGE="write", WRITE_LIMIT="3", MORE_TIME="2", **settings
+                )
+                self.assertEqual(stages, f"{expected} {WHOLE}".split(), result.stderr)
+                self.assertEqual("test a_red_test ... FAILED" in self.prompts["write"], bool(settings))
+                writes = [session for session in self.sessions if session.startswith("write")]
+                self.assertEqual(writes, ["write=new", "write=continued"][: len(writes)], "the same session goes on")
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_every_stage_runs_at_the_effort_chosen_for_it(self):
         cases = [
