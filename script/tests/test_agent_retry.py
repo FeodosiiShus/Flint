@@ -119,10 +119,12 @@ def resolve(text, context):
     return re.sub(r"\$\{\{.*?\}\}", lambda found: text_of(evaluate(found[0], context)), text)
 
 
-def job(number, name, conclusion="success", failed=None):
-    steps = [{"name": "Set up job", "conclusion": "success"}]
+def job(number, name, conclusion="success", failed=None, unfinished=None):
+    steps = [{"name": "Set up job", "status": "completed", "conclusion": "success"}]
     if failed:
-        steps.append({"name": failed, "conclusion": "failure"})
+        steps.append({"name": failed, "status": "completed", "conclusion": "failure"})
+    if unfinished:
+        steps.append({"name": unfinished, "status": "in_progress", "conclusion": None})
     return {"id": number, "name": name, "conclusion": conclusion, "steps": steps,
             "html_url": f"https://github.invalid/job/{number}"}
 
@@ -344,6 +346,11 @@ class AgentRetryTest(unittest.TestCase):
                 self.assertEqual(self.names(), ["Round 1", "Round 1b"])
                 again = self.started[1][1]
                 self.assertEqual((again["ref"], again["go_on"]), expected)
+
+    def test_a_runner_that_never_ended_its_step_is_lost(self):
+        # Seen on GitHub: a job whose runner was killed ends only at its time limit, as cancelled.
+        self.run_task([Round(result="failure", work=("cancelled", None, WRITE)), Round()])
+        self.assertEqual(self.names(), ["Round 1", "Round 1b"])
 
     def test_a_branch_of_somebody_else_is_not_taken_for_work_of_the_round(self):
         head = {"sha": "abc", "message": "By hand", "date": "2027-01-01T11:00:00Z"}

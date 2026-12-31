@@ -2,8 +2,8 @@
 """Says after a part of a run of the workflow "Agent task" whether it goes on, goes once more, or stops.
 
 A failure is retried only if it is known to be one of a runner, a fetch or a service: a lost runner, a step
-that failed before the model started, or the annotation of a script whose request wasn't answered. All else
-that left a job red is left to the rounds, or stops the task.
+that no runner ended, a step that failed before the model started, or the annotation of a script whose request
+wasn't answered. All else that left a job red is left to the rounds, or stops the task.
 
 Reads the jobs, annotations and artifacts of the run with gh. JOB is the name of the job that ran, such as
 "Round 1", NAME the name of its artifacts, RESULT what it said, REF, TASK and GO_ON are what it got, and
@@ -49,6 +49,10 @@ def kind_of(job, part):
     """"" for a job that didn't fail, else "transient", "task" or "unknown"."""
     if job is None or job["conclusion"] in ("success", "skipped"):
         return ""
+    # A runner that is alive ends each step, also when it is cancelled. A job whose runner died can end only at
+    # its time limit, as cancelled.
+    if any(step["status"] == "in_progress" for step in job["steps"]):
+        return "transient"
     # Cancelled, or over its time limit.
     if job["conclusion"] != "failure":
         return "unknown"
