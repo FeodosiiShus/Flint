@@ -9,6 +9,8 @@ use serde_json::json;
 use super::{AgentsTest, Fixture, git, text};
 use crate::{AppState, ToggleReview};
 
+mod turn_files_card_tests;
+
 const CHANGED_FILE: &str = "file-head-file-name";
 const NO_CHANGES: &str = "inspector-changes-empty";
 
