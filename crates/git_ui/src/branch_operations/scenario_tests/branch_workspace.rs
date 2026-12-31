@@ -740,18 +740,9 @@ async fn a_file_open_in_both_sides_stays_in_both_sides_after_switching_branches(
     open_file(&mut fixture, &root, "greet.ts").await;
     let left = pane_with_active_tab(&mut fixture, "greet.ts");
     let right = split_active_pane(&mut fixture);
-    // Close the right clone and open `numbers.txt` on the right instead, so
-    // `greet.ts` stays only on the left and `numbers.txt` is in both sides
-    // once it is opened on the right below.
-    right.update_in(&mut fixture.cx, |pane, window, cx| {
-        let item_id = pane
-            .active_item()
-            .map(|item| item.item_id())
-            .expect("the right side has the clone");
-        pane.close_item_by_id(item_id, workspace::SaveIntent::Close, window, cx)
-            .detach_and_log_err(cx);
-    });
-    fixture.cx.run_until_parked();
+    // Open `numbers.txt` on the right as well, then close the `greet.ts`
+    // clone there, so `greet.ts` stays only on the left and `numbers.txt`
+    // is in both sides.
     let numbers = root.join("numbers.txt");
     fixture
         .workspace
@@ -765,6 +756,16 @@ async fn a_file_open_in_both_sides_stays_in_both_sides_after_switching_branches(
         })
         .await
         .expect("numbers.txt opens on the right");
+    fixture.cx.run_until_parked();
+    right.update_in(&mut fixture.cx, |pane, window, cx| {
+        let item_id = pane
+            .items()
+            .find(|item| item.tab_content_text(0, cx).as_ref() == "greet.ts")
+            .map(|item| item.item_id())
+            .expect("the right side has the clone");
+        pane.close_item_by_id(item_id, workspace::SaveIntent::Close, window, cx)
+            .detach_and_log_err(cx);
+    });
     fixture.cx.run_until_parked();
     activate_tab(&mut fixture, &right, "numbers.txt");
     activate_tab(&mut fixture, &left, "greet.ts");

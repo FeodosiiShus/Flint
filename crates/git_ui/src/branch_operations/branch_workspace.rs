@@ -12,42 +12,54 @@ use project::{
 use serde::{Deserialize, Serialize};
 use settings::Settings as _;
 use util::ResultExt as _;
-use workspace::{ItemHandle, Pane, SaveIntent, Workspace, item::ItemBufferKind};
+use workspace::{ItemHandle, Workspace, item::ItemBufferKind};
 
+use super::branch_workspace_tree::{
+    BranchPane, BranchPaneGroup, capture_tree, group_paths, restore_tree,
+};
 use super::{BranchContext, BranchNotice};
 
 const KEY_PREFIX: &str = "git_branch_workspace";
 const ROLLBACK_LABEL: &str = "Rollback";
 
 /// The editors IntelliJ's `BranchContextTracker` saves per branch: the files
-/// open in the editor area, in tab order, and the selected one. `pane_group`
-/// is the editor area as it was, with its sides, their sizes, the order of
-/// the tabs, the pinned and the active ones, in the format a restart
-/// restores from; `open_paths` and `active_path` are the same files as one
-/// flat list, for sets saved by older versions and for the questions the
-/// restore asks about paths.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// open in the editor area, in tab order, and the selected one. `tree` is the
+/// split layout those files sat in; `open_paths`/`active_path` are kept for
+/// sets saved by an older version, which have no tree.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BranchWorkspace {
     pub open_paths: Vec<PathBuf>,
     pub active_path: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pane_group: Option<workspace::SerializedPaneGroup>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub live_tabs: Vec<LiveTab>,
+    #[serde(default)]
+    pub tree: Option<(BranchPaneGroup, usize)>,
 }
 
-/// A tab that is not a file and so cannot be reopened from a path. Its place
-/// in the pane group is held by a placeholder of this kind; on a restore the
-/// tab that is open then takes the place.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LiveTab {
-    pub kind: String,
-    #[serde(default = "max_usize")]
-    pub pane_index: usize,
-}
+impl BranchWorkspace {
+    /// The paths to restore, with duplicates removed: the tree's files when
+    /// there is a tree, else the flat list of an older set.
+    fn saved_paths(&self) -> Vec<PathBuf> {
+        match &self.tree {
+            Some((group, _)) => group_paths(group),
+            None => self.open_paths.clone(),
+        }
+    }
 
-fn max_usize() -> usize {
-    usize::MAX
+    /// The tree to restore: the saved one when there is one, else one side
+    /// with the flat list of an older set, whose active file is the side's.
+    fn restore_group(&self) -> (BranchPaneGroup, usize) {
+        if let Some(tree) = &self.tree {
+            return tree.clone();
+        }
+        (
+            BranchPaneGroup::Pane(BranchPane {
+                paths: self.open_paths.clone(),
+                pinned_count: 0,
+                active_path: self.active_path.clone(),
+                ..BranchPane::default()
+            }),
+            0,
+        )
+    }
 }
 
 /// What a checkout remembers between `branch_will_change` and
@@ -243,10 +255,7 @@ impl BranchWorkspaceWatcher {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
-        // This runs from a repository event, without a window, so the sides
-        // cannot be spelled out here; the flat list is saved, and the next
-        // checkout in Flint saves the sides again.
-        let snapshot = capture_flat(workspace.read(cx), cx);
+        let snapshot = capture(workspace.read(cx), cx);
         let context = BranchContext::new(self.workspace.clone(), repository);
         save(&context, &previous, &snapshot, cx);
     }
@@ -284,19 +293,7 @@ fn single_file_path(item: &dyn ItemHandle, project: &Project, cx: &App) -> Optio
     project.absolute_path(&project_path, cx)
 }
 
-pub fn capture(workspace: &Workspace, window: &mut gpui::Window, cx: &App) -> BranchWorkspace {
-    let mut snapshot = capture_flat(workspace, cx);
-    if workspace.database_id().is_some() {
-        let (pane_group, live_tabs) = capture_group(workspace, window, cx);
-        snapshot.pane_group = pane_group;
-        snapshot.live_tabs = live_tabs;
-    }
-    snapshot
-}
-
-/// The files and the selected one, without the sides. Used where there is
-/// no window to spell the sides out with.
-fn capture_flat(workspace: &Workspace, cx: &App) -> BranchWorkspace {
+pub fn capture(workspace: &Workspace, cx: &App) -> BranchWorkspace {
     let project = workspace.project().read(cx);
     let mut open_paths = Vec::new();
     for pane in workspace.panes() {
@@ -312,232 +309,11 @@ fn capture_flat(workspace: &Workspace, cx: &App) -> BranchWorkspace {
     let active_path = workspace
         .active_item(cx)
         .and_then(|item| single_file_path(item.as_ref(), &project, cx));
+    let tree = capture_tree(workspace, cx);
     BranchWorkspace {
         open_paths,
         active_path,
-        pane_group: None,
-        live_tabs: Vec::new(),
-    }
-}
-
-/// The center group with placeholders where the tabs that are not files are,
-/// so their place survives. A placeholder carries the kind of the tab that
-/// belongs there; the tab itself stays open as it is and is moved into the
-/// restored side, see `restore_pane_group`.
-fn capture_group(
-    workspace: &Workspace,
-    window: &mut gpui::Window,
-    cx: &App,
-) -> (Option<workspace::SerializedPaneGroup>, Vec<LiveTab>) {
-    let mut live_tabs = Vec::new();
-    let group = workspace.capture_center_group(window, cx);
-    let filtered = filter_group(group, cx, &mut live_tabs, &mut 0);
-    (Some(filtered), live_tabs)
-}
-
-/// Ways a tab that is not a file is held back from the saved group, so the
-/// tab itself stays open where it is instead of being spelled out again on
-/// the other branch. File tabs keep their place; the others are noted in
-/// `live_tabs` with the side they were in, and a side that held only such
-/// tabs keeps a placeholder of the first one, so its size survives.
-fn filter_group(
-    group: workspace::SerializedPaneGroup,
-    cx: &App,
-    live_tabs: &mut Vec<LiveTab>,
-    pane_index: &mut usize,
-) -> workspace::SerializedPaneGroup {
-    match group {
-        workspace::SerializedPaneGroup::Group {
-            axis,
-            flexes,
-            children,
-        } => workspace::SerializedPaneGroup::Group {
-            axis,
-            flexes,
-            children: children
-                .into_iter()
-                .map(|child| filter_group(child, cx, live_tabs, pane_index))
-                .collect(),
-        },
-        workspace::SerializedPaneGroup::Pane(pane) => {
-            let this_index = *pane_index;
-            *pane_index += 1;
-            let original_pinned = pane.pinned_count;
-            let mut pinned_count = pane.pinned_count;
-            let mut seen_pinned = 0usize;
-            let mut children = Vec::new();
-            let mut placeholder: Option<workspace::SerializedItem> = None;
-            for item in pane.children {
-                let was_pinned = seen_pinned < original_pinned;
-                if was_pinned {
-                    seen_pinned += 1;
-                }
-                if item.kind.as_ref() == "Editor" {
-                    children.push(item);
-                } else {
-                    live_tabs.push(LiveTab {
-                        kind: item.kind.to_string(),
-                        pane_index: this_index,
-                    });
-                    if was_pinned {
-                        pinned_count = pinned_count.saturating_sub(1);
-                    }
-                    if placeholder.is_none() {
-                        placeholder = Some(workspace::SerializedItem {
-                            kind: item.kind.clone(),
-                            item_id: item.item_id,
-                            active: false,
-                            preview: false,
-                        });
-                    }
-                }
-            }
-            if children.is_empty()
-                && let Some(placeholder) = placeholder
-            {
-                children.push(placeholder);
-                pinned_count = pinned_count.min(children.len());
-            }
-            let pinned_count = pinned_count.min(children.len());
-            workspace::SerializedPaneGroup::Pane(workspace::SerializedPane {
-                active: pane.active,
-                children,
-                pinned_count,
-            })
-        }
-    }
-}
-
-/// The files with no file left, in the order they were saved.
-async fn missing_files(
-    workspace: &Entity<Workspace>,
-    open_paths: &[PathBuf],
-    cx: &mut AsyncWindowContext,
-) -> Vec<PathBuf> {
-    let mut missing = Vec::new();
-    for path in open_paths {
-        if is_removed(workspace, path, cx).await {
-            missing.push(path.clone());
-        }
-    }
-    missing
-}
-
-/// Leaves `path` out of the saved sides, the flat list and the active file,
-/// so the rest restores without it. `ids` are the item ids saved for `path`:
-/// the group names editors only by that id.
-fn prune_missing(saved: &mut BranchWorkspace, path: &Path, ids: &HashSet<u64>) {
-    if let Some(group) = saved.pane_group.take() {
-        saved.pane_group = Some(prune_group(group, path, ids));
-    }
-    saved.open_paths.retain(|candidate| candidate != path);
-    if saved.active_path.as_deref() == Some(path) {
-        saved.active_path = None;
-    }
-}
-
-/// The item ids saved for each file, so a group can be pruned by path: the
-/// group names editors only by the id they had when saved.
-fn item_paths_by_path(workspace: &Workspace, cx: &App) -> HashMap<PathBuf, HashSet<u64>> {
-    let paths = item_paths(workspace, cx);
-    let mut by_path: HashMap<PathBuf, HashSet<u64>> = HashMap::default();
-    for (id, path) in paths {
-        by_path.entry(path).or_default().insert(id);
-    }
-    by_path
-}
-
-/// The saved editors `ids` by item id, so a group can be pruned by path:
-/// the group names editors only by the id they had when saved.
-fn item_paths(workspace: &Workspace, cx: &App) -> HashMap<u64, PathBuf> {
-    let project = workspace.project().read(cx);
-    let mut paths = HashMap::default();
-    for pane in workspace.panes() {
-        for item in pane.read(cx).items() {
-            if let Some(path) = single_file_path(item.as_ref(), &project, cx) {
-                paths.insert(item.item_id().as_u64(), path);
-            }
-        }
-    }
-    paths
-}
-
-fn prune_group(
-    group: workspace::SerializedPaneGroup,
-    path: &Path,
-    ids: &HashSet<u64>,
-) -> workspace::SerializedPaneGroup {
-    match group {
-        workspace::SerializedPaneGroup::Group {
-            axis,
-            flexes,
-            children,
-        } => {
-            let child_count = children.len();
-            let kept: Vec<_> = children
-                .into_iter()
-                .map(|child| prune_group(child, path, ids))
-                .filter(|child| group_has_tabs(child))
-                .collect();
-            let flexes = if kept.len() == child_count {
-                flexes
-            } else {
-                None
-            };
-            if kept.len() == 1 {
-                match kept.into_iter().next() {
-                    Some(only) => only,
-                    None => {
-                        workspace::SerializedPaneGroup::Pane(workspace::SerializedPane::default())
-                    }
-                }
-            } else {
-                workspace::SerializedPaneGroup::Group {
-                    axis,
-                    flexes,
-                    children: kept,
-                }
-            }
-        }
-        workspace::SerializedPaneGroup::Pane(mut pane) => {
-            let original_pinned = pane.pinned_count;
-            let mut pinned_count = pane.pinned_count;
-            let mut seen_pinned = 0usize;
-            pane.children.retain(|item| {
-                let drop = item.kind.as_ref() == "Editor" && ids.contains(&item.item_id);
-                if drop {
-                    let was_pinned = seen_pinned < original_pinned;
-                    if was_pinned {
-                        pinned_count = pinned_count.saturating_sub(1);
-                    }
-                }
-                if seen_pinned < original_pinned {
-                    seen_pinned += 1;
-                }
-                !drop
-            });
-            pane.pinned_count = pinned_count.min(pane.children.len());
-            if pane
-                .children
-                .iter()
-                .all(|item| item.kind.as_ref() != "Editor")
-                && pane.children.iter().all(|item| !item.active)
-            {
-                if let Some(first) = pane.children.first_mut() {
-                    first.active = true;
-                }
-            }
-            workspace::SerializedPaneGroup::Pane(pane)
-        }
-    }
-}
-
-fn group_has_tabs(group: &workspace::SerializedPaneGroup) -> bool {
-    match group {
-        workspace::SerializedPaneGroup::Group { children, .. } => {
-            children.iter().any(group_has_tabs)
-        }
-        workspace::SerializedPaneGroup::Pane(pane) => !pane.children.is_empty(),
+        tree: Some(tree),
     }
 }
 
@@ -558,9 +334,10 @@ fn closed_tabs_not_in_saved(
     saved: &BranchWorkspace,
     opened_during: &[PathBuf],
 ) -> Vec<PathBuf> {
+    let saved_paths = saved.saved_paths();
     open_before_restore
         .iter()
-        .filter(|path| !saved.open_paths.contains(path) && !opened_during.contains(path))
+        .filter(|path| !saved_paths.contains(path) && !opened_during.contains(path))
         .cloned()
         .collect()
 }
@@ -578,13 +355,9 @@ fn head_name(context: &BranchContext, cx: &App) -> Option<String> {
 
 /// Saves the open editors under the branch being left, before the checkout,
 /// marking it internal so the watcher leaves it alone while it runs.
-pub fn branch_will_change(
-    context: &BranchContext,
-    window: &mut gpui::Window,
-    cx: &mut App,
-) -> Option<PendingBranchSwitch> {
+pub fn branch_will_change(context: &BranchContext, cx: &mut App) -> Option<PendingBranchSwitch> {
     let workspace = context.workspace.upgrade()?;
-    let snapshot = capture(workspace.read(cx), window, cx);
+    let snapshot = capture(workspace.read(cx), cx);
     let open_before = snapshot.open_paths.clone();
     if let Some(branch) = head_name(context, cx) {
         save(context, &branch, &snapshot, cx);
@@ -647,7 +420,7 @@ async fn restore_branch_workspace(
     branch: &str,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
-    let Some(mut saved) = cx.update(|_, app| {
+    let Some(saved) = cx.update(|_, app| {
         if restore_enabled(app) {
             load(context, branch, app)
         } else {
@@ -660,34 +433,22 @@ async fn restore_branch_workspace(
     let Some(workspace) = context.workspace.upgrade() else {
         return Ok(());
     };
-    let before_restore = cx.update(|window, app| capture(workspace.read(app), window, app))?;
+    let before_restore = cx.update(|_, app| capture(workspace.read(app), app))?;
     let opened_during = opened_during_checkout(&pending.open_before, &before_restore.open_paths);
-    // Like IntelliJ's `BranchContextTracker.switchContext`, a file opened during the checkout
-    // keeps the selection when it was the selected one.
-    let active_path = before_restore
+    // Like IntelliJ's `BranchContextTracker.switchContext`, a file opened
+    // during the checkout keeps the selection when it was the selected one.
+    let active_hint = before_restore
         .active_path
         .clone()
-        .filter(|path| opened_during.contains(path))
-        .or_else(|| saved.active_path.clone());
-
-    let missing = if saved.pane_group.is_some() {
-        let missing = missing_files(&workspace, &saved.open_paths, cx).await;
-        let ids = cx.update(|_, app| item_paths_by_path(workspace.read(app), app))?;
-        for path in &missing {
-            let path_ids = ids.get(path).cloned().unwrap_or_default();
-            prune_missing(&mut saved, path, &path_ids);
-        }
-        restore_pane_group(&workspace, &saved, &opened_during, cx).await
-    } else {
-        apply(
-            &workspace,
-            &saved,
-            &opened_during,
-            active_path.as_deref(),
-            cx,
-        )
-        .await?
-    };
+        .filter(|path| opened_during.contains(path));
+    let missing = apply(
+        &workspace,
+        &saved,
+        &opened_during,
+        active_hint.as_deref(),
+        cx,
+    )
+    .await?;
 
     let rollback_workspace = workspace.downgrade();
     let mut message = restored_message(branch);
@@ -706,7 +467,7 @@ async fn restore_branch_workspace(
         closed_tabs_not_in_saved(&before_restore.open_paths, &saved, &opened_during);
     // The notice stays until closed only when the restore closed a tab that
     // no saved set has: closing one can only be undone from it.
-    let mut notice = BranchNotice::info(message);
+    let mut notice = BranchNotice::info(message).replacing_same(format!("restored:{branch}"));
     notice.stays_until_closed = !closed_unrestored.is_empty();
     let notice = notice.action(ROLLBACK_LABEL, move |window, cx| {
         let Some(workspace) = rollback_workspace.upgrade() else {
@@ -715,7 +476,9 @@ async fn restore_branch_workspace(
         let before_restore = before_restore.clone();
         window
             .spawn(cx, async move |cx| {
-                rollback(&workspace, &before_restore, cx).await;
+                apply(&workspace, &before_restore, &[], None, cx)
+                    .await
+                    .log_err();
             })
             .detach();
     });
@@ -723,226 +486,15 @@ async fn restore_branch_workspace(
     Ok(())
 }
 
-async fn rollback(
-    workspace: &Entity<Workspace>,
-    before_restore: &BranchWorkspace,
-    cx: &mut AsyncWindowContext,
-) {
-    if before_restore.pane_group.is_some() {
-        let mut target = before_restore.clone();
-        let missing = missing_files(workspace, &target.open_paths, cx).await;
-        let ids = cx
-            .update(|_, app| item_paths_by_path(workspace.read(app), app))
-            .unwrap_or_default();
-        for path in &missing {
-            let path_ids = ids.get(path).cloned().unwrap_or_default();
-            prune_missing(&mut target, path, &path_ids);
-        }
-        restore_pane_group(workspace, &target, &[], cx).await;
-    } else {
-        let active_path = before_restore.active_path.clone();
-        apply(workspace, before_restore, &[], active_path.as_deref(), cx)
-            .await
-            .log_err();
-    }
-}
-
-fn items_to_close(
-    workspace: &Workspace,
-    keep: &HashSet<PathBuf>,
-    cx: &App,
-) -> Vec<(Entity<Pane>, EntityId)> {
-    let project = workspace.project().read(cx);
-    let mut items = Vec::new();
-    for pane in workspace.panes() {
-        for item in pane.read(cx).items() {
-            let Some(path) = single_file_path(item.as_ref(), &project, cx) else {
-                continue;
-            };
-            if !keep.contains(&path) {
-                items.push((pane.clone(), item.item_id()));
-            }
-        }
-    }
-    items
-}
-
 async fn apply(
     workspace: &Entity<Workspace>,
     target: &BranchWorkspace,
     also_open: &[PathBuf],
-    active_path: Option<&Path>,
+    active_hint: Option<&Path>,
     cx: &mut AsyncWindowContext,
 ) -> Result<Vec<PathBuf>> {
-    let keep: HashSet<PathBuf> = target.open_paths.iter().chain(also_open).cloned().collect();
-    let closing = workspace.update_in(cx, |workspace, window, cx| {
-        items_to_close(workspace, &keep, cx)
-            .into_iter()
-            .map(|(pane, item_id)| {
-                pane.update(cx, |pane, cx| {
-                    pane.close_item_by_id(item_id, SaveIntent::Close, window, cx)
-                })
-            })
-            .collect::<Vec<_>>()
-    })?;
-    for close in closing {
-        close.await.log_err();
-    }
-
-    let to_open = target
-        .open_paths
-        .iter()
-        .chain(also_open)
-        .cloned()
-        .collect::<Vec<_>>();
-    let mut missing = Vec::new();
-    for path in to_open {
-        if is_removed(workspace, &path, cx).await {
-            missing.push(path);
-            continue;
-        }
-        let focus = active_path == Some(path.as_path());
-        open(workspace, &path, focus, cx).await;
-    }
-    if let Some(active) = active_path.filter(|active| !missing.iter().any(|path| path == active)) {
-        open(workspace, active, true, cx).await;
-    }
-    Ok(missing)
-}
-
-/// Whether `path` has no file left. Opening it would make an empty new buffer, which Save would
-/// write there, or bring back a deleted one that something still holds. A tab that is still open
-/// stays as it is. The file system is asked directly: a buffer loaded for a
-/// file that a checkout has just brought back can still report the state it
-/// had while the file was gone.
-async fn is_removed(
-    workspace: &Entity<Workspace>,
-    path: &Path,
-    cx: &mut AsyncWindowContext,
-) -> bool {
-    let Some((is_open, fs)) = workspace
-        .update_in(cx, |workspace, _, cx| {
-            let project = workspace.project().read(cx);
-            let is_open = workspace
-                .items(cx)
-                .any(|item| single_file_path(item.as_ref(), &project, cx).as_deref() == Some(path));
-            (is_open, workspace.app_state().fs.clone())
-        })
-        .log_err()
-    else {
-        return false;
-    };
-    if is_open {
-        return false;
-    }
-    // A path that can't be read is left to `open`, which reports why.
-    fs.metadata(path)
-        .await
-        .with_context(|| format!("could not look for {}", path.display()))
-        .log_err()
-        .is_some_and(|metadata| metadata.is_none())
-}
-
-async fn open(
-    workspace: &Entity<Workspace>,
-    path: &Path,
-    focus: bool,
-    cx: &mut AsyncWindowContext,
-) {
-    let opening = workspace.update_in(cx, |workspace, window, cx| {
-        let project_path = workspace.project().read(cx).find_project_path(path, cx)?;
-        Some(workspace.open_path(project_path, None, focus, window, cx))
-    });
-    match opening {
-        Ok(Some(task)) => {
-            task.await.log_err();
-        }
-        Ok(None) => {}
-        Err(error) => log::error!("could not restore {}: {error:#}", path.display()),
-    }
-}
-
-/// Restores the saved sides: the files come back through the restart format,
-/// the tabs that stayed open are moved into the sides of the other branch,
-/// and the files opened during the checkout stay open after them.
-async fn restore_pane_group(
-    workspace: &Entity<Workspace>,
-    saved: &BranchWorkspace,
-    opened_during: &[PathBuf],
-    cx: &mut AsyncWindowContext,
-) -> Vec<PathBuf> {
-    let Some(group) = saved.pane_group.clone() else {
-        return Vec::new();
-    };
-    let flushed = workspace
-        .update_in(cx, |workspace, window, cx| {
-            workspace.flush_serialization(window, cx)
-        })
-        .log_err();
-    if let Some(task) = flushed {
-        task.await;
-    }
-    let keep = take_live_tabs(workspace, saved, cx);
-    let replaced =
-        workspace::Workspace::replace_center_group(group, keep, workspace.downgrade(), cx)
-            .await
-            .log_err()
-            .unwrap_or(false);
-    if !replaced {
-        return Vec::new();
-    }
-    for path in opened_during {
-        open(workspace, path, false, cx).await;
-    }
-    Vec::new()
-}
-
-/// The tabs that are not files, held out of the sides so the restore can put
-/// them back where the save held them. The tab itself stays as it is. A tab
-/// whose kind the save does not hold is left where it is.
-fn take_live_tabs(
-    workspace: &Entity<Workspace>,
-    saved: &BranchWorkspace,
-    cx: &mut AsyncWindowContext,
-) -> Vec<(Box<dyn ItemHandle>, usize)> {
-    workspace
-        .update_in(cx, |workspace, window, cx| {
-            let mut taken = Vec::new();
-            let mut used = vec![false; saved.live_tabs.len()];
-            for pane in workspace.panes().to_vec() {
-                let live: Vec<_> = pane
-                    .read(cx)
-                    .items()
-                    .filter(|item| item.buffer_kind(cx) != ItemBufferKind::Singleton)
-                    .map(|item| item.boxed_clone())
-                    .collect();
-                for item in live {
-                    let kind = item
-                        .to_serializable_item_handle(cx)
-                        .map(|handle| handle.serialized_item_kind().to_string());
-                    let Some(kind) = kind else { continue };
-                    let position = saved
-                        .live_tabs
-                        .iter()
-                        .enumerate()
-                        .find(|(index, tab)| !used[*index] && tab.kind == kind)
-                        .map(|(index, _)| index);
-                    let pane_index = match position {
-                        Some(position) => {
-                            used[position] = true;
-                            saved.live_tabs[position].pane_index
-                        }
-                        None => usize::MAX,
-                    };
-                    pane.update(cx, |pane, cx| {
-                        pane.remove_item(item.item_id(), false, false, window, cx)
-                    });
-                    taken.push((item, pane_index));
-                }
-            }
-            taken
-        })
-        .unwrap_or_default()
+    let (group, active_side) = target.restore_group();
+    restore_tree(workspace, &group, also_open, active_side, active_hint, cx).await
 }
 
 #[cfg(test)]
@@ -1174,7 +726,7 @@ mod tests {
         });
         assert_eq!(
             fixture.open_file_names(),
-            vec!["b.txt".to_string(), "a.txt".to_string()]
+            vec!["a.txt".to_string(), "b.txt".to_string()]
         );
         let restored = "Workspace associated with branch 'main' has been restored";
         assert!(
@@ -1234,7 +786,7 @@ mod tests {
         let context = fixture.context.clone();
         fixture
             .cx
-            .update(|window, cx| branch_will_change(&context, window, cx))
+            .update(|_, cx| branch_will_change(&context, cx))
             .expect("the workspace is open");
         fixture.fs.set_head_for_repo(
             Path::new("/project/.git"),

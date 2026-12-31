@@ -217,8 +217,8 @@ impl Bind for DockData {
     }
 }
 
-#[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
-pub enum SerializedPaneGroup {
+#[derive(Debug, PartialEq, Clone)]
+pub(crate) enum SerializedPaneGroup {
     Group {
         axis: SerializedAxis,
         flexes: Option<Vec<f32>>,
@@ -240,7 +240,7 @@ impl Default for SerializedPaneGroup {
 
 impl SerializedPaneGroup {
     #[async_recursion(?Send)]
-    pub async fn deserialize(
+    pub(crate) async fn deserialize(
         self,
         project: &Entity<Project>,
         workspace_id: WorkspaceId,
@@ -322,11 +322,11 @@ impl SerializedPaneGroup {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Default, Clone)]
 pub struct SerializedPane {
-    pub active: bool,
-    pub children: Vec<SerializedItem>,
-    pub pinned_count: usize,
+    pub(crate) active: bool,
+    pub(crate) children: Vec<SerializedItem>,
+    pub(crate) pinned_count: usize,
 }
 
 impl SerializedPane {
@@ -438,7 +438,7 @@ pub type GroupId = i64;
 pub type PaneId = i64;
 pub type ItemId = u64;
 
-#[derive(Debug, PartialEq, Eq, Clone, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Clone)]
 pub struct SerializedItem {
     pub kind: Arc<str>,
     pub item_id: ItemId,

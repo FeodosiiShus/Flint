@@ -3,6 +3,7 @@ mod agent_activity;
 mod autosave;
 mod background_image;
 mod background_tasks;
+mod branch_tree;
 pub mod dock;
 pub mod history_manager;
 pub mod invalid_item_view;
@@ -62,7 +63,7 @@ use client::{
     proto::{self, ErrorCode, PanelId, PeerId},
 };
 use collections::{HashMap, HashSet, TypeIdHashMap, hash_map};
-use dock::{Dock, DockPosition, PanelHandle, RESIZE_HANDLE_SIZE};
+use dock::{Dock, DockPosition, PanelHandle};
 use futures::{
     Future, FutureExt, StreamExt,
     channel::{
@@ -100,9 +101,8 @@ pub use pane_group::{
 pub use persistence::{
     RecentWorkspace, WorkspaceDb, delete_unloaded_items,
     model::{
-        DockData, DockStructure, ItemId, MultiWorkspaceState, SerializedItem,
-        SerializedMultiWorkspace, SerializedPane, SerializedPaneGroup, SerializedProjectGroup,
-        SerializedWorkspaceLocation, SessionWorkspace,
+        DockData, DockStructure, ItemId, MultiWorkspaceState, SerializedMultiWorkspace,
+        SerializedProjectGroup, SerializedWorkspaceLocation, SessionWorkspace,
     },
     move_to_current_session, read_serialized_multi_workspaces,
 };
@@ -172,8 +172,14 @@ pub use workspace_settings::{
 };
 use zed_actions::theme::ToggleMode;
 
-use crate::{dock::PanelSizeState, item::ItemBufferKind, notifications::NotificationId};
-use crate::{persistence::SerializedAxis, security_modal::SecurityModal};
+use crate::{item::ItemBufferKind, notifications::NotificationId};
+use crate::{
+    persistence::{
+        SerializedAxis,
+        model::{SerializedItem, SerializedPane, SerializedPaneGroup},
+    },
+    security_modal::SecurityModal,
+};
 
 pub const SERIALIZATION_THROTTLE_TIME: Duration = Duration::from_millis(200);
 /// The smallest size of the windows that switch places with each other, which have to agree on it
@@ -1601,6 +1607,7 @@ pub struct Workspace {
     _serialize_workspace_task: Option<Task<()>>,
     pane_history_timestamp: Arc<AtomicUsize>,
     bounds: Bounds<Pixels>,
+    bounds_window_size: Size<Pixels>,
     pub centered_layout: bool,
     bounds_save_task_queued: Option<Task<()>>,
     on_prompt_for_new_path: Option<PromptForNewPath>,
@@ -2065,6 +2072,7 @@ impl Workspace {
             workspace_actions: Default::default(),
             // This data will be incorrect, but it will be overwritten by the time it needs to be used.
             bounds: Default::default(),
+            bounds_window_size: Default::default(),
             centered_layout: false,
             bounds_save_task_queued: None,
             on_prompt_for_new_path: None,
@@ -2687,53 +2695,15 @@ impl Workspace {
         cx: &mut App,
     ) {
         let position = dock.read(cx).position();
-        let current_size = self.dock_size(&dock.read(cx), window, cx);
+        // The chosen size, not the drawn one: switching modes while the window
+        // is too narrow for the panel must not turn the share the window can
+        // currently show into the stored size.
+        let current_size = self.dock_natural_panel_size(position, window, cx);
         let current_flex =
             current_size.and_then(|size| self.dock_flex_for_size(position, size, window, cx));
         dock.update(cx, |dock, cx| {
             dock.toggle_panel_flexible_size(panel, current_size, current_flex, window, cx);
         });
-    }
-
-    fn dock_size(&self, dock: &Dock, window: &Window, cx: &App) -> Option<Pixels> {
-        let panel = dock.active_panel()?;
-        let size_state = dock
-            .stored_panel_size_state(panel.as_ref())
-            .unwrap_or_default();
-        let position = dock.position();
-
-        let use_flex = panel.has_flexible_size(window, cx);
-
-        if position.axis() == Axis::Horizontal
-            && use_flex
-            && let Some(flex) = size_state.flex.or_else(|| self.default_dock_flex(position))
-        {
-            let workspace_width = self.bounds.size.width;
-            if workspace_width <= Pixels::ZERO {
-                return None;
-            }
-            let flex = flex.max(0.001);
-            let center_column_count = self.center_full_height_column_count();
-            let opposite = self.opposite_dock_panel_and_size_state(position, window, cx);
-            if let Some(opposite_flex) = opposite.as_ref().and_then(|(_, s)| s.flex) {
-                let total_flex = flex + center_column_count + opposite_flex;
-                return Some((flex / total_flex * workspace_width).max(RESIZE_HANDLE_SIZE));
-            } else {
-                let opposite_fixed = opposite
-                    .map(|(panel, s)| s.size.unwrap_or_else(|| panel.default_size(window, cx)))
-                    .unwrap_or_default();
-                let available = (workspace_width - opposite_fixed).max(RESIZE_HANDLE_SIZE);
-                return Some(
-                    (flex / (flex + center_column_count) * available).max(RESIZE_HANDLE_SIZE),
-                );
-            }
-        }
-
-        Some(
-            size_state
-                .size
-                .unwrap_or_else(|| panel.default_size(window, cx)),
-        )
     }
 
     pub fn dock_flex_for_size(
@@ -2746,52 +2716,15 @@ impl Workspace {
         if position.axis() != Axis::Horizontal {
             return None;
         }
-
-        let workspace_width = self.bounds.size.width;
-        if workspace_width <= Pixels::ZERO {
-            return None;
-        }
-
-        let center_column_count = self.center_full_height_column_count();
-        let opposite = self.opposite_dock_panel_and_size_state(position, window, cx);
-        if let Some(opposite_flex) = opposite.as_ref().and_then(|(_, s)| s.flex) {
-            let size = size.clamp(px(0.), workspace_width - px(1.));
-            Some((size * (center_column_count + opposite_flex) / (workspace_width - size)).max(0.0))
-        } else {
-            let opposite_width = opposite
-                .map(|(panel, s)| s.size.unwrap_or_else(|| panel.default_size(window, cx)))
-                .unwrap_or_default();
-            let available = (workspace_width - opposite_width).max(RESIZE_HANDLE_SIZE);
-            let remaining = (available - size).max(px(1.));
-            Some((size * center_column_count / remaining).max(0.0))
-        }
-    }
-
-    fn opposite_dock_panel_and_size_state(
-        &self,
-        position: DockPosition,
-        window: &Window,
-        cx: &App,
-    ) -> Option<(Arc<dyn PanelHandle>, PanelSizeState)> {
-        let opposite_position = match position {
-            DockPosition::Left => DockPosition::Right,
-            DockPosition::Right => DockPosition::Left,
-            DockPosition::Bottom => return None,
-        };
-
-        let opposite_dock = self.dock_at_position(opposite_position).read(cx);
-        let panel = opposite_dock.visible_panel()?;
-        let mut size_state = opposite_dock
-            .stored_panel_size_state(panel.as_ref())
-            .unwrap_or_default();
-        if size_state.flex.is_none() && panel.has_flexible_size(window, cx) {
-            size_state.flex = self.default_dock_flex(opposite_position);
-        }
-        Some((panel.clone(), size_state))
-    }
-
-    fn center_full_height_column_count(&self) -> f32 {
-        self.center.full_height_column_count().max(1) as f32
+        let (dock_entity, opposite_entity) = self.dock_pair(position);
+        dock_entity.read(cx).flex_for_size(
+            size,
+            &opposite_entity.read(cx),
+            self.center.full_height_column_count().max(1) as f32,
+            self.bounds.size.width,
+            window,
+            cx,
+        )
     }
 
     pub fn default_dock_flex(&self, position: DockPosition) -> Option<f32> {
@@ -4862,144 +4795,6 @@ impl Workspace {
         self.add_item(new_pane, item, None, true, true, window, cx);
     }
 
-    /// The center pane group as it would be stored for a restart: sides,
-    /// sizes, tab order, pinned and active tabs. Items that cannot be stored
-    /// are left out. Storing an item in the database is the caller's job: a
-    /// captured editor can only be brought back once its row exists, see
-    /// `flush_serialization`.
-    pub fn capture_center_group(&self, window: &mut Window, cx: &App) -> SerializedPaneGroup {
-        build_serialized_pane_group(&self.center.root, window, cx)
-    }
-
-    /// Replaces the center pane group with `group`, as `load_workspace` does
-    /// for a restart, but keeps the docks and everything else of this
-    /// workspace, and the items in `keep` are put back into the new sides
-    /// where the group held them. Returns false when there is nothing to put
-    /// in place of the current group, so the caller can keep the tabs as
-    /// they are.
-    pub async fn replace_center_group(
-        group: SerializedPaneGroup,
-        keep: Vec<(Box<dyn ItemHandle>, usize)>,
-        workspace: WeakEntity<Self>,
-        cx: &mut AsyncWindowContext,
-    ) -> Result<bool> {
-        let workspace_id = workspace
-            .update_in(cx, |workspace, _, _| workspace.database_id())
-            .log_err()
-            .flatten()
-            .context("cannot restore panes without a workspace id")?;
-        workspace.update(cx, |workspace, _| {
-            workspace.restoring_workspace = true;
-            workspace.items_changed_while_restoring.clear();
-        })?;
-        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone())?;
-        let Some((center_group, active_pane, items)) = group
-            .deserialize(&project, workspace_id, workspace.clone(), cx)
-            .await
-        else {
-            workspace.update(cx, |workspace, _| {
-                workspace.restoring_workspace = false;
-                for item in std::mem::take(&mut workspace.items_changed_while_restoring) {
-                    workspace.enqueue_item_serialization(item).log_err();
-                }
-            })?;
-            return Ok(false);
-        };
-
-        let _ = items;
-
-        workspace.update_in(cx, |workspace, window, cx| {
-            for (item, _) in &keep {
-                if let Some(pane) = workspace.pane_for_item_id(item.item_id()) {
-                    pane.update(cx, |pane, cx| {
-                        pane.remove_item(item.item_id(), false, false, window, cx)
-                    });
-                }
-            }
-            workspace.remove_panes(workspace.center.root.clone(), window, cx);
-            workspace.center = PaneGroup::with_root(center_group);
-            workspace.center.set_is_center(true);
-            workspace.center.mark_positions(cx);
-            let mut panes: Vec<Entity<Pane>> =
-                workspace.center.panes().into_iter().cloned().collect();
-            let active_index = active_pane
-                .as_ref()
-                .and_then(|active| panes.iter().position(|pane| pane == active));
-            let saved_active: Vec<usize> = panes
-                .iter()
-                .map(|pane| pane.read(cx).active_item_index())
-                .collect();
-            let mut saved_panes = panes.clone();
-            for (item, pane_index) in keep {
-                let Some(pane) = saved_panes
-                    .get(pane_index)
-                    .cloned()
-                    .or_else(|| saved_panes.first().cloned())
-                    .or_else(|| panes.first().cloned())
-                else {
-                    continue;
-                };
-                let at = pane.read(cx).items_len();
-                pane.update(cx, |pane, cx| {
-                    pane.add_item_inner(item, false, false, false, Some(at), window, cx)
-                });
-            }
-            for (pane, index) in saved_panes.iter().zip(saved_active.iter()) {
-                pane.update(cx, |pane, cx| {
-                    let index = (*index).min(pane.items_len().saturating_sub(1));
-                    pane.activate_item(index, false, false, window, cx)
-                });
-            }
-            if let Some(index) = active_index
-                && let Some(pane) = saved_panes.get(index)
-            {
-                let pane = pane.clone();
-                pane.update(cx, |pane, cx| {
-                    let focus_handle = pane.focus_handle(cx);
-                    window.focus(&focus_handle, cx);
-                });
-            }
-            if let Some(index) = active_index
-                && let Some(pane) = saved_panes.get(index)
-            {
-                let pane = pane.clone();
-                workspace.set_active_pane(&pane, window, cx);
-            }
-            let active_pane = active_pane.unwrap_or_else(|| workspace.center.first_pane());
-            workspace.set_active_pane(&active_pane, window, cx);
-            cx.focus_self(window);
-            cx.notify();
-        })?;
-
-        let stored_items = workspace.update(cx, |workspace, cx| {
-            workspace.items_changed_while_restoring.clear();
-            workspace.serialize_all_items(cx)
-        })?;
-        for result in futures::future::join_all(stored_items).await {
-            result.log_err();
-        }
-        workspace.update(cx, |workspace, _| {
-            workspace.restoring_workspace = false;
-            for item in std::mem::take(&mut workspace.items_changed_while_restoring) {
-                workspace.enqueue_item_serialization(item).log_err();
-            }
-        })?;
-
-        workspace
-            .update_in(cx, |workspace, window, cx| {
-                workspace.serialize_workspace_internal(window, cx)
-            })?
-            .await;
-
-        workspace
-            .update_in(cx, |workspace, window, _| {
-                workspace.update_window_edited(window);
-            })
-            .ok();
-
-        Ok(true)
-    }
-
     pub fn open_abs_path(
         &mut self,
         abs_path: PathBuf,
@@ -6917,6 +6712,31 @@ impl Workspace {
             });
         }
 
+        fn build_serialized_pane_group(
+            pane_group: &Member,
+            window: &mut Window,
+            cx: &mut App,
+        ) -> SerializedPaneGroup {
+            match pane_group {
+                Member::Axis(PaneAxis {
+                    axis,
+                    members,
+                    flexes,
+                    bounding_boxes: _,
+                }) => SerializedPaneGroup::Group {
+                    axis: SerializedAxis(*axis),
+                    children: members
+                        .iter()
+                        .map(|member| build_serialized_pane_group(member, window, cx))
+                        .collect::<Vec<_>>(),
+                    flexes: Some(flexes.lock().clone()),
+                },
+                Member::Pane(pane_handle) => {
+                    SerializedPaneGroup::Pane(serialize_pane_handle(pane_handle, window, cx))
+                }
+            }
+        }
+
         fn build_serialized_docks(
             this: &Workspace,
             window: &mut Window,
@@ -7938,10 +7758,12 @@ impl Workspace {
         // Apply sizing only when the dock is open. When closed the dock is still
         // included in the element tree so its focus handle remains mounted — without
         // this, toggle_panel_focus cannot focus the panel when the dock is closed.
+        if dock_is_open {
+            dock.update(cx, |dock, cx| dock.correct_tiny_panel_sizes(window, cx));
+        }
         let dock = dock.read(cx);
         if let Some(panel) = dock.visible_panel() {
             let size_state = dock.stored_panel_size_state(panel.as_ref());
-            let min_size = panel.min_size(window, cx);
             if position.axis() == Axis::Horizontal {
                 let use_flexible = panel.has_flexible_size(window, cx);
                 let flex_grow = if use_flexible {
@@ -7951,32 +7773,34 @@ impl Workspace {
                 } else {
                     None
                 };
-                if let Some(grow) = flex_grow {
-                    let grow = (grow / self.center_full_height_column_count()).max(0.001);
-                    let style = container.style();
-                    style.flex_grow = Some(grow);
-                    style.flex_shrink = Some(1.0);
-                    style.flex_basis = Some(relative(0.).into());
-                } else {
-                    let size = size_state
-                        .and_then(|state| state.size)
-                        .unwrap_or_else(|| panel.default_size(window, cx));
-                    container = container.w(size);
-                    // Allow the fixed-width dock to shrink when there isn't
-                    // enough space (e.g. when the sidebar is open). The
-                    // stored size is preserved so the dock expands back
-                    // when space becomes available.
-                    let style = container.style();
-                    style.flex_shrink = Some(1.0);
+                // The drawn size is the stored size, or the width the ratio
+                // gives, kept between the usable minimum and what fits beside
+                // the other side and the editor. In a window too narrow for all
+                // three minimums the sides keep theirs and the editor gives way.
+                // The stored size and ratio stay untouched, so regrowing
+                // restores the chosen share.
+                if let Some(sizes) = self.drawn_sizes(position, window, cx) {
+                    if let Some(grow) = flex_grow {
+                        let grow = (grow / self.center.full_height_column_count().max(1) as f32)
+                            .max(0.001);
+                        let style = container.style();
+                        style.flex_grow = Some(grow);
+                        style.flex_basis = Some(relative(0.).into());
+                    } else {
+                        container = container.w(sizes.drawn);
+                    }
+                    let gap = ui::IslandMetrics::current(cx).gap;
+                    container = container
+                        .min_w(dock.visible_panel_minimum_container(gap, window, cx))
+                        .max_w(sizes.maximum);
+                    container.style().flex_shrink = Some(1.0);
                 }
-                if let Some(min) = min_size {
-                    container = container.min_w(min);
-                }
-            } else {
-                let size = size_state
-                    .and_then(|state| state.size)
-                    .unwrap_or_else(|| panel.default_size(window, cx));
-                container = container.h(size);
+            } else if let Some(sizes) = self.drawn_sizes(position, window, cx) {
+                // Like the sides, the bottom side is drawn between its usable
+                // minimum and what fits above the editor; the stored size is
+                // preserved. In a window too low for both minimums the editor
+                // gives way.
+                container = container.h(sizes.drawn);
             }
         }
 
@@ -8246,17 +8070,17 @@ impl Workspace {
     }
 
     fn resize_left_dock(&mut self, new_size: Pixels, window: &mut Window, cx: &mut App) {
-        let workspace_width = self.bounds.size.width;
-        let mut size = new_size.min(workspace_width - RESIZE_HANDLE_SIZE);
-
-        self.right_dock.read_with(cx, |right_dock, cx| {
-            let right_dock_size = right_dock
-                .stored_active_panel_size(window, cx)
-                .unwrap_or(Pixels::ZERO);
-            if right_dock_size + size > workspace_width {
-                size = workspace_width - right_dock_size
-            }
-        });
+        let minimum = self
+            .left_dock
+            .read(cx)
+            .active_panel_minimum_size(window, cx);
+        let maximum = self
+            .drawn_panel_maximum(DockPosition::Left, window, cx)
+            .unwrap_or(new_size);
+        let size = new_size.min(maximum).max(minimum);
+        if self.resize_keeps_chosen_size(DockPosition::Left, size, window, cx) {
+            return;
+        }
 
         let flex_grow = self.dock_flex_for_size(DockPosition::Left, size, window, cx);
         self.left_dock.update(cx, |left_dock, cx| {
@@ -8265,16 +8089,18 @@ impl Workspace {
     }
 
     fn resize_right_dock(&mut self, new_size: Pixels, window: &mut Window, cx: &mut App) {
-        let workspace_width = self.bounds.size.width;
-        let mut size = new_size.min(workspace_width - RESIZE_HANDLE_SIZE);
-        self.left_dock.read_with(cx, |left_dock, cx| {
-            let left_dock_size = left_dock
-                .stored_active_panel_size(window, cx)
-                .unwrap_or(Pixels::ZERO);
-            if left_dock_size + size > workspace_width {
-                size = workspace_width - left_dock_size
-            }
-        });
+        let minimum = self
+            .right_dock
+            .read(cx)
+            .active_panel_minimum_size(window, cx)
+            + ui::IslandMetrics::current(cx).gap;
+        let maximum = self
+            .drawn_panel_maximum(DockPosition::Right, window, cx)
+            .unwrap_or(new_size);
+        let size = new_size.min(maximum).max(minimum);
+        if self.resize_keeps_chosen_size(DockPosition::Right, size, window, cx) {
+            return;
+        }
         let flex_grow = self.dock_flex_for_size(DockPosition::Right, size, window, cx);
         self.right_dock.update(cx, |right_dock, cx| {
             right_dock.resize_panel_sizes(Some(size), flex_grow, window, cx);
@@ -8282,7 +8108,18 @@ impl Workspace {
     }
 
     fn resize_bottom_dock(&mut self, new_size: Pixels, window: &mut Window, cx: &mut App) {
-        let size = new_size.min(self.bounds.bottom() - RESIZE_HANDLE_SIZE - self.bounds.top());
+        let minimum = self
+            .bottom_dock
+            .read(cx)
+            .active_panel_minimum_size(window, cx)
+            + ui::IslandMetrics::current(cx).gap;
+        let maximum = self
+            .drawn_panel_maximum(DockPosition::Bottom, window, cx)
+            .unwrap_or(new_size);
+        let size = new_size.min(maximum).max(minimum);
+        if self.resize_keeps_chosen_size(DockPosition::Bottom, size, window, cx) {
+            return;
+        }
         self.bottom_dock.update(cx, |bottom_dock, cx| {
             bottom_dock.resize_panel_sizes(Some(size), None, window, cx);
         });
@@ -8862,33 +8699,9 @@ impl Render for Workspace {
                                     let this = cx.entity();
                                     canvas(
                                         move |bounds, window, cx| {
-                                            this.update(cx, |this, cx| {
-                                                let bounds_changed = this.bounds != bounds;
+                                            this.update(cx, |this, _cx| {
                                                 this.bounds = bounds;
-
-                                                if bounds_changed {
-                                                    this.left_dock.update(cx, |dock, cx| {
-                                                        dock.clamp_panel_size(
-                                                            bounds.size.width,
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    });
-                                                    this.right_dock.update(cx, |dock, cx| {
-                                                        dock.clamp_panel_size(
-                                                            bounds.size.width,
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    });
-                                                    this.bottom_dock.update(cx, |dock, cx| {
-                                                        dock.clamp_panel_size(
-                                                            bounds.size.height,
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    });
-                                                }
+                                                this.bounds_window_size = window.viewport_size();
                                             })
                                         },
                                         |_, _, _, _| {},
@@ -9574,35 +9387,10 @@ actions!(
     ]
 );
 
-fn build_serialized_pane_group(
-    pane_group: &Member,
-    window: &mut Window,
-    cx: &App,
-) -> SerializedPaneGroup {
-    match pane_group {
-        Member::Axis(PaneAxis {
-            axis,
-            members,
-            flexes,
-            bounding_boxes: _,
-        }) => SerializedPaneGroup::Group {
-            axis: SerializedAxis(*axis),
-            children: members
-                .iter()
-                .map(|member| build_serialized_pane_group(member, window, cx))
-                .collect::<Vec<_>>(),
-            flexes: Some(flexes.lock().clone()),
-        },
-        Member::Pane(pane_handle) => {
-            SerializedPaneGroup::Pane(serialize_pane_handle(pane_handle, window, cx))
-        }
-    }
-}
-
 fn serialize_pane_handle(
     pane_handle: &Entity<Pane>,
     window: &mut Window,
-    cx: &App,
+    cx: &mut App,
 ) -> SerializedPane {
     let (items, active, pinned_count) = {
         let pane = pane_handle.read(cx);
@@ -16277,9 +16065,8 @@ mod tests {
             workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
             workspace.bounds.size.width = px(1920.);
 
-            let dock = workspace.right_dock().read(cx);
             let initial_width = workspace
-                .dock_size(&dock, window, cx)
+                .dock_natural_panel_size(DockPosition::Right, window, cx)
                 .expect("flexible dock should have an initial width");
 
             assert_eq!(initial_width, px(960.));
@@ -16297,47 +16084,21 @@ mod tests {
             let center_column_count = workspace.center.full_height_column_count();
             assert_eq!(center_column_count, 2);
 
-            let dock = workspace.right_dock().read(cx);
-            assert_eq!(workspace.dock_size(&dock, window, cx).unwrap(), px(640.));
+            assert_eq!(
+                workspace
+                    .dock_natural_panel_size(DockPosition::Right, window, cx)
+                    .unwrap(),
+                px(640.)
+            );
 
             workspace.bounds.size.width = px(2400.);
 
-            let dock = workspace.right_dock().read(cx);
-            assert_eq!(workspace.dock_size(&dock, window, cx).unwrap(), px(800.));
-        });
-    }
-
-    #[gpui::test]
-    async fn test_clamp_panel_size_only_skips_flexible_width(cx: &mut TestAppContext) {
-        init_test(cx);
-        let fs = FakeFs::new(cx.executor());
-        let project = Project::test(fs, [], cx).await;
-        let (workspace, cx) =
-            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
-
-        workspace.update_in(cx, |workspace, window, cx| {
-            let bottom_panel = cx.new(|cx| TestPanel::new_flexible(DockPosition::Bottom, 100, cx));
-            let right_panel = cx.new(|cx| TestPanel::new_flexible(DockPosition::Right, 100, cx));
-            workspace.add_panel(bottom_panel.clone(), window, cx);
-            workspace.add_panel(right_panel.clone(), window, cx);
-
-            let max_size = px(200.);
-            workspace.bottom_dock().update(cx, |dock, cx| {
-                dock.clamp_panel_size(max_size, window, cx);
-                assert_eq!(
-                    dock.stored_panel_size_state(&bottom_panel)
-                        .and_then(|state| state.size),
-                    Some(max_size - dock::RESIZE_HANDLE_SIZE)
-                );
-            });
-            workspace.right_dock().update(cx, |dock, cx| {
-                dock.clamp_panel_size(max_size, window, cx);
-                assert_eq!(
-                    dock.stored_panel_size_state(&right_panel)
-                        .and_then(|state| state.size),
-                    None
-                );
-            });
+            assert_eq!(
+                workspace
+                    .dock_natural_panel_size(DockPosition::Right, window, cx)
+                    .unwrap(),
+                px(800.)
+            );
         });
     }
 
@@ -16901,9 +16662,8 @@ mod tests {
             workspace.add_panel(panel, window, cx);
             workspace.toggle_dock(DockPosition::Left, window, cx);
 
-            let left_dock = workspace.left_dock().read(cx);
             let left_width = workspace
-                .dock_size(&left_dock, window, cx)
+                .dock_natural_panel_size(DockPosition::Left, window, cx)
                 .expect("left dock should have an active panel");
 
             assert_eq!(
@@ -16924,9 +16684,8 @@ mod tests {
                 cx,
             );
 
-            let left_dock = workspace.left_dock().read(cx);
             let left_width = workspace
-                .dock_size(&left_dock, window, cx)
+                .dock_natural_panel_size(DockPosition::Left, window, cx)
                 .expect("left dock should still have an active panel after horizontal split");
 
             assert_eq!(
@@ -16946,9 +16705,8 @@ mod tests {
                 cx,
             );
 
-            let left_dock = workspace.left_dock().read(cx);
             let left_width = workspace
-                .dock_size(&left_dock, window, cx)
+                .dock_natural_panel_size(DockPosition::Left, window, cx)
                 .expect("left dock should still have an active panel after vertical split");
 
             assert_eq!(
@@ -16966,14 +16724,12 @@ mod tests {
             workspace.add_panel(panel, window, cx);
             workspace.toggle_dock(DockPosition::Right, window, cx);
 
-            let right_dock = workspace.right_dock().read(cx);
             let right_width = workspace
-                .dock_size(&right_dock, window, cx)
+                .dock_natural_panel_size(DockPosition::Right, window, cx)
                 .expect("right dock should have an active panel");
 
-            let left_dock = workspace.left_dock().read(cx);
             let left_width = workspace
-                .dock_size(&left_dock, window, cx)
+                .dock_natural_panel_size(DockPosition::Left, window, cx)
                 .expect("left dock should still have an active panel");
 
             let available_width = workspace.bounds.size.width - right_width;
@@ -17017,12 +16773,11 @@ mod tests {
                 .flex
                 .expect("right panel should have a flex value after toggling");
 
-            let left_dock = workspace.left_dock().read(cx);
             let left_width = workspace
-                .dock_size(&left_dock, window, cx)
+                .dock_natural_panel_size(DockPosition::Left, window, cx)
                 .expect("left dock should still have an active panel");
             let right_width = workspace
-                .dock_size(&right_dock, window, cx)
+                .dock_natural_panel_size(DockPosition::Right, window, cx)
                 .expect("right dock should still have an active panel");
 
             let left_flex = workspace

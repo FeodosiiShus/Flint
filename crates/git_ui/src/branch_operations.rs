@@ -1,6 +1,7 @@
 pub mod branch_name;
 pub mod branch_notification;
 pub mod branch_workspace;
+pub mod branch_workspace_tree;
 pub mod checkout;
 pub mod checkout_revision_dialog;
 pub mod compare;
@@ -300,8 +301,11 @@ impl BranchContext {
             .collect();
         let tracks_conflicts = notice.tracks_conflicts;
         let repository = tracks_conflicts.then(|| self.repository.clone());
+        let replaces_same = notice.replaces_same.clone();
         let notification_id = if tracks_conflicts {
             conflict_notification_id(&self.repository, cx)
+        } else if let Some(key) = replaces_same {
+            replaced_notification_id(&self.repository, &key, cx)
         } else {
             next_notification_id()
         };
@@ -418,6 +422,15 @@ fn conflict_notification_id(repository: &Entity<Repository>, cx: &App) -> Notifi
     NotificationId::composite::<BranchNotification>(format!("conflicts:{}", path.display()))
 }
 
+fn replaced_notification_id(
+    repository: &Entity<Repository>,
+    key: &str,
+    cx: &App,
+) -> NotificationId {
+    let path = repository.read(cx).work_directory_abs_path.clone();
+    NotificationId::composite::<BranchNotification>(format!("replaced:{}:{}", path.display(), key))
+}
+
 /// A status-bar progress entry that lives as long as the operation holds it,
 /// like the title of IntelliJ's `Task.Backgroundable` for branch operations.
 pub struct OperationProgress {
@@ -498,6 +511,7 @@ pub struct BranchNotice {
     pub actions: Vec<NoticeAction>,
     pub stays_until_closed: bool,
     pub(crate) tracks_conflicts: bool,
+    pub(crate) replaces_same: Option<SharedString>,
 }
 
 impl BranchNotice {
@@ -559,6 +573,14 @@ impl BranchNotice {
         self
     }
 
+    /// A newer notice with this key replaces an older one for the same
+    /// repository, so a stale action (such as a Rollback) cannot outlive the
+    /// restore it belongs to.
+    pub(crate) fn replacing_same(mut self, key: impl Into<SharedString>) -> Self {
+        self.replaces_same = Some(key.into());
+        self
+    }
+
     fn with_severity(message: impl Into<SharedString>, severity: NoticeSeverity) -> Self {
         Self {
             title: None,
@@ -567,6 +589,7 @@ impl BranchNotice {
             actions: Vec::new(),
             stays_until_closed: false,
             tracks_conflicts: false,
+            replaces_same: None,
         }
     }
 }

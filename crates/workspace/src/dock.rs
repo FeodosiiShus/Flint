@@ -41,7 +41,11 @@ pub enum PanelEvent {
     Close,
 }
 
+mod dock_sizing;
 mod panel_action;
+mod workspace_sizing;
+
+pub(crate) use dock_sizing::{DrawnDockSize, EDITOR_MIN_SIZE};
 pub use panel_action::PanelHeaderAction;
 
 pub trait Panel: Focusable + EventEmitter<PanelEvent> + Render + Sized {
@@ -432,7 +436,7 @@ pub struct PanelSizeState {
     pub flex: Option<f32>,
 }
 
-struct PanelEntry {
+pub(super) struct PanelEntry {
     panel: Arc<dyn PanelHandle>,
     size_state: PanelSizeState,
     _subscriptions: [Subscription; 4],
@@ -454,33 +458,8 @@ pub(crate) fn panel_size_state_key(
     }
 }
 
-fn panel_uses_flexible_width(
-    position: DockPosition,
-    panel: &dyn PanelHandle,
-    window: &Window,
-    cx: &App,
-) -> bool {
-    position.axis() == Axis::Horizontal && panel.has_flexible_size(window, cx)
-}
-
-fn resize_panel_entry(
-    position: DockPosition,
-    entry: &mut PanelEntry,
-    size: Option<Pixels>,
-    flex: Option<f32>,
-    window: &mut Window,
-    cx: &mut App,
-) -> (&'static str, PanelSizeState) {
-    let size = size.map(|size| size.max(RESIZE_HANDLE_SIZE).round());
-    let uses_flexible_width = panel_uses_flexible_width(position, entry.panel.as_ref(), window, cx);
-    if uses_flexible_width {
-        entry.size_state.flex = flex;
-    } else {
-        entry.size_state.size = size;
-    }
-    entry.panel.size_state_changed(window, cx);
-    (entry.panel.panel_key(), entry.size_state)
-}
+pub(crate) use dock_sizing::resize_entry as resize_panel_entry;
+pub(crate) use dock_sizing::uses_flexible_width as panel_uses_flexible_width;
 
 impl Dock {
     pub fn new(
@@ -1419,30 +1398,6 @@ impl Dock {
         dispatch_context
     }
 
-    pub fn clamp_panel_size(&mut self, max_size: Pixels, window: &Window, cx: &mut Context<Self>) {
-        let max_size = (max_size - RESIZE_HANDLE_SIZE).abs();
-        let mut clamped = false;
-        for entry in &mut self.panel_entries {
-            let uses_flexible_width =
-                panel_uses_flexible_width(self.position, entry.panel.as_ref(), window, cx);
-            if uses_flexible_width {
-                continue;
-            }
-
-            let size = entry
-                .size_state
-                .size
-                .unwrap_or_else(|| entry.panel.default_size(window, cx));
-            if size > max_size {
-                entry.size_state.size = Some(max_size.max(RESIZE_HANDLE_SIZE));
-                clamped = true;
-            }
-        }
-        if clamped {
-            cx.notify();
-        }
-    }
-
     pub(crate) fn load_persisted_size_state(
         workspace: &Workspace,
         panel_key: &'static str,
@@ -1863,6 +1818,7 @@ pub mod test {
         pub focus_handle: FocusHandle,
         pub activation_focus_handle: Option<FocusHandle>,
         pub default_size: Pixels,
+        pub min_size: Option<Pixels>,
         pub flexible: bool,
         pub activation_priority: u32,
         pub icon: Option<ui::IconName>,
@@ -1886,6 +1842,7 @@ pub mod test {
                 focus_handle: cx.focus_handle(),
                 activation_focus_handle: None,
                 default_size: px(300.),
+                min_size: None,
                 flexible: false,
                 activation_priority,
                 icon: None,
@@ -1990,6 +1947,10 @@ pub mod test {
 
         fn default_size(&self, _window: &Window, _: &App) -> Pixels {
             self.default_size
+        }
+
+        fn min_size(&self, _window: &Window, _: &App) -> Option<Pixels> {
+            self.min_size
         }
 
         fn initial_size_state(&self, _window: &Window, _: &App) -> PanelSizeState {
