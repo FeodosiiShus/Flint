@@ -51,10 +51,11 @@ show='
   else empty end'
 
 # These start a build from nothing, belong to CI, tell how to publish, or fetch the history commit by
-# commit for many minutes, because the job clones without it. Words in a prompt don't stop them reliably.
+# commit for many minutes, because the job clones without it. check.js waits for the end of its input,
+# which never comes in a session that takes messages, and runs after the session anyway. Words in a prompt don't stop them reliably.
 forbidden=("Bash(cargo build *)" "Bash(cargo check *)" "Bash(cargo clippy *)" "Bash(cargo dylint *)"
     "Bash(cargo test *)" "Bash(git push *)" "Bash(git log *)" "Bash(git blame *)"
-    "Skill(ship-change)" "Skill(delegate)" "Skill(ui-check)")
+    "Bash(*fast-lints/bin/check.js*)" "Skill(ship-change)" "Skill(delegate)" "Skill(ui-check)")
 
 # The part of AGENTS.md about code. The rest is about pull requests, CI and releases, which the
 # workflow does, and contradicts the rules above.
@@ -84,7 +85,9 @@ about_the_code() {
 # What a session gets on top of its task. It replaces CLAUDE.md, see settings.
 texts="$(dirname "$0")/../.agents/skills/delegate"
 # Those of the other crates are still loaded with the first file that is read there.
-settings="$(printf '{"claudeMdExcludes": ["%s/CLAUDE.md", "%s/AGENTS.md", "%s/crates/CLAUDE.md", "%s/crates/AGENTS.md"]}' \
+# The hook at the end of a turn runs the fast linters. Here quick_checks does that once, and the hook
+# made the session work on for minutes to win single lines.
+settings="$(printf '{"disableAllHooks": true, "claudeMdExcludes": ["%s/CLAUDE.md", "%s/AGENTS.md", "%s/crates/CLAUDE.md", "%s/crates/AGENTS.md"]}' \
     "$PWD" "$PWD" "$PWD" "$PWD")"
 
 message() {
@@ -243,14 +246,19 @@ finish() {
 # Whatever stops the task, the agent that gave it out can go on with what is there.
 trap finish EXIT
 
-# fix <prompt>, and once more if the result doesn't compile.
+too_long="If a file is too long, move something whole out of it into a new file, 50 lines more than you need. Never win single lines."
+
+# fix <prompt>, and once more if the result doesn't compile or breaks a rule that takes only seconds to check.
 fix() {
     local errors
     ask fix "${FIX_LIMIT:-1200}" "$1"
+    errors="$(quick_checks | tail -n 100)"
     git add --all
-    errors="$(build_errors)"
+    errors+="$(build_errors)"
     if [ -n "$errors" ]; then
-        ask fix "${FIX_LIMIT:-1200}" "Your last edit broke the build. Fix it, run the tests of the change, and end. ${errors}"
+        ask fix "${FIX_LIMIT:-1200}" "The change isn't right yet. Fix all of this, run the tests of the change, and end. ${too_long}
+
+${errors}"
     fi
 }
 
@@ -280,6 +288,7 @@ if [ -n "$found" ] || [ "$(head -n 1 "$review" 2> /dev/null)" = "FAIL" ]; then
     fix "Somebody else reviewed your change. Check each finding against the code. Fix those that are right in one go, everywhere the same mistake occurs, and leave the code as it is where one is wrong. Then run the tests of the change once more and end. Write into ${answers} one line for each finding: what you did, or why it is wrong. The review:
 $(cat "$review" 2> /dev/null || echo "none was written")
 
-What the fast linters and the compiler say, nothing if this is empty:
+What the fast linters and the compiler say, nothing if this is empty. ${too_long}
+
 ${found}"
 fi

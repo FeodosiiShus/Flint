@@ -68,7 +68,7 @@ case "$stage" in
     # Only a fix that was told what was found gets the code right.
     if grep -qE "the finding|the failed check" <<< "$prompt"; then echo fixed > code; fi
     if [ -n "${FAKE_CRATE:-}" ]; then
-      if grep -q "broke the build" <<< "$prompt"; then echo fixed; else echo "${FAKE_FIX:-fixed}"; fi > "crates/$FAKE_CRATE/code"
+      if grep -q "isn't right yet" <<< "$prompt"; then echo fixed; else echo "${FAKE_FIX:-fixed}"; fi > "crates/$FAKE_CRATE/code"
     fi
     ;;
   review)
@@ -192,7 +192,7 @@ class AgentTaskTest(unittest.TestCase):
         cases = [
             ("the review finds nothing", {}, "write review", "broken"),
             ("the review finds something", {"review": "FAIL"}, "write review fix", "fixed"),
-            ("a quick linter finds something", {"FAKE_LINTER_FINDS": "yes"}, "write review fix", "fixed"),
+            ("a quick linter finds something twice", {"FAKE_LINTER_FINDS": "yes"}, "write review fix fix", "fixed"),
             ("CI found something", {"FIX_CHECKS": "true"}, "fix", "fixed"),
         ]
         for name, arguments, expected, code in cases:

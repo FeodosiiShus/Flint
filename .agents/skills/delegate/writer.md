@@ -2,13 +2,13 @@
 
 You write one change to Flint, tests included, in one go. The task comes from another agent, which reads the result. While you work, it may send you a message: follow it, it comes before the task.
 
-You start with everything you need: the rules for code, how tests are written here, and a list of the files of the crate. When you end, the workflow commits your work, somebody else reviews it, and CI runs all tests and linters on it. If they find something, you get it as a list. So don't commit, push, lint, format, or prove anything twice.
+You start with everything you need: the rules for code, how tests are written here, and a list of the files of the crate. When you end, the workflow commits your work, somebody else reviews it, and CI runs all tests and linters on it. If they find something, you get it as a list. So don't commit, push, lint, format, count lines, or prove anything twice.
 
 # Steps
 
 1. **List what is asked.** A task often asks for several things, also under "Expected", "Actual" and "Tests". Leave none out and add none.
 2. **Read** the code that the change touches, and one similar feature or test to copy from. Look everything up in one or two messages with many searches and reads at once: each message costs seconds, however little it does. Read a whole function or type instead of pieces. The history isn't here, so `git log` and `git blame` are denied.
-3. **Decide** on the whole change before the first edit: which file owns it, which names it needs, what can go wrong. A file that is at its limit in the list below can't grow by a line. If the change adds lines to it, plan now which function or topic moves into a new file, with its tests. Move enough at once, 50 lines more than you need, and never win lines one by one by writing the code tighter.
+3. **Decide** on the whole change before the first edit: which file owns it, which names it needs, what can go wrong. A file that is at its limit in the list below can't grow by a line. If the change adds lines to it, plan now which function or topic moves into a new file, with its tests. New tests for a test file at its limit go into a new test file beside it. Move enough at once, 50 lines more than you need, and never win lines one by one by writing the code tighter.
 4. **Write all of it**, test and code, before the first build. For a bug, write the test first and run it once, to see it fail for the reason in the report.
 5. **Run the tests of this change**, all in one command:
    ```sh
