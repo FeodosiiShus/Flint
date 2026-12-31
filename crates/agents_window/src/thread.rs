@@ -2309,6 +2309,38 @@ impl AgentThread {
         cx.notify();
     }
 
+    /// Sends a message after the running turn, never into it: the notes of
+    /// the diff go out as one message of their own once the agent is ready.
+    pub(crate) fn send_after_turn(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.harness == Harness::Omp && self.omp.in_terminal {
+            return;
+        }
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        if self.hibernated {
+            self.wake(cx);
+        }
+        crate::typing::learn(&text, cx);
+        // The notes' own message carries no images: what the user attached
+        // to their draft stays with the draft.
+        let message = UserMessage {
+            text: text.into(),
+            images: Vec::new(),
+        };
+        self.queue.resume();
+        if self.can_start_turn() && !self.is_in_turn() {
+            self.start_turn(message, cx);
+        } else if self.awaits_opening_prompt() {
+            self.show_user_message(&message, cx);
+            self.opening_prompt = Some(message);
+        } else {
+            self.queue.push(message);
+        }
+        cx.notify();
+    }
+
     /// The message `text` with the images attached to it.
     fn message_with_images(&mut self, text: String) -> UserMessage {
         UserMessage {

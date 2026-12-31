@@ -97,6 +97,12 @@ impl Inspector {
         let changes_view = self.changes_view.read(cx);
         let editor = changes_view.editor().clone();
         let has_files = changes_view.has_files();
+        let notes_count = changes_view.diff_notes_count();
+        let send_notes_label = if notes_count == 1 {
+            "Send 1 Note".to_string()
+        } else {
+            format!("Send {notes_count} Notes")
+        };
         let state = self.thread.read(cx).changes_state().clone();
         let shows_files_changed =
             !self.changes.is_empty() || !matches!(state, ChangesState::Reading);
@@ -136,6 +142,16 @@ impl Inspector {
                     .overflow_hidden()
                     .child(line_counts(added, removed))
             }))
+            .when(notes_count > 0, |header| {
+                header.child(named(
+                    "inspector-send-notes",
+                    Button::new("inspector-send-notes", send_notes_label)
+                        .style(ButtonStyle::Ghost)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.send_diff_notes(window, cx);
+                        })),
+                ))
+            })
             .child(div().flex_1().min_w_0())
             .when(!self.changes.is_empty(), |header| {
                 header

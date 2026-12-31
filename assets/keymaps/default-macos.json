@@ -1759,7 +1759,16 @@
     "context": "Inspector",
     "use_key_equivalents": true,
     "bindings": {
-      "cmd-f": "buffer_search::Deploy"
+      "cmd-f": "buffer_search::Deploy",
+      "cmd-alt-n": "agents_window::AddDiffNote"
+    }
+  },
+  {
+    "context": "DiffNoteInput",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-enter": "menu::Confirm",
+      "escape": "menu::Cancel"
     }
   },
   {

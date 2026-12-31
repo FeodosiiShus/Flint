@@ -30,6 +30,7 @@ use util::rel_path::RelPath;
 
 use super::{
     ChangedFile, Inspector, InspectorEvent,
+    diff_notes::DiffNotes,
     file_actions::{PathMenuAction, PathMenuActions, extend_path_menu, reveal_in_file_manager},
     text_diff::{NormalizedText, TextDiff, note_buffer, relative_path},
 };
@@ -53,8 +54,8 @@ enum EntryContent {
     Note(NoteContent),
 }
 
-struct FileEntry {
-    path: PathBuf,
+pub(super) struct FileEntry {
+    pub(super) path: PathBuf,
     relative: Arc<RelPath>,
     key: PathKey,
     diff: Arc<FileDiff>,
@@ -127,16 +128,17 @@ enum Step {
 }
 
 pub(super) struct ChangesView {
-    directory: PathBuf,
+    pub(super) directory: PathBuf,
     language_registry: Option<Arc<LanguageRegistry>>,
     inspector: WeakEntity<Inspector>,
     editor: Entity<SplittableEditor>,
-    files: Vec<FileEntry>,
+    pub(super) files: Vec<FileEntry>,
     wanted: Vec<DesiredFile>,
     working: bool,
     _load_task: Option<Task<()>>,
     pending_reveal: Option<PathBuf>,
     is_cursor_placed: bool,
+    pub(super) diff_notes: DiffNotes,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -166,7 +168,14 @@ impl ChangesView {
             );
             let rhs = splittable.rhs_editor().clone();
             rhs.update(cx, |editor, cx| {
-                configure_editor(editor, window, cx, view.clone(), editor_inspector.clone());
+                configure_editor(
+                    editor,
+                    window,
+                    cx,
+                    view.clone(),
+                    editor_inspector.clone(),
+                    true,
+                );
                 editor.register_addon(ChangesAddon {
                     changes_view: view.clone(),
                     inspector: editor_inspector.clone(),
@@ -203,7 +212,14 @@ impl ChangesView {
                     let view = cx.weak_entity();
                     let inspector = this.inspector.clone();
                     lhs.update(cx, |editor, cx| {
-                        configure_editor(editor, window, cx, view.clone(), inspector.clone());
+                        configure_editor(
+                            editor,
+                            window,
+                            cx,
+                            view.clone(),
+                            inspector.clone(),
+                            false,
+                        );
                         editor.register_addon(ChangesAddon {
                             changes_view: view,
                             inspector,
@@ -223,6 +239,7 @@ impl ChangesView {
             _load_task: None,
             pending_reveal: None,
             is_cursor_placed: false,
+            diff_notes: DiffNotes::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -275,6 +292,7 @@ impl ChangesView {
         {
             self.reveal(&pending, window, cx);
         }
+        self.sync_note_blocks(cx);
         cx.notify();
         self.start_work(window, cx);
     }
@@ -607,6 +625,7 @@ impl ChangesView {
             self.reveal(&update.desired.path, window, cx);
         }
         self.after_editor_changed(window, cx);
+        self.sync_note_blocks(cx);
         cx.notify();
     }
 
@@ -838,6 +857,7 @@ fn configure_editor(
     cx: &mut Context<Editor>,
     view: WeakEntity<ChangesView>,
     inspector: WeakEntity<Inspector>,
+    is_new_version: bool,
 ) {
     editor.set_read_only(true);
     editor.set_show_gutter(true, cx);
@@ -856,9 +876,33 @@ fn configure_editor(
     if editor.git_blame_inline_enabled() {
         editor.toggle_git_blame_inline(&ToggleGitBlameInline, window, cx);
     }
+    let note_view = view.clone();
+    let note_editor = cx.entity();
+    let note_inspector = inspector.clone();
     editor.set_custom_context_menu(move |editor, point, window, cx| {
-        custom_context_menu(editor, point, view.clone(), inspector.clone(), window, cx)
+        custom_context_menu(
+            editor,
+            point,
+            view.clone(),
+            inspector.clone(),
+            is_new_version,
+            window,
+            cx,
+        )
     });
+    if is_new_version {
+        editor
+            .register_action(move |_: &super::diff_comment::AddDiffNote, window, cx| {
+                super::diff_comment::add_note_at_cursor(
+                    note_editor.clone(),
+                    note_view.clone(),
+                    note_inspector.upgrade(),
+                    window,
+                    cx,
+                );
+            })
+            .detach();
+    }
 }
 
 fn custom_context_menu(
@@ -866,72 +910,19 @@ fn custom_context_menu(
     point: editor::DisplayPoint,
     view: WeakEntity<ChangesView>,
     inspector: WeakEntity<Inspector>,
+    is_new_version: bool,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Option<Entity<ContextMenu>> {
-    super::diff_comment::custom_context_menu(editor, point, view, inspector, window, cx)
-}
-
-pub(super) fn extend_inspector_path_menu(
-    menu: ContextMenu,
-    path: &Path,
-    inspector: &WeakEntity<Inspector>,
-    include_copy_path: bool,
-    row: Option<u32>,
-    cx: &mut App,
-) -> ContextMenu {
-    let Some(inspector_entity) = inspector.upgrade() else {
-        return menu;
-    };
-    let (deleted, directory, fs) = inspector_entity.read_with(cx, |inspector, _| {
-        (
-            inspector.file_tree.deleted_files.contains(path),
-            inspector.directory.clone(),
-            inspector.fs.clone(),
-        )
-    });
-    let actions = path_menu_actions(inspector.clone(), fs, row);
-    extend_path_menu(
-        menu,
-        path,
-        false,
-        deleted,
-        &directory,
-        actions,
-        include_copy_path,
+    super::diff_comment::custom_context_menu(
+        editor,
+        point,
+        view,
+        inspector,
+        is_new_version,
+        window,
+        cx,
     )
-}
-
-fn path_menu_actions(
-    inspector: WeakEntity<Inspector>,
-    fs: Arc<dyn Fs>,
-    row: Option<u32>,
-) -> PathMenuActions {
-    let open_inspector = inspector.clone();
-    let open: PathMenuAction = Rc::new(move |path, window, cx| {
-        open_inspector
-            .update(cx, |this, cx| this.open_file(path, window, cx))
-            .ok();
-    });
-    let open_in_flint: PathMenuAction = Rc::new(move |path, _window, cx| {
-        inspector
-            .update(cx, |_, cx| cx.emit(InspectorEvent::OpenInFlint(path, row)))
-            .ok();
-    });
-    let reveal: Rc<dyn Fn(PathBuf, bool, &mut Window, &mut App)> =
-        Rc::new(move |path, is_directory, window, cx| {
-            let missing = if is_directory {
-                open_in_editor::FOLDER_IS_MISSING
-            } else {
-                open_in_editor::FILE_IS_MISSING
-            };
-            reveal_in_file_manager(fs.clone(), path, missing, window, cx);
-        });
-    PathMenuActions {
-        open,
-        open_in_flint,
-        reveal,
-    }
 }
 
 struct ChangesAddon {
@@ -971,5 +962,7 @@ impl Addon for ChangesAddon {
 
 mod desired;
 mod directory;
+mod path_menu;
+pub(super) use path_menu::extend_inspector_path_menu;
 #[cfg(test)]
 mod tests;
