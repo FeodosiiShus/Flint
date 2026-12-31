@@ -75,6 +75,7 @@ jobs:
         id: base
         run: |
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          date -u +time=%FT%TZ >> "$GITHUB_OUTPUT"
           main="$(git rev-parse origin/main)"
           if git -c user.name="agent task" -c user.email="agent@localhost" merge --no-edit "$main"; then
             echo "main=${main}" >> "$GITHUB_OUTPUT"
@@ -92,8 +93,10 @@ jobs:
       - name: Install Claude Code and the linters that its hooks run
         run: |
           npm install --global @anthropic-ai/claude-code@2.1.358 bun@1.5.0 @ast-grep/cli@0.51.4 &
+          npm install --prefix "${RUNNER_TEMP}/live" @actions/artifact@6.3.1 &
           pipx install loq==0.2.0
-          wait $!
+          wait -n
+          wait -n
           bun --version
           ast-grep --version
           loq --version
@@ -107,7 +110,7 @@ jobs:
           REF: ${{ inputs.ref }}
           HEAD: ${{ steps.base.outputs.sha }}
         run: |
-          mkdir "${RUNNER_TEMP}/agent-task"
+          mkdir -p "${RUNNER_TEMP}/agent-task/inbox"
           if [ -n "$ISSUE" ]; then
             gh api "repos/${GITHUB_REPOSITORY}/issues/${ISSUE}" --jq '"# \(.title)\n\n\(.body // "")"' > "${RUNNER_TEMP}/task.md"
           fi
@@ -129,6 +132,37 @@ jobs:
           fi
           grep -q '[^[:space:]]' "${RUNNER_TEMP}/task.md"
 
+      # What belongs to this workflow, not what an older branch in ref still has.
+      - name: Fetch the scripts and the instructions of the worker
+        run: |
+          mkdir "${RUNNER_TEMP}/pipeline"
+          git fetch --quiet origin "$GITHUB_SHA"
+          git archive "$GITHUB_SHA" script/agent-task script/agent-live.mjs .agents/skills/delegate |
+            tar --extract --directory "${RUNNER_TEMP}/pipeline"
+
+      - name: Show the work while it runs and take messages for it
+        id: live
+        background: true
+        continue-on-error: true
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        env:
+          ARTIFACT: live-${{ inputs.label }}-${{ inputs.round }}
+          PREFIX: "To ${{ github.run_id }}/${{ inputs.label }}: "
+          SINCE: ${{ steps.base.outputs.time }}
+        with:
+          script: |
+            const { RUNNER_TEMP, ARTIFACT, PREFIX, SINCE } = process.env;
+            const { DefaultArtifactClient } = await import(`${RUNNER_TEMP}/live/node_modules/@actions/artifact/lib/artifact.js`);
+            const { live } = await import(`${RUNNER_TEMP}/pipeline/script/agent-live.mjs`);
+            await live(github, new DefaultArtifactClient(), {
+              ...context.repo,
+              name: ARTIFACT,
+              work: `${RUNNER_TEMP}/agent-task`,
+              done: `${RUNNER_TEMP}/done`,
+              prefix: PREFIX,
+              since: SINCE,
+            });
+
       - name: Write, review and fix
         env:
           # Claude Code sends its requests to OpenCode Go, not to Anthropic:
@@ -148,6 +182,7 @@ jobs:
           # A session ends with its answer and takes background commands with it, and a build
           # of Flint can take longer than the default limit of a command.
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
+          CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1"
           BASH_DEFAULT_TIMEOUT_MS: "900000"
           BASH_MAX_TIMEOUT_MS: "1800000"
           MODEL: ${{ inputs.model }}
@@ -155,11 +190,14 @@ jobs:
           MAIN: ${{ steps.base.outputs.main }}
           EFFORT: ${{ inputs.effort }}
           REVIEW_EFFORT: ${{ inputs.review_effort }}
-        # The script of this workflow, not the one that an older branch in ref still has.
         run: |
-          git fetch --quiet origin "$GITHUB_SHA"
-          git show "${GITHUB_SHA}:script/agent-task" > "${RUNNER_TEMP}/agent-task.sh"
-          bash "${RUNNER_TEMP}/agent-task.sh" "${RUNNER_TEMP}/task.md" "${RUNNER_TEMP}/agent-task"
+          trap 'touch "${RUNNER_TEMP}/done"' EXIT
+          bash "${RUNNER_TEMP}/pipeline/script/agent-task" "${RUNNER_TEMP}/task.md" "${RUNNER_TEMP}/agent-task" 2>&1 |
+            while IFS= read -r line; do printf '%(%T)T %s\n' -1 "$line"; done |
+            tee "${RUNNER_TEMP}/agent-task/live.log"
+
+      - name: Wait until all of it is shown
+        wait: live
 
       - name: Upload the patch
         if: ${{ !cancelled() }}

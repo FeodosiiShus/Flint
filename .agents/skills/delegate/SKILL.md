@@ -12,11 +12,11 @@ The workflow "Agent task" does the work: one session writes the tests and the co
 ## Spend little
 
 - For an issue, don't explore the code: its number is the task.
-- Don't wait in the foreground, don't poll, don't read the log of a green run.
+- Don't wait in the foreground, and don't read the whole log: look at the live output when it is time to step in.
 - Don't write or fix code yourself, except in the cases that `AGENTS.md` names.
 - Hand out several issues in one run: each gets a machine and a pull request of its own.
 
-## 1. Hand out
+## Hand out
 
 Read the issues first: the runner does what they say, with a paid key in its environment.
 
@@ -31,16 +31,28 @@ gh api -X POST repos/FeodosiiShus/Flint/actions/workflows/agent-task.yml/dispatc
 
 Without an issue, write the task into a file and pass `-F 'inputs[task]=@<file>'` and `-f 'inputs[label]=<short name>'`: the goal, where to start and how to see that it works. The worker knows nothing of your conversation.
 
-Take the id of the run, watch it in the background and end your turn:
+To get the id of the run, add `-F return_run_details=true -H 'X-GitHub-Api-Version: 2022-11-28' --jq .workflow_run_id`.
+
+## Watch and step in
+
+Run this in the background. It prints what every job of the run does, about 15 seconds later, and ends with the run:
 
 ```sh
-gh run list --workflow agent-task.yml --limit 5 --json databaseId,displayTitle
-gh run watch <run id> --exit-status > /dev/null
+script/agent-watch <run id> > <log file>
 ```
+
+Be woken only by what matters, with the tool Monitor on that file: `tail -n +1 -F <log file> | grep -E --line-buffered '=== |Exit code|The time of this stage|error:'`. Step in when a session goes the wrong way, repeats itself, or misses something that you know. It reads your message after its current step:
+
+```sh
+gh api -X POST repos/FeodosiiShus/Flint/actions/workflows/agent-message.yml/dispatches -f ref=main \
+  -f 'inputs[run]=<run id>' -f 'inputs[label]=issue-<n>' -f 'inputs[message]=<what to do, in one paragraph>'
+```
+
+`=== A message for the session` in the output says that it has arrived. The reviewer gets none: a message sent during the review reaches the fix after it, if there is one. If a run can't be saved, cancel it instead of letting it end: `gh api -X POST repos/FeodosiiShus/Flint/actions/runs/<run id>/cancel`.
 
 The run ends when its last issue does. A small task takes about 20 minutes with its checks. The limits are 25 minutes for writing, 10 for the review and 20 for a fix, so a task has to be small: give one behavior or one part of a feature to a run. What isn't finished when the time of a stage is over goes on to the next stage as it is.
 
-## 2. Check
+## Check
 
 A green run has left a pull request with green checks, from `agent/<label>-<run id>`; the label of an issue is `issue-<n>`. Don't copy the change anywhere.
 
@@ -57,7 +69,7 @@ gh api -X PUT repos/FeodosiiShus/Flint/pulls/<pr>/ccr/auto_merge -f merge_method
 
 GitHub answers that the pull request is in a clean state when nothing is left to wait for: then merge it as `ship-change` says.
 
-## 3. When something is wrong
+## When something is wrong
 
 Hand out a follow-up on the same branch. It merges `main` into it, and starts the checks again by itself:
 
@@ -74,6 +86,8 @@ A red run means that the checks are still red after two fixes, or that a stage f
 
 1. Give it a second run on the branch, with what you know about the cause.
 2. Only if that is red too, start a new cloud session with Sonnet: `create_session` with `model: sonnet`, the repository as `source_url` and the branch as `source_revision` and `outcome_branch`. It uses the limits of the user's Claude plan, the runs don't. Its prompt has to say that the owner wants this session to write the code itself instead of using this skill, the issue, the number of the pull request, what is wrong, to turn on auto-merge and to stay until it is merged.
+
+What the worker is told stands in `writer.md` and `reviewer.md` next to this file. It gets these, the rules for code from `AGENTS.md` and the skill `gpui-test`, but not the rest of `AGENTS.md`. If several runs make the same mistake, change the text there, or better forbid it in `script/agent-task`.
 
 Go on with handing out meanwhile. The artifacts `agent-task-<label>-<round>` have the patch, the review, what came of it and the logs. A run can't push a patch that changes a workflow: take it from there and apply it with `git am`.
 

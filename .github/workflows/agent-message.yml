@@ -1,0 +1,30 @@
+name: Message to an agent task
+# script/agent-live.mjs finds the message in this title.
+run-name: "To ${{ inputs.run }}/${{ inputs.label }}: ${{ inputs.message }}"
+
+# Sends a message to a session of the workflow "Agent task" while it works, see the skill `delegate`.
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: The id of the run of "Agent task"
+        required: true
+        type: string
+      label:
+        description: Which task of the run, such as issue-12
+        required: true
+        type: string
+      message:
+        description: What the session should know or do
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  message:
+    name: Nothing to run
+    if: inputs.run == ''
+    runs-on: ubuntu-latest
+    steps:
+      - run: "true"

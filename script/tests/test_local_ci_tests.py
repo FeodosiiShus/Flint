@@ -23,6 +23,12 @@ esac
 """
 
 FAKE_CARGO = """#!/usr/bin/env bash
+if [ "$2" = metadata ]; then
+  echo '{"packages": [
+    {"name": "markdown_preview", "dependencies": [{"name": "markdown", "path": "crates/markdown", "kind": null}]},
+    {"name": "only_its_tests", "dependencies": [{"name": "markdown", "path": "crates/markdown", "kind": "dev"}]}]}'
+  exit
+fi
 echo "$RUSTC" > "$FAKE_COMPILER"
 echo "$*" >> "$FAKE_COMPILER.calls"
 echo "Compiling a crate"
@@ -121,6 +127,9 @@ class LocalCiTestsTest(unittest.TestCase):
         self.assertNotIn("package.markdown", calls[0])
         self.assertIn("profile.dev.package.git_ui.incremental=true", calls[0])
         self.assertIn("profile.dev.package.markdown.incremental=true", calls[2])
+        # Cargo compiles these again as well after each change.
+        self.assertIn("profile.dev.package.markdown_preview.incremental=true", calls[2])
+        self.assertNotIn("only_its_tests", calls[2])
         git("commit", "--quiet", "--all", "--message", "The same code")
         self.assertEqual(len(run("a", "b")), 3, "a commit changes no code")
         environment["PENDING_TRACES"] = "1"

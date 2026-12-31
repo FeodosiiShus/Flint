@@ -9,6 +9,8 @@
 # MODEL picks the model. EFFORT is how long it thinks while it writes, REVIEW_EFFORT while it reviews.
 # WRITE_LIMIT, REVIEW_LIMIT and FIX_LIMIT are how many seconds a stage may take. What a stage has
 # written until then goes on to the next one.
+# Whoever gave out the task can write to it while it works: each file in <work folder>/inbox reaches
+# the session that writes after its current step.
 set -euo pipefail
 
 # The job sets the nightly toolchain of the tests, which has no formatter. script/local-ci-tests
@@ -20,6 +22,8 @@ export AGENT_TASK_WORK="$2"
 model="${MODEL:-muse-ember-1.1}"
 review="${AGENT_TASK_WORK}/review.md"
 answers="${AGENT_TASK_WORK}/answers.md"
+inbox="${AGENT_TASK_WORK}/inbox"
+mkdir -p "$inbox" "${AGENT_TASK_WORK}/read"
 base="$(git rev-parse HEAD)"
 # script/local-ci-tests builds the crates that changed since then incrementally.
 export AGENT_TASK_BASE="$base"
@@ -46,18 +50,64 @@ show='
     (select(.is_error) | .result // empty)
   else empty end'
 
-how_to_work='You are one stage of a task that another agent gave out. Do only your stage. Do not commit, push, open a pull request or publish: the workflow does that when you end, and CI then runs all tests, Clippy, our lints and the formatter. If something is red there, you get its log. So write the change quickly and well, prove it with its own tests, and end. Follow AGENTS.md, except for this:
+# These start a build from nothing, belong to CI, tell how to publish, or fetch the history commit by
+# commit for many minutes, because the job clones without it. Words in a prompt don't stop them reliably.
+forbidden=("Bash(cargo build *)" "Bash(cargo check *)" "Bash(cargo clippy *)" "Bash(cargo dylint *)"
+    "Bash(cargo test *)" "Bash(git push *)" "Bash(git log *)" "Bash(git blame *)"
+    "Skill(ship-change)" "Skill(delegate)" "Skill(ui-check)")
 
-- Run only the tests of this change, with `bash script/local-ci-tests -p <crate> -- <test> <test> ...`. It takes any number of tests, or parts of their names, and half a minute after a change. Only this has a build here: `cargo check`, `cargo clippy` and `cargo build` would start from nothing, so do not run them. Do not run whole suites or linters either.
-- Work in this order: read, decide on the whole change, write all of it, build once, then fix every error and every failed test it shows before the next build. Never build after a single small edit or in a subagent. The number of builds is limited.
-- The answer of a test run is short and names the file with the whole output. Read or search that file instead of running the tests again.
-- Every step costs a few seconds, however little it does. Put all searches and reads that do not depend on each other into one message, and read a function or a type whole instead of in small pieces.
-- A task often asks for several things. List them all first, also what stands only under "Expected", "Actual" or "Tests", and leave none of them out. Add nothing it does not ask for.
-- Before you write or debug a GPUI test, read the skill `gpui-test`.
-- When a check rejects your code, change the code. Never remove or weaken a rule, a limit, a test or a check, and never write the same thing in a way that it does not see.'
+# The part of AGENTS.md about code. The rest is about pull requests, CI and releases, which the
+# workflow does, and contradicts the rules above.
+code_rules() {
+    awk '/^# / { wanted = /^# (Limits for code|Rust and GPUI traps|Changes and documentation)$/ } wanted' AGENTS.md
+    cat crates/AGENTS.md
+}
 
-# Two writers in one file overwrite each other.
-in_parallel='If the work has large parts that touch different files, split it: first write the types and signatures that they share yourself, then start a subagent for each part, up to five, all in one message. Tell each one its part, the shared signatures, the rules above, the files that only it may edit, and that it must not build. Then join what they wrote, build and test yourself. Do small changes, and parts that need the same file, yourself.'
+# What the writer otherwise looks for first. It mostly reads files with the shell, and then Claude Code
+# doesn't load the AGENTS.md of their folder.
+about_the_code() {
+    local crate
+    # Without the lines about the skill itself.
+    awk 'lines == 2; /^---$/ { lines += 1 }' .agents/skills/gpui-test/SKILL.md
+    for crate in $AGENT_TASK_CRATES; do
+        printf '\n# The crate %s\n\n' "$crate"
+        cat "crates/${crate}/AGENTS.md" 2> /dev/null || true
+        printf '\nIts files, their number of lines, and the most they may have:\n\n'
+        # loq.toml has a limit of its own for files that were too long before there was one.
+        find "crates/${crate}" -name '*.rs' -size +0 -exec wc -l {} + | sort -k 2 | awk '
+            FNR == NR { if ($1 == "path") { gsub(/"/, "", $3); path = $3 } else if ($1 == "max_lines") most[path] = $3; next }
+            $2 == "total" { next }
+            { limit = $2 in most ? most[$2] : $2 ~ /(tests|benches)(\/|\.rs$)/ ? 1500 : 1000; print $2, $1, "of", limit }' loq.toml -
+    done
+}
+
+# What a session gets on top of its task. It replaces CLAUDE.md, see settings.
+texts="$(dirname "$0")/../.agents/skills/delegate"
+# Those of the other crates are still loaded with the first file that is read there.
+settings="$(printf '{"claudeMdExcludes": ["%s/CLAUDE.md", "%s/AGENTS.md", "%s/crates/CLAUDE.md", "%s/crates/AGENTS.md"]}' \
+    "$PWD" "$PWD" "$PWD" "$PWD")"
+
+message() {
+    jq --raw-input --slurp --compact-output '{type: "user", message: {role: "user", content: .}}'
+}
+
+# say <prompt> <file that fills when the session has answered> <stage>
+say() {
+    local file
+    message <<< "$1"
+    until [ -s "$2" ]; do
+        # A message is about the code, so the reviewer doesn't get it.
+        if [ "$3" != "review" ]; then
+            for file in "${inbox}"/*; do
+                if [ ! -f "$file" ]; then continue; fi
+                echo "=== A message for the session: $(cat "$file")" >&2
+                message < "$file"
+                mv "$file" "${AGENT_TASK_WORK}/read/"
+            done
+        fi
+        sleep 0.1
+    done
+}
 
 new_session() {
     python3 -c "import uuid; print(uuid.uuid4())"
@@ -65,15 +115,19 @@ new_session() {
 
 # ask <stage> <seconds> <prompt>
 ask() {
-    local effort="${EFFORT:-medium}" session prompt status attempt
+    local effort="${EFFORT:-medium}" session prompt status attempt ended
     if [ "$1" = "review" ]; then effort="${REVIEW_EFFORT:-high}"; fi
-    prompt="$(printf 'Stage: %s\n\n%s\n\nThis stage ends after %s minutes.\n\nYour stage:\n%s\n\nThe task:\n%s' \
-        "$1" "$how_to_work" "$(($2 / 60))" "$3" "$(cat "$task")")"
+    prompt="$(printf 'Stage: %s\n\nThis stage ends after %s minutes.\n\nYour stage:\n%s\n\nThe task:\n%s' \
+        "$1" "$(($2 / 60))" "$3" "$(cat "$task")")"
     rm -f "${AGENT_TASK_WORK}/builds"
     for attempt in 1 2; do
         echo "=== $1 (effort $effort)"
+        local rules="${AGENT_TASK_WORK}/writer.md"
+        if [ "$1" = "review" ]; then rules="${AGENT_TASK_WORK}/reviewer.md"; fi
         local call=(timeout --kill-after=10 "$2" claude -p --model "$model" --effort "$effort"
-            --dangerously-skip-permissions --output-format stream-json --verbose)
+            --append-system-prompt-file "$rules" --settings "$settings" --disallowedTools "${forbidden[@]}"
+            --dangerously-skip-permissions --input-format stream-json --output-format stream-json --verbose)
+        if [ "$1" = "review" ]; then call+=(Edit); fi
         # The service fails now and then, and the same call works a moment later, in a new session in
         # case it was the old one that failed.
         if [ "$1" != "review" ] && [ -n "$writer" ] && [ "$attempt" = 1 ]; then
@@ -84,8 +138,11 @@ ask() {
             if [ "$1" != "review" ]; then writer="$session"; fi
         fi
         status=0
-        # Not an argument: Linux allows 128 KB for one, and the log of red checks can be longer.
-        "${call[@]}" <<< "$prompt" | jq --raw-output --unbuffered "$show" || status="${PIPESTATUS[0]}"
+        ended="$(mktemp)"
+        say "$prompt" "$ended" "$1" |
+            { "${call[@]}" && code=0 || code=$?; echo "$code" >> "$ended"; exit "$code"; } |
+            sed --unbuffered "/\"type\":\"result\"/w ${ended}" |
+            jq --raw-output --unbuffered "$show" || status="${PIPESTATUS[1]}"
         if [ "$status" = 0 ]; then return; fi
         if [ "$status" = 124 ] || [ "$status" = 137 ]; then
             echo "The time of this stage is over. What it wrote goes on."
@@ -167,6 +224,8 @@ rm -f "$review" "$answers"
 # The first incremental build of a large crate takes minutes. This way it runs while the model still reads.
 AGENT_TASK_CRATES="$(task_crates | paste -sd ' ')"
 export AGENT_TASK_CRATES
+{ cat "${texts}/writer.md"; code_rules; about_the_code; } > "${AGENT_TASK_WORK}/writer.md"
+{ cat "${texts}/reviewer.md"; code_rules; } > "${AGENT_TASK_WORK}/reviewer.md"
 early_build=""
 if [ -n "$AGENT_TASK_CRATES" ]; then
     echo "Building the tests of ${AGENT_TASK_CRATES} already"
@@ -201,7 +260,7 @@ $(failed_checks)"
     exit 0
 fi
 
-ask write "${WRITE_LIMIT:-1500}" "Solve the task. For a bug, write the test first, run it once and see it fail for the reported reason; for new behavior write the tests together with the code. The checks run on Linux, so a test has to run on this machine: no \`cfg(target_os = \"macos\")\`, on the test or on what it uses. Then write the code and run the tests until they pass, and end. ${in_parallel}"
+ask write "${WRITE_LIMIT:-1500}" "Write the change with its tests."
 
 found="$(quick_checks | tail -n 100)"
 # Also shows the review and the build the files that are new.
@@ -209,7 +268,11 @@ git add --all
 # The review only reads, so this costs no time.
 build_errors > "${AGENT_TASK_WORK}/build-errors" &
 building="$!"
-ask review "${REVIEW_LIMIT:-600}" "Review the change, \`git diff --cached ${base}\`, which somebody else wrote. Don't edit any file and don't run tests: CI does. This is the only review, so read the changed code and what uses it, and name everything at once. Report only what a user, a caller or CI would run into: something the task asks for is missing or wrong; the test would also pass without the change; a line it adds can panic or lose an error, with whatever data; it is slow where it runs often, such as for each frame; other code that uses what it changed breaks. Always report when it gets around a check instead of following it: a removed or weaker lint rule or test, a changed limit, list of exceptions, hook, workflow or script that checks code, a new \`allow\` or \`expect\`, or forbidden code in other words. Skip style and tests for cases that can't happen. Write ${review}: the first line is exactly PASS or FAIL, then what has to be fixed, each with its file and line."
+# The reviewer needs all of it, so it doesn't have to ask.
+git diff --cached --unified=12 "$base" -- . ':!Cargo.lock' > "${AGENT_TASK_WORK}/change.diff"
+ask review "${REVIEW_LIMIT:-600}" "Review the change below, \`git diff --cached ${base}\`, and write ${review}. The change, whole in ${AGENT_TASK_WORK}/change.diff if it is cut here:
+
+$(head -c 100000 "${AGENT_TASK_WORK}/change.diff")"
 
 wait "$building" || true
 found+="$(cat "${AGENT_TASK_WORK}/build-errors")"
