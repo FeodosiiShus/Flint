@@ -25,7 +25,12 @@ if arguments[:2] == ["run", "list"]:
 elif arguments[:2] == ["pr", "list"]:
     print(json.dumps(scenario["pulls"]))
 elif "/jobs?" in call:
-    print(json.dumps({"jobs": scenario["jobs"].get(re.search("runs/([0-9]+)/", call)[1], [])}))
+    jobs = scenario["jobs"].get(re.search("runs/([0-9]+)/", call)[1], [])
+    # As GitHub: only the last attempt of each job, unless all are asked for.
+    if "filter=all" not in call:
+        jobs = [job for job in jobs if job["run_attempt"] == max(other["run_attempt"] for other in jobs)]
+    page = {"jobs": jobs}
+    print(json.dumps([page] if "--slurp" in arguments else page))
 elif "/annotations" in call:
     print(json.dumps(scenario["annotations"].get(re.search("check-runs/([0-9]+)/", call)[1], [])))
 else:
@@ -89,6 +94,23 @@ class AgentOutcomesTests(unittest.TestCase):
         # The run that was cancelled later was still running then.
         self.assertEqual(self.rows(report)["#584"][0], 1)
 
+    def test_unmerged_pull_request_is_no_merge(self):
+        for state in ("CLOSED", "OPEN"):
+            with self.subTest(state=state):
+                pulls = [pull | {"mergedAt": None, "state": state} if pull["number"] == 762 else pull
+                         for pull in RECORDED["pulls"]]
+                _, result, row = self.rows(self.report(pulls=pulls))["#273"]
+                self.assertEqual(result, "not merged")
+                self.assertIn(f"#762 not merged, now {state.lower()}", row)
+
+    def test_runs_outside_the_window_are_left_out(self):
+        outside = [run(5, "Agent task: 901", created="2026-12-31T14:37:59Z"),
+                   run(6, "Agent task: 902", created="2026-12-31T19:30:00Z")]
+        report = self.report(runs=RECORDED["runs"] + outside)
+        self.assertIn("**6 of 8 issues merged**, 11 attempts", report)
+        self.assertNotIn("Agent task: 90", report)
+        self.assertNotIn("#90", report)
+
     def test_closed_issue_and_green_run_are_no_merge(self):
         pulls = [pull for pull in RECORDED["pulls"] if pull["number"] != 762]
         _, result, row = self.rows(self.report(pulls=pulls))["#273"]
@@ -98,20 +120,33 @@ class AgentOutcomesTests(unittest.TestCase):
     def test_rerun_is_another_attempt_of_the_same_issue(self):
         jobs = RECORDED["jobs"]["53011004652"]
         # Jobs that were not run again can show up in the later attempt with their old times.
-        copied = [job | {"run_attempt": 2, "id": job["id"] + 1} for job in jobs if job["name"] == "Plan"]
+        matrix = RECORDED["jobs"]["53025427115"]
+        repeated = [job | {"run_attempt": 2, "id": job["id"] + 1} for job in matrix if job["name"].startswith("issue-752 ")]
         again = [job | {"run_attempt": 2, "id": job["id"] + 2, "started_at": "2026-12-31T20:28:30Z",
                         "completed_at": "2026-12-31T20:29:00Z"} for job in jobs if job["name"].endswith("Merge")]
-        rows = self.rows(self.report(jobs=RECORDED["jobs"] | {"53011004652": jobs + copied + again}))
+        both = {"53011004652": jobs + again, "53025427115": matrix + repeated}
+        rows = self.rows(self.report(jobs=RECORDED["jobs"] | both))
         self.assertEqual(rows["#584"][:2], (2, "not merged"))
+        self.assertEqual(rows["#752"][0], 1)
         self.assertIn("52997817414", rows["#581"][2])
 
+    def test_one_session_for_several_issues_is_an_attempt_at_each(self):
+        # Older revisions gave several issues to one session, so no job is named after an issue.
+        names = ("Plan", "issues-901-902 / Write the code", "issues-901-902 / Open a draft pull request")
+        jobs = [{"id": 70 + place, "name": name, "conclusion": "success", "run_attempt": 1, "steps": [],
+                 "started_at": "2026-12-31T19:00:00Z", "completed_at": "2026-12-31T19:10:00Z"} for place, name in enumerate(names)]
+        report = self.report(runs=RECORDED["runs"] + [run(7, "Agent task: issues-901-902")], jobs=RECORDED["jobs"] | {"7": jobs})
+        rows = self.rows(report)
+        self.assertEqual([rows["#901"][:2], rows["#902"][:2]], [(1, "not merged")] * 2)
+
     def test_work_without_an_issue_is_not_in_the_rate(self):
-        runs = RECORDED["runs"] + [run(1, "Agent task: pr-740"), run(2, "Trial of the merge: 743"), run(3, "Agent task: watch-silence 🙂")]
+        runs = RECORDED["runs"] + [run(1, "Agent task: pr-740"), run(2, "Trial of the merge: 743"), run(3, "Agent task: watch-silence 🙂"), run(4, "Agent task: 999", "cancelled")]
         report = self.report(runs=runs)
         self.assertIn("**6 of 8 issues merged**, 11 attempts", report)
         self.assertIn("pr-740", report.split("## Pull requests only")[1].split("##")[0])
         self.assertIn("Trial of the merge: 743", report.split("## Trials")[1].split("##")[0])
-        self.assertIn("watch-silence 🙂", report.split("## No issue known")[1])
+        self.assertIn("watch-silence 🙂", report.split("## No issue known")[1].split("##")[0])
+        self.assertIn("Agent task: 999", report.split("## No job of a task ran")[1])
 
     def test_failed_call_stops_the_report(self):
         for broken in ("run list", "pr list", "/jobs?", "/annotations"):
