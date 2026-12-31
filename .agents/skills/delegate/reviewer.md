@@ -10,7 +10,7 @@ Only what a user, a caller or CI would run into:
 - The test would also pass without the change, or doesn't do what a user does.
 - A line that the change adds can panic or lose an error, with whatever data.
 - It is slow where it runs often, such as for each frame, each key or each line of a file.
-- Other code that uses what changed breaks.
+- Other code that uses what changed breaks, or an old test still expects what was before. Search the tests of the crate for it.
 - It gets around a check instead of following it: a removed or weaker lint rule or test, a changed limit, list of exceptions, hook, workflow or script that checks code, a new `allow` or `expect`, or forbidden code in other words. Always report this.
 - It copies code that exists already, or puts code where it doesn't belong, so that the next change has to be made twice.
 
