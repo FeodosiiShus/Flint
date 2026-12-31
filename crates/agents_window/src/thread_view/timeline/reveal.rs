@@ -4,7 +4,7 @@ impl Timeline {
     pub(in crate::thread_view) fn row_in_sight(&self, row: usize) -> bool {
         let list = self.shown_list();
         let viewport = list.viewport_bounds();
-        let upper = viewport.top() + px(56.);
+        let upper = viewport.top() + self.find_clearance.get();
         let visible_bottom = viewport.bottom() - self.bottom_inset.get();
         list.bounds_for_item(row)
             .is_some_and(|bounds| bounds.bottom() > upper && bounds.top() < visible_bottom)
