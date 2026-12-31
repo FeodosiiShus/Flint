@@ -9,6 +9,12 @@ cd "$(dirname "$0")/.."
 runs="${AGENT_TASK_WORK}/runs"
 mkdir -p "$runs"
 
+# Before the code gets its name, because this formats it.
+found=""
+if [ -n "${AGENT_TASK_CHECKS:-}" ]; then
+    found="$("$AGENT_TASK_CHECKS" "$AGENT_TASK_SINCE" 2>&1 | tail -n 60 || true)"
+fi
+
 # An index of its own, because the one of the repository belongs to the task.
 GIT_INDEX_FILE="$(mktemp)"
 export GIT_INDEX_FILE
@@ -41,5 +47,8 @@ fi
 sed 's/\x1b\[[0-9;]*m//g' "$log" |
     grep -E -A 12 "$AGENT_TASK_ERRORS" |
     head -c 16000 || true
+if [ -n "$found" ]; then
+    printf 'The fast linters say this. Fix it in one go together with the rest. %s\n%s\n' "$AGENT_TASK_TOO_LONG" "$found"
+fi
 echo "Exit code $(cat "${log}.status"). The whole output is in ${log}."
 exit "$(cat "${log}.status")"

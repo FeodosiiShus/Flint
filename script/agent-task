@@ -27,6 +27,14 @@ mkdir -p "$inbox" "${AGENT_TASK_WORK}/read"
 base="$(git rev-parse HEAD)"
 # script/local-ci-tests builds the crates that changed since then incrementally.
 export AGENT_TASK_BASE="$base"
+# What the linters compare the code with.
+AGENT_TASK_SINCE="$(git merge-base HEAD "${MAIN:-$base}")"
+export AGENT_TASK_SINCE
+pipeline="$(cd "$(dirname "$0")" && pwd)"
+# script/agent-test runs it after the tests, so that a session hears of a file that is too long while
+# it still works on it, and not only after the review.
+export AGENT_TASK_CHECKS="${pipeline}/agent-checks"
+export AGENT_TASK_TOO_LONG="If a file is too long, move something whole out of it into a new file, 50 lines more than you need. Never win single lines."
 # The session that writes, once there is one.
 writer=""
 # The commit is named after the task: it ends up in main.
@@ -83,7 +91,7 @@ about_the_code() {
 }
 
 # What a session gets on top of its task. It replaces CLAUDE.md, see settings.
-texts="$(dirname "$0")/../.agents/skills/delegate"
+texts="${pipeline}/../.agents/skills/delegate"
 # Those of the other crates are still loaded with the first file that is read there.
 # The hook at the end of a turn runs the fast linters. Here quick_checks does that once, and the hook
 # made the session work on for minutes to win single lines.
@@ -156,15 +164,8 @@ ask() {
     return 1
 }
 
-# Only what takes seconds: a red check of CI for a file that is too long would cost a whole round.
-# Says nothing when all is well.
 quick_checks() {
-    cargo fmt --all 2>&1 || true
-    if ! command -v loq > /dev/null || ! command -v bun > /dev/null; then return; fi
-    local output since
-    since="$(git merge-base HEAD "${MAIN:-$base}")"
-    output="$(loq check 2>&1)" || echo "$output"
-    output="$(bun --no-install tooling/fast-lints/bin/check.js "$since" 2>&1)" || echo "$output"
+    "${pipeline}/agent-checks" "$AGENT_TASK_SINCE" | tail -n 100
 }
 
 # Whether the crates that changed still compile with their tests: a session may end with an edit that it
@@ -205,7 +206,7 @@ failed_checks() {
 }
 
 save() {
-    cargo fmt --all || echo "The code can't be formatted." >&2
+    quick_checks > /dev/null || true
     git add --all
     git diff --cached --quiet ||
         git -c user.name="agent task" -c user.email="agent@localhost" commit --quiet --message "$title"
@@ -246,17 +247,16 @@ finish() {
 # Whatever stops the task, the agent that gave it out can go on with what is there.
 trap finish EXIT
 
-too_long="If a file is too long, move something whole out of it into a new file, 50 lines more than you need. Never win single lines."
 
 # fix <prompt>, and once more if the result doesn't compile or breaks a rule that takes only seconds to check.
 fix() {
     local errors
     ask fix "${FIX_LIMIT:-1200}" "$1"
-    errors="$(quick_checks | tail -n 100)"
+    errors="$(quick_checks)"
     git add --all
     errors+="$(build_errors)"
     if [ -n "$errors" ]; then
-        ask fix "${FIX_LIMIT:-1200}" "The change isn't right yet. Fix all of this, run the tests of the change, and end. ${too_long}
+        ask fix "${FIX_LIMIT:-1200}" "The change isn't right yet. Fix all of this, run the tests of the change, and end. ${AGENT_TASK_TOO_LONG}
 
 ${errors}"
     fi
@@ -270,7 +270,7 @@ fi
 
 ask write "${WRITE_LIMIT:-1500}" "Write the change with its tests."
 
-found="$(quick_checks | tail -n 100)"
+found="$(quick_checks)"
 # Also shows the review and the build the files that are new.
 git add --all
 # The review only reads, so this costs no time.
@@ -288,7 +288,7 @@ if [ -n "$found" ] || [ "$(head -n 1 "$review" 2> /dev/null)" = "FAIL" ]; then
     fix "Somebody else reviewed your change. Check each finding against the code. Fix those that are right in one go, everywhere the same mistake occurs, and leave the code as it is where one is wrong. Then run the tests of the change once more and end. Write into ${answers} one line for each finding: what you did, or why it is wrong. The review:
 $(cat "$review" 2> /dev/null || echo "none was written")
 
-What the fast linters and the compiler say, nothing if this is empty. ${too_long}
+What the fast linters and the compiler say, nothing if this is empty. ${AGENT_TASK_TOO_LONG}
 
 ${found}"
 fi

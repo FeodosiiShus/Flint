@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        way: [moved, mounted]
+        way: [mounted]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -44,7 +44,7 @@ jobs:
               (cd "$clippy" && env -u CARGO_UNSTABLE_FEATURE_UNIFICATION -u CARGO_RESOLVER_FEATURE_UNIFICATION -u GPUI_LEAK_DETECTION -u RUSTC -u RUSTDOC -u RUSTUP_TOOLCHAIN \
                 cargo clippy --locked --workspace --all-targets -- --deny warnings)
             else
-              sudo unshare --mount bash -c 'mount --bind "$1" "$2" && cd "$2" && exec sudo -u runner --preserve-env=PATH,HOME,CARGO_INCREMENTAL env PATH="$3" cargo clippy --locked --workspace --all-targets -- --deny warnings' _ "$clippy" "$PWD" "$PATH"
+              sudo unshare --mount bash -c 'mount --bind "$1" "$2" && cd "$2" && exec sudo -u runner env HOME="$4" PATH="$3" CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- --deny warnings' _ "$clippy" "$PWD" "$PATH" "$HOME"
             fi
           }
           time run

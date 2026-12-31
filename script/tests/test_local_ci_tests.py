@@ -74,6 +74,8 @@ class LocalCiTestsTest(unittest.TestCase):
         for name, content in (("rustup", FAKE_RUSTUP), ("cargo", FAKE_CARGO)):
             (tools / name).write_text(content)
             (tools / name).chmod(0o755)
+        (tools / "checks").write_text('#!/usr/bin/env bash\necho "markdown.rs is too long"\n')
+        (tools / "checks").chmod(0o755)
         source = SCRIPT_DIRECTORY.parent
         for name in (
             "script/local-ci-tests",
@@ -103,6 +105,9 @@ class LocalCiTestsTest(unittest.TestCase):
             AGENT_TASK_BASE="HEAD",
             AGENT_TASK_ERRORS="^error",
             AGENT_TASK_CRATES="editor git_ui",
+            AGENT_TASK_CHECKS=str(tools / "checks"),
+            AGENT_TASK_SINCE="HEAD",
+            AGENT_TASK_TOO_LONG="move something out",
         )
 
         def run(*tests):
@@ -114,6 +119,7 @@ class LocalCiTestsTest(unittest.TestCase):
             # The answer is what matters, and the rest is in the file that it names.
             self.assertIn("error: a mistake", result.stdout)
             self.assertNotIn("Compiling", result.stdout)
+            self.assertIn("markdown.rs is too long", result.stdout)
             return (tools / "compiler.calls").read_text().splitlines()
 
         self.assertEqual(len(run("a", "b")), 1)
