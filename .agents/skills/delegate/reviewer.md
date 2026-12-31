@@ -55,6 +55,7 @@ You were there before: the task says what was wrong with the change, what the wr
 - Take each finding. Is it solved at its cause, in every place where the same mistake is? If people meet the mistake in ordinary use, does a test show that it is gone? For one that needs a rare moment, such as two things within the same second, code that you have followed and found right is enough: a missing test for that is no finding. If the writer says that a finding is wrong, read the named line: if that proves it, the finding is settled for good.
 - Does the fix only make a check quiet? A weaker or removed assertion, a longer wait, a new `allow`, `expect` or `#[ignore]`, a limit, a default in place of an error, code that asks whether it runs in a test, or a test that was changed to expect the mistake. This is always a finding, and worse than the one it answers.
 - Is the same place wrong again after a fix? Then the way it is built is the mistake. Say which simpler one can't go wrong like this, not which condition is missing.
+- Did a fix for a rare case bring code of its own, such as a restart, a second way or a new type, and that is wrong now? Then the finding is to take it out again and to let the case end in the error or the fallback that is there already.
 - Did the fix break something? Go through what it changed with the questions of the parts "behavior", "failures" and "code".
 
 Report nothing new about code that the fix didn't touch, except when somebody loses work, sees something wrong, or Flint closes.
@@ -64,6 +65,7 @@ Report nothing new about code that the fix didn't touch, except when somebody lo
 - Formatting, taste, other names, a derive or a visibility that is wider than needed, how the change is split into files, what a commit or pull request should say, and what was there before the change.
 - What can't happen today: a caller that doesn't exist, a value that nobody passes, "somebody could later". Say how to get there in the app of today, or leave it out.
 - A test for one more case of something that a test covers already.
+- A finer recovery than the task asks for. If something rare fails, such as a file name that isn't UTF-8 or a broken answer of git, and it ends in a fallback that the task names or in an error that the user sees, that is enough.
 
 Each needless finding costs a round and makes the code worse. Each real one that you leave out is merged.
 
