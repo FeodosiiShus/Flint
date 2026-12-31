@@ -189,6 +189,12 @@ impl UnstagedDiff {
             .diff_hunks_in_ranges(&ranges, &snapshot)
             .any(|h| !h.is_created_file());
         let restore_all = snapshot.diff_hunks().any(|h| !h.is_created_file());
+        // A file shown whole behind a reason has no hunks; its Stage button
+        // stages the file. Restore stays disabled there: this view shows
+        // the unstaged side only, so it has no whole file to restore to.
+        let whole_stage = diff.whole_file_stage_action_at_cursor(cx)
+            == Some(crate::diff_multibuffer::WholeFileStageAction::Stage);
+        let stage = stage || whole_stage;
 
         ButtonStates {
             stage,

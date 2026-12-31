@@ -21,13 +21,27 @@ const TITLE_BAR_WIDGET_HEIGHT: Pixels = px(30.);
 const TITLE_BAR_WIDGET_COMPACT_HEIGHT: Pixels = px(26.);
 const TITLE_BAR_WIDGET_ICON_PADDING: Pixels = px(8.);
 
+/// The height of the 1 px line a horizontal divider draws.
+pub const DIVIDER_HEIGHT: Pixels = px(1.);
+
+/// How far a window's title bar reaches from its top edge, down to where its
+/// islands begin. Without a registered theme-settings provider the default
+/// toolbar height stands in, so layout never panics for want of settings.
+pub fn title_bar_extent(window: &Window, cx: &App) -> Pixels {
+    platform_title_bar_height(window, cx).max(crate::TITLE_ROW_BUTTON_SIDE)
+}
+
 /// Returns the platform-appropriate title bar height.
 ///
 /// On Windows, this returns a fixed height of 32px.
 /// On other platforms, it scales with the window's rem size (1.75x) with a minimum of 34px.
+/// Without a registered theme-settings provider the default height stands in.
 #[cfg(not(target_os = "windows"))]
 pub fn platform_title_bar_height(_window: &Window, cx: &App) -> Pixels {
-    let default = match theme::theme_settings(cx).ui_density(cx) {
+    let Some(settings) = theme::try_theme_settings(cx) else {
+        return MAIN_TOOLBAR_HEIGHT;
+    };
+    let default = match settings.ui_density(cx) {
         UiDensity::Compact => MAIN_TOOLBAR_COMPACT_HEIGHT,
         UiDensity::Default | UiDensity::Comfortable => MAIN_TOOLBAR_HEIGHT,
     };
@@ -36,6 +50,9 @@ pub fn platform_title_bar_height(_window: &Window, cx: &App) -> Pixels {
 
 #[cfg(target_os = "windows")]
 pub fn platform_title_bar_height(_window: &Window, cx: &App) -> Pixels {
+    if theme::try_theme_settings(cx).is_none() {
+        return px(32.);
+    }
     // todo(windows) instead of hard coded size report the actual size to the Windows platform API
     configured_title_bar_height(px(32.), cx)
 }

@@ -1,6 +1,8 @@
 pub mod branch_name;
 pub mod branch_notification;
 pub mod branch_workspace;
+mod branch_workspace_restore;
+pub mod branch_workspace_tree;
 pub mod checkout;
 pub mod checkout_revision_dialog;
 pub mod compare;

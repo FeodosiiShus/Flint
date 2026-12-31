@@ -21,6 +21,7 @@ use crate::{
     delegate::{Entry, SEARCH_DEBOUNCE, SearchEverywhereDelegate, Section},
 };
 
+mod smallest_window;
 mod text_search_row_beginning;
 
 pub(crate) fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
@@ -1036,19 +1037,20 @@ async fn test_single_file_worktree_preview_points_at_the_file(cx: &mut TestAppCo
     });
 }
 
-fn draw(cx: &mut VisualTestContext) {
+pub(crate) fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
     });
 }
 
-fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> gpui::Bounds<gpui::Pixels> {
+pub(crate) fn bounds(cx: &mut VisualTestContext, selector: &str) -> gpui::Bounds<gpui::Pixels> {
+    let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
     cx.debug_bounds(selector)
         .unwrap_or_else(|| panic!("{selector} is drawn"))
 }
 
-async fn open_over_files(
+pub(crate) async fn open_over_files(
     files: serde_json::Value,
     cx: &mut TestAppContext,
 ) -> (

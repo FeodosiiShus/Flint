@@ -201,7 +201,7 @@ impl Element for Anchored {
         if desired.bottom() > limits.bottom() {
             desired.origin.y -= desired.bottom() - limits.bottom() + edges.bottom;
         }
-        if desired.top() < limits.top() {
+        if desired.top() < limits.top() + edges.top {
             desired.origin.y = limits.origin.y + edges.top;
         }
 
