@@ -154,6 +154,51 @@ async fn empty_and_taken_names_show_why_and_take_nothing(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+async fn an_absolute_or_escaping_name_is_rejected_not_reinterpreted(cx: &mut TestAppContext) {
+    init_with_keys(cx);
+    let fs = project_fs(cx).await;
+    fs.insert_file(&path("sentinel.ts"), b"known content\n".to_vec())
+        .await;
+    let (inspector, cx) = open_inspector(fs.clone(), None, cx);
+    cx.simulate_resize(size(px(1400.), px(760.)));
+    cx.run_until_parked();
+
+    right_click_at(cx, "inspector-tree-src");
+    click_at(cx, "MENU_ITEM-New File…");
+
+    for typed in ["/code/app/sentinel.ts", "../sentinel.ts"] {
+        cx.simulate_input(typed);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        draw(cx);
+        assert_bounds(cx, "inspector-name-error");
+        assert!(
+            inspector.read_with(cx, |inspector, _| inspector.name_edit().is_some()),
+            "{typed:?} must stay in the editor"
+        );
+        assert!(
+            fs.metadata(&path("src/code/app/sentinel.ts"))
+                .await
+                .expect("the disk is readable")
+                .is_none(),
+            "{typed:?} must not be created under src"
+        );
+        cx.simulate_keystrokes("cmd-a backspace");
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        fs.load(&path("sentinel.ts"))
+            .await
+            .expect("the sentinel is still there"),
+        "known content\n"
+    );
+
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(!has_bounds(cx, "inspector-name-editor"));
+}
+
+#[gpui::test]
 async fn rename_keeps_the_open_tab_and_its_text(cx: &mut TestAppContext) {
     init_with_keys(cx);
     let fs = project_fs(cx).await;

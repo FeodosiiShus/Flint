@@ -114,7 +114,10 @@ fn draw_element(script: Script, inner: Events, source: &str, drawn: &mut Events)
         return;
     };
     let is_convertible = inner.iter().all(|(range, event)| {
-        matches!(event, MarkdownEvent::Text) && script.converted(&source[range.clone()]).is_some()
+        matches!(event, MarkdownEvent::Text)
+            && source
+                .get(range.clone())
+                .is_some_and(|text| script.converted(text).is_some())
     });
     let added = |at: usize, text: &str| (at..at, MarkdownEvent::SubstitutedText(text.to_string()));
     if !is_convertible {
@@ -125,11 +128,13 @@ fn draw_element(script: Script, inner: Events, source: &str, drawn: &mut Events)
     }
     // One event for each character, so that every offset in the source has its place.
     for (range, _) in inner {
-        for (offset, character) in source[range.clone()].char_indices() {
-            let start = range.start + offset;
-            if let Some(small) = script.character(character) {
-                let text = MarkdownEvent::SubstitutedText(small.to_string());
-                drawn.push((start..start + character.len_utf8(), text));
+        if let Some(text) = source.get(range.clone()) {
+            for (offset, character) in text.char_indices() {
+                let start = range.start.saturating_add(offset);
+                if let Some(small) = script.character(character) {
+                    let text = MarkdownEvent::SubstitutedText(small.to_string());
+                    drawn.push((start..start.saturating_add(character.len_utf8()), text));
+                }
             }
         }
     }

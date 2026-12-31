@@ -208,7 +208,7 @@ pub(crate) async fn forget_stash_of_previous_operation(
     }
 }
 
-async fn stash_of_current_operation(
+pub(super) async fn stash_of_current_operation(
     context: &BranchContext,
     cx: &mut AsyncWindowContext,
 ) -> Option<Oid> {

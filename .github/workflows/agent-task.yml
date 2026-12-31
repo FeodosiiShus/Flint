@@ -1,8 +1,8 @@
 name: Agent task
 
 # Gives issues or a task to a cheap model, each issue on a machine of its own, see
-# agent-task-one.yml. Every one ends as a pull request with green checks. The agent that gave out the
-# work reads it and turns on auto-merge: see the skill `delegate`.
+# agent-task-one.yml. Every one ends merged, or red with a list of what is still wrong: see the
+# skill `delegate`.
 on:
   workflow_dispatch:
     inputs:
@@ -12,17 +12,17 @@ on:
       task:
         description: What to do, on top of the issue or without one
         type: string
-      fix_checks:
-        description: Fix the failed checks of the branch in ref; the job reads their log itself
-        default: false
-        type: boolean
       label:
         description: Short name to find the run by; issues are named after their numbers
         type: string
       ref:
-        description: main for a new pull request, or the branch of one to add to
+        description: main for a new change, or the branch of one to go on with. Without a task it starts with the red checks, or a review if there are none
         default: main
         type: string
+      merge:
+        description: Merge the change and close its issue, instead of only opening a pull request
+        default: true
+        type: boolean
       model:
         description: OpenCode Go model
         default: muse-ember-1.1
@@ -85,15 +85,16 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      issues: read
+      issues: write
+      statuses: write
       actions: write
     uses: ./.github/workflows/agent-task-one.yml
     with:
       issue: ${{ matrix.issue }}
       label: ${{ matrix.label }}
       task: ${{ inputs.task }}
-      fix_checks: ${{ inputs.fix_checks }}
       ref: ${{ inputs.ref }}
+      merge: ${{ inputs.merge }}
       model: ${{ inputs.model }}
       effort: ${{ inputs.effort }}
       review_effort: ${{ inputs.review_effort }}

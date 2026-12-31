@@ -93,7 +93,7 @@ class AgentWatchTest(unittest.TestCase):
         )
 
     def test_a_line_is_printed_once_although_every_artifact_holds_the_whole_log(self):
-        running = "issue-12 / Write / Write the code"
+        running = "issue-12 / Round 1 / Write the code"
         first = "первая строка 🙂\n"
         result = self.run_watch([
             {"status": "in_progress", "jobs": [job(running)], "artifacts": [artifact(1, 1, first)]},
@@ -109,7 +109,7 @@ class AgentWatchTest(unittest.TestCase):
         self.assertNotIn("silent for", result.stdout)
 
     def test_a_silent_session_is_named_once_for_each_silence(self):
-        running = "issue-12 / Write / Write the code"
+        running = "issue-12 / Round 1 / Write the code"
         done = job(running, "completed", "success")
         result = self.run_watch([
             {"status": "in_progress", "jobs": [job(running)], "artifacts": [artifact(1, 1, "one\n")]},
@@ -130,9 +130,9 @@ class AgentWatchTest(unittest.TestCase):
 
     def test_no_silence_is_named_when_the_job_has_ended_or_is_another_round(self):
         cases = [
-            ("the job has ended", job("issue-12 / Write / Write the code", "completed", "success"), 1),
-            ("the job writes another round", job("issue-12 / Fix the checks again / Write the code"), 2),
-            ("the job is not the one that writes", job("issue-12 / Write / Push it and wait for the checks"), 1),
+            ("the job has ended", job("issue-12 / Round 1 / Write the code", "completed", "success"), 1),
+            ("the job writes another round", job("issue-12 / Round 3 / Write the code"), 2),
+            ("the job is not the one that writes", job("issue-12 / Round 1 / Push it and run the checks"), 1),
         ]
         for name, the_job, round_number in cases:
             with self.subTest(name):
@@ -144,8 +144,8 @@ class AgentWatchTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertNotIn("silent for", result.stdout)
 
-    def test_the_second_round_is_the_fix_the_checks_job(self):
-        running = "issue-12 / Fix the checks / Write the code"
+    def test_a_silent_session_of_a_later_round_is_named(self):
+        running = "issue-12 / Round 2 / Write the code"
         result = self.run_watch([
             {"status": "in_progress", "jobs": [job(running)], "artifacts": [artifact(1, 2, "one\n")]},
             {"status": "in_progress", "jobs": [job(running)], "artifacts": [artifact(2, 2, "one\n")]},

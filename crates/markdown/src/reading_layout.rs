@@ -1,7 +1,10 @@
 use std::cell::RefCell;
 use std::ops::Range;
 
-use gpui::{AbsoluteLength, FontId, Hsla, Pixels, TextRun, TextStyleRefinement, Window, px};
+use gpui::{
+    AbsoluteLength, FontId, Hsla, LineLayout, Pixels, ShapedGlyph, TextRun, TextStyleRefinement,
+    Window, WrapBoundary, px,
+};
 use language::CharClassifier;
 use ui::prelude::*;
 
@@ -349,8 +352,13 @@ impl RenderedText {
             let scope = line.language.as_ref().map(|l| l.default_scope());
             let classifier = CharClassifier::new(scope);
 
-            let mut prev_chars = text[..rendered_index].chars().rev().peekable();
-            let mut next_chars = text[rendered_index..].chars().peekable();
+            let mut prev_chars = text
+                .get(..rendered_index)
+                .unwrap_or("")
+                .chars()
+                .rev()
+                .peekable();
+            let mut next_chars = text.get(rendered_index..).unwrap_or("").chars().peekable();
 
             let word_kind = std::cmp::max(
                 prev_chars.peek().map(|&c| classifier.kind(c)),
@@ -626,4 +634,68 @@ mod padding_tests {
         found.push_padded_code_text("add", 0..3);
         assert_eq!(run_lengths(&found), [3, 1, 5]);
     }
+}
+
+pub(crate) fn glyph_at<'a>(
+    layout: &'a LineLayout,
+    boundary: &WrapBoundary,
+) -> Option<&'a ShapedGlyph> {
+    layout
+        .runs
+        .get(boundary.run_ix)
+        .and_then(|r| r.glyphs.get(boundary.glyph_ix))
+}
+pub(crate) fn glyph_at_x(layout: &LineLayout, boundary: &WrapBoundary) -> Option<Pixels> {
+    glyph_at(layout, boundary).map(|g| g.position.x)
+}
+
+pub(crate) fn report_missing_glyph(boundary: &WrapBoundary) {
+    debug_assert!(
+        false,
+        "wrap boundary {boundary:?} outside layout runs/glyphs"
+    );
+    log::warn!("wrap boundary {boundary:?} outside layout runs/glyphs");
+}
+pub(crate) fn glyph_at_x_or_log(layout: &LineLayout, boundary: &WrapBoundary) -> Option<Pixels> {
+    match glyph_at_x(layout, boundary) {
+        Some(x) => Some(x),
+        None => {
+            report_missing_glyph(boundary);
+            None
+        }
+    }
+}
+pub(crate) fn glyph_at_or_log<'a>(
+    layout: &'a LineLayout,
+    boundary: &WrapBoundary,
+) -> Option<&'a ShapedGlyph> {
+    match glyph_at(layout, boundary) {
+        Some(glyph) => Some(glyph),
+        None => {
+            report_missing_glyph(boundary);
+            None
+        }
+    }
+}
+pub(crate) fn em_width_or_log(
+    window: &mut gpui::Window,
+    font_id: gpui::FontId,
+    font_size: Pixels,
+) -> Option<Pixels> {
+    match window.text_system().em_width(font_id, font_size) {
+        Ok(width) => Some(width),
+        Err(_) => {
+            log::warn!("autoscroll skipped: cannot measure em width");
+            None
+        }
+    }
+}
+pub(crate) fn first_source_index(line: &RenderedLine) -> Option<usize> {
+    line.source_mappings.first().map(|m| m.source_index)
+}
+pub(crate) fn div_element(entry: Option<crate::DivStackEntry>) -> gpui::AnyElement {
+    entry.map_or_else(
+        || gpui::div().into_any_element(),
+        |e| e.div.into_any_element(),
+    )
 }

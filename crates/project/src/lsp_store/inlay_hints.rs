@@ -129,11 +129,13 @@ impl BufferInlayHints {
     }
 
     pub fn cached_hints(&mut self, chunk: &RowChunk) -> Option<&CacheInlayHints> {
-        self.hints_by_chunks[chunk.id].as_ref()
+        self.hints_by_chunks
+            .get(chunk.id)
+            .and_then(|hints| hints.as_ref())
     }
 
-    pub fn fetched_hints(&mut self, chunk: &RowChunk) -> &mut Option<CacheInlayHintsTask> {
-        &mut self.fetches_by_chunks[chunk.id]
+    pub fn fetched_hints(&mut self, chunk: &RowChunk) -> Option<&mut Option<CacheInlayHintsTask>> {
+        self.fetches_by_chunks.get_mut(chunk.id)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -159,7 +161,9 @@ impl BufferInlayHints {
         for (chunk_index, hints) in self.hints_by_chunks.iter_mut().enumerate() {
             if let Some(hints) = hints {
                 if hints.remove(&for_server).is_some() {
-                    self.fetches_by_chunks[chunk_index] = None;
+                    if let Some(fetch) = self.fetches_by_chunks.get_mut(chunk_index) {
+                        *fetch = None;
+                    }
                 }
             }
         }
@@ -203,7 +207,10 @@ impl BufferInlayHints {
         server_id: LanguageServerId,
         new_hints: Vec<(InlayId, InlayHint)>,
     ) {
-        let chunk_hints = self.hints_by_chunks[chunk.id].get_or_insert_default();
+        let Some(chunk_slot) = self.hints_by_chunks.get_mut(chunk.id) else {
+            return;
+        };
+        let chunk_hints = chunk_slot.get_or_insert_default();
 
         // A response always covers the entire chunk, so it supersedes the server's previously
         // cached hints for this chunk: a concurrent fetch for the same chunk and server
@@ -225,7 +232,9 @@ impl BufferInlayHints {
             }
         }
         chunk_hints.insert(server_id, inserted_hints);
-        *self.fetched_hints(&chunk) = None;
+        if let Some(fetch) = self.fetched_hints(&chunk) {
+            *fetch = None;
+        }
     }
 
     pub fn hint_for_id(&mut self, id: InlayId) -> Option<&mut InlayHint> {
@@ -257,7 +266,9 @@ impl BufferInlayHints {
                     self.hints_by_id.remove(&id);
                     self.hint_resolves.remove(&id);
                 }
-                self.fetches_by_chunks[chunk_id] = None;
+                if let Some(fetch) = self.fetches_by_chunks.get_mut(chunk_id) {
+                    *fetch = None;
+                }
             }
         }
         self.fetched_servers.remove(&for_server);
@@ -266,8 +277,14 @@ impl BufferInlayHints {
     }
 
     pub(crate) fn invalidate_for_chunk(&mut self, chunk: RowChunk) {
-        self.fetches_by_chunks[chunk.id] = None;
-        if let Some(hints_by_server) = self.hints_by_chunks[chunk.id].take() {
+        if let Some(fetch) = self.fetches_by_chunks.get_mut(chunk.id) {
+            *fetch = None;
+        }
+        let hints_by_server = self
+            .hints_by_chunks
+            .get_mut(chunk.id)
+            .and_then(|chunk_hints| chunk_hints.take());
+        if let Some(hints_by_server) = hints_by_server {
             for (hint_id, _) in hints_by_server.into_values().flatten() {
                 self.hints_by_id.remove(&hint_id);
                 self.hint_resolves.remove(&hint_id);
@@ -296,11 +313,15 @@ impl LspStore {
         }
 
         if let Some((upstream_client, project_id)) = self.upstream_client() {
+            let serialized_hint = match InlayHints::project_to_proto_hint(hint.clone()) {
+                Ok(hint) => hint,
+                Err(error) => return Task::ready(Err(error)),
+            };
             let request = proto::ResolveInlayHint {
                 project_id,
                 buffer_id: buffer.read(cx).remote_id().into(),
                 language_server_id: server_id.0 as u64,
-                hint: Some(InlayHints::project_to_proto_hint(hint.clone())),
+                hint: Some(serialized_hint),
             };
             cx.background_spawn(async move {
                 let response = upstream_client
@@ -433,7 +454,43 @@ impl LspStore {
             .await
             .context("inlay hints fetch")?;
         Ok(proto::ResolveInlayHintResponse {
-            hint: Some(InlayHints::project_to_proto_hint(response_hint)),
+            hint: Some(InlayHints::project_to_proto_hint(response_hint)?),
         })
+    }
+}
+
+#[cfg(test)]
+mod stale_chunk_tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    async fn stale_chunk_from_newer_buffer_version_does_not_panic(cx: &mut TestAppContext) {
+        // A fetch started for one buffer version can finish after the buffer
+        // changed and its inlay cache was rebuilt with fewer chunks; using the
+        // old chunk id must not panic.
+        let buffer = cx.new(|cx| Buffer::local("привет 🦀", cx));
+        let mut hints = cx.update(|cx| BufferInlayHints::new(&buffer, cx));
+
+        let id = buffer.read_with(cx, |buffer, _| buffer.remote_id());
+        let stale_chunk = RowChunk {
+            id: 999,
+            start: 0,
+            end_exclusive: 1,
+            start_anchor: Anchor::min_for_buffer(id),
+            end_anchor: Anchor::min_for_buffer(id),
+        };
+        assert!(hints.cached_hints(&stale_chunk).is_none());
+        assert!(hints.fetched_hints(&stale_chunk).is_none());
+        hints.invalidate_for_chunk(stale_chunk);
+
+        let valid_chunk = hints
+            .applicable_chunks(&[Point::new(0, 0)..Point::new(0, 1)])
+            .next()
+            .unwrap();
+        hints.insert_new_hints(valid_chunk, LanguageServerId(0), Vec::new());
+        assert!(hints.cached_hints(&valid_chunk).is_some());
+        hints.insert_new_hints(stale_chunk, LanguageServerId(0), Vec::new());
+        assert!(hints.cached_hints(&stale_chunk).is_none());
     }
 }
