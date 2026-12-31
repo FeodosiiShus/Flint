@@ -183,7 +183,9 @@ pub(super) fn prune_group(
             }
             // The flexes of a split add up to its number of members.
             let scale = members.len() as f32 / member_flexes.iter().sum::<f32>();
-            member_flexes.iter_mut().for_each(|flex| *flex *= scale);
+            for flex in &mut member_flexes {
+                *flex *= scale;
+            }
             *children = members;
             *flexes = member_flexes;
             match children.len() {
