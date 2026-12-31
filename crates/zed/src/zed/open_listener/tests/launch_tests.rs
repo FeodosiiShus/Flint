@@ -138,7 +138,9 @@ async fn test_a_cli_call_with_a_data_folder_reaches_the_flint_that_uses_it(
         .spawn({
             let app_state = app_state.clone();
             async move |mut cx| {
-                let _ = crate::restore_or_create_workspace(app_state, &mut cx).await;
+                crate::restore_or_create_workspace(app_state, &mut cx)
+                    .await
+                    .expect("the first window opens");
                 first_window_tx.send(()).ok();
             }
         })
