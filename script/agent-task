@@ -50,10 +50,11 @@ show='
     (select(.is_error) | .result // empty)
   else empty end'
 
-# These start a build from nothing, belong to CI, or tell how to publish. Words in a prompt don't stop
-# them reliably.
+# These start a build from nothing, belong to CI, tell how to publish, or fetch the history commit by
+# commit for many minutes, because the job clones without it. Words in a prompt don't stop them reliably.
 forbidden=("Bash(cargo build *)" "Bash(cargo check *)" "Bash(cargo clippy *)" "Bash(cargo dylint *)"
-    "Bash(cargo test *)" "Bash(git push *)" "Skill(ship-change)" "Skill(delegate)" "Skill(ui-check)")
+    "Bash(cargo test *)" "Bash(git push *)" "Bash(git log *)" "Bash(git blame *)"
+    "Skill(ship-change)" "Skill(delegate)" "Skill(ui-check)")
 
 # The part of AGENTS.md about code. The rest is about pull requests, CI and releases, which the
 # workflow does, and contradicts the rules above.
