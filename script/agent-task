@@ -7,6 +7,7 @@
 # Usage: script/agent-task <task file> <work folder outside the repository>
 # ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN say where Claude Code sends its requests.
 # MODEL picks the model. EFFORT is how long it thinks while it writes, REVIEW_EFFORT while it reviews.
+# CLIPPY_BUILD is a folder with a build for script/agent-clippy. Without it only the compiler checks the code.
 # WRITE_LIMIT, REVIEW_LIMIT and FIX_LIMIT are how many seconds a stage may take. What a stage has
 # written until then goes on to the next one.
 # Whoever gave out the task can write to it while it works: each file in <work folder>/inbox reaches
@@ -168,9 +169,13 @@ quick_checks() {
     "${pipeline}/agent-checks" "$AGENT_TASK_SINCE" | tail -n 100
 }
 
-# Whether the crates that changed still compile with their tests: a session may end with an edit that it
-# never built, and then every job of CI fails. Says nothing when all is well.
+# Whether the code still compiles with its tests: a session may end with an edit that it never built, and
+# then every job of CI fails. Clippy says that too. Says nothing when all is well.
 build_errors() {
+    if [ -d "${CLIPPY_BUILD:-}" ]; then
+        "${pipeline}/agent-clippy" "$CLIPPY_BUILD" "$AGENT_TASK_WORK" || echo "Clippy could not run." >&2
+        return
+    fi
     local crate log="${AGENT_TASK_WORK}/build.log" packages=()
     while IFS= read -r crate; do
         if [ -f "crates/${crate}/Cargo.toml" ]; then packages+=(-p "$crate"); fi

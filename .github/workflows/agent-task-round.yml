@@ -92,6 +92,7 @@ jobs:
         with:
           cache-key: linux-tests
           test-environment: "true"
+          clippy-build: ${{ runner.temp }}/clippy
 
       - name: Install Claude Code and the linters that its hooks run
         run: |
@@ -140,7 +141,7 @@ jobs:
         run: |
           mkdir "${RUNNER_TEMP}/pipeline"
           git fetch --quiet origin "$GITHUB_SHA"
-          git archive "$GITHUB_SHA" script/agent-task script/agent-checks script/agent-live.mjs .agents/skills/delegate |
+          git archive "$GITHUB_SHA" script/agent-task script/agent-checks script/agent-clippy script/agent-live.mjs .agents/skills/delegate |
             tar --extract --directory "${RUNNER_TEMP}/pipeline"
 
       - name: Show the work while it runs and take messages for it
@@ -188,6 +189,7 @@ jobs:
           CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1"
           BASH_DEFAULT_TIMEOUT_MS: "480000"
           BASH_MAX_TIMEOUT_MS: "900000"
+          CLIPPY_BUILD: ${{ runner.temp }}/clippy
           MODEL: ${{ inputs.model }}
           FIX_CHECKS: ${{ inputs.fix_checks }}
           MAIN: ${{ steps.base.outputs.main }}

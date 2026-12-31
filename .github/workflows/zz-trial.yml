@@ -8,10 +8,6 @@ jobs:
   trial:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        way: [mounted]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -20,36 +16,16 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: linux-check
-      - name: Move it
-        run: |
-          time git worktree add --detach "${RUNNER_TEMP}/clippy"
-          time mv target "${RUNNER_TEMP}/clippy/target"
-      - uses: ./.github/actions/setup-rust
-        with:
           cache-key: linux-tests
           test-environment: "true"
+          clippy-build: ${{ runner.temp }}/clippy
       - name: Run it
-        env:
-          WAY: ${{ matrix.way }}
         run: |
-          df -h /home | tail -1
-          clippy="${RUNNER_TEMP}/clippy"
-          "${clippy}/script/ci-source-times" restore
-          echo '// a change' >> crates/agents_window/src/agents_window.rs
-          run() {
-            git ls-files -z --cached --others --exclude-standard |
-              rsync --archive --no-times --checksum --from0 --files-from=- . "$clippy" --out-format=%n --ignore-missing-args
-            if [ "$WAY" = moved ]; then
-              (cd "$clippy" && env -u CARGO_UNSTABLE_FEATURE_UNIFICATION -u CARGO_RESOLVER_FEATURE_UNIFICATION -u GPUI_LEAK_DETECTION -u RUSTC -u RUSTDOC -u RUSTUP_TOOLCHAIN \
-                cargo clippy --locked --workspace --all-targets -- --deny warnings)
-            else
-              sudo unshare --mount bash -c 'mount --bind "$1" "$2" && cd "$2" && exec sudo -u runner env HOME="$4" PATH="$3" CARGO_INCREMENTAL=0 cargo clippy --locked --workspace --all-targets -- --deny warnings' _ "$clippy" "$PWD" "$PATH" "$HOME"
-            fi
-          }
-          time run
-          echo '// another change' >> crates/agents_window/src/agents_window.rs
-          time run
-          echo '// another change' >> crates/project/src/project.rs
-          time run
-          df -h /home | tail -1
+          run() { git add --all; time script/agent-clippy "${RUNNER_TEMP}/clippy" "${RUNNER_TEMP}"; }
+          run
+          echo 'pub fn a_trial(text: &String) -> String { let copy = text.clone(); copy.clone() }' >> crates/agents_window/src/agents_window.rs
+          (time bash script/local-ci-tests -p agents_window --no-run) 2>&1 | tail -5 &
+          run
+          wait
+          git checkout -q HEAD -- crates; run
+          grep -E "Checking|Compiling|Finished" "${RUNNER_TEMP}/clippy.log"

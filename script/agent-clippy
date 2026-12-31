@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# What Clippy says about the code, or nothing when all is well. For script/agent-task: an error of Clippy
+# in CI costs a whole round, and here it takes a minute, while the review runs.
+#
+# Works in a copy of the repository with a build of its own, the one that the job "Clippy" of CI goes on
+# with. The tests are built with other features, so with their build Clippy would start from nothing.
+#
+# Usage: script/agent-clippy <folder with that build in "target"> <folder for the log>
+set -euo pipefail
+
+copy="$1/code"
+log="$2/clippy.log"
+
+# The caller has added every new file to the index. A commit, because git then writes only the files that
+# differ, and Cargo goes by their times.
+commit="$(git -c user.name="agent task" -c user.email="agent@localhost" commit-tree "$(git write-tree)" -p HEAD -m "For Clippy")"
+if [ ! -d "$copy" ]; then
+    git worktree add --quiet --detach "$copy" "${AGENT_TASK_BASE:-HEAD}"
+    mv "$1/target" "$copy/target"
+    "${copy}/script/ci-source-times" restore > /dev/null
+fi
+cd "$copy"
+git checkout --quiet --detach "$commit"
+
+# The job sets these for the tests.
+unset CARGO_UNSTABLE_FEATURE_UNIFICATION CARGO_RESOLVER_FEATURE_UNIFICATION GPUI_LEAK_DETECTION RUSTC RUSTDOC RUSTUP_TOOLCHAIN
+if ! cargo clippy --workspace --all-targets -- --deny warnings > "$log" 2>&1; then
+    echo "Clippy says:"
+    # Each error comes for the crate and once more for its tests.
+    sed 's/\x1b\[[0-9;]*m//g' "$log" | awk '
+        /^(error|warning)/ { block = ""; wanted = /^error/ && !/could not compile/ }
+        wanted { block = block $0 "\n" }
+        /^$/ && wanted { if (!seen[block]++) printf "%s", block; wanted = 0 }
+        END { if (wanted && !seen[block]++) printf "%s", block }' | head -c 16000
+fi
