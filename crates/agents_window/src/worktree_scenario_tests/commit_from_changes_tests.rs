@@ -313,9 +313,14 @@ async fn clicking_commit_twice_while_it_opens_keeps_one_dialog(cx: &mut TestAppC
     let mut test = session_with_changes_shown(&worktree, cx).await;
     test.expect_changes(&[file.as_path()]).await;
 
-    // Two clicks in a row, before the first open has landed.
+    // Two clicks in a row, before the first open has landed: the second
+    // defer must find the claim and do nothing. Draw between the clicks so
+    // the first defer has run; without a draw both defers would run together
+    // and only the claim, not the race, would be exercised.
     test.click(COMMIT_BUTTON_SEL);
+    test.draw();
     test.click(COMMIT_BUTTON_SEL);
+    test.draw();
     wait_for_painted(&mut test, COMMIT_BODY_SEL, "the commit dialog").await;
     test.draw();
     assert!(
@@ -427,9 +432,17 @@ async fn switching_session_while_opening_shows_no_dialog_over_the_new_session(
     test.expect_changes(&[file.as_path()]).await;
 
     // A second session in the same folder, started before the opening.
+    // `start()` does nothing while a session is active, so go through the
+    // new-session page first, as a user would.
     let first_id = test.active_id();
     test.write_task("second task");
+    test.cx.dispatch_action(crate::NewSession);
+    test.cx.run_until_parked();
     test.start().await;
+    assert!(
+        test.error().is_none(),
+        "staging: starting the second session was not refused"
+    );
     let second_id = test.active_id();
     assert_ne!(first_id, second_id, "two sessions exist");
     test.view.update_in(&mut test.cx, |this, window, cx| {
@@ -437,24 +450,54 @@ async fn switching_session_while_opening_shows_no_dialog_over_the_new_session(
     });
     test.cx.run_until_parked();
 
-    // Click Commit…, then switch away before the dialog lands.
+    // Click Commit… and wait until the opener has made its panel and the
+    // Agents window is mirroring it: that is inside the opener's barrier and
+    // buffer waits, past the Agents-side check. Switching now can only be
+    // stopped by the opener asking again before it shows the modal.
     test.click(COMMIT_BUTTON_SEL);
-    test.view.update_in(&mut test.cx, |this, window, cx| {
-        this.activate_session(Some(second_id), window, cx);
-    });
-    test.cx.executor().advance_clock(Duration::from_secs(2));
-    test.cx.run_until_parked();
-    for _ in 0..50 {
-        test.draw();
-        if test.cx.debug_bounds(COMMIT_BODY_SEL).is_some() {
+    let mut mirroring = false;
+    for _ in 0..500 {
+        test.cx.run_until_parked();
+        mirroring = test
+            .view
+            .read_with(&test.cx, |this, _| this.commit_layers.is_mirroring());
+        if mirroring {
             break;
         }
         test.cx.executor().timer(Duration::from_millis(10)).await;
-        test.cx.run_until_parked();
     }
+    assert!(mirroring, "the opening reached the detached panel");
+    // Neither a modal bounds check nor a timer advance here: the barrier
+    // resolves within a cycle, so switching in this same turn is what lands
+    // inside the opener's wait; a later switch would find the dialog open.
+    assert!(
+        test.cx.debug_bounds(COMMIT_BODY_SEL).is_none(),
+        "staging: the dialog has not opened yet, the opener is still waiting"
+    );
+    test.view.update_in(&mut test.cx, |this, window, cx| {
+        this.activate_session(Some(second_id), window, cx);
+    });
+    test.cx.run_until_parked();
+    for _ in 0..200 {
+        test.cx.run_until_parked();
+        let stopped = test
+            .view
+            .read_with(&test.cx, |this, _| !this.commit_layers.is_mirroring());
+        if stopped {
+            break;
+        }
+        test.cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    test.draw();
     assert!(
         test.cx.debug_bounds(COMMIT_BODY_SEL).is_none(),
         "no dialog appears over the session switched to"
+    );
+    assert!(
+        !test
+            .view
+            .read_with(&test.cx, |this, _| { this.commit_layers.is_mirroring() }),
+        "mirroring stops once the aborted panel is forgotten"
     );
 }
 

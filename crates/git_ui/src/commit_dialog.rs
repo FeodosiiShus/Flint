@@ -28,6 +28,19 @@ struct ForgotOnDrop {
     armed: bool,
 }
 
+impl ForgotOnDrop {
+    /// Runs the forget the drop would run, then disarms: used when the layer
+    /// must be notified after the panel state is final, before this guard drops.
+    fn forget_now(&mut self) {
+        let panel = self.panel.clone();
+        let async_cx = self.async_cx.clone();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            async_cx.update(|cx| forget_when_idle(&panel, cx))
+        }));
+        self.armed = false;
+    }
+}
+
 impl Drop for ForgotOnDrop {
     fn drop(&mut self) {
         if self.armed {
@@ -186,6 +199,7 @@ pub(crate) fn open_dialog(
     // window closed mid-load cannot leave it in the holder forever. The guard
     // moves into the spawn; it is disarmed once the dialog opened.
     let async_cx = cx.to_async();
+    let modal_layer_for_notify = modal_layer.clone();
     let panel_for_drop = panel.clone();
     let forget_on_drop = ForgotOnDrop {
         panel: panel_for_drop,
@@ -217,12 +231,23 @@ pub(crate) fn open_dialog(
             // load ran, and the dialog must not take the keyboard from there.
             let still_valid_now = cx.update(|_window, cx| still_valid(cx)).unwrap_or(false);
             if !still_valid_now {
-                if let Err(error) = cx.update(|_window, cx| forget_when_idle(&panel_for_task, cx)) {
-                    log::error!(
-                        "could not forget a detached panel whose opening was aborted: {error:#}"
-                    );
+                // Forget first, and only disarm when the panel is actually gone:
+                // forget_when_idle is a no-op while the panel is not idle.
+                let forgotten = cx
+                    .update(|_window, cx| {
+                        forget_when_idle(&panel_for_task, cx);
+                        !is_held(&panel_for_task, cx)
+                    })
+                    .unwrap_or(false);
+                if forgotten {
+                    forget_guard.armed = false;
+                } else {
+                    log::error!("could not forget a detached panel whose opening was aborted");
                 }
-                forget_guard.armed = false;
+                if forget_guard.armed {
+                    forget_guard.forget_now();
+                }
+                modal_layer_for_notify.update(cx, |_layer, cx| cx.notify());
                 return anyhow::Ok(());
             }
             cx.update(|window, cx| {
@@ -242,10 +267,16 @@ pub(crate) fn open_dialog(
         if let Err(error) = result {
             log::error!("could not open the commit dialog: {error:#}");
             // Forget the panel first, then tell the user over the window that asked.
-            if let Err(error) = cx.update(|_window, cx| forget_when_idle(&panel_for_task, cx)) {
-                log::error!(
-                    "could not forget a detached panel whose dialog did not open: {error:#}"
-                );
+            let forgotten = cx
+                .update(|_window, cx| {
+                    forget_when_idle(&panel_for_task, cx);
+                    !is_held(&panel_for_task, cx)
+                })
+                .unwrap_or(false);
+            if forgotten {
+                forget_guard.armed = false;
+            } else {
+                log::error!("could not forget a detached panel whose dialog did not open");
             }
             if let Ok(prompt) = window_handle.update(cx, |_, window, cx| {
                 window.prompt(
@@ -258,6 +289,10 @@ pub(crate) fn open_dialog(
             }) {
                 prompt.await.ok();
             }
+            if forget_guard.armed {
+                forget_guard.forget_now();
+            }
+            modal_layer_for_notify.update(cx, |_layer, cx| cx.notify());
         }
         anyhow::Ok(())
     });

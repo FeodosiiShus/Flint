@@ -178,9 +178,6 @@ impl CommitLayers {
         if self.modal_layer.read(cx).has_active_modal() {
             return true;
         }
-        if self.opening {
-            return true;
-        }
         if self.shown_note_still_stands(cx) {
             return true;
         }
@@ -267,6 +264,12 @@ impl CommitLayers {
 
     pub(crate) fn stop_mirroring(&mut self) {
         self.mirrored = None;
+    }
+
+    /// Whether a workspace is currently mirrored, for tests staging an opening.
+    #[cfg(test)]
+    pub(crate) fn is_mirroring(&self) -> bool {
+        self.mirrored.is_some()
     }
 
     /// Mirrors the workspace's newest toast when it changed. Returns whether the
@@ -390,7 +393,9 @@ pub(crate) fn open_commit_dialog(
         });
         let opening_claim = match claimed {
             Some(claim) => claim,
-            None => return,
+            None => {
+                return;
+            }
         };
         let (modal_layer, app_state, git_binary) = agents_window.read_with(cx, |agents, _| {
             (
