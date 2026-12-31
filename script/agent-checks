@@ -17,5 +17,6 @@ trap 'rm -f "$formatted"' EXIT
         fi
     done 2>&1
 if ! command -v loq > /dev/null || ! command -v bun > /dev/null; then exit; fi
-found="$(loq check 2>&1)" || echo "$found"
-found="$(bun --no-install tooling/fast-lints/bin/check.js "$1" 2>&1 < /dev/null)" || echo "$found"
+# Without a commit, which would say that this is CI and that Clippy finds every index later. Here nothing
+# else finds one, and "items[i]" would come back from CI.
+found="$(bun --no-install tooling/fast-lints/bin/check.js 2>&1 < /dev/null)" || echo "$found"

@@ -27,7 +27,7 @@ outputs:
     value: ${{ steps.cache.outputs.cache-hit }}
   build-restored:
     description: Whether a build of Linux was restored.
-    value: ${{ steps.build.outputs.cache-matched-key != '' }}
+    value: ${{ steps.build.outputs.cache-matched-key != '' || steps.newer-build.outputs.cache-matched-key != '' }}
   build-key:
     description: The key to save the build of this job with.
     value: ${{ steps.names.outputs.key }}
@@ -105,8 +105,19 @@ runs:
           echo "END"
         } >> "$GITHUB_OUTPUT"
 
+    # A new build of main replaces the earlier one, also while somebody downloads that. The second try
+    # finds the new one. Without it a job compiled 845 crates.
     - name: Restore the build for Clippy
+      id: clippy
       if: runner.os == 'Linux' && inputs.clippy-build != ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ steps.names.outputs.paths }}
+        key: ${{ steps.names.outputs.clippy }}
+        restore-keys: ${{ steps.names.outputs.clippy }}
+
+    - name: Restore the build for Clippy that replaced it
+      if: runner.os == 'Linux' && inputs.clippy-build != '' && steps.clippy.outputs.cache-matched-key == ''
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ${{ steps.names.outputs.paths }}
@@ -134,8 +145,17 @@ runs:
         key: ${{ steps.names.outputs.key }}
         restore-keys: ${{ steps.names.outputs.prefix }}
 
+    - name: Restore the build that replaced it
+      id: newer-build
+      if: runner.os == 'Linux' && inputs.cache-key != '' && inputs.start-fresh != 'true' && steps.build.outputs.cache-matched-key == ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ steps.names.outputs.paths }}
+        key: ${{ steps.names.outputs.key }}
+        restore-keys: ${{ steps.names.outputs.prefix }}
+
     - name: Tell Cargo which files changed since that build
-      if: steps.build.outputs.cache-matched-key != ''
+      if: steps.build.outputs.cache-matched-key != '' || steps.newer-build.outputs.cache-matched-key != ''
       shell: bash
       run: script/ci-source-times restore
 

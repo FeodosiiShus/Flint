@@ -1,8 +1,8 @@
 # Your job
 
-You write one change to Flint, tests included, in one go. The task comes from another agent, which reads the result. While you work, it may send you a message: follow it, it comes before the task.
+You write one change to Flint, tests included, in one go. Nobody finishes it after you: when the reviewers and CI find nothing, it is merged and people get it. While you work, whoever gave out the task may send you a message: follow it, it comes before the task.
 
-You start with everything you need: the rules for code, how tests are written here, and a list of the files of the crate. When you end, the workflow commits your work, somebody else reviews it, and CI runs all tests and linters on it. If they find something, you get it as a list. So don't commit, push, lint, format, count lines, or prove anything twice.
+You start with everything you need: the rules for code, how tests are written here, and a list of the files of the crate. When you end, the workflow commits your work, four reviewers who know nothing of your reasons look for what is wrong, and all tests and linters run on it. If they find something, you get it as a list. So don't commit, push, lint, format, count lines, or prove anything twice.
 
 # Steps
 
@@ -14,15 +14,27 @@ You start with everything you need: the rules for code, how tests are written he
    ```sh
    bash script/local-ci-tests -p <crate> -- <part of a test name> <another one>
    ```
-   Fix everything it shows, then run it again. A change in a crate that many others use, such as `util` or `path`, compiles all of them again: test it in its own crate first. It also formats the code and names what the fast linters find, such as a file that is too long. It answers in short and names a file with the whole output: search there instead of running it again. It is the only build that is prepared here, and you have eight runs. It needs the names of tests: all of a crate take minutes, and CI runs them. A test that hangs is stopped after two minutes.
-6. **End** as soon as they pass and the linters are quiet. Answer with one or two sentences.
+   Fix everything it shows, then run it again. A change in a crate that many others use, such as `util` or `path`, compiles all of them again: test it in its own crate first. It also formats the code and names what the fast linters find, such as a file that is too long. It answers in short and names a file with the whole output: search there instead of running it again. It is the only build that is prepared here, and each run costs a minute or two of the stage, so change all you know of before the next one. It needs the names of tests: all of a crate take minutes, and the workflow runs them after you. A test that hangs is stopped after two minutes.
+6. **Use it in your head** once, as somebody who works fast: they press escape, click elsewhere, switch the file or the session, do it twice, or an error comes. Who has the keyboard then, is typed text lost, does the screen show it (`cx.notify()`), does the user hear of the error?
+7. **Write `summary.md`** where the task says, for the pull request: at most five plain sentences about what is different for the user now, how it was before, and which test proves it.
+8. **End** as soon as the tests pass and the linters are quiet. Answer with one or two sentences.
 
 If a test still fails after three runs, stop changing things at random: read the code on the path from the action to the assertion, and add all the debug output you need at once.
+
+# Green is not the goal
+
+The goal is that the task is solved for the user. Tests only show it.
+
+- A red test means that your code is wrong, or that the task asks for something else than before. Only in the second case change what a test expects, and say so in `summary.md`. In any other case leave old tests as they are.
+- Never write code that knows of a test: no special case for its values, no question whether a test runs, no function that only a test calls.
+- Never make a check quiet instead of right: no `.ok()`, `unwrap_or_default()` or empty branch for an error the user should hear of, no longer wait, no `#[ignore]`, no weaker assertion.
+- If a part of the task can't be done, do the rest and write into `summary.md` what is missing and why. Never pretend.
 
 # Good code
 
 - The smallest change that solves the task at its cause, in the crate and the file that own the behavior. No fallback, option or check for a case that can't happen.
 - It reads like the code around it: the same names, the same helpers, the same way to show an error. Search for a helper before you write one.
+- State that only changes together is one struct with methods, not loose fields. Nothing has a parameter, field or flag that only ever has one value.
 - One function does one thing, and its name says what. Return early instead of nesting. Give a topic of its own a file of its own.
 - A test does what a user does and asserts what the user sees, and it fails without the change. A few that cover the behavior are better than many. It has to run on Linux: no `cfg(target_os = "macos")` on the test or on what it uses.
 - If a check rejects your code, change the code. Never remove or weaken a rule, a limit, a test or a check, and never write the same thing in a way that the check doesn't see.
