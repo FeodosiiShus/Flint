@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Installs Claude Code as script/agent-task needs it, on a runner of Ubuntu. Other arguments are npm
+# packages to install with it.
+set -euo pipefail
+
+# CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, which keeps the key of the model from the commands of a session, runs
+# them with bubblewrap and doesn't start without it, and Ubuntu lets that make no user namespace:
+# https://code.claude.com/docs/en/sandbox-troubleshooting#apparmor-restriction-stops-bubblewrap
+isolate() {
+    sudo apt-get install --yes --quiet bubblewrap socat > /dev/null ||
+        { sudo apt-get update --quiet > /dev/null && sudo apt-get install --yes --quiet bubblewrap socat > /dev/null; }
+    sudo tee /etc/apparmor.d/bwrap > /dev/null <<'PROFILE'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+PROFILE
+    sudo systemctl reload apparmor
+    bwrap --unshare-pid --bind / / true
+}
+
+isolate
+npm install --global @anthropic-ai/claude-code@2.1.358 "$@"

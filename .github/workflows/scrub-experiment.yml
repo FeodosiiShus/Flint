@@ -10,19 +10,14 @@ permissions:
 jobs:
   experiment:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: npm install --global @anthropic-ai/claude-code@2.1.358
-      - name: Install bubblewrap and allow it to make user namespaces
-        run: |
-          time { sudo apt-get install -y --quiet bubblewrap socat > /dev/null || { sudo apt-get update --quiet > /dev/null && sudo apt-get install -y --quiet bubblewrap socat > /dev/null; }; }
-          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '  include if exists <local/bwrap>' '}' | sudo tee /etc/apparmor.d/bwrap > /dev/null
-          time sudo systemctl reload apparmor
-          bwrap --unshare-pid --bind / / true && echo "bwrap works"
-      - run: |
-          cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns || true
-          command -v bwrap socat
-          python3 -B .github/scrub-experiment/experiment.py --skip
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-tests
+          test-environment: "true"
+      - run: bash script/agent-install
+      - run: python3 -B .github/scrub-experiment/experiment.py
