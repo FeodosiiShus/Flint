@@ -171,6 +171,8 @@ AVIF, HEIC and JPEG XL images don't open. Videos with AV1 inside don't play in W
 
 Breakpoints and run buttons stand before the line numbers, fold arrows after them.
 
+The Folding menu of a code block collapses and expands it and everything around it. With the JetBrains keymap, `⇧⌘-` collapses all blocks, `⌥⌘-` collapses recursively, `⌥⌘=` expands recursively and `⌘+` expands; Expand All has no shortcut, because `⇧⌘=` arrives as `⌘+`, which already expands, and `⌘=` keeps making the font larger.
+
 Indent guides are off. `"indent_guides": { "enabled": true }` shows them.
 
 The scrollbar shows the way macOS is set to show scroll bars, so it is usually there only while you scroll. `"scrollbar": { "show": "auto" }` keeps it on screen while it has something to mark, such as problems or changes.

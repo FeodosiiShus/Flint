@@ -1,4 +1,5 @@
 use crate::{ActionRegistry, DispatchTree, KeyBinding, KeyContext, Keymap};
+use smallvec::SmallVec;
 use std::{cell::RefCell, rc::Rc};
 
 crate::actions!(
@@ -81,5 +82,64 @@ fn test_bindings_for_action_hides_chord_whose_first_key_runs_another_action() {
         tree.bindings_for_action(&ShownBindingAction, &contexts)
             .len(),
         1
+    );
+
+    // A three-key chord blocked at its second key is hidden too, and shown
+    // when the chord was added after the blocking binding.
+    let tree = shown_tree(vec![
+        KeyBinding::new("ctrl-k ctrl-j ctrl-x", ShownBindingAction, Some("Editor")),
+        KeyBinding::new("ctrl-k ctrl-j", ShownBindingOtherAction, Some("Editor")),
+    ]);
+    assert!(
+        tree.bindings_for_action(&ShownBindingAction, &contexts)
+            .is_empty()
+    );
+    let tree = shown_tree(vec![
+        KeyBinding::new("ctrl-k ctrl-j", ShownBindingOtherAction, Some("Editor")),
+        KeyBinding::new("ctrl-k ctrl-j ctrl-x", ShownBindingAction, Some("Editor")),
+    ]);
+    assert_eq!(
+        tree.bindings_for_action(&ShownBindingAction, &contexts)
+            .len(),
+        1
+    );
+
+    // Another chord with the same first key, added after the single key, keeps
+    // dispatch waiting after the first key, so the chord is still reachable.
+    let tree = shown_tree(vec![
+        KeyBinding::new("ctrl-k ctrl-j", ShownBindingAction, Some("Editor")),
+        KeyBinding::new("ctrl-k", ShownBindingOtherAction, Some("Workspace")),
+        KeyBinding::new("ctrl-k ctrl-x", ShownBindingOtherAction, Some("Editor")),
+    ]);
+    assert_eq!(
+        tree.bindings_for_action(&ShownBindingAction, &contexts)
+            .len(),
+        1
+    );
+
+    // Pressing the first key still runs the later single-key action at once:
+    // nothing is left pending for a second key.
+    let mut tree = shown_tree(vec![
+        KeyBinding::new("ctrl-k ctrl-j", ShownBindingAction, Some("Editor")),
+        KeyBinding::new("ctrl-k", ShownBindingOtherAction, Some("Workspace")),
+    ]);
+    tree.push_node();
+    tree.set_key_context(KeyContext::parse("Workspace").unwrap());
+    let child_id = tree.push_node();
+    tree.set_key_context(KeyContext::parse("Editor").unwrap());
+    tree.pop_node();
+    tree.pop_node();
+    let dispatch_path = tree.dispatch_path(child_id);
+    let result = tree.dispatch_key(
+        SmallVec::default(),
+        crate::Keystroke::parse("ctrl-k").unwrap(),
+        &dispatch_path,
+    );
+    assert!(result.pending.is_empty());
+    assert_eq!(result.bindings.len(), 1);
+    assert!(
+        result.bindings[0]
+            .action
+            .partial_eq(&ShownBindingOtherAction)
     );
 }
