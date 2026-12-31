@@ -46,7 +46,11 @@ for filter in "${filters[@]}"; do
     running="$!"
     wait "$running" || true
 done
-grep -E '^ +Summary ' "$log" >&2 || echo "No test of ${packages[*]} ran in ${seconds} seconds." >&2
+if grep -qE '^error(\[|:)' "$log" && ! grep -qE '^ +Starting ' "$log"; then
+    echo "The tests don't compile. Clippy names the errors." >&2
+else
+    grep -E '^ +Summary ' "$log" >&2 || echo "No test of ${packages[*]} ran in ${seconds} seconds." >&2
+fi
 
 awk '/^ +TRY 2 / && !/ SIGTERM / && !seen[$NF]++ { print $NF }' "$log" > "$failed"
 if [ -s "$failed" ]; then
