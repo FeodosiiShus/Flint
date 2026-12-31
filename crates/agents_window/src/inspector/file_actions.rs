@@ -468,8 +468,10 @@ impl Inspector {
                 "File or directory name contains leading or trailing whitespace.".to_string(),
             );
         }
-        let stripped = strip_leading_separators(filename);
-        let Ok(relative) = RelPath::from_unix_str(stripped) else {
+        if let Some(message) = PathStyle::local().entry_name_error(filename) {
+            return ValidationState::Error(message.to_string());
+        }
+        let Ok(relative) = RelPath::from_unix_str(filename) else {
             return ValidationState::Warning(
                 "File or directory name contains leading or trailing whitespace.".to_string(),
             );
@@ -803,13 +805,6 @@ impl Inspector {
     }
 }
 
-fn strip_leading_separators(filename: &str) -> &str {
-    match PathStyle::local() {
-        PathStyle::Unix => filename.trim_start_matches('/'),
-        PathStyle::Windows => filename.trim_start_matches(['/', '\\']),
-    }
-}
-
 fn resolve_edit_name(filename: &str) -> Option<(PathBuf, bool)> {
     if filename.trim().is_empty() {
         return None;
@@ -818,8 +813,10 @@ fn resolve_edit_name(filename: &str) -> Option<(PathBuf, bool)> {
         PathStyle::Unix => filename.ends_with('/'),
         PathStyle::Windows => filename.ends_with('/') || filename.ends_with('\\'),
     };
-    let stripped = strip_leading_separators(filename);
-    let relative = RelPath::new(Path::new(stripped), PathStyle::local()).ok()?;
+    if PathStyle::local().entry_name_error(filename).is_some() {
+        return None;
+    }
+    let relative = RelPath::new(Path::new(filename), PathStyle::local()).ok()?;
     if relative.is_empty() {
         return None;
     }
