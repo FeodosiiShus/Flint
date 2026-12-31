@@ -213,7 +213,17 @@ async fn another_session_gets_nothing_of_a_half_replayed_one(cx: &mut TestAppCon
     ] {
         agent.update("session-2", update);
     }
+    // The same call id as the previous session's refused edit, and this load is
+    // given up on too, so whatever was still kept would be applied here.
+    let mut call = edit_call("edit-two", "src/другой-🚀.txt");
+    call["status"] = json!("failed");
+    agent.update("session-2", call);
     cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.fail("the session could not be set up".into(), cx);
+        })
+    });
     let Some(id) = load_id.lock().clone() else {
         panic!("the other session was asked for");
     };
@@ -221,9 +231,12 @@ async fn another_session_gets_nothing_of_a_half_replayed_one(cx: &mut TestAppCon
     cx.run_until_parked();
 
     view.read_with(cx, |view, cx| {
+        let thread = view.thread.read(cx);
         assert_eq!(
-            shown_of(view.thread.read(cx)),
-            ["user: продолжай 🚀", "agent: Другое 🚀"]
+            shown_of(thread),
+            ["user: продолжай 🚀", "agent: Другое 🚀", "tool: edit-two"]
         );
+        let tool = thread.tool("edit-two").expect("the replayed call");
+        assert_eq!(tool.failure, None, "nobody refused this one");
     });
 }
