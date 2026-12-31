@@ -294,8 +294,11 @@ fn update_conflict_highlighting(
     let ours_background = |cx: &App| cx.theme().colors().version_control_conflict_marker_ours;
     let theirs_background = |cx: &App| cx.theme().colors().version_control_conflict_marker_theirs;
 
+    // The colored blocks stay in the text: in the gutter they would lie behind
+    // the line numbers and the blame column, whose colors are not chosen for
+    // these saturated backgrounds.
     let options = RowHighlightOptions {
-        include_gutter: true,
+        include_gutter: false,
         ..Default::default()
     };
 
@@ -477,7 +480,6 @@ mod label_tests {
 #[cfg(test)]
 mod conflict_highlight_tests {
     use super::*;
-    use editor::display_map::DisplayRow;
     use git::status::{FileStatus, UnmergedStatus, UnmergedStatusCode};
     use gpui::TestAppContext;
     use project::{FakeFs, Project};
@@ -508,14 +510,18 @@ after
         });
     }
 
-    #[gpui::test]
-    async fn conflict_blocks_stay_out_of_the_gutter(cx: &mut TestAppContext) {
+    async fn assert_conflict_stays_out_of_the_gutter(
+        cx: &mut TestAppContext,
+        text: &str,
+        expected_lines: &[(&str, bool)],
+        expected_gutter_len: usize,
+    ) {
         init_test(cx);
 
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree(
             path!("/project"),
-            json!({ ".git": {}, "conflict.txt": CONFLICT_TEXT }),
+            json!({ ".git": {}, "conflict.txt": text }),
         )
         .await;
         fs.set_status_for_repo(
@@ -568,15 +574,10 @@ after
             (rows, lines, gutter)
         });
 
-        let expected_rows: [(&str, gpui::Hsla); 7] = [
-            ("<<<<<<< HEAD", ours),
-            ("ours line", ours),
-            ("||||||| base", theirs),
-            ("base line", theirs),
-            ("=======", theirs),
-            ("theirs line", theirs),
-            (">>>>>>> feature", theirs),
-        ];
+        let expected_rows: Vec<(&str, gpui::Hsla)> = expected_lines
+            .iter()
+            .map(|(line, is_ours)| (*line, if *is_ours { ours } else { theirs }))
+            .collect();
 
         assert_eq!(
             lines
@@ -603,6 +604,11 @@ after
             );
         }
 
+        assert_eq!(
+            gutter.len(),
+            expected_gutter_len,
+            "the conflict should mask the gutter with its background strip"
+        );
         for (range, color) in &gutter {
             assert_eq!(
                 *color, editor_background,
@@ -610,6 +616,40 @@ after
                  background, not a conflict color"
             );
         }
-        let _ = DisplayRow(0);
+    }
+
+    #[gpui::test]
+    async fn conflict_blocks_stay_out_of_the_gutter(cx: &mut TestAppContext) {
+        let cases: &[(&str, &[(&str, bool)], usize)] = &[
+            (
+                CONFLICT_TEXT,
+                &[
+                    ("<<<<<<< HEAD", true),
+                    ("ours line", true),
+                    ("||||||| base", false),
+                    ("base line", false),
+                    ("=======", false),
+                    ("theirs line", false),
+                    (">>>>>>> feature", false),
+                ],
+                1,
+            ),
+            (
+                "before\n<<<<<<< HEAD\nours line\n=======\ntheirs line\n>>>>>>> feature\nafter\n",
+                &[
+                    ("<<<<<<< HEAD", true),
+                    ("ours line", true),
+                    ("=======", false),
+                    ("theirs line", false),
+                    (">>>>>>> feature", false),
+                ],
+                1,
+            ),
+        ];
+
+        for &(text, expected_lines, expected_gutter_len) in cases {
+            assert_conflict_stays_out_of_the_gutter(cx, text, expected_lines, expected_gutter_len)
+                .await;
+        }
     }
 }
