@@ -127,7 +127,7 @@ impl AgentsWindow {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let hides = self.sidebar_beside(window.viewport_size().width, cx);
+        let hides = self.sidebar_shown_at(window.viewport_size().width, cx);
         let (name, icon, tooltip) = if !hides {
             (
                 "show-agents-sidebar",
@@ -141,8 +141,7 @@ impl AgentsWindow {
                 "Hide Sidebar",
             )
         };
-        let wants_attention = !self.sidebar_shown_at(window.viewport_size().width, cx)
-            && self.hidden_sidebar_wants_attention;
+        let wants_attention = !hides && self.hidden_sidebar_wants_attention;
         div().debug_selector(move || name.into()).flex_none().child(
             sidebar_button(name, icon, cx)
                 .when(wants_attention, |this| {

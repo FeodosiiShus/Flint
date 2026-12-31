@@ -179,9 +179,7 @@ async fn the_sidebar_button_in_a_narrow_window_leads_back_and_forth(cx: &mut Tes
         sidebar.left() >= content.left() && sidebar.left() < content.right(),
         "the list covers the session: {sidebar:?} over {content:?}"
     );
-    assert!(window.bounds("show-agents-sidebar").is_some());
-
-    window.click("show-agents-sidebar");
+    window.click("hide-agents-sidebar");
     assert_eq!(
         window.bounds("agents-window-sidebar"),
         None,
