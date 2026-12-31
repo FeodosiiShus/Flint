@@ -126,13 +126,15 @@ class AgentPublishTest(unittest.TestCase):
         self.assertEqual(message, "Agents window: a fix 🙂\n\nAgent-Task: issue-1-1-1-2")
 
     def test_only_a_change_that_passed_both_is_a_success(self):
-        cases = [("PASS", "failure", 1), ("FAIL", "success", 1)]
-        for verdict, conclusion, runs in cases:
+        cases = [("PASS", "failure", 1, "failure"), ("FAIL", "success", 1, "failure"),
+                 # A bug fix without proof is checked, is never a success, and asks for no further round.
+                 ("UNPROVEN", "success", 1, "unproven"), ("UNPROVEN", "failure", 1, "failure")]
+        for verdict, conclusion, runs, expected in cases:
             with self.subTest(verdict=verdict, conclusion=conclusion):
                 self.setUp()
                 self.artifact("candidate-issue-1-1-1-1", "new\n")
                 self.artifact("agent-task-issue-1-1", "new\n", verdict=verdict)
-                self.assertEqual(self.publish(conclusion)["result"], "failure")
+                self.assertEqual(self.publish(conclusion)["result"], expected)
                 self.assertEqual(len(self.checked), runs)
 
     def test_what_came_after_the_last_candidate_is_checked_too(self):

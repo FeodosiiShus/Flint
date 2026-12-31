@@ -79,6 +79,16 @@ if [ "$stage" = "${FAKE_LISTENING_STAGE:-}" ]; then
 fi
 case "$stage" in
   write)
+    if [ -n "${FAKE_WRITES:-}" ]; then
+      eval "$FAKE_WRITES"
+      if [ -n "${FAKE_REMINDED:-}" ]; then
+        echo '{"type":"result"}'
+        if IFS= read -r -t 30 line; then
+          jq --raw-output .message.content <<< "$line" >> "$FAKE_STAGES.message"
+          eval "$FAKE_REMINDED"
+        fi
+      fi
+    else
     # The early build is stopped when the task ends, which is much sooner here.
     for _ in $(seq 500); do
       if [ -z "$AGENT_TASK_CRATES" ] || [ -s "$FAKE_BUILT" ]; then break; fi
@@ -91,6 +101,7 @@ case "$stage" in
     if [ -n "${FAKE_STOPS:-}" ]; then echo "$FAKE_STOPS" > "$AGENT_TASK_WORK/stopped.md"; fi
     if [ -n "${FAKE_RUN:-}" ]; then mkdir -p "$AGENT_TASK_WORK/runs"; echo "$FAKE_RUN" > "$AGENT_TASK_WORK/runs/1.log"; fi
     if [ -n "${FAKE_CODE_FILE:-}" ]; then echo "$FAKE_CODE" > "$FAKE_CODE_FILE"; fi
+    fi
     ;;
   fix)
     echo "the answer of the fix" > "$AGENT_TASK_WORK/answers.md"
@@ -132,6 +143,7 @@ case "$stage" in
     if [ "$part" = "${FAKE_FINDER:-task}" ]; then said="$FAKE_REVIEW"; fi
     if [ "$part" != "${FAKE_SILENT:-}" ] || [ "$(grep -c "^review$" "$FAKE_STAGES")" -gt "${FAKE_SILENCES:-0}" ]; then
       printf '%s\nthe finding of %s\n' "$said" "$part" > "$AGENT_TASK_WORK/review-$part.md"
+      if [ "${FAKE_PROOF-no bug}" != "" ]; then echo "Proof: ${FAKE_PROOF-no bug}" >> "$AGENT_TASK_WORK/review-$part.md"; fi
     fi
     ;;
 esac
@@ -168,11 +180,40 @@ FAKE_TESTS = WITNESS + """if [ "$1" != nextest ]; then
   if grep -q "does not compile" crates/*/code 2> /dev/null; then echo "error: the finding"; exit 101; fi
   exit
 fi
-if grep -q "builds for minutes" crates/*/code; then exec sleep 300; fi
+if grep -qs "builds for minutes" crates/*/code; then exec sleep 300; fi
 if [[ "$*" == *" --no-run" ]]; then exit; fi
+# What a session is told about the tests that it runs itself.
+if [ -n "${FAKE_SAYS:-}" ]; then
+  printf '%b\n' "$FAKE_SAYS"
+  if [[ "$FAKE_SAYS" == *PASS* ]]; then exit; fi
+  exit 100
+fi
 echo "    Starting 5 tests across 1 binary"
 if grep -q "breaks an old test" crates/*/code; then echo "  TRY 2 FAIL [   0.004s] (1/5) editor an_old_test"; exit 100; fi
 """
+
+
+# What a session does to a bug: "code" writes the file with the test in it, "run" runs that test and
+# answers with what cargo-nextest would print.
+STEPS = """
+code() {
+  printf 'fn open() {%s}\\n#[cfg(test)]\\nmod tests {\\n    #[test]\\n    fn regression() {\\n        %s\\n    }\\n}\\n' "$1" "$2" > crates/editor/editor.rs
+}
+run() {
+  FAKE_SAYS="$1" bash script/agent-test -p editor regression > /dev/null 2>&1 || true
+}
+echo "editor.rs:1 leaves the menu open 🙂" > "$AGENT_TASK_WORK/cause.md"
+"""
+RED = "    FAIL [   0.005s] (1/1) editor tests::regression\\n    thread panicked at editor.rs:6:9:\\n    меню 🙂 stays open"
+GREEN = "    PASS [   0.005s] (1/1) editor tests::regression"
+ASSERTION = "assert!(menu_is_closed());"
+SHOWN = "shown editor tests::regression"
+
+
+def bug(before_the_fix, after_the_fix=GREEN, without="", assertion_of_the_fix=ASSERTION):
+    """The steps of a writer: the test, a run, the fix, a run."""
+    return (f"code '{without}' '{ASSERTION}'; run $'{before_the_fix}'\n"
+            f"code 'close();' '{assertion_of_the_fix}'; run $'{after_the_fix}'\n")
 
 
 # Two reviewers at once look at a whole change, and one at a fix.
@@ -180,7 +221,7 @@ WHOLE = "review review"
 
 
 class AgentTaskTest(unittest.TestCase):
-    def run_task(self, written="broken", review="PASS", task="# Fix the code.\nMore about it.", logs=None, message=None, left=None, **settings):
+    def run_task(self, written="broken", review="PASS", task="# Fix the code.\nMore about it.", logs=None, message=None, left=None, branch=None, **settings):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -219,13 +260,16 @@ class AgentTaskTest(unittest.TestCase):
             (repository / "crates" / crate).mkdir(parents=True)
             (repository / "crates" / crate / "Cargo.toml").write_text("")
             (repository / "crates" / crate / "AGENTS.md").write_text(f"about {crate}\n")
-            (repository / "crates" / crate / f"{crate}.rs").write_text("a line\n")
+            (repository / "crates" / crate / f"{crate}.rs").write_text("fn open() {}\n")
         (repository / "crates/AGENTS.md").write_text("about Rust\n")
         (repository / "script").mkdir()
         (repository / "script/local-ci-tests").write_text(FAKE_TESTS)
         (repository / "script/local-ci-tests").chmod(0o755)
         (repository / "script/ci-source-times").write_text(WITNESS)
         (repository / "script/ci-source-times").chmod(0o755)
+        # What runs the tests of a session, so that its runs are recorded as they are.
+        for name in ("agent-test", "agent-when-green"):
+            shutil.copy(SCRIPT_DIRECTORY / name, repository / "script" / name)
         (tools / "cargo").write_text(WITNESS)
         (tools / "cargo").chmod(0o755)
         # Git starts hooks and filters, and the script starts git all the time.
@@ -243,6 +287,11 @@ class AgentTaskTest(unittest.TestCase):
         git("init", "--quiet")
         git("add", ".")
         git("commit", "--quiet", "--message", "Start")
+        if branch:
+            for name, text in branch.items():
+                (repository / name).write_text(text)
+            git("commit", "--quiet", "--all", "--message", "The round before")
+            settings["MAIN"] = "HEAD~1"
         if "FAKE_CI" in settings:
             commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repository, check=True, capture_output=True, text=True)
             (work / "start").write_text(commit.stdout)
@@ -426,6 +475,70 @@ class AgentTaskTest(unittest.TestCase):
         self.assertEqual(" ".join(stages), f"write {WHOLE} fix review", result.stderr)
         self.assertEqual(self.left["verdict"], "PASS\n")
         self.assertNotIn("Waiting for CI", result.stderr)
+
+    def test_a_bug_fix_passes_only_with_a_test_that_failed_without_it(self):
+        other = RED.replace("editor tests", "git_ui tests")
+        cases = [
+            ("red for the right reason and then green", bug(RED), SHOWN, None),
+            ("always green", bug(GREEN), SHOWN, "it never failed"),
+            ("timed out", bug(RED.replace("FAIL", "TIMEOUT")), SHOWN, "ran out of time or crashed"),
+            ("build failure", bug("error[E0425]: cannot find `menu_is_closed`"), SHOWN, "it never failed"),
+            ("red only after an intermediate edit", bug(RED, without="half();"), SHOWN,
+             "only after code outside tests had changed: crates/editor/editor.rs"),
+            ("changed assertion", bug(RED, assertion_of_the_fix="assert!(true);"), SHOWN,
+             "It failed without the fix before it was changed"),
+            ("filtered out", bug("    Starting 0 tests", "    Starting 0 tests"), SHOWN, "no run of it is recorded"),
+            ("a test of the same name in another crate", bug(other), SHOWN, "it never failed"),
+            ("another reason than the reported one", bug(RED), "missing - the setup broke", "the setup broke"),
+            ("the reviewer doesn't take it for a bug", bug(RED), "no bug", "the last reviewer doesn't"),
+        ]
+        for name, steps, proof, missing in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(FAKE_WRITES=STEPS + steps, FAKE_PROOF=proof)
+                self.assertEqual(stages, f"write {WHOLE}".split(), "no session is added " + result.stderr)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.left["verdict"], "UNPROVEN\n" if missing else "PASS\n", self.left["history.md"])
+                if missing:
+                    self.assertIn(missing, self.left["history.md"].partition("No proof of the bug fix")[2])
+                else:
+                    self.assertIn("меню 🙂 stays open", self.prompts["reviewtask"], "the reviewer judges the failure")
+
+    def test_the_reviewer_alone_can_take_a_task_for_a_bug_but_other_work_is_not_affected(self):
+        feature = f"code 'close();' '{ASSERTION}'\n"
+        cases = [
+            ("no bug", "no bug", f"write {WHOLE}", "PASS\n"),
+            ("the writer names no cause", "missing - nothing failed", f"write {WHOLE}", "UNPROVEN\n"),
+            ("the reviewer says nothing about it, also when asked again", "", f"write {WHOLE} review", "UNPROVEN\n"),
+        ]
+        for name, proof, expected, verdict in cases:
+            with self.subTest(name):
+                steps = STEPS + feature + 'rm "$AGENT_TASK_WORK/cause.md"\n'
+                result, stages, _ = self.run_task(FAKE_WRITES=steps, FAKE_PROOF=proof)
+                self.assertEqual(stages, expected.split(), result.stderr)
+                self.assertEqual(self.left["verdict"], verdict, result.stderr)
+
+    def test_a_writer_that_fixed_first_is_told_once_to_show_the_test_red(self):
+        first = f"code 'close();' '{ASSERTION}'; run $'{GREEN}'\n"
+        cases = [("it does", bug(RED), "PASS\n"), ("it can't", "true\n", "UNPROVEN\n")]
+        for name, then, verdict in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(FAKE_WRITES=STEPS + first, FAKE_REMINDED=then, FAKE_PROOF=SHOWN)
+                self.assertEqual(stages, f"write {WHOLE}".split(), result.stderr)
+                self.assertEqual(self.received.count("no run shows that"), 1, result.stderr)
+                self.assertEqual(self.left["verdict"], verdict, result.stderr)
+
+    def test_the_proof_goes_on_to_the_next_round(self):
+        self.run_task(FAKE_WRITES=STEPS + bug(RED), FAKE_PROOF=SHOWN)
+        fixed = {"crates/editor/editor.rs": "fn open() {close();}\n#[cfg(test)]\nmod tests {\n    #[test]\n"
+                 f"    fn regression() {{\n        {ASSERTION}\n    }}\n}}\n"}
+        carried = {name: self.left[name] for name in ("proof.jsonl", "bug", "cause.md")}
+        carried["review.md"] = "FAIL\nthe finding of before\n"
+        cases = [("with the records", carried, "PASS\n"), ("without them", {**carried, "proof.jsonl": ""}, "UNPROVEN\n")]
+        for name, left, verdict in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(GO_ON="true", left=left, branch=fixed, FAKE_PROOF=SHOWN)
+                self.assertEqual(stages, ["fix", "review"], result.stderr)
+                self.assertEqual(self.left["verdict"], verdict, result.stderr)
 
     def test_the_reviewer_hears_the_cause_and_which_new_tests_never_failed(self):
         code = """#[gpui::test]
