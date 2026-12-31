@@ -353,7 +353,7 @@ pub(crate) fn compute_format_target(
         let multi_buffer_anchors =
             multi_buffer_snapshot.text_anchors_to_visible_anchors(flat_anchors);
         for pair in multi_buffer_anchors.chunks_exact(2) {
-            let (Some(start), Some(end)) = (&pair[0], &pair[1]) else {
+            let [Some(start), Some(end)] = pair else {
                 continue;
             };
             modified_ranges
