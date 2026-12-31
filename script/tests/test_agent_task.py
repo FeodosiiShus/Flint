@@ -13,7 +13,7 @@ FAKE_CLAUDE = """#!/usr/bin/env bash
 set -eu
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    -p) prompt="$2"; shift ;;
+    -p) prompt="$(cat)" ;;
     --model) model="$2"; shift ;;
     --effort) effort="$2"; shift ;;
     --session-id) session="new"; echo "$2" > "$FAKE_SESSION-$2"; shift ;;
@@ -26,6 +26,7 @@ while [ "$#" -gt 0 ]; do
 done
 stage="$(sed -n 's/^Stage: //p' <<< "$prompt" | head -n 1)"
 echo "$stage" >> "$FAKE_STAGES"
+echo "$prompt" > "$FAKE_STAGES.prompt"
 echo "$model" >> "$FAKE_MODELS"
 echo "$stage=$effort" >> "$FAKE_EFFORTS"
 echo "$stage=$session" >> "$FAKE_SESSION"
@@ -45,11 +46,22 @@ if [ "$stage" = "${FAKE_FAILING_STAGE:-}" ]; then
 fi
 if [ "$stage" = "${FAKE_HANGING_STAGE:-}" ]; then sleep 300; fi
 case "$stage" in
-  write) echo "$FAKE_CODE" > code ;;
+  write)
+    # The early build is stopped when the task ends, which is much sooner here.
+    for _ in $(seq 500); do
+      if [ -z "$AGENT_TASK_CRATES" ] || [ -s "$FAKE_BUILT" ]; then break; fi
+      sleep 0.01
+    done
+    echo "$FAKE_CODE" > code
+    if [ -n "${FAKE_CRATE:-}" ]; then echo "$FAKE_CODE" > "crates/$FAKE_CRATE/code"; fi
+    ;;
   fix)
     echo "the answer of the fix" >> "$AGENT_TASK_WORK/answers.md"
     # Only a fix that was told what was found gets the code right.
     if grep -qE "the finding|the failed check" <<< "$prompt"; then echo fixed > code; fi
+    if [ -n "${FAKE_CRATE:-}" ]; then
+      if grep -q "broke the build" <<< "$prompt"; then echo fixed; else echo "${FAKE_FIX:-fixed}"; fi > "crates/$FAKE_CRATE/code"
+    fi
     ;;
   review)
     git diff --cached > "$FAKE_REVIEWED"
@@ -74,7 +86,7 @@ if [ -n "${FAKE_LINTER_FINDS:-}" ]; then echo "the finding"; exit 1; fi
 
 
 class AgentTaskTest(unittest.TestCase):
-    def run_task(self, written="broken", review="PASS", **settings):
+    def run_task(self, written="broken", review="PASS", task="# Fix the code.\nMore about it.", logs=None, **settings):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -88,16 +100,27 @@ class AgentTaskTest(unittest.TestCase):
         for linter in ("loq", "bun"):
             (tools / linter).write_text(FAKE_LINTER)
             (tools / linter).chmod(0o755)
+        for name, log in (logs or {}).items():
+            (work / "checks").mkdir(exist_ok=True)
+            (work / "checks" / f"{name}.log").write_text(log)
         (repository / "code").write_text("before\n")
         # As the workflow writes it for an issue, after an empty line for a task without one.
-        (root / "task.md").write_text("\n# Fix the code.\nMore about it.\nthe failed check\n")
+        (root / "task.md").write_text(f"\n{task}\nthe failed check\n")
+        for crate in ("agents_window", "editor", "git_ui"):
+            (repository / "crates" / crate).mkdir(parents=True)
+            (repository / "crates" / crate / "Cargo.toml").write_text("")
+        (repository / "script").mkdir()
+        (repository / "script/local-ci-tests").write_text('#!/usr/bin/env bash\necho "$*" >> "$FAKE_BUILT"\n'
+            # As a compiler: it stops at code that is broken.
+            'if grep -q "does not compile" crates/*/code 2> /dev/null; then echo "error: the finding"; exit 101; fi\n')
+        (repository / "script/local-ci-tests").chmod(0o755)
 
         def git(*arguments):
             identity = ["-c", "user.name=test", "-c", "user.email=test@localhost"]
             subprocess.run(["git", *identity, *arguments], cwd=repository, check=True)
 
         git("init", "--quiet")
-        git("add", "code")
+        git("add", ".")
         git("commit", "--quiet", "--message", "Start")
         # A worker of the pipeline runs this test with its own effort set.
         inherited = {k: v for k, v in os.environ.items() if k not in ("EFFORT", "REVIEW_EFFORT", "MAIN", "FIX_CHECKS")}
@@ -116,6 +139,7 @@ class AgentTaskTest(unittest.TestCase):
             RUSTUP_TOOLCHAIN="nightly",
             FAKE_EFFORTS=str(root / "efforts"),
             FAKE_SESSION=str(root / "session"),
+            FAKE_BUILT=str(root / "built"),
             **settings,
         )
         result = subprocess.run(
@@ -126,6 +150,7 @@ class AgentTaskTest(unittest.TestCase):
             text=True,
         )
         stages = (root / "stages").read_text().split()
+        self.prompt = (root / "stages.prompt").read_text()
         models = (root / "models").read_text().split()
         self.assertEqual(models, ["test/model"] * len(stages), result.stderr)
         efforts = root / "efforts"
@@ -134,6 +159,8 @@ class AgentTaskTest(unittest.TestCase):
         self.sessions = sessions.read_text().split() if sessions.exists() else []
         reviewed = root / "reviewed"
         self.reviewed = reviewed.read_text() if reviewed.exists() else ""
+        built = root / "built"
+        self.built = built.read_text().splitlines() if built.exists() else []
         patch = work / "agent-task.patch"
         return result, stages, patch.read_text() if patch.exists() else ""
 
@@ -150,6 +177,53 @@ class AgentTaskTest(unittest.TestCase):
                 self.assertEqual(stages, expected.split(), result.stderr)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f"\n+{code}\n", patch)
+
+    def test_the_crates_of_the_task_are_built_while_the_model_reads(self):
+        cases = [
+            ("a file is named", "Fix it\nin `crates/editor/src/editor.rs`", "--no-run -p editor"),
+            ("two are", "Fix it\ncrates/editor/a crates/git_ui/b crates/git_ui/c", "--no-run -p git_ui -p editor"),
+            ("the title begins with it", "# Agents window: a new card", "--no-run -p agents_window"),
+            ("nobody knows", "# Fix the code: soon\ncrates/unknown/src", ""),
+        ]
+        for name, task, expected in cases:
+            with self.subTest(name):
+                result, _, _ = self.run_task(task=task)
+                self.assertEqual(self.built, [expected] if expected else [], result.stderr)
+
+    def test_a_change_that_does_not_compile_never_reaches_ci(self):
+        broken = "does not compile"
+        cases = [
+            ("the code compiles", "written", None, "write review"),
+            ("the first session left it broken", broken, None, "write review fix"),
+            ("the fix left it broken", broken, broken, "write review fix fix"),
+        ]
+        for name, written, after_fix, expected in cases:
+            with self.subTest(name):
+                settings = {"FAKE_FIX": after_fix} if after_fix else {}
+                result, stages, patch = self.run_task(written=written, FAKE_CRATE="editor", **settings)
+                self.assertEqual(stages, expected.split(), result.stderr)
+                self.assertNotIn(broken, patch)
+
+    def test_the_logs_of_red_checks_are_told_once_and_in_short(self):
+        noise = "Compiling something\n" * 20_000
+        same = "^[[1m^[[91merror[E0425]^[[0m: cannot find `a`\n   --> crates/editor/src/a.rs:5:4\n"
+        result, stages, _ = self.run_task(
+            FIX_CHECKS="true",
+            logs={
+                "Clippy": f"{noise}{same}##[error]exit code 1\n{noise}",
+                "Tests 1": f"{noise}{same}##[error]exit code 101\n",
+                "Format": f"{noise}crates/editor/src/a.rs is too long\n##[error]exit code 1\n{noise}",
+            },
+        )
+        self.assertEqual(stages, ["fix"], result.stderr)
+        self.assertEqual(self.prompt.count("cannot find `a`"), 1, "both jobs fail for this")
+        self.assertIn("error[E0425]: cannot find", self.prompt)
+        self.assertIn("a.rs is too long", self.prompt)
+        self.assertLess(len(self.prompt), 15_000)
+
+    def test_a_prompt_can_be_longer_than_an_argument(self):
+        result, stages, _ = self.run_task(task="# Fix the code.\n" + "a long log\n" * 20_000)
+        self.assertEqual(stages, ["write", "review"], result.stderr)
 
     def test_the_review_sees_new_files(self):
         result, _, _ = self.run_task()

@@ -95,6 +95,8 @@ class LocalCiTestsTest(unittest.TestCase):
             FAKE_EXIT="101",
             AGENT_TASK_WORK=str(root / "work"),
             AGENT_TASK_BASE="HEAD",
+            AGENT_TASK_ERRORS="^error",
+            AGENT_TASK_CRATES="editor git_ui",
         )
 
         def run(*tests):
@@ -115,7 +117,9 @@ class LocalCiTestsTest(unittest.TestCase):
         calls = run("a", "b")
         self.assertEqual(len(calls), 3, "the code changed")
         # Only what the task changes is built incrementally: the rest comes from the build of CI.
+        # The crates that the task names are part of that from the start.
         self.assertNotIn("package.markdown", calls[0])
+        self.assertIn("profile.dev.package.git_ui.incremental=true", calls[0])
         self.assertIn("profile.dev.package.markdown.incremental=true", calls[2])
         git("commit", "--quiet", "--all", "--message", "The same code")
         self.assertEqual(len(run("a", "b")), 3, "a commit changes no code")
