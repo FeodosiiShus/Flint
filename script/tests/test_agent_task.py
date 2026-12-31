@@ -45,7 +45,14 @@ if [ "$stage" = "${FAKE_FAILING_STAGE:-}" ]; then
 fi
 if [ "$stage" = "${FAKE_HANGING_STAGE:-}" ]; then sleep 300; fi
 case "$stage" in
-  write) echo "$FAKE_CODE" > code ;;
+  write)
+    # The early build is stopped when the task ends, which is much sooner here.
+    for _ in $(seq 500); do
+      if [ -z "$AGENT_TASK_CRATES" ] || [ -s "$FAKE_BUILT" ]; then break; fi
+      sleep 0.01
+    done
+    echo "$FAKE_CODE" > code
+    ;;
   fix)
     echo "the answer of the fix" >> "$AGENT_TASK_WORK/answers.md"
     # Only a fix that was told what was found gets the code right.
@@ -74,7 +81,7 @@ if [ -n "${FAKE_LINTER_FINDS:-}" ]; then echo "the finding"; exit 1; fi
 
 
 class AgentTaskTest(unittest.TestCase):
-    def run_task(self, written="broken", review="PASS", **settings):
+    def run_task(self, written="broken", review="PASS", task="# Fix the code.\nMore about it.", **settings):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -90,14 +97,20 @@ class AgentTaskTest(unittest.TestCase):
             (tools / linter).chmod(0o755)
         (repository / "code").write_text("before\n")
         # As the workflow writes it for an issue, after an empty line for a task without one.
-        (root / "task.md").write_text("\n# Fix the code.\nMore about it.\nthe failed check\n")
+        (root / "task.md").write_text(f"\n{task}\nthe failed check\n")
+        for crate in ("agents_window", "editor", "git_ui"):
+            (repository / "crates" / crate).mkdir(parents=True)
+            (repository / "crates" / crate / "Cargo.toml").write_text("")
+        (repository / "script").mkdir()
+        (repository / "script/local-ci-tests").write_text('#!/usr/bin/env bash\necho "$*" > "$FAKE_BUILT"\n')
+        (repository / "script/local-ci-tests").chmod(0o755)
 
         def git(*arguments):
             identity = ["-c", "user.name=test", "-c", "user.email=test@localhost"]
             subprocess.run(["git", *identity, *arguments], cwd=repository, check=True)
 
         git("init", "--quiet")
-        git("add", "code")
+        git("add", ".")
         git("commit", "--quiet", "--message", "Start")
         # A worker of the pipeline runs this test with its own effort set.
         inherited = {k: v for k, v in os.environ.items() if k not in ("EFFORT", "REVIEW_EFFORT", "MAIN", "FIX_CHECKS")}
@@ -116,6 +129,7 @@ class AgentTaskTest(unittest.TestCase):
             RUSTUP_TOOLCHAIN="nightly",
             FAKE_EFFORTS=str(root / "efforts"),
             FAKE_SESSION=str(root / "session"),
+            FAKE_BUILT=str(root / "built"),
             **settings,
         )
         result = subprocess.run(
@@ -134,6 +148,8 @@ class AgentTaskTest(unittest.TestCase):
         self.sessions = sessions.read_text().split() if sessions.exists() else []
         reviewed = root / "reviewed"
         self.reviewed = reviewed.read_text() if reviewed.exists() else ""
+        built = root / "built"
+        self.built = built.read_text().strip() if built.exists() else ""
         patch = work / "agent-task.patch"
         return result, stages, patch.read_text() if patch.exists() else ""
 
@@ -150,6 +166,18 @@ class AgentTaskTest(unittest.TestCase):
                 self.assertEqual(stages, expected.split(), result.stderr)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f"\n+{code}\n", patch)
+
+    def test_the_crates_of_the_task_are_built_while_the_model_reads(self):
+        cases = [
+            ("a file is named", "Fix it\nin `crates/editor/src/editor.rs`", "--no-run -p editor"),
+            ("two are", "Fix it\ncrates/editor/a crates/git_ui/b crates/git_ui/c", "--no-run -p git_ui -p editor"),
+            ("the title begins with it", "# Agents window: a new card", "--no-run -p agents_window"),
+            ("nobody knows", "# Fix the code: soon\ncrates/unknown/src", ""),
+        ]
+        for name, task, expected in cases:
+            with self.subTest(name):
+                result, _, _ = self.run_task(task=task)
+                self.assertEqual(self.built, expected, result.stderr)
 
     def test_the_review_sees_new_files(self):
         result, _, _ = self.run_task()

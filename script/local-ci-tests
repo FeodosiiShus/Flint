@@ -50,7 +50,10 @@ if [[ -n "${AGENT_TASK_BASE:-}" ]]; then
     incremental=(--config profile.dev.incremental=false)
     while IFS= read -r crate; do
         incremental+=(--config "profile.dev.package.${crate}.incremental=true")
-    done < <(git diff --name-only "$AGENT_TASK_BASE" -- crates | sed -nE 's|^crates/([^/]+)/.*\.rs$|\1|p' | sort -u)
+    done < <({
+        git diff --name-only "$AGENT_TASK_BASE" -- crates
+        tr ' ' '\n' <<< "${AGENT_TASK_CRATES:-}"
+    } | sed -nE 's|^crates/([^/]+)/.*\.rs$|\1|p; /^[a-z0-9_-]+$/p' | sort -u)
 else
     export CARGO_INCREMENTAL=0
 fi

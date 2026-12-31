@@ -111,9 +111,37 @@ save() {
     git format-patch --binary --stdout "$base" > "${AGENT_TASK_WORK}/agent-task.patch"
 }
 
+# The crates that this task is about, at most three: those that the branch changes already, else those
+# whose files the task names, else the one that its title begins with, such as "Agents window: ...".
+task_crates() {
+    local crate named
+    named="$(git diff --name-only "${MAIN:-$base}...HEAD" -- crates | cut -d / -f 2)"
+    if [ -z "$named" ]; then named="$(grep -oE 'crates/[a-z0-9_-]+' "$task" | cut -d / -f 2 || true)"; fi
+    if [ -z "$named" ]; then named="$(cut -d : -f 1 <<< "$title" | tr 'A-Z ' 'a-z_')"; fi
+    sort <<< "$named" | uniq -c | sort -rn | awk 'NR <= 3 { print $2 }' |
+        while read -r crate; do if [ -f "crates/${crate}/Cargo.toml" ]; then echo "$crate"; fi; done
+}
+
 rm -f "$review" "$answers"
+# The first incremental build of a crate takes two minutes. This way it runs while the model still reads.
+AGENT_TASK_CRATES="$(task_crates | paste -sd ' ')"
+export AGENT_TASK_CRATES
+early_build=""
+if [ -n "$AGENT_TASK_CRATES" ]; then
+    echo "Building the tests of ${AGENT_TASK_CRATES} already"
+    packages=()
+    for crate in $AGENT_TASK_CRATES; do packages+=(-p "$crate"); done
+    env -u AGENT_TASK_WORK script/local-ci-tests --no-run "${packages[@]}" \
+        > "${AGENT_TASK_WORK}/early-build.log" 2>&1 &
+    early_build="$!"
+fi
+
+finish() {
+    if [ -n "$early_build" ]; then kill "$early_build" 2> /dev/null || true; fi
+    save
+}
 # Whatever stops the task, the agent that gave it out can go on with what is there.
-trap save EXIT
+trap finish EXIT
 
 if [ "${FIX_CHECKS:-false}" = "true" ]; then
     ask fix "${FIX_LIMIT:-1200}" "The change for this task is on the branch already, \`git diff ${MAIN:-origin/main}...HEAD\`, and CI rejected it. The end of the log of every failed job is below the task. Fix the cause of everything that failed, everywhere the same mistake occurs, in one go: each further round of CI costs ten minutes. Run a failed test here before and after the fix, but not the linters. If a failure has nothing to do with this change, leave it and write why into ${answers}."
