@@ -735,7 +735,7 @@ mod tests {
     fn upstream(tracking: UpstreamTracking) -> Upstream {
         Upstream {
             slashed_remote: None,
-            ref_name: SharedString::from("refs/remotes/origin/main"),
+            ref_name: SharedString::new_static("refs/remotes/origin/main"),
             tracking,
         }
     }

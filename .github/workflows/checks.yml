@@ -55,11 +55,6 @@ jobs:
           filter: ${{ inputs.only-changes && 'tree:0' || '' }}
           persist-credentials: false
 
-      - name: Test the scripts
-        id: script-tests
-        background: true
-        run: python3 -B -m unittest discover --start-directory script/tests
-
       # Caches written by a pull request can only be read by the same pull request, and those of a
       # branch only by that branch.
       - name: Restore what already passed in this pull request
@@ -133,8 +128,21 @@ jobs:
           retention-days: 1
           overwrite: true
 
-      - name: Wait for the tests of the scripts
-        wait: script-tests
+  # Next to the plan, because nothing has to wait for it but the result.
+  scripts:
+    name: Test the scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Test the scripts
+        run: python3 -B -m unittest discover --start-directory script/tests
 
   checks:
     name: Checks
@@ -166,6 +174,7 @@ jobs:
     name: Checks result
     needs:
       - plan
+      - scripts
       - checks
     # A run that a newer push cancelled ends as cancelled instead of failed. Without the second part
     # a failure followed by a cancellation would be hidden too.
@@ -174,5 +183,5 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Fail unless everything that was planned passed
-        if: always() && (needs.plan.result != 'success' || needs.checks.result != 'success')
+        if: always() && (needs.plan.result != 'success' || needs.scripts.result != 'success' || needs.checks.result != 'success')
         run: exit 1

@@ -1,0 +1,16 @@
+id: shared-string-from-literal
+language: Rust
+severity: error
+message: "Use SharedString::new_static: a text of more than 23 bytes is copied to the heap on every call here."
+# Only what can be seen without types. The lint shared_string_from_str_literal finds the rest in CI.
+rule:
+  kind: call_expression
+  all:
+    - has:
+        field: function
+        regex: "^(?:gpui::|ui::)?SharedString::(?:from|new)$"
+    - has:
+        field: arguments
+        has:
+          kind: string_literal
+          regex: '^"[^"\\]{24,}"$'

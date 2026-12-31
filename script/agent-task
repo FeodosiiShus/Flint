@@ -13,7 +13,8 @@
 # The files that conflict with main are named in the file conflicts, with the marks of git in the code.
 # CLIPPY_BUILD is a folder with a build for script/agent-clippy. Without it only the compiler checks the code.
 # WRITE_LIMIT, REVIEW_LIMIT and FIX_LIMIT are how many seconds a stage may take. What a stage has
-# written until then goes on to the next one. MOST_FIXES is how often the change goes back.
+# written until then goes on to the next one. MOST_FIXES is how often the change goes back, and LAST_FIX
+# after how many seconds it doesn't any more.
 # Whoever gave out the task can write to it while it works: each file in <work folder>/inbox reaches
 # the session that writes after its current step.
 # For the pull request it leaves summary.md, what the change does, and history.md, what each review said.
@@ -112,17 +113,34 @@ message() {
     jq --raw-input --slurp --compact-output '{type: "user", message: {role: "user", content: .}}'
 }
 
-# say <prompt> <file that fills when the session has answered> <stage> <seconds>
+# say <prompt> <file that gets a line when the session has answered or is over> <stage> <seconds>
 say() {
-    local file end="$((SECONDS + $4 - ${LAST_CALL:-300}))" called=false
+    local file end="$((SECONDS + $4))" called=0 answers=0 red="${AGENT_TASK_WORK}/runs/red"
     message <<< "$1"
-    until [ -s "$2" ]; do
+    while true; do
+        if [ "$(wc -l < "$2")" -gt "$answers" ]; then
+            answers=$((answers + 1))
+            # One ended with eight red tests, because an earlier stage had broken them. script/agent-test
+            # writes what is red. The last line of a session that is over is only a number.
+            if [ "$3" = "review" ] || [ ! -s "$red" ] || [ "$answers" -gt 2 ] ||
+                ((SECONDS >= end - 120)) || [[ "$(tail -n 1 "$2")" != "{"* ]]; then return; fi
+            echo "=== The session ended with red tests and goes on" >&2
+            message <<< "You aren't done: your last run of the tests was red.
+
+$(cat "$red")
+
+All tests pass on main, so this comes from the change, whichever stage it began in, and nobody repairs it after you. Read the code on the path from the action to the assertion, fix the cause, and run these tests again. If one is wrong itself, say so and why. Then correct what you wrote about the result, and end."
+        fi
         # A message is about the code, so the reviewer doesn't get it.
         if [ "$3" != "review" ]; then
-            # A session doesn't see the clock, and one wrote until its time was over without a build.
-            if [ "$called" = false ] && ((SECONDS >= end)); then
-                called=true
+            # A session doesn't see the clock. One wrote until its time was over without a build, another
+            # was stopped in the middle of an edit, and the tests couldn't run after it.
+            if [ "$called" = 0 ] && ((SECONDS >= end - ${LAST_CALL:-300})); then
+                called=1
                 message <<< "This stage ends in $((${LAST_CALL:-300} / 60)) minutes. Finish what you are writing, run the tests of the change, fix what they show, and end."
+            elif [ "$called" = 1 ] && ((SECONDS >= end - ${VERY_LAST_CALL:-90})); then
+                called=2
+                message <<< "This stage ends in ${VERY_LAST_CALL:-90} seconds. Begin nothing new. Leave the code so that it compiles, write your answers, and end."
             fi
             for file in "${inbox}"/*; do
                 if [ ! -f "$file" ]; then continue; fi
@@ -431,12 +449,14 @@ ${wrong}"
     fi
     check "$before" "$wrong"
     if [ "$(head -n 1 "$review")" = "PASS" ]; then break; fi
-    if [ "$fixes" -ge "${MOST_FIXES:-2}" ]; then
+    if [ "$fixes" -ge "${MOST_FIXES:-4}" ] || [ "$SECONDS" -ge "${LAST_FIX:-3300}" ]; then
         echo "=== Still not right after ${fixes} fixes"
         echo FAIL > "${AGENT_TASK_WORK}/verdict"
         exit 0
     fi
     wrong="$(tail -n +2 "$review")"
+    # A session that was wrong twice believes in its way. A new one reads the code and the findings afresh.
+    if [ "$fixes" = 2 ]; then writer=""; fi
 done
 echo "=== Nothing is wrong any more"
 echo PASS > "${AGENT_TASK_WORK}/verdict"
