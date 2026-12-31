@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Prints what the jobs of a run of the workflow "Agent task" say while they run, and each job that
+# starts or ends, until the run has ended. `gh run watch` shows only the names of the steps, and
+# GitHub gives out the log of a job only when it has ended, see script/agent-live.mjs.
+#
+# Usage: script/agent-watch <run id>
+set -euo pipefail
+
+run="repos/{owner}/{repo}/actions/runs/$1"
+folder="$(mktemp -d)"
+trap 'rm -rf "$folder"' EXIT
+touch "${folder}/jobs" "${folder}/sessions" "${folder}/running"
+silent_seconds="${SILENT_SECONDS:-180}"
+
+while true; do
+    # Before the rest, so that the last look finds everything.
+    status="$(gh api "$run" --jq .status || true)"
+    if gh api "${run}/jobs?per_page=100" --jq \
+        '.jobs[] | select(.status != "queued" and .conclusion != "skipped") | "=== \(.name): \(.conclusion // .status)"' > "${folder}/new-jobs"; then
+        grep -vxFf "${folder}/jobs" "${folder}/new-jobs" || true
+        cat "${folder}/new-jobs" >> "${folder}/jobs"
+        cp "${folder}/new-jobs" "${folder}/running"
+    fi
+    while read -r id name; do
+        if [ -e "${folder}/${id}" ]; then continue; fi
+        # It may just have been replaced by a newer one.
+        gh api "repos/{owner}/{repo}/actions/artifacts/${id}/zip" > "${folder}/zip" 2> /dev/null || continue
+        unzip -p "${folder}/zip" live.log > "${folder}/log" || continue
+        touch "${folder}/${id}" "${folder}/${name}"
+        grep -qxF "${name}" "${folder}/sessions" || echo "${name}" >> "${folder}/sessions"
+        if [ ! -e "${folder}/${name}.changed" ]; then date +%s > "${folder}/${name}.changed"; fi
+        old_size="$(wc -c < "${folder}/${name}")"
+        if [ "$(wc -c < "${folder}/log")" -gt "${old_size}" ]; then
+            tail -c "+$((old_size + 1))" "${folder}/log" | sed "s/^/${name#live-} /"
+            date +%s > "${folder}/${name}.changed"
+            rm -f "${folder}/${name}.silent"
+        fi
+        mv "${folder}/log" "${folder}/${name}"
+    done < <(gh api "${run}/artifacts?per_page=100" --jq '.artifacts[] | select(.name | startswith("live-")) | "\(.id) \(.name)"' || true)
+    # A session whose job still runs but says nothing may be stuck in a command, which
+    # looks exactly like a session that is thinking.
+    while read -r name; do
+        if [ -z "${name}" ]; then continue; fi
+        session="${name#live-}"
+        case "${session##*-}" in
+            1) stage="Write" ;;
+            2) stage="Fix the checks" ;;
+            3) stage="Fix the checks again" ;;
+            *) continue ;;
+        esac
+        grep -qxF "=== ${session%-*} / ${stage} / Write the code: in_progress" "${folder}/running" || continue
+        if [ -e "${folder}/${name}.silent" ]; then continue; fi
+        if [ $(( $(date +%s) - $(cat "${folder}/${name}.changed") )) -ge "${silent_seconds}" ]; then
+            echo "=== ${session}: silent for 3 minutes"
+            touch "${folder}/${name}.silent"
+        fi
+    done < "${folder}/sessions"
+    if [ "$status" = "completed" ]; then exit; fi
+    sleep "${WATCH_SECONDS:-10}"
+done

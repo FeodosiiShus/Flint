@@ -17,6 +17,9 @@ inputs:
   test-environment:
     description: Whether to prepare nightly cargo with workspace feature unification, GPUI leak detection, cargo-nextest and the graphics drivers.
     default: "false"
+  clippy-build:
+    description: Folder to put the build of the job "Clippy" into, next to the one of cache-key. For script/agent-clippy.
+    default: ""
 
 outputs:
   cache-hit:
@@ -85,9 +88,12 @@ runs:
       if: runner.os == 'Linux' && inputs.cache-key != ''
       shell: bash
       env:
-        PREFIX: build-${{ inputs.cache-key }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'tooling/lints/rust-toolchain.toml', '.cargo/config.toml', '.github/actions/setup-rust/cargo-config.toml') }}-
+        ARCHITECTURE_AND_TOOLCHAINS: ${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'tooling/lints/rust-toolchain.toml', '.cargo/config.toml', '.github/actions/setup-rust/cargo-config.toml') }}-
+        CACHE_KEY: ${{ inputs.cache-key }}
       run: |
+        PREFIX="build-${CACHE_KEY}-${ARCHITECTURE_AND_TOOLCHAINS}"
         {
+          echo "clippy=build-linux-check-${ARCHITECTURE_AND_TOOLCHAINS}"
           echo "prefix=${PREFIX}"
           echo "key=${PREFIX}${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           echo "paths<<END"
@@ -98,6 +104,26 @@ runs:
             target tooling/lints/target
           echo "END"
         } >> "$GITHUB_OUTPUT"
+
+    - name: Restore the build for Clippy
+      if: runner.os == 'Linux' && inputs.clippy-build != ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ steps.names.outputs.paths }}
+        key: ${{ steps.names.outputs.clippy }}
+        restore-keys: ${{ steps.names.outputs.clippy }}
+
+    # A cache is always restored to where it was saved.
+    - name: Put it where Clippy works
+      if: runner.os == 'Linux' && inputs.clippy-build != ''
+      shell: bash
+      env:
+        FOLDER: ${{ inputs.clippy-build }}
+      run: |
+        if [ -d target ]; then
+          mkdir -p "$FOLDER"
+          mv target "${FOLDER}/target"
+        fi
 
     - name: Restore the newest build of main
       id: build
