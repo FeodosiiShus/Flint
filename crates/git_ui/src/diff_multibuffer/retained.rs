@@ -1,4 +1,3 @@
-use anyhow::Result;
 use collections::HashSet;
 use editor::{
     EditorEvent,
@@ -6,9 +5,8 @@ use editor::{
     multibuffer_context_lines,
 };
 use git::repository::RepoPath;
-use gpui::{App, Context, Entity, Focusable as _, Task, Window};
-use language::{Buffer, BufferId, DiskState, Point};
-use project::Project;
+use gpui::{App, Context, Focusable as _, Window};
+use language::{BufferId, Point};
 
 use super::{BufferSubscriptions, DiffMultibuffer};
 
@@ -29,40 +27,19 @@ impl RetainedBuffer {
     fn display_buffer_id(&self, cx: &App) -> BufferId {
         self.subscriptions.display_buffer.read(cx).remote_id()
     }
-
-    /// The buffer a save of this diff would write for this file: the base
-    /// of the excerpted display buffer, like the editor's own save.
-    pub(super) fn save_target(&self, cx: &App) -> Entity<Buffer> {
-        self.subscriptions
-            .display_buffer
-            .read(cx)
-            .base_buffer()
-            .unwrap_or_else(|| self.subscriptions.display_buffer.clone())
-    }
-
-    /// Whether this buffer may be written to disk by an autosave of the
-    /// diff: it is dirty, can be written, is not conflicted, and was not
-    /// deleted. The item-level autosave gate cannot see per-buffer
-    /// deletions inside a multi-file diff, so the retained-save path
-    /// applies the same guards the editor's autosave filter does.
-    pub(super) fn can_save(&self, cx: &App) -> bool {
-        let target = self.save_target(cx);
-        let buffer = target.read(cx);
-        buffer.is_dirty()
-            && !buffer.read_only()
-            && !buffer.has_conflict()
-            && is_savable_file(buffer.file().map(|file| file.disk_state()))
-    }
 }
 
-/// Whether a buffer's file may be written by an autosave: a file that is
-/// present, new or untitled — never one deleted on disk or a historic
-/// (version-control) buffer.
-pub(super) fn is_savable_file(disk_state: Option<DiskState>) -> bool {
-    !matches!(
-        disk_state,
-        Some(DiskState::Deleted | DiskState::Historic { .. })
-    )
+impl BufferSubscriptions {
+    /// Whether the file has edits that only its buffer holds. Such a file
+    /// stays in the view, also when it no longer differs: there it is marked
+    /// as unsaved, and saved or left alone like any other file of the view.
+    pub(super) fn has_unsaved_edits(&self, cx: &App) -> bool {
+        let display_buffer = self.display_buffer.read(cx);
+        match display_buffer.base_buffer() {
+            Some(base_buffer) => base_buffer.read(cx).is_dirty(),
+            None => display_buffer.is_dirty(),
+        }
+    }
 }
 
 impl DiffMultibuffer {
@@ -199,33 +176,6 @@ impl DiffMultibuffer {
         true
     }
 
-    /// Chains the save of dirty retained buffers after another save task.
-    /// Retained buffers have no excerpt, so the editor's save does not
-    /// reach them; they are saved only with the same guards the item's
-    /// autosave applies (dirty, writable, not conflicted, not deleted).
-    pub(super) fn save_after(
-        &self,
-        first: Task<Result<()>>,
-        project: Entity<Project>,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<()>> {
-        let retained: HashSet<Entity<Buffer>> = self
-            .retained_buffers
-            .iter()
-            .filter(|buffer| buffer.can_save(cx))
-            .map(|buffer| buffer.save_target(cx))
-            .collect();
-        if retained.is_empty() {
-            return first;
-        }
-        cx.spawn(async move |_, cx| {
-            first.await?;
-            project
-                .update(cx, |project, cx| project.save_buffers(retained, cx))
-                .await
-        })
-    }
-
     /// Forwards genuine edits (typing, Restore, undo) as `BufferEdited`, so
     /// the pane starts the usual delayed autosave. The multibuffer reports
     /// those with the edited buffer and a dirty buffer; excerpt reshapes
@@ -246,11 +196,7 @@ impl DiffMultibuffer {
                     .read(cx)
                     .all_buffers()
                     .iter()
-                    .any(|buffer| buffer.read(cx).is_dirty())
-                || self
-                    .retained_buffers
-                    .iter()
-                    .any(|buffer| buffer.can_save(cx)))
+                    .any(|buffer| buffer.read(cx).is_dirty()))
         {
             cx.emit(EditorEvent::BufferEdited);
         }
