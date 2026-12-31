@@ -18,19 +18,42 @@ fn test_surrounding_word_includes_combining_marks(cx: &mut App) {
     // ❤️ is U+2764 + variation selector U+FE0F: the selector selects the
     // emoji presentation of a punctuation base, so the pair stays one
     // punctuation run and must be selected whole as before.
+    // ≪̸ is U+226A + combining long solidus overlay U+0338: the mark
+    // belongs to its symbol base, so the pair is punctuation and must be
+    // selected whole instead of dropping the negation slash on copy.
     let decomposed_e = "alphae\u{301} beta\n";
     let decomposed_cyrillic = "\u{438}\u{306} \u{456}\u{308}\n";
     let heart = "\u{2764}\u{fe0f}\n";
-    let contents = format!("{decomposed_e}{decomposed_cyrillic}{heart}");
+    let not_less_than = "\u{226a}\u{338}\n";
+    let contents = format!("{decomposed_e}{decomposed_cyrillic}{heart}{not_less_than}");
 
     let buffer = cx.new(|cx| Buffer::local(&contents, cx));
     buffer.update(cx, |buffer, _| {
         let snapshot = buffer.snapshot();
 
         let classifier = CharClassifier::new(None);
-        assert_eq!(classifier.kind('\u{301}'), CharKind::Word);
-        assert_eq!(classifier.kind('\u{306}'), CharKind::Word);
-        assert_eq!(classifier.kind('\u{308}'), CharKind::Word);
+        // `kind` alone has no base to go on, so a bare mark is punctuation;
+        // the base-aware classification below gives it the base's kind.
+        assert_eq!(classifier.kind('\u{301}'), CharKind::Punctuation);
+        assert_eq!(classifier.kind('\u{306}'), CharKind::Punctuation);
+        assert_eq!(classifier.kind('\u{308}'), CharKind::Punctuation);
+        assert_eq!(
+            classifier.kind_with_base('\u{301}', Some('e')),
+            CharKind::Word
+        );
+        assert_eq!(
+            classifier.kind_with_base('\u{306}', Some('\u{438}')),
+            CharKind::Word
+        );
+        assert_eq!(
+            classifier.kind_with_base('\u{301}', None),
+            CharKind::Punctuation
+        );
+        assert_eq!(
+            classifier.kind_with_base('\u{338}', Some('\u{226a}')),
+            CharKind::Punctuation
+        );
+        assert_eq!(classifier.kind('e'), CharKind::Word);
         assert_eq!(classifier.kind(' '), CharKind::Whitespace);
         assert_eq!(classifier.kind('.'), CharKind::Punctuation);
         // Variation selectors stay punctuation, like their symbol base.
@@ -55,8 +78,8 @@ fn test_surrounding_word_includes_combining_marks(cx: &mut App) {
             assert_eq!(range, 0.."alphae\u{301}".len(), "offset {offset}");
         }
 
-        // Cyrillic words from the report: й (и + U+0306) and ї (і + U+0308).
         let cyrillic_start = decomposed_e.len();
+        // Cyrillic words from the report: й (и + U+0306) and ї (і + U+0308).
         // The offset is the combining mark's byte: и (U+0438) is two bytes long.
         let (range, kind) = snapshot.surrounding_word(cyrillic_start + "\u{438}".len(), None);
         assert_eq!(kind, Some(CharKind::Word));
@@ -95,10 +118,35 @@ fn test_surrounding_word_includes_combining_marks(cx: &mut App) {
             );
         }
 
+        // The math symbol with its overlay slash is selected whole from
+        // the base, from the mark, and between them.
+        let symbol_start = heart_start + heart.len();
+        for offset in [
+            symbol_start,
+            symbol_start + "\u{226a}".len(),
+            symbol_start + "\u{226a}\u{338}".len(),
+        ] {
+            let (range, kind) = snapshot.surrounding_word(offset, None);
+            assert_eq!(kind, Some(CharKind::Punctuation), "offset {offset}");
+            assert_eq!(
+                range,
+                symbol_start..symbol_start + "\u{226a}\u{338}".len(),
+                "offset {offset}"
+            );
+            assert_eq!(
+                snapshot.text_for_range(range).collect::<String>(),
+                "\u{226a}\u{338}",
+                "offset {offset}"
+            );
+        }
+
         // Completion-flavoured classification keeps the marks as well.
         let completion_classifier =
             CharClassifier::new(None).scope_context(Some(CharScopeContext::Completion));
-        assert_eq!(completion_classifier.kind('\u{301}'), CharKind::Word);
+        assert_eq!(
+            completion_classifier.kind_with_base('\u{301}', Some('e')),
+            CharKind::Word
+        );
 
         // `words_in_range` shares the classifier, so decomposed words are
         // offered whole to completions rather than split at the mark.
@@ -111,5 +159,83 @@ fn test_surrounding_word_includes_combining_marks(cx: &mut App) {
         assert!(keys.contains("alphae\u{301}"), "words: {keys:?}");
         assert!(keys.contains("\u{438}\u{306}"), "words: {keys:?}");
         assert!(keys.contains("\u{456}\u{308}"), "words: {keys:?}");
+    });
+}
+
+#[gpui::test]
+fn test_surrounding_word_stray_combining_marks(cx: &mut App) {
+    let settings_store = SettingsStore::test(cx);
+    cx.set_global(settings_store);
+
+    // A combining mark with no letter to accent — after a space, after a
+    // newline, or at the start of the text — is punctuation on its own
+    // and must never join the whitespace run before it.
+    let stray_after_space = "x \u{301} y\n";
+    let stray_after_newline = "a\n\u{301}b\n";
+    let stray_at_start = "\u{301}z\n";
+    let contents = format!("{stray_after_space}{stray_after_newline}{stray_at_start}");
+
+    let buffer = cx.new(|cx| Buffer::local(&contents, cx));
+    buffer.update(cx, |buffer, _| {
+        let snapshot = buffer.snapshot();
+
+        let space_mark_byte = stray_after_space.find('\u{301}').expect("fixture");
+        for offset in [space_mark_byte, space_mark_byte + '\u{301}'.len_utf8()] {
+            let (range, kind) = snapshot.surrounding_word(offset, None);
+            assert_eq!(
+                kind,
+                Some(CharKind::Punctuation),
+                "stray-after-space offset {offset}"
+            );
+            assert_eq!(
+                range,
+                space_mark_byte..space_mark_byte + '\u{301}'.len_utf8(),
+                "stray-after-space offset {offset}"
+            );
+        }
+
+        let newline_stray_start = stray_after_space.len();
+        let newline_mark_byte = newline_stray_start + 2; // after "a\n"
+        // On the mark (just after the newline) it is punctuation alone;
+        // just after the mark the neighbouring word wins, as it does at
+        // any punctuation/word boundary.
+        for offset in [newline_mark_byte] {
+            let (range, kind) = snapshot.surrounding_word(offset, None);
+            assert_eq!(
+                kind,
+                Some(CharKind::Punctuation),
+                "stray-after-newline offset {offset}"
+            );
+            assert_eq!(
+                range,
+                newline_mark_byte..newline_mark_byte + '\u{301}'.len_utf8(),
+                "stray-after-newline offset {offset}"
+            );
+        }
+        let (range, kind) =
+            snapshot.surrounding_word(newline_mark_byte + '\u{301}'.len_utf8(), None);
+        assert_eq!(kind, Some(CharKind::Word), "stray-after-newline after-mark");
+        assert_eq!(
+            range,
+            newline_mark_byte + '\u{301}'.len_utf8()..newline_mark_byte + '\u{301}'.len_utf8() + 1,
+            "stray-after-newline after-mark"
+        );
+
+        let start_stray_start = newline_stray_start + stray_after_newline.len();
+        // On the mark it is punctuation; just after it the neighbouring
+        // word wins, as at any punctuation/word boundary.
+        for offset in [start_stray_start] {
+            let (range, kind) = snapshot.surrounding_word(offset, None);
+            assert_eq!(
+                kind,
+                Some(CharKind::Punctuation),
+                "stray-at-start offset {offset}"
+            );
+            assert_eq!(
+                range,
+                start_stray_start..start_stray_start + '\u{301}'.len_utf8(),
+                "stray-at-start offset {offset}"
+            );
+        }
     });
 }

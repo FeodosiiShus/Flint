@@ -452,15 +452,28 @@ fn subword_start_lookbehind(
         None => start_offset,
     };
 
+    // The base letter of the mark run the scan is currently inside,
+    // looked up once when the run is entered. Pairs arrive right-to-left,
+    // so the first mark of a run is its last character; `in_mark_run` is
+    // set then and cleared by the run's base character. Walking the run
+    // again for every pair inside it would make a scan over a long run of
+    // stacked marks quadratic; each run is walked once per scan.
+    let mut in_mark_run = false;
+    let mut mark_run_base: Option<char> = None;
     find_preceding_boundary_display_point(map, point, FindRange::MultiLine, &mut |left, right| {
         offset = offset.saturating_sub(left.len_utf8());
         let base = if CharClassifier::is_combining_mark(left) {
-            // `offset` is the byte start of `left`; walk back over the
-            // rest of its mark run to the base letter.
-            snapshot
-                .reversed_chars_at(MultiBufferOffset(offset))
-                .find(|c| !CharClassifier::is_combining_mark(*c))
+            if !in_mark_run {
+                in_mark_run = true;
+                // `offset` is the byte start of `left`; walk back over the
+                // rest of its mark run to the base letter, once.
+                mark_run_base = snapshot
+                    .reversed_chars_at(MultiBufferOffset(offset))
+                    .find(|c| !CharClassifier::is_combining_mark(*c));
+            }
+            mark_run_base
         } else {
+            in_mark_run = false;
             Some(left)
         };
         is_subword_start(left, right, classifier, base) || left == '\n' || right == '\n'
@@ -1027,6 +1040,16 @@ mod tests {
         // mark it stops at the start of the text.
         assert("e\u{301}ˇCamelˇ", cx);
         assert("ˇe\u{301}ˇCamel", cx);
+        // A long run of stacked marks on one base letter is one lowercase
+        // subword: scanning back over the whole run reaches its start (and
+        // its base), instead of stopping inside the run. (The run's base
+        // is looked up once, on entering the run — see `in_mark_run` in
+        // `subword_start_lookbehind` — so this scan is linear in the run.)
+        let stacked: String = std::iter::once('e')
+            .chain(std::iter::repeat('\u{301}').take(64))
+            .collect();
+        assert(&format!("ˇ{stacked}ˇCamel"), cx);
+        assert(&format!("{stacked}ˇCamelˇ"), cx);
         // Repeated uppercase letters are one subword: in `aBBx` the pair
         // (B, B) must not become a boundary before the second `B`.
         assert("aˇBBˇx", cx);

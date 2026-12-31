@@ -352,36 +352,12 @@ impl RenderedText {
             let scope = line.language.as_ref().map(|l| l.default_scope());
             let classifier = CharClassifier::new(scope);
 
-            let mut prev_chars = text
-                .get(..rendered_index)
-                .unwrap_or("")
-                .chars()
-                .rev()
-                .peekable();
-            let mut next_chars = text.get(rendered_index..).unwrap_or("").chars().peekable();
-
-            let word_kind = std::cmp::max(
-                prev_chars.peek().map(|&c| classifier.kind(c)),
-                next_chars.peek().map(|&c| classifier.kind(c)),
+            let (left_len, right_len, _) = classifier.surrounding_word_range(
+                text.get(..rendered_index).unwrap_or("").chars().rev(),
+                text.get(rendered_index..).unwrap_or("").chars(),
             );
-
-            let mut start = rendered_index;
-            for c in prev_chars {
-                if Some(classifier.kind(c)) == word_kind {
-                    start -= c.len_utf8();
-                } else {
-                    break;
-                }
-            }
-
-            let mut end = rendered_index;
-            for c in next_chars {
-                if Some(classifier.kind(c)) == word_kind {
-                    end += c.len_utf8();
-                } else {
-                    break;
-                }
-            }
+            let start = rendered_index - left_len;
+            let end = rendered_index + right_len;
 
             return line.source_index_for_rendered_index(start)
                 ..line.source_index_for_exclusive_rendered_end(end);
