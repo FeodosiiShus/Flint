@@ -45,18 +45,39 @@ fi
 # The build that CI restores has no incremental data. While script/agent-task writes a crate, that
 # one is worth it, and in 256 units instead of the 16 of Cargo.toml, because a changed unit is built as
 # a whole: the tests of agents_window take 17 seconds after a change instead of 46, and 200 without
-# incremental data. The other crates stay as restored.
+# incremental data. So are the crates that depend on it, because cargo compiles them again after each
+# of its changes. The others stay as restored.
+with_dependents() {
+    cargo "+${nightly}" metadata --locked --no-deps --format-version 1 | python3 -c '
+import json, sys
+
+dependents = {}
+for package in json.load(sys.stdin)["packages"]:
+    for dependency in package["dependencies"]:
+        if dependency.get("path") and dependency["kind"] != "dev":
+            dependents.setdefault(dependency["name"], set()).add(package["name"])
+found, waiting = set(), sys.argv[1:]
+while waiting:
+    crate = waiting.pop()
+    if crate not in found:
+        found.add(crate)
+        waiting += dependents.get(crate, ())
+print(*sorted(found), sep="\n")
+' "$@"
+}
+
 incremental=()
 if [[ -n "${AGENT_TASK_BASE:-}" ]]; then
     unset CARGO_INCREMENTAL
     incremental=(--config profile.dev.incremental=false)
-    while IFS= read -r crate; do
-        incremental+=(--config "profile.dev.package.${crate}.incremental=true"
-            --config "profile.dev.package.${crate}.codegen-units=256")
-    done < <({
+    mapfile -t written < <({
         git diff --name-only "$AGENT_TASK_BASE" -- crates
         tr ' ' '\n' <<< "${AGENT_TASK_CRATES:-}"
     } | sed -nE 's|^crates/([^/]+)/.*\.rs$|\1|p; /^[a-z0-9_-]+$/p' | sort -u)
+    while IFS= read -r crate; do
+        incremental+=(--config "profile.dev.package.${crate}.incremental=true"
+            --config "profile.dev.package.${crate}.codegen-units=256")
+    done < <(with_dependents "${written[@]}")
 else
     export CARGO_INCREMENTAL=0
 fi
