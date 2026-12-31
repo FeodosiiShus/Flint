@@ -928,6 +928,192 @@ fn copying_a_selection_made_before_the_dots_become_an_ellipsis(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn copying_part_of_an_en_dash_copies_the_written_dashes(cx: &mut TestAppContext) {
+    let (_, rendered, _) = render_conversation("wait -- do", "", px(600.), false, cx);
+    assert_eq!(rendered_lines_text(&rendered), "wait \u{2013} do");
+
+    // "wait -- do": the en dash is source 5..7, shown as one glyph.
+    assert_eq!(rendered.text_for_range(0..6), "wait -");
+    assert_eq!(rendered.text_for_range(6..10), "- do");
+    assert_eq!(rendered.text_for_range(0..7), "wait \u{2013}");
+    assert_eq!(rendered.text_for_range(5..10), "\u{2013} do");
+}
+
+#[gpui::test]
+fn copying_a_selection_made_before_the_dots_become_an_ellipsis_in_the_context_menu(
+    cx: &mut TestAppContext,
+) {
+    let (markdown, rendered, cx) = render_conversation("wait... done", "", px(600.), false, cx);
+    cx.update(|_, cx| {
+        markdown.update(cx, |markdown, _| {
+            markdown.selection.start = 0;
+            markdown.selection.end = 5;
+            markdown.capture_for_context_menu(None, Some(&rendered));
+        });
+    });
+    assert_eq!(
+        cx.read(|cx| markdown
+            .read(cx)
+            .context_menu_selected_text()
+            .map(|t| t.to_string())),
+        Some("wait.".to_string())
+    );
+}
+
+#[gpui::test]
+fn utf16_index_inside_an_ellipsis_does_not_panic(cx: &mut TestAppContext) {
+    let (_, rendered, _) = render_conversation("wait... done", "", px(600.), false, cx);
+    assert_eq!(rendered.utf16_index_for_source_index(5), 5);
+    // The whole answer shown: "wait… done" is 10 UTF-16 units.
+    assert_eq!(rendered.utf16_index_for_source_index(12), 10);
+
+    // The dots are source 4..7, shown as one glyph: every index inside
+    // them is the glyph's end (5 units), so the indices never go backwards
+    // and a range inside the dots is not reversed.
+    assert_eq!(rendered.utf16_index_for_source_index(4), 4);
+    assert_eq!(rendered.utf16_index_for_source_index(6), 5);
+    assert_eq!(rendered.utf16_index_for_source_index(7), 5);
+    assert!(rendered.utf16_index_for_source_index(5) <= rendered.utf16_index_for_source_index(6));
+    assert!(rendered.utf16_index_for_source_index(6) <= rendered.utf16_index_for_source_index(7));
+    assert_eq!(rendered.utf16_range_for_source_range(5..7), 5..5);
+    assert_eq!(rendered.utf16_range_for_source_range(6..7), 5..5);
+    assert_eq!(rendered.utf16_range_for_source_range(4..7), 4..5);
+    assert_eq!(rendered.utf16_range_for_source_range(0..12), 0..10);
+}
+
+#[gpui::test]
+fn copying_part_inside_an_ellipsis_copies_only_the_covered_dots(cx: &mut TestAppContext) {
+    let (markdown, rendered, cx) = render_conversation("wait... done", "", px(600.), false, cx);
+    assert_eq!(rendered_lines_text(&rendered), "wait\u{2026} done");
+
+    // The dots are source 4..7, shown as one glyph.
+    assert_eq!(rendered.text_for_range(5..6), ".");
+    assert_eq!(rendered.text_for_range(4..6), "..");
+    assert_eq!(rendered.text_for_range(5..7), "..");
+    assert_eq!(rendered.text_for_range(6..7), ".");
+    assert_eq!(rendered.text_for_range(6..6), "");
+    assert_eq!(rendered.text_for_range(4..7), "\u{2026}");
+
+    cx.update(|window, cx| {
+        markdown.update(cx, |markdown, cx| {
+            markdown.selection.start = 5;
+            markdown.selection.end = 6;
+            markdown.copy(&rendered, window, cx);
+        });
+    });
+    let copied = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("the selection is copied to the clipboard");
+    assert_eq!(copied, ".");
+}
+
+#[gpui::test]
+fn copying_a_partial_ellipsis_on_a_padded_line_copies_the_written_dots(cx: &mut TestAppContext) {
+    let source = "\u{1F600} до `код` и...";
+    let code_start = source.find("код").expect("code is present");
+    let code_end = code_start + "код".len();
+    let dots_start = source.find("...").expect("dots are present");
+    let dots_end = dots_start + 3;
+    let (markdown, rendered, cx) = render_with_padding(source, "\u{2009}", cx);
+    assert_eq!(
+        rendered_lines_text(&rendered),
+        "\u{1F600} до \u{2009}код\u{2009} и\u{2026}"
+    );
+    assert!(
+        !rendered.lines[0].code_padding.is_empty(),
+        "the line is rendered with code padding"
+    );
+
+    assert_eq!(rendered.text_for_range(code_start..code_end), "код");
+    assert_eq!(
+        rendered.text_for_range(0..dots_start + 1),
+        "\u{1F600} до код и."
+    );
+    assert_eq!(rendered.text_for_range(dots_start + 1..dots_end), "..");
+    assert_eq!(rendered.text_for_range(dots_start + 1..dots_start + 2), ".");
+    assert_eq!(
+        rendered.text_for_range(0..dots_end),
+        "\u{1F600} до код и\u{2026}"
+    );
+
+    // UTF-16 indices are offsets into the rendered text (which includes
+    // the padding glyphs), the same text the text-input methods use.
+    assert_eq!(rendered.utf16_index_for_source_index(code_start), 7);
+    assert_eq!(rendered.utf16_index_for_source_index(code_end), 10);
+    assert_eq!(rendered.utf16_index_for_source_index(dots_start), 13);
+    assert_eq!(rendered.utf16_index_for_source_index(dots_start + 1), 14);
+    assert_eq!(rendered.utf16_index_for_source_index(dots_end), 14);
+
+    cx.update(|window, cx| {
+        markdown.update(cx, |markdown, cx| {
+            markdown.selection.start = 0;
+            markdown.selection.end = dots_start + 1;
+            markdown.copy(&rendered, window, cx);
+        });
+    });
+    let copied = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("the selection is copied to the clipboard");
+    assert_eq!(copied, "\u{1F600} до код и.");
+}
+
+#[gpui::test]
+fn copying_part_of_a_dash_run_copies_the_written_dashes(cx: &mut TestAppContext) {
+    let (_, rendered, _) = render_conversation("wait ---------- do", "", px(600.), false, cx);
+    assert_eq!(
+        rendered_lines_text(&rendered),
+        "wait \u{2013}\u{2013}\u{2013}\u{2013}\u{2013} do"
+    );
+
+    // The run is source 5..15, shown as five glyphs in one segment. A range
+    // starting strictly inside the run copies its dashes as written, with
+    // no shown glyphs added; one covering whole glyphs copies the glyphs.
+    assert_eq!(
+        rendered.text_for_range(5..15),
+        "\u{2013}\u{2013}\u{2013}\u{2013}\u{2013}"
+    );
+    assert_eq!(
+        rendered.text_for_range(0..15),
+        "wait \u{2013}\u{2013}\u{2013}\u{2013}\u{2013}"
+    );
+    assert_eq!(rendered.text_for_range(8..15), "-------");
+    assert_eq!(rendered.text_for_range(8..11), "---");
+    assert_eq!(rendered.text_for_range(11..13), "--");
+    assert_eq!(rendered.text_for_range(6..9), "---");
+    assert_eq!(rendered.text_for_range(6..6), "");
+}
+
+#[gpui::test]
+fn copying_part_of_an_entity_copies_what_was_written(cx: &mut TestAppContext) {
+    let (_, rendered, _) = render_conversation("wait &eacute; do", "", px(600.), false, cx);
+    assert_eq!(rendered_lines_text(&rendered), "wait \u{e9} do");
+
+    // The entity is source 5..13, shown as one glyph.
+    assert_eq!(rendered.text_for_range(0..6), "wait &");
+    assert_eq!(rendered.text_for_range(6..16), "eacute; do");
+    assert_eq!(rendered.text_for_range(6..8), "ea");
+    assert_eq!(rendered.text_for_range(0..13), "wait \u{e9}");
+    assert_eq!(rendered.text_for_range(5..16), "\u{e9} do");
+}
+
+#[gpui::test]
+fn copying_around_a_subscript_tag_copies_the_glyph_or_nothing(cx: &mut TestAppContext) {
+    let (_, rendered, _) = render_conversation("wait <sub>2</sub> do", "", px(600.), false, cx);
+    assert_eq!(rendered_lines_text(&rendered), "wait \u{2082} do");
+
+    // "<sub>" is source 5..10, "2" is 10..11, "</sub>" is 11..17: the tag
+    // syntax is not shown, so covering only it copies nothing.
+    assert_eq!(rendered.text_for_range(0..6), "wait ");
+    assert_eq!(rendered.text_for_range(5..10), "");
+    assert_eq!(rendered.text_for_range(11..17), "");
+    assert_eq!(rendered.text_for_range(0..11), "wait \u{2082}");
+    assert_eq!(rendered.text_for_range(10..11), "\u{2082}");
+    assert_eq!(rendered.text_for_range(0..12), "wait \u{2082}");
+}
+
+#[gpui::test]
 fn agent_answer_keeps_smart_punctuation(cx: &mut TestAppContext) {
     let source = "Run npm run build -- --watch and echo 'a'...";
     let (_, rendered, _) = render_conversation(source, "", px(600.), false, cx);
