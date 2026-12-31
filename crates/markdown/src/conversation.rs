@@ -189,18 +189,26 @@ fn source_to_parse(source: &str, is_streaming: bool) -> Cow<'_, str> {
                 open_fence = 0;
             }
             parsed.push_str(line);
-        } else if fence_length >= FENCE.len() && !text[fence_length..].contains('`') {
-            let rest = &lines[index + 1..];
+        } else if fence_length >= FENCE.len()
+            && !text.get(fence_length..).unwrap_or("").contains('`')
+        {
+            let rest = lines.get(index + 1..).unwrap_or_default();
             if !is_streaming && is_empty_fence(rest, fence_length) {
                 parsed.push_str(&line.replace('`', "\\`"));
             } else {
                 open_fence = fence_length;
                 parsed.push_str(line);
             }
-        } else if let Some(start) = fence_after_text(line, &lines[index + 1..]) {
-            parsed.push_str(&line[..start]);
+        } else if let Some(start) =
+            fence_after_text(line, lines.get(index + 1..).unwrap_or_default())
+        {
+            let Some((before, after)) = line.get(..start).zip(line.get(start..)) else {
+                parsed.push_str(line);
+                continue;
+            };
+            parsed.push_str(before);
             parsed.push('\n');
-            parsed.push_str(&line[start..]);
+            parsed.push_str(after);
             open_fence = FENCE.len();
         } else {
             parsed.push_str(line);
@@ -229,8 +237,8 @@ fn is_empty_fence(following: &[&str], length: usize) -> bool {
 fn fence_after_text(line: &str, following: &[&str]) -> Option<usize> {
     let text = line.trim_end();
     let start = text.rfind(FENCE)?;
-    let language = &text[start + FENCE.len()..];
-    let before = text[..start].trim_end_matches('`');
+    let language = text.get(start + FENCE.len()..)?;
+    let before = text.get(..start)?.trim_end_matches('`');
     let is_language = language
         .chars()
         .all(|character| character.is_alphanumeric() || "+-#_".contains(character));
@@ -276,8 +284,13 @@ fn trimmed(word: &str) -> Range<usize> {
             .trim_start_matches(['(', '[', '{', '"', '\'', '<'])
             .len();
     let mut end = word.len();
-    while let Some(last) = word[start..end].chars().next_back() {
-        let inner = &word[start..end];
+    while let Some(last) = word
+        .get(start..end)
+        .and_then(|inner| inner.chars().next_back())
+    {
+        let Some(inner) = word.get(start..end) else {
+            break;
+        };
         let unopened = |open, close| inner.matches(close).count() > inner.matches(open).count();
         let is_outside = match last {
             '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | '>' => true,
@@ -296,7 +309,7 @@ fn trimmed(word: &str) -> Range<usize> {
 
 /// Where `word` leads as a web or mail address that the parser doesn't find by itself.
 fn address(word: &str) -> Option<String> {
-    if word.starts_with("www.") && word[4..].contains('.') {
+    if word.starts_with("www.") && word.get(4..).is_some_and(|rest| rest.contains('.')) {
         return Some(format!("http://{word}"));
     }
     let mut finder = LinkFinder::new();
@@ -353,14 +366,19 @@ fn split_text(
     is_streaming: bool,
     events: &mut Vec<(Range<usize>, MarkdownEvent)>,
 ) {
+    let Some(text_source) = source.get(text.clone()) else {
+        return;
+    };
     let mut emitted = text.start;
     let mut offset = text.start;
-    for word in source[text.clone()].split_inclusive(char::is_whitespace) {
+    for word in text_source.split_inclusive(char::is_whitespace) {
         let word_start = offset;
         offset += word.len();
         let word = word.trim_end();
         let inner = trimmed(word);
-        let found = &word[inner.clone()];
+        let Some(found) = word.get(inner.clone()) else {
+            continue;
+        };
         let range = word_start + inner.start..word_start + inner.end;
         // The last word of text that is still being written may yet become something else.
         if found.is_empty() || is_streaming && word_start + word.len() == source.len() {
@@ -410,6 +428,11 @@ mod tests {
             ("```\n```", "\\`\\`\\`\n\\`\\`\\`"),
             ("```rust", "\\`\\`\\`rust"),
             ("```\ntext ```\nmore\n```", "```\ntext ```\nmore\n```"),
+            ("текст 💡 ```\nкод\n```", "текст 💡 \n```\nкод\n```"),
+            (
+                "текст ```rust\nкод 💡\n```\n",
+                "текст \n```rust\nкод 💡\n```\n",
+            ),
         ] {
             assert_eq!(source_to_parse(source, false), parsed, "{source:?}");
         }
@@ -450,5 +473,32 @@ mod tests {
                 "and/or",
             ]
         );
+    }
+
+    #[test]
+    fn bare_paths_are_found_around_cyrillic_and_emoji() {
+        let source = "(файл src/main.rs), 💡 www.example.com/a_(b). почта@example.com!";
+        let mut events = Vec::new();
+        split_text(0..source.len(), source, false, &mut events);
+        let found = events
+            .iter()
+            .filter(|(_, event)| matches!(event, MarkdownEvent::Text))
+            .map(|(range, _)| source.get(range.clone()).unwrap_or(""))
+            .filter(|text| path_in(text).is_some() || address(text).is_some())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            found,
+            ["src/main.rs", "www.example.com/a_(b)", "почта@example.com"]
+        );
+    }
+
+    #[test]
+    fn a_range_outside_the_text_splits_nothing_instead_of_panicking() {
+        let source = "текст 💡 src/main.rs";
+        for range in [100..101, 1..2, source.len()..source.len() + 1] {
+            let mut events = Vec::new();
+            split_text(range, source, false, &mut events);
+            assert!(events.is_empty());
+        }
     }
 }

@@ -62,7 +62,7 @@ fn tag(html: &str) -> Option<Tag<'_>> {
     let end = inner
         .find(|character: char| !character.is_ascii_alphanumeric())
         .unwrap_or(inner.len());
-    let (name, attributes) = inner.split_at(end);
+    let (name, attributes) = inner.split_at_checked(end)?;
     let is_whole = attributes.is_empty() || attributes.starts_with(char::is_whitespace);
     (!name.is_empty() && is_whole).then_some(Tag {
         name,
@@ -76,13 +76,10 @@ fn is_named(name: &str, names: &[&str]) -> bool {
 }
 
 fn href(attributes: &str) -> Option<&str> {
-    let start = attributes.find("href=")? + "href=".len();
-    let value = &attributes[start..];
-    let quote = value
-        .chars()
-        .next()
-        .filter(|quote| matches!(quote, '"' | '\''))?;
-    value[1..].split(quote).next()
+    let value = attributes.split_once("href=")?.1;
+    let mut chars = value.chars();
+    let quote = chars.next().filter(|quote| matches!(quote, '"' | '\''))?;
+    chars.as_str().split(quote).next()
 }
 
 /// `source` without a tag that is still being written at its end.
@@ -90,12 +87,16 @@ pub(crate) fn without_partial_tag(source: &str) -> Cow<'_, str> {
     let Some(start) = source.rfind('<') else {
         return Cow::Borrowed(source);
     };
-    let rest = &source[start + 1..];
+    let Some(rest) = source.get(start + 1..) else {
+        return Cow::Borrowed(source);
+    };
     let rest = rest.strip_prefix('/').unwrap_or(rest);
     let end = rest
         .find(|character: char| !character.is_ascii_alphanumeric())
         .unwrap_or(rest.len());
-    let (name, attributes) = rest.split_at(end);
+    let Some((name, attributes)) = rest.split_at_checked(end) else {
+        return Cow::Borrowed(source);
+    };
     let may_become_tag = !rest.contains(['>', '\n'])
         && INLINE_TAGS.iter().chain(&BLOCK_TAGS).any(|known| {
             if attributes.is_empty() {
@@ -105,7 +106,7 @@ pub(crate) fn without_partial_tag(source: &str) -> Cow<'_, str> {
             }
         });
     if may_become_tag {
-        Cow::Borrowed(&source[..start])
+        Cow::Borrowed(source.get(..start).unwrap_or(source))
     } else {
         Cow::Borrowed(source)
     }
@@ -116,27 +117,35 @@ fn is_readable_block(html: &str) -> bool {
     let mut found = false;
     let mut rest = html;
     while let Some(start) = rest.find('<') {
-        rest = &rest[start..];
+        let Some(after_lt) = rest.get(start..) else {
+            break;
+        };
+        rest = after_lt;
         if let Some(comment) = rest.strip_prefix("<!--") {
             rest = comment.split_once("-->").map_or("", |(_, rest)| rest);
             found = true;
             continue;
         }
-        let next = rest[1..].chars().next();
+        let Some(after_open) = rest.strip_prefix('<') else {
+            break;
+        };
+        let next = after_open.chars().next();
         if !next.is_some_and(|next| next.is_ascii_alphabetic() || matches!(next, '/' | '!')) {
-            rest = &rest[1..];
+            rest = after_open;
             continue;
         }
         let Some(end) = rest.find('>') else {
             return false;
         };
-        let is_known = tag(&rest[..=end])
+        let is_known = rest
+            .get(..=end)
+            .and_then(tag)
             .is_some_and(|tag| is_named(tag.name, &INLINE_TAGS) || is_named(tag.name, &BLOCK_TAGS));
         if !is_known {
             return false;
         }
         found = true;
-        rest = &rest[end + 1..];
+        rest = rest.get(end + 1..).unwrap_or("");
     }
     found
 }
@@ -178,11 +187,10 @@ fn read_blocks(
     for (range, event) in events {
         match &event {
             MarkdownEvent::Start(MarkdownTag::HtmlBlock) => {
-                if is_readable_block(&source[range.clone()])
-                    && let Some(block) = parse_html_block(
-                        &in_html(&as_paragraph(&source[range.clone()])),
-                        range.clone(),
-                    )
+                if let Some(html) = source.get(range.clone())
+                    && is_readable_block(html)
+                    && let Some(block) =
+                        parse_html_block(&in_html(&as_paragraph(html)), range.clone())
                 {
                     html_blocks.insert(range.start, block);
                     skipping = true;
@@ -228,6 +236,12 @@ enum Change {
     Replace(Range<usize>, MarkdownEvent),
 }
 
+fn set_change(changes: &mut [Change], index: usize, change: Change) {
+    if let Some(slot) = changes.get_mut(index) {
+        *slot = change;
+    }
+}
+
 fn read_inline(events: &mut Events, source: &str, is_streaming: bool) {
     let mut changes = events.iter().map(|_| Change::Keep).collect::<Vec<_>>();
     // The opening tags that wait for their end, each with the depth of the block it is in.
@@ -242,22 +256,28 @@ fn read_inline(events: &mut Events, source: &str, is_streaming: bool) {
                 let is_being_written = is_streaming && range.end >= source.trim_end().len();
                 open.retain(|(index, opened_at, _)| {
                     if is_being_written && *opened_at > depth {
-                        changes[*index] = Change::Drop;
+                        set_change(&mut changes, *index, Change::Drop);
                     }
                     *opened_at <= depth
                 });
             }
             MarkdownEvent::InlineHtml => {
-                let html = &source[range.clone()];
+                let Some(html) = source.get(range.clone()) else {
+                    continue;
+                };
                 if html.starts_with("<!--") {
-                    changes[index] = Change::Drop;
+                    set_change(&mut changes, index, Change::Drop);
                     continue;
                 }
                 let Some(found) = tag(html).filter(|tag| is_named(tag.name, &INLINE_TAGS)) else {
                     continue;
                 };
                 if found.name.eq_ignore_ascii_case("br") {
-                    changes[index] = Change::Replace(range.clone(), MarkdownEvent::HardBreak);
+                    set_change(
+                        &mut changes,
+                        index,
+                        Change::Replace(range.clone(), MarkdownEvent::HardBreak),
+                    );
                 } else if !found.closes {
                     open.push((index, depth, found));
                 } else if let Some(position) = open.iter().rposition(|(_, opened_at, tag)| {
@@ -283,20 +303,41 @@ fn read_inline(events: &mut Events, source: &str, is_streaming: bool) {
 }
 
 fn pair(events: &Events, changes: &mut [Change], opening: usize, closing: usize, tag: &Tag<'_>) {
-    let range = events[opening].0.start..events[closing].0.end;
-    if tag.name.eq_ignore_ascii_case("kbd")
-        && closing == opening + 2
-        && matches!(events[opening + 1].1, MarkdownEvent::Text)
-    {
-        changes[opening] = Change::Drop;
-        changes[opening + 1] = Change::Replace(events[opening + 1].0.clone(), MarkdownEvent::Code);
-        changes[closing] = Change::Drop;
-    } else if let Some((start, end)) = element(tag) {
-        changes[opening] = Change::Replace(range.clone(), MarkdownEvent::Start(start));
-        changes[closing] = Change::Replace(range, MarkdownEvent::End(end));
+    let (Some(open_event), Some(close_event)) = (events.get(opening), events.get(closing)) else {
+        return;
+    };
+    let range = open_event.0.start..close_event.0.end;
+    let between_code = closing == opening + 2
+        && events
+            .get(opening + 1)
+            .is_some_and(|(_, event)| matches!(event, MarkdownEvent::Text));
+    if tag.name.eq_ignore_ascii_case("kbd") && between_code {
+        if let Some((text_range, _)) = events.get(opening + 1) {
+            let code_range = text_range.clone();
+            set_change(changes, opening, Change::Drop);
+            set_change(
+                changes,
+                opening + 1,
+                Change::Replace(code_range, MarkdownEvent::Code),
+            );
+            set_change(changes, closing, Change::Drop);
+            return;
+        }
+    }
+    if let Some((start, end)) = element(tag) {
+        set_change(
+            changes,
+            opening,
+            Change::Replace(range.clone(), MarkdownEvent::Start(start)),
+        );
+        set_change(
+            changes,
+            closing,
+            Change::Replace(range, MarkdownEvent::End(end)),
+        );
     } else {
-        changes[opening] = Change::Drop;
-        changes[closing] = Change::Drop;
+        set_change(changes, opening, Change::Drop);
+        set_change(changes, closing, Change::Drop);
     }
 }
 
@@ -350,10 +391,31 @@ mod tests {
             ("<p align=\"center\"><b>c</b></p>", "¶"),
             ("<details>\n<summary>more</summary>", "¶"),
             ("<div><T></div>", "<div><T></div>"),
+            (
+                "<a href=\"https://пример.рф/путь?x=💡\">ссылка 💡</a>",
+                "*ссылка 💡*",
+            ),
+            (
+                "текст <b>жирный</b> и <kbd>клавиша</kbd> 💡",
+                "текст *жирный* и `клавиша` 💡",
+            ),
         ] {
             assert_eq!(shown(source, false), text, "{source:?}");
         }
         assert_eq!(shown("so <b>bol", true), "so bol");
+    }
+
+    #[test]
+    fn an_out_of_range_event_is_left_alone_instead_of_panicking() {
+        let source = "короткий 💡 текст";
+        let events = vec![
+            (100..101, MarkdownEvent::InlineHtml),
+            (0..5, MarkdownEvent::Start(MarkdownTag::HtmlBlock)),
+            (0..2, MarkdownEvent::Text),
+        ];
+        let mut html_blocks = BTreeMap::default();
+        let read = read_html(events.clone(), &mut html_blocks, source, false);
+        assert_eq!(read.len(), events.len());
     }
 
     #[test]
@@ -365,6 +427,8 @@ mod tests {
             ("a <a href=\"x", "a "),
             ("if a < b", "if a < b"),
             ("Vec<Str", "Vec<Str"),
+            ("текст 💡 <b", "текст 💡 "),
+            ("текст 💡 <п", "текст 💡 <п"),
         ] {
             assert_eq!(without_partial_tag(source), kept, "{source:?}");
         }

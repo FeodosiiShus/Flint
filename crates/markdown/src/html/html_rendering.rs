@@ -404,7 +404,13 @@ impl MarkdownElement {
         let mut column_index = 0;
 
         for cell in &row.columns {
-            while column_index < layout.max_column_count && grid_occupied[row_index][column_index] {
+            while column_index < layout.max_column_count
+                && grid_occupied
+                    .get(row_index)
+                    .and_then(|row| row.get(column_index))
+                    .copied()
+                    .unwrap_or(false)
+            {
                 column_index += 1;
             }
 
@@ -513,8 +519,11 @@ impl MarkdownElement {
             for column_offset in 0..cell.col_span {
                 if row_index + row_offset < layout.total_rows
                     && column_index + column_offset < layout.max_column_count
+                    && let Some(occupied) = grid_occupied
+                        .get_mut(row_index + row_offset)
+                        .and_then(|row| row.get_mut(column_index + column_offset))
                 {
-                    grid_occupied[row_index + row_offset][column_index + column_offset] = true;
+                    *occupied = true;
                 }
             }
         }
@@ -531,7 +540,12 @@ impl MarkdownElement {
         cx: &App,
     ) {
         while column_index < layout.max_column_count {
-            if grid_occupied[row_index][column_index] {
+            if grid_occupied
+                .get(row_index)
+                .and_then(|row| row.get(column_index))
+                .copied()
+                .unwrap_or(false)
+            {
                 column_index += 1;
                 continue;
             }
@@ -649,7 +663,9 @@ impl MarkdownElement {
                 builder.push_text_style(refinement);
             }
 
-            builder.push_text(&text_contents[start..end], source_start..source_end);
+            if let Some(segment) = text_contents.get(start..end) {
+                builder.push_text(segment, source_start..source_end);
+            }
 
             if has_refinement {
                 builder.pop_text_style();
@@ -721,35 +737,33 @@ fn apply_html_highlight_style(refinement: &mut TextStyleRefinement, style: &Html
     }
 }
 
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn html_list_item_prefix(order: usize, ordered: bool, depth: usize) -> String {
     let index = order.saturating_sub(1);
-    const NUMBERED_PREFIXES_1: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    const NUMBERED_PREFIXES_2: &str = "abcdefghijklmnopqrstuvwxyz";
+    const NUMBERED_PREFIXES_1: &[u8; 26] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const NUMBERED_PREFIXES_2: &[u8; 26] = b"abcdefghijklmnopqrstuvwxyz";
     const BULLETS: [&str; 5] = ["•", "◦", "▪", "‣", "⁃"];
 
     if ordered {
         match depth {
             0 => format!("{}. ", order),
-            1 => format!(
-                "{}. ",
-                NUMBERED_PREFIXES_1
-                    .chars()
-                    .nth(index % NUMBERED_PREFIXES_1.len())
-                    .unwrap()
-            ),
-            _ => format!(
-                "{}. ",
-                NUMBERED_PREFIXES_2
-                    .chars()
-                    .nth(index % NUMBERED_PREFIXES_2.len())
-                    .unwrap()
-            ),
+            1 => format!("{}. ", letter_at(NUMBERED_PREFIXES_1, index)),
+            _ => format!("{}. ", letter_at(NUMBERED_PREFIXES_2, index)),
         }
     } else {
         let depth = depth.min(BULLETS.len() - 1);
-        format!("{} ", BULLETS[depth])
+        format!("{} ", BULLETS.get(depth).copied().unwrap_or("•"))
     }
+}
+
+// The fallback is unreachable: `index % alphabet.len()` is always a valid
+// position in the 26-letter alphabet.
+fn letter_at(alphabet: &[u8; 26], index: usize) -> char {
+    char::from(
+        alphabet
+            .get(index % alphabet.len())
+            .copied()
+            .unwrap_or(b'A'),
+    )
 }
 
 fn html_table_columns_count(rows: &[ParsedHtmlTableRow]) -> usize {
@@ -816,6 +830,28 @@ mod tests {
             },
         );
         rendered.text
+    }
+
+    #[test]
+    fn list_item_prefixes_at_any_depth() {
+        for (order, ordered, depth, expected) in [
+            (1, true, 0, "1. "),
+            (27, true, 0, "27. "),
+            (1, true, 1, "A. "),
+            (26, true, 1, "Z. "),
+            (27, true, 1, "A. "),
+            (1, true, 2, "a. "),
+            (53, true, 9, "a. "),
+            (1, false, 0, "• "),
+            (1, false, 1, "◦ "),
+            (1, false, 99, "⁃ "),
+        ] {
+            assert_eq!(
+                super::html_list_item_prefix(order, ordered, depth),
+                expected,
+                "{order} {ordered} {depth}"
+            );
+        }
     }
 
     #[gpui::test]
@@ -887,5 +923,61 @@ mod tests {
         assert_eq!(rendered_lines[0], "Hello");
         assert_eq!(rendered_lines[1], "world");
         assert!(rendered_lines.iter().any(|line| line.contains("item")));
+    }
+
+    #[gpui::test]
+    fn html_table_with_oversized_spans_and_unicode_text_renders(cx: &mut TestAppContext) {
+        struct TestWindow;
+
+        impl Render for TestWindow {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+
+        ensure_theme_initialized(cx);
+
+        let (_, cx) = cx.add_window_view(|_, _| TestWindow);
+        let source = "<table><tr><th>заголовок 💡</th><th>колонка</th></tr>\
+                      <tr><td rowspan=\"99\">ещё</td><td>ячейка</td></tr>\
+                      <tr><td>низ</td></tr></table>";
+        let markdown = cx.new(|cx| {
+            Markdown::new_with_options(
+                source.into(),
+                None,
+                None,
+                MarkdownOptions {
+                    parse_html: true,
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let (rendered, _) = cx.draw(
+            Default::default(),
+            size(px(600.0), px(600.0)),
+            |_window, _cx| {
+                MarkdownElement::new(markdown, MarkdownStyle::default()).code_block_renderer(
+                    CodeBlockRenderer::Default {
+                        copy_button_visibility: CopyButtonVisibility::Hidden,
+                        wrap_button_visibility: WrapButtonVisibility::Hidden,
+                        border: false,
+                    },
+                )
+            },
+        );
+
+        let text = rendered
+            .text
+            .lines
+            .iter()
+            .map(|line| line.layout.wrapped_text())
+            .collect::<Vec<_>>()
+            .concat();
+        assert!(text.contains("заголовок 💡"), "{text:?}");
+        assert!(text.contains("ячейка"), "{text:?}");
+        assert!(text.contains("ещё"), "{text:?}");
+        assert!(text.contains("низ"), "{text:?}");
     }
 }

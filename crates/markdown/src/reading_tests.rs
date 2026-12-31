@@ -426,6 +426,38 @@ fn folded_code_block_in_a_list_hides_lines_past_the_visible_count(cx: &mut TestA
     );
 }
 
+#[gpui::test]
+fn folded_code_block_with_cyrillic_and_emoji_hides_lines_past_the_visible_count(
+    cx: &mut TestAppContext,
+) {
+    let code = (0..8)
+        .map(|index| format!("   строка_{index} = 💡 {index};"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let source = format!("1. Запусти:\n   ```\n{code}\n   ```\n");
+    let style = MarkdownStyle {
+        code_block_fold: Some(CodeBlockFold {
+            fold_above_lines: 5,
+            visible_lines: 2,
+        }),
+        ..MarkdownStyle::default()
+    };
+    let (_, rendered, _cx) = render_in_window(&source, style, px(600.), cx);
+    let text = rendered_text_string(&rendered);
+    assert!(
+        text.contains("строка_0 = 💡 0"),
+        "the first line is visible: {text:?}"
+    );
+    assert!(
+        text.contains("строка_1"),
+        "the second line is visible: {text:?}"
+    );
+    assert!(
+        !text.contains("строка_2"),
+        "later lines are hidden: {text:?}"
+    );
+}
+
 fn padding_point(line: &RenderedLine, range: &Range<usize>) -> Point<Pixels> {
     let first = line
         .layout

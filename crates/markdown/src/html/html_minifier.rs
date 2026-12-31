@@ -277,7 +277,7 @@ where
                 let omit_end = ctx.next_element().map_or(true, |node| {
                     if let NodeData::Element { name, .. } = &node.data {
                         matches!(
-                            name.local[..].to_ascii_lowercase().as_str(),
+                            name.local.to_ascii_lowercase().as_str(),
                             "address"
                                 | "article"
                                 | "aside"
@@ -321,6 +321,7 @@ where
         let children = node.children.borrow();
         let l = children.len();
 
+        let last_index = l.saturating_sub(1);
         children.iter().enumerate().try_for_each(|(i, child)| {
             if self.preceding_whitespace && is_block_element(child) {
                 self.preceding_whitespace = false;
@@ -330,9 +331,9 @@ where
                 &Some(Context {
                     parent: node,
                     parent_context: ctx.as_ref(),
-                    left: if i > 0 { Some(&children[..i]) } else { None },
-                    right: if i + 1 < l {
-                        Some(&children[i + 1..])
+                    left: children.get(..i).filter(|_| i > 0),
+                    right: if i < last_index {
+                        children.get(i + 1..)
                     } else {
                         None
                     },
@@ -344,13 +345,11 @@ where
 
     fn write_qualified_name(&mut self, name: &QualName) -> io::Result<()> {
         if let Some(prefix) = &name.prefix {
-            self.w
-                .write_all(prefix[..].to_ascii_lowercase().as_bytes())?;
+            self.w.write_all(prefix.to_ascii_lowercase().as_bytes())?;
             self.w.write_all(b":")?;
         }
 
-        self.w
-            .write_all(name.local[..].to_ascii_lowercase().as_bytes())
+        self.w.write_all(name.local.to_ascii_lowercase().as_bytes())
     }
 
     fn write_start_tag(&mut self, name: &QualName, attrs: &[Attribute]) -> io::Result<()> {
@@ -443,7 +442,7 @@ where
 
                     Ok(if is_whitespace && preceding_whitespace {
                         if i != pos {
-                            self.write(&b[pos..i], f)?;
+                            self.write(b.get(pos..i).unwrap_or(&[]), f)?;
                         }
 
                         // ASCII whitespace = 1 byte
@@ -455,7 +454,7 @@ where
             )
             .and_then(|(pos, _)| {
                 if pos < b.len() {
-                    self.write(&b[pos..], f)?;
+                    self.write(b.get(pos..).unwrap_or(&[]), f)?;
                 }
 
                 Ok(())
@@ -467,7 +466,7 @@ where
             .enumerate()
             .try_fold(0, |pos, (i, &c)| {
                 Ok(if let Some(entity) = f(c) {
-                    self.w.write_all(&b[pos..i])?;
+                    self.w.write_all(b.get(pos..i).unwrap_or(&[]))?;
                     self.w.write_all(entity)?;
 
                     // Reserved characters are 1 byte
@@ -478,7 +477,7 @@ where
             })
             .and_then(|pos| {
                 if pos < b.len() {
-                    self.w.write_all(&b[pos..])?;
+                    self.w.write_all(b.get(pos..).unwrap_or(&[]))?;
                 }
 
                 Ok(())
@@ -804,6 +803,14 @@ mod tests {
                 "<p>Some text</p><button></button>",
                 "<p>Some text</p><button></button>",
                 false,
+                false,
+            ),
+            // Non-ASCII text passes through untouched.
+            ("<p>Привет 💡</p>", "<p>Привет 💡", true, false),
+            (
+                "<DIV><P>Текст</P></DIV>",
+                "<div><p>Текст</div>",
+                true,
                 false,
             ),
         ] {

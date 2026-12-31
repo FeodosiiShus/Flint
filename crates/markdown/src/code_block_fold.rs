@@ -12,7 +12,9 @@ impl MarkdownElementBuilder {
             return;
         }
         let end = super::first_lines_end(text, *remaining_lines);
-        let visible = &text[..end];
+        let Some(visible) = text.get(..end) else {
+            return;
+        };
         *remaining_lines -= visible.matches('\n').count();
         let source_end = source_range.start + end.min(source_range.len());
         let visible_range = source_range.start..source_end;
