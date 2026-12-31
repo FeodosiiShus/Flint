@@ -69,9 +69,8 @@ impl GitHostingProvider for Gitee {
         "Gitee".to_string()
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn base_url(&self) -> Url {
-        Url::parse("https://gitee.com").unwrap()
+        Url::parse("https://gitee.com").expect("constant URL")
     }
 
     fn supports_avatars(&self) -> bool {
@@ -104,7 +103,6 @@ impl GitHostingProvider for Gitee {
         })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_commit_permalink(
         &self,
         remote: &ParsedGitRemote,
@@ -115,10 +113,9 @@ impl GitHostingProvider for Gitee {
 
         self.base_url()
             .join(&format!("{owner}/{repo}/commit/{sha}"))
-            .unwrap()
+            .expect("constant URL, which cannot be a base URL")
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_permalink(&self, remote: ParsedGitRemote, params: BuildPermalinkParams) -> Url {
         let ParsedGitRemote { owner, repo } = remote;
         let BuildPermalinkParams {
@@ -130,7 +127,7 @@ impl GitHostingProvider for Gitee {
         let mut permalink = self
             .base_url()
             .join(&format!("{owner}/{repo}/blob/{sha}/{path}"))
-            .unwrap();
+            .expect("constant URL, which cannot be a base URL");
         permalink.set_fragment(
             selection
                 .map(|selection| self.line_fragment(&selection))

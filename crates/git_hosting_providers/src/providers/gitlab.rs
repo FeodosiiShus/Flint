@@ -16,13 +16,13 @@ use git::{
     PullRequest, RemoteUrl,
 };
 
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn merge_request_number_regex() -> &'static Regex {
     static MERGE_REQUEST_NUMBER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
         // Matches GitLab MR references:
         // - "(!123)" at the end of line (squash merge pattern)
         // - "See merge request group/project!123" (standard merge commit)
-        Regex::new(r"(?:\(!(\d+)\)$|See merge request [^\s]+!(\d+))").unwrap()
+        Regex::new(r"(?:\(!(\d+)\)$|See merge request [^\s]+!(\d+))")
+            .expect("constant regular expression")
     });
     &MERGE_REQUEST_NUMBER_REGEX
 }
@@ -46,16 +46,25 @@ pub struct Gitlab {
 }
 
 impl Gitlab {
-    pub fn new(name: impl Into<String>, base_url: Url) -> Self {
-        Self {
+    /// Returns `None` when `base_url` cannot be a base URL, which `Url::join`
+    /// always fails on. Permalinks are built with `join`, so such a provider
+    /// could never build one.
+    pub fn new(name: impl Into<String>, base_url: Url) -> Option<Self> {
+        if base_url.cannot_be_a_base() {
+            return None;
+        }
+        Some(Self {
             name: name.into(),
             base_url,
-        }
+        })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn public_instance() -> Self {
-        Self::new("GitLab", Url::parse("https://gitlab.com").unwrap())
+        Self::new(
+            "GitLab",
+            Url::parse("https://gitlab.com").expect("constant URL"),
+        )
+        .expect("constant URL, which can be a base URL")
     }
 
     pub fn from_remote_url(remote_url: &str) -> Result<Self> {
@@ -71,10 +80,10 @@ impl Gitlab {
             bail!("not a GitLab URL");
         }
 
-        Ok(Self::new(
-            "GitLab Self-Hosted",
-            self_hosted_base_url(remote_url)?,
-        ))
+        Ok(
+            Self::new("GitLab Self-Hosted", self_hosted_base_url(remote_url)?)
+                .expect("self_hosted_base_url builds an https URL, which can be a base URL"),
+        )
     }
 
     async fn fetch_gitlab_commit_author(
@@ -191,7 +200,6 @@ impl GitHostingProvider for Gitlab {
         })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_commit_permalink(
         &self,
         remote: &ParsedGitRemote,
@@ -202,10 +210,9 @@ impl GitHostingProvider for Gitlab {
 
         self.base_url()
             .join(&format!("{owner}/{repo}/-/commit/{sha}"))
-            .unwrap()
+            .expect("new() rejects base URLs that cannot be a base")
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_permalink(&self, remote: ParsedGitRemote, params: BuildPermalinkParams) -> Url {
         let ParsedGitRemote { owner, repo } = remote;
         let BuildPermalinkParams {
@@ -217,7 +224,7 @@ impl GitHostingProvider for Gitlab {
         let mut permalink = self
             .base_url()
             .join(&format!("{owner}/{repo}/-/blob/{sha}/{path}"))
-            .unwrap();
+            .expect("new() rejects base URLs that cannot be a base");
         if path.ends_with(".md") {
             permalink.set_query(Some("plain=1"));
         }
@@ -516,7 +523,7 @@ mod tests {
         );
 
         let base_url = Url::parse("https://gitlab.zed.com").unwrap();
-        let github = Gitlab::new("GitLab Self-Hosted", base_url);
+        let github = Gitlab::new("GitLab Self-Hosted", base_url).unwrap();
         let url = github
             .build_create_pull_request_url(&remote, "feature/new-feature")
             .expect("should be able to build pull request url");
@@ -571,7 +578,7 @@ mod tests {
     #[test]
     fn test_extract_merge_request_self_hosted() {
         let base_url = Url::parse("https://gitlab.my-company.com").unwrap();
-        let provider = Gitlab::new("GitLab Self-Hosted", base_url);
+        let provider = Gitlab::new("GitLab Self-Hosted", base_url).unwrap();
 
         let remote = ParsedGitRemote {
             owner: "team".into(),

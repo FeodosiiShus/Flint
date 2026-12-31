@@ -19,21 +19,22 @@ fn provider(kind: &str) -> Box<dyn GitHostingProvider + Send + Sync> {
     match kind {
         "azure" => Box::new(Azure),
         "bitbucket" => Box::new(Bitbucket::public_instance()),
-        "bitbucket self-hosted" => Box::new(Bitbucket::new(
-            "Company",
-            url("https://bitbucket.company.com"),
-        )),
+        "bitbucket self-hosted" => {
+            Box::new(Bitbucket::new("Company", url("https://bitbucket.company.com")).unwrap())
+        }
         "chromium" => Box::new(Chromium),
         "forgejo" => Box::new(Forgejo::public_instance()),
         "gitea" => Box::new(Gitea::public_instance()),
         "gitee" => Box::new(Gitee),
         "github" => Box::new(Github::public_instance()),
-        "github self-hosted" => Box::new(Github::new("Self", url("https://github.example.com"))),
+        "github self-hosted" => {
+            Box::new(Github::new("Self", url("https://github.example.com")).unwrap())
+        }
         "gitlab" => Box::new(Gitlab::public_instance()),
         "sourcehut" => Box::new(SourceHut::public_instance()),
         "tangled" => Box::new(Tangled::public_instance()),
         "tangled self-hosted" => {
-            Box::new(Tangled::new("Custom", url("https://tangled.example.com")))
+            Box::new(Tangled::new("Custom", url("https://tangled.example.com")).unwrap())
         }
         _ => panic!("no provider called {kind}"),
     }
@@ -819,9 +820,9 @@ fn providers_from_settings_are_replaced_and_the_built_in_ones_stay() {
     registry.register_hosting_provider(Arc::new(Github::public_instance()));
     for name in ["First", "Second"] {
         let url = Url::parse("https://git.example.com").unwrap();
-        registry.set_setting_providers([
-            Arc::new(Gitea::new(name, url)) as Arc<dyn GitHostingProvider + Send + Sync>
-        ]);
+        registry
+            .set_setting_providers([Arc::new(Gitea::new(name, url).unwrap())
+                as Arc<dyn GitHostingProvider + Send + Sync>]);
         let names = registry
             .list_hosting_providers()
             .iter()

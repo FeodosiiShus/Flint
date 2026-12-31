@@ -39892,9 +39892,8 @@ async fn test_apply_code_lens_actions_with_commands(cx: &mut gpui::TestAppContex
 async fn test_reveal_if_open_uses_user_setting_for_loaded_editor(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     cx.update_global(|store: &mut SettingsStore, cx| {
-        store
-            .set_user_settings(r#"{ "reveal_if_open": true }"#, cx)
-            .unwrap();
+        let result = store.set_user_settings(r#"{ "reveal_if_open": true }"#, cx);
+        assert!(result.result().is_ok());
     });
 
     let fs = FakeFs::new(cx.executor());

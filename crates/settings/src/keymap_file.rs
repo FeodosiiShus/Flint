@@ -270,7 +270,6 @@ impl KeymapFile {
         keymap_file.load_keymap(cx)
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn load_keymap(&self, cx: &App) -> KeymapFileLoadResult {
         // Accumulate errors in order to support partial load of user keymap in the presence of
         // errors in context and binding parsing.
@@ -305,12 +304,10 @@ impl KeymapFile {
             let mut section_errors = String::new();
 
             if !unrecognized_fields.is_empty() {
-                write!(
-                    section_errors,
+                section_errors.push_str(&format!(
                     "\n\n - Unrecognized fields: {}",
                     MarkdownInlineCode(&format!("{:?}", unrecognized_fields.keys()))
-                )
-                .unwrap();
+                ));
             }
 
             if let Some(unbind) = unbind {
@@ -328,18 +325,16 @@ impl KeymapFile {
                         }
                         Err(err) => {
                             let mut lines = err.lines();
-                            let mut indented_err = lines.next().unwrap().to_string();
+                            let mut indented_err = lines.next().unwrap_or(&err).to_string();
                             for line in lines {
                                 indented_err.push_str("  ");
                                 indented_err.push_str(line);
                                 indented_err.push_str("\n");
                             }
-                            write!(
-                                section_errors,
+                            section_errors.push_str(&format!(
                                 "\n\n- In unbind {}, {indented_err}",
                                 MarkdownInlineCode(&format!("\"{}\"", keystrokes))
-                            )
-                            .unwrap();
+                            ));
                         }
                     }
                 }
@@ -360,18 +355,16 @@ impl KeymapFile {
                         }
                         Err(err) => {
                             let mut lines = err.lines();
-                            let mut indented_err = lines.next().unwrap().to_string();
+                            let mut indented_err = lines.next().unwrap_or(&err).to_string();
                             for line in lines {
                                 indented_err.push_str("  ");
                                 indented_err.push_str(line);
                                 indented_err.push_str("\n");
                             }
-                            write!(
-                                section_errors,
+                            section_errors.push_str(&format!(
                                 "\n\n- In binding {}, {indented_err}",
                                 MarkdownInlineCode(&format!("\"{}\"", keystrokes))
-                            )
-                            .unwrap();
+                            ));
                         }
                     }
                 }
@@ -518,21 +511,21 @@ impl KeymapFile {
     fn parse_action_value(action: &Value) -> Result<Option<(&String, Option<&Value>)>, String> {
         let name_and_input = match action {
             Value::Array(items) => {
-                if items.len() != 2 {
+                let [first, second] = items.as_slice() else {
                     return Err(format!(
                         "expected two-element array of `[name, input]`. \
                         Instead found {}.",
                         MarkdownInlineCode(&action.to_string())
                     ));
-                }
-                let serde_json::Value::String(ref name) = items[0] else {
+                };
+                let serde_json::Value::String(name) = first else {
                     return Err(format!(
                         "expected two-element array of `[name, input]`, \
                         but the first element is not a string in {}.",
                         MarkdownInlineCode(&action.to_string())
                     ));
                 };
-                Some((name, Some(&items[1])))
+                Some((name, Some(second)))
             }
             Value::String(name) => Some((name, None)),
             Value::Null => None,
@@ -1170,7 +1163,7 @@ impl KeymapFile {
                 let action_value = from.action_value().context("Failed to serialize action value. `use_key_equivalents` on new keybinding may be incorrect.").log_err()?;
                 let binding_location =
                     find_binding(&keymap, &from, &action_value, keyboard_mapper, deprecated_aliases)?;
-                Some(keymap.0[binding_location.index].use_key_equivalents)
+                keymap.0.get(binding_location.index).map(|s| s.use_key_equivalents)
             }).unwrap_or(false);
             if use_key_equivalents {
                 value.insert("use_key_equivalents".to_string(), true.into());
@@ -1366,7 +1359,10 @@ impl KeymapFile {
 
         impl BindingLocation<'_> {
             fn section_contains(&self, keymap: &KeymapFile, keystrokes: &str) -> bool {
-                let section = &keymap.0[self.index];
+                let Some(section) = keymap.0.get(self.index) else {
+                    log::error!("binding {} is outside the keymap's sections", self.index);
+                    return false;
+                };
                 match self.kind {
                     BindingKind::Binding => section
                         .bindings
@@ -1380,7 +1376,10 @@ impl KeymapFile {
             }
 
             fn is_only_entry_in_section(&self, keymap: &KeymapFile) -> bool {
-                let section = &keymap.0[self.index];
+                let Some(section) = keymap.0.get(self.index) else {
+                    log::error!("binding {} is outside the keymap's sections", self.index);
+                    return false;
+                };
                 let binding_count = section.bindings.as_ref().map_or(0, IndexMap::len);
                 let unbind_count = section.unbind.as_ref().map_or(0, IndexMap::len);
                 binding_count + unbind_count == 1

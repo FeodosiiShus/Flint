@@ -1051,4 +1051,28 @@ fn window_titles_are_translated() {
         let content = vscode(r#"{ "window.title": "${unknownPlaceholder}" }"#);
         assert_eq!(content.workspace.window_title_format, None);
     }
+    {
+        // Non-ASCII text around and inside placeholders must not be sliced apart.
+        let imported = vscode(
+            r#"{"window.title": "проект 🎉 ${rootName} — ветка ${activeRepositoryBranchName} 🎉"}"#,
+        );
+        assert_eq!(
+            imported.workspace.window_title_format.as_deref(),
+            Some("проект 🎉 ${projectName} — ветка ${branch} 🎉")
+        );
+    }
+    {
+        let imported = vscode(r#"{"window.title": "🎉ключ${неизвестно}🎉 ${projectName}"}"#);
+        assert_eq!(
+            imported.workspace.window_title_format.as_deref(),
+            Some("🎉ключ🎉 ${projectName}")
+        );
+    }
+    {
+        let imported = vscode(r#"{"window.title": "🎉 ${projectName"}"#);
+        assert_eq!(
+            imported.workspace.window_title_format.as_deref(),
+            Some("🎉 ${projectName")
+        );
+    }
 }

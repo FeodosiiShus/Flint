@@ -260,7 +260,7 @@ pub trait AnySettingValue: 'static + Send + Sync {
 
     fn from_settings(&self, s: &SettingsContent) -> Box<dyn Any>;
 
-    fn value_for_path(&self, path: Option<SettingsLocation>) -> &dyn Any;
+    fn value_for_path_or_global(&self, path: Option<SettingsLocation>) -> Option<&dyn Any>;
     fn all_local_values(&self) -> Vec<(WorktreeId, Arc<RelPath>, &dyn Any)>;
     fn set_global_value(&mut self, value: Box<dyn Any>);
     fn set_local_value(&mut self, root_id: WorktreeId, path: Arc<RelPath>, value: Box<dyn Any>);
@@ -286,9 +286,9 @@ impl SettingsStore {
         Self::new_with_semantic_tokens(cx, default_settings)
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn new_with_semantic_tokens(cx: &mut App, default_settings: &str) -> Self {
-        let default_settings = Self::parse_default_settings(default_settings).unwrap();
+        let default_settings = Self::parse_default_settings(default_settings)
+            .expect("the bundled default settings must parse");
         Self::from_settings_content(cx, default_settings)
     }
 
@@ -339,7 +339,6 @@ impl SettingsStore {
         cx.update_global(f)
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn watch_settings_files(
         &mut self,
         fs: Arc<dyn Fs>,
@@ -357,22 +356,63 @@ impl SettingsStore {
             paths::global_settings_file().clone(),
         );
 
+        // The watcher sends both files' content first, even when a file is missing.
+        // A closed channel means that file was never loaded: report it, keep
+        // loading the other file, and keep watching both.
+        fn load_first(
+            store: &mut SettingsStore,
+            reported_results: &mut BTreeMap<SettingsFile, SettingsParseResult>,
+            settings_changed: &impl Fn(SettingsFile, SettingsParseResult, &mut App),
+            settings_file: SettingsFile,
+            content: Option<String>,
+            cx: &mut App,
+        ) {
+            let result = match (settings_file.clone(), content.as_deref()) {
+                (SettingsFile::User, Some(content)) => store.set_user_settings(content, cx),
+                (SettingsFile::Global, Some(content)) => store.set_global_settings(content, cx),
+                _ => {
+                    log::error!("could not read the {settings_file:?} settings file");
+                    SettingsParseResult {
+                        parse_status: ParseStatus::Failed {
+                            error: "could not read the settings file".into(),
+                        },
+                        migration_status: MigrationStatus::NotNeeded,
+                    }
+                }
+            };
+            if content.is_none() {
+                store
+                    .file_errors
+                    .insert(settings_file.clone(), result.clone());
+            }
+            reported_results.insert(settings_file.clone(), result.clone());
+            settings_changed(settings_file, result, cx);
+        }
+
         let global_content = cx
             .foreground_executor()
-            .block_on(global_settings_file_rx.next())
-            .unwrap();
+            .block_on(global_settings_file_rx.next());
         let user_content = cx
             .foreground_executor()
-            .block_on(user_settings_file_rx.next())
-            .unwrap();
+            .block_on(user_settings_file_rx.next());
 
         let mut reported_results = BTreeMap::default();
-        let result = self.set_user_settings(&user_content, cx);
-        reported_results.insert(SettingsFile::User, result.clone());
-        settings_changed(SettingsFile::User, result, cx);
-        let result = self.set_global_settings(&global_content, cx);
-        reported_results.insert(SettingsFile::Global, result.clone());
-        settings_changed(SettingsFile::Global, result, cx);
+        load_first(
+            self,
+            &mut reported_results,
+            &settings_changed,
+            SettingsFile::User,
+            user_content,
+            cx,
+        );
+        load_first(
+            self,
+            &mut reported_results,
+            &settings_changed,
+            SettingsFile::Global,
+            global_content,
+            cx,
+        );
 
         self._settings_files_watcher = Some(cx.spawn(async move |cx| {
             let _user_settings_watcher = user_settings_watcher;
@@ -468,12 +508,16 @@ impl SettingsStore {
     /// Panics if the given setting type has not been registered, or if there is no
     /// value for this setting.
     pub fn get<T: Settings>(&self, path: Option<SettingsLocation>) -> &T {
-        self.setting_values
-            .get(&TypeId::of::<T>())
-            .unwrap_or_else(|| panic!("unregistered setting type {}", type_name::<T>()))
-            .value_for_path(path)
-            .downcast_ref::<T>()
-            .expect("no default value for setting type")
+        let Some(setting_value) = self.setting_values.get(&TypeId::of::<T>()) else {
+            unreachable!("unregistered setting type {}", type_name::<T>())
+        };
+        let Some(value) = setting_value.value_for_path_or_global(path) else {
+            unreachable!("no default value for setting type {}", type_name::<T>())
+        };
+        let Some(value) = value.downcast_ref::<T>() else {
+            unreachable!("wrong value type for setting {}", type_name::<T>())
+        };
+        value
     }
 
     /// Get the value of a setting.
@@ -482,36 +526,44 @@ impl SettingsStore {
     pub fn try_get<T: Settings>(&self, path: Option<SettingsLocation>) -> Option<&T> {
         self.setting_values
             .get(&TypeId::of::<T>())
-            .map(|value| value.value_for_path(path))
+            .and_then(|value| value.value_for_path_or_global(path))
             .and_then(|value| value.downcast_ref::<T>())
     }
 
     /// Get all values from project specific settings
     pub fn get_all_locals<T: Settings>(&self) -> Vec<(WorktreeId, Arc<RelPath>, &T)> {
-        self.setting_values
-            .get(&TypeId::of::<T>())
-            .unwrap_or_else(|| panic!("unregistered setting type {}", type_name::<T>()))
-            .all_local_values()
-            .into_iter()
-            .map(|(id, path, any)| {
-                (
-                    id,
-                    path,
-                    any.downcast_ref::<T>()
-                        .expect("wrong value type for setting"),
-                )
-            })
-            .collect()
+        let Some(setting_value) = self.setting_values.get(&TypeId::of::<T>()) else {
+            log::error!(
+                "cannot read the local values of the unregistered setting type {}",
+                type_name::<T>()
+            );
+            return Vec::new();
+        };
+        let mut locals = Vec::new();
+        for (id, path, any) in setting_value.all_local_values() {
+            match any.downcast_ref::<T>() {
+                Some(value) => locals.push((id, path, value)),
+                None => log::error!(
+                    "wrong value type for setting {} in a local value",
+                    type_name::<T>()
+                ),
+            }
+        }
+        locals
     }
 
     /// Override the global value for a setting.
     ///
     /// The given value will be overwritten if the user settings file changes.
     pub fn override_global<T: Settings>(&mut self, value: T) {
-        self.setting_values
-            .get_mut(&TypeId::of::<T>())
-            .unwrap_or_else(|| panic!("unregistered setting type {}", type_name::<T>()))
-            .set_global_value(Box::new(value))
+        let Some(setting_value) = self.setting_values.get_mut(&TypeId::of::<T>()) else {
+            log::error!(
+                "cannot override the value of the unregistered setting type {}",
+                type_name::<T>()
+            );
+            return;
+        };
+        setting_value.set_global_value(Box::new(value))
     }
 
     /// Get the user's settings content.
@@ -934,7 +986,6 @@ impl SettingsStore {
     }
 
     /// The settings in `text` before and after the update.
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn values_for_update(
         text: &str,
         update: &mut dyn FnMut(&mut SettingsContent),
@@ -952,8 +1003,10 @@ impl SettingsStore {
         let mut new_content = old_content.clone();
         update(&mut new_content.content);
 
-        let old_value = serde_json::to_value(&old_content).unwrap();
-        let new_value = serde_json::to_value(new_content).unwrap();
+        let old_value = serde_json::to_value(&old_content)
+            .context("serializing the settings before the update")?;
+        let new_value = serde_json::to_value(new_content)
+            .context("serializing the settings after the update")?;
         Ok((old_value, new_value))
     }
 
@@ -1250,21 +1303,31 @@ impl SettingsStore {
 
         generator.subschema_for::<LspSettings>();
 
-        let lsp_settings_definition = generator
-            .definitions()
-            .get("LspSettings")
-            .expect("LspSettings should be defined")
-            .clone();
+        let lsp_settings_definition = if params.lsp_adapter_names.is_empty() {
+            None
+        } else {
+            match generator.definitions().get("LspSettings").cloned() {
+                Some(definition) => Some(definition),
+                None => {
+                    log::error!("the generated schema has no LspSettings definition");
+                    None
+                }
+            }
+        };
 
-        if !params.lsp_adapter_names.is_empty() {
+        if let Some(lsp_settings_definition) = lsp_settings_definition {
             replace_subschema::<LspSettingsMap>(generator, || {
                 let mut lsp_properties = serde_json::Map::new();
 
                 for adapter_name in params.lsp_adapter_names {
-                    let mut base_lsp_settings = lsp_settings_definition
-                        .as_object()
-                        .expect("LspSettings should be an object")
-                        .clone();
+                    let Some(mut base_lsp_settings) = lsp_settings_definition.as_object().cloned()
+                    else {
+                        log::error!(
+                            "the LspSettings definition is not an object, \
+                             skipping adapter {adapter_name}"
+                        );
+                        continue;
+                    };
 
                     if let Some(properties) = base_lsp_settings.get_mut("properties") {
                         if let Some(properties_object) = properties.as_object_mut() {
@@ -1365,7 +1428,6 @@ impl SettingsStore {
             .to_value()
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn recompute_values(
         &mut self,
         changed_local_path: Option<(WorktreeId, &RelPath)>,
@@ -1424,8 +1486,11 @@ impl SettingsStore {
                 continue;
             }
 
+            let Some(deepest) = project_settings_stack.last() else {
+                unreachable!("the merged local settings were just pushed onto the stack")
+            };
             for setting_value in self.setting_values.values_mut() {
-                let value = setting_value.from_settings(&project_settings_stack.last().unwrap());
+                let value = setting_value.from_settings(deepest);
                 setting_value.set_local_value(*root_id, directory_path.clone(), value);
             }
         }
@@ -1503,11 +1568,6 @@ impl SettingsParseResult {
             parse_status: ParseStatus::Unchanged,
             migration_status: MigrationStatus::NotNeeded,
         }
-    }
-
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    pub fn unwrap(self) -> bool {
-        self.result().unwrap()
     }
 
     pub fn expect(self, message: &str) -> bool {
@@ -1608,65 +1668,6 @@ impl Debug for SettingsStore {
             .field("user_settings", &self.user_settings)
             .field("local_settings", &self.local_settings)
             .finish_non_exhaustive()
-    }
-}
-
-impl<T: Settings> AnySettingValue for SettingValue<T> {
-    fn from_settings(&self, s: &SettingsContent) -> Box<dyn Any> {
-        Box::new(T::from_settings(s)) as _
-    }
-
-    fn setting_type_name(&self) -> &'static str {
-        type_name::<T>()
-    }
-
-    fn all_local_values(&self) -> Vec<(WorktreeId, Arc<RelPath>, &dyn Any)> {
-        self.local_values
-            .iter()
-            .map(|(id, path, value)| (*id, path.clone(), value as _))
-            .collect()
-    }
-
-    fn value_for_path(&self, path: Option<SettingsLocation>) -> &dyn Any {
-        if let Some(SettingsLocation { worktree_id, path }) = path {
-            for (settings_root_id, settings_path, value) in self.local_values.iter().rev() {
-                if worktree_id == *settings_root_id && path.starts_with(settings_path) {
-                    return value;
-                }
-            }
-        }
-
-        self.global_value
-            .as_ref()
-            .unwrap_or_else(|| panic!("no default value for setting {}", self.setting_type_name()))
-    }
-
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    fn set_global_value(&mut self, value: Box<dyn Any>) {
-        self.global_value = Some(*value.downcast().unwrap());
-    }
-
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    fn set_local_value(&mut self, root_id: WorktreeId, path: Arc<RelPath>, value: Box<dyn Any>) {
-        let value = *value.downcast().unwrap();
-        match self
-            .local_values
-            .binary_search_by_key(&(root_id, &path), |e| (e.0, &e.1))
-        {
-            Ok(ix) => self.local_values[ix].2 = value,
-            Err(ix) => self.local_values.insert(ix, (root_id, path, value)),
-        }
-    }
-
-    fn clear_local_values(&mut self, root_id: WorktreeId) {
-        self.local_values
-            .retain(|(worktree_id, _, _)| *worktree_id != root_id);
-    }
-
-    fn clear_local_values_at(&mut self, root_id: WorktreeId, path: &RelPath) {
-        self.local_values.retain(|(worktree_id, settings_path, _)| {
-            *worktree_id != root_id || settings_path.as_ref() != path
-        });
     }
 }
 
@@ -2050,17 +2051,16 @@ mod tests {
             ClosePosition::Right
         );
 
-        store
-            .set_user_settings(
-                r#"{
-                    "vim_mode": true,
-                    "tabs": {
-                      "close_position": "left"
-                    }
-                }"#,
-                cx,
-            )
-            .unwrap();
+        let result = store.set_user_settings(
+            r#"{
+                "vim_mode": true,
+                "tabs": {
+                  "close_position": "left"
+                }
+            }"#,
+            cx,
+        );
+        assert!(result.result().is_ok());
 
         assert_eq!(
             store.get::<VimModeSetting>(None),
@@ -2142,9 +2142,8 @@ mod tests {
     #[gpui::test]
     fn test_setting_store_assign_json_before_register(cx: &mut App) {
         let mut store = SettingsStore::new(cx, &test_settings());
-        store
-            .set_user_settings(r#"{ "vim_mode": true }"#, cx)
-            .unwrap();
+        let result = store.set_user_settings(r#"{ "vim_mode": true }"#, cx);
+        assert!(result.result().is_ok());
         store.register_setting::<VimModeSetting>();
 
         assert_eq!(
@@ -2888,17 +2887,16 @@ mod tests {
         store.register_setting::<ItemSettings>();
 
         // Set global settings - these should override defaults but not user settings
-        store
-            .set_global_settings(
-                r#"{
-                    "tabs": {
-                        "close_position": "right",
-                        "git_status": true,
-                    }
-                }"#,
-                cx,
-            )
-            .unwrap();
+        let result = store.set_global_settings(
+            r#"{
+                "tabs": {
+                    "close_position": "right",
+                    "git_status": true,
+                }
+            }"#,
+            cx,
+        );
+        assert!(result.result().is_ok());
 
         // Before user settings, global settings should apply
         assert_eq!(
@@ -2910,16 +2908,15 @@ mod tests {
         );
 
         // Set user settings - these should override both defaults and global
-        store
-            .set_user_settings(
-                r#"{
-                    "tabs": {
-                        "close_position": "left"
-                    }
-                }"#,
-                cx,
-            )
-            .unwrap();
+        let result = store.set_user_settings(
+            r#"{
+                "tabs": {
+                    "close_position": "left"
+                }
+            }"#,
+            cx,
+        );
+        assert!(result.result().is_ok());
 
         // User settings should override global settings
         assert_eq!(
@@ -2936,9 +2933,8 @@ mod tests {
         let mut store = SettingsStore::new(cx, &test_settings());
         store.register_setting::<DefaultLanguageSettings>();
 
-        store
-            .set_user_settings(r#"{"preferred_line_length": 0}"#, cx)
-            .unwrap();
+        let result = store.set_user_settings(r#"{"preferred_line_length": 0}"#, cx);
+        assert!(result.result().is_ok());
         let local = (WorktreeId::from_usize(0), RelPath::empty_arc());
         store
             .set_local_settings(
@@ -2969,7 +2965,7 @@ mod tests {
             store.get_value_from_file(SettingsFile::User, get),
             (SettingsFile::User, Some(&0))
         );
-        store.set_user_settings(r#"{}"#, cx).unwrap();
+        store.set_user_settings(r#"{}"#, cx).result().unwrap();
         assert_eq!(
             store.get_value_from_file(SettingsFile::Project(local.clone()), get),
             (SettingsFile::Default, Some(&default_value))
@@ -3137,9 +3133,8 @@ mod tests {
             &content.project.all_languages.defaults.preferred_line_length
         }
 
-        store
-            .set_user_settings(r#"{"preferred_line_length": 100}"#, cx)
-            .unwrap();
+        let result = store.set_user_settings(r#"{"preferred_line_length": 100}"#, cx);
+        assert!(result.result().is_ok());
 
         store
             .set_local_settings(

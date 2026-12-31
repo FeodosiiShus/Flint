@@ -32,16 +32,25 @@ pub struct Gitea {
 }
 
 impl Gitea {
-    pub fn new(name: impl Into<String>, base_url: Url) -> Self {
-        Self {
+    /// Returns `None` when `base_url` cannot be a base URL, which `Url::join`
+    /// always fails on. Permalinks are built with `join`, so such a provider
+    /// could never build one.
+    pub fn new(name: impl Into<String>, base_url: Url) -> Option<Self> {
+        if base_url.cannot_be_a_base() {
+            return None;
+        }
+        Some(Self {
             name: name.into(),
             base_url,
-        }
+        })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn public_instance() -> Self {
-        Self::new("Gitea", Url::parse("https://gitea.com").unwrap())
+        Self::new(
+            "Gitea",
+            Url::parse("https://gitea.com").expect("constant URL"),
+        )
+        .expect("constant URL, which can be a base URL")
     }
 
     pub fn from_remote_url(remote_url: &str) -> Result<Self> {
@@ -57,10 +66,10 @@ impl Gitea {
             bail!("not a Gitea URL");
         }
 
-        Ok(Self::new(
-            "Gitea Self-Hosted",
-            self_hosted_base_url(remote_url)?,
-        ))
+        Ok(
+            Self::new("Gitea Self-Hosted", self_hosted_base_url(remote_url)?)
+                .expect("self_hosted_base_url builds an https URL, which can be a base URL"),
+        )
     }
 
     async fn fetch_gitea_commit_author(
@@ -145,7 +154,6 @@ impl GitHostingProvider for Gitea {
         })
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_commit_permalink(
         &self,
         remote: &ParsedGitRemote,
@@ -156,10 +164,9 @@ impl GitHostingProvider for Gitea {
 
         self.base_url()
             .join(&format!("{owner}/{repo}/commit/{sha}"))
-            .unwrap()
+            .expect("new() rejects base URLs that cannot be a base")
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_permalink(&self, remote: ParsedGitRemote, params: BuildPermalinkParams) -> Url {
         let ParsedGitRemote { owner, repo } = remote;
         let BuildPermalinkParams {
@@ -171,7 +178,7 @@ impl GitHostingProvider for Gitea {
         let mut permalink = self
             .base_url()
             .join(&format!("{owner}/{repo}/src/commit/{sha}/{path}"))
-            .unwrap();
+            .expect("new() rejects base URLs that cannot be a base");
         permalink.set_fragment(
             selection
                 .map(|selection| self.line_fragment(&selection))

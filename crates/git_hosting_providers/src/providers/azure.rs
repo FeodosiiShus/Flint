@@ -10,10 +10,9 @@ use git::{
     PullRequest, RemoteUrl,
 };
 
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn pull_request_regex() -> &'static Regex {
     static PULL_REQUEST_REGEX: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^Merged PR (\d+):").unwrap());
+        LazyLock::new(|| Regex::new(r"^Merged PR (\d+):").expect("constant regular expression"));
     &PULL_REQUEST_REGEX
 }
 
@@ -101,9 +100,8 @@ impl GitHostingProvider for Azure {
         "Azure DevOps".to_string()
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn base_url(&self) -> Url {
-        Url::parse("https://dev.azure.com").unwrap()
+        Url::parse("https://dev.azure.com").expect("constant URL")
     }
 
     fn supports_avatars(&self) -> bool {
@@ -136,7 +134,7 @@ impl GitHostingProvider for Azure {
         let mut url = self
             .base_url()
             .join(&format!("{owner}/_git/{repo}/commit/{sha}"))
-            .expect("failed to build commit permalink");
+            .expect("constant URL, which cannot be a base URL");
         url.set_query(None);
         url
     }
@@ -152,7 +150,7 @@ impl GitHostingProvider for Azure {
         let mut permalink = self
             .base_url()
             .join(&format!("{owner}/_git/{repo}"))
-            .expect("failed to build permalink");
+            .expect("constant URL, which cannot be a base URL");
 
         let mut query = format!("path=/{path}&version=GC{sha}");
         if let Some(selection) = selection {

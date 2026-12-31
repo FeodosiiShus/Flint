@@ -4,6 +4,7 @@ mod content_into_gpui;
 mod editable_setting_control;
 mod editorconfig_store;
 mod keymap_file;
+mod setting_value;
 mod settings_file;
 mod settings_store;
 mod vscode_import;

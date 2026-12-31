@@ -1603,12 +1603,11 @@ mod server_tests {
     async fn each_folder_with_an_open_file_runs_its_own_eslint_server(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let mut settings_store = SettingsStore::test(cx);
-            settings_store
-                .set_user_settings(
-                    r#"{ "languages": { "TypeScript": { "language_servers": ["eslint"] } } }"#,
-                    cx,
-                )
-                .unwrap();
+            let parse_result = settings_store.set_user_settings(
+                r#"{ "languages": { "TypeScript": { "language_servers": ["eslint"] } } }"#,
+                cx,
+            );
+            assert!(parse_result.result().is_ok());
             cx.set_global(settings_store);
             release_channel::init(Version::new(0, 0, 0), cx);
         });
