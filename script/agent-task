@@ -293,7 +293,7 @@ if [ -n "$found" ] || [ "$(head -n 1 "$review" 2> /dev/null)" = "FAIL" ]; then
     fix "Somebody else reviewed your change. Check each finding against the code. Fix those that are right in one go, everywhere the same mistake occurs, and leave the code as it is where one is wrong. Then run the tests of the change once more and end. Write into ${answers} one line for each finding: what you did, or why it is wrong. The review:
 $(cat "$review" 2> /dev/null || echo "none was written")
 
-What the fast linters and the compiler say, nothing if this is empty. ${AGENT_TASK_TOO_LONG}
+What the fast linters, Clippy and the compiler say, nothing if this is empty. ${AGENT_TASK_TOO_LONG}
 
 ${found}"
 fi
