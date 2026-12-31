@@ -7,7 +7,7 @@ description: Only in a Claude Code cloud session, where CLAUDE_CODE_REMOTE is tr
 
 Only in a Claude Code cloud session (`CLAUDE_CODE_REMOTE` is `true`). Anywhere else, do the task yourself as `ship-change` says. A prompt that starts with `Stage:` is the worker: do the task.
 
-The workflow "Agent task" does the work: one session writes the tests and the code and runs only these tests, a fresh one reviews once, the first one fixes what it found. Then the job opens the pull request, starts "Checks", and if they are red, fixes them by their log, twice at most. Your part is to hand out, to read the diff and to turn on auto-merge.
+The workflow "Agent task" does the work: one session writes the tests and the code and runs only these tests. A fresh one reviews once, while Clippy and our own lints check the code, and the first one fixes what they found. Then the job opens the pull request, starts "Checks", and if they are red, fixes them by their log, twice at most. It starts with the fix as soon as a linter is red and doesn't wait for the tests. Your part is to hand out, to read the diff and to turn on auto-merge.
 
 ## Spend little
 
@@ -50,7 +50,7 @@ gh api -X POST repos/FeodosiiShus/Flint/actions/workflows/agent-message.yml/disp
 
 `=== A message for the session` in the output says that it has arrived. The reviewer gets none: a message sent during the review reaches the fix after it, if there is one. If a run can't be saved, cancel it instead of letting it end: `gh api -X POST repos/FeodosiiShus/Flint/actions/runs/<run id>/cancel`.
 
-The run ends when its last issue does. A small task takes about 20 minutes with its checks. The limits are 25 minutes for writing, 10 for the review and 20 for a fix, so a task has to be small: give one behavior or one part of a feature to a run. What isn't finished when the time of a stage is over goes on to the next stage as it is.
+The run ends when its last issue does. A small task takes about 20 minutes with its checks, and 30 if it changes a crate that most others use, such as `util`, `path` or `language`: all of them are tested then. The limits are 25 minutes for writing, 10 for the review and 20 for a fix, so a task has to be small: give one behavior or one part of a feature to a run. What isn't finished when the time of a stage is over goes on to the next stage as it is.
 
 ## Check
 

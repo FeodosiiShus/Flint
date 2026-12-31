@@ -316,10 +316,10 @@ jobs:
           while [ -z "$result" ]; do
             sleep 15
             result="$(gh run view "$run" --json conclusion,jobs --jq '
-              ([.jobs[] | select(.name | test("^Checks / (Tests|Record)|^Checks result") | not)]) as $quick
-              | if .conclusion != "" then .conclusion
-                elif any($quick[]; .conclusion == "failure") and all($quick[]; .status == "completed") then "failure"
-                else "" end' || true)"
+              if .conclusion != "" then .conclusion
+              elif .jobs | map(select(.name | test("^Checks / (Tests|Record)|^Checks result") | not))
+                | any(.conclusion == "failure") and all(.status == "completed") then "failure"
+              else "" end' || true)"
           done
           if [ "$result" = "failure" ]; then
             gh run cancel "$run" 2> /dev/null || true
