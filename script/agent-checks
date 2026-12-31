@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Formats the code and says what the linters find that take only seconds, or nothing when all is well.
+# For script/agent-task: a red check of CI for a file that is too long would cost a whole round.
+#
+# Usage: script/agent-checks <commit to compare with>
+set -euo pipefail
+
+# Only what changed, and from the standard input: "cargo fmt --all" takes 20 seconds, and with the name
+# of a file rustfmt formats all its modules too. The left out folders are the samples of our lints.
+formatted="$(mktemp)"
+trap 'rm -f "$formatted"' EXIT
+{ git diff --name-only --diff-filter=d "$1" -- '*.rs' && git ls-files --others --exclude-standard -- '*.rs'; } |
+    { grep -vE '^tooling/lints/(ui|test_fixture)/' || true; } |
+    while IFS= read -r file; do
+        if rustfmt --config-path rustfmt.toml < "$file" > "$formatted" && ! cmp --silent "$file" "$formatted"; then
+            cat "$formatted" > "$file"
+        fi
+    done 2>&1
+if ! command -v loq > /dev/null || ! command -v bun > /dev/null; then exit; fi
+found="$(loq check 2>&1)" || echo "$found"
+found="$(bun --no-install tooling/fast-lints/bin/check.js "$1" 2>&1 < /dev/null)" || echo "$found"

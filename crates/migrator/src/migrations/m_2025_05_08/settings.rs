@@ -15,12 +15,12 @@ fn comment_duplicated_agent(
     let mut range = mat.nodes_for_capture_index(pair_ix).next()?.byte_range();
 
     // Include the comma into the commented region
-    let rtext = &contents[range.end..];
+    let rtext = contents.get(range.end..)?;
     if let Some(comma_index) = rtext.find(',') {
         range.end += comma_index + 1;
     }
 
-    let value = contents[range.clone()].to_string();
+    let value = contents.get(range.clone())?.to_string();
     let commented_value = format!("/* Duplicated key auto-commented: {value} */");
     Some((range, commented_value))
 }

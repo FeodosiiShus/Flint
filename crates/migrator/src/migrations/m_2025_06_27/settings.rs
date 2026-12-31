@@ -54,13 +54,13 @@ fn flatten_context_server_command(
             && let Some(key_node) = child.child_by_field_name("key")
             && let Some(string_content) = key_node.child(1)
         {
-            let key = &contents[string_content.byte_range()];
+            let key = contents.get(string_content.byte_range())?;
             if let Some(value_node) = child.child_by_field_name("value") {
                 let value_range = value_node.byte_range();
                 match key {
-                    "path" => path_value = Some(&contents[value_range]),
-                    "args" => args_value = Some(&contents[value_range]),
-                    "env" => env_value = Some(&contents[value_range]),
+                    "path" => path_value = Some(contents.get(value_range)?),
+                    "args" => args_value = Some(contents.get(value_range)?),
+                    "env" => env_value = Some(contents.get(value_range)?),
                     _ => {}
                 }
             }
@@ -71,11 +71,12 @@ fn flatten_context_server_command(
 
     // Get the proper indentation from the command pair
     let command_pair_start = command_pair.start_byte();
-    let line_start = contents[..command_pair_start]
+    let line_start = contents
+        .get(..command_pair_start)?
         .rfind('\n')
         .map(|pos| pos + 1)
         .unwrap_or(0);
-    let indent = &contents[line_start..command_pair_start];
+    let indent = contents.get(line_start..command_pair_start)?;
 
     // Build the replacement string
     let mut replacement = format!("\"command\": {}", path);
@@ -115,7 +116,7 @@ fn reduce_indentation(text: &str, spaces: usize) -> String {
 
         if leading_spaces >= spaces {
             // Reduce indentation
-            result.push_str(&line[spaces..]);
+            result.push_str(line.get(spaces..).unwrap_or(line));
         } else {
             // Keep line as is if it doesn't have enough indentation
             result.push_str(line);

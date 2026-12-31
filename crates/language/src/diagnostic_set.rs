@@ -326,13 +326,26 @@ impl DiagnosticSet {
                     )
                 })
         }));
-        output[start_ix..].sort_unstable_by(|(id_a, group_a), (id_b, group_b)| {
-            group_a.entries[group_a.primary_ix]
-                .range
-                .start
-                .cmp(&group_b.entries[group_b.primary_ix].range.start, buffer)
-                .then_with(|| id_a.cmp(id_b))
-        });
+        if let Some(tail) = output.get_mut(start_ix..) {
+            tail.sort_unstable_by(|(id_a, group_a), (id_b, group_b)| {
+                let a_start = group_a
+                    .entries
+                    .get(group_a.primary_ix)
+                    .map(|e| &e.range.start);
+                let b_start = group_b
+                    .entries
+                    .get(group_b.primary_ix)
+                    .map(|e| &e.range.start);
+                match (a_start, b_start) {
+                    (Some(a_start), Some(b_start)) => {
+                        a_start.cmp(b_start, buffer).then_with(|| id_a.cmp(id_b))
+                    }
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => id_a.cmp(id_b),
+                }
+            });
+        }
     }
 
     /// Returns all of the diagnostics in a particular diagnostic group,
