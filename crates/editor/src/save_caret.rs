@@ -3,70 +3,68 @@
 //! Formatting on save can delete the spaces in front of a caret, and adding the
 //! final newline can move a caret at the end of the file behind that newline.
 //! Remembering where each caret stood before the format, and putting the spaces
-//! and carets back right after it, covers every formatter, `format_on_save`
+//! and carets back right after it, works for any formatter, `format_on_save`
 //! mode and line ending without teaching any of them about carets.
 
-use std::{ops::Range, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 use collections::HashSet;
 use gpui::{App, Context, Entity, Window};
 use language::{
-    Buffer, Point, ToOffset as _, ToPoint as _,
+    Buffer, BufferSnapshot, Point, ToOffset as _, ToPoint as _,
     language_settings::{FormatOnSave, LanguageSettings},
 };
-use multi_buffer::{
-    Anchor as MultiBufferAnchor, MultiBuffer, MultiBufferOffset, MultiBufferSnapshot,
-    ToOffset as _, ToPoint as _,
-};
-use project::{git_store::GitStore, lsp_store::FormatTrigger};
-use text::Selection;
+use multi_buffer::{MultiBuffer, MultiBufferOffset, ToOffset as _, ToPoint as _};
+use project::{ProjectTransaction, git_store::GitStore, lsp_store::FormatTrigger};
+use text::{Selection, TransactionId};
 
-use crate::{Editor, FormatTarget, SelectionEffects, ToOffset as _};
+use crate::{Editor, FormatTarget, SelectionEffects};
 
 /// One caret in the buffer being saved, remembered before the format runs.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct RememberedCaret {
     selection_id: usize,
+    /// The selection's own anchor. A caret that no longer has it was moved by
+    /// the user while the format ran, and is left alone.
+    head: text::Anchor,
     /// The caret before the format, biased to the left so text the format adds
     /// at that spot, such as the final newline, stays behind it.
-    before: MultiBufferAnchor,
-    /// The caret's row in its buffer.
-    row: u32,
-    /// The spaces in front of the caret, as they stood. Empty on a save the
+    before: text::Anchor,
+    /// The line breaks around the caret's line. A format that deletes the line
+    /// deletes one of them.
+    line_break_before: text::Anchor,
+    line_break_after: text::Anchor,
+    /// The spaces in front of a caret that ends its line. Empty on a save the
     /// user asked for, which still removes them.
-    spaces: Arc<str>,
-    /// The line in front of those spaces, trimmed. The spaces are put back
-    /// only when the line still ends with this before the caret's spot, so a
-    /// line the format rewrote, or one the user typed over meanwhile, is left
-    /// alone.
-    prefix: Arc<str>,
-    /// Whether the caret was at the end of the buffer.
+    spaces: String,
+    /// The line in front of those spaces. A line that no longer reads like
+    /// this was rewritten.
+    prefix: String,
     at_buffer_end: bool,
 }
 
+/// Where a caret belongs in the formatted buffer, and what it misses there.
+struct CaretRestore<'a> {
+    selection_id: usize,
+    offset: usize,
+    missing: &'a str,
+}
+
 /// The carets a save may not move or strip.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct SaveCaretProtection {
     buffer: Option<Entity<Buffer>>,
     carets: Vec<RememberedCaret>,
 }
 
 impl SaveCaretProtection {
-    /// The protection for one save: nothing when the save does not format,
-    /// otherwise the carets remembered before the format, keeping their
-    /// spaces only when the save was not asked for.
+    /// Remembers every caret a save that formats could disturb. Only a save the
+    /// user did not ask for (`autosave`) keeps spaces; a caret at the end of the
+    /// file is remembered either way.
     pub(crate) fn for_save(editor: &Editor, format: bool, autosave: bool, cx: &App) -> Self {
-        if format {
-            Self::remember(editor, autosave, cx)
-        } else {
-            Self::default()
+        if !format {
+            return Self::default();
         }
-    }
-
-    /// Remembers every caret in the editor's singleton buffer. `keep_spaces`
-    /// is false for a save the user asked for, which still removes the spaces;
-    /// a caret at the end of the file is remembered either way.
-    pub(crate) fn remember(editor: &Editor, keep_spaces: bool, cx: &App) -> Self {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let Some(buffer_snapshot) = snapshot.as_singleton() else {
             return Self::default();
@@ -74,38 +72,17 @@ impl SaveCaretProtection {
         let Some(buffer) = editor.buffer().read(cx).buffer(buffer_snapshot.remote_id()) else {
             return Self::default();
         };
-
-        let buffer_len = buffer_snapshot.len();
-        let mut carets = Vec::new();
-        for selection in editor.selections.disjoint_anchors() {
-            if selection.start != selection.end {
-                continue;
-            }
-            let Some((text_head, _)) = snapshot.anchor_to_buffer_anchor(selection.head()) else {
-                continue;
-            };
-            let offset = text_head.to_offset(buffer_snapshot);
-            let at_buffer_end = offset == buffer_len;
-            if !keep_spaces && !at_buffer_end {
-                continue;
-            }
-            let before = snapshot.anchor_before(MultiBufferOffset(offset));
-            let row = buffer_snapshot.offset_to_point(offset).row;
-            let spaces = if keep_spaces {
-                trailing_spaces_in_front(buffer_snapshot, offset)
-            } else {
-                Arc::from("")
-            };
-            let prefix = trimmed_prefix(buffer_snapshot, offset, spaces.len());
-            carets.push(RememberedCaret {
-                selection_id: selection.id,
-                before,
-                row,
-                spaces,
-                prefix,
-                at_buffer_end,
-            });
-        }
+        let text = buffer.read(cx).snapshot();
+        let carets = editor
+            .selections
+            .disjoint_anchors()
+            .iter()
+            .filter(|selection| selection.start == selection.end)
+            .filter_map(|selection| {
+                let (head, _) = snapshot.anchor_to_buffer_anchor(selection.head())?;
+                remember_caret(&text, selection.id, head, autosave)
+            })
+            .collect();
 
         Self {
             buffer: Some(buffer),
@@ -113,212 +90,202 @@ impl SaveCaretProtection {
         }
     }
 
-    /// Puts back the spaces a format removed from caret lines, in the same undo
-    /// step as the format, and moves end-of-file carets in front of the final
-    /// newline. A line that is gone, or that the format rewrote beyond trimming
-    /// its trailing spaces, is left as the format left it.
+    /// Puts back the spaces a format removed from caret lines, in the undo step
+    /// of that format, and moves the carets back to where the user left them.
     pub(crate) fn restore(
         &self,
+        format: Option<&ProjectTransaction>,
         editor: &mut Editor,
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) {
-        if self.carets.is_empty() {
-            return;
-        }
-        let Some(buffer) = self.buffer.clone() else {
+        let Some(buffer) = &self.buffer else {
             return;
         };
-
-        self.restore_spaces(editor, &buffer, cx);
-        self.restore_end_carets(editor, window, cx);
-    }
-
-    fn restore_spaces(&self, editor: &Editor, buffer: &Entity<Buffer>, cx: &mut Context<Editor>) {
-        let snapshot = editor.buffer().read(cx).snapshot(cx);
-        let Some(buffer_snapshot) = snapshot.as_singleton() else {
-            return;
-        };
-        let edits = space_edits(&self.carets, &snapshot, buffer_snapshot);
-        if edits.is_empty() {
-            return;
-        }
-        let format_transaction = buffer.read_with(cx, |buffer, _| {
-            buffer.peek_undo_stack().map(|entry| entry.transaction_id())
-        });
-        buffer.update(cx, |buffer, cx| {
-            buffer.start_transaction();
-            buffer.edit(edits, None, cx);
-            if let Some(restored) = buffer.end_transaction(cx)
-                && let Some(format) = format_transaction
-                && restored != format
-            {
-                buffer.merge_transactions(restored, format);
+        let snapshot = buffer.read(cx).snapshot();
+        let restores = self.restores(editor, &snapshot, cx);
+        let mut inserts = BTreeMap::<usize, &str>::new();
+        for restore in &restores {
+            let insert = inserts.entry(restore.offset).or_default();
+            if restore.missing.len() > insert.len() {
+                *insert = restore.missing;
             }
+        }
+        let format = format
+            .and_then(|format| format.0.get(buffer))
+            .map(|transaction| transaction.id);
+        insert_spaces(buffer, &inserts, format, cx);
+        move_carets(editor, &restores, &inserts, window, cx);
+    }
+
+    fn restores(
+        &self,
+        editor: &Editor,
+        snapshot: &BufferSnapshot,
+        cx: &App,
+    ) -> Vec<CaretRestore<'_>> {
+        let multi_buffer_snapshot = editor.buffer().read(cx).snapshot(cx);
+        self.carets
+            .iter()
+            .filter(|caret| {
+                editor
+                    .selections
+                    .disjoint_anchors()
+                    .iter()
+                    .any(|selection| {
+                        selection.id == caret.selection_id
+                            && multi_buffer_snapshot
+                                .anchor_to_buffer_anchor(selection.head())
+                                .is_some_and(|(head, _)| head == caret.head)
+                    })
+            })
+            .filter_map(|caret| restore_of(caret, snapshot))
+            .collect()
+    }
+}
+
+fn line_around(snapshot: &BufferSnapshot, offset: usize) -> (usize, String, String) {
+    let row = snapshot.offset_to_point(offset).row;
+    let start = snapshot.point_to_offset(Point::new(row, 0));
+    let end = snapshot.point_to_offset(Point::new(row, snapshot.line_len(row)));
+    let before = snapshot.text_for_range(start..offset).collect();
+    let after = snapshot.text_for_range(offset..end).collect();
+    (start, before, after)
+}
+
+fn remember_caret(
+    snapshot: &BufferSnapshot,
+    selection_id: usize,
+    head: text::Anchor,
+    keep_spaces: bool,
+) -> Option<RememberedCaret> {
+    if !snapshot.can_resolve(&head) {
+        return None;
+    }
+    let offset = head.to_offset(snapshot);
+    let (line_start, before, after) = line_around(snapshot, offset);
+    let prefix = before.trim_end_matches([' ', '\t']);
+    let spaces = if keep_spaces && after.trim().is_empty() {
+        before.strip_prefix(prefix).unwrap_or_default()
+    } else {
+        ""
+    };
+    let at_buffer_end = offset == snapshot.len();
+    if spaces.is_empty() && !at_buffer_end {
+        return None;
+    }
+    Some(RememberedCaret {
+        selection_id,
+        head,
+        before: snapshot.anchor_before(offset),
+        line_break_before: snapshot.anchor_before(line_start),
+        line_break_after: snapshot.anchor_after(offset + after.len()),
+        spaces: spaces.to_string(),
+        prefix: prefix.to_string(),
+        at_buffer_end,
+    })
+}
+
+/// `None` when the caret's line is gone, or was rewritten and the caret is not
+/// at the end of the file, where the final newline would still move it.
+fn restore_of<'a>(
+    caret: &'a RememberedCaret,
+    snapshot: &BufferSnapshot,
+) -> Option<CaretRestore<'a>> {
+    if !caret.line_break_before.is_valid(snapshot) || !caret.line_break_after.is_valid(snapshot) {
+        return None;
+    }
+    let offset = caret.before.to_offset(snapshot);
+    let (_, before, after) = line_around(snapshot, offset);
+    let kept = before.trim_end_matches([' ', '\t']);
+    let same_line = kept == caret.prefix && after.trim().is_empty();
+    if !same_line && !caret.at_buffer_end {
+        return None;
+    }
+    let missing = if same_line {
+        caret.spaces.get(before.len() - kept.len()..)
+    } else {
+        None
+    };
+    Some(CaretRestore {
+        selection_id: caret.selection_id,
+        offset,
+        missing: missing.unwrap_or_default(),
+    })
+}
+
+fn insert_spaces(
+    buffer: &Entity<Buffer>,
+    inserts: &BTreeMap<usize, &str>,
+    format: Option<TransactionId>,
+    cx: &mut Context<Editor>,
+) {
+    let edits = inserts
+        .iter()
+        .filter(|(_, spaces)| !spaces.is_empty())
+        .map(|(&offset, &spaces)| (offset..offset, spaces))
+        .collect::<Vec<_>>();
+    if edits.is_empty() {
+        return;
+    }
+    buffer.update(cx, |buffer, cx| {
+        // Or the history would group the spaces with what the user just typed.
+        buffer.finalize_last_transaction();
+        buffer.start_transaction();
+        buffer.edit(edits, None, cx);
+        if let Some(restored) = buffer.end_transaction(cx) {
+            match format {
+                Some(format) => buffer.merge_transactions(restored, format),
+                None => {
+                    buffer.finalize_last_transaction();
+                }
+            }
+        }
+    });
+}
+
+fn move_carets(
+    editor: &mut Editor,
+    restores: &[CaretRestore<'_>],
+    inserts: &BTreeMap<usize, &str>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let mut moved = false;
+    let selections = editor
+        .selections
+        .disjoint_anchors()
+        .iter()
+        .map(|selection| {
+            let restore = restores
+                .iter()
+                .find(|restore| restore.selection_id == selection.id);
+            let Some(restore) = restore else {
+                return *selection;
+            };
+            let inserted_above = inserts
+                .range(..restore.offset)
+                .map(|(_, spaces)| spaces.len())
+                .sum::<usize>();
+            let offset = MultiBufferOffset(restore.offset + inserted_above + restore.missing.len());
+            if selection.head().to_offset(&snapshot) == offset {
+                return *selection;
+            }
+            moved = true;
+            let anchor = snapshot.anchor_after(offset);
+            Selection {
+                start: anchor,
+                end: anchor,
+                ..*selection
+            }
+        })
+        .collect::<Vec<_>>();
+    if moved {
+        editor.change_selections(SelectionEffects::no_scroll(), window, cx, |collection| {
+            collection.select_anchors_unexpanded(selections);
         });
     }
-
-    fn restore_end_carets(
-        &self,
-        editor: &mut Editor,
-        window: &mut Window,
-        cx: &mut Context<Editor>,
-    ) {
-        if !self.carets.iter().any(|caret| caret.at_buffer_end) {
-            return;
-        }
-        let snapshot = editor.buffer().read(cx).snapshot(cx);
-        let Some(buffer_snapshot) = snapshot.as_singleton() else {
-            return;
-        };
-        let mut restored_any = false;
-        let selections = editor
-            .selections
-            .disjoint_anchors()
-            .iter()
-            .map(|selection| {
-                let Some(caret) = self
-                    .carets
-                    .iter()
-                    .find(|caret| caret.selection_id == selection.id && caret.at_buffer_end)
-                else {
-                    return *selection;
-                };
-                if selection.start != selection.end {
-                    return *selection;
-                }
-                // A caret at the end of the file is a right-biased anchor that
-                // the format's final newline drags with it. Move it back in
-                // front of that newline, behind the spaces put back. Only move
-                // it when it sits at the start of the last row, past its line,
-                // so a caret the user moved meanwhile is left alone.
-                let head_offset = selection.head().to_offset(&snapshot);
-                let head_point = buffer_snapshot.offset_to_point(head_offset.0);
-                let last_row = buffer_snapshot.max_point().row;
-                if head_point.row != last_row || head_point.column != 0 {
-                    return *selection;
-                }
-                let before_offset = caret.before.to_offset(&snapshot);
-                let restored_offset = before_offset.0 + caret.spaces.len();
-                if restored_offset > buffer_snapshot.len() {
-                    return *selection;
-                }
-                let restored_point = buffer_snapshot.offset_to_point(restored_offset);
-                if restored_point.row != caret.row {
-                    return *selection;
-                }
-                let restored_anchor = snapshot.anchor_after(restored_point);
-                restored_any = true;
-                Selection {
-                    start: restored_anchor,
-                    end: restored_anchor,
-                    ..*selection
-                }
-            })
-            .collect::<Vec<_>>();
-        if restored_any {
-            let restored = selections;
-            editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
-                selections.select_anchors_unexpanded(restored);
-            });
-        }
-    }
-}
-
-fn trimmed_prefix(
-    buffer_snapshot: &language::BufferSnapshot,
-    caret_offset: usize,
-    spaces_len: usize,
-) -> Arc<str> {
-    let Some(prefix_end) = caret_offset.checked_sub(spaces_len) else {
-        return Arc::from("");
-    };
-    let point = buffer_snapshot.offset_to_point(prefix_end);
-    if point.row > buffer_snapshot.max_point().row {
-        return Arc::from("");
-    }
-    let line_start = buffer_snapshot.point_to_offset(Point::new(point.row, 0));
-    if prefix_end < line_start {
-        return Arc::from("");
-    }
-    Arc::from(
-        buffer_snapshot
-            .text_for_range(line_start..prefix_end)
-            .collect::<String>()
-            .as_str(),
-    )
-}
-
-fn trailing_spaces_in_front(
-    buffer_snapshot: &language::BufferSnapshot,
-    caret_offset: usize,
-) -> Arc<str> {
-    let point = buffer_snapshot.offset_to_point(caret_offset);
-    if point.row > buffer_snapshot.max_point().row {
-        return Arc::from("");
-    }
-    let line_start = buffer_snapshot.point_to_offset(Point::new(point.row, 0));
-    if caret_offset < line_start {
-        return Arc::from("");
-    }
-    let prefix = buffer_snapshot
-        .text_for_range(line_start..caret_offset)
-        .collect::<String>();
-    let trailing: String = prefix
-        .chars()
-        .rev()
-        .take_while(|c| *c == ' ' || *c == '\t')
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    Arc::from(trailing.as_str())
-}
-
-/// Inserts at every caret the spaces the format removed in front of it. The
-/// remembered left-biased anchor still resolves to where the caret stood, so
-/// the spaces land there even when the format moved lines around. A caret
-/// whose spaces are still there, because the format kept them, is skipped, as
-/// is a second caret on a line whose spaces were already put back.
-fn space_edits(
-    carets: &[RememberedCaret],
-    snapshot: &MultiBufferSnapshot,
-    buffer_snapshot: &language::BufferSnapshot,
-) -> Vec<(Range<usize>, Arc<str>)> {
-    let mut edits: Vec<(Range<usize>, Arc<str>)> = Vec::new();
-    let mut done_at: Vec<usize> = Vec::new();
-    for caret in carets {
-        if caret.spaces.is_empty() {
-            continue;
-        }
-        let Some((text_anchor, _)) = snapshot.anchor_to_buffer_anchor(caret.before) else {
-            continue;
-        };
-        let insert_at = text_anchor.to_offset(buffer_snapshot);
-        if done_at.contains(&insert_at) {
-            continue;
-        }
-        if insert_at > buffer_snapshot.len() {
-            continue;
-        }
-        let point = buffer_snapshot.offset_to_point(insert_at);
-        let line_start = buffer_snapshot.point_to_offset(Point::new(point.row, 0));
-        if insert_at < line_start {
-            continue;
-        }
-        let before = buffer_snapshot
-            .text_for_range(line_start..insert_at)
-            .collect::<String>();
-        if before.ends_with(caret.spaces.as_ref()) {
-            continue;
-        }
-        if before.trim_end_matches([' ', '\t']) != caret.prefix.as_ref() {
-            continue;
-        }
-        done_at.push(insert_at);
-        edits.push((insert_at..insert_at, caret.spaces.clone()));
-    }
-    edits
 }
 
 /// Decides what to format based on the `format_on_save` settings of the saved buffers.

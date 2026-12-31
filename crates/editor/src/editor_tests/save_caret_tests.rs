@@ -193,7 +193,7 @@ async fn test_idle_save_keeps_the_space_in_front_of_the_caret(cx: &mut TestAppCo
         "the idle save ran through the formatter"
     );
     assert_eq!(load_saved_file(&mut cx).await, "// one two \n");
-    cx.assert_editor_state("// one twoˇ \n");
+    cx.assert_editor_state("// one two ˇ\n");
 
     cx.simulate_input("three");
     cx.assert_editor_state("// one two threeˇ\n");
@@ -230,7 +230,7 @@ async fn test_idle_save_keeps_the_spaces_of_every_caret_line(cx: &mut TestAppCon
     assert_eq!(load_saved_file(&mut cx).await, "first  \nsecond  \nthird\n");
     cx.assert_editor_state("first  ˇ\nsecond  ˇ\nthird\n");
 
-    cx.simulate_input("y");
+    cx.simulate_input("xy");
     cx.assert_editor_state("first  xyˇ\nsecond  xyˇ\nthird\n");
 }
 
@@ -263,7 +263,7 @@ async fn test_idle_save_keeps_caret_spaces_from_a_language_server_formatter(
     }
     idle_autosave_every_15_seconds(&mut cx);
 
-    cx.set_state("ˇnext\n");
+    cx.set_state("ˇ\nnext\n");
     cx.simulate_input("// one two ");
     idle_save(&mut cx);
 
@@ -299,7 +299,7 @@ async fn test_switching_away_keeps_the_space_in_front_of_the_caret(cx: &mut Test
         "switching away ran through the formatter"
     );
     assert_eq!(load_saved_file(&mut cx).await, "// one two \n");
-    cx.assert_editor_state("// one twoˇ \n");
+    cx.assert_editor_state("// one two ˇ\n");
 
     cx.simulate_input("three");
     cx.assert_editor_state("// one two threeˇ\n");
@@ -324,7 +324,7 @@ async fn test_idle_save_keeps_caret_after_cyrillic_and_an_emoji(cx: &mut TestApp
         "the idle save ran through the formatter"
     );
     assert_eq!(load_saved_file(&mut cx).await, "\n// один два 🦀 \n");
-    cx.assert_editor_state("\n// один два 🦀ˇ \n");
+    cx.assert_editor_state("\n// один два 🦀 ˇ\n");
 
     cx.simulate_input("три");
     cx.assert_editor_state("\n// один два 🦀 триˇ\n");
@@ -350,6 +350,7 @@ async fn test_undo_after_idle_save_restores_text_and_caret(cx: &mut TestAppConte
     cx.dispatch_action(Redo);
     cx.run_until_parked();
     assert_eq!(cx.buffer_text(), "\n// one two \n");
+    cx.assert_editor_state("\n// one two ˇ\n");
 }
 
 // An explicit save still removes trailing spaces in front of a caret in the
@@ -431,12 +432,12 @@ async fn test_text_typed_while_formatting_is_not_changed(cx: &mut TestAppContext
     cx.update_editor(|editor, window, cx| {
         editor.handle_input("!", window, cx);
     });
-    // The formatter may already have timed out on the test clock; either way
-    // the typed text must stay as typed.
+    assert_eq!(started.load(Ordering::SeqCst), 1);
     let _ = release_tx.send(());
     cx.run_until_parked();
 
     cx.assert_editor_state("// one two !ˇ\nnext\n");
+    assert_eq!(load_saved_file(&mut cx).await, "// one two !\nnext\n");
 }
 
 // format_on_save limited to modified lines, with no git diff available to
@@ -468,7 +469,7 @@ async fn test_modifications_format_on_save_without_a_diff_keeps_the_caret_line(
 // available at all, which this test context, with its empty repository,
 // does not produce.)
 #[gpui::test]
-async fn test_modifications_if_available_falls_back_and_keeps_the_caret_space(
+async fn test_modifications_if_available_with_an_empty_diff_keeps_the_caret_space(
     cx: &mut TestAppContext,
 ) {
     init_test(cx, |settings| {
@@ -486,4 +487,187 @@ async fn test_modifications_if_available_falls_back_and_keeps_the_caret_space(
     assert_eq!(format_requests.load(Ordering::SeqCst), 0);
     assert_eq!(load_saved_file(&mut cx).await, "// one two \n");
     cx.assert_editor_state("// one two ˇ\n");
+}
+
+/// Answers every formatting request with these edits, given as start line and
+/// column, end line and column, and the new text.
+fn format_with(
+    cx: &mut EditorLspTestContext,
+    edits: &'static [(u32, u32, u32, u32, &'static str)],
+) {
+    cx.set_request_handler::<lsp::request::Formatting, _, _>(move |_, _, _| async move {
+        Ok(Some(
+            edits
+                .iter()
+                .map(|&(start_line, start, end_line, end, text)| {
+                    lsp::TextEdit::new(
+                        lsp::Range::new(
+                            lsp::Position::new(start_line, start),
+                            lsp::Position::new(end_line, end),
+                        ),
+                        text.to_string(),
+                    )
+                })
+                .collect(),
+        ))
+    });
+}
+
+// A formatter that changes something next to the caret's spaces: only what is
+// missing comes back, and nothing comes back once the caret's line is gone.
+#[gpui::test]
+async fn test_idle_save_puts_back_only_what_the_formatter_removed(cx: &mut TestAppContext) {
+    init_test(cx, |settings| {
+        settings.defaults.remove_trailing_whitespace_on_save = Some(false);
+    });
+    let mut cx = EditorLspTestContext::new_rust(formatting_capabilities(), cx).await;
+    idle_autosave_every_15_seconds(&mut cx);
+
+    let cases: [(&'static [(u32, u32, u32, u32, &'static str)], &str, &str); 3] = [
+        // One of two spaces is removed.
+        (
+            &[(0, 10, 0, 11, "")],
+            "// one two  \nnext\n",
+            "// one two  ˇ\nnext\n",
+        ),
+        // A line is added above.
+        (
+            &[(0, 0, 0, 0, "// header\n")],
+            "// header\n// one two  \nnext\n",
+            "// header\n// one two  ˇ\nnext\n",
+        ),
+        // The caret's line is deleted.
+        (&[(0, 0, 1, 0, "")], "next\n", "ˇnext\n"),
+    ];
+    for (edits, saved, state) in cases {
+        format_with(&mut cx, edits);
+        cx.set_state("ˇ\nnext\n");
+        cx.simulate_input("// one two  ");
+        idle_save(&mut cx);
+
+        assert_eq!(load_saved_file(&mut cx).await, saved);
+        cx.assert_editor_state(state);
+    }
+}
+
+// A formatter that adds lines above a caret at the end of the file: the caret
+// still stays in front of the final newline.
+#[gpui::test]
+async fn test_idle_save_keeps_the_end_caret_when_lines_are_added_above(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorLspTestContext::new_rust(formatting_capabilities(), cx).await;
+    format_with(&mut cx, &[(0, 0, 0, 0, "// header\n")]);
+    idle_autosave_every_15_seconds(&mut cx);
+
+    cx.set_state("\nˇ");
+    cx.simulate_input("// one two ");
+    idle_save(&mut cx);
+
+    assert_eq!(load_saved_file(&mut cx).await, "// header\n\n// one two \n");
+    cx.assert_editor_state("// header\n\n// one two ˇ\n");
+}
+
+// The language server fails after the spaces were already trimmed.
+#[gpui::test]
+async fn test_idle_save_keeps_the_caret_space_when_formatting_fails(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorLspTestContext::new_rust(formatting_capabilities(), cx).await;
+    cx.set_request_handler::<lsp::request::Formatting, _, _>(move |_, _, _| async move {
+        Err(anyhow::anyhow!("the formatter broke"))
+    });
+    idle_autosave_every_15_seconds(&mut cx);
+
+    cx.set_state("ˇ\nnext\n");
+    cx.simulate_input("// one two ");
+    idle_save(&mut cx);
+
+    assert_eq!(load_saved_file(&mut cx).await, "// one two \nnext\n");
+    cx.assert_editor_state("// one two ˇ\nnext\n");
+}
+
+// Once the caret has left the line, the next save that formats removes the
+// space.
+#[gpui::test]
+async fn test_idle_save_removes_the_space_after_the_caret_left_the_line(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorLspTestContext::new_rust(formatting_capabilities(), cx).await;
+    let format_requests = count_formatting_requests(&mut cx);
+    idle_autosave_every_15_seconds(&mut cx);
+
+    cx.set_state("ˇ\nnext\n");
+    cx.simulate_input("// one two ");
+    idle_save(&mut cx);
+    assert_eq!(load_saved_file(&mut cx).await, "// one two \nnext\n");
+
+    cx.dispatch_action(MoveDown);
+    cx.simulate_input("!");
+    idle_save(&mut cx);
+
+    assert_eq!(format_requests.load(Ordering::SeqCst), 2);
+    assert!(load_saved_file(&mut cx).await.starts_with("// one two\n"));
+    assert!(cx.buffer_text().starts_with("// one two\n"));
+}
+
+// Several carets typing at once, one of them at the end of the file.
+#[gpui::test]
+async fn test_idle_save_keeps_several_carets_with_one_at_the_end(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorLspTestContext::new_rust(formatting_capabilities(), cx).await;
+    idle_autosave_every_15_seconds(&mut cx);
+
+    cx.set_state("firstˇ\nsecond\nˇ");
+    cx.simulate_input("x ");
+    idle_save(&mut cx);
+
+    assert_eq!(load_saved_file(&mut cx).await, "firstx \nsecond\nx \n");
+    cx.assert_editor_state("firstx ˇ\nsecond\nx ˇ\n");
+
+    cx.simulate_input("y");
+    cx.assert_editor_state("firstx yˇ\nsecond\nx yˇ\n");
+}
+
+// #589 with CRLF line endings.
+#[gpui::test]
+async fn test_idle_save_keeps_the_caret_space_in_a_crlf_file(cx: &mut TestAppContext) {
+    init_test(cx, |settings| {
+        settings.defaults.line_ending =
+            Some(language::language_settings::LineEndingSetting::EnforceCrlf);
+    });
+    let mut cx = EditorLspTestContext::new_rust(formatting_capabilities(), cx).await;
+    idle_autosave_every_15_seconds(&mut cx);
+
+    cx.set_state("ˇ\nnext\n");
+    cx.simulate_input("// one two ");
+    idle_save(&mut cx);
+
+    assert_eq!(load_saved_file(&mut cx).await, "// one two \r\nnext\r\n");
+    cx.assert_editor_state("// one two ˇ\nnext\n");
+}
+
+// format_on_save limited to modified lines, with a line that really is
+// formatted: the caret line keeps its space.
+#[gpui::test]
+async fn test_modifications_format_on_save_keeps_the_caret_space(cx: &mut TestAppContext) {
+    init_test(cx, |settings| {
+        settings.defaults.format_on_save =
+            Some(language::language_settings::FormatOnSave::Modifications);
+    });
+    let mut cx = EditorLspTestContext::new_rust(formatting_capabilities(), cx).await;
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counted = requests.clone();
+    cx.set_request_handler::<lsp::request::RangeFormatting, _, _>(move |_, _, _| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        async move { Ok(None) }
+    });
+    idle_autosave_every_15_seconds(&mut cx);
+
+    cx.set_state("ˇ\nnext\n");
+    cx.set_head_text("\nnext\n");
+    cx.set_index_text("\nnext\n");
+    cx.simulate_input("// one two ");
+    idle_save(&mut cx);
+
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert_eq!(load_saved_file(&mut cx).await, "// one two \nnext\n");
+    cx.assert_editor_state("// one two ˇ\nnext\n");
 }

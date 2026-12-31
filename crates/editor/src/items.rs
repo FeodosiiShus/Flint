@@ -15,7 +15,7 @@ use missing_file::{UnsavedEditsWithoutFile, refuse_removed_file};
 
 use crate::{
     ActiveDebugLine, Anchor, Autoscroll, BufferSerialization, Capability, Editor, EditorEvent,
-    EditorSettings, ExcerptRange, FormatTarget, MultiBuffer, MultiBufferSnapshot, NavigationData,
+    EditorSettings, ExcerptRange, MultiBuffer, MultiBufferSnapshot, NavigationData,
     SelectionEffects, ToOffset as _, ToPoint as _,
     display_map::HighlightKey,
     editor_settings::{BreadcrumbsPlacement, SeedQuerySetting},
@@ -34,14 +34,11 @@ use gpui::{
 };
 use language::{
     Bias, Buffer, BufferRow, CharKind, CharScopeContext, DiskState, HighlightedText, LocalFile,
-    PLAIN_TEXT, Point, SelectionGoal,
-    language_settings::{FormatOnSave, LanguageSettings},
-    proto::serialize_anchor as serialize_text_anchor,
+    PLAIN_TEXT, Point, SelectionGoal, proto::serialize_anchor as serialize_text_anchor,
 };
 use multi_buffer::{BufferOffset, MultiBufferOffset, PathKey};
 use project::{
     File, Project, ProjectItem as _, ProjectPath,
-    git_store::GitStore,
     lsp_store::{FormatTrigger, LanguageServerShowDocumentRequest},
     project_settings::ProjectSettings,
     search::SearchQuery,
@@ -1046,13 +1043,16 @@ impl Item for Editor {
                         editor.perform_format(project.clone(), format_trigger, target, window, cx)
                     })
                 })?;
-                if let Some(format_task) = format_task {
-                    format_task.await?;
-                }
-                // Put spaces and end-of-file carets back before the write.
+                let format = match format_task {
+                    Some(format_task) => format_task.await,
+                    None => Ok(None),
+                };
+                // Also after a failed format, which may have trimmed the spaces already.
                 this.update_in(cx, |editor, window, cx| {
-                    caret_protection.restore(editor, window, cx);
+                    let format = format.as_ref().ok().and_then(Option::as_ref);
+                    caret_protection.restore(format, editor, window, cx);
                 })?;
+                format?;
             }
 
             if options.autosave && options.format {

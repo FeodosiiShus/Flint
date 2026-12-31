@@ -7881,13 +7881,14 @@ impl Editor {
             None => return None,
         };
 
-        Some(self.perform_format(
+        let format = self.perform_format(
             project,
             FormatTrigger::Manual,
             FormatTarget::Buffers(self.buffer.read(cx).all_buffers()),
             window,
             cx,
-        ))
+        );
+        Some(cx.spawn(async move |_, _| format.await.map(drop)))
     }
 
     fn format_selections(
@@ -7912,13 +7913,14 @@ impl Editor {
             .map(|selection| selection.range())
             .collect_vec();
 
-        Some(self.perform_format(
+        let format = self.perform_format(
             project,
             FormatTrigger::Manual,
             FormatTarget::Ranges(ranges),
             window,
             cx,
-        ))
+        );
+        Some(cx.spawn(async move |_, _| format.await.map(drop)))
     }
 
     #[expect(clippy::unwrap_used, reason = "Has to return an error")]
@@ -7929,9 +7931,9 @@ impl Editor {
         target: FormatTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Task<Result<()>> {
+    ) -> Task<Result<Option<ProjectTransaction>>> {
         if self.read_only(cx) {
-            return Task::ready(Ok(()));
+            return Task::ready(Ok(None));
         }
         let buffer = self.buffer.clone();
         let (mut buffers, target) = match target {
@@ -8000,7 +8002,7 @@ impl Editor {
             };
 
             buffer.update(cx, |buffer, cx| {
-                if let Some(transaction) = transaction
+                if let Some(transaction) = &transaction
                     && !buffer.is_singleton()
                 {
                     buffer.push_transaction(&transaction.0, cx);
@@ -8025,7 +8027,7 @@ impl Editor {
                 }
             }
 
-            Ok(())
+            Ok(transaction)
         })
     }
 

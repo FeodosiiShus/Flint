@@ -10,7 +10,7 @@ A tab has no mark for unsaved changes while its file is about to be saved like t
 
 Files aren't formatted while you type. Flint formats the open files you edited when you switch to another app, when you move to the terminal, and after 15 seconds without a key press or click. It leaves files alone that you didn't edit or that another program changed after they were saved. `⌘S` saves and formats right away. If you close a tab before any of that, the file stays as it was last saved.
 
-A save you didn't ask for — on idle or when you switch away — doesn't disturb where you're typing: the spaces in front of a caret stay, and a caret at the end of the file stays behind your text when the final newline is added. `⌘S` still removes those trailing spaces, as before, but the caret at the end of the file stays behind your text there too.
+A save you didn't ask for, on idle or when you switch away, keeps the space you just typed at the end of a line, so your next word doesn't stick to the previous one. `⌘S` removes it. A caret at the end of a file stays behind your text when the final newline is added. The space isn't kept if the formatter rewrites or removes the caret's line, if text is selected, or in views that show several files together. Once the caret has left the line, the space goes with the next save that formats the file: after your next edit, or with `⌘S`.
 
 Untitled, conflicted, deleted and read-only files are left alone.
 
