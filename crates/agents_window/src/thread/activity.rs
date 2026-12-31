@@ -688,6 +688,7 @@ impl AgentThread {
             _quiet_watch: quiet_watch,
         });
         self.turn = Some(turn);
+        self.cut_off_at = None;
         self.last_turn_failed = false;
         self.settle_status(cx);
     }
@@ -783,6 +784,7 @@ impl AgentThread {
         let Some(mut turn) = self.turn.take_if(|turn| turn.unprompted.is_some()) else {
             return;
         };
+        // An answered unprompted turn is not the cut-off one, as in finish_turn.
         self.cut_off_at = None;
         self.flush_streamed_text(cx);
         self.end_thoughts();
@@ -968,6 +970,8 @@ impl AgentThread {
             };
             this.update(cx, |this, cx| {
                 let was_stopped = this.turn.take().is_some_and(|turn| turn.is_stopping());
+                // A silent turn that ran is not the cut-off one before it.
+                this.cut_off_at = None;
                 this.sent_messages.clear();
                 if !was_stopped {
                     match result {

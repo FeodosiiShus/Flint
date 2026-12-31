@@ -14,7 +14,16 @@ use crate::thread_view::{
     code_blocks::{PreparedDiff, render_diff_card},
     format::{KnownCounts, change_name, total_counts_if_known},
 };
-use crate::{inspector::file_icon, thread::ComputedDiff};
+use crate::{
+    inspector::file_icon,
+    thread::{ComputedDiff, DiffLine},
+};
+
+/// Prepared diffs of unfolded card rows, keyed by row and holding the
+/// row's lines Arc itself, so a replaced card never serves the old diff.
+pub(super) type TurnFileDiffs = std::cell::RefCell<
+    std::collections::HashMap<EntryKey, (Arc<[DiffLine]>, std::rc::Rc<PreparedDiff>)>,
+>;
 
 impl Timeline {
     /// The focus handles of the card rows while they are drawn, for tests
@@ -189,18 +198,19 @@ impl Timeline {
         if !is_open {
             return row.into_any_element();
         }
-        // Keyed by the row's content identity too: a turn asked again from
-        // its own last entry replaces the card under the same key, and the
-        // old delivery's diff must not serve the new numbers.
-        let content_id = Arc::as_ptr(&file.lines) as *const () as usize;
+        // Keep the lines Arc itself in the entry and compare by identity:
+        // while both Arcs are alive they cannot alias, so a replaced card
+        // under the same key never serves the old delivery's diff.
         let diff = {
             let mut cache = self.turn_file_diffs.borrow_mut();
             match cache.get(key) {
-                Some((cached_id, cached)) if *cached_id == content_id => cached.clone(),
+                Some((cached_lines, cached)) if Arc::ptr_eq(cached_lines, &file.lines) => {
+                    cached.clone()
+                }
                 _ => {
                     let prepared =
                         PreparedDiff::with_file(file.lines.clone(), file.file.clone(), file.place);
-                    cache.insert(key.clone(), (content_id, prepared.clone()));
+                    cache.insert(key.clone(), (file.lines.clone(), prepared.clone()));
                     prepared
                 }
             }

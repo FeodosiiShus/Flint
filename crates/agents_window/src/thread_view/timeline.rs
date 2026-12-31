@@ -36,7 +36,7 @@ use super::{
     TextMetrics,
     attachments::{sent_images, shown_text},
     child_session_view::{OpenedSubagent, SubagentClocks},
-    code_blocks::{PreparedDiff, copy_button, copyable},
+    code_blocks::{copy_button, copyable},
     composer::keyword_paint::{self, KeywordShimmer},
     file_cards,
     format::format_duration,
@@ -243,7 +243,7 @@ pub(crate) struct Timeline {
     pub(super) subagent_focus: FocusHandle,
     pub(super) turn_file_focus: RefCell<HashMap<EntryKey, (FocusHandle, FocusHandle)>>,
     /// Prepared diffs of unfolded card rows, worked out once per row.
-    pub(super) turn_file_diffs: RefCell<HashMap<EntryKey, (usize, Rc<PreparedDiff>)>>,
+    pub(super) turn_file_diffs: turn_files::TurnFileDiffs,
     pub(super) clocks: SubagentClocks,
     /// The height at the end of the timeline that other views float over; its last row scrolls
     /// clear of it.
@@ -1173,9 +1173,7 @@ impl Timeline {
                     row.as_ref()
                         == Some(&EntryKey::User {
                             text: match key {
-                                EntryKey::TurnFile {
-                                    prompt, ordinal: _, ..
-                                } => prompt.clone(),
+                                EntryKey::TurnFile { prompt, .. } => prompt.clone(),
                                 _ => unreachable!(),
                             },
                             ordinal: match key {
@@ -1184,7 +1182,7 @@ impl Timeline {
                             },
                         })
                 })
-                .and_then(|prompt_row| {
+                .map(|prompt_row| {
                     // The last entry of the turn: the prompt row itself, or
                     // the entry before the next user entry.
                     let next_user = (prompt_row + 1..count).find(|index| {
@@ -1193,7 +1191,7 @@ impl Timeline {
                             Some(ThreadEntry::User { .. })
                         )
                     });
-                    Some(next_user.map_or(count.saturating_sub(1), |next| next - 1))
+                    next_user.map_or(count.saturating_sub(1), |next| next - 1)
                 })
                 .unwrap_or(count.saturating_sub(1));
             if !is_open {

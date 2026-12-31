@@ -5,7 +5,7 @@
 pub use crate::commit::CheckpointFile;
 #[cfg(test)]
 use crate::commit::read_commit_blob;
-use crate::commit::{CommitDiffObjectKind, load_commit_object, read_checkpoint_files};
+use crate::commit::{read_checkpoint_files, read_diff_files};
 use crate::console::{GitConsoleRecorder, GitConsoleSink};
 use crate::remote_progress;
 use crate::stash::GitStash;
@@ -3896,67 +3896,18 @@ impl GitRepository for RealGitRepository {
 
             let (tracked, untracked) = stash_diff::raw_changes(&git, &commit).await?;
             let changes = stash_diff::merge_changes(&tracked, &untracked)?;
-
-            let mut cat_file_process = git
-                .build_command(&["cat-file", "--batch=%(objectsize)"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .context("starting git cat-file process")?;
-
-            let mut files = Vec::<CommitFile>::new();
-            let stdin = cat_file_process
-                .stdin
-                .take()
-                .context("git cat-file process has no stdin")?;
-            let stdout = cat_file_process
-                .stdout
-                .take()
-                .context("git cat-file process has no stdout")?;
-            let mut stdin = BufWriter::with_capacity(512, stdin);
-            let mut stdout = BufReader::new(stdout);
-            let mut info_line = String::new();
-            let mut newline = [b'\0'];
-            for change in changes {
-                let path = change.path;
-                // git-show outputs `/`-delimited paths even on Windows.
-                let Ok(rel_path) = RepoPath::from_unix_bytes(path) else {
-                    continue;
-                };
-
-                let objects = [change.new_object, change.old_object];
-                let mut has_blobs = false;
-                for object in objects.iter().flatten() {
-                    if object.kind == CommitDiffObjectKind::Blob {
-                        stdin.write_all(object.oid.as_bytes()).await?;
-                        stdin.write_all(b"\n").await?;
-                        has_blobs = true;
-                    }
-                }
-                if has_blobs {
-                    stdin.flush().await?;
-                }
-
-                let [new_object, old_object] = objects;
-                let new_object =
-                    load_commit_object(new_object, &mut stdout, &mut info_line, &mut newline)
-                        .await?;
-                let old_object =
-                    load_commit_object(old_object, &mut stdout, &mut info_line, &mut newline)
-                        .await?;
-                let is_binary = new_object.as_ref().is_some_and(|object| object.is_binary)
-                    || old_object.as_ref().is_some_and(|object| object.is_binary);
-                let new_content = new_object.map(|object| object.content);
-                let old_content = old_object.map(|object| object.content);
-
-                files.push(CommitFile {
-                    path: rel_path.clone(),
-                    old_content,
-                    new_content,
-                    is_binary,
+            // One batch reader for a commit diff and a checkpoint diff.
+            // A failure fails this whole diff, as it always has.
+            let files = read_diff_files(&git, changes)
+                .await?
+                .into_iter()
+                .map(|file| CommitFile {
+                    path: file.path,
+                    old_content: file.old_content,
+                    new_content: file.new_content,
+                    is_binary: file.is_binary,
                 })
-            }
+                .collect();
 
             Ok(CommitDiff {
                 files,

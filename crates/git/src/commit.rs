@@ -1,6 +1,7 @@
 use crate::{
     BuildCommitPermalinkParams, GitHostingProviderRegistry, GitRemote, Oid, parse_git_remote_url,
-    repository::GitBinary, status::StatusCode,
+    repository::{GitBinary, RepoPath},
+    status::StatusCode,
 };
 use anyhow::{Context as _, Result};
 use collections::{HashMap, HashSet};
@@ -242,44 +243,71 @@ pub(crate) async fn read_checkpoint_files(
     if changes.is_empty() {
         return Ok(Vec::new());
     }
-    use crate::repository::RepoPath;
+    // One diff, one batch stream, shared with a commit diff. A failure
+    // anywhere (bad path, write, blob, process) fails the whole listing,
+    // and the caller falls back: a card to the reported edits, a commit
+    // diff to an error. There is no per-file recovery to keep in sync.
+    read_diff_files(&git, changes)
+        .await
+        .with_context(|| "reading the files of a checkpoint diff".to_string())
+        .map(|files| {
+            files
+                .into_iter()
+                .map(|file| CheckpointFile {
+                    path: file.path,
+                    renamed_from: file.renamed_from,
+                    old_content: file.old_content,
+                    new_content: file.new_content,
+                    is_binary: file.is_binary,
+                })
+                .collect()
+        })
+}
+
+/// One file read from a raw diff, as it stands at the path after the change.
+/// A checkpoint file and a commit file are both this, with different
+/// callers; reading the blobs is one job, not one per caller.
+#[derive(Debug)]
+pub(crate) struct DiffFile {
+    pub path: RepoPath,
+    pub renamed_from: Option<RepoPath>,
+    pub old_content: Option<Vec<u8>>,
+    pub new_content: Option<Vec<u8>>,
+    pub is_binary: bool,
+}
+
+/// The texts of a raw diff listing, read through one `git cat-file --batch`
+/// process. Any failure — a non-UTF-8 path, a dead process, a bad blob —
+/// fails the whole listing: the batch stream cannot be trusted again
+/// after an error, and neither caller wants a partial list pretending to
+/// be the result. Checkpoint callers fall back to the reported edits.
+pub(crate) async fn read_diff_files(
+    git: &GitBinary,
+    changes: Vec<CommitDiffEntry<'_>>,
+) -> Result<Vec<DiffFile>> {
     use futures::AsyncWriteExt as _;
 
-    let (mut process, mut stdin, mut stdout) = start_cat_file(&git)?;
+    let mut process = git
+        .build_command(&["cat-file", "--batch=%(objectsize)"])
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("starting git cat-file process")?;
+    let mut stdin =
+        futures::io::BufWriter::with_capacity(512, process.stdin.take().context("no stdin")?);
+    let mut stdout = smol::io::BufReader::new(process.stdout.take().context("no stdout")?);
     let mut info_line = String::new();
     let mut newline = [b'\0'];
     let mut files = Vec::with_capacity(changes.len());
     for change in changes {
-        // One bad path or blob must not lose the rest of the card: keep the
-        // file as a note row (unknown text) and go on with the next one.
-        let path = match RepoPath::from_unix_bytes(change.path) {
-            Ok(path) => path,
-            Err(error) => {
-                // A name that is not UTF-8 cannot be a RepoPath; show it
-                // lossily as a note row instead of dropping the file.
-                log::warn!("a checkpoint file has a non-UTF-8 path: {error:#}");
-                let lossy = String::from_utf8_lossy(change.path).into_owned();
-                files.push(note_file(RepoPath::from_lossy_unix(&lossy), None));
-                continue;
-            }
-        };
-        let renamed_from = match change
+        let path = RepoPath::from_unix_bytes(change.path)?;
+        let renamed_from = change
             .old_path
             .filter(|old| *old != change.path)
             .map(RepoPath::from_unix_bytes)
-            .transpose()
-        {
-            Ok(renamed_from) => renamed_from,
-            Err(error) => {
-                log::warn!("a checkpoint rename has a non-UTF-8 old path: {error:#}");
-                let lossy = match change.old_path {
-                    Some(old) => String::from_utf8_lossy(old).into_owned(),
-                    None => String::new(),
-                };
-                files.push(note_file(path, Some(RepoPath::from_lossy_unix(&lossy))));
-                continue;
-            }
-        };
+            .transpose()?;
         let mut has_blobs = false;
         for object in [change.new_object, change.old_object].into_iter().flatten() {
             if object.kind == CommitDiffObjectKind::Blob {
@@ -291,116 +319,21 @@ pub(crate) async fn read_checkpoint_files(
         if has_blobs {
             stdin.flush().await?;
         }
-        let new =
-            load_commit_object(change.new_object, &mut stdout, &mut info_line, &mut newline).await;
-        let old =
-            load_commit_object(change.old_object, &mut stdout, &mut info_line, &mut newline).await;
-        let (new, old) = match (new, old) {
-            (Ok(new), Ok(old)) => (new, old),
-            (Err(error), _) | (_, Err(error)) => {
-                log::warn!(
-                    "a checkpoint blob of {} could not be read: {error:#}",
-                    path.as_unix_str()
-                );
-                files.push(note_file(path.clone(), renamed_from.clone()));
-                // The failed blob may still be queued in the batch stream:
-                // restart it so the next file does not read shifted bytes.
-                drop(stdin);
-                drop(stdout);
-                let _ = process.kill();
-                drop(process);
-                let restarted = start_cat_file(&git);
-                match restarted {
-                    Ok((next_process, next_stdin, next_stdout)) => {
-                        process = next_process;
-                        stdin = next_stdin;
-                        stdout = next_stdout;
-                    }
-                    Err(restart_error) => {
-                        log::warn!("restarting git cat-file failed: {restart_error:#}");
-                        return Err(restart_error);
-                    }
-                }
-                continue;
-            }
-        };
-        let is_binary =
-            old.as_ref().is_some_and(|o| o.is_binary) || new.as_ref().is_some_and(|o| o.is_binary);
-        files.push(CheckpointFile {
+        let new = load_commit_object(change.new_object, &mut stdout, &mut info_line, &mut newline)
+            .await?;
+        let old = load_commit_object(change.old_object, &mut stdout, &mut info_line, &mut newline)
+            .await?;
+        let is_binary = new.as_ref().is_some_and(|object| object.is_binary)
+            || old.as_ref().is_some_and(|object| object.is_binary);
+        files.push(DiffFile {
             path,
             renamed_from,
-            old_content: old.map(|o| o.content),
-            new_content: new.map(|o| o.content),
+            old_content: old.map(|object| object.content),
+            new_content: new.map(|object| object.content),
             is_binary,
         });
     }
     Ok(files)
-}
-
-impl crate::repository::RepoPath {
-    /// A display path for a name that is not UTF-8: lossy, never failing.
-    pub fn from_lossy_unix(text: &str) -> Self {
-        match Self::new(text) {
-            Ok(path) => path,
-            Err(_) => {
-                let cleaned: String = text
-                    .chars()
-                    .filter(|ch| *ch != '/' && *ch != '\0')
-                    .collect();
-                let cleaned = cleaned.trim();
-                if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
-                    Self::new("unnamed").expect("a static fallback path")
-                } else {
-                    Self::new(cleaned)
-                        .unwrap_or_else(|_| Self::new("unnamed").expect("a static fallback path"))
-                }
-            }
-        }
-    }
-}
-
-fn note_file(
-    path: crate::repository::RepoPath,
-    renamed_from: Option<crate::repository::RepoPath>,
-) -> CheckpointFile {
-    CheckpointFile {
-        path,
-        renamed_from,
-        old_content: None,
-        new_content: None,
-        is_binary: true,
-    }
-}
-
-#[cfg(target_os = "macos")]
-type CatFileStdin = smol::Async<std::fs::File>;
-#[cfg(not(target_os = "macos"))]
-type CatFileStdin = smol::process::ChildStdin;
-#[cfg(target_os = "macos")]
-type CatFileStdout = smol::Async<std::fs::File>;
-#[cfg(not(target_os = "macos"))]
-type CatFileStdout = smol::process::ChildStdout;
-
-fn start_cat_file(
-    git: &GitBinary,
-) -> Result<(
-    crate::repository::GitChild,
-    futures::io::BufWriter<CatFileStdin>,
-    smol::io::BufReader<CatFileStdout>,
-)> {
-    use futures::io::BufWriter;
-    use smol::io::BufReader;
-
-    let mut process = git
-        .build_command(&["cat-file", "--batch=%(objectsize)"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("starting git cat-file process")?;
-    let stdin = BufWriter::with_capacity(512, process.stdin.take().context("no stdin")?);
-    let stdout = BufReader::new(process.stdout.take().context("no stdout")?);
-    Ok((process, stdin, stdout))
 }
 
 /// Parses the output of `git diff --raw --no-abbrev -z [--find-renames]`.

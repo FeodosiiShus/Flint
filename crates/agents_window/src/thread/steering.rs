@@ -155,6 +155,8 @@ impl AgentThread {
             .reported_message
             .take()
             .map(|(entry, id)| (moved(entry), id));
+        self.cut_off_at = self.cut_off_at.take().map(moved);
+        self.unread_message = self.unread_message.take().map(moved);
         self.entries.move_to_end(index);
     }
 

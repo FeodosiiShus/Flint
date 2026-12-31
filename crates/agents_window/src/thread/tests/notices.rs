@@ -35,3 +35,6 @@ async fn a_turn_that_hits_the_limit_says_so_in_plain_words(cx: &mut TestAppConte
         );
     });
 }
+
+#[path = "stopped_turn_tests.rs"]
+mod stopped_turn_tests;

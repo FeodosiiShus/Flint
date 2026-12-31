@@ -150,24 +150,28 @@ fn thread_of(test: &mut AgentsTest) -> gpui::Entity<crate::thread::AgentThread> 
     })
 }
 
-fn send_turn(test: &mut AgentsTest, message: &str) {
+async fn send_turn(test: &mut AgentsTest, message: &str) {
     let thread = thread_of(test);
     test.cx.update(|_, cx| {
         thread.update(cx, |thread, cx| thread.send(message.to_string(), cx));
     });
     test.cx.run_until_parked();
-    // The prompt waits at most briefly for the opening checkpoint.
     test.cx.executor().advance_clock(Duration::from_secs(3));
-    test.cx.run_until_parked();
-    // Let the background checkpoint (a real git subprocess) settle before
-    // the test writes files, so the opening snapshot is the pre-turn state.
     for _ in 0..200 {
-        let ready = thread.read_with(&test.cx, |thread, _| thread.turn_files_checkpoint_ready());
-        if ready {
+        test.cx.run_until_parked();
+        if test
+            .launcher
+            .agent()
+            .received
+            .lock()
+            .iter()
+            .any(|m| m["method"] == "session/prompt" && m["params"]["prompt"][0]["text"] == message)
+        {
             break;
         }
-        test.cx.run_until_parked();
+        test.cx.executor().timer(Duration::from_millis(10)).await;
     }
+    test.cx.run_until_parked();
 }
 
 fn last_prompt(test: &mut AgentsTest) -> serde_json::Value {
@@ -340,7 +344,7 @@ async fn a_finished_turn_lists_only_the_files_it_changed_below_the_answer(cx: &m
     )
     .await;
 
-    send_turn(&mut test, "change two files");
+    send_turn(&mut test, "change two files").await;
     let edited = directory.join("packages/web/index.ts");
     // One file through the edit tool the agent reports, one only on disk, as a shell command
     // would leave it.
@@ -451,7 +455,7 @@ async fn a_turn_with_several_edits_and_kinds_of_change_lists_combined_rows(
     // opening checkpoint of the turn sees the same files the strip counts.
     wait_for_strip_files(&mut test, &[&already]).await;
 
-    send_turn(&mut test, "several edits");
+    send_turn(&mut test, "several edits").await;
     // Several edits of one file, and back to its old text in between.
     std::fs::write(&multi, "промежуточная 🎉\n").expect("the file is written");
     edit_tool(
@@ -577,7 +581,7 @@ async fn a_turn_with_several_edits_and_kinds_of_change_lists_combined_rows(
 async fn a_stopped_turn_lists_what_it_changed_until_then(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let (mut test, directory) = open_session(&fixture.app, cx).await;
-    send_turn(&mut test, "change one file and stop");
+    send_turn(&mut test, "change one file and stop").await;
     let edited = directory.join("stopped.txt");
     std::fs::write(&edited, "changed before the stop\n").expect("the file is written");
     shell_tool(&mut test, "run-1", "printf x > stopped.txt");
@@ -606,7 +610,7 @@ async fn a_stopped_turn_lists_what_it_changed_until_then(cx: &mut TestAppContext
 async fn a_failed_turn_lists_what_it_changed_until_then(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let (mut test, directory) = open_session(&fixture.app, cx).await;
-    send_turn(&mut test, "change one file and fail");
+    send_turn(&mut test, "change one file and fail").await;
     let edited = directory.join("failed.txt");
     std::fs::write(&edited, "changed before the failure\n").expect("the file is written");
     shell_tool(&mut test, "run-1", "printf x > failed.txt");
@@ -628,7 +632,7 @@ async fn a_failed_turn_lists_what_it_changed_until_then(cx: &mut TestAppContext)
 async fn a_turn_without_changes_has_no_card(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let (mut test, _directory) = open_session(&fixture.app, cx).await;
-    send_turn(&mut test, "just answer");
+    send_turn(&mut test, "just answer").await;
     answer(&mut test, "Nothing changed.");
     finish_turn(&mut test).await;
     // Git work for the end of the turn has to be able to finish; waiting for the card would
@@ -660,7 +664,7 @@ async fn a_turn_without_changes_has_no_card(cx: &mut TestAppContext) {
 async fn a_row_unfolds_and_opens_its_file_with_the_keyboard(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let (mut test, directory) = open_session(&fixture.app, cx).await;
-    send_turn(&mut test, "change one file");
+    send_turn(&mut test, "change one file").await;
     let edited = directory.join("keyboard.txt");
     std::fs::write(&edited, "line one\nline two 🎉\n").expect("the file is written");
     shell_tool(&mut test, "run-1", "printf x > keyboard.txt");
@@ -773,7 +777,7 @@ async fn a_row_unfolds_and_opens_its_file_with_the_keyboard(cx: &mut TestAppCont
 async fn a_click_on_the_name_opens_the_file_without_unfolding_the_row(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let (mut test, directory) = open_session(&fixture.app, cx).await;
-    send_turn(&mut test, "change one file");
+    send_turn(&mut test, "change one file").await;
     let edited = directory.join("clicked.txt");
     std::fs::write(&edited, "line one\nline two 🎉\n").expect("the file is written");
     shell_tool(&mut test, "run-1", "printf x > clicked.txt");
@@ -800,18 +804,44 @@ async fn a_click_on_the_name_opens_the_file_without_unfolding_the_row(cx: &mut T
 async fn a_turn_the_agent_dies_over_still_shows_its_card(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let (mut test, directory) = open_session(&fixture.app, cx).await;
-    send_turn(&mut test, "change one file and die");
+    send_turn(&mut test, "change one file and die").await;
     let edited = directory.join("died.txt");
     std::fs::write(&edited, "changed before the agent died\n").expect("the file is written");
     shell_tool(&mut test, "run-1", "printf x > died.txt");
     answer(&mut test, "Working on it.");
+    // No prompt response ever arrives: the card can only come from the
+    // closing checkpoint `close()` takes when the agent dies, not from
+    // `finish_turn`.
     test.launcher.agent().exit();
     test.cx.run_until_parked();
     wait_for_card(&mut test).await;
+    assert_eq!(
+        card_row_bounds(&mut test).len(),
+        1,
+        "only the shell-changed file is listed"
+    );
     let joined = texts_in_card(&mut test).join(" ");
     assert!(
         joined.contains("died.txt"),
         "the file changed until the agent died: {joined}"
+    );
+    assert!(joined.contains("+1"), "its one added line: {joined}");
+    // The row's old side is the pre-turn state (the file did not exist):
+    // unfolding shows only the added line, so the opening checkpoint
+    // behind the card predates the edit.
+    click_card_row(&mut test, 0);
+    let unfolded = texts_in_card(&mut test).join(" ");
+    assert!(
+        unfolded.contains("changed before the agent died"),
+        "the added line unfolds: {unfolded}"
+    );
+    assert!(
+        !unfolded.contains("-changed before"),
+        "no removed line from a stale opening snapshot: {unfolded}"
+    );
+    assert!(
+        joined.contains("1 changed file"),
+        "one file in the card: {joined}"
     );
 }
 
@@ -823,7 +853,7 @@ async fn a_turn_the_agent_dies_over_after_streaming_keeps_the_prompt_unanswered(
     let (mut test, _directory) = open_session(&fixture.app, cx).await;
     answer(&mut test, "Opening answer.");
     finish_turn(&mut test).await;
-    send_turn(&mut test, "answer and die 🎉");
+    send_turn(&mut test, "answer and die 🎉").await;
     test.cx.executor().advance_clock(Duration::from_secs(3));
     test.cx.run_until_parked();
     answer(&mut test, "Working on it 🎉");
@@ -854,38 +884,6 @@ async fn a_turn_the_agent_dies_over_after_streaming_keeps_the_prompt_unanswered(
 }
 
 #[gpui::test]
-async fn a_stopped_turn_without_an_answer_is_recorded_as_ended(cx: &mut TestAppContext) {
-    let fixture = Fixture::new();
-    let (mut test, _directory) = open_session(&fixture.app, cx).await;
-    send_turn(&mut test, "stop before answering");
-    test.cx.executor().advance_clock(Duration::from_secs(3));
-    test.cx.run_until_parked();
-    let thread = thread_of(&mut test);
-    test.cx.update(|_, cx| {
-        thread.update(cx, |thread, cx| thread.cancel(cx));
-    });
-    test.cx.run_until_parked();
-    let prompt = last_prompt(&mut test);
-    test.launcher
-        .agent()
-        .respond(&prompt, json!({"stopReason": "cancelled"}));
-    test.cx.run_until_parked();
-    test.cx.executor().timer(Duration::from_millis(10)).await;
-    test.cx.run_until_parked();
-    let (has, unanswered) = thread_of(&mut test).read_with(&test.cx, |thread, _| {
-        (thread.has_answers(), thread.unanswered_messages().len())
-    });
-    // A stopped turn that produced no answer entry leaves only its notice;
-    // note_turn_ended records it, so it is not resent on reopen. has_answers
-    // follows last_answer (answered ends incl. this notice-only end).
-    assert_eq!(
-        unanswered, 0,
-        "a stopped prompt with no answer entry is ended, not unanswered"
-    );
-    let _ = has;
-}
-
-#[gpui::test]
 async fn outside_a_git_repository_the_card_lists_the_reported_edits(cx: &mut TestAppContext) {
     // A plain folder with no .git anywhere above the session folder.
     let directory = tempfile::tempdir().expect("a plain folder");
@@ -894,7 +892,21 @@ async fn outside_a_git_repository_the_card_lists_the_reported_edits(cx: &mut Tes
     std::fs::create_dir_all(&plain).expect("the folder is made");
     std::fs::write(plain.join("seed.txt"), "seed\n").expect("the file is written");
     let (mut test, session_dir) = open_session(&plain, cx).await;
-    send_turn(&mut test, "edit one file");
+    // The session really is outside a repository: its folder is the plain
+    // folder, and no `.git` lies on the way up from it.
+    assert_eq!(
+        thread_of(&mut test).read_with(&test.cx, |thread, _| thread
+            .working_directory()
+            .to_path_buf()),
+        session_dir,
+        "the session works in the plain folder"
+    );
+    assert!(
+        !plain.ancestors().any(|dir| dir.join(".git").exists()),
+        "{} is outside every repository",
+        plain.display()
+    );
+    send_turn(&mut test, "edit one file").await;
     let edited = session_dir.join("reported.txt");
     std::fs::write(&edited, "line one\nline two 🎉\n").expect("the file is written");
     edit_tool(
@@ -904,13 +916,27 @@ async fn outside_a_git_repository_the_card_lists_the_reported_edits(cx: &mut Tes
         "line one\n",
         "line one\nline two 🎉\n",
     );
+    // A shell-changed file with no reported edit must NOT be listed: there
+    // is no checkpoint outside a repository, so only reported edits count.
+    let shelled = session_dir.join("shelled-only.txt");
+    std::fs::write(&shelled, "not reported\n").expect("the file is written");
+    shell_tool(&mut test, "run-1", "printf x > shelled-only.txt");
     answer(&mut test, "Done.");
     finish_turn(&mut test).await;
     wait_for_card(&mut test).await;
+    assert_eq!(
+        card_row_bounds(&mut test).len(),
+        1,
+        "only the reported edit is listed outside a repository"
+    );
     let joined = texts_in_card(&mut test).join(" ");
     assert!(
         joined.contains("reported.txt"),
         "the reported edit is listed outside a repository: {joined}"
+    );
+    assert!(
+        !joined.contains("shelled-only.txt"),
+        "an unreported shell edit has no checkpoint to find it outside a repository: {joined}"
     );
 }
 
@@ -918,7 +944,7 @@ async fn outside_a_git_repository_the_card_lists_the_reported_edits(cx: &mut Tes
 async fn edits_and_commits_after_the_card_do_not_change_it(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let (mut test, directory) = open_session(&fixture.app, cx).await;
-    send_turn(&mut test, "change one file");
+    send_turn(&mut test, "change one file").await;
     let edited = directory.join("frozen.txt");
     std::fs::write(&edited, "one\n").expect("the file is written");
     shell_tool(&mut test, "run-1", "printf x > frozen.txt");
@@ -938,31 +964,36 @@ async fn edits_and_commits_after_the_card_do_not_change_it(cx: &mut TestAppConte
         "later edits and commits do not change the card"
     );
     // A later turn that changes nothing must not overwrite it either.
-    send_turn(&mut test, "just answer again");
+    send_turn(&mut test, "just answer again").await;
     answer(&mut test, "Again.");
     finish_turn(&mut test).await;
-    for _ in 0..100 {
+    for _ in 0..200 {
         test.cx.run_until_parked();
-        if test.bounds(CARD).is_some() {
+        let over = thread_of(&mut test).read_with(&test.cx, |thread, _| {
+            matches!(thread.status, crate::thread::ThreadStatus::Idle)
+        });
+        if over {
             break;
         }
         test.cx.executor().timer(Duration::from_millis(10)).await;
     }
     test.draw();
-    if test.bounds(CARD).is_some() {
-        let later = texts_in_card(&mut test).join(" ");
-        assert!(
-            later.contains("frozen.txt"),
-            "the first card survives a later turn: {later}"
-        );
-    }
+    assert!(
+        test.bounds(CARD).is_some(),
+        "the first card is still there after a later turn"
+    );
+    let later = texts_in_card(&mut test).join(" ");
+    assert_eq!(
+        later, before,
+        "a later turn does not overwrite or remove the first card"
+    );
 }
 
 #[gpui::test]
 async fn reopening_the_session_shows_no_card(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let (mut test, directory) = open_session(&fixture.app, cx).await;
-    send_turn(&mut test, "change one file 🎉");
+    send_turn(&mut test, "change one file 🎉").await;
     let edited = directory.join("reopened.txt");
     std::fs::write(&edited, "one\n").expect("the file is written");
     shell_tool(&mut test, "run-1", "printf x > reopened.txt");
@@ -974,29 +1005,53 @@ async fn reopening_the_session_shows_no_card(cx: &mut TestAppContext) {
         "the card shows in the live session"
     );
     // Cards are not kept when the session is opened again: they live only
-    // in the in-memory transcript, never in the stored tail replayed on
-    // reopen. Simulate the reopened view: the thread shows its stored
-    // tail, whose turn_files are empty by construction.
+    // in the in-memory transcript, never in the stored tail. The stored
+    // tail is what a reopen shows first (`show_until_loaded`), through
+    // `shown_entries` and `turn_files`, which answers empty while a
+    // stored tail is shown. Drive that reopen path on this same thread:
+    // take its tail as it would be stored, show it as a reopen does, and
+    // assert the transcript is there but no card is.
     let thread = thread_of(&mut test);
-    let has_card = thread.read_with(&test.cx, |thread, _| {
-        thread.shown_entries().iter().any(|_| true) && {
-            let ends: Vec<usize> = (0..thread.shown_entries().len())
-                .filter(|i| !thread.turn_files(*i).is_empty())
-                .collect();
-            !ends.is_empty()
-        }
+    let tail = thread.read_with(&test.cx, |thread, _| {
+        thread
+            .tail_to_store()
+            .expect("the finished conversation can be stored")
     });
-    assert!(has_card, "the live session has a card in its transcript");
-    // A fresh window on the same folder (a reopened session) starts from
-    // stored entries only, which carry no card.
-    let mut fresh = AgentsTest::open(&fixture.app, cx).await;
-    fresh.draw();
     assert!(
-        fresh.bounds(CARD).is_none(),
-        "no card in a freshly opened session"
+        tail.messages().any(|text| text.contains("change one file")),
+        "the stored tail carries the prompt"
     );
     assert!(
-        card_rows(&mut fresh).is_empty(),
-        "no card rows in a freshly opened session"
+        tail.messages().any(|text| text.contains("Done")),
+        "the stored tail carries the answer"
+    );
+    test.cx.update(|_, cx| {
+        thread.update(cx, |thread, cx| thread.show_until_loaded(tail, cx));
+    });
+    test.cx.run_until_parked();
+    test.draw();
+    let shown = thread.read_with(&test.cx, |thread, _| {
+        thread
+            .shown_entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                crate::thread::ThreadEntry::User { text } => Some(text.to_string()),
+                crate::thread::ThreadEntry::Assistant { text, .. } => Some(text.to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        shown.iter().any(|text| text.contains("change one file"))
+            && shown.iter().any(|text| text.contains("Done")),
+        "the reopened transcript is shown: {shown:?}"
+    );
+    assert!(
+        test.bounds(CARD).is_none(),
+        "no card is drawn for a reopened session"
+    );
+    assert!(
+        card_rows(&mut test).is_empty(),
+        "no card rows for a reopened session"
     );
 }

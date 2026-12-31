@@ -2626,13 +2626,6 @@ impl AgentThread {
     }
 
     /// The files of the turn that ends at `end`, once worked out.
-    #[cfg(test)]
-    pub(crate) fn turn_files_checkpoint_ready(&self) -> bool {
-        self.turn_files_pending_task
-            .as_ref()
-            .is_none_or(|task| task.is_ready())
-    }
-
     pub(crate) fn turn_files(&self, end: usize) -> &[ComputedDiff] {
         if self.stored_tail.is_some() {
             return &[];

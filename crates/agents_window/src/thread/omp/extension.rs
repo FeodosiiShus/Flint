@@ -215,6 +215,8 @@ impl AgentThread {
             .await;
             this.update(cx, |this, cx| {
                 let was_stopped = this.turn.take().is_some_and(|turn| turn.is_stopping());
+                // A silent turn that ran is not the cut-off one before it.
+                this.cut_off_at = None;
                 this.sent_messages.clear();
                 let answer = if was_stopped {
                     answer.map_err(|_| anyhow!("stopped"))

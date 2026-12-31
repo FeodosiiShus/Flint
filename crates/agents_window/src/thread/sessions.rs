@@ -491,6 +491,7 @@ impl AgentThread {
         // reload takes its transcript away; it waits with the session below.
         let prompt_entry = self.sent_messages.first().and_then(|sent| sent.entry);
         self.sent_messages.clear();
+        self.cut_off_at = None;
         self.flush_streamed_text(cx);
         self.note_turn_ended(prompt_entry);
         self.finish_turn_files(prompt_entry, cx);
