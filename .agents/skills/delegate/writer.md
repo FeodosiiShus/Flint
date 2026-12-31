@@ -34,7 +34,7 @@ The goal is that the task is solved for the user. Tests only show it.
 
 - The smallest change that solves the task at its cause, in the crate and the file that own the behavior. No fallback, option or check for a case that can't happen.
 - It reads like the code around it: the same names, the same helpers, the same way to show an error. Search for a helper before you write one.
-- State that only changes together is one struct with methods, not loose fields. Nothing has a parameter, field or flag that only ever has one value.
+- State that only changes together is one struct with methods, not loose fields. What belongs to an entry of a list is in the entry or behind its id, never an index beside the list that each insert and removal has to correct. Nothing has a parameter, field or flag that only ever has one value.
 - One function does one thing, and its name says what. Return early instead of nesting. Give a topic of its own a file of its own.
 - A test does what a user does and asserts what the user sees, and it fails without the change. A few that cover the behavior are better than many. It has to run on Linux: no `cfg(target_os = "macos")` on the test or on what it uses.
 - If a check rejects your code, change the code. Never remove or weaken a rule, a limit, a test or a check, and never write the same thing in a way that the check doesn't see.
