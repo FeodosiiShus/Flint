@@ -25,7 +25,7 @@ If a test still fails after three runs, stop changing things at random: read the
 
 The goal is that the task is solved for the user. Tests only show it.
 
-- All tests pass on main. A red one means that your code is wrong, also if it broke in an earlier stage, or that the task asks for something else than before. Only in the second case change what a test expects, and say so in `summary.md`. In any other case leave old tests as they are.
+- All tests pass on main. A red one means that your code is wrong, also if it broke in an earlier stage, or that the task asks for something else than before. Only in the second case change what a test expects, and say so in `summary.md`. If the list of red tests names the code that one passed with, read that diff first, and take back what broke it before you add anything. In any other case leave old tests as they are.
 - Never write code that knows of a test: no special case for its values, no question whether a test runs, no function that only a test calls.
 - Never make a check quiet instead of right: no `.ok()`, `unwrap_or_default()` or empty branch for an error the user should hear of, no longer wait, no `#[ignore]`, no weaker assertion.
 - If a part of the task can't be done, do the rest and write into `summary.md` what is missing and why. Never pretend.
