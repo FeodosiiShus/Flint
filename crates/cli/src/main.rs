@@ -871,7 +871,7 @@ fn run() -> Result<()> {
                 Ok(())
             }
         })
-        .unwrap();
+        .context("cannot start the thread that waits for Flint")?;
 
     let stdin_pipe_handle: Option<JoinHandle<anyhow::Result<()>>> =
         stdin_tmp_file.map(|mut tmp_file| {

@@ -10,9 +10,11 @@ fn main() {
         Ok(bundled) if bundled == "true" || bundled == "false" => {
             println!("cargo:rustc-env=ZED_BUNDLE={bundled}");
         }
-        Ok(other) => panic!("ZED_BUNDLE must be \"true\" or \"false\", not {other:?}"),
+        Ok(other) => {
+            println!("cargo::error=ZED_BUNDLE must be \"true\" or \"false\", not {other:?}");
+        }
         Err(std::env::VarError::NotPresent) => {}
-        Err(error) => panic!("ZED_BUNDLE is not valid text: {error}"),
+        Err(error) => println!("cargo::error=ZED_BUNDLE is not valid text: {error}"),
     }
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
