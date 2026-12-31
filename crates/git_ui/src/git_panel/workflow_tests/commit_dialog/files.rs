@@ -439,6 +439,10 @@ async fn the_commit_dialog_offers_to_create_a_repository_without_one(cx: &mut Te
         harness.cx.debug_bounds(COMMIT_BUTTON).is_some(),
         "the commit button returns once a repository exists"
     );
+    harness.cx.simulate_input("Первый 💬");
+    harness.cx.update(|window, _| window.refresh());
+    harness.cx.run_until_parked();
+    assert_eq!(harness.message(), "Первый 💬");
 }
 
 #[gpui::test]

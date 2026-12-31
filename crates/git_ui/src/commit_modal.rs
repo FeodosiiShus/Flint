@@ -363,6 +363,13 @@ impl CommitModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The dialog held the focus while no repository existed, so nothing passed it to the
+        // field then; pass it on once the field is painted, unless focus has moved meanwhile.
+        let dialog_had_focus = self.focus_handle.is_focused(window);
+        let was_focused = self
+            .message_field
+            .focus_handle(cx)
+            .contains_focused(window, cx);
         let panel_buffer = git_panel.read(cx).commit_message_buffer(cx);
         if self.field_editor.read(cx).buffer().read(cx).as_singleton() != Some(panel_buffer) {
             let (old_text, selections) = self.field_editor.update(cx, |editor, cx| {
@@ -375,10 +382,6 @@ impl CommitModal {
                     .collect::<Vec<_>>();
                 (editor.text(cx), selections)
             });
-            let was_focused = self
-                .message_field
-                .focus_handle(cx)
-                .contains_focused(window, cx);
             let suggested = git_panel.read(cx).suggest_commit_message(cx);
             let placeholder = suggested.as_deref().unwrap_or("Enter commit message");
             let (field_editor, message_field) =
@@ -396,11 +399,14 @@ impl CommitModal {
                     editor.move_to_end(&Default::default(), window, cx);
                 }
             });
-            if was_focused {
+            if was_focused || dialog_had_focus {
                 self.message_field.focus_handle(cx).focus(window, cx);
             }
         } else {
             self.update_placeholder(window, cx);
+            if dialog_had_focus && git_panel.read(cx).active_repository.is_some() {
+                self.message_field.focus_handle(cx).focus(window, cx);
+            }
         }
         if self.working {
             self.message_field

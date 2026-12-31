@@ -12,6 +12,7 @@ use ui::{
     CloseButtonSize, DIALOG_METRICS, DialogWidth, EmptyState, FIELD_HEIGHT, FIELD_LINE_HEIGHT,
     IconName, Label, Severity, WithScrollbar, prelude::*, strong_text,
 };
+use util::ResultExt as _;
 
 impl Render for CommitModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -189,7 +190,7 @@ impl CommitModal {
                                                                 window, cx,
                                                             );
                                                         })
-                                                        .ok();
+                                                        .log_err();
                                                 },
                                             )),
                                     ),
