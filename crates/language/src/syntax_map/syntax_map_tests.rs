@@ -96,6 +96,40 @@ fn test_query_text_inside_multibyte_character() -> anyhow::Result<()> {
 }
 
 #[test]
+fn test_layer_summary_min_depth_tracks_injected_layers() {
+    use sum_tree::Summary as _;
+
+    // layers_for_range prunes a subtree by range only when min_depth equals
+    // max_depth, so aggregated summaries must keep the smallest depth seen —
+    // otherwise every lookup visits all injected layers (one per comment).
+    let buffer = Buffer::new(ReplicaId::LOCAL, BufferId::new(1).unwrap(), "a".repeat(300))
+        .snapshot()
+        .clone();
+    let pending_layer = |depth, offset: usize, language: &'static str| SyntaxLayerEntry {
+        depth,
+        range: buffer.anchor_before(offset)..buffer.anchor_after(offset + 5),
+        content: SyntaxLayerContent::Pending {
+            language_name: language.into(),
+        },
+    };
+    let layers = SumTree::from_iter(
+        (0..30).map(|index| pending_layer(1, index * 10, "comment")),
+        &buffer,
+    );
+    assert_eq!(layers.summary().min_depth, 1);
+    assert_eq!(layers.summary().max_depth, 1);
+
+    let mixed_layers = SumTree::from_iter(
+        (0..15)
+            .map(|index| pending_layer(0, index * 10, "typescript"))
+            .chain((0..15).map(|index| pending_layer(1, index * 10, "comment"))),
+        &buffer,
+    );
+    assert_eq!(mixed_layers.summary().min_depth, 0);
+    assert_eq!(mixed_layers.summary().max_depth, 1);
+}
+
+#[test]
 fn test_splice_included_ranges() {
     let ranges = vec![ts_range(20..30), ts_range(50..60), ts_range(80..90)];
 
