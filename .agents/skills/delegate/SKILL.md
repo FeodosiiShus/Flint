@@ -54,16 +54,17 @@ The run ends when its last issue does. A small task takes about 20 minutes with 
 
 ## Check
 
-A green run has left a pull request with green checks, from `agent/<label>-<run id>`; the label of an issue is `issue-<n>`. Don't copy the change anywhere.
+A green run has left a draft pull request with green checks, from `agent/<label>-<run id>`; the label of an issue is `issue-<n>`. Don't copy the change anywhere.
 
 ```sh
 gh api 'repos/FeodosiiShus/Flint/pulls?head=FeodosiiShus:agent/<label>-<run id>' --jq '.[0].number'
 gh api repos/FeodosiiShus/Flint/pulls/<pr> -H 'Accept: application/vnd.github.diff'
 ```
 
-Read the diff: does it solve the task, does the test prove it without being weakened, does nothing get around a check, do the limits for code and the docs of `AGENTS.md` hold? Nobody reviewed the fixes that came after the review, and the review in the description is a claim, not proof. If it is right, turn on auto-merge and end your turn:
+Read the diff: does it solve the task, does the test prove it without being weakened, does nothing get around a check, do the limits for code and the docs of `AGENTS.md` hold? Nobody reviewed the fixes that came after the review, and the review in the description is a claim, not proof. If it is right, mark it ready, turn on auto-merge and end your turn. The job opens it as a draft because GitHub doesn't merge a pull request of a workflow until a person has started its checks. They skip what passed in the job:
 
 ```sh
+gh api -X POST repos/FeodosiiShus/Flint/pulls/<pr>/ccr/ready_for_review
 gh api -X PUT repos/FeodosiiShus/Flint/pulls/<pr>/ccr/auto_merge -f merge_method=merge
 ```
 

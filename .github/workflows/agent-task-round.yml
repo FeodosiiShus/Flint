@@ -278,7 +278,9 @@ jobs:
               cat "${work}/answers.md"
             fi
           } > "${RUNNER_TEMP}/body.md"
-          gh pr create --base main --head "$BRANCH" \
+          # GitHub holds back the checks of a pull request that a workflow opened, and doesn't merge it
+          # without them. Marking the draft ready starts them in the name of who does it.
+          gh pr create --draft --base main --head "$BRANCH" \
             --title "$(git log -1 --format=%s)" --body-file "${RUNNER_TEMP}/body.md"
 
       # A push with the token of a workflow starts no checks, but this may start them:
