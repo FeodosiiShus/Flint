@@ -1,9 +1,11 @@
-use crate::{BufferSnapshot, Language, Point, ToPoint, ToTreeSitterPoint};
+use crate::{BufferSnapshot, Point, ToPoint, ToTreeSitterPoint};
+
+mod search_tree;
+
 use fuzzy_nucleo::{Case, LengthPenalty, StringMatch, StringMatchCandidate};
 use gpui::{BackgroundExecutor, HighlightStyle, SharedString};
-use std::{ops::Range, sync::Arc};
-use text::Rope;
-use theme::SyntaxTheme;
+pub use search_tree::highlight_ranges_from_text;
+use std::ops::Range;
 
 /// An outline of all the symbols contained in a buffer.
 #[derive(Debug)]
@@ -178,7 +180,6 @@ impl<T> Outline<T> {
     }
 
     /// Find the most similar symbol to the provided query using normalized Levenshtein distance.
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn find_most_similar(&self, query: &str) -> Option<(SymbolPath, &OutlineItem<T>)> {
         const SIMILARITY_THRESHOLD: f64 = 0.6;
 
@@ -190,7 +191,7 @@ impl<T> Outline<T> {
                 let similarity = strsim::normalized_levenshtein(&candidate.string, query);
                 (index, similarity)
             })
-            .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap())?;
+            .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))?;
 
         if similarity >= SIMILARITY_THRESHOLD {
             self.candidates
@@ -240,7 +241,9 @@ impl<T> Outline<T> {
         // focus from a row with real highlights.
         let single_atom = !query.contains(char::is_whitespace);
         matches.retain_mut(|string_match| {
-            let leaf_offset = self.leaf_offsets[string_match.candidate_id];
+            let Some(&leaf_offset) = self.leaf_offsets.get(string_match.candidate_id) else {
+                return false;
+            };
             let total = string_match.positions.len();
             string_match
                 .positions
@@ -255,61 +258,14 @@ impl<T> Outline<T> {
             for position in &mut string_match.positions {
                 *position -= leaf_offset;
             }
-            string_match
-                .string
-                .clone_from(&self.items[string_match.candidate_id].text);
+            if let Some(item) = self.items.get(string_match.candidate_id) {
+                string_match.string.clone_from(&item.text);
+            }
             true
         });
 
-        expand_tree(|i| self.items[i].depth, matches)
+        search_tree::expand_tree(|i| self.items.get(i).map(|item| item.depth), matches)
     }
-}
-
-pub fn highlight_ranges_from_text(
-    text: &str,
-    language: &Arc<Language>,
-    syntax_theme: &SyntaxTheme,
-) -> Vec<(Range<usize>, HighlightStyle)> {
-    let rope = Rope::from(text);
-    let runs = language.highlight_text(&rope, 0..text.len());
-    syntax_theme.resolve_runs(&runs).collect()
-}
-
-/// Interleaves synthetic [`OutlineSearchEntry::Ancestor`] rows before each match so callers
-/// can render the parent chain as tree context above the match.
-///
-/// `matches` must be sorted ascending by `candidate_id` (which is what
-/// [`Outline::search`] produces), this is so that we preserve the tree
-/// structure of the outline. `depth_at` returns the tree depth for the item at
-/// a given candidate index. Ancestors that already appear earlier in the output
-/// either as their own match or as an ancestor of an earlier match, are not
-/// duplicated.
-fn expand_tree(
-    depth_at: impl Fn(usize) -> usize,
-    matches: Vec<StringMatch>,
-) -> Vec<OutlineSearchEntry> {
-    debug_assert!(matches.is_sorted_by_key(|m| m.candidate_id));
-    let mut out = Vec::with_capacity(matches.len());
-    let mut prev_item_ix = 0;
-    for string_match in matches {
-        let insertion_ix = out.len();
-        let mut cur_depth = depth_at(string_match.candidate_id);
-        for ix in (prev_item_ix..string_match.candidate_id).rev() {
-            if cur_depth == 0 {
-                break;
-            }
-            if depth_at(ix) == cur_depth - 1 {
-                out.insert(
-                    insertion_ix,
-                    OutlineSearchEntry::Ancestor { candidate_id: ix },
-                );
-                cur_depth -= 1;
-            }
-        }
-        prev_item_ix = string_match.candidate_id + 1;
-        out.push(OutlineSearchEntry::Match(string_match));
-    }
-    out
 }
 
 #[cfg(test)]
@@ -317,6 +273,7 @@ mod tests {
     use super::*;
     use crate::{Buffer, rust_lang};
     use gpui::{AppContext as _, TestAppContext};
+    use theme::SyntaxTheme;
 
     #[gpui::test]
     fn test_body_range_hangs_when_outline_range_is_inside_leaf_node(cx: &mut TestAppContext) {

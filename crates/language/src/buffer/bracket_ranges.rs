@@ -300,13 +300,22 @@ impl<'a> ChunkBrackets<'a> {
                 let mut open = None;
                 let mut close = None;
                 let syntax_layer_depth = mat.depth;
-                let grammar_index = grammar_indices[mat.grammar_index];
+                let Some(grammar_index) = grammar_indices.get(mat.grammar_index).copied() else {
+                    matches.advance();
+                    continue;
+                };
                 let pattern_key = BracketPatternKey {
                     grammar_index,
                     pattern_index: mat.pattern_index,
                 };
-                let config = self.configs[grammar_index];
-                let pattern = &config.patterns[mat.pattern_index];
+                let Some(config) = self.configs.get(grammar_index).copied() else {
+                    matches.advance();
+                    continue;
+                };
+                let Some(pattern) = config.patterns.get(mat.pattern_index) else {
+                    matches.advance();
+                    continue;
+                };
                 for capture in mat.captures {
                     if capture.index == config.open_capture_ix {
                         open = Some((capture.node.byte_range(), capture.node.kind_id()));
@@ -364,16 +373,18 @@ impl<'a> ChunkBrackets<'a> {
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn grammar_index(&mut self, grammar: &'a Grammar) -> usize {
-        self.grammar_ids
-            .iter()
-            .position(|&id| id == grammar.id())
-            .unwrap_or_else(|| {
-                self.grammar_ids.push(grammar.id());
-                self.configs.push(grammar.brackets_config.as_ref().unwrap());
-                self.grammar_ids.len() - 1
-            })
+        if let Some(ix) = self.grammar_ids.iter().position(|&id| id == grammar.id()) {
+            return ix;
+        }
+        self.grammar_ids.push(grammar.id());
+        self.configs.push(
+            grammar
+                .brackets_config
+                .as_ref()
+                .expect("matches only include grammars with a brackets_config"),
+        );
+        self.grammar_ids.len() - 1
     }
 
     /// Bracket queries can omit delimiters swallowed by tree-sitter error recovery.
@@ -638,16 +649,20 @@ impl<'a> ChunkBrackets<'a> {
 
         let mut valid_pairs = HashSet::default();
         let mut open_stacks = HashMap::default();
-        let mut open_idx = 0;
+        let mut sorted_opens_iter = sorted_opens.iter().copied().peekable();
         for close in &unique_closes {
             // Push all opens before this close onto stack
-            while open_idx < sorted_opens.len() && sorted_opens[open_idx].start < close.start {
-                let open = sorted_opens[open_idx];
+            while sorted_opens_iter
+                .peek()
+                .is_some_and(|open| open.start < close.start)
+            {
+                let Some(open) = sorted_opens_iter.next() else {
+                    break;
+                };
                 open_stacks
                     .entry(open.pattern)
                     .or_insert_with(Vec::new)
                     .push(open);
-                open_idx += 1;
             }
 
             // Try to match with most recent open
@@ -677,8 +692,13 @@ impl<'a> ChunkBrackets<'a> {
                     self.syntax_layer_depths_by_delimiter
                         .entry(inferred)
                         .or_insert(syntax_layer_depth);
-                    let pattern = &self.configs[close.pattern.grammar_index].patterns
-                        [close.pattern.pattern_index];
+                    let Some(pattern) = self
+                        .configs
+                        .get(close.pattern.grammar_index)
+                        .and_then(|config| config.patterns.get(close.pattern.pattern_index))
+                    else {
+                        continue;
+                    };
                     self.candidates.push(BracketMatchCandidate {
                         bracket_match: BracketMatch {
                             open_range: inferred.start..inferred.end,
@@ -747,8 +767,13 @@ impl<'a> ChunkBrackets<'a> {
             .collect::<Vec<_>>();
         repaired_pairs.sort_unstable();
         for (open, close) in repaired_pairs {
-            let pattern =
-                &self.configs[open.pattern.grammar_index].patterns[open.pattern.pattern_index];
+            let Some(pattern) = self
+                .configs
+                .get(open.pattern.grammar_index)
+                .and_then(|config| config.patterns.get(open.pattern.pattern_index))
+            else {
+                continue;
+            };
             self.candidates.push(BracketMatchCandidate {
                 bracket_match: BracketMatch {
                     open_range: open.start..open.end,
@@ -823,16 +848,22 @@ impl<'a> ChunkBrackets<'a> {
         color_pairs.sort_by_key(|(_, close, _)| close.end);
 
         let mut open_stack = Vec::new();
-        let mut open_index = 0;
+        let mut opens_iter = opens.into_iter().peekable();
         for (open, close, index) in color_pairs {
-            while open_index < opens.len() && opens[open_index].start < close.start {
-                open_stack.push(opens[open_index].clone());
-                open_index += 1;
+            while opens_iter
+                .peek()
+                .is_some_and(|next| next.start < close.start)
+            {
+                if let Some(next) = opens_iter.next() {
+                    open_stack.push(next);
+                }
             }
 
             if open_stack.last() == Some(&open) {
-                let depth_index = open_stack.len() - 1;
-                all_brackets[index].color_index = Some(depth_index);
+                let depth_index = open_stack.len().saturating_sub(1);
+                if let Some(bracket) = all_brackets.get_mut(index) {
+                    bracket.color_index = Some(depth_index);
+                }
                 open_stack.pop();
             }
         }
