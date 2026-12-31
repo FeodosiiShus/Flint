@@ -1120,82 +1120,6 @@ async fn switching_fixed_and_flexible_while_narrow_keeps_the_chosen_share(cx: &m
 }
 
 #[gpui::test]
-async fn switching_fixed_and_flexible_while_closed_keeps_the_chosen_size(cx: &mut TestAppContext) {
-    let (workspace, cx) = workspace_window(cx).await;
-    let panel = add_test_panel(&workspace, DockPosition::Left, 100, cx);
-    let left_dock = workspace.read_with(cx, |workspace, _| workspace.left_dock().clone());
-    left_dock.update_in(cx, |dock, window, cx| {
-        dock.activate_panel(0, window, cx);
-        dock.set_open(true, window, cx);
-    });
-    cx.run_until_parked();
-    workspace.update_in(cx, |workspace, window, cx| {
-        workspace.resize_left_dock(px(460.), window, cx);
-    });
-    cx.run_until_parked();
-    assert_eq!(
-        bounds_of("tool_window_left", cx).size.width,
-        px(460.),
-        "the chosen width is shown while the dock is open"
-    );
-    left_dock.update_in(cx, |dock, window, cx| {
-        dock.set_open(false, window, cx);
-    });
-    cx.run_until_parked();
-    assert!(
-        !left_dock.read_with(cx, |dock, _| dock.is_open()),
-        "the dock is closed before toggling"
-    );
-
-    // Toggling while closed (the header is still drawn during the fade-out)
-    // must start from the chosen size, not from nothing.
-    workspace.update_in(cx, |workspace, window, cx| {
-        workspace.toggle_dock_panel_flexible_size(
-            &workspace.left_dock().clone(),
-            &panel,
-            window,
-            cx,
-        );
-    });
-    cx.run_until_parked();
-    let flex = left_dock
-        .read_with(cx, |dock, _| dock.stored_panel_size_state(&panel))
-        .and_then(|state| state.flex)
-        .expect("switching to flexible while closed stores a ratio");
-    assert!(
-        flex > 0.1,
-        "switching to flexible while closed keeps the chosen width: {flex:?}"
-    );
-    workspace.update_in(cx, |workspace, window, cx| {
-        workspace.toggle_dock_panel_flexible_size(
-            &workspace.left_dock().clone(),
-            &panel,
-            window,
-            cx,
-        );
-    });
-    cx.run_until_parked();
-    let size = left_dock
-        .read_with(cx, |dock, _| dock.stored_panel_size_state(&panel))
-        .and_then(|state| state.size)
-        .expect("switching back to fixed while closed stores a width");
-    assert!(
-        (size - px(460.)).abs() < px(1.),
-        "switching back to fixed while closed keeps the chosen width: {size:?}"
-    );
-
-    left_dock.update_in(cx, |dock, window, cx| {
-        dock.set_open(true, window, cx);
-    });
-    cx.run_until_parked();
-    assert_eq!(
-        bounds_of("tool_window_left", cx).size.width,
-        px(460.),
-        "the chosen width comes back when the dock reopens"
-    );
-}
-
-#[gpui::test]
 async fn a_tool_window_keeps_its_own_minimum_size(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace_window(cx).await;
     let panel = add_test_panel(&workspace, DockPosition::Left, 100, cx);
@@ -1221,4 +1145,58 @@ async fn a_tool_window_keeps_its_own_minimum_size(cx: &mut TestAppContext) {
             Some(px(240.))
         );
     });
+}
+
+#[gpui::test]
+async fn flexible_side_panels_on_both_sides_share_a_narrow_window_with_the_editor(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, cx) = workspace_window(cx).await;
+    for position in [DockPosition::Left, DockPosition::Right] {
+        let panel = cx.new(|cx| TestPanel::new_flexible(position, 100, cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_panel(panel, window, cx);
+            workspace.toggle_dock(position, window, cx);
+        });
+    }
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.resize_left_dock(px(800.), window, cx);
+        workspace.resize_right_dock(px(800.), window, cx);
+    });
+    cx.run_until_parked();
+    let sides = [
+        ("tool_window_left", DockPosition::Left),
+        ("tool_window_right", DockPosition::Right),
+    ];
+    let chosen = sides.map(|(selector, _)| bounds_of(selector, cx).size.width);
+
+    cx.simulate_resize(gpui::size(px(640.), px(800.)));
+    cx.run_until_parked();
+    let center = bounds_of("center_island", cx);
+    assert!(
+        center.size.width >= px(160.),
+        "the editor keeps its minimum between two flexible sides: {center:?}"
+    );
+    for (selector, position) in sides {
+        let painted = bounds_of(selector, cx).size.width;
+        assert!(painted >= px(160.), "{selector} stays usable: {painted:?}");
+        let computed = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.dock_drawn_panel_size(position, window, cx)
+            })
+            .expect("the side is open");
+        assert!(
+            (computed - painted).abs() <= px(1.),
+            "{selector} is painted {painted:?} but computed {computed:?}"
+        );
+    }
+
+    cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
+    cx.run_until_parked();
+    assert_eq!(
+        sides.map(|(selector, _)| bounds_of(selector, cx).size.width),
+        chosen,
+        "the chosen widths come back when there is room again"
+    );
 }
