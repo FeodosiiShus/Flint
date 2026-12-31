@@ -879,6 +879,55 @@ fn wrapped_one_word_code_keeps_its_left_room(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn copying_a_selection_made_before_the_dots_become_an_ellipsis(cx: &mut TestAppContext) {
+    ensure_theme_initialized(cx);
+    let markdown = cx.new(|cx| Markdown::new_answer("wait.".into(), None, cx));
+    cx.run_until_parked();
+    let rendered_text = Rc::new(RefCell::new(None));
+    let (_, window_cx) = cx.add_window_view({
+        let rendered_text = rendered_text.clone();
+        let markdown = markdown.clone();
+        move |_, _| ReadingTestView {
+            markdown,
+            style: reading_style(),
+            padding: "".into(),
+            rendered: rendered_text,
+        }
+    });
+    window_cx.run_until_parked();
+
+    markdown.update(window_cx, |markdown, cx| {
+        markdown.selection.start = 0;
+        markdown.selection.end = 5;
+        markdown.append(".. done", cx);
+    });
+    window_cx.run_until_parked();
+    let rendered = rendered_text
+        .borrow()
+        .clone()
+        .expect("markdown should be rendered after appending");
+    assert_eq!(
+        rendered
+            .lines
+            .iter()
+            .map(|line| line.layout.text())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        "wait\u{2026} done",
+        "the appended dots are shown as one ellipsis"
+    );
+
+    window_cx.update(|window, cx| {
+        markdown.update(cx, |markdown, cx| markdown.copy(&rendered, window, cx));
+    });
+    let copied = window_cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("the selection is copied to the clipboard");
+    assert_eq!(copied, "wait.");
+}
+
+#[gpui::test]
 fn agent_answer_keeps_smart_punctuation(cx: &mut TestAppContext) {
     let source = "Run npm run build -- --watch and echo 'a'...";
     let (_, rendered, _) = render_conversation(source, "", px(600.), false, cx);
