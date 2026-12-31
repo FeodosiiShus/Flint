@@ -1,0 +1,85 @@
+name: Guarded files
+
+# The files below decide what the checks reject, so a pull request could switch the checks off
+# together with adding what they forbid. Changing one of them needs a click of the owner.
+#
+# `pull_request_target` runs the version of this file that is on main, so a pull request can't
+# change this check for itself. In return, nothing of the pull request may be checked out or run
+# here: this workflow only reads the names of the changed files.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: Guarded-files-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  find:
+    name: Find changed guards
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      changed: ${{ steps.find.outputs.changed }}
+    steps:
+      - name: Find changed guards
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_REQUEST: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+          GUARDS: >-
+            ^(\.agents/hooks/|\.cargo/|\.claude/settings|\.codex/|\.github/(actions|workflows)/
+            |(.*/)?\.?clippy\.toml$|dylint\.toml$|sgconfig\.yml$|script/agent-task$
+            |script/(ci-plan|clippy|clippy-for-macos|find-new-panics|lint-own-rules)$
+            |tooling/(fast-lints|lints)/)
+        run: |
+          # GitHub lists at most 3000 files. A longer list could leave out a guard.
+          count="$(gh api "$PULL_REQUEST" --jq .changed_files)"
+          files="$(gh api --paginate "${PULL_REQUEST}/files?per_page=100" \
+            --jq '.[] | .filename, (.previous_filename // empty)')"
+          changed="$(grep -E "${GUARDS// /}" <<< "$files" || true)"
+          if ((count >= 3000)); then
+            changed="More than 3000 files changed. ${changed}"
+          fi
+          if [ -n "$changed" ]; then
+            printf 'The owner has to approve the change of these files:\n\n```\n%s\n```\n' "$changed" |
+              tee -a "$GITHUB_STEP_SUMMARY"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # The environment names the owner as reviewer. GitHub starts this job only after the click.
+  approve:
+    name: Wait for the owner
+    needs: find
+    if: needs.find.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: guarded-files
+      deployment: false
+    steps:
+      - name: Approved
+        run: echo "The owner approved the change."
+
+  result:
+    name: Guarded files
+    needs: [find, approve]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: No guard changed, or the owner approved it
+        env:
+          FOUND: ${{ needs.find.result }}
+          APPROVED: ${{ needs.approve.result }}
+        run: |
+          [ "$FOUND" = "success" ]
+          [ "$APPROVED" = "success" ] || [ "$APPROVED" = "skipped" ]
