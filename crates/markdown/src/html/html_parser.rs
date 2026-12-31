@@ -479,6 +479,13 @@ fn parse_table_row(source_range: Range<usize>, node: &Node) -> Option<ParsedHtml
     }
 }
 
+fn parse_table_span(value: Option<String>, maximum: usize) -> usize {
+    value
+        .and_then(|span| span.parse::<usize>().ok())
+        .unwrap_or(1)
+        .clamp(1, maximum)
+}
+
 fn parse_table_column(source_range: Range<usize>, node: &Node) -> Option<ParsedHtmlTableColumn> {
     match &node.data {
         NodeData::Element { name, attrs, .. } => {
@@ -498,18 +505,10 @@ fn parse_table_column(source_range: Range<usize>, node: &Node) -> Option<ParsedH
             let is_header = name.local == local_name!("th");
 
             Some(ParsedHtmlTableColumn {
-                col_span: std::cmp::max(
-                    attr_value(attrs, local_name!("colspan"))
-                        .and_then(|span| span.parse().ok())
-                        .unwrap_or(1),
-                    1,
-                ),
-                row_span: std::cmp::max(
-                    attr_value(attrs, local_name!("rowspan"))
-                        .and_then(|span| span.parse().ok())
-                        .unwrap_or(1),
-                    1,
-                ),
+                // The HTML standard caps colspan at 1000 and rowspan at 65534; an uncapped
+                // span would make the renderer allocate or loop over an unbounded grid.
+                col_span: parse_table_span(attr_value(attrs, local_name!("colspan")), 1000),
+                row_span: parse_table_span(attr_value(attrs, local_name!("rowspan")), 65534),
                 is_header,
                 children,
                 alignment: attr_value(attrs, local_name!("align"))

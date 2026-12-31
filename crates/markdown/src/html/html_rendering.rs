@@ -257,7 +257,10 @@ impl MarkdownElement {
 
         let actual_header_column_count = html_table_columns_count(&table.header);
         let actual_body_column_count = html_table_columns_count(&table.body);
-        let max_column_count = actual_header_column_count.max(actual_body_column_count);
+        // Grid column counts go through GPUI's u16 spans, so cap there instead of wrapping.
+        let max_column_count = actual_header_column_count
+            .max(actual_body_column_count)
+            .min(usize::from(u16::MAX));
 
         if max_column_count == 0 {
             return;
@@ -430,7 +433,7 @@ impl MarkdownElement {
                 cx,
             );
 
-            column_index += cell.col_span;
+            column_index = column_index.saturating_add(cell.col_span);
         }
 
         self.render_html_table_row_gaps(
@@ -464,9 +467,13 @@ impl MarkdownElement {
             _ => self.style.base_text_style.text_align,
         };
 
+        let effective_col_span = cell.col_span.min(max_span);
+        let effective_row_span = cell
+            .row_span
+            .min(layout.total_rows.saturating_sub(row_index));
         let mut cell_div = div()
-            .col_span(cell.col_span.min(max_span) as u16)
-            .row_span(cell.row_span.min(layout.total_rows - row_index) as u16)
+            .col_span(effective_col_span.min(usize::from(u16::MAX)) as u16)
+            .row_span(effective_row_span.min(usize::from(u16::MAX)) as u16)
             .flex()
             .flex_col()
             .when(column_index > 0, |this| this.border_l_1())
@@ -515,15 +522,17 @@ impl MarkdownElement {
         builder.pop_div();
         builder.pop_text_style();
 
-        for row_offset in 0..cell.row_span {
-            for column_offset in 0..cell.col_span {
-                if row_index + row_offset < layout.total_rows
-                    && column_index + column_offset < layout.max_column_count
-                    && let Some(occupied) = grid_occupied
-                        .get_mut(row_index + row_offset)
-                        .and_then(|row| row.get_mut(column_index + column_offset))
-                {
-                    *occupied = true;
+        // Mark only the cells inside the grid: a span left over from an unbounded
+        // attribute must not become an unbounded loop.
+        for row_offset in 0..effective_row_span {
+            if let Some(occupied_row) = grid_occupied.get_mut(row_index.saturating_add(row_offset))
+            {
+                for column_offset in 0..effective_col_span {
+                    if let Some(occupied) =
+                        occupied_row.get_mut(column_index.saturating_add(column_offset))
+                    {
+                        *occupied = true;
+                    }
                 }
             }
         }
@@ -769,215 +778,13 @@ fn letter_at(alphabet: &[u8; 26], index: usize) -> char {
 fn html_table_columns_count(rows: &[ParsedHtmlTableRow]) -> usize {
     let mut actual_column_count = 0;
     for row in rows {
-        actual_column_count = actual_column_count.max(
-            row.columns
-                .iter()
-                .map(|column| column.col_span)
-                .sum::<usize>(),
-        );
+        let row_column_count = row.columns.iter().fold(0usize, |count, column| {
+            count.saturating_add(column.col_span)
+        });
+        actual_column_count = actual_column_count.max(row_column_count);
     }
     actual_column_count
 }
 
 #[cfg(test)]
-mod tests {
-    use gpui::{TestAppContext, size};
-    use ui::prelude::*;
-
-    use crate::{
-        CodeBlockRenderer, CopyButtonVisibility, Markdown, MarkdownElement, MarkdownOptions,
-        MarkdownStyle,
-    };
-
-    fn ensure_theme_initialized(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            if !cx.has_global::<settings::SettingsStore>() {
-                settings::init(cx);
-            }
-            if !cx.has_global::<theme::GlobalTheme>() {
-                theme_settings::init(theme::LoadThemes::JustBase, cx);
-            }
-        });
-    }
-
-    use crate::WrapButtonVisibility;
-
-    fn render_markdown_text(markdown: &str, cx: &mut TestAppContext) -> crate::RenderedText {
-        struct TestWindow;
-
-        impl Render for TestWindow {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div()
-            }
-        }
-
-        ensure_theme_initialized(cx);
-
-        let (_, cx) = cx.add_window_view(|_, _| TestWindow);
-        let markdown = cx.new(|cx| Markdown::new(markdown.to_string().into(), None, None, cx));
-        cx.run_until_parked();
-        let (rendered, _) = cx.draw(
-            Default::default(),
-            size(px(600.0), px(600.0)),
-            |_window, _cx| {
-                MarkdownElement::new(markdown, MarkdownStyle::default()).code_block_renderer(
-                    CodeBlockRenderer::Default {
-                        copy_button_visibility: CopyButtonVisibility::Hidden,
-                        wrap_button_visibility: WrapButtonVisibility::Hidden,
-                        border: false,
-                    },
-                )
-            },
-        );
-        rendered.text
-    }
-
-    #[test]
-    fn list_item_prefixes_at_any_depth() {
-        for (order, ordered, depth, expected) in [
-            (1, true, 0, "1. "),
-            (27, true, 0, "27. "),
-            (1, true, 1, "A. "),
-            (26, true, 1, "Z. "),
-            (27, true, 1, "A. "),
-            (1, true, 2, "a. "),
-            (53, true, 9, "a. "),
-            (1, false, 0, "• "),
-            (1, false, 1, "◦ "),
-            (1, false, 99, "⁃ "),
-        ] {
-            assert_eq!(
-                super::html_list_item_prefix(order, ordered, depth),
-                expected,
-                "{order} {ordered} {depth}"
-            );
-        }
-    }
-
-    #[gpui::test]
-    fn test_html_block_rendering_smoke(cx: &mut TestAppContext) {
-        let rendered = render_markdown_text(
-            "<h1>Hello</h1><blockquote><p>world</p></blockquote><ul><li>item</li></ul>",
-            cx,
-        );
-
-        let rendered_lines = rendered
-            .lines
-            .iter()
-            .map(|line| line.layout.wrapped_text())
-            .collect::<Vec<_>>();
-
-        assert_eq!(
-            rendered_lines.concat().replace('\n', ""),
-            "<h1>Hello</h1><blockquote><p>world</p></blockquote><ul><li>item</li></ul>"
-        );
-    }
-
-    #[gpui::test]
-    fn test_html_block_rendering_can_be_enabled(cx: &mut TestAppContext) {
-        struct TestWindow;
-
-        impl Render for TestWindow {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div()
-            }
-        }
-
-        ensure_theme_initialized(cx);
-
-        let (_, cx) = cx.add_window_view(|_, _| TestWindow);
-        let markdown = cx.new(|cx| {
-            Markdown::new_with_options(
-                "<h1>Hello</h1><blockquote><p>world</p></blockquote><ul><li>item</li></ul>".into(),
-                None,
-                None,
-                MarkdownOptions {
-                    parse_html: true,
-                    ..Default::default()
-                },
-                cx,
-            )
-        });
-        cx.run_until_parked();
-        let (rendered, _) = cx.draw(
-            Default::default(),
-            size(px(600.0), px(600.0)),
-            |_window, _cx| {
-                MarkdownElement::new(markdown, MarkdownStyle::default()).code_block_renderer(
-                    CodeBlockRenderer::Default {
-                        copy_button_visibility: CopyButtonVisibility::Hidden,
-                        wrap_button_visibility: WrapButtonVisibility::Hidden,
-                        border: false,
-                    },
-                )
-            },
-        );
-
-        let rendered_lines = rendered
-            .text
-            .lines
-            .iter()
-            .map(|line| line.layout.wrapped_text())
-            .collect::<Vec<_>>();
-
-        assert_eq!(rendered_lines[0], "Hello");
-        assert_eq!(rendered_lines[1], "world");
-        assert!(rendered_lines.iter().any(|line| line.contains("item")));
-    }
-
-    #[gpui::test]
-    fn html_table_with_oversized_spans_and_unicode_text_renders(cx: &mut TestAppContext) {
-        struct TestWindow;
-
-        impl Render for TestWindow {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div()
-            }
-        }
-
-        ensure_theme_initialized(cx);
-
-        let (_, cx) = cx.add_window_view(|_, _| TestWindow);
-        let source = "<table><tr><th>заголовок 💡</th><th>колонка</th></tr>\
-                      <tr><td rowspan=\"99\">ещё</td><td>ячейка</td></tr>\
-                      <tr><td>низ</td></tr></table>";
-        let markdown = cx.new(|cx| {
-            Markdown::new_with_options(
-                source.into(),
-                None,
-                None,
-                MarkdownOptions {
-                    parse_html: true,
-                    ..Default::default()
-                },
-                cx,
-            )
-        });
-        cx.run_until_parked();
-        let (rendered, _) = cx.draw(
-            Default::default(),
-            size(px(600.0), px(600.0)),
-            |_window, _cx| {
-                MarkdownElement::new(markdown, MarkdownStyle::default()).code_block_renderer(
-                    CodeBlockRenderer::Default {
-                        copy_button_visibility: CopyButtonVisibility::Hidden,
-                        wrap_button_visibility: WrapButtonVisibility::Hidden,
-                        border: false,
-                    },
-                )
-            },
-        );
-
-        let text = rendered
-            .text
-            .lines
-            .iter()
-            .map(|line| line.layout.wrapped_text())
-            .collect::<Vec<_>>()
-            .concat();
-        assert!(text.contains("заголовок 💡"), "{text:?}");
-        assert!(text.contains("ячейка"), "{text:?}");
-        assert!(text.contains("ещё"), "{text:?}");
-        assert!(text.contains("низ"), "{text:?}");
-    }
-}
+mod tests;
