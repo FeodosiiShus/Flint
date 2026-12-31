@@ -82,7 +82,6 @@ impl IgnoreStack {
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn is_abs_path_ignored(&self, abs_path: &Path, is_dir: bool) -> bool {
         if is_dir && abs_path.file_name() == Some(OsStr::new(".git")) {
             return true;
@@ -137,16 +136,87 @@ impl IgnoreStack {
                 abs_base_path,
                 ignore,
                 parent: prev,
-            } => match ignore.matched(abs_path.strip_prefix(abs_base_path).unwrap(), is_dir) {
-                ignore::Match::None => IgnoreStack {
-                    repo_root: self.repo_root.clone(),
-                    global_ignore_root: self.global_ignore_root.clone(),
-                    top: prev.clone(),
+            } => match abs_path.strip_prefix(abs_base_path) {
+                Err(_) => {
+                    // A base path from a different branch of the tree cannot
+                    // ignore a path outside it; ask the parent stack instead.
+                    IgnoreStack {
+                        repo_root: self.repo_root.clone(),
+                        global_ignore_root: self.global_ignore_root.clone(),
+                        top: prev.clone(),
+                    }
+                    .is_abs_path_ignored(abs_path, is_dir)
                 }
-                .is_abs_path_ignored(abs_path, is_dir),
-                ignore::Match::Ignore(_) => true,
-                ignore::Match::Whitelist(_) => false,
+                Ok(relative_path) => match ignore.matched(relative_path, is_dir) {
+                    ignore::Match::None => IgnoreStack {
+                        repo_root: self.repo_root.clone(),
+                        global_ignore_root: self.global_ignore_root.clone(),
+                        top: prev.clone(),
+                    }
+                    .is_abs_path_ignored(abs_path, is_dir),
+                    ignore::Match::Ignore(_) => true,
+                    ignore::Match::Whitelist(_) => false,
+                },
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ignore::gitignore::GitignoreBuilder;
+    use std::path::PathBuf;
+
+    fn gitignore_at(root: &Path, contents: &str) -> Arc<ignore::gitignore::Gitignore> {
+        let mut builder = GitignoreBuilder::new(root);
+        for line in contents.lines() {
+            builder.add_line(None, line).expect("test pattern");
+        }
+        Arc::new(builder.build().expect("test gitignore"))
+    }
+
+    #[test]
+    fn path_outside_the_ignore_base_is_not_ignored_by_it() {
+        // The base is one directory; a path in another tree (Cyrillic name,
+        // emoji) is outside it and must be answered by the parent stack
+        // (here: no rules), not by panicking on the strip.
+        let base = PathBuf::from("/work/проект");
+        let stack = IgnoreStack::none().append(
+            IgnoreKind::Gitignore(Arc::from(base.as_path())),
+            gitignore_at(&base, "*.log\n"),
+        );
+        let outside = PathBuf::from("/другой/🔥.log");
+        assert!(!stack.is_abs_path_ignored(&outside, false));
+
+        let inside = base.join("файл.log");
+        assert!(stack.is_abs_path_ignored(&inside, false));
+        let inside_other = base.join("файл.rs");
+        assert!(!stack.is_abs_path_ignored(&inside_other, false));
+    }
+
+    #[test]
+    fn path_outside_the_ignore_base_is_answered_by_the_parent_stack() {
+        // A parent rule must still decide for a path outside the child's
+        // base: delegating is what keeps a wrong "not ignored" shortcut
+        // from passing the test above, where the parent has no rules.
+        let parent_base = PathBuf::from("/work");
+        let parent_stack = IgnoreStack::none().append(
+            IgnoreKind::Gitignore(Arc::from(parent_base.as_path())),
+            gitignore_at(&parent_base, "*.log\n"),
+        );
+        let child_base = parent_base.join("проект");
+        let stack = parent_stack.append(
+            IgnoreKind::Gitignore(Arc::from(child_base.as_path())),
+            gitignore_at(&child_base, "*.rs\n"),
+        );
+        // Outside the child base but inside the parent: the parent decides.
+        let outside_child = parent_base.join("🔥.log");
+        assert!(stack.is_abs_path_ignored(&outside_child, false));
+        let outside_child_other = parent_base.join("🔥.rs");
+        assert!(!stack.is_abs_path_ignored(&outside_child_other, false));
+        // Inside the child base the child's own rule still applies.
+        let inside_child = child_base.join("файл.rs");
+        assert!(stack.is_abs_path_ignored(&inside_child, false));
     }
 }

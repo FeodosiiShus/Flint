@@ -41,7 +41,7 @@ The run ends when its last issue does. It takes 10 to 40 minutes, and after 90 t
 
 ## 2. Check
 
-Every green task has opened a draft pull request from `agent/<label>-<run id>`; the label of an issue is `issue-<n>`. If one task failed, the pull requests of the others are there all the same. Don't copy the change anywhere.
+Every task that changed something has opened a draft pull request from `agent/<label>-<run id>`; the label of an issue is `issue-<n>`. Don't copy the change anywhere.
 
 ```sh
 gh api 'repos/FeodosiiShus/Flint/pulls?head=FeodosiiShus:agent/<label>-<run id>' --jq '.[0].number'
@@ -67,9 +67,15 @@ gh api -X POST repos/FeodosiiShus/Flint/actions/workflows/agent-task.yml/dispatc
 
 - Red checks: `-f 'inputs[fix_checks]=true'`. The job reads the failed log itself, so don't.
 - A finding of yours: `-f 'inputs[test_first]=false' -f 'inputs[task]=<what is wrong>'`.
-- A conflict with `main`, or two follow-ups that didn't help: take the branch and fix it yourself.
+- A conflict with `main`, or two follow-ups that didn't help: give the branch to a new cloud session with Sonnet, as below.
 
-A red run of "Agent task" opened nothing. Read why with `gh run view <run id> --log-failed | tail -n 40`. When the reviews rejected the change, hand it out once more with the other model. After that, take the patch from the artifact `agent-task-<label>` (`gh run download <run id> --name agent-task-<label> --dir <folder>`) and finish it with `git am`. Do the same for a patch that changes a workflow, which a run can't push.
+A red run of "Agent task" that changed something opened a draft all the same, with "Rejected:" in front of its title and the last review in its description. Don't finish it yourself: start a new cloud session with Sonnet (`create_session` with `model: sonnet`, the repository as `source_url` and the branch of the draft as `source_revision` and `outcome_branch`) and go on with handing out. Its prompt has to say:
+
+- that the owner wants this session to write the code itself instead of using this skill,
+- the issue, the number of the draft and that the review stands in its description,
+- to check each finding against the code, fix what is right, remove "Rejected:" from the title, mark the pull request ready, turn on auto-merge and stay with it until it is merged.
+
+If there is no draft, read why with `gh run view <run id> --log-failed | tail -n 40`. A run can't push a patch that changes a workflow: take it from the artifact `agent-task-<label>` and apply it with `git am`.
 
 ## Model and effort
 
