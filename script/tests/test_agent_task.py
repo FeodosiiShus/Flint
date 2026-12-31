@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -7,6 +8,14 @@ from pathlib import Path
 from script_loader import SCRIPT_DIRECTORY
 
 SCRIPT = SCRIPT_DIRECTORY / "agent-task"
+
+# What a stand-in for anything but Claude Code does first: it says that it ran, and whether it got the key.
+WITNESS = """#!/usr/bin/env bash
+if [ -n "${FAKE_STARTED:-}" ]; then
+  basename "$0" >> "$FAKE_STARTED"
+  if env | grep -qF "the key"; then basename "$0" >> "$FAKE_LEAKS"; fi
+fi
+"""
 
 # Stands in for Claude Code: does what the stage named in the prompt would do.
 FAKE_CLAUDE = """#!/usr/bin/env bash
@@ -23,7 +32,8 @@ while [ "$#" -gt 0 ]; do
     --resume) session="continued"; test -e "$FAKE_SESSION-$2"; shift ;;
     --output-format) output="$2"; shift ;;
     --verbose) verbose=yes ;;
-    --dangerously-skip-permissions) unattended=yes ;;
+    "Read(//proc/**)") proc=closed ;;
+    --allowedTools) unattended=yes ;;
   esac
   shift
 done
@@ -37,10 +47,13 @@ echo "$stage=$effort" >> "$FAKE_EFFORTS"
 echo "$stage=$session" >> "$FAKE_SESSION"
 # Real Claude Code shows its steps, uses its tools and reaches its model only with all of these.
 if [ "${input:-} ${output:-} ${verbose:-} ${unattended:-}" != "stream-json stream-json yes yes" ] || ! jq --exit-status .claudeMdExcludes <<< "$settings" > /dev/null ||
-  [ "${ANTHROPIC_AUTH_TOKEN:-}" != "the key" ] || [ -z "${ANTHROPIC_BASE_URL:-}" ]; then
+  [ "${ANTHROPIC_AUTH_TOKEN:-}" != "the key" ] || [ -z "${ANTHROPIC_BASE_URL:-}" ] ||
+  [ "${CLAUDE_CODE_SUBPROCESS_ENV_SCRUB:-} ${proc:-}" != "1 closed" ]; then
   echo "Claude Code can't work with this call" >&2
   exit 1
 fi
+# As the scrub of the real one does for what it starts.
+unset ANTHROPIC_AUTH_TOKEN
 # The nightly has no formatter, and the linters that run when a session ends start it.
 if [ -n "${RUSTUP_TOOLCHAIN:-}" ]; then
   echo "'rustfmt' is not installed for the toolchain" >&2
@@ -139,20 +152,17 @@ printf '{"type":"assistant","message":{"content":[{"type":"text","text":"working
 
 # Stands in for the formatter that belongs to the toolchain of the repository, not to the one that the
 # job sets for the tests.
-FAKE_RUSTFMT = """#!/usr/bin/env bash
-if [ -n "${RUSTUP_TOOLCHAIN:-}" ]; then exit 1; fi
+FAKE_RUSTFMT = WITNESS + """if [ -n "${RUSTUP_TOOLCHAIN:-}" ]; then exit 1; fi
 sed 's/ugly/formatted/'
 """
 
 # Stands in for the linters that take seconds.
-FAKE_LINTER = """#!/usr/bin/env bash
-echo "a linter says something"
+FAKE_LINTER = WITNESS + """echo "a linter says something"
 if [ -n "${FAKE_LINTER_FINDS:-}" ]; then echo "the finding of the linter"; exit 1; fi
 """
 
 # Stands in for script/local-ci-tests.
-FAKE_TESTS = """#!/usr/bin/env bash
-if [ "$1" != nextest ]; then
+FAKE_TESTS = WITNESS + """if [ "$1" != nextest ]; then
   echo "$*" >> "$FAKE_BUILT"
   # As a compiler: it stops at code that is broken.
   if grep -q "does not compile" crates/*/code 2> /dev/null; then echo "error: the finding"; exit 101; fi
@@ -214,6 +224,16 @@ class AgentTaskTest(unittest.TestCase):
         (repository / "script").mkdir()
         (repository / "script/local-ci-tests").write_text(FAKE_TESTS)
         (repository / "script/local-ci-tests").chmod(0o755)
+        (repository / "script/ci-source-times").write_text(WITNESS)
+        (repository / "script/ci-source-times").chmod(0o755)
+        (tools / "cargo").write_text(WITNESS)
+        (tools / "cargo").chmod(0o755)
+        # Git starts hooks and filters, and the script starts git all the time.
+        (tools / "git").write_text(WITNESS + f'exec {shutil.which("git")} "$@"\n')
+        (tools / "git").chmod(0o755)
+        if "CLIPPY_BUILD" in settings:
+            (root / "clippy/target").mkdir(parents=True)
+            settings["CLIPPY_BUILD"] = str(root / "clippy")
 
         def git(*arguments):
             identity = ["-c", "user.name=test", "-c", "user.email=test@localhost"]
@@ -243,6 +263,8 @@ class AgentTaskTest(unittest.TestCase):
             FAKE_EFFORTS=str(root / "efforts"),
             FAKE_SESSION=str(root / "session"),
             FAKE_BUILT=str(root / "built"),
+            FAKE_STARTED=str(root / "started"),
+            FAKE_LEAKS=str(root / "leaks"),
             **settings,
         )
         result = subprocess.run(
@@ -266,6 +288,9 @@ class AgentTaskTest(unittest.TestCase):
         self.sessions = sessions.read_text().split() if sessions.exists() else []
         reviewed = root / "reviewed"
         self.reviewed = reviewed.read_text() if reviewed.exists() else ""
+        started, leaks = root / "started", root / "leaks"
+        self.started = set(started.read_text().split()) if started.exists() else set()
+        self.leaks = set(leaks.read_text().split()) if leaks.exists() else set()
         built = root / "built"
         self.built = built.read_text().splitlines() if built.exists() else []
         self.candidates = [path.read_text() for path in sorted(work.glob("candidate/*/agent-task.patch"))]
@@ -301,6 +326,19 @@ class AgentTaskTest(unittest.TestCase):
                 self.assertIn(f"\n+{code}\n", patch)
                 self.assertNotIn("tried", patch, "the reviewers only read")
                 self.assertEqual(self.left["verdict"], f"{verdict}\n")
+
+    def test_the_key_of_the_model_reaches_only_claude_code(self):
+        everyone = {"git", "rustfmt", "bun", "local-ci-tests"}
+        cases = [
+            ("the early build, the linters and the tests", {}, everyone),
+            ("Clippy", {"CLIPPY_BUILD": "a build"}, everyone | {"cargo", "ci-source-times"}),
+        ]
+        for name, settings, started in cases:
+            with self.subTest(name):
+                result, stages, _ = self.run_task(review="FAIL", FAKE_CRATE="editor", **settings)
+                self.assertEqual(stages, f"write {WHOLE} fix review".split(), result.stderr)
+                self.assertEqual(self.started & started, started, "each of them ran")
+                self.assertEqual(self.leaks, set())
 
     def test_the_next_round_goes_on_with_what_is_left(self):
         red = {"Clippy": "error[E0425]: cannot find `a`\n"}

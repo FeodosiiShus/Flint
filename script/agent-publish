@@ -123,6 +123,14 @@ while true; do
     # One request for everything: a repository has 1000 an hour. The newest artifact comes first.
     artifacts="$(gh api "${repository}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" \
         --jq '.artifacts[] | "\(.name) \(.id)"' || true)"
+    # The job above found the key of the model in what it was about to upload, or couldn't look.
+    id="$(awk -v name="blocked-${names}" '$1 == name { print $2; exit }' <<< "$artifacts")"
+    if [ -n "$id" ]; then
+        download "$id" "${folder}/blocked"
+        reason="$(sed 's/^::error:://' "${folder}/blocked/"* | head -c 2000)"
+        echo "::error::The session's upload was blocked, so nothing more is pushed or merged. ${reason}" | tee -a "$GITHUB_STEP_SUMMARY"
+        exit 1
+    fi
     # Only the last candidate counts.
     read -r number id < <(sed -nE "s/^candidate-${names//./\\.}-([0-9]+ [0-9]+)\$/\1/p" <<< "$artifacts" | sort -n | tail -n 1) || true
     if [ "${number:-0}" -gt "$last" ]; then
