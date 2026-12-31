@@ -480,7 +480,17 @@ impl Editor {
         let scroll_right = scroll_left + viewport_width;
 
         let was_scrolled = if target_left < scroll_left {
-            scroll_position.x = target_left / em_advance;
+            // If everything needed is also visible from column 0, go there instead
+            // of aligning the view to the caret: after Enter on a long line the
+            // caret sits a few columns in, and aligning to it would keep the
+            // starts of all lines cut off. Column 0 is the gutter margin in
+            // these coordinates, the same offset added to candidate_left above.
+            let column_zero_left = ScrollOffset::from(self.gutter_dimensions.margin);
+            scroll_position.x = if target_right <= column_zero_left + viewport_width {
+                0.0
+            } else {
+                target_left / em_advance
+            };
             self.set_scroll_position_internal(scroll_position, local, true, window, cx)
         } else if target_right > scroll_right {
             scroll_position.x = (target_right - viewport_width) / em_advance;
