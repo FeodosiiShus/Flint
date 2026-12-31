@@ -95,6 +95,7 @@ class LocalCiTestsTest(unittest.TestCase):
             FAKE_EXIT="101",
             AGENT_TASK_WORK=str(root / "work"),
             AGENT_TASK_BASE="HEAD",
+            AGENT_TASK_ERRORS="^error",
             AGENT_TASK_CRATES="editor git_ui",
         )
 

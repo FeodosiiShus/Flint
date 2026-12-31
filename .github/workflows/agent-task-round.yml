@@ -122,12 +122,10 @@ jobs:
             gh run view "$run" --json jobs --jq '
               .jobs[] | select(.conclusion == "failure" and .name != "Checks result") | "\(.databaseId) \(.name)"' |
               while read -r job name; do
-                log="${RUNNER_TEMP}/agent-task/checks/${job}.log"
-                gh run view --job "$job" --log-failed < /dev/null | cut -f 3- |
-                  sed -E 's/^\S+Z //; s/\x1b\[[0-9;]*m//g' > "$log"
-                printf '\n# Failed: %s\n\nThe end of its log, all of it is in %s:\n\n' "$name" "$log"
-                tail -n 200 "$log"
-              done >> "${RUNNER_TEMP}/task.md"
+                # script/agent-task tells the model what they say.
+                gh run view --job "$job" --log-failed < /dev/null | cut -f 3- | sed -E 's/^\S+Z //' \
+                  > "${RUNNER_TEMP}/agent-task/checks/${name//\//-}.log"
+              done
           fi
           grep -q '[^[:space:]]' "${RUNNER_TEMP}/task.md"
 

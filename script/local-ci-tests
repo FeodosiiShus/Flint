@@ -43,13 +43,16 @@ if ! rustup toolchain list | grep -q "^${nightly}"; then
 fi
 
 # The build that CI restores has no incremental data. While script/agent-task writes a crate, that
-# one is worth it: a build after a change takes a quarter of the time. The others stay as restored.
+# one is worth it, and in 256 units instead of the 16 of Cargo.toml, because a changed unit is built as
+# a whole: the tests of agents_window take 17 seconds after a change instead of 46, and 200 without
+# incremental data. The other crates stay as restored.
 incremental=()
 if [[ -n "${AGENT_TASK_BASE:-}" ]]; then
     unset CARGO_INCREMENTAL
     incremental=(--config profile.dev.incremental=false)
     while IFS= read -r crate; do
-        incremental+=(--config "profile.dev.package.${crate}.incremental=true")
+        incremental+=(--config "profile.dev.package.${crate}.incremental=true"
+            --config "profile.dev.package.${crate}.codegen-units=256")
     done < <({
         git diff --name-only "$AGENT_TASK_BASE" -- crates
         tr ' ' '\n' <<< "${AGENT_TASK_CRATES:-}"

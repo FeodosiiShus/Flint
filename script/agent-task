@@ -2,7 +2,7 @@
 # Runs one task through Claude Code in the repository of the current folder: one session writes the
 # tests and the code, another one reviews them once, and the first one fixes what the review found.
 # Nothing here plays CI: the workflow opens the pull request, starts its checks, and comes back with
-# FIX_CHECKS=true and the failed log as the task if they are red.
+# FIX_CHECKS=true and the logs of the failed jobs in <work folder>/checks if they are red.
 #
 # Usage: script/agent-task <task file> <work folder outside the repository>
 # ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN say where Claude Code sends its requests.
@@ -28,6 +28,9 @@ writer=""
 # The commit is named after the task: it ends up in main.
 title="$(grep -m 1 '[^[:space:]]' "$task" | sed 's/^#* *//' | cut -c 1-100)"
 
+# The lines of a build or a test run that say what is wrong. script/agent-test uses it as well.
+export AGENT_TASK_ERRORS='^(error|warning: unused|warning: .* never |Diff in )|panicked at|^test .* FAILED$|^test result: |^ +FAIL \['
+
 # What the job log shows of a session: what the model says, the tools it calls, the start of
 # what they answer, and at the end how long it took and how many tokens.
 show='
@@ -45,7 +48,7 @@ show='
 
 how_to_work='You are one stage of a task that another agent gave out. Do only your stage. Do not commit, push, open a pull request or publish: the workflow does that when you end, and CI then runs all tests, Clippy, our lints and the formatter. If something is red there, you get its log. So write the change quickly and well, prove it with its own tests, and end. Follow AGENTS.md, except for this:
 
-- Run only the tests of this change, with `bash script/local-ci-tests -p <crate> -- <test> <test> ...`. It takes any number of tests, or parts of their names, and about a minute. Only this has a build here: `cargo check`, `cargo clippy` and `cargo build` would start from nothing, so do not run them. Do not run whole suites or linters either.
+- Run only the tests of this change, with `bash script/local-ci-tests -p <crate> -- <test> <test> ...`. It takes any number of tests, or parts of their names, and half a minute to two minutes. Only this has a build here: `cargo check`, `cargo clippy` and `cargo build` would start from nothing, so do not run them. Do not run whole suites or linters either.
 - Work in this order: read, decide on the whole change, write all of it, build once, then fix every error and every failed test it shows before the next build. Never build after a single small edit or in a subagent. The number of builds is limited.
 - The answer of a test run is short and names the file with the whole output. Read or search that file instead of running the tests again.
 - Every step costs a few seconds, however little it does. Put all searches and reads that do not depend on each other into one message, and read a function or a type whole instead of in small pieces.
@@ -69,7 +72,7 @@ ask() {
     rm -f "${AGENT_TASK_WORK}/builds"
     for attempt in 1 2; do
         echo "=== $1 (effort $effort)"
-        local call=(timeout --kill-after=10 "$2" claude -p "$prompt" --model "$model" --effort "$effort"
+        local call=(timeout --kill-after=10 "$2" claude -p --model "$model" --effort "$effort"
             --dangerously-skip-permissions --output-format stream-json --verbose)
         # The service fails now and then, and the same call works a moment later, in a new session in
         # case it was the old one that failed.
@@ -81,7 +84,8 @@ ask() {
             if [ "$1" != "review" ]; then writer="$session"; fi
         fi
         status=0
-        "${call[@]}" < /dev/null | jq --raw-output --unbuffered "$show" || status="${PIPESTATUS[0]}"
+        # Not an argument: Linux allows 128 KB for one, and the log of red checks can be longer.
+        "${call[@]}" <<< "$prompt" | jq --raw-output --unbuffered "$show" || status="${PIPESTATUS[0]}"
         if [ "$status" = 0 ]; then return; fi
         if [ "$status" = 124 ] || [ "$status" = 137 ]; then
             echo "The time of this stage is over. What it wrote goes on."
@@ -101,6 +105,43 @@ quick_checks() {
     since="$(git merge-base HEAD "${MAIN:-$base}")"
     output="$(loq check 2>&1)" || echo "$output"
     output="$(bun --no-install tooling/fast-lints/bin/check.js "$since" 2>&1)" || echo "$output"
+}
+
+# Whether the crates that changed still compile with their tests: a session may end with an edit that it
+# never built, and then every job of CI fails. Says nothing when all is well.
+build_errors() {
+    local crate log="${AGENT_TASK_WORK}/build.log" packages=()
+    while IFS= read -r crate; do
+        if [ -f "crates/${crate}/Cargo.toml" ]; then packages+=(-p "$crate"); fi
+    done < <(git diff --name-only "$base" -- crates | cut -d / -f 2 | sort -u)
+    if [ "${#packages[@]}" = 0 ]; then return; fi
+    if ! env -u AGENT_TASK_WORK script/local-ci-tests --no-run "${packages[@]}" > "$log" 2>&1; then
+        echo "The tests don't compile:"
+        sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E -A 12 "$AGENT_TASK_ERRORS" | head -c 16000 || tail -n 40 "$log"
+    fi
+}
+
+# What the logs of the failed jobs of CI say, each mistake once: one that doesn't compile fails them all.
+failed_checks() {
+    local log plain short places seen=""
+    plain="$(mktemp)"
+    for log in "${AGENT_TASK_WORK}/checks/"*.log; do
+        if [ ! -f "$log" ]; then continue; fi
+        # gh writes the escape character as "^[".
+        sed -E 's/(\x1b|\^\[)\[[0-9;]*m//g' "$log" > "$plain"
+        short="$(grep -E -A 14 "$AGENT_TASK_ERRORS" "$plain" | head -c 12000 || true)"
+        # A check of another kind. After its last words come only the steps that clean up.
+        if [ -z "$short" ]; then short="$(sed '/##\[error\]/q' "$plain" | tail -n 60 | head -c 12000)"; fi
+        places="$(grep -E '^ *--> |panicked at|FAILED$|^ +FAIL \[' <<< "$short" | sed -E 's/\[ *[0-9.]+s\]//' | sort -u || true)"
+        printf '\n# Failed: %s\n\nIts whole log is in %s. ' "$(basename "$log" .log)" "$log"
+        if [ -n "$places" ] && grep -qxF "$(cksum <<< "$places")" <<< "$seen"; then
+            printf 'It fails for the same reason as one above.\n'
+        else
+            seen+="$(cksum <<< "$places")"$'\n'
+            printf 'What went wrong:\n\n%s\n' "$short"
+        fi
+    done
+    rm -f "$plain"
 }
 
 save() {
@@ -123,7 +164,7 @@ task_crates() {
 }
 
 rm -f "$review" "$answers"
-# The first incremental build of a crate takes two minutes. This way it runs while the model still reads.
+# The first incremental build of a large crate takes minutes. This way it runs while the model still reads.
 AGENT_TASK_CRATES="$(task_crates | paste -sd ' ')"
 export AGENT_TASK_CRATES
 early_build=""
@@ -143,22 +184,39 @@ finish() {
 # Whatever stops the task, the agent that gave it out can go on with what is there.
 trap finish EXIT
 
+# fix <prompt>, and once more if the result doesn't compile.
+fix() {
+    local errors
+    ask fix "${FIX_LIMIT:-1200}" "$1"
+    git add --all
+    errors="$(build_errors)"
+    if [ -n "$errors" ]; then
+        ask fix "${FIX_LIMIT:-1200}" "Your last edit broke the build. Fix it, run the tests of the change, and end. ${errors}"
+    fi
+}
+
 if [ "${FIX_CHECKS:-false}" = "true" ]; then
-    ask fix "${FIX_LIMIT:-1200}" "The change for this task is on the branch already, \`git diff ${MAIN:-origin/main}...HEAD\`, and CI rejected it. The end of the log of every failed job is below the task. Fix the cause of everything that failed, everywhere the same mistake occurs, in one go: each further round of CI costs ten minutes. Run a failed test here before and after the fix, but not the linters. If a failure has nothing to do with this change, leave it and write why into ${answers}."
+    fix "The change for this task is on the branch already, \`git diff ${MAIN:-origin/main}...HEAD\`, and CI rejected it. Fix the cause of everything that failed, everywhere the same mistake occurs, in one go: each further round of CI costs five minutes. Run a failed test here before and after the fix, but not the linters. If a failure has nothing to do with this change, leave it and write why into ${answers}.
+$(failed_checks)"
     exit 0
 fi
 
 ask write "${WRITE_LIMIT:-1500}" "Solve the task. For a bug, write the test first, run it once and see it fail for the reported reason; for new behavior write the tests together with the code. The checks run on Linux, so a test has to run on this machine: no \`cfg(target_os = \"macos\")\`, on the test or on what it uses. Then write the code and run the tests until they pass, and end. ${in_parallel}"
 
 found="$(quick_checks | tail -n 100)"
-# Also shows the review the files that are new.
+# Also shows the review and the build the files that are new.
 git add --all
+# The review only reads, so this costs no time.
+build_errors > "${AGENT_TASK_WORK}/build-errors" &
+building="$!"
 ask review "${REVIEW_LIMIT:-600}" "Review the change, \`git diff --cached ${base}\`, which somebody else wrote. Don't edit any file and don't run tests: CI does. This is the only review, so read the changed code and what uses it, and name everything at once. Report only what a user, a caller or CI would run into: something the task asks for is missing or wrong; the test would also pass without the change; a line it adds can panic or lose an error, with whatever data; it is slow where it runs often, such as for each frame; other code that uses what it changed breaks. Always report when it gets around a check instead of following it: a removed or weaker lint rule or test, a changed limit, list of exceptions, hook, workflow or script that checks code, a new \`allow\` or \`expect\`, or forbidden code in other words. Skip style and tests for cases that can't happen. Write ${review}: the first line is exactly PASS or FAIL, then what has to be fixed, each with its file and line."
 
+wait "$building" || true
+found+="$(cat "${AGENT_TASK_WORK}/build-errors")"
 if [ -n "$found" ] || [ "$(head -n 1 "$review" 2> /dev/null)" = "FAIL" ]; then
-    ask fix "${FIX_LIMIT:-1200}" "Somebody else reviewed your change. Check each finding against the code. Fix those that are right in one go, everywhere the same mistake occurs, and leave the code as it is where one is wrong. Then run the tests of the change once more and end. Write into ${answers} one line for each finding: what you did, or why it is wrong. The review:
+    fix "Somebody else reviewed your change. Check each finding against the code. Fix those that are right in one go, everywhere the same mistake occurs, and leave the code as it is where one is wrong. Then run the tests of the change once more and end. Write into ${answers} one line for each finding: what you did, or why it is wrong. The review:
 $(cat "$review" 2> /dev/null || echo "none was written")
 
-What the fast linters say, nothing if this is empty:
+What the fast linters and the compiler say, nothing if this is empty:
 ${found}"
 fi
