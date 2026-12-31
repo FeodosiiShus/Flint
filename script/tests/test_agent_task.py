@@ -118,6 +118,7 @@ class AgentTaskTest(unittest.TestCase):
         (repository / "AGENTS.md").write_text(
             "# Workflow\nhow to publish\n# Limits for code\nno panics\n# Commands\nrun Clippy\n"
         )
+        (repository / "loq.toml").write_text('[[rules]]\npath = "crates/editor/editor.rs"\nmax_lines = 1\n')
         skill = repository / ".agents/skills/gpui-test"
         skill.mkdir(parents=True)
         (skill / "SKILL.md").write_text("---\nname: gpui-test\n---\nhow to test\n")
@@ -251,7 +252,7 @@ class AgentTaskTest(unittest.TestCase):
     def test_a_session_starts_with_the_rules_it_needs_and_no_others(self):
         result, _, _ = self.run_task(task="Fix it\nin crates/editor/src/editor.rs")
         for stage, wanted in (
-            ("write", ["no panics", "about Rust", "how to test", "about editor", "1 editor.rs"]),
+            ("write", ["no panics", "about Rust", "how to test", "about editor", "crates/editor/editor.rs 1 of 1\n"]),
             ("review", ["no panics", "about Rust"]),
         ):
             with self.subTest(stage):

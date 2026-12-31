@@ -72,9 +72,12 @@ about_the_code() {
     for crate in $AGENT_TASK_CRATES; do
         printf '\n# The crate %s\n\n' "$crate"
         cat "crates/${crate}/AGENTS.md" 2> /dev/null || true
-        printf '\nIts files with their number of lines:\n\n'
-        (cd "crates/${crate}" && find . -name '*.rs' -size +0 -exec wc -l {} + | awk '$2 != "total" { print $1, substr($2, 3) }' |
-            sort -k 2 | head -c 20000)
+        printf '\nIts files, their number of lines, and the most they may have:\n\n'
+        # loq.toml has a limit of its own for files that were too long before there was one.
+        find "crates/${crate}" -name '*.rs' -size +0 -exec wc -l {} + | sort -k 2 | awk '
+            FNR == NR { if ($1 == "path") { gsub(/"/, "", $3); path = $3 } else if ($1 == "max_lines") most[path] = $3; next }
+            $2 == "total" { next }
+            { limit = $2 in most ? most[$2] : $2 ~ /(tests|benches)(\/|\.rs$)/ ? 1500 : 1000; print $2, $1, "of", limit }' loq.toml -
     done
 }
 
