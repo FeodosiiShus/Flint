@@ -43,8 +43,6 @@ NARROWED = {
     ),
     # A tool that writes and reads its own results there.
     ("perf", "."): (),
-    # Scans every source, which ci-plan handles by itself.
-    ("ui", "."): (),
 }
 # The build output, which isn't part of the repository.
 OUTPUT_PREFIX = "target"

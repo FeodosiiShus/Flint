@@ -28,4 +28,3 @@ mod table_column_line_pixels;
 mod thread_item_menu;
 mod toggles;
 mod ui_standard;
-mod ui_standard_sources;

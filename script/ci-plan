@@ -47,9 +47,6 @@ PACKAGES_READING_PATH_PREFIXES = {
 PACKAGES_TESTING_WITH_PATH_PREFIXES = {
     "assets/icons/": ("theme",),
 }
-SCANNED_SOURCE_PREFIX = "crates/"
-SCANNED_SOURCE_SUFFIX = ".rs"
-SOURCE_SCANNING_PACKAGE = "ui"
 FILE_LENGTHS = "loq.toml"
 FORMAT_SETTINGS = "rustfmt.toml"
 UNCHECKED_FILES = frozenset(
@@ -255,20 +252,10 @@ class Snapshot:
             for name in self.packages_using(path):
                 if self.markdown_readers.get(path, {}).get(name, is_shipped(path)):
                     self.shipped_files[name][path] = shipped_digest(path, content)
-        if SOURCE_SCANNING_PACKAGE in packages:
-            self.all_files[SOURCE_SCANNING_PACKAGE].update(self.rust_files)
 
     @cached_property
     def global_digest(self) -> str:
         return digest(self.global_inputs)
-
-    @cached_property
-    def rust_files(self) -> dict[str, str]:
-        return {
-            path: content_digest
-            for path, content_digest in self.source_digests.items()
-            if path.startswith(SCANNED_SOURCE_PREFIX) and path.endswith(SCANNED_SOURCE_SUFFIX)
-        }
 
     def files_named(self, *endings: str) -> dict[str, str]:
         return {

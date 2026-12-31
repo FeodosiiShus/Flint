@@ -91,7 +91,7 @@ To measure it, run the test once on a Mac with `-- --ignored`. For each element 
 
 ## Rules for the linter
 
-`crates/ui/tests/integration/ui_standard_sources.rs` already finds close buttons, buttons, glass and dialogs built by hand, by searching the text of the sources. A lint in `tooling/lints` sees types instead of text, reports the place in the editor, and can carry the same exceptions as `#[expect]` with a reason. Once #203 is merged, these rules belong there, outside `ui`, `ui_input` and `gpui`:
+`tooling/fast-lints/src/ui-source-rules.js` already finds close buttons, buttons, glass and dialogs built by hand, by searching the text of the sources. A lint in `tooling/lints` sees types instead of text, reports the place in the editor, and can carry the same exceptions as `#[expect]` with a reason. Once #203 is merged, these rules belong there, outside `ui`, `ui_input` and `gpui`:
 
 | Rule | Finds |
 | --- | --- |
@@ -102,4 +102,4 @@ To measure it, run the test once on a Mac with `-- --ignored`. For each element 
 | `own_spinner` | `with_rotate_animation` |
 | `own_field` | `EditorElement::new` for a single-line editor |
 
-Start each with `expect` at the places that exist, as #203 does. An area is finished when it has none left. When the last text rule has a lint, delete `ui_standard_sources.rs`.
+Start each with `expect` at the places that exist, as #203 does. An area is finished when it has none left. When the last text rule has a lint, delete `ui-source-rules.js`.

@@ -2,6 +2,8 @@
 
 The completion hooks of Claude Code, Codex and omp run `bin/check.js`. It checks the changed Rust files without compiling anything.
 
+The rules in `src/ui-source-rules.js`, which keep every crate on the components of `crates/ui`, are the exception: they read every Rust file below `crates/` on each run, changed or not.
+
 ## Tests
 
 From the repository root:
@@ -25,7 +27,7 @@ work="$(mktemp -d /tmp/fast-lints-XXXXXX)"
 work="$(cd "$work" && pwd -P)"
 for name in claude claude-child codex codex-child omp omp-child; do
     dir="$work/$name"
-    mkdir -p "$dir/.claude" "$dir/.codex" "$dir/.omp/extensions" "$dir/tooling"
+    mkdir -p "$dir/.claude" "$dir/.codex" "$dir/.omp/extensions" "$dir/tooling" "$dir/crates"
     cp .claude/settings.json "$dir/.claude/"
     cp .codex/hooks.json "$dir/.codex/"
     cp .omp/extensions/lint-changed.js "$dir/.omp/extensions/"
