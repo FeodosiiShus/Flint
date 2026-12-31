@@ -183,3 +183,23 @@ fn numstat_entries_are_sorted_without_repeats_and_keep_tabs_in_names() {
         .collect::<Vec<_>>();
     assert_eq!(entries, [("dir\tname", 1, 2), ("z", 3, 4)]);
 }
+
+#[test]
+fn status_entries_that_are_too_short_or_cut_in_a_character_are_skipped() {
+    let modified = StatusCode::Modified.worktree();
+    for (input, expected) in [
+        (" M a\0", &[("a", modified)][..]),
+        ("M a\0 M a\0", &[("a", modified)][..]),
+        (" M\0 M a\0", &[("a", modified)][..]),
+        ("é a\0 M a\0", &[("a", modified)][..]),
+        ("éé\0 M файл 😀.txt\0", &[("файл 😀.txt", modified)][..]),
+    ] {
+        let status: GitStatus = input.parse().unwrap();
+        let entries = status
+            .entries
+            .iter()
+            .map(|(path, status)| (path.as_unix_str(), *status))
+            .collect::<Vec<_>>();
+        assert_eq!(entries, expected, "{input:?}");
+    }
+}

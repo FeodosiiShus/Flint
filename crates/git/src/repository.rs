@@ -52,8 +52,11 @@ mod fast_forward;
 mod forced_checkout;
 mod line_stats;
 mod main_worktree;
+mod visible_graph;
+
 pub use askpass::{AskPassDelegate, AskPassResult, AskPassSession};
 pub use forced_checkout::{DiscardedChanges, ForcedCheckout};
+pub use visible_graph::visible_graph_commits;
 
 mod staged_changes;
 mod stash_diff;
@@ -948,19 +951,25 @@ fn parse_unmerged_entries(listing: &[u8]) -> Result<Vec<UnmergedEntry>> {
 
 fn chunk_pathspecs(paths: &[RepoPath]) -> Vec<&[RepoPath]> {
     let mut chunks = Vec::new();
-    let mut chunk_start = 0;
-    let mut chunk_bytes = 0;
-    for (index, path) in paths.iter().enumerate() {
+    let mut consumed = paths;
+    let mut chunk_bytes = 0usize;
+    let mut in_current = 0usize;
+    for path in paths.iter() {
         let path_bytes = path.as_unix_str().len() + 1;
-        if index > chunk_start && chunk_bytes + path_bytes > MAX_PATHSPEC_ARGUMENT_BYTES {
-            chunks.push(&paths[chunk_start..index]);
-            chunk_start = index;
+        if in_current > 0 && chunk_bytes + path_bytes > MAX_PATHSPEC_ARGUMENT_BYTES {
+            let Some((chunk, rest)) = consumed.split_at_checked(in_current) else {
+                break;
+            };
+            chunks.push(chunk);
+            consumed = rest;
+            in_current = 0;
             chunk_bytes = 0;
         }
+        in_current += 1;
         chunk_bytes += path_bytes;
     }
-    if chunk_start < paths.len() {
-        chunks.push(&paths[chunk_start..]);
+    if !consumed.is_empty() {
+        chunks.push(consumed);
     }
     chunks
 }
@@ -1180,8 +1189,15 @@ async fn load_filtered_diff_bases(
     );
     starts.push(output.len());
     for ((revision, _), bounds) in blobs.iter().zip(starts.windows(2)) {
+        let Some(([start, end], _)) = bounds.split_first_chunk::<2>() else {
+            anyhow::bail!(
+                "git returned {} of {} objects",
+                starts.len() - 1,
+                blobs.len()
+            );
+        };
         let blob = output
-            .get(bounds[0] + header.len()..bounds[1])
+            .get(start + header.len()..*end)
             .and_then(|blob| blob.strip_suffix(b"\n"))
             .context("git cut off the contents of an object")?;
         contents.insert(revision.to_string(), Some(blob.to_vec()));
@@ -2238,8 +2254,11 @@ impl Worktree {
     /// If the worktree is attached to a branch, returns the branch name.
     /// Otherwise, returns the short SHA of the worktree's HEAD commit.
     pub fn display_name(&self) -> &str {
-        self.branch_name()
-            .unwrap_or(&self.sha[..self.sha.len().min(SHORT_SHA_LENGTH)])
+        self.branch_name().unwrap_or_else(|| {
+            self.sha
+                .get(..SHORT_SHA_LENGTH)
+                .unwrap_or(self.sha.as_ref())
+        })
     }
 
     pub fn directory_name(&self, name_anchor_path: Option<&Path>) -> String {
@@ -2484,13 +2503,16 @@ impl CommitFile {
 
 impl CommitDetails {
     pub fn short_sha(&self) -> SharedString {
-        self.sha[..SHORT_SHA_LENGTH].to_string().into()
+        self.sha
+            .get(..SHORT_SHA_LENGTH)
+            .unwrap_or(self.sha.as_ref())
+            .to_string()
+            .into()
     }
 }
 
 pub fn is_binary_content(content: &[u8]) -> bool {
-    let check_len = content.len().min(8000);
-    content[..check_len].contains(&0)
+    content.get(..8000).unwrap_or(content).contains(&0)
 }
 
 struct LoadedCommitObject {
@@ -2846,7 +2868,8 @@ fn find_ignoring_case(
     remaining.char_indices().find_map(|(offset, _)| {
         let candidate_start = search_start + offset;
         let mut candidate_end = candidate_start;
-        let mut haystack_characters = haystack[candidate_start..].chars();
+        let candidate = haystack.get(candidate_start..)?;
+        let mut haystack_characters = candidate.chars();
         for needle_character in needle.chars() {
             let haystack_character = haystack_characters.next()?;
             let equal = haystack_character == needle_character
@@ -3853,15 +3876,33 @@ impl GitRepository for RealGitRepository {
                     .await?;
                 // Git passes on text in another encoding when the commit does not declare it.
                 let output = String::from_utf8_lossy(&output.stdout);
-                let fields = output.split('\0').collect::<Vec<_>>();
-                if fields.len() != 6 {
+                let mut fields = output.split('\0');
+                let (
+                    Some(sha),
+                    Some(message),
+                    Some(timestamp),
+                    Some(author_email),
+                    Some(author_name),
+                    Some(_),
+                ) = (
+                    fields.next(),
+                    fields.next(),
+                    fields.next(),
+                    fields.next(),
+                    fields.next(),
+                    fields.next(),
+                )
+                else {
+                    bail!("unexpected git-show output for {commit:?}: {output:?}")
+                };
+                if fields.next().is_some() {
                     bail!("unexpected git-show output for {commit:?}: {output:?}")
                 }
-                let sha = fields[0].to_string().into();
-                let message = fields[1].to_string().into();
-                let commit_timestamp = fields[2].parse()?;
-                let author_email = fields[3].to_string().into();
-                let author_name = fields[4].to_string().into();
+                let sha = sha.to_string().into();
+                let message = message.to_string().into();
+                let commit_timestamp = timestamp.parse()?;
+                let author_email = author_email.to_string().into();
+                let author_name = author_name.to_string().into();
                 Ok(CommitDetails {
                     sha,
                     message,
@@ -7229,12 +7270,10 @@ async fn read_single_commit_response<R: smol::io::AsyncBufRead + Unpin>(
     stdout.read_until(b'\n', &mut header_bytes).await?;
     let header_line = String::from_utf8_lossy(&header_bytes);
 
-    let parts: Vec<&str> = header_line.trim().split(' ').collect();
-    if parts.len() < 3 {
+    let mut parts = header_line.trim().split(' ');
+    let (Some(_), Some(object_type)) = (parts.next(), parts.next()) else {
         bail!("invalid cat-file header: {header_line}");
-    }
-
-    let object_type = parts[1];
+    };
     if object_type == "missing" {
         bail!("object not found: {}", sha);
     }
@@ -7243,9 +7282,12 @@ async fn read_single_commit_response<R: smol::io::AsyncBufRead + Unpin>(
         bail!("expected commit object, got {object_type}");
     }
 
-    let size: usize = parts[2]
+    let Some(size_part) = parts.next() else {
+        bail!("invalid cat-file header: {header_line}");
+    };
+    let size: usize = size_part
         .parse()
-        .with_context(|| format!("invalid object size: {}", parts[2]))?;
+        .with_context(|| format!("invalid object size: {size_part}"))?;
 
     let mut content = vec![0u8; size];
     stdout.read_exact(&mut content).await?;
@@ -7286,9 +7328,9 @@ fn parse_file_history_changed_files_output(
         }
 
         let file_set = changed_files.iter().cloned().collect::<Vec<_>>();
-        for (index, queried_path) in queried_paths.iter().enumerate() {
+        for (history, queried_path) in histories.iter_mut().zip(queried_paths.iter()) {
             if changed_files.contains(queried_path) {
-                histories[index].file_sets.push(file_set.clone());
+                history.file_sets.push(file_set.clone());
             }
         }
     }
@@ -7335,137 +7377,6 @@ fn parse_initial_graph_output<'a>(
                 committer_timestamp,
                 dotted_parents: Vec::new(),
             }))
-        })
-        .collect()
-}
-
-pub fn visible_graph_commits(
-    commits: &[Arc<InitialGraphCommitData>],
-    is_visible: impl Fn(&InitialGraphCommitData) -> bool,
-) -> Vec<Arc<InitialGraphCommitData>> {
-    let index_by_sha = commits
-        .iter()
-        .enumerate()
-        .map(|(index, commit)| (commit.sha, index))
-        .collect::<HashMap<_, _>>();
-    let parent_indices = commits
-        .iter()
-        .map(|commit| {
-            commit
-                .parents
-                .iter()
-                .filter_map(|parent| index_by_sha.get(parent).copied())
-                .collect::<SmallVec<[usize; 2]>>()
-        })
-        .collect::<Vec<_>>();
-    let mut child_indices = vec![SmallVec::<[usize; 2]>::new(); commits.len()];
-    for (index, parents) in parent_indices.iter().enumerate() {
-        for parent in parents {
-            child_indices[*parent].push(index);
-        }
-    }
-    let visible = commits
-        .iter()
-        .map(|commit| is_visible(commit.as_ref()))
-        .collect::<Vec<_>>();
-    let mut dotted_parents = vec![SmallVec::<[usize; 1]>::new(); commits.len()];
-
-    let mut numbers = vec![i64::MIN; commits.len()];
-    for index in 0..commits.len() {
-        let mut nearest_up = i64::MIN;
-        if visible[index] {
-            let mut max_adjacent = i64::MIN;
-            for &child in &child_indices[index] {
-                if visible[child] {
-                    max_adjacent = max_adjacent.max(numbers[child]);
-                } else {
-                    nearest_up = nearest_up.max(numbers[child]);
-                }
-            }
-            if nearest_up == max_adjacent || nearest_up == i64::MIN {
-                numbers[index] = max_adjacent;
-            } else {
-                if let Ok(child) = usize::try_from(nearest_up) {
-                    dotted_parents[child].push(index);
-                }
-                numbers[index] = nearest_up;
-            }
-        } else {
-            for &child in &child_indices[index] {
-                let candidate = if visible[child] {
-                    child as i64
-                } else {
-                    numbers[child]
-                };
-                nearest_up = nearest_up.max(candidate);
-            }
-            numbers[index] = nearest_up;
-        }
-    }
-
-    numbers.fill(i64::MAX);
-    for index in (0..commits.len()).rev() {
-        let mut nearest_down = i64::MAX;
-        if visible[index] {
-            let mut min_adjacent = i64::MAX;
-            for &parent in &parent_indices[index] {
-                if visible[parent] {
-                    min_adjacent = min_adjacent.min(numbers[parent]);
-                } else {
-                    nearest_down = nearest_down.min(numbers[parent]);
-                }
-            }
-            if nearest_down == min_adjacent || nearest_down == i64::MAX {
-                numbers[index] = min_adjacent;
-            } else {
-                if let Ok(parent) = usize::try_from(nearest_down) {
-                    dotted_parents[index].push(parent);
-                }
-                numbers[index] = nearest_down;
-            }
-        } else {
-            for &parent in &parent_indices[index] {
-                let candidate = if visible[parent] {
-                    parent as i64
-                } else {
-                    numbers[parent]
-                };
-                nearest_down = nearest_down.min(candidate);
-            }
-            numbers[index] = nearest_down;
-        }
-    }
-
-    commits
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| visible[*index])
-        .map(|(index, commit)| {
-            let mut parents = SmallVec::<[Oid; 1]>::new();
-            let mut rewritten_parents = Vec::new();
-            for &parent in parent_indices[index]
-                .iter()
-                .filter(|parent| visible[**parent])
-            {
-                let parent_sha = commits[parent].sha;
-                if !parents.contains(&parent_sha) {
-                    parents.push(parent_sha);
-                }
-            }
-            for &parent in &dotted_parents[index] {
-                let parent_sha = commits[parent].sha;
-                if !parents.contains(&parent_sha) {
-                    parents.push(parent_sha);
-                    rewritten_parents.push(parent_sha);
-                }
-            }
-            Arc::new(InitialGraphCommitData {
-                sha: commit.sha,
-                parents,
-                ref_names: commit.ref_names.clone(),
-                committer_timestamp: commit.committer_timestamp,
-                dotted_parents: rewritten_parents,
-            })
         })
         .collect()
 }

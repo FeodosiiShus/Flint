@@ -435,16 +435,18 @@ pub struct GitStatus {
 impl FromStr for GitStatus {
     type Err = anyhow::Error;
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_str(s: &str) -> Result<Self> {
         let mut entries = s
             .split('\0')
             .filter_map(|entry| {
-                let sep = entry.get(2..3)?;
-                if sep != " " {
+                let (status, rest) = entry.as_bytes().split_at_checked(2)?;
+                let &[first, second] = status else {
                     return None;
                 };
-                let path = &entry[3..];
+                if rest.first() != Some(&b' ') {
+                    return None;
+                }
+                let path = entry.get(3..)?;
                 // The git status output includes untracked directories as well as untracked files.
                 // We do our own processing to compute the "summary" status of each directory,
                 // so just skip any directories in the output, since they'll otherwise interfere
@@ -452,8 +454,7 @@ impl FromStr for GitStatus {
                 if path.ends_with('/') {
                     return None;
                 }
-                let status = entry.as_bytes()[0..2].try_into().unwrap();
-                let status = FileStatus::from_bytes(status).log_err()?;
+                let status = FileStatus::from_bytes([first, second]).log_err()?;
                 // git-status outputs `/`-delimited repo paths, even on Windows.
                 let path = RepoPath::from_rel_path(RelPath::from_unix_str(path).log_err()?);
                 Some((path, status))

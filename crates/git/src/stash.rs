@@ -64,26 +64,24 @@ impl FromStr for GitStash {
 
 /// Parse a single stash line in the format: "stash@{N}\0<oid>\0<timestamp>\0<message>"
 fn parse_stash_line(line: &str) -> Result<StashEntry> {
-    let parts: Vec<&str> = line.splitn(4, '\0').collect();
+    let mut parts = line.splitn(4, '\0');
+    let (Some(index_part), Some(oid_part), Some(timestamp_part), Some(message_part)) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(anyhow!("Expected 4 null-separated parts"));
+    };
 
-    if parts.len() != 4 {
-        return Err(anyhow!(
-            "Expected 4 null-separated parts, got {}",
-            parts.len()
-        ));
-    }
+    let index = parse_stash_index(index_part)
+        .with_context(|| format!("Failed to parse stash index from '{index_part}'"))?;
 
-    let index = parse_stash_index(parts[0])
-        .with_context(|| format!("Failed to parse stash index from '{}'", parts[0]))?;
+    let oid = Oid::from_str(oid_part)
+        .with_context(|| format!("Failed to parse OID from '{oid_part}'"))?;
 
-    let oid = Oid::from_str(parts[1])
-        .with_context(|| format!("Failed to parse OID from '{}'", parts[1]))?;
-
-    let timestamp = parts[2]
+    let timestamp = timestamp_part
         .parse::<i64>()
-        .with_context(|| format!("Failed to parse timestamp from '{}'", parts[2]))?;
+        .with_context(|| format!("Failed to parse timestamp from '{timestamp_part}'"))?;
 
-    let (branch, message) = parse_stash_message(parts[3]);
+    let (branch, message) = parse_stash_message(message_part);
 
     Ok(StashEntry {
         index,
@@ -123,24 +121,20 @@ fn parse_stash_index(input: &str) -> Result<usize> {
 fn parse_stash_message(input: &str) -> (Option<&str>, &str) {
     // Handle "WIP on <branch>: <message>" pattern
     if let Some(stripped) = input.strip_prefix("WIP on ")
-        && let Some(colon_pos) = stripped.find(": ")
+        && let Some((branch, message)) = stripped.split_once(": ")
+        && !branch.is_empty()
+        && !message.is_empty()
     {
-        let branch = &stripped[..colon_pos];
-        let message = &stripped[colon_pos + 2..];
-        if !branch.is_empty() && !message.is_empty() {
-            return (Some(branch), message);
-        }
+        return (Some(branch), message);
     }
 
     // Handle "On <branch>: <message>" pattern
     if let Some(stripped) = input.strip_prefix("On ")
-        && let Some(colon_pos) = stripped.find(": ")
+        && let Some((branch, message)) = stripped.split_once(": ")
+        && !branch.is_empty()
+        && !message.is_empty()
     {
-        let branch = &stripped[..colon_pos];
-        let message = &stripped[colon_pos + 2..];
-        if !branch.is_empty() && !message.is_empty() {
-            return (Some(branch), message);
-        }
+        return (Some(branch), message);
     }
 
     // Fallback: treat entire input as message with no branch
@@ -273,5 +267,16 @@ mod tests {
         assert_eq!(entries, [(1, "second"), (0, "first")]);
 
         assert!(GitStash::from_str("garbage\nmore garbage\n").is_err());
+    }
+
+    #[test]
+    fn stash_messages_with_multibyte_text_split_at_the_separator() {
+        let (branch, message) = parse_stash_message("WIP on ветка-😀: починить всё");
+        assert_eq!(branch, Some("ветка-😀"));
+        assert_eq!(message, "починить всё");
+
+        let (branch, message) = parse_stash_message("On main: сообщение: ещё");
+        assert_eq!(branch, Some("main"));
+        assert_eq!(message, "сообщение: ещё");
     }
 }

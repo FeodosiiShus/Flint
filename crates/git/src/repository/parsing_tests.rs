@@ -422,6 +422,88 @@ fn a_filter_without_conditions_or_usable_revisions_is_recognised() {
 }
 
 #[test]
+fn short_and_multibyte_shas_are_shown_whole_when_they_cannot_be_cut() {
+    let mut worktree = Worktree {
+        path: PathBuf::from("/a"),
+        ref_name: None,
+        sha: shared("abc"),
+        is_main: false,
+        is_bare: false,
+    };
+    assert_eq!(worktree.display_name(), "abc");
+    worktree.sha = shared("привет");
+    assert_eq!(worktree.display_name(), "привет");
+    worktree.sha = shared("😀😀😀");
+    assert_eq!(worktree.display_name(), "😀😀😀");
+
+    let mut details = CommitDetails {
+        sha: shared("abc"),
+        ..Default::default()
+    };
+    assert_eq!(details.short_sha(), "abc");
+    details.sha = shared("привет");
+    assert_eq!(details.short_sha(), "привет");
+    details.sha = shared("abcdef1234567");
+    assert_eq!(details.short_sha(), "abcdef1");
+}
+
+#[test]
+fn binary_detection_reads_only_the_first_bytes() {
+    assert!(!is_binary_content(b"plain text"));
+    assert!(!is_binary_content(&[]));
+    let mut long = vec![b'a'; 8000];
+    assert!(!is_binary_content(&long));
+    long.push(0);
+    assert!(!is_binary_content(&long));
+    let mut inside = vec![b'a'; 7999];
+    inside.extend_from_slice(b"\0\xf0\x9f\x98\x80");
+    assert!(is_binary_content(&inside));
+}
+
+#[test]
+fn case_insensitive_search_finds_multibyte_text() {
+    for (pattern, message, ranges) in [
+        ("ПРИВЕТ", "скажи привет 😀", vec![11..23]),
+        ("😀", "a😀b😀", vec![1..5, 6..10]),
+        ("ré", "Réunion", vec![0..3]),
+    ] {
+        let filter = text_filter(pattern, false, false);
+        assert_eq!(
+            filter.matching_ranges(message),
+            ranges,
+            "{pattern:?} in {message:?}"
+        );
+    }
+}
+
+#[test]
+fn cat_file_headers_with_missing_or_wrong_fields_are_errors() {
+    let sha = SHA_A.parse::<Oid>().unwrap();
+    let commit = "tree abc\nauthor A <a@x> 1 +0000\ncommitter C <c@x> 2 +0000\n\nПривет 😀\n";
+    let good = format!("{SHA_A} commit {}\n{commit}\n", commit.len());
+    let parsed = smol::block_on(read_single_commit_response(
+        &mut smol::io::Cursor::new(good.into_bytes()),
+        &sha,
+    ))
+    .unwrap();
+    assert_eq!(parsed.subject.as_ref(), "Привет 😀");
+
+    for header in [
+        "\n",
+        "only-one-field\n",
+        "abc blob 3\nabc\n",
+        "abc commit not-a-size\n",
+        "abc missing\n",
+    ] {
+        let result = smol::block_on(read_single_commit_response(
+            &mut smol::io::Cursor::new(header.as_bytes().to_vec()),
+            &sha,
+        ));
+        assert!(result.is_err(), "{header:?}");
+    }
+}
+
+#[test]
 fn regex_search_and_backslashes_in_authors_reach_git_as_such() {
     let regex = LogFilter {
         text: Some(text_filter("fix.*", true, false)),
