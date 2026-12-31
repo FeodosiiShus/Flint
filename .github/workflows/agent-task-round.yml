@@ -77,7 +77,10 @@ jobs:
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           date -u +time=%FT%TZ >> "$GITHUB_OUTPUT"
           main="$(git rev-parse origin/main)"
-          if git -c user.name="agent task" -c user.email="agent@localhost" merge --no-edit "$main"; then
+          # GitHub refuses the push of a merge that brings changed workflows, whoever wrote them.
+          if ! git diff --quiet "HEAD...${main}" -- .github/workflows; then
+            echo "::warning::main has changed workflows, so the work goes on without the newest main."
+          elif git -c user.name="agent task" -c user.email="agent@localhost" merge --no-edit "$main"; then
             echo "main=${main}" >> "$GITHUB_OUTPUT"
           else
             git merge --abort
