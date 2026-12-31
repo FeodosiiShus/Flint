@@ -77,6 +77,9 @@ forbidden=("Bash(cargo build *)" "Bash(cargo check *)" "Bash(cargo clippy *)" "B
 code_rules() {
     awk '/^# / { wanted = /^# (Limits for code|Rust and GPUI traps|Changes and documentation)$/ } wanted' AGENTS.md
     cat crates/AGENTS.md
+    # They run only in CI, and what they find there costs a round.
+    printf '\n# Our own lints\n\nCI fails for what they find:\n\n'
+    awk '/^## / { wanted = $2 == "Lints" } wanted && /^\|/ && !/entity_update_in_render/' tooling/lints/README.md
 }
 
 # What the writer otherwise looks for first. It mostly reads files with the shell, and then Claude Code

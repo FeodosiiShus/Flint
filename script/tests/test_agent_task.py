@@ -143,6 +143,9 @@ class AgentTaskTest(unittest.TestCase):
             "# Workflow\nhow to publish\n# Limits for code\nno panics\n# Commands\nrun Clippy\n"
         )
         (repository / "loq.toml").write_text('[[rules]]\npath = "crates/editor/editor.rs"\nmax_lines = 1\n')
+        lints = repository / "tooling/lints"
+        lints.mkdir(parents=True)
+        (lints / "README.md").write_text("## Lints\n| `our_lint` | a mistake |\n## Run\n| All | cargo dylint |\n")
         skill = repository / ".agents/skills/gpui-test"
         skill.mkdir(parents=True)
         (skill / "SKILL.md").write_text("---\nname: gpui-test\n---\nhow to test\n")
@@ -345,13 +348,13 @@ class AgentTaskTest(unittest.TestCase):
     def test_a_session_starts_with_the_rules_it_needs_and_no_others(self):
         result, _, _ = self.run_task(task="Fix it\nin crates/editor/src/editor.rs")
         for stage, wanted in (
-            ("write", ["no panics", "about Rust", "how to test", "about editor", "crates/editor/editor.rs 1 of 1\n"]),
-            ("review", ["no panics", "about Rust"]),
+            ("write", ["no panics", "about Rust", "our_lint", "how to test", "about editor", "crates/editor/editor.rs 1 of 1\n"]),
+            ("review", ["no panics", "about Rust", "our_lint"]),
         ):
             with self.subTest(stage):
                 for text in wanted:
                     self.assertIn(text, self.rules[stage], result.stderr)
-                for text in ("how to publish", "run Clippy", "name: gpui-test", "about git_ui"):
+                for text in ("how to publish", "run Clippy", "name: gpui-test", "about git_ui", "cargo dylint"):
                     self.assertNotIn(text, self.rules[stage])
 
     def test_a_message_reaches_the_session_that_writes(self):
