@@ -95,12 +95,15 @@ class AgentSnapshotTest(unittest.TestCase):
         ran = self.run_step(self.task, "plan", "List the tasks", {
             "${{ inputs.issue }}": issues, "${{ inputs.label }}": label, "${{ inputs.ref }}": ref,
             "${{ github.token }}": "token",
-        })
+        }, RUNNER_TEMP=str(self.root))
         lines = (self.root / "output").read_text().split("\n")
         return ran, dict(line.split("=", 1) for line in lines if line)
 
     def handed_on(self, outputs):
         """What each task of the matrix gets as the text of its issue, by the name of its job."""
+        plan = self.task["jobs"]["plan"]
+        self.assertEqual(plan["outputs"].get("texts"), "${{ steps.tasks.outputs.texts }}")
+        self.assertEqual([step.get("id") for step in plan["steps"]], ["tasks"])
         self.assertEqual(
             self.task["jobs"]["task"]["with"].get("text"),
             "${{ fromJSON(needs.plan.outputs.texts || '{}')[matrix.issue] || '' }}")
@@ -196,7 +199,7 @@ class AgentSnapshotTest(unittest.TestCase):
         # GitHub drops an output that may contain a secret, and only warns.
         self.issue(12, "Keep the caret", "A text")
         _, outputs = self.plan("12")
-        del outputs["texts"]
+        outputs.pop("texts", None)
         issue, text = self.handed_on(outputs)["issue-12"]
         ran, _ = self.write_down(issue, text, task="And the dock.")
         self.assertNotEqual(ran.returncode, 0)

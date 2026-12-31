@@ -32,7 +32,7 @@ gh api -X POST repos/FeodosiiShus/Flint/actions/workflows/agent-task.yml/dispatc
   -f ref=main -f 'inputs[issue]=<n> <n>'
 ```
 
-It prints the id of the run. Each issue gets a machine and a pull request of its own. More inputs:
+It prints the id of the run. Each issue gets a machine and a pull request of its own. The run reads title and body of each issue once, when it starts: an edit after that reaches only a new dispatch, or "Re-run all jobs", which reads them again, while "Re-run failed jobs" keeps the old text. More inputs:
 
 - `-F 'inputs[task]=@<file>'`: something to add to the issue, or the whole task when there is no issue. Then `-f 'inputs[label]=<short name>'` gives it a name. The worker knows nothing of your conversation: write the goal, where to start and how to see that it works.
 - `-f 'inputs[ref]=<branch>'`: go on with a branch instead of `main`. It starts with its red checks, or with a whole review if none are red. With a `task` it does that first. Name the issue as well, so that the reviewers know what the change is for.
