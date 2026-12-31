@@ -33,7 +33,9 @@ use super::{
     kiro::commands::APPROVE_FOR_ME,
     legacy_models,
     message_queue::MessageQueue,
-    offers_yolo, thread_options,
+    offers_yolo,
+    rejections::drop_rejected,
+    thread_options,
 };
 use crate::{
     acp::{self, AcpConnection},
@@ -1747,6 +1749,7 @@ impl AgentThread {
             self.options.push(models);
         }
         self.decorate_kiro_options(config_options.unwrap_or_default());
+        drop_rejected(&mut self.options, &self.rejected_models);
         self.options_have_changed = true;
     }
 

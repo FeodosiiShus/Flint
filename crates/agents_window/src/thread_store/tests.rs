@@ -357,6 +357,7 @@ async fn models_come_back_and_broken_ones_are_left_out(cx: &mut TestAppContext) 
             source: crate::thread::OptionSource::ConfigOption,
         },
         efforts: std::collections::BTreeMap::from([("opus".into(), None)]),
+        rejected: vec!["opencode-go/deepseek-v4-flash".into()],
         agent_version: "/bin/claude@1".to_string(),
         directory: PathBuf::from("/code/app"),
         fetched_at: Utc::now(),
@@ -410,6 +411,7 @@ async fn models_stored_without_readable_levels_are_still_listed(cx: &mut TestApp
     let catalog = ModelCatalog {
         models: models.clone(),
         efforts: std::collections::BTreeMap::from([("opus".into(), Some(models.clone()))]),
+        rejected: Vec::new(),
         agent_version: "/bin/claude@1".to_string(),
         directory: PathBuf::from("/code/app"),
         fetched_at: Utc::now(),
@@ -442,4 +444,40 @@ async fn models_stored_without_readable_levels_are_still_listed(cx: &mut TestApp
         }
         assert_eq!(store.model_catalog(Harness::Omp), Some(&catalog));
     });
+}
+
+/// A database made before the refused-models column existed still migrates:
+/// the old steps are untouched and the new column is appended at the end.
+#[test]
+fn a_database_from_before_refused_models_migrates() {
+    use db::sqlez::{connection::Connection, domain::Domain};
+
+    let connection = Connection::open_memory(Some("refused_models_migration_test"));
+    let before = &ThreadDatabase::MIGRATIONS[..ThreadDatabase::MIGRATIONS.len() - 1];
+    let mut allow = |_index: usize, _old: &str, _new: &str| false;
+    connection
+        .migrate(ThreadDatabase::NAME, before, &mut allow)
+        .expect("the old migrations run");
+    let mut allow = |_index: usize, _old: &str, _new: &str| false;
+    connection
+        .migrate(ThreadDatabase::NAME, ThreadDatabase::MIGRATIONS, &mut allow)
+        .expect("the new migration is appended, not changed");
+    let rejected: Option<Option<String>> = connection
+        .select_row::<Option<String>>(
+            "SELECT rejected FROM agents_window_models WHERE harness = 'none'",
+        )
+        .expect("the rejected column exists")()
+    .expect("the query runs");
+    assert_eq!(rejected, None);
+    connection
+        .exec("INSERT INTO agents_window_models (harness, format, agent_version, directory, fetched_at, models, efforts, rejected) VALUES ('omp', 1, 'v1', CAST('/code/app' AS BLOB), '2026-01-01T00:00:00Z', '{}', NULL, '[\"x\"]')")
+        .expect("valid SQL")()
+        .expect("a row with refused models is written");
+    let stored: Option<Option<String>> = connection
+        .select_row::<Option<String>>(
+            "SELECT rejected FROM agents_window_models WHERE harness = 'omp'",
+        )
+        .expect("valid SQL")()
+    .expect("the query runs");
+    assert_eq!(stored, Some(Some("[\"x\"]".to_string())));
 }

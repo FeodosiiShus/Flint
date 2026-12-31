@@ -130,6 +130,8 @@ const CATALOG_FORMAT: i64 = 1;
 pub(crate) struct ModelCatalog {
     pub models: ThreadOption,
     pub efforts: BTreeMap<SharedString, Option<ThreadOption>>,
+    /// Models a provider refused as not included in the plan.
+    pub rejected: Vec<SharedString>,
     /// Tells the installed program from the ones before it.
     pub agent_version: String,
     /// Where the agent ran, since a project can have settings of its own for it.
@@ -297,6 +299,9 @@ impl Domain for ThreadDatabase {
         sql!(
             ALTER TABLE agents_window_models ADD COLUMN efforts TEXT;
         ),
+        sql!(
+            ALTER TABLE agents_window_models ADD COLUMN rejected TEXT;
+        ),
     ];
 }
 
@@ -330,16 +335,23 @@ impl ThreadDatabase {
 
     /// One that cannot be read is fetched from the agent again.
     fn model_catalogs(&self) -> Result<HashMap<Harness, ModelCatalog>> {
-        let stored = self
-            .select_bound::<i64, (String, String, PathBuf, String, String, Option<String>)>(
-                "SELECT harness, agent_version, directory, fetched_at, models, efforts \
+        let stored = self.select_bound::<i64, (
+            String,
+            String,
+            PathBuf,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+        )>(
+            "SELECT harness, agent_version, directory, fetched_at, models, efforts, rejected \
                  FROM agents_window_models \
                  WHERE format = ?",
-            )?(CATALOG_FORMAT)?;
+        )?(CATALOG_FORMAT)?;
         Ok(stored
             .into_iter()
             .filter_map(
-                |(program, agent_version, directory, fetched_at, models, efforts)| {
+                |(program, agent_version, directory, fetched_at, models, efforts, rejected)| {
                     let read = || {
                         let harness = Harness::from_program(&program).context("no such harness")?;
                         let fetched_at = DateTime::parse_from_rfc3339(&fetched_at)?.to_utc();
@@ -354,11 +366,22 @@ impl ThreadDatabase {
                                     .log_err()
                             })
                             .unwrap_or_default();
+                        let rejected = rejected
+                            .as_deref()
+                            .and_then(|rejected| {
+                                serde_json::from_str(rejected)
+                                    .with_context(|| {
+                                        format!("reading the refused models of {program:?}")
+                                    })
+                                    .log_err()
+                            })
+                            .unwrap_or_default();
                         anyhow::Ok((
                             harness,
                             ModelCatalog {
                                 models,
                                 efforts,
+                                rejected,
                                 agent_version,
                                 directory,
                                 fetched_at,
@@ -469,8 +492,8 @@ fn save_models(connection: &Connection, harness: Harness, catalog: &ModelCatalog
     let mut statement = Statement::prepare(
         connection,
         "INSERT OR REPLACE INTO agents_window_models\
-            (harness, format, agent_version, directory, fetched_at, models, efforts) \
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (harness, format, agent_version, directory, fetched_at, models, efforts, rejected) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )?;
     let next = statement.bind(&harness.program(), 1)?;
     let next = statement.bind(&CATALOG_FORMAT, next)?;
@@ -478,7 +501,8 @@ fn save_models(connection: &Connection, harness: Harness, catalog: &ModelCatalog
     let next = statement.bind(&catalog.directory, next)?;
     let next = statement.bind(&catalog.fetched_at.to_rfc3339(), next)?;
     let next = statement.bind(&serde_json::to_string(&catalog.models)?, next)?;
-    statement.bind(&serde_json::to_string(&catalog.efforts)?, next)?;
+    let next = statement.bind(&serde_json::to_string(&catalog.efforts)?, next)?;
+    statement.bind(&serde_json::to_string(&catalog.rejected)?, next)?;
     statement.exec()
 }
 

@@ -58,6 +58,7 @@ pub mod omp;
 mod opening_command;
 mod options;
 mod printed_text;
+mod rejections;
 mod retry;
 pub mod sessions;
 mod steering;
@@ -94,6 +95,7 @@ use options::{
 pub(crate) use options::{default_modes, preferred_mode_choice};
 use printed_text::PrintedText;
 pub(crate) use printed_text::printed;
+use rejections::drop_rejected;
 use sessions::{AgentFeatures, PastSession};
 use streaming_text::StreamingText;
 use text_search::{as_claude_shows, only_place};
@@ -1725,6 +1727,8 @@ pub struct AgentThread {
     /// The model the session started with or the user chose since. Claude Code and Codex also
     /// change it by themselves, such as to plan with another one.
     picked_model: Option<SharedString>,
+    /// Models a provider refused as not included in the plan, in this session.
+    pub(crate) rejected_models: Vec<SharedString>,
     /// Which of the agent's messages the last thought chunk belonged to.
     thought_message_id: Option<String>,
     /// What the last message gave to `/model`, which makes the change that follows the user's.
@@ -1983,6 +1987,7 @@ impl AgentThread {
             opening_prompt: None,
             lost_prompt: None,
             picked_model: None,
+            rejected_models: Vec::new(),
             thought_message_id: None,
             sent_model_command: None,
             queue: MessageQueue::default(),
@@ -2584,26 +2589,7 @@ impl AgentThread {
             Ok(response) => response.stop_reason != schema::StopReason::EndTurn,
             Err(_) => true,
         };
-        if ended_early {
-            self.cancel_open_tools_of_turn();
-        } else {
-            self.entries.update_each(|entry| match entry {
-                // The other agents say themselves what goes on in the background.
-                ThreadEntry::Tool(tool)
-                    if matches!(self.harness, Harness::Codex | Harness::ClaudeCode)
-                        && tool.kind == ToolKind::Execute
-                        && !tool.background
-                        && matches!(
-                            tool.status,
-                            ToolCallStatus::Pending | ToolCallStatus::InProgress
-                        ) =>
-                {
-                    tool.background = true;
-                    true
-                }
-                _ => false,
-            });
-        }
+        self.settle_open_tools(ended_early);
         if was_cancelled {
             self.cancel_child_tools_of_turn();
             self.cancel_children_of_turn(cx.background_executor().now());
@@ -2670,7 +2656,8 @@ impl AgentThread {
                 } else if !kiro_error_shown {
                     // Kiro already showed why the turn failed; its prompt error
                     // only repeats it as "Internal error".
-                    self.push_failed_notice(message, is_limit);
+                    self.push_failed_notice(message.clone(), is_limit);
+                    self.forget_rejected_model(&message, cx);
                 }
             }
         }
@@ -2700,6 +2687,29 @@ impl AgentThread {
             } else {
                 self.schedule_omp_loop(cx);
             }
+        }
+    }
+
+    fn settle_open_tools(&mut self, ended_early: bool) {
+        if ended_early {
+            self.cancel_open_tools_of_turn();
+        } else {
+            self.entries.update_each(|entry| match entry {
+                // The other agents say themselves what goes on in the background.
+                ThreadEntry::Tool(tool)
+                    if matches!(self.harness, Harness::Codex | Harness::ClaudeCode)
+                        && tool.kind == ToolKind::Execute
+                        && !tool.background
+                        && matches!(
+                            tool.status,
+                            ToolCallStatus::Pending | ToolCallStatus::InProgress
+                        ) =>
+                {
+                    tool.background = true;
+                    true
+                }
+                _ => false,
+            });
         }
     }
 
@@ -4092,6 +4102,7 @@ impl AgentThread {
             }
         }
         self.decorate_kiro_options(config_options);
+        drop_rejected(&mut self.options, &self.rejected_models);
         let newer_choices = self
             .pending_choices
             .iter()

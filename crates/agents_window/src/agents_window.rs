@@ -13,6 +13,9 @@ mod folder_changes;
 mod harness;
 mod history;
 mod inspector;
+mod model_rejections;
+mod sign_ins;
+use sign_ins::{lists_model, sign_in_changed_at};
 mod notifications;
 mod open_in_editor;
 mod open_timer;
@@ -2593,7 +2596,13 @@ impl AgentsWindow {
                     self.start_modes.learn(harness, access, cx);
                 }
                 if probe.lists_models {
-                    self.keep_models(harness, offer.models, directory, cx);
+                    let mut models = offer.models;
+                    // The agent lists a refused model still, such as one OpenCode Go
+                    // does not include in the plan.
+                    if let Some(catalog) = self.store.read(cx).model_catalog(harness) {
+                        model_rejections::without_refused(&mut models, catalog);
+                    }
+                    self.keep_models(harness, models, directory, cx);
                 }
                 if !offer.effort_model.is_empty() {
                     self.learn_effort(harness, offer.effort_model, offer.effort, cx);
@@ -2645,6 +2654,14 @@ impl AgentsWindow {
             .get(&harness)
             .cloned()
             .unwrap_or_default();
+        let rejected = self
+            .store
+            .read(cx)
+            .model_catalog(harness)
+            .filter(|catalog| catalog.agent_version == agent_version)
+            .map(|catalog| catalog.rejected.clone())
+            .unwrap_or_default();
+        let models = model_rejections::without_refused_models(models, &rejected);
         let mut efforts = self
             .store
             .read(cx)
@@ -2653,9 +2670,11 @@ impl AgentsWindow {
             .map(|catalog| catalog.efforts.clone())
             .unwrap_or_default();
         efforts.retain(|model, _| *model == models.current || lists_model(&models, model));
+        efforts.retain(|model, _| !rejected.contains(model));
         let catalog = ModelCatalog {
             models: models.clone(),
             efforts,
+            rejected,
             agent_version,
             directory,
             fetched_at: Utc::now(),
@@ -2705,22 +2724,28 @@ impl AgentsWindow {
         let is_opened = thread.session_id() == session.opened_session.as_deref();
         let option = thread.option(OptionCategory::Model).cloned();
         let offered_effort = thread.offered_effort();
+        let rejected = thread.rejected_models.clone();
         if let Some(access) = thread.access_option() {
             self.start_modes.learn(harness, access, cx);
         }
         let model = thread.chosen_model();
+        drop(thread);
         let previous = if model == session.model {
             None
         } else {
             Some(std::mem::replace(&mut session.model, model.clone()))
         };
-        if let Some(option) = option.as_ref()
+        if let Some(mut option) = option.clone()
             && !option.choices.is_empty()
-            && (self.model_catalogs.get(&harness) != Some(option)
+            && (self.model_catalogs.get(&harness) != Some(&option)
                 || self.are_models_stale(harness, OPENED_MODELS_MAX_AGE, cx))
         {
-            self.keep_models(harness, option.clone(), directory, cx);
+            if let Some(catalog) = self.store.read(cx).model_catalog(harness) {
+                model_rejections::without_refused(&mut option, catalog);
+            }
+            self.keep_models(harness, option, directory, cx);
         }
+        self.refuse_models(harness, &rejected, cx);
         if let Some((model, effort)) = offered_effort {
             self.learn_effort(harness, model, effort, cx);
         }
@@ -6419,38 +6444,6 @@ fn unanswered_prompt(entries: &[thread::ThreadEntry]) -> Option<String> {
         return None;
     };
     Some(text.to_string())
-}
-
-/// When the user last signed in to `harness` or out of it, if a file tells that.
-fn sign_in_changed_at(harness: Harness, environment: &UsageEnvironment) -> Option<DateTime<Utc>> {
-    let files = match harness {
-        Harness::Codex => {
-            let home = environment.codex_home.clone();
-            vec![
-                home.unwrap_or_else(|| environment.home.join(".codex"))
-                    .join("auth.json"),
-            ]
-        }
-        Harness::Omp => {
-            let agent = environment.home.join(".omp/agent");
-            vec![agent.join("agent.db"), agent.join("agent.db-wal")]
-        }
-        // Their own sessions tell of another account: Claude Code keeps its sign-in in the
-        // Keychain, and Kiro in a database that changes all the time.
-        Harness::ClaudeCode | Harness::KiroCli => Vec::new(),
-    };
-    files
-        .iter()
-        .filter_map(|file| file.metadata().ok()?.modified().ok())
-        .max()
-        .map(DateTime::<Utc>::from)
-}
-
-fn lists_model(models: &ThreadOption, model: &str) -> bool {
-    models
-        .choices
-        .iter()
-        .any(|choice| choice.value == model || choice.name == model)
 }
 
 #[cfg(feature = "test-support")]
