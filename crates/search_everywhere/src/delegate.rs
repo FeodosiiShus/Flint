@@ -33,19 +33,18 @@ use util::{ResultExt, paths::PathMatcher, post_inc};
 use workspace::{Workspace, item::PreviewTabsSettings};
 use zed_actions::search_everywhere::Tab;
 
-use crate::{
-    SearchEverywhere, actions, files,
-    results::Results,
-    symbols::{self, SymbolScope},
-    text,
-};
+use crate::{SearchEverywhere, actions, files, results::Results, symbols, text};
 use query_field::query_row;
 
 pub(crate) const SEARCH_DEBOUNCE: Duration = Duration::from_millis(100);
 mod labels;
-mod query_field;
+pub(crate) mod query_field;
 mod rows;
+mod tabs;
 mod toggles;
+
+pub(crate) use tabs::{TABS, activate_tab, adjacent_tab, tab_label};
+use tabs::{searches_actions, searches_files, searches_text, symbol_scope};
 
 const ALL_TAB_CLASS_LIMIT: usize = 4;
 const ALL_TAB_FILE_LIMIT: usize = 6;
@@ -53,79 +52,14 @@ const ALL_TAB_SYMBOL_LIMIT: usize = 6;
 const ALL_TAB_ACTION_LIMIT: usize = 6;
 const ALL_TAB_TEXT_LIMIT: usize = 6;
 const TEXT_INSET: Pixels = px(16.);
-const TABS_HEIGHT: Pixels = px(36.);
-const TABS_PADDING_BOTTOM: Pixels = px(8.);
+pub(crate) const TABS_HEIGHT: Pixels = px(36.);
+pub(crate) const TABS_PADDING_BOTTOM: Pixels = px(8.);
 const TABS_FREE_MIN_WIDTH: Pixels = px(16.);
 const ROW_HEIGHT: Pixels = px(30.);
 const ROW_INSET: Pixels = px(6.);
 const ROW_PADDING: Pixels = px(10.);
 const ROW_GAP: Pixels = px(8.);
-const CHECKBOX_ROW_HEIGHT: Pixels = px(28.);
-
-pub(crate) const TABS: [Tab; 6] = [
-    Tab::All,
-    Tab::Classes,
-    Tab::Files,
-    Tab::Symbols,
-    Tab::Actions,
-    Tab::Text,
-];
-
-pub(crate) fn tab_label(tab: Tab) -> &'static str {
-    match tab {
-        Tab::All => "All",
-        Tab::Classes => "Classes",
-        Tab::Files => "Files",
-        Tab::Symbols => "Symbols",
-        Tab::Actions => "Actions",
-        Tab::Text => "Text",
-    }
-}
-
-pub(crate) fn adjacent_tab(tab: Tab, forward: bool) -> Tab {
-    let current = TABS
-        .iter()
-        .position(|candidate| *candidate == tab)
-        .unwrap_or_default();
-    let next = if forward {
-        (current + 1) % TABS.len()
-    } else {
-        (current + TABS.len() - 1) % TABS.len()
-    };
-    TABS.get(next).copied().unwrap_or_default()
-}
-
-pub(crate) fn activate_tab(
-    picker: &mut Picker<SearchEverywhereDelegate>,
-    tab: Tab,
-    window: &mut Window,
-    cx: &mut Context<Picker<SearchEverywhereDelegate>>,
-) {
-    picker.delegate.set_tab(tab);
-    picker.refresh_placeholder(window, cx);
-    picker.refresh(window, cx);
-}
-
-fn searches_files(tab: Tab) -> bool {
-    matches!(tab, Tab::All | Tab::Files)
-}
-
-fn searches_actions(tab: Tab) -> bool {
-    matches!(tab, Tab::All | Tab::Actions)
-}
-
-fn searches_text(tab: Tab) -> bool {
-    matches!(tab, Tab::All | Tab::Text)
-}
-
-fn symbol_scope(tab: Tab) -> Option<SymbolScope> {
-    match tab {
-        Tab::All => Some(SymbolScope::ClassesAndOthers),
-        Tab::Classes => Some(SymbolScope::ClassesOnly),
-        Tab::Symbols => Some(SymbolScope::Everything),
-        Tab::Files | Tab::Actions | Tab::Text => None,
-    }
-}
+pub(crate) const CHECKBOX_ROW_HEIGHT: Pixels = px(28.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Section {
@@ -1201,6 +1135,12 @@ impl PickerDelegate for SearchEverywhereDelegate {
                 }
             },
         }
+    }
+
+    fn head_height_for_window(&self, window: &Window) -> Option<Pixels> {
+        Some(query_field::head_height(
+            self.panel_side || self.header_is_narrow(window),
+        ))
     }
 
     fn render_editor(

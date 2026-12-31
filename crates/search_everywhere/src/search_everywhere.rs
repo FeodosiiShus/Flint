@@ -26,7 +26,7 @@ use gpui::{
 };
 use picker::{Direction, PanelPreviewPosition, Picker, RelativeHeight};
 use project::Project;
-use ui::{FluentBuilder, IntoElement, rems, v_flex};
+use ui::{DIALOG_TOP_OFFSET, FluentBuilder, IntoElement, rems, v_flex};
 use workspace::{ModalView, Workspace};
 use zed_actions::search_everywhere::{
     NextSection, NextTab, PreviousSection, PreviousTab, Tab, Toggle, ToggleNonProjectItems,
@@ -136,7 +136,13 @@ impl SearchEverywhere {
             let picker = Picker::uniform_list_with_preview(delegate, preview, window, cx)
                 .shell_style()
                 .initial_width(rems(MODAL_WIDTH_REMS))
-                .max_height(RelativeHeight::viewport(0.6));
+                .head_height(delegate::query_field::head_height(true))
+                .max_height(RelativeHeight::viewport(0.6))
+                .max_total_height(
+                    RelativeHeight::FULL
+                        - RelativeHeight::pixels(DIALOG_TOP_OFFSET)
+                        - RelativeHeight::pixels(ui::SurfaceKind::Popup.standard().viewport_margin),
+                );
             match presentation {
                 Presentation::Modal => picker,
                 Presentation::Panel => picker.fill_container().reopenable(false, cx),
