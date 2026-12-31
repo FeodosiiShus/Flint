@@ -20,6 +20,8 @@ mod editor_text_tests;
 mod folder_menu_tests;
 mod opening_tests;
 mod restore_tests;
+#[path = "tests/shell/small_window.rs"]
+mod small_window;
 
 use super::*;
 use crate::{
