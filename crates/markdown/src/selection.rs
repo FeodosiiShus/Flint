@@ -124,7 +124,7 @@ pub(crate) fn rebalanced_markdown_for_selection(
     };
 
     if selection_is_only_inside_code_spans(&spans, &selection) {
-        return source.get(selection.clone()).unwrap_or("").to_string();
+        return source.get(selection).unwrap_or("").to_string();
     }
 
     rebalance_delimiters(source, &spans, &selection)
