@@ -190,7 +190,7 @@ impl GitPanel {
     }
 
     /// Whether the editor doesn't show the active repository's commit message yet.
-    pub(crate) fn is_loading_commit_message(&self) -> bool {
+    pub fn is_loading_commit_message(&self) -> bool {
         self.active_repository.is_some() && self._commit_message_buffer_subscription.is_none()
     }
 
@@ -271,9 +271,7 @@ impl GitPanel {
     pub(super) fn serialize(&mut self, cx: &mut Context<Self>) {
         // A detached panel borrowed a workspace only to open its dialog; its drafts
         // belong to no editor window, so they are not serialized under that workspace.
-        // They are kept by `commit_dialog` instead, keyed by work directory.
         if self.detached_repository.is_some() {
-            self.remember_detached_draft(cx);
             return;
         }
         let signoff_enabled = self.signoff_enabled;

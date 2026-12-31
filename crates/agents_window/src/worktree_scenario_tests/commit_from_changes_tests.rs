@@ -9,8 +9,8 @@ use super::external_git_tests::{
     COMMIT_BUTTON as COMMIT_BUTTON_SEL, COMMIT_MODAL_BODY as COMMIT_BODY_SEL,
     COMMIT_MODAL_BRANCH as COMMIT_BRANCH_SEL, COMMIT_MODAL_COMMIT as COMMIT_COMMIT_SEL,
     agents_window_is_active, dialog_texts, open_commit_dialog_from_changes, open_editor_window,
-    session_with_changes_shown, type_commit_message, wait_for_painted, wait_for_tooltip_text,
-    wait_until_head_moves, write_file,
+    session_with_changes_shown, type_commit_message, wait_for_dialog_commit_buffer,
+    wait_for_tooltip_text, wait_until_head_moves, write_file,
 };
 use super::{AgentsTest, Fixture, git, rev, text};
 use crate::thread::ChangesRange;
@@ -36,7 +36,10 @@ fn bind_default_keymap(cx: &mut TestAppContext) {
     });
 }
 
+/// Clicks a commit dialog button once it is enabled: the panel reads the
+/// changes a moment after the dialog opens, and a user clicks only then.
 async fn click_commit_button(test: &mut AgentsTest, selector: &'static str) {
+    wait_for_dialog_commit_buffer(test).await;
     let bounds = test
         .cx
         .debug_bounds(selector)
@@ -182,7 +185,10 @@ async fn the_dialog_says_when_the_agents_session_is_still_working(cx: &mut TestA
     let mut test = session_with_changes_shown(&worktree, cx).await;
     test.expect_changes(&[file.as_path()]).await;
 
-    // Idle: no line.
+    // Idle: the agent's turn has ended, so no line.
+    crate::sidebar::tests::end_turn(&test.launcher.agent());
+    test.cx.run_until_parked();
+    bind_default_keymap(cx);
     open_commit_dialog_from_changes(&mut test).await;
     test.draw();
     assert!(
@@ -192,6 +198,7 @@ async fn the_dialog_says_when_the_agents_session_is_still_working(cx: &mut TestA
     test.cx.simulate_keystrokes("escape");
     test.cx.run_until_parked();
     for _ in 0..200 {
+        test.draw();
         if test.cx.debug_bounds(COMMIT_BODY_SEL).is_none() {
             break;
         }
@@ -269,6 +276,7 @@ async fn the_commit_dialog_opens_commits_and_closes_with_the_keyboard_only(
         }
     }
     assert!(opened, "tabbing reaches Commit… and Enter opens the dialog");
+    wait_for_dialog_commit_buffer(&mut test).await;
 
     // Type the message and commit with cmd-enter, the dialog's own binding.
     test.cx.simulate_input("By keyboard");
@@ -301,7 +309,7 @@ async fn the_commit_dialog_opens_commits_and_closes_with_the_keyboard_only(
 }
 
 #[gpui::test]
-async fn clicking_commit_twice_while_it_opens_keeps_one_dialog(cx: &mut TestAppContext) {
+async fn clicking_commit_twice_keeps_one_dialog(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let fixture = Fixture::new();
     let worktree = fixture.linked_worktree("linked");
@@ -313,23 +321,65 @@ async fn clicking_commit_twice_while_it_opens_keeps_one_dialog(cx: &mut TestAppC
     let mut test = session_with_changes_shown(&worktree, cx).await;
     test.expect_changes(&[file.as_path()]).await;
 
-    // Two clicks in a row, before the first open has landed: the second
-    // defer must find the claim and do nothing. Draw between the clicks so
-    // the first defer has run; without a draw both defers would run together
-    // and only the claim, not the race, would be exercised.
+    // Two clicks: the first opens the dialog, the second lands beside it on
+    // the scrim, like beside every dialog, and closes it. That must not leave
+    // a second dialog behind, and Commit… opens it again afterwards.
     test.click(COMMIT_BUTTON_SEL);
-    test.draw();
-    test.click(COMMIT_BUTTON_SEL);
-    test.draw();
-    wait_for_painted(&mut test, COMMIT_BODY_SEL, "the commit dialog").await;
     test.draw();
     assert!(
         test.cx.debug_bounds(COMMIT_BODY_SEL).is_some(),
-        "one dialog stays open after a double click"
+        "staging: one click opens the dialog"
+    );
+    test.click(COMMIT_BUTTON_SEL);
+    test.draw();
+    assert!(
+        test.cx.debug_bounds(COMMIT_BODY_SEL).is_none(),
+        "the second click beside the dialog closes it, like beside every dialog"
+    );
+    open_commit_dialog_from_changes(&mut test).await;
+    assert!(
+        test.cx.debug_bounds(COMMIT_BODY_SEL).is_some(),
+        "one dialog opens again after the double click"
     );
     assert!(
         test.cx.debug_bounds(COMMIT_COMMIT_SEL).is_some(),
         "the dialog's commit button is there"
+    );
+}
+
+#[gpui::test]
+async fn typing_right_after_the_click_reaches_the_loaded_message(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let worktree = fixture.linked_worktree("linked");
+    let file = worktree.join("packages/web/index.ts");
+    write_file(&file, "export {}\nexport const one = 1\n");
+    git(&worktree, &["add", "packages/web/index.ts"]);
+
+    let (_project, _editor_cx, _workspace, _panel) = open_editor_window(cx, &fixture.app);
+    let mut test = session_with_changes_shown(&worktree, cx).await;
+    test.expect_changes(&[file.as_path()]).await;
+
+    test.click(COMMIT_BUTTON_SEL);
+    test.cx.simulate_input("Typed at once");
+    // Wait for the loaded buffer (the enabled Commit button), so the text
+    // asserted below is the merge into the real buffer, not the stand-in's.
+    wait_for_dialog_commit_buffer(&mut test).await;
+    for _ in 0..500 {
+        test.cx.run_until_parked();
+        test.draw();
+        if dialog_texts(&mut test)
+            .iter()
+            .any(|t| t.contains("Typed at once"))
+        {
+            break;
+        }
+        test.cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    let texts = dialog_texts(&mut test);
+    assert!(
+        texts.iter().any(|t| t.contains("Typed at once")),
+        "text typed before the buffer loaded is in the message: {texts:?}"
     );
 }
 
@@ -346,6 +396,7 @@ async fn a_cancelled_dialog_keeps_its_typed_message(cx: &mut TestAppContext) {
     let mut test = session_with_changes_shown(&worktree, cx).await;
     test.expect_changes(&[file.as_path()]).await;
 
+    bind_default_keymap(cx);
     open_commit_dialog_from_changes(&mut test).await;
     type_commit_message(&mut test, "Kept draft");
     test.cx.simulate_keystrokes("escape");
@@ -368,136 +419,27 @@ async fn a_cancelled_dialog_keeps_its_typed_message(cx: &mut TestAppContext) {
         texts.iter().any(|t| t.contains("Kept draft")),
         "reopening shows the message that was typed: {texts:?}"
     );
-}
 
-#[gpui::test]
-async fn a_failed_opening_does_not_block_the_next_one(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let fixture = Fixture::new();
-    let worktree = fixture.linked_worktree("linked");
-    let file = worktree.join("packages/web/index.ts");
-    write_file(&file, "export {}\nexport const one = 1\n");
-    git(&worktree, &["add", "packages/web/index.ts"]);
-
-    let (_project, _editor_cx, _workspace, _panel) = open_editor_window(cx, &fixture.app);
-    let mut test = session_with_changes_shown(&worktree, cx).await;
-    test.expect_changes(&[file.as_path()]).await;
-
-    // The folder stops being a repository, so the first open fails in its scan.
-    let git_path = worktree.join(".git");
-    let git_file = std::fs::read_to_string(&git_path).expect("a linked worktree's .git file");
-    std::fs::remove_file(&git_path).expect("the .git file is removed");
-    test.click(COMMIT_BUTTON_SEL);
-    for _ in 0..200 {
-        test.cx.run_until_parked();
-        if test.cx.has_pending_prompt() {
-            break;
-        }
-        test.cx.executor().timer(Duration::from_millis(10)).await;
-    }
-    assert!(
-        test.cx.has_pending_prompt(),
-        "the failed opening is reported, not swallowed"
-    );
-    test.cx.simulate_prompt_answer("OK");
-    test.cx.run_until_parked();
-    assert!(
-        test.cx.debug_bounds(COMMIT_BODY_SEL).is_none(),
-        "no dialog opens without a repository"
-    );
-
-    // It is a repository again, and the next click opens: the failed attempt
-    // must not have left the opening claim held.
-    std::fs::write(&git_path, git_file).expect("the .git file is restored");
-    open_commit_dialog_from_changes(&mut test).await;
-    assert!(
-        test.cx.debug_bounds(COMMIT_BODY_SEL).is_some(),
-        "the dialog opens after a failed attempt"
-    );
-}
-
-#[gpui::test]
-async fn switching_session_while_opening_shows_no_dialog_over_the_new_session(
-    cx: &mut TestAppContext,
-) {
-    cx.executor().allow_parking();
-    let fixture = Fixture::new();
-    let worktree = fixture.linked_worktree("linked");
-    let file = worktree.join("packages/web/index.ts");
-    write_file(&file, "export {}\nexport const one = 1\n");
-    git(&worktree, &["add", "packages/web/index.ts"]);
-
-    let (_project, _editor_cx, _workspace, _panel) = open_editor_window(cx, &fixture.app);
-    let mut test = session_with_changes_shown(&worktree, cx).await;
-    test.expect_changes(&[file.as_path()]).await;
-
-    // A second session in the same folder, started before the opening.
-    // `start()` does nothing while a session is active, so go through the
-    // new-session page first, as a user would.
-    let first_id = test.active_id();
-    test.write_task("second task");
-    test.cx.dispatch_action(crate::NewSession);
-    test.cx.run_until_parked();
-    test.start().await;
-    assert!(
-        test.error().is_none(),
-        "staging: starting the second session was not refused"
-    );
-    let second_id = test.active_id();
-    assert_ne!(first_id, second_id, "two sessions exist");
-    test.view.update_in(&mut test.cx, |this, window, cx| {
-        this.activate_session(Some(first_id), window, cx);
-    });
-    test.cx.run_until_parked();
-
-    // Click Commit… and wait until the opener has made its panel and the
-    // Agents window is mirroring it: that is inside the opener's barrier and
-    // buffer waits, past the Agents-side check. Switching now can only be
-    // stopped by the opener asking again before it shows the modal.
-    test.click(COMMIT_BUTTON_SEL);
-    let mut mirroring = false;
+    // Committing clears the draft: reopening starts empty.
+    click_commit_button(&mut test, COMMIT_COMMIT_SEL).await;
     for _ in 0..500 {
         test.cx.run_until_parked();
-        mirroring = test
-            .view
-            .read_with(&test.cx, |this, _| this.commit_layers.is_mirroring());
-        if mirroring {
+        if git(&worktree, &["log", "-1", "--format=%s"]) == "Kept draft" {
             break;
         }
         test.cx.executor().timer(Duration::from_millis(10)).await;
     }
-    assert!(mirroring, "the opening reached the detached panel");
-    // Neither a modal bounds check nor a timer advance here: the barrier
-    // resolves within a cycle, so switching in this same turn is what lands
-    // inside the opener's wait; a later switch would find the dialog open.
+    assert_eq!(git(&worktree, &["log", "-1", "--format=%s"]), "Kept draft");
+    // A second change, so there is something to commit when reopening.
+    let second = worktree.join("packages/web/second.ts");
+    write_file(&second, "export const two = 2\n");
+    git(&worktree, &["add", "packages/web/second.ts"]);
+    test.expect_changes(&[second.as_path()]).await;
+    open_commit_dialog_from_changes(&mut test).await;
+    let texts = dialog_texts(&mut test);
     assert!(
-        test.cx.debug_bounds(COMMIT_BODY_SEL).is_none(),
-        "staging: the dialog has not opened yet, the opener is still waiting"
-    );
-    test.view.update_in(&mut test.cx, |this, window, cx| {
-        this.activate_session(Some(second_id), window, cx);
-    });
-    test.cx.run_until_parked();
-    for _ in 0..200 {
-        test.cx.run_until_parked();
-        let stopped = test
-            .view
-            .read_with(&test.cx, |this, _| !this.commit_layers.is_mirroring());
-        if stopped {
-            break;
-        }
-        test.cx.executor().timer(Duration::from_millis(10)).await;
-    }
-    test.draw();
-    assert!(
-        test.cx.debug_bounds(COMMIT_BODY_SEL).is_none(),
-        "no dialog appears over the session switched to"
-    );
-    assert!(
-        !test
-            .view
-            .read_with(&test.cx, |this, _| { this.commit_layers.is_mirroring() }),
-        "mirroring stops once the aborted panel is forgotten"
+        !texts.iter().any(|t| t.contains("Kept draft")),
+        "a commit clears the draft: {texts:?}"
     );
 }
 

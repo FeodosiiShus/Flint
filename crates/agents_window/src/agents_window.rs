@@ -6365,7 +6365,7 @@ impl Render for AgentsWindow {
                 .with_priority(1)
             }))
             .children(self.picture_viewer_overlay())
-            .child(self.commit_layers.overlay())
+            .child(self.commit_layers.overlay().into_any_element())
             .children(self.render_open_timer(cx))
     }
 }

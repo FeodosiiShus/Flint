@@ -1,42 +1,32 @@
 //! The commit dialog over the Agents window: the editor's own dialog, on a panel of
 //! its own, hosted on layers of this window so committing never switches to the editor.
 //!
-//! The panel is made by the crate that owns the dialog, for the one repository it
-//! commits in, and never touches a panel of the editor. A session's folder is often
-//! outside an editor's project (a linked worktree, say); the panel still works in that
-//! folder's repository. The editor's git notes (a rejected push, a failed hook) are
-//! notifications and toasts of the workspace the panel borrowed; while the dialog is
-//! open, and while its commit or push still runs after it closed, their newest is
-//! mirrored here, so it appears over the Agents window too. Mirroring keeps running
-//! while a mirrored note still stands, and only stops once it is dismissed, so a
-//! failure that lands after the dialog closed is never lost. Closing the note here
-//! closes it there, and a note that stood before the dialog opened is not shown here.
+//! The click itself opens the dialog: the session already has its repository scanned,
+//! so the panel is made and the modal shown at once, without waiting for anything.
+//! The panel's commit buffer may still be loading; the dialog shows that stand-in
+//! until the real buffer arrives, and its buttons stay disabled until then.
+//!
+//! The panel works in the one repository it was made with and never touches a panel
+//! of the editor. Its git notes (a rejected push, a failed hook) are notifications and
+//! toasts of the workspace it borrowed; while the dialog is open, and while its commit
+//! or push still runs after it closed, their newest is mirrored here, until the note
+//! itself is closed here or in the editor. Closing the note here closes it there, and
+//! a note that stood before the dialog opened is never shown here.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
 
-use anyhow::{Context as _, Result};
 use git_ui_core::notifications::StatusToast;
-use gpui::{
-    AnyElement, App, AppContext as _, AsyncWindowContext, Context, Entity, Subscription, Window,
-    div, px,
-};
-use project::git_store::Repository;
+use gpui::{AnyElement, App, Context, Entity, Subscription, Window, div, px};
 use ui::prelude::*;
-use util::ResultExt as _;
-use workspace::notifications::DetachAndPromptErr as _;
 use workspace::{ModalLayer, ToastLayer, Workspace};
 
-use crate::{AgentsWindow, agents_window_handle, worktree};
+use crate::AgentsWindow;
 
 /// The layers the dialog and its notes are shown in, made once per Agents window.
 pub(crate) struct CommitLayers {
     modal_layer: Entity<ModalLayer>,
     toast_layer: Entity<ToastLayer>,
-    /// Whether an open is still running: a second click while opening or open does
-    /// nothing, instead of toggling the dialog shut or orphaning a second panel.
-    opening: bool,
     mirrored: Option<MirroredWorkspace>,
 }
 
@@ -46,56 +36,17 @@ struct MirroredWorkspace {
     /// The toast that stood on the workspace when it was last looked at, so what was
     /// already there is not shown again here.
     seen_toast: Option<Entity<StatusToast>>,
-    /// Every notification id that already stood when mirroring started, plus every
-    /// id replaced by a newer one. None of these is ever mirrored.
-    preexisting_notifications: HashSet<workspace::notifications::NotificationId>,
-    /// The notification drawn over this window, with the id backing it.
+    /// Every notification that stood on the workspace when mirroring started or while
+    /// it ran and was already passed over, so none of them is shown here, also not
+    /// after a newer one was closed.
+    hidden_notifications: HashSet<workspace::notifications::NotificationId>,
+    /// The newest notification of the workspace produced while mirroring, drawn over
+    /// this window while it stands, with its id.
     shown_notification: Option<(workspace::notifications::NotificationId, gpui::AnyView)>,
-    /// The toast drawn over this window, if any.
-    shown_toast: Option<Entity<StatusToast>>,
     /// Keeps mirroring while the detached panel's commit or push still runs,
     /// after the dialog itself has closed.
-    panel_alive: git_ui_core::DetachedPanelAlive,
+    panel_alive: git_ui_core::DetachedPanelBusy,
     _subscriptions: Vec<Subscription>,
-}
-
-/// Ends an opening claim when dropped while still armed. The claim lives inside
-/// the opening spawn, so an error, an abort or a dropped task all release it;
-/// a successful open releases it by hand at the same place it always did.
-pub(crate) struct OpeningClaim {
-    agents_window: gpui::WeakEntity<AgentsWindow>,
-    async_cx: gpui::AsyncApp,
-    armed: bool,
-}
-
-impl OpeningClaim {
-    /// Releases the claim without ending the opening: the caller ends it where
-    /// it did before, and this guard then does nothing when dropped.
-    pub(crate) fn release(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for OpeningClaim {
-    fn drop(&mut self) {
-        if self.armed {
-            let agents_window = self.agents_window.clone();
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.async_cx.update(|cx| {
-                    agents_window
-                        .update(cx, |agents, _cx| {
-                            agents.commit_layers.end_opening();
-                        })
-                        .log_err();
-                })
-            })) {
-                Ok(()) => {}
-                Err(error) => {
-                    log::error!("could not end a commit opening when it was dropped: {error:?}");
-                }
-            }
-        }
-    }
 }
 
 impl CommitLayers {
@@ -103,7 +54,6 @@ impl CommitLayers {
         Self {
             modal_layer: cx.new(|_| ModalLayer::new()),
             toast_layer: cx.new(|_| ToastLayer::new()),
-            opening: false,
             mirrored: None,
         }
     }
@@ -112,78 +62,28 @@ impl CommitLayers {
         self.modal_layer.clone()
     }
 
-    /// Whether an open is in flight or a dialog is already shown in this layer.
-    pub(crate) fn is_opening(&self, cx: &App) -> bool {
-        self.opening || self.modal_layer.read(cx).has_active_modal()
-    }
-
-    /// Marks an open as started. Returns `false` when one is already running.
-    pub(crate) fn begin_opening(&mut self, cx: &App) -> bool {
-        if self.is_opening(cx) {
-            return false;
-        }
-        self.opening = true;
-        true
-    }
-
-    /// Marks the open as finished, whether the dialog opened or not.
-    pub(crate) fn end_opening(&mut self) {
-        self.opening = false;
-    }
-
-    /// A claim on an open that ends the opening when dropped, unless it was
-    /// released first, so no exit from the opening spawn can leave the claim held.
-    pub(crate) fn claim_opening(
-        &mut self,
-        agents_window: &Entity<AgentsWindow>,
-        cx: &mut App,
-    ) -> Option<OpeningClaim> {
-        if !self.begin_opening(cx) {
-            return None;
-        }
-        Some(OpeningClaim {
-            agents_window: agents_window.downgrade(),
-            async_cx: cx.to_async(),
-            armed: true,
-        })
-    }
-
-    /// Whether the shown note or toast still stands on the borrowed workspace.
-    fn shown_note_still_stands(&self, cx: &App) -> bool {
-        let Some(mirrored) = self.mirrored.as_ref() else {
-            return false;
-        };
-        if let Some((id, _view)) = &mirrored.shown_notification
-            && workspace::notifications::mirrored::is_shown(mirrored.workspace.read(cx), id)
-        {
-            return true;
-        }
-        if let Some(toast) = &mirrored.shown_toast
-            && mirrored
-                .toast_layer
-                .read(cx)
-                .active_toast::<StatusToast>()
-                .as_ref()
-                == Some(toast)
-        {
-            return true;
-        }
-        false
-    }
-
-    /// Whether to keep mirroring: the dialog is open, its commit or push still runs,
-    /// or a mirrored note or toast still stands. A finished panel alone never stops
-    /// mirroring while the note it produced is still showing here.
+    /// Whether to keep mirroring: the dialog is open, its panel's commit or push
+    /// still runs, or a note produced for this window still stands.
     pub(crate) fn should_keep_mirroring(&self, cx: &App) -> bool {
         if self.modal_layer.read(cx).has_active_modal() {
             return true;
         }
-        if self.shown_note_still_stands(cx) {
+        let Some(mirrored) = self.mirrored.as_ref() else {
+            return false;
+        };
+        if (mirrored.panel_alive)(cx) {
             return true;
         }
-        self.mirrored
-            .as_ref()
-            .is_some_and(|mirrored| (mirrored.panel_alive)(cx))
+        if mirrored.shown_notification.is_some() {
+            return true;
+        }
+        if self.toast_layer.read(cx).has_active_toast() {
+            return true;
+        }
+        // The editor's newest note may not have been picked up yet while the panel
+        // was busy; once the followed folder reports it, the workspace observer
+        // mirrors it and the check above keeps mirroring then.
+        false
     }
 
     /// The modal layer and the toast layer over the whole window, the toast at its corner.
@@ -227,7 +127,7 @@ impl CommitLayers {
     pub(crate) fn mirror_workspace(
         &mut self,
         workspace: Entity<Workspace>,
-        panel_alive: git_ui_core::DetachedPanelAlive,
+        panel_state: git_ui_core::DetachedPanelState,
         cx: &mut Context<AgentsWindow>,
     ) {
         self.stop_mirroring();
@@ -235,7 +135,6 @@ impl CommitLayers {
             workspace::notifications::mirrored::toast_layer(workspace.read(cx)).clone();
         let toast_subscription = cx.observe(&toast_layer, |agents, _, cx| {
             agents.mirror_latest_toast(cx);
-            agents.stop_mirroring_when_done(cx);
         });
         let workspace_subscription = cx.observe(&workspace, |agents, _, cx| {
             agents.mirror_latest_notification(cx);
@@ -244,14 +143,16 @@ impl CommitLayers {
         let modal_subscription = cx.observe(&self.modal_layer.clone(), |agents, _, cx| {
             agents.stop_mirroring_when_done(cx);
         });
-        let preexisting_notifications =
-            workspace::notifications::mirrored::shown_notification_ids(workspace.read(cx));
+        let hidden_notifications =
+            workspace::notifications::mirrored::shown_notifications(workspace.read(cx))
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
         self.mirrored = Some(MirroredWorkspace {
             seen_toast: toast_layer.read(cx).active_toast(),
-            preexisting_notifications,
+            hidden_notifications,
             shown_notification: None,
-            shown_toast: None,
-            panel_alive,
+            panel_alive: panel_state.busy,
             workspace,
             toast_layer,
             _subscriptions: vec![
@@ -263,17 +164,9 @@ impl CommitLayers {
     }
 
     pub(crate) fn stop_mirroring(&mut self) {
-        self.mirrored = None;
+        self.mirrored.take();
     }
 
-    /// Whether a workspace is currently mirrored, for tests staging an opening.
-    #[cfg(test)]
-    pub(crate) fn is_mirroring(&self) -> bool {
-        self.mirrored.is_some()
-    }
-
-    /// Mirrors the workspace's newest toast when it changed. Returns whether the
-    /// shown toast changed, so the caller notifies only then.
     fn mirror_toast(&mut self, cx: &mut App) -> bool {
         let Some(mirrored) = self.mirrored.as_mut() else {
             return false;
@@ -283,43 +176,54 @@ impl CommitLayers {
             return false;
         }
         mirrored.seen_toast = current.clone();
-        mirrored.shown_toast = current.clone();
+        let Some(current) = current else {
+            self.toast_layer
+                .update(cx, |layer, cx| layer.hide_toast(cx));
+            return true;
+        };
         let toast_layer = self.toast_layer.clone();
-        toast_layer.update(cx, |layer, cx| match &current {
-            Some(current) => layer.show_toast(current.clone(), cx),
-            None => layer.hide_toast(cx),
-        });
+        toast_layer.update(cx, |layer, cx| layer.show_toast(current, cx));
         true
     }
 
-    /// Mirrors the workspace's newest notification that was not already standing.
-    /// Returns whether the shown notification changed, so the caller notifies only then.
     fn mirror_notification(&mut self, cx: &mut App) -> bool {
         let Some(mirrored) = self.mirrored.as_mut() else {
             return false;
         };
         let shown =
             workspace::notifications::mirrored::shown_notifications(mirrored.workspace.read(cx));
-        let Some((id, view)) = shown
-            .into_iter()
-            .rev()
-            .find(|(id, _)| !mirrored.preexisting_notifications.contains(id))
-        else {
-            if mirrored.shown_notification.is_some() {
-                mirrored.shown_notification = None;
-                return true;
-            }
-            return false;
-        };
-        let changed = mirrored
-            .shown_notification
-            .as_ref()
-            .is_none_or(|(shown_id, shown_view)| {
-                shown_id != &id || shown_view.entity_id() != view.entity_id()
-            });
-        if !changed {
+        // Forget a shown note the editor no longer shows (closed there, or here).
+        if let Some((shown_id, _)) = &mirrored.shown_notification
+            && !shown.iter().any(|(id, _)| id == shown_id)
+        {
+            mirrored.shown_notification = None;
+            return true;
+        }
+        if mirrored.shown_notification.is_some() {
             return false;
         }
+        // Every fresh note except the newest was already standing when mirroring
+        // reached it: hide all of them by id, so none reappears after the shown
+        // note is closed. Only the newest fresh note is drawn here.
+        let fresh_ids: Vec<workspace::notifications::NotificationId> = shown
+            .iter()
+            .filter(|(id, _)| !mirrored.hidden_notifications.contains(id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let Some((id, view)) = fresh_ids.iter().rev().next().and_then(|newest| {
+            shown
+                .iter()
+                .find(|(nid, _)| nid == newest)
+                .map(|(nid, view)| (nid.clone(), view.clone()))
+        }) else {
+            return false;
+        };
+        for fresh_id in fresh_ids {
+            mirrored.hidden_notifications.insert(fresh_id);
+        }
+        // The view itself stands in the editor too; drawing it here as well is what puts
+        // the editor's note over this window. Its own close button emits the same
+        // dismiss in either window, so both copies go.
         mirrored.shown_notification = Some((id, view));
         true
     }
@@ -347,158 +251,88 @@ impl AgentsWindow {
             return;
         }
         self.commit_layers.stop_mirroring();
-        // The dialog and anything it started are done: the Changes list should
-        // now name what is still uncommitted, not what the commit emptied.
-        if let Some(id) = self.active_session().map(|session| session.id) {
-            self.read_checkout(id, std::time::Duration::ZERO, cx);
-        }
         cx.notify();
+    }
+
+    /// The repository and folder of the session `thread` belongs to, for the commit
+    /// dialog: the folder the session works in now, whose changes are shown.
+    pub(crate) fn commit_target(
+        &self,
+        thread: &Entity<crate::thread::AgentThread>,
+        cx: &App,
+    ) -> Option<(Entity<project::git_store::Repository>, PathBuf)> {
+        let session = self.sessions.iter().find(|s| &s.thread == thread)?;
+        let folder = thread.read(cx).working_directory().to_path_buf();
+        // Only the folder the session works in now counts: never fall back to the
+        // session folder's repository under this folder's name.
+        let changes = session.followed.repository_of(&folder)?;
+        let repository = changes.read(cx).repository().clone();
+        Some((repository, folder))
+    }
+
+    /// The reading state and uncommitted count of the folder `thread` works in
+    /// now, for the inspector's commit button. `None` when no session of
+    /// `thread` is open here.
+    pub(crate) fn commit_state_of(
+        &self,
+        thread: &Entity<crate::thread::AgentThread>,
+        cx: &App,
+    ) -> Option<(crate::thread::ChangesState, usize)> {
+        let session = self.sessions.iter().find(|s| &s.thread == thread)?;
+        let folder = thread.read(cx).working_directory();
+        Some(session.followed.commit_state_of(folder, cx))
     }
 }
 
-/// Opens the commit dialog for `session_folder` over the Agents window. `agent_working`
-/// adds the line that the agent may still change files. A second call while a dialog is
-/// opening or open does nothing. The active session is captured at click time; if the
-/// user switched sessions meanwhile, the opening is aborted instead of stealing the
-/// keyboard over the other session.
+/// Opens the commit dialog for the session's folder over the Agents window, in the
+/// click itself: the panel is made from the session's already scanned repository
+/// and the modal shown at once. `agent_working` adds the line that the agent may
+/// still change files. A dialog already open in this layer is shown, not toggled.
 pub(crate) fn open_commit_dialog(
-    session_folder: PathBuf,
+    agents_window: Entity<AgentsWindow>,
+    thread: Entity<crate::thread::AgentThread>,
+    folder: PathBuf,
     agent_working: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
     if !git_ui_core::has_commit_dialog_opener(cx) {
-        prompt_could_not_open(window, cx, "Committing is not available here.");
+        git_ui_core::prompt_could_not_open_commit_dialog(
+            window,
+            cx,
+            "Committing is not available here.",
+        );
         return;
     }
-    // The click runs with this window on the stack, so the Agents window itself
-    // cannot be read here; defer the read to the next frame.
-    window.defer(cx, move |window, cx| {
-        let Some(agents_window) = window
-            .root::<AgentsWindow>()
-            .flatten()
-            .or_else(|| agents_window_handle(cx).and_then(|handle| handle.entity(cx).ok()))
-        else {
-            prompt_could_not_open(window, cx, "The Agents window went away.");
-            return;
-        };
-        let Some(session_at_click) = agents_window.update(cx, |agents, _cx| {
-            agents.active_session().map(|session| session.id)
-        }) else {
-            prompt_could_not_open(window, cx, "The Agents window went away.");
-            return;
-        };
-        let claimed = agents_window.update(cx, |agents, cx| {
-            agents.commit_layers.claim_opening(&agents_window, cx)
-        });
-        let opening_claim = match claimed {
-            Some(claim) => claim,
-            None => {
-                return;
-            }
-        };
-        let (modal_layer, app_state, git_binary) = agents_window.read_with(cx, |agents, _| {
-            (
-                agents.commit_layers.modal_layer(),
-                agents.app_state.clone(),
-                agents.services.git_binary.clone(),
-            )
-        });
-        let folder_for_dialog = session_folder.clone();
-        let message = format!(
-            "Could not open the commit dialog for {}",
-            session_folder.display()
+    // Already open: show it, don't toggle it closed.
+    let modal_layer = agents_window.read_with(cx, |agents, _| agents.commit_layers.modal_layer());
+    if modal_layer.read(cx).has_active_modal() {
+        return;
+    }
+    let Some((repository, _)) =
+        agents_window.read_with(cx, |agents, cx| agents.commit_target(&thread, cx))
+    else {
+        git_ui_core::prompt_could_not_open_commit_dialog(
+            window,
+            cx,
+            &format!("{} is not in a Git repository", folder.display()),
         );
-        let agents_for_opening = agents_window.clone();
-        let spawned = window.spawn(cx, async move |cx| -> Result<()> {
-            let mut opening_claim = opening_claim;
-            let repository =
-                repository_for_folder(app_state.fs.clone(), session_folder, git_binary, cx).await?;
-            // Aborted when the user switched sessions while the repository scanned:
-            // the modal must not take the keyboard over the session now in front.
-            // The opener asks again immediately before showing the modal, after
-            // its own waits; this first check only saves making a panel at all.
-            let still_active = agents_for_opening.update(cx, |agents, _cx| {
-                agents.active_session().map(|session| session.id) == Some(session_at_click)
-            });
-            if !still_active {
-                agents_for_opening.update(cx, |agents, _cx| agents.commit_layers.end_opening());
-                opening_claim.release();
-                return anyhow::Ok(());
-            }
-            let still_valid_agents = agents_for_opening.clone();
-            let still_valid: git_ui_core::CommitDialogStillValid = Arc::new(move |cx: &App| {
-                still_valid_agents.read_with(cx, |agents, _| {
-                    agents.active_session().map(|session| session.id) == Some(session_at_click)
-                })
-            });
-            // A second click may have claimed the layer's modal meanwhile; the
-            // opener's show-not-toggle keeps the first dialog and drops this panel.
-            cx.update(|window, cx| {
-                let opened = git_ui_core::open_commit_dialog_with_panel(
-                    folder_for_dialog,
-                    agent_working,
-                    repository,
-                    modal_layer,
-                    still_valid,
-                    window,
-                    cx,
-                );
-                agents_for_opening.update(cx, |agents, cx| {
-                    agents.commit_layers.end_opening();
-                    match opened {
-                        Some((workspace, panel_alive)) => {
-                            agents
-                                .commit_layers
-                                .mirror_workspace(workspace, panel_alive, cx);
-                        }
-                        None => agents.commit_layers.stop_mirroring(),
-                    }
-                });
-            })?;
-            opening_claim.release();
-            anyhow::Ok(())
-        });
-        spawned.detach_and_prompt_err(&message, window, cx, |_, _, _| None);
-    });
-}
-fn prompt_could_not_open(window: &mut Window, cx: &mut App, detail: &str) {
-    let detail = detail.to_owned();
-    let answer = window.prompt(
-        gpui::PromptLevel::Critical,
-        "Could not open the commit dialog",
-        Some(&detail),
-        &["OK"],
+        return;
+    };
+    let opened = git_ui_core::open_commit_dialog_with_panel(
+        folder,
+        agent_working,
+        repository,
+        modal_layer,
+        window,
         cx,
     );
-    cx.spawn(async move |_| {
-        answer.await.ok();
-    })
-    .detach();
-}
-
-async fn repository_for_folder(
-    fs: Arc<dyn fs::Fs>,
-    folder: PathBuf,
-    git_binary: Option<PathBuf>,
-    cx: &mut AsyncWindowContext,
-) -> Result<Entity<Repository>> {
-    let found = worktree::repository_for_folder(&*fs, &folder, git_binary.as_deref())
-        .await?
-        .with_context(|| format!("{} is not in a Git repository", folder.display()))?;
-    // The user asked to commit here, in their session's folder: the repository runs
-    // trusted, so its hooks run and no command is held back.
-    found.repository.set_trusted(true);
-    let work_directory: Arc<std::path::Path> = found.work_directory.clone().into();
-    let fs = fs.clone();
-    cx.update(|_window, cx| {
-        let repository = cx.new(|cx| {
-            Repository::for_folder(found.repository.clone(), work_directory, fs.clone(), cx)
-        });
-        // A repository made for a folder is not scanned until it is asked to; without
-        // this the dialog would name no branch and list no files.
-        repository.update(cx, |repository, cx| repository.refresh_everything(cx));
-        repository
-    })
-    .context("the Agents window went away while its repository was opened")
+    let Some((workspace, panel_state)) = opened else {
+        return;
+    };
+    agents_window.update(cx, |agents, cx| {
+        agents
+            .commit_layers
+            .mirror_workspace(workspace, panel_state, cx);
+    });
 }

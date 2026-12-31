@@ -63,11 +63,33 @@ impl FollowedFolders {
         self.folders.iter().filter_map(FollowedFolder::changes)
     }
 
-    fn repository_of(&self, folder: &Path) -> Option<&Entity<FolderChanges>> {
+    pub(crate) fn repository_of(&self, folder: &Path) -> Option<&Entity<FolderChanges>> {
         self.folders
             .iter()
             .find(|followed| followed.folder == folder)?
             .changes()
+    }
+
+    /// The reading state and uncommitted file count of `folder`'s own repository
+    /// alone, for the commit button: what other followed folders hold must not
+    /// enable a commit in this folder, and this folder's changes must not be
+    /// hidden by another folder's state.
+    pub(crate) fn commit_state_of(&self, folder: &Path, cx: &App) -> (ChangesState, usize) {
+        let followed = self.folders.iter().find(|f| f.folder == folder);
+        match followed.map(|f| &f.state) {
+            None | Some(FolderState::Opening) => (ChangesState::Reading, 0),
+            Some(FolderState::NoRepository) => (ChangesState::NoRepository, 0),
+            Some(FolderState::Failed(error)) => (ChangesState::Failed(error.clone()), 0),
+            Some(FolderState::Open { changes, .. }) => {
+                let changes = changes.read(cx);
+                let state = match changes.error() {
+                    Some(error) => ChangesState::Failed(error.clone()),
+                    None if changes.is_read() => ChangesState::Read,
+                    None => ChangesState::Reading,
+                };
+                (state, changes.files().len())
+            }
+        }
     }
 
     fn has_known_counts(&self, cx: &App) -> bool {

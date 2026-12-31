@@ -16,18 +16,27 @@ fn branch_commit_label(commits: usize, branch: Option<&str>) -> SharedString {
 
 impl Inspector {
     /// Why there is nothing to commit here, or `None` when the dialog can open. The
-    /// button says it, so it is never offered without a reason. The emptiness check
-    /// uses the uncommitted folder changes, not the displayed range: on the Branch
-    /// range the list shows commits, but there may be nothing to commit.
+    /// button says it, so it is never offered without a reason.
     fn commit_disabled_reason(&self, cx: &App) -> Option<&'static str> {
-        let thread = self.thread.read(cx);
-        match thread.changes_state() {
+        // Only the folder the session works in now counts, whichever range is
+        // shown: its own repository's state and uncommitted count.
+        let (state, uncommitted) = crate::agents_window_handle(cx)
+            .and_then(|handle| handle.entity(cx).log_err())
+            .and_then(|agents| {
+                agents.read_with(cx, |agents, cx| agents.commit_state_of(&self.thread, cx))
+            })
+            .unwrap_or_else(|| {
+                let thread = self.thread.read(cx);
+                (
+                    thread.changes_state().clone(),
+                    thread.uncommitted_file_count(),
+                )
+            });
+        match state {
             ChangesState::NoRepository => Some("This folder is not in a Git repository"),
             ChangesState::Failed(_) => Some("Git could not read the changes"),
             ChangesState::Reading => Some("Git is still reading the changes"),
-            ChangesState::Read if thread.uncommitted_file_count() == 0 => {
-                Some("No changes to commit")
-            }
+            ChangesState::Read if uncommitted == 0 => Some("No changes to commit"),
             ChangesState::Read => {
                 if workspace::last_used_workspace(cx).is_none() {
                     Some("Open the editor first to commit from here")
@@ -41,12 +50,13 @@ impl Inspector {
     }
 
     fn commit_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        let directory = self.thread.read(cx).working_directory().to_path_buf();
-        let agent_working = self.thread.read(cx).status.is_running();
+        let thread = self.thread.clone();
+        let directory = thread.read(cx).working_directory().to_path_buf();
+        let agent_working = thread.read(cx).status.is_running();
         let disabled_reason = self.commit_disabled_reason(cx);
         let tooltip: SharedString = disabled_reason
             .map(SharedString::from)
-            .unwrap_or_else(|| SharedString::from("Commit the changes of this session"));
+            .unwrap_or_else(|| SharedString::new_static("Commit the changes of this session"));
         named(
             "inspector-commit-changes",
             Button::new("inspector-commit-changes", "Commit…")
@@ -55,7 +65,27 @@ impl Inspector {
                 .disabled(disabled_reason.is_some())
                 .tooltip(Tooltip::text(tooltip))
                 .on_click(move |_, window, cx| {
-                    commit_dialog::open_commit_dialog(directory.clone(), agent_working, window, cx);
+                    let Some(agents_window) =
+                        window.root::<crate::AgentsWindow>().flatten().or_else(|| {
+                            crate::agents_window_handle(cx)
+                                .and_then(|handle| handle.entity(cx).log_err())
+                        })
+                    else {
+                        git_ui_core::prompt_could_not_open_commit_dialog(
+                            window,
+                            cx,
+                            "The Agents window went away.",
+                        );
+                        return;
+                    };
+                    commit_dialog::open_commit_dialog(
+                        agents_window,
+                        thread.clone(),
+                        directory.clone(),
+                        agent_working,
+                        window,
+                        cx,
+                    );
                 }),
         )
         .into_any_element()

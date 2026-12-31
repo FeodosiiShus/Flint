@@ -288,6 +288,9 @@ pub struct GitPanel {
     pub(crate) active_repository: Option<Entity<Repository>>,
     pub(crate) commit_editor: Entity<Editor>,
     pub(crate) status_entries: Vec<GitStatusEntry>,
+    /// Why the active repository's commit message buffer could not be loaded,
+    /// for the commit dialog to say so. Set only on that failure.
+    commit_buffer_error: Option<SharedString>,
     single_staged_entry: Option<GitStatusEntry>,
     single_tracked_entry: Option<GitStatusEntry>,
     conflicted_staged_count: usize,
@@ -317,10 +320,7 @@ pub struct GitPanel {
     /// Set only on the panel a commit dialog of another window owns: the one repository
     /// it works in, instead of the project's active one, for its whole life.
     pub(crate) detached_repository: Option<Entity<Repository>>,
-    /// The commit-and-push still running on a detached panel, stored so idleness
-    /// needs no second flag kept in step with `pending_commit` and
-    /// `pending_remote_operation`.
-    pub(crate) commit_and_push_task: Option<Task<anyhow::Result<()>>>,
+    pub(crate) detached_work_pending: bool,
     pub(crate) workspace: WeakEntity<Workspace>,
     commit_template: Option<GitCommitTemplate>,
     /// The hidden Git Commit Message language, whose # lines are message text, not comments.
@@ -431,39 +431,9 @@ impl GitPanel {
         let initial_commit_message = active_draft
             .and_then(|draft| draft.message.clone())
             .unwrap_or_default();
-        // A detached panel starts from the draft its previous dialog left for this
-        // folder, when no serialized draft speaks for the same repository.
-        let detached_draft = detached.as_ref().and_then(|repository| {
-            if active_draft.is_some() {
-                None
-            } else {
-                crate::commit_dialog::detached_draft(
-                    &repository.read(cx).work_directory_abs_path,
-                    cx,
-                )
-            }
-        });
-        let initial_commit_message = if initial_commit_message.is_empty() {
-            detached_draft.as_deref().unwrap_or_default().to_owned()
-        } else {
-            initial_commit_message
-        };
-        let mut pending_commit_message_restores = serialized_panel
+        let pending_commit_message_restores = serialized_panel
             .map(|panel| panel.commit_messages)
             .unwrap_or_default();
-        if let Some(draft) = &detached_draft
-            && let Some(path) = active_work_directory_abs_path.as_ref()
-            && !pending_commit_message_restores.contains_key(path.as_str())
-        {
-            pending_commit_message_restores.insert(
-                path.clone(),
-                SerializedCommitMessage {
-                    message: Some(draft.clone()),
-                    original_message: None,
-                    amend_pending: false,
-                },
-            );
-        }
 
         cx.new(|cx| {
             let focus_handle = cx.focus_handle();
@@ -520,10 +490,34 @@ impl GitPanel {
             )
             .detach();
 
+            if detached.is_some() {
+                cx.on_release(|_panel, cx| {
+                    crate::commit_dialog::forget_all_detached(cx);
+                })
+                .detach();
+            }
+
+            if let Some(detached_repo) = &detached {
+                cx.subscribe_in(
+                    detached_repo,
+                    window,
+                    move |this, _repo, event, window, cx| {
+                        if matches!(
+                            event,
+                            RepositoryEvent::StatusesChanged | RepositoryEvent::HeadChanged
+                        ) {
+                            this.schedule_update(window, cx);
+                        }
+                    },
+                )
+                .detach();
+            }
+
             let mut this = Self {
                 active_repository,
                 commit_editor,
                 status_entries: Vec::new(),
+                commit_buffer_error: None,
                 single_staged_entry: None,
                 single_tracked_entry: None,
                 conflicted_staged_count: 0,
@@ -548,7 +542,7 @@ impl GitPanel {
                 loading_commit_buffers: HashMap::default(),
                 pending_commit_modal: None,
                 detached_repository: detached,
-                commit_and_push_task: None,
+                detached_work_pending: false,
                 workspace: workspace_handle,
                 commit_template: None,
                 git_commit_message_language: None,
@@ -896,17 +890,6 @@ impl GitPanel {
         }
     }
 
-    /// Hands this detached panel's draft to the holder in `commit_dialog`, so
-    /// cancelling the dialog keeps what was typed for the next open of the same folder.
-    pub(crate) fn remember_detached_draft(&self, cx: &mut App) {
-        let Some(repository) = self.detached_repository.as_ref() else {
-            return;
-        };
-        let work_directory = repository.read(cx).work_directory_abs_path.clone();
-        let text = self.commit_message_buffer(cx).read(cx).text();
-        crate::commit_dialog::remember_detached_draft(work_directory, text, cx);
-    }
-
     /// Commits staged changes with the current commit message and, once the commit succeeds,
     /// pushes the branch, like IntelliJ's "Commit and Push…".
     pub(crate) fn commit_and_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -922,55 +905,70 @@ impl GitPanel {
             return;
         };
         if self.detached_repository.is_some() {
+            self.detached_work_pending = true;
             crate::commit_dialog::remember(&cx.entity(), cx);
         }
-        let task = cx.spawn_in(window, async move |this, cx| {
+        let window_handle = window.window_handle();
+        cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(())) = completion.await {
-                let pushed = this.update_in(cx, |this, window, cx| {
-                    if repository.read(cx).branch.is_some() {
-                        this.push_repository(repository.clone(), false, false, window, cx)
-                    } else {
-                        BranchContext::new(this.workspace.clone(), repository.clone()).notify(
-                            BranchNotice::warning("There is no checked-out branch to push.")
-                                .title("Cannot Push"),
-                            cx,
-                        );
-                        false
-                    }
-                });
-                if let Err(ref error) = pushed {
-                    log::error!("could not start the push of a detached panel: {error:#}");
-                }
-                // While the push it started still runs, the stored task below keeps
-                // the panel held; when the push finishes, `clear_remote_operation`
-                // forgets it. If the push never started, it finishes here instead.
-                if let Ok(false) | Err(_) = pushed
-                    && let Err(error) = this.update(cx, |this, cx| {
-                        this.commit_and_push_task.take();
-                        if this.detached_repository.is_some() {
-                            crate::commit_dialog::forget_self_idle(this, &cx.entity(), cx);
+                let pushed: anyhow::Result<bool> = match window_handle.update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        if repository.read(cx).branch.is_some() {
+                            this.push_repository(repository.clone(), false, false, window, cx)
+                        } else {
+                            BranchContext::new(this.workspace.clone(), repository.clone()).notify(
+                                BranchNotice::warning("There is no checked-out branch to push.")
+                                    .title("Cannot Push"),
+                                cx,
+                            );
+                            false
                         }
                     })
-                {
-                    log::error!(
-                        "could not forget a detached panel after its push did not start: {error:#}"
-                    );
+                }) {
+                    Ok(r) => r,
+                    Err(e) => Err(e),
+                };
+                match pushed {
+                    Ok(true) => {
+                        // The push itself forgets the panel when it finishes.
+                        return anyhow::Ok(());
+                    }
+                    Ok(false) => {
+                        // The push never started; nothing else will forget it.
+                        if let Err(error) = this.update(cx, |this, cx| {
+                            this.detached_work_pending = false;
+                            if this.detached_repository.is_some() {
+                                crate::commit_dialog::forget_self_idle(this, &cx.entity(), cx);
+                            }
+                        }) {
+                            log::error!("could not forget a detached panel after its push did not start: {error:#}");
+                        }
+                    }
+                    Err(error) => {
+                        log::error!("could not start the push of a detached panel: {error:#}");
+                        if let Err(error) = this.update(cx, |this, cx| {
+                            this.detached_work_pending = false;
+                            if this.detached_repository.is_some() && this.is_detached_idle() {
+                                crate::commit_dialog::forget_self_idle(this, &cx.entity(), cx);
+                            }
+                        }) {
+                            log::error!("could not forget a detached panel after its push could not start: {error:#}");
+                        }
+                    }
                 }
-            } else if let Err(error) = this.update(cx, |this, cx| {
-                this.commit_and_push_task.take();
-                if this.detached_repository.is_some() {
-                    crate::commit_dialog::forget_self_idle(this, &cx.entity(), cx);
+            } else {
+                if let Err(error) = this.update(cx, |this, cx| {
+                    this.detached_work_pending = false;
+                    if this.detached_repository.is_some() {
+                        crate::commit_dialog::forget_self_idle(this, &cx.entity(), cx);
+                    }
+                }) {
+                    log::error!("could not forget a detached panel after its commit failed: {error:#}");
                 }
-            }) {
-                log::error!("could not forget a detached panel after its commit failed: {error:#}");
             }
             anyhow::Ok(())
-        });
-        if self.detached_repository.is_some() {
-            self.commit_and_push_task = Some(task);
-        } else {
-            task.detach_and_log_err(cx);
-        }
+        })
+        .detach_and_log_err(cx);
     }
     /// Enters the amend state on first invocation, loading the last commit
     /// message for editing. On second invocation, performs the amend commit
@@ -1270,13 +1268,6 @@ impl GitPanel {
                             this.original_commit_message = None;
                             this.refresh_commit_message_language(cx);
                             this.serialize(cx);
-                            if let Some(work_directory) = this
-                                .detached_repository
-                                .as_ref()
-                                .map(|detached| detached.read(cx).work_directory_abs_path.clone())
-                            {
-                                crate::commit_dialog::forget_detached_draft(&work_directory, cx);
-                            }
                         }
                     }
                     Ok(()) if !options.amend => {
@@ -1285,13 +1276,6 @@ impl GitPanel {
                         });
                         this.refresh_commit_message_language(cx);
                         this.serialize(cx);
-                        if let Some(work_directory) = this
-                            .detached_repository
-                            .as_ref()
-                            .map(|detached| detached.read(cx).work_directory_abs_path.clone())
-                        {
-                            crate::commit_dialog::forget_detached_draft(&work_directory, cx);
-                        }
                     }
                     Ok(()) => {}
                     // The batch caller reports failures with its accumulated commit results.
@@ -1764,7 +1748,6 @@ impl GitPanel {
             let _clear_pending_remote_operation = cx.on_drop(&this, |this, cx| {
                 this.clear_remote_operation(cx);
             });
-
             let remote = remote.await.and_then(|remote| {
                 remote.context(
                     "No remote available to push to. Add a remote to be able to publish changes.",
@@ -1924,9 +1907,9 @@ impl GitPanel {
 
     fn clear_remote_operation(&mut self, cx: &mut Context<Self>) {
         self.pending_remote_operation.take();
+        self.detached_work_pending = false;
         if self.detached_repository.is_some() {
-            self.commit_and_push_task.take();
-            crate::commit_dialog::forget_entity(&cx.entity(), cx);
+            crate::commit_dialog::forget_self_idle(self, &cx.entity(), cx);
         }
         cx.notify();
     }
@@ -2057,6 +2040,11 @@ impl GitPanel {
         });
     }
 
+    /// Why the commit message buffer could not be loaded, if it failed.
+    pub fn commit_buffer_error(&self) -> Option<&SharedString> {
+        self.commit_buffer_error.as_ref()
+    }
+
     fn reopen_commit_buffer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(active_repo) = self.active_repository.clone() else {
             self.reopen_commit_buffer_task = Task::ready(());
@@ -2068,6 +2056,7 @@ impl GitPanel {
             .work_directory_abs_path
             .to_string_lossy()
             .into_owned();
+        self.commit_buffer_error = None;
         let load_buffer = active_repo.update(cx, |active_repo, cx| {
             let project = self.project.read(cx);
             active_repo.open_commit_buffer(
@@ -2193,6 +2182,9 @@ impl GitPanel {
                             &active_repository_abs_path,
                             cx,
                         );
+                        git_panel.commit_buffer_error = Some(SharedString::from(format!(
+                            "The commit message could not be loaded: {error:#}"
+                        )));
                         if git_panel.pending_commit_modal.take().is_some() {
                             git_panel.show_error_toast("commit", error, cx);
                         }

@@ -658,6 +658,39 @@ async fn wait_for_commit_buffer(cx: &mut TestAppContext, panel: &GitPanelEntity)
 pub(super) async fn open_commit_dialog_from_changes(test: &mut AgentsTest) {
     test.click(COMMIT_BUTTON);
     wait_for_painted(test, COMMIT_MODAL_BODY, "the commit dialog").await;
+    wait_for_dialog_commit_buffer(test).await;
+}
+
+/// Waits until the dialog's Commit button is enabled, as a user sees it turn
+/// on once the panel has loaded the buffer and read the changes. The clock
+/// advance lets the panel's debounced work land. Enabled is read from the
+/// painted button's tooltip: while disabled it names the reason.
+pub(super) async fn wait_for_dialog_commit_buffer(test: &mut AgentsTest) {
+    let bounds = test
+        .cx
+        .debug_bounds(COMMIT_MODAL_COMMIT)
+        .expect("the commit button is painted");
+    for _ in 0..500 {
+        test.cx.executor().advance_clock(Duration::from_millis(100));
+        test.cx.run_until_parked();
+        test.draw();
+        test.cx
+            .simulate_mouse_move(bounds.center(), None, Modifiers::none());
+        test.cx.executor().advance_clock(Duration::from_secs(1));
+        test.cx.run_until_parked();
+        test.draw();
+        let texts = window_texts(test);
+        let disabled = texts.iter().any(|t| {
+            t.contains("Loading the commit message")
+                || t.contains("No changes to commit")
+                || t.contains("No commit message")
+                || t.contains("Commit in progress")
+        });
+        if !disabled && test.cx.debug_bounds(COMMIT_MODAL_COMMIT).is_some() {
+            return;
+        }
+    }
+    panic!("the commit button never becomes enabled");
 }
 
 pub(super) fn type_commit_message(test: &mut AgentsTest, message: &str) {
@@ -672,6 +705,7 @@ pub(super) fn type_commit_message(test: &mut AgentsTest, message: &str) {
         test.cx.simulate_input(message);
         test.cx.run_until_parked();
     }
+    panic!("the commit message {message:?} never reaches the field");
 }
 
 pub(super) async fn wait_until_head_moves(test: &mut AgentsTest, root: &Path, head_before: &str) {
@@ -773,6 +807,7 @@ async fn committing_from_changes_in_a_linked_worktree_commits_there(cx: &mut Tes
     );
 
     type_commit_message(&mut test, "Commit the chosen file");
+    wait_for_dialog_commit_buffer(&mut test).await;
     let commit_bounds = test
         .cx
         .debug_bounds(COMMIT_MODAL_COMMIT)
@@ -861,6 +896,7 @@ async fn a_failing_hook_shows_its_output_over_the_agents_window(cx: &mut TestApp
 
     open_commit_dialog_from_changes(&mut test).await;
     type_commit_message(&mut test, "Refused by the hook");
+    wait_for_dialog_commit_buffer(&mut test).await;
     let head_before = rev(&worktree, "HEAD");
     let commit_bounds = test
         .cx
@@ -939,6 +975,68 @@ async fn a_note_that_was_already_there_is_not_shown_over_the_agents_window(
         "a note from before the dialog is not shown over the Agents window: {texts:?}"
     );
     assert!(test.cx.debug_bounds(COMMIT_MODAL_BODY).is_some());
+}
+
+#[gpui::test]
+async fn notes_that_were_already_there_are_never_shown_over_the_agents_window(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let worktree = fixture.linked_worktree("linked");
+    let file = worktree.join("packages/web/index.ts");
+    write_file(&file, "export {}\nexport const one = 1\n");
+    git(&worktree, &["add", "packages/web/index.ts"]);
+
+    let (_project, _editor_cx, workspace, _panel) = open_editor_window(cx, &fixture.app);
+    show_note(&workspace, cx, "old note one");
+    show_note(&workspace, cx, "old note two");
+
+    let mut test = session_with_changes_shown(&worktree, cx).await;
+    test.expect_changes(&[file.as_path()]).await;
+
+    open_commit_dialog_from_changes(&mut test).await;
+    show_note(&workspace, cx, "new note");
+    for _ in 0..500 {
+        test.draw();
+        if window_texts(&mut test)
+            .iter()
+            .any(|t| t.contains("new note"))
+        {
+            break;
+        }
+        test.cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    assert!(
+        window_texts(&mut test)
+            .iter()
+            .any(|t| t.contains("new note")),
+        "a new note is mirrored"
+    );
+
+    let close = test
+        .cx
+        .debug_bounds("CLOSE_BUTTON-balloon-close")
+        .expect("the mirrored note's close button is painted");
+    test.cx.simulate_click(close.center(), Modifiers::none());
+    test.cx.run_until_parked();
+    for _ in 0..200 {
+        test.draw();
+        let texts = window_texts(&mut test);
+        if !texts.iter().any(|t| t.contains("old note")) {
+            break;
+        }
+        test.cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    let texts = window_texts(&mut test);
+    assert!(
+        !texts.iter().any(|t| t.contains("old note one")),
+        "the first old note never appears: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t.contains("old note two")),
+        "the second old note never appears: {texts:?}"
+    );
 }
 
 #[gpui::test]

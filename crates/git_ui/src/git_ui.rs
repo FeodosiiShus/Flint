@@ -144,22 +144,29 @@ pub fn init(cx: &mut App) {
     );
 
     git_ui_core::set_commit_dialog_opener(
-        |folder, agent_working, repository, modal_layer, still_valid, window, cx| {
+        |folder, agent_working, repository, modal_layer, window, cx| {
             match commit_dialog::open_dialog(
                 folder,
                 agent_working,
                 repository,
                 modal_layer,
-                still_valid,
                 window,
                 cx,
             ) {
                 Ok((workspace, panel)) => Some((
                     workspace,
-                    std::sync::Arc::new(move |cx: &gpui::App| commit_dialog::is_held(&panel, cx)),
+                    git_ui_core::DetachedPanelState {
+                        busy: std::sync::Arc::new(move |cx: &gpui::App| {
+                            commit_dialog::is_held(&panel, cx)
+                        }),
+                    },
                 )),
                 Err(error) => {
-                    commit_dialog::prompt_no_editor(window, cx, &error);
+                    git_ui_core::prompt_could_not_open_commit_dialog(
+                        window,
+                        cx,
+                        &format!("{error:#}"),
+                    );
                     None
                 }
             }

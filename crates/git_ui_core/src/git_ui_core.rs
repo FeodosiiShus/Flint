@@ -10,9 +10,10 @@ use std::sync::Arc;
 
 use gpui::{
     AnyView, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Global,
-    IntoElement, ManagedView, Render, Subscription, WeakEntity, Window,
+    IntoElement, ManagedView, PromptButton, PromptLevel, Render, Subscription, WeakEntity, Window,
 };
 use project::{ProjectPath, git_store::Repository};
+use util::ResultExt as _;
 use workspace::{ModalLayer, Workspace};
 
 pub mod askpass_modal;
@@ -128,24 +129,24 @@ pub fn open_file_history(
 /// as the folder it commits in. Installed by the crate that owns the dialog; until then
 /// [`open_commit_dialog_with_panel`] is a no-op. The caller decides which repository a
 /// session's changes go to, and passes the layer of its own window to show the dialog in.
-/// `agent_working` adds the line that the agent may still change files. `still_valid`
-/// is asked again immediately before the modal is shown, after every wait the opener
-/// does: `false` aborts the opening, so a dialog never takes the keyboard over a
-/// session the user has meanwhile switched away from.
-pub type DetachedPanelAlive = Arc<dyn Fn(&App) -> bool + Send + Sync>;
+/// `agent_working` adds the line that the agent may still change files.
+pub type DetachedPanelBusy = Arc<dyn Fn(&App) -> bool + Send + Sync>;
 
-/// Whether an opening may still show its dialog; see [`open_commit_dialog_with_panel`].
-pub type CommitDialogStillValid = Arc<dyn Fn(&App) -> bool + Send + Sync>;
+/// What the detached panel behind such a dialog is doing, for the window that hosts it.
+pub struct DetachedPanelState {
+    /// Whether the panel's commit or push still runs. The host keeps mirroring the
+    /// editor's notes while this holds, also after the dialog itself closed.
+    pub busy: DetachedPanelBusy,
+}
 
 type CommitDialogOpener = dyn Fn(
     PathBuf,
     bool,
     Entity<Repository>,
     Entity<ModalLayer>,
-    CommitDialogStillValid,
     &mut Window,
     &mut App,
-) -> Option<(Entity<Workspace>, DetachedPanelAlive)>;
+) -> Option<(Entity<Workspace>, DetachedPanelState)>;
 
 struct CommitDialogOpenerGlobal(Rc<CommitDialogOpener>);
 
@@ -157,10 +158,9 @@ pub fn set_commit_dialog_opener(
         bool,
         Entity<Repository>,
         Entity<ModalLayer>,
-        CommitDialogStillValid,
         &mut Window,
         &mut App,
-    ) -> Option<(Entity<Workspace>, DetachedPanelAlive)>
+    ) -> Option<(Entity<Workspace>, DetachedPanelState)>
     + 'static,
     cx: &mut App,
 ) {
@@ -175,31 +175,37 @@ pub fn has_commit_dialog_opener(cx: &App) -> bool {
 
 /// Opens the commit dialog for `repository` in `modal_layer`, if an opener was installed
 /// via [`set_commit_dialog_opener`]. Returns the editor workspace the dialog works for,
-/// whose notes the caller shows in its own window, and a check whether the dialog's
-/// detached panel is still held while its commit or push runs; `None` when no opener
-/// was installed. `still_valid` is asked again immediately before the modal is shown;
-/// `false` aborts the opening and forgets its panel.
+/// whose notes the caller shows in its own window, and what its detached panel is doing;
+/// `None` when no opener was installed.
 pub fn open_commit_dialog_with_panel(
     folder: PathBuf,
     agent_working: bool,
     repository: Entity<Repository>,
     modal_layer: Entity<ModalLayer>,
-    still_valid: CommitDialogStillValid,
     window: &mut Window,
     cx: &mut App,
-) -> Option<(Entity<Workspace>, DetachedPanelAlive)> {
+) -> Option<(Entity<Workspace>, DetachedPanelState)> {
     let opener = cx
         .try_global::<CommitDialogOpenerGlobal>()
         .map(|opener| opener.0.clone())?;
-    opener(
-        folder,
-        agent_working,
-        repository,
-        modal_layer,
-        still_valid,
-        window,
+    opener(folder, agent_working, repository, modal_layer, window, cx)
+}
+
+/// Shows why the commit dialog could not be opened, over the window that asked, and
+/// logs it if even that prompt cannot be shown.
+pub fn prompt_could_not_open_commit_dialog(window: &mut Window, cx: &mut App, detail: &str) {
+    let detail = detail.to_owned();
+    let answer = window.prompt(
+        PromptLevel::Critical,
+        "Could not open the commit dialog",
+        Some(&detail),
+        &[PromptButton::ok("OK")],
         cx,
-    )
+    );
+    cx.spawn(async move |_| {
+        answer.await.log_err();
+    })
+    .detach();
 }
 
 /// IntelliJ leaves branch names up to this many characters over the limit untouched.
