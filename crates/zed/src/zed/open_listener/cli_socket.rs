@@ -30,8 +30,12 @@ pub fn listen_for_cli_connections_in(opener: OpenListener, data_dir: &Path) -> R
         loop {
             match listener.recv_from(&mut buf) {
                 Ok((len, sender)) => {
+                    let Some(call) = buf.get(..len) else {
+                        log::error!("a cli call over the socket has an impossible length: {len}");
+                        continue;
+                    };
                     opener.open(RawOpenRequest {
-                        urls: vec![String::from_utf8_lossy(&buf[..len]).to_string()],
+                        urls: vec![String::from_utf8_lossy(call).to_string()],
                         ..Default::default()
                     });
                     // The call is delivered only once it is answered: a
