@@ -2,13 +2,15 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 2948 lines")
 )]
+mod find_binding;
+
 use anyhow::{Context as _, Result};
 use collections::{BTreeMap, HashMap, IndexMap};
 use fs::Fs;
 use gpui::{
     Action, ActionBuildError, App, InvalidKeystrokeError, KEYSTROKE_PARSE_EXPECTED_MESSAGE,
-    KeyBinding, KeyBindingContextPredicate, KeyBindingMetaIndex, KeybindingKeystroke, Keystroke,
-    NoAction, SharedString, Unbind, generate_list_of_all_registered_actions, register_action,
+    KeyBinding, KeyBindingContextPredicate, KeyBindingMetaIndex, KeybindingKeystroke, NoAction,
+    SharedString, Unbind, generate_list_of_all_registered_actions, register_action,
 };
 use schemars::{JsonSchema, json_schema};
 use serde::Deserialize;
@@ -23,6 +25,7 @@ use util::{
 };
 
 use crate::SettingsAssets;
+use find_binding::find_binding;
 use settings_content::{ActionName, ActionWithArguments};
 use settings_json::{
     append_top_level_array_value_in_json_text, parse_json_with_comments,
@@ -1163,7 +1166,7 @@ impl KeymapFile {
                 let action_value = from.action_value().context("Failed to serialize action value. `use_key_equivalents` on new keybinding may be incorrect.").log_err()?;
                 let binding_location =
                     find_binding(&keymap, &from, &action_value, keyboard_mapper, deprecated_aliases)?;
-                keymap.0.get(binding_location.index).map(|s| s.use_key_equivalents)
+                binding_location.section(&keymap).map(|section| section.use_key_equivalents)
             }).unwrap_or(false);
             if use_key_equivalents {
                 value.insert("use_key_equivalents".to_string(), true.into());
@@ -1206,185 +1209,6 @@ impl KeymapFile {
         }
 
         return Ok(keymap_contents);
-
-        fn find_binding<'a, 'b>(
-            keymap: &'b KeymapFile,
-            target: &KeybindUpdateTarget<'a>,
-            target_action_value: &Value,
-            keyboard_mapper: &dyn gpui::PlatformKeyboardMapper,
-            deprecated_aliases: &HashMap<&'static str, &'static str>,
-        ) -> Option<BindingLocation<'b>> {
-            let target_context_parsed =
-                KeyBindingContextPredicate::parse(target.context.unwrap_or("")).ok();
-            for (index, section) in keymap.sections().enumerate() {
-                let section_context_parsed =
-                    KeyBindingContextPredicate::parse(&section.context).ok();
-                if section_context_parsed != target_context_parsed {
-                    continue;
-                }
-
-                if let Some(binding_location) = find_binding_in_entries(
-                    section.bindings.as_ref(),
-                    BindingKind::Binding,
-                    index,
-                    target,
-                    target_action_value,
-                    keyboard_mapper,
-                    deprecated_aliases,
-                    |action| &action.0,
-                ) {
-                    return Some(binding_location);
-                }
-
-                if let Some(binding_location) = find_binding_in_entries(
-                    section.unbind.as_ref(),
-                    BindingKind::Unbind,
-                    index,
-                    target,
-                    target_action_value,
-                    keyboard_mapper,
-                    deprecated_aliases,
-                    |action| &action.0,
-                ) {
-                    return Some(binding_location);
-                }
-            }
-            None
-        }
-
-        fn find_binding_in_entries<'a, 'b, T>(
-            entries: Option<&'b IndexMap<String, T>>,
-            kind: BindingKind,
-            index: usize,
-            target: &KeybindUpdateTarget<'a>,
-            target_action_value: &Value,
-            keyboard_mapper: &dyn gpui::PlatformKeyboardMapper,
-            deprecated_aliases: &HashMap<&'static str, &'static str>,
-            action_value: impl Fn(&T) -> &Value,
-        ) -> Option<BindingLocation<'b>> {
-            let entries = entries?;
-            for (keystrokes_str, action) in entries {
-                let Ok(keystrokes) = keystrokes_str
-                    .split_whitespace()
-                    .map(|source| {
-                        let keystroke = Keystroke::parse(source)?;
-                        Ok(KeybindingKeystroke::new_with_mapper(
-                            keystroke,
-                            false,
-                            keyboard_mapper,
-                        ))
-                    })
-                    .collect::<Result<Vec<_>, InvalidKeystrokeError>>()
-                else {
-                    continue;
-                };
-                if keystrokes.len() != target.keystrokes.len()
-                    || !keystrokes
-                        .iter()
-                        .zip(target.keystrokes)
-                        .all(|(a, b)| a.inner().should_match(b))
-                {
-                    continue;
-                }
-                if !action_value_matches_target(
-                    action_value(action),
-                    target_action_value,
-                    deprecated_aliases,
-                ) {
-                    continue;
-                }
-                return Some(BindingLocation {
-                    index,
-                    kind,
-                    keystrokes_str,
-                });
-            }
-            None
-        }
-
-        /// Compares a keymap file entry's action value against the target action
-        /// value. The target is built from a loaded binding's canonical action
-        /// name, while the file entry may still use a deprecated alias.
-        fn action_value_matches_target(
-            action_value: &Value,
-            target_action_value: &Value,
-            deprecated_aliases: &HashMap<&'static str, &'static str>,
-        ) -> bool {
-            if action_value == target_action_value {
-                return true;
-            }
-            let (name, arguments) = match action_value {
-                Value::String(name) => (name.as_str(), None),
-                Value::Array(items) => match items.as_slice() {
-                    [Value::String(name), arguments] => (name.as_str(), Some(arguments)),
-                    _ => return false,
-                },
-                _ => return false,
-            };
-            let Some(&preferred_name) = deprecated_aliases.get(name) else {
-                return false;
-            };
-            match target_action_value {
-                Value::String(target_name) => target_name == preferred_name && arguments.is_none(),
-                Value::Array(items) => match items.as_slice() {
-                    [Value::String(target_name), target_arguments] => {
-                        target_name == preferred_name && arguments == Some(target_arguments)
-                    }
-                    _ => false,
-                },
-                _ => false,
-            }
-        }
-
-        #[derive(Copy, Clone)]
-        enum BindingKind {
-            Binding,
-            Unbind,
-        }
-
-        impl BindingKind {
-            fn key_path(self) -> &'static str {
-                match self {
-                    Self::Binding => "bindings",
-                    Self::Unbind => "unbind",
-                }
-            }
-        }
-
-        struct BindingLocation<'a> {
-            index: usize,
-            kind: BindingKind,
-            keystrokes_str: &'a str,
-        }
-
-        impl BindingLocation<'_> {
-            fn section_contains(&self, keymap: &KeymapFile, keystrokes: &str) -> bool {
-                let Some(section) = keymap.0.get(self.index) else {
-                    log::error!("binding {} is outside the keymap's sections", self.index);
-                    return false;
-                };
-                match self.kind {
-                    BindingKind::Binding => section
-                        .bindings
-                        .as_ref()
-                        .is_some_and(|bindings| bindings.contains_key(keystrokes)),
-                    BindingKind::Unbind => section
-                        .unbind
-                        .as_ref()
-                        .is_some_and(|unbind| unbind.contains_key(keystrokes)),
-                }
-            }
-
-            fn is_only_entry_in_section(&self, keymap: &KeymapFile) -> bool {
-                let Some(section) = keymap.0.get(self.index) else {
-                    log::error!("binding {} is outside the keymap's sections", self.index);
-                    return false;
-                };
-                let binding_count = section.bindings.as_ref().map_or(0, IndexMap::len);
-                let unbind_count = section.unbind.as_ref().map_or(0, IndexMap::len);
-                binding_count + unbind_count == 1
-            }
-        }
     }
 }
 

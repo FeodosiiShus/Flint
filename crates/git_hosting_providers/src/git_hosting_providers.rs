@@ -73,6 +73,16 @@ pub fn get_host_from_git_remote_url(remote_url: &str) -> Result<String> {
         .context("URL has no host")
 }
 
+/// The page at `path` below `base_url`, which has to be a URL that can be a base.
+///
+/// `path` holds names from the remote URL. The `./` keeps a first one such as `http:` from being
+/// read as the scheme of another address, which may not even parse.
+pub(crate) fn join_path(base_url: &Url, path: &str) -> Url {
+    base_url
+        .join(&format!("./{path}"))
+        .expect("a path that starts with ./ has no scheme or host, and the base can be a base")
+}
+
 /// The address of the web pages of the instance that serves `remote_url`. The port of an SSH
 /// remote is not the port of the web pages.
 pub(crate) fn self_hosted_base_url(remote_url: &str) -> Result<Url> {

@@ -16,7 +16,7 @@ use git::{
     PullRequest, RemoteUrl,
 };
 
-use crate::{get_host_from_git_remote_url, self_hosted_base_url};
+use crate::{get_host_from_git_remote_url, join_path, self_hosted_base_url};
 
 fn pull_request_number_regex() -> &'static Regex {
     static PULL_REQUEST_NUMBER_REGEX: LazyLock<Regex> =
@@ -225,9 +225,7 @@ impl GitHostingProvider for Github {
         let BuildCommitPermalinkParams { sha } = params;
         let ParsedGitRemote { owner, repo } = remote;
 
-        self.base_url()
-            .join(&format!("{owner}/{repo}/commit/{sha}"))
-            .expect("new() rejects base URLs that cannot be a base")
+        join_path(&self.base_url(), &format!("{owner}/{repo}/commit/{sha}"))
     }
 
     fn build_permalink(&self, remote: ParsedGitRemote, params: BuildPermalinkParams) -> Url {
@@ -238,10 +236,10 @@ impl GitHostingProvider for Github {
             selection,
         } = params;
 
-        let mut permalink = self
-            .base_url()
-            .join(&format!("{owner}/{repo}/blob/{sha}/{path}"))
-            .expect("new() rejects base URLs that cannot be a base");
+        let mut permalink = join_path(
+            &self.base_url(),
+            &format!("{owner}/{repo}/blob/{sha}/{path}"),
+        );
         if path.ends_with(".md") {
             permalink.set_query(Some("plain=1"));
         }

@@ -17,7 +17,7 @@ use git::{
 };
 use urlencoding::encode;
 
-use crate::{get_host_from_git_remote_url, self_hosted_base_url};
+use crate::{get_host_from_git_remote_url, join_path, self_hosted_base_url};
 
 fn pull_request_regex() -> &'static Regex {
     static PULL_REQUEST_REGEX: LazyLock<Regex> = LazyLock::new(|| {
@@ -228,14 +228,12 @@ impl GitHostingProvider for Bitbucket {
         let BuildCommitPermalinkParams { sha } = params;
         let ParsedGitRemote { owner, repo } = remote;
         if self.is_self_hosted() {
-            return self
-                .base_url()
-                .join(&format!("projects/{owner}/repos/{repo}/commits/{sha}"))
-                .expect("new() rejects base URLs that cannot be a base");
+            return join_path(
+                &self.base_url(),
+                &format!("projects/{owner}/repos/{repo}/commits/{sha}"),
+            );
         }
-        self.base_url()
-            .join(&format!("{owner}/{repo}/commits/{sha}"))
-            .expect("new() rejects base URLs that cannot be a base")
+        join_path(&self.base_url(), &format!("{owner}/{repo}/commits/{sha}"))
     }
 
     fn build_permalink(&self, remote: ParsedGitRemote, params: BuildPermalinkParams) -> Url {
@@ -247,15 +245,15 @@ impl GitHostingProvider for Bitbucket {
         } = params;
 
         let mut permalink = if self.is_self_hosted() {
-            self.base_url()
-                .join(&format!(
-                    "projects/{owner}/repos/{repo}/browse/{path}?at={sha}"
-                ))
-                .expect("new() rejects base URLs that cannot be a base")
+            join_path(
+                &self.base_url(),
+                &format!("projects/{owner}/repos/{repo}/browse/{path}?at={sha}"),
+            )
         } else {
-            self.base_url()
-                .join(&format!("{owner}/{repo}/src/{sha}/{path}"))
-                .expect("new() rejects base URLs that cannot be a base")
+            join_path(
+                &self.base_url(),
+                &format!("{owner}/{repo}/src/{sha}/{path}"),
+            )
         };
 
         permalink.set_fragment(

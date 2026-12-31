@@ -873,4 +873,10 @@ fn a_remote_path_that_looks_like_an_address_still_gives_a_permalink() {
     let permalink =
         github.build_commit_permalink(&remote, BuildCommitPermalinkParams { sha: "abc" });
     assert_eq!(permalink.as_str(), "https://github.com/http:/[/commit/abc");
+    let path = repo_path("main.rs");
+    let permalink = github.build_permalink(remote, BuildPermalinkParams::new("abc", &path, None));
+    assert_eq!(
+        permalink.as_str(),
+        "https://github.com/http:/[/blob/abc/main.rs"
+    );
 }

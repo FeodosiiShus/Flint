@@ -8,6 +8,7 @@ use http_client::{AsyncBody, HttpClient, HttpRequestExt, Request};
 use serde::Deserialize;
 use url::Url;
 
+use crate::join_path;
 use git::{
     BuildCommitPermalinkParams, BuildPermalinkParams, GitHostingProvider, ParsedGitRemote,
     RemoteUrl,
@@ -111,9 +112,7 @@ impl GitHostingProvider for Gitee {
         let BuildCommitPermalinkParams { sha } = params;
         let ParsedGitRemote { owner, repo } = remote;
 
-        self.base_url()
-            .join(&format!("{owner}/{repo}/commit/{sha}"))
-            .expect("constant URL, which cannot be a base URL")
+        join_path(&self.base_url(), &format!("{owner}/{repo}/commit/{sha}"))
     }
 
     fn build_permalink(&self, remote: ParsedGitRemote, params: BuildPermalinkParams) -> Url {
@@ -124,10 +123,10 @@ impl GitHostingProvider for Gitee {
             selection,
         } = params;
 
-        let mut permalink = self
-            .base_url()
-            .join(&format!("{owner}/{repo}/blob/{sha}/{path}"))
-            .expect("constant URL, which cannot be a base URL");
+        let mut permalink = join_path(
+            &self.base_url(),
+            &format!("{owner}/{repo}/blob/{sha}/{path}"),
+        );
         permalink.set_fragment(
             selection
                 .map(|selection| self.line_fragment(&selection))

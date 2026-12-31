@@ -38,11 +38,12 @@ impl Tangled {
     /// The path is rooted with a leading `/`, as Tangled owners may be AT
     /// Protocol DIDs (e.g., `did:plc:abc123`). Passing a path starting with
     /// `did:` to `Url::join` would otherwise be interpreted as an absolute URL
-    /// with a `did:` scheme.
+    /// with a `did:` scheme. The `./` after it keeps an empty owner from making
+    /// the next name a host.
     fn join_path(&self, path: &str) -> Url {
         self.base_url()
-            .join(&format!("/{path}"))
-            .expect("new() rejects base URLs that cannot be a base")
+            .join(&format!("/./{path}"))
+            .expect("a path that starts with /./ has no scheme or host, and the base can be a base")
     }
 }
 

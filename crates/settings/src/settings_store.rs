@@ -282,13 +282,17 @@ pub struct SettingsJsonSchemaParams<'a> {
 }
 
 impl SettingsStore {
+    /// `default_settings` is the JSON of [`crate::default_settings`], or in tests of
+    /// `test_settings`. Both are part of the program.
+    ///
+    /// Panics if it can't be parsed.
     pub fn new(cx: &mut App, default_settings: &str) -> Self {
         Self::new_with_semantic_tokens(cx, default_settings)
     }
 
     pub fn new_with_semantic_tokens(cx: &mut App, default_settings: &str) -> Self {
         let default_settings = Self::parse_default_settings(default_settings)
-            .expect("the bundled default settings must parse");
+            .expect("the default settings are part of the program and parse");
         Self::from_settings_content(cx, default_settings)
     }
 
@@ -370,7 +374,8 @@ impl SettingsStore {
             let result = match (settings_file.clone(), content.as_deref()) {
                 (SettingsFile::User, Some(content)) => store.set_user_settings(content, cx),
                 (SettingsFile::Global, Some(content)) => store.set_global_settings(content, cx),
-                _ => {
+                (SettingsFile::User | SettingsFile::Global, None)
+                | (SettingsFile::Default | SettingsFile::Project(_), _) => {
                     log::error!("could not read the {settings_file:?} settings file");
                     SettingsParseResult {
                         parse_status: ParseStatus::Failed {
@@ -507,17 +512,14 @@ impl SettingsStore {
     ///
     /// Panics if the given setting type has not been registered, or if there is no
     /// value for this setting.
+    #[track_caller]
     pub fn get<T: Settings>(&self, path: Option<SettingsLocation>) -> &T {
-        let Some(setting_value) = self.setting_values.get(&TypeId::of::<T>()) else {
-            unreachable!("unregistered setting type {}", type_name::<T>())
-        };
-        let Some(value) = setting_value.value_for_path_or_global(path) else {
-            unreachable!("no default value for setting type {}", type_name::<T>())
-        };
-        let Some(value) = value.downcast_ref::<T>() else {
-            unreachable!("wrong value type for setting {}", type_name::<T>())
-        };
-        value
+        let value = self.try_get(path);
+        if value.is_none() {
+            log::error!("no value for the setting type {}", type_name::<T>());
+        }
+        // There is no value to return instead, and only the code decides which types are read.
+        value.expect("every setting type is registered before it is read")
     }
 
     /// Get the value of a setting.
@@ -1476,23 +1478,20 @@ impl SettingsStore {
             };
             merged_local_settings.merge_from(local_settings);
 
-            project_settings_stack.push(merged_local_settings);
-
             // If a local settings file changed, then avoid recomputing local
             // settings for any path outside of that directory.
-            if changed_local_path.is_some_and(|(changed_root_id, changed_local_path)| {
-                *root_id != changed_root_id || !directory_path.starts_with(changed_local_path)
-            }) {
-                continue;
+            let is_unaffected =
+                changed_local_path.is_some_and(|(changed_root_id, changed_local_path)| {
+                    *root_id != changed_root_id || !directory_path.starts_with(changed_local_path)
+                });
+            if !is_unaffected {
+                for setting_value in self.setting_values.values_mut() {
+                    let value = setting_value.from_settings(&merged_local_settings);
+                    setting_value.set_local_value(*root_id, directory_path.clone(), value);
+                }
             }
 
-            let Some(deepest) = project_settings_stack.last() else {
-                unreachable!("the merged local settings were just pushed onto the stack")
-            };
-            for setting_value in self.setting_values.values_mut() {
-                let value = setting_value.from_settings(deepest);
-                setting_value.set_local_value(*root_id, directory_path.clone(), value);
-            }
+            project_settings_stack.push(merged_local_settings);
         }
     }
 }

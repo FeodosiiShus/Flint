@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use regex::Regex;
 use url::Url;
 
+use crate::join_path;
 use git::{
     BuildCommitPermalinkParams, BuildPermalinkParams, GitHostingProvider, ParsedGitRemote,
     PullRequest, RemoteUrl,
@@ -131,10 +132,10 @@ impl GitHostingProvider for Azure {
         let BuildCommitPermalinkParams { sha } = params;
         let ParsedGitRemote { owner, repo } = remote;
 
-        let mut url = self
-            .base_url()
-            .join(&format!("{owner}/_git/{repo}/commit/{sha}"))
-            .expect("constant URL, which cannot be a base URL");
+        let mut url = join_path(
+            &self.base_url(),
+            &format!("{owner}/_git/{repo}/commit/{sha}"),
+        );
         url.set_query(None);
         url
     }
@@ -147,10 +148,7 @@ impl GitHostingProvider for Azure {
             selection,
         } = params;
 
-        let mut permalink = self
-            .base_url()
-            .join(&format!("{owner}/_git/{repo}"))
-            .expect("constant URL, which cannot be a base URL");
+        let mut permalink = join_path(&self.base_url(), &format!("{owner}/_git/{repo}"));
 
         let mut query = format!("path=/{path}&version=GC{sha}");
         if let Some(selection) = selection {

@@ -8,7 +8,7 @@ use git::{
     RemoteUrl,
 };
 
-use crate::{get_host_from_git_remote_url, self_hosted_base_url};
+use crate::{get_host_from_git_remote_url, join_path, self_hosted_base_url};
 
 pub struct SourceHut {
     name: String,
@@ -109,9 +109,7 @@ impl GitHostingProvider for SourceHut {
         let BuildCommitPermalinkParams { sha } = params;
         let ParsedGitRemote { owner, repo } = remote;
 
-        self.base_url()
-            .join(&format!("~{owner}/{repo}/commit/{sha}"))
-            .expect("new() rejects base URLs that cannot be a base")
+        join_path(&self.base_url(), &format!("~{owner}/{repo}/commit/{sha}"))
     }
 
     fn build_permalink(&self, remote: ParsedGitRemote, params: BuildPermalinkParams) -> Url {
@@ -122,10 +120,10 @@ impl GitHostingProvider for SourceHut {
             selection,
         } = params;
 
-        let mut permalink = self
-            .base_url()
-            .join(&format!("~{owner}/{repo}/tree/{sha}/item/{path}"))
-            .expect("new() rejects base URLs that cannot be a base");
+        let mut permalink = join_path(
+            &self.base_url(),
+            &format!("~{owner}/{repo}/tree/{sha}/item/{path}"),
+        );
         permalink.set_fragment(
             selection
                 .map(|selection| self.line_fragment(&selection))

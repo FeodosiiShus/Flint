@@ -1,6 +1,7 @@
 use std::str::FromStr;
 use std::sync::{Arc, LazyLock};
 
+use crate::join_path;
 use anyhow::{Context as _, Result, bail};
 use async_trait::async_trait;
 use futures::AsyncReadExt;
@@ -128,9 +129,7 @@ impl GitHostingProvider for Chromium {
         let BuildCommitPermalinkParams { sha } = params;
         let ParsedGitRemote { owner: _, repo } = remote;
 
-        self.base_url()
-            .join(&format!("{repo}/+/{sha}"))
-            .expect("constant URL, which cannot be a base URL")
+        join_path(&self.base_url(), &format!("{repo}/+/{sha}"))
     }
 
     fn build_permalink(&self, remote: ParsedGitRemote, params: BuildPermalinkParams) -> Url {
@@ -141,10 +140,7 @@ impl GitHostingProvider for Chromium {
             selection,
         } = params;
 
-        let mut permalink = self
-            .base_url()
-            .join(&format!("{repo}/+/{sha}/{path}"))
-            .expect("constant URL, which cannot be a base URL");
+        let mut permalink = join_path(&self.base_url(), &format!("{repo}/+/{sha}/{path}"));
         permalink.set_fragment(
             selection
                 .map(|selection| self.line_fragment(&selection))
@@ -321,6 +317,8 @@ mod tests {
         // captures only digits for the number, so text after the number, here
         // Cyrillic and an emoji from a pasted message, is outside the capture:
         // the pull request is still found, and the message must never panic.
+        // With that host the captured URL always parses, so no message reaches
+        // the branch that logs a parse error.
         let message =
             "Reviewed-on: https://chromium-review.googlesource.com/c/chromium/src/+/3310961 и 🎉";
         let pull_request = Chromium
