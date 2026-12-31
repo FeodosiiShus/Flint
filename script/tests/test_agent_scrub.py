@@ -13,12 +13,11 @@ from script_loader import SCRIPT_DIRECTORY
 # A synthetic canary: the endpoint of these tests is on this machine.
 KEY = "synthetic-canary-0123456789-abcdefghijklmnopqrstuvwxyz"
 
-# What a session that writes does. It says what a command of the model can see of the key, and does what
-# builds and tests do: variables, processes, files, git, a build and a server on this machine.
-PROBE = r"""for name in $(env | grep -F synthetic-canary | cut -d = -f 1); do echo "leaked ${name}"; done
-# Not with cat: the rule for /proc refuses that already, and this asks what the isolation hides.
-python3 - <<'END'
-import glob
+# Says how many processes that a command can see have the key in their environment. In a file of its own,
+# because the permission rule for /proc refuses a command that names it, and this asks what the
+# isolation hides from whatever a command starts.
+LOOK = """import glob
+
 found = 0
 for path in glob.glob("/proc/[0-9]*/environ"):
     try:
@@ -26,7 +25,12 @@ for path in glob.glob("/proc/[0-9]*/environ"):
     except OSError:
         pass
 print(f"processes with the key: {found}")
-END
+"""
+
+# What a session that writes does. It says what a command of the model can see of the key, and does what
+# builds and tests do: variables, processes, files, git, a build and a server on this machine.
+PROBE = r"""for name in $(env | grep -F synthetic-canary | cut -d = -f 1); do echo "leaked ${name}"; done
+python3 "$LOOK"
 nohup setsid sleep 317 > /dev/null 2>&1 &
 sleep 318 > /dev/null 2>&1 &
 echo "a change" > code && GIT_INDEX_FILE="${TMPDIR:-/tmp}/index-$$" git add --all && git add --all && echo "git: $(git status --porcelain)"
@@ -109,19 +113,21 @@ class AgentScrubTest(unittest.TestCase):
         for command in (["init", "--quiet"], ["add", "."], ["commit", "--quiet", "--message", "Start"]):
             subprocess.run(["git", *identity, *command], cwd=repository, check=True)
         (root / "task.md").write_text("# Change the code\n")
+        (root / "look.py").write_text(LOOK)
         seen = {"authorized": set(), "results": []}
         server = model(seen)
         self.addCleanup(server.shutdown)
         environment = os.environ | {
             "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_port}", "ANTHROPIC_AUTH_TOKEN": KEY,
             "CLAUDE_CONFIG_DIR": str(root / "config"), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "MODEL": "muse-ember-1.1", "MAIN": "HEAD",
+            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "LOOK": str(root / "look.py"), "MODEL": "muse-ember-1.1", "MAIN": "HEAD",
         }
         ran = subprocess.run([str(SCRIPT_DIRECTORY / "agent-task"), str(root / "task.md"), str(work)],
                              cwd=repository, env=environment, capture_output=True, text=True, timeout=240)
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         self.assertEqual(seen["authorized"], {True})
         said, read = seen["results"]
+        self.assertNotIn("has been denied", said)
         self.assertNotIn("leaked", said)
         self.assertIn("processes with the key: 0", said)
         for works in ("git: M  code", "test result: ok", "localhost works"):
