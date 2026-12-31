@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# What script/local-ci-tests runs in a stage of script/agent-task. The model started almost half of
+# its builds without having changed anything, to see another part of the output or one more test.
+# So this answers in short, keeps the whole output in a file, and doesn't run the same tests of the
+# same code twice.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+runs="${AGENT_TASK_WORK}/runs"
+mkdir -p "$runs"
+
+# An index of its own, because the one of the repository belongs to the task.
+GIT_INDEX_FILE="$(mktemp)"
+export GIT_INDEX_FILE
+git read-tree HEAD
+git add --all
+code="$(git write-tree)"
+rm -f "$GIT_INDEX_FILE"
+unset GIT_INDEX_FILE
+log="${runs}/$(printf '%s\n' "$code" "${SEED:-}" "${ITERATIONS:-}" "$@" | git hash-object --stdin | cut -c 1-12).log"
+
+if [ -s "${log}.status" ]; then
+    echo "Neither the code nor the arguments changed since these tests ran, so this is the result from then."
+else
+    status=0
+    env -u AGENT_TASK_WORK script/local-ci-tests "$@" > "$log" 2>&1 || status=$?
+    echo "$status" > "${log}.status"
+fi
+
+# Every error of the build, or every test that failed with its message.
+sed 's/\x1b\[[0-9;]*m//g' "$log" |
+    grep -E -A 12 '^(error|warning: unused|warning: .* never )|panicked at|^test .* FAILED$|^test result: ' |
+    head -c 16000 || true
+echo "Exit code $(cat "${log}.status"). The whole output is in ${log}."
+exit "$(cat "${log}.status")"
