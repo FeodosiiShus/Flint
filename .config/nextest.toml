@@ -77,6 +77,7 @@ package(gpui_apple)
 | package(gpui_macos)
 | (package(predictive_text) & test(the_system_spell_checker))
 | (package(cli) & binary(launch_user_data_dir))
+| (package(cli) & binary(launch_running_instance))
 | (package(gpui) & kind(lib) & (
     test(test_wrap_shaped_line)
     | test(keystroke_display_uppercases)

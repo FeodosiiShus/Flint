@@ -1010,7 +1010,7 @@ impl Item for Editor {
                     let buffer = buffer.read(cx);
                     (buffer.is_dirty() || (options.format && buffer.needs_format_after_autosave()))
                         && !buffer.read_only()
-                        && buffer.file().is_some()
+                        && options.may_write(buffer)
                 })
                 .collect::<HashSet<_>>()
         };

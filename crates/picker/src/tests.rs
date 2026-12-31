@@ -11,6 +11,7 @@ struct TestDelegate {
     supports_multi_select: bool,
     selected_items: Vec<usize>,
     multi_confirmed: Rc<Cell<Option<Vec<usize>>>>,
+    confirmed_input: Rc<Cell<Option<bool>>>,
 }
 
 impl TestDelegate {
@@ -24,6 +25,7 @@ impl TestDelegate {
             supports_multi_select: false,
             selected_items: Vec::new(),
             multi_confirmed: Rc::new(Cell::new(None)),
+            confirmed_input: Rc::new(Cell::new(None)),
         }
     }
 
@@ -88,6 +90,15 @@ impl PickerDelegate for TestDelegate {
     fn confirm(&mut self, secondary: bool, _window: &mut Window, _cx: &mut Context<Picker<Self>>) {
         self.confirmed_index.set(Some(self.selected_index));
         self.confirmations.push((self.selected_index, secondary));
+    }
+
+    fn confirm_input(
+        &mut self,
+        secondary: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) {
+        self.confirmed_input.set(Some(secondary));
     }
 
     fn supports_multi_select(&self) -> bool {
@@ -472,4 +483,47 @@ async fn test_exiting_multi_select_mode_clears_selection(cx: &mut TestAppContext
             "leaving the mode should clear the selection"
         );
     });
+}
+
+/// With the JetBrains keymap loaded after the default, ⌥⌘Enter still confirms
+/// the typed input instead of inserting a line break above it.
+#[gpui::test]
+async fn cmd_alt_enter_confirms_the_input_with_the_jetbrains_keymap(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.update(|cx| {
+        for asset_path in [
+            "keymaps/default-macos.json",
+            "keymaps/macos/jetbrains.json",
+            "keymaps/specific-overrides-macos.json",
+        ] {
+            cx.bind_keys(
+                settings::KeymapFile::load_asset_allow_partial_failure(asset_path, cx)
+                    .expect("shipped keymap"),
+            );
+        }
+    });
+
+    let confirmed_input = Rc::new(Cell::new(None));
+    let (picker, cx) = cx.add_window_view(|window, cx| {
+        let mut delegate = TestDelegate::new(vec![true, true]);
+        delegate.confirmed_input = confirmed_input.clone();
+        Picker::uniform_list(delegate, window, cx)
+    });
+    picker.update_in(cx, |picker, window, cx| picker.focus(window, cx));
+    cx.simulate_input("ab");
+    cx.run_until_parked();
+    assert_eq!(picker.read_with(cx, |picker, cx| picker.query(cx)), "ab");
+
+    cx.simulate_keystrokes("cmd-alt-enter");
+    cx.run_until_parked();
+    assert_eq!(
+        confirmed_input.get(),
+        Some(true),
+        "⌥⌘Enter confirms the input, secondary, with the JetBrains keymap"
+    );
+    assert_eq!(
+        picker.read_with(cx, |picker, cx| picker.query(cx)),
+        "ab",
+        "⌥⌘Enter puts no line break in the picker input"
+    );
 }
