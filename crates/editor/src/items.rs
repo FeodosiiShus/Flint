@@ -1043,16 +1043,13 @@ impl Item for Editor {
                         editor.perform_format(project.clone(), format_trigger, target, window, cx)
                     })
                 })?;
-                let format = match format_task {
-                    Some(format_task) => format_task.await,
-                    None => Ok(None),
-                };
-                // Also after a failed format, which may have trimmed the spaces already.
+                if let Some(format_task) = format_task {
+                    format_task.await?;
+                }
+                // Put spaces and end-of-file carets back before the write.
                 this.update_in(cx, |editor, window, cx| {
-                    let format = format.as_ref().ok().and_then(Option::as_ref);
-                    caret_protection.restore(format, editor, window, cx);
+                    caret_protection.restore(editor, window, cx);
                 })?;
-                format?;
             }
 
             if options.autosave && options.format {

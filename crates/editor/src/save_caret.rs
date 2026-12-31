@@ -15,7 +15,7 @@ use language::{
     language_settings::{FormatOnSave, LanguageSettings},
 };
 use multi_buffer::{MultiBuffer, MultiBufferOffset, ToOffset as _, ToPoint as _};
-use project::{ProjectTransaction, git_store::GitStore, lsp_store::FormatTrigger};
+use project::{git_store::GitStore, lsp_store::FormatTrigger};
 use text::{Selection, TransactionId};
 
 use crate::{Editor, FormatTarget, SelectionEffects};
@@ -54,6 +54,8 @@ struct CaretRestore<'a> {
 #[derive(Debug, Default)]
 pub(crate) struct SaveCaretProtection {
     buffer: Option<Entity<Buffer>>,
+    /// The buffer's version before the format, where its undo step starts.
+    version: clock::Global,
     carets: Vec<RememberedCaret>,
 }
 
@@ -86,6 +88,7 @@ impl SaveCaretProtection {
 
         Self {
             buffer: Some(buffer),
+            version: text.version().clone(),
             carets,
         }
     }
@@ -94,7 +97,6 @@ impl SaveCaretProtection {
     /// of that format, and moves the carets back to where the user left them.
     pub(crate) fn restore(
         &self,
-        format: Option<&ProjectTransaction>,
         editor: &mut Editor,
         window: &mut Window,
         cx: &mut Context<Editor>,
@@ -111,11 +113,23 @@ impl SaveCaretProtection {
                 *insert = restore.missing;
             }
         }
-        let format = format
-            .and_then(|format| format.0.get(buffer))
-            .map(|transaction| transaction.id);
+        // The format's undo step, also when the formatter failed after the trim.
+        // Anything the user typed since starts from a later version.
+        let format = buffer.read_with(cx, |buffer, _| {
+            let last = buffer.peek_undo_stack()?.transaction_id();
+            let transaction = buffer.get_transaction(last)?;
+            (transaction.start == self.version).then_some(last)
+        });
         insert_spaces(buffer, &inserts, format, cx);
         move_carets(editor, &restores, &inserts, window, cx);
+        // A format keeps no selections for redo, and the anchors left from the
+        // undo would fall behind the final newline again.
+        if !restores.is_empty()
+            && let Some(format) = format
+            && let Some(selections) = editor.selection_history.transaction_mut(format)
+        {
+            selections.redo = Some(editor.selections.disjoint_anchors_arc());
+        }
     }
 
     fn restores(

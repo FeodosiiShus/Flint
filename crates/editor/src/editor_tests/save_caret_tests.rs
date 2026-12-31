@@ -425,14 +425,22 @@ async fn test_text_typed_while_formatting_is_not_changed(cx: &mut TestAppContext
 
     cx.set_state("ˇ\nnext\n");
     cx.simulate_input("// one two ");
-    cx.executor().advance_clock(Duration::from_secs(15));
-    while started.load(Ordering::SeqCst) == 0 {
-        assert!(cx.executor().tick(), "the formatter is called");
+    // Second by second, so that the save stops while the formatter still runs:
+    // advancing further would let the format time out.
+    for _ in 0..30 {
+        if started.load(Ordering::SeqCst) == 0 {
+            cx.executor().advance_clock(Duration::from_secs(1));
+        }
     }
+    assert_eq!(
+        started.load(Ordering::SeqCst),
+        1,
+        "the formatter is running"
+    );
+    assert_eq!(load_saved_file(&mut cx).await, "", "the save waits for it");
     cx.update_editor(|editor, window, cx| {
         editor.handle_input("!", window, cx);
     });
-    assert_eq!(started.load(Ordering::SeqCst), 1);
     let _ = release_tx.send(());
     cx.run_until_parked();
 
