@@ -1,8 +1,8 @@
 name: One agent task
 
 # One task of the workflow "Agent task", from the issue to the merge. A round writes or fixes the
-# change, reviews it and runs CI. If the review or CI still finds something, the next round goes on
-# with it in a fresh session, twice at most. What is wrong then needs somebody else.
+# change, reviews it and runs CI, all until nothing is wrong. If that takes too long, a second round
+# goes on with it on a new machine. What is wrong then needs somebody else.
 on:
   workflow_call:
     inputs:
@@ -69,26 +69,9 @@ jobs:
     secrets:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
 
-  third:
-    name: Round 3
-    needs: second
-    if: ${{ !cancelled() && needs.second.outputs.result == 'failure' }}
-    uses: ./.github/workflows/agent-task-round.yml
-    with:
-      round: "3"
-      issue: ${{ inputs.issue }}
-      task: ${{ inputs.task }}
-      label: ${{ inputs.label }}
-      ref: ${{ needs.second.outputs.branch }}
-      model: ${{ inputs.model }}
-      effort: ${{ inputs.effort }}
-      review_effort: ${{ inputs.review_effort }}
-    secrets:
-      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-
   merge:
     name: Merge
-    needs: [first, second, third]
+    needs: [first, second]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -105,7 +88,7 @@ jobs:
           ROUNDS: ${{ toJSON(needs.*.outputs) }}
         run: |
           jq --raw-output '
-            map(select(.result == "success")) | last // error("Neither the review nor the checks passed, see the summary of the last round")
+            map(select(.result == "success")) | last // error("Nothing to merge. The summary of the last round says what is wrong or what the task leaves open")
             | to_entries[] | "\(.key)=\(.value)"' <<< "$ROUNDS" | tee -a "$GITHUB_OUTPUT"
 
       - name: Fetch what the round says about its change
