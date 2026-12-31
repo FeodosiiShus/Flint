@@ -24,33 +24,28 @@ pub(crate) struct YarnPathStore {
 
 /// Returns `None` when passed path is a malformed virtual path or it's not a virtual path at all.
 pub fn resolve_virtual(path: &Path) -> Option<Arc<Path>> {
-    let components: Vec<_> = path.components().collect();
     let mut non_virtual_path = PathBuf::new();
-
-    let mut i = 0;
+    let mut components = path.components();
     let mut is_virtual = false;
-    while i < components.len() {
-        if let Some(os_str) = components[i].as_os_str().to_str() {
-            // Detect the __virtual__ segment
-            if os_str == "__virtual__" {
-                let pop_count = components
-                    .get(i + 2)?
-                    .as_os_str()
-                    .to_str()?
-                    .parse::<usize>()
-                    .ok()?;
+    while let Some(component) = components.next() {
+        // Detect the __virtual__ segment, followed by a hash and a pop count.
+        if component.as_os_str().to_str() == Some("__virtual__") {
+            components.next()?;
+            let pop_count = components
+                .next()?
+                .as_os_str()
+                .to_str()?
+                .parse::<usize>()
+                .ok()?;
 
-                // Apply dirname operation pop_count times
-                for _ in 0..pop_count {
-                    non_virtual_path.pop();
-                }
-                i += 3; // Skip hash and pop_count components
-                is_virtual = true;
-                continue;
+            // Apply dirname operation pop_count times
+            for _ in 0..pop_count {
+                non_virtual_path.pop();
             }
+            is_virtual = true;
+            continue;
         }
-        non_virtual_path.push(components[i]);
-        i += 1;
+        non_virtual_path.push(component);
     }
 
     is_virtual.then(|| Arc::from(non_virtual_path))
@@ -126,7 +121,8 @@ impl YarnPathStore {
 fn zip_path(path: &Path) -> Option<&Path> {
     let path_str = path.to_str()?;
     let zip_end = path_str.find(".zip/")?;
-    let zip_path = &path_str[..zip_end + 4]; // ".zip" is 4 characters long
+    // ".zip" is 4 characters long.
+    let zip_path = path_str.get(..zip_end + 4)?;
     Some(Path::new(zip_path))
 }
 

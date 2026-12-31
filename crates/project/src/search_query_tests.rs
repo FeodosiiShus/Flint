@@ -379,6 +379,14 @@ fn a_replacement_expands_captures_only_for_a_regex() {
             0..3,
             "$1",
         ),
+        // A replacement starting with a multi-byte character exercises the
+        // first-character handling with Cyrillic letters and an emoji.
+        (
+            regex("(Ка)(😀)", false, true, false, false).with_replacement("Київ-😀-$2$1".into()),
+            "xxКа😀",
+            2..10,
+            "Київ-😀-😀Ка",
+        ),
     ] {
         assert_eq!(
             query.replacement_for(haystack, range).as_deref(),
@@ -559,6 +567,14 @@ fn going_back_in_the_search_history_keeps_what_was_typed() {
 fn whole_word_non_ascii_case_insensitive_rejects_partial_words() {
     let query = text("мир", true, false, false);
     assert_eq!(query.search_str("мирный эмир МИР"), vec![22..28]);
+}
+
+#[test]
+fn whole_word_checks_multi_byte_characters_without_panicking() {
+    let query = text("😀", true, true, false);
+    assert_eq!(query.search_str("😀 мир😀"), vec![0..4]);
+    let query = text("мир", true, true, false);
+    assert_eq!(query.search_str("😀мир 😀 мир"), vec![4..10, 16..22]);
 }
 
 #[test]

@@ -27,6 +27,10 @@ fn test_resolve_virtual() {
             "/path/to/malformed/__virtual__/a0b1c2d3/this-should-be-a-number",
             None,
         ),
+        (
+            "/путь/файл-😀/__virtual__/a0b1c2d3/1/subpath/to/file.dat",
+            Some(Path::new("/путь/subpath/to/file.dat")),
+        ),
     ];
 
     for (input, expected) in test_cases {

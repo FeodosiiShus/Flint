@@ -28,6 +28,7 @@ pub use environment::ProjectEnvironmentEvent;
 use git_store::{Repository, RepositoryId};
 #[cfg(all(test, feature = "test-support"))]
 mod git_store_tests;
+pub mod path_matching;
 #[cfg(test)]
 mod project_path_tests;
 #[cfg(all(test, feature = "test-support"))]
@@ -56,6 +57,7 @@ pub use git_store::{
     repo_identity_path_if_local, worktrees_directory_for_repo,
 };
 pub use manifest_tree::ManifestTree;
+pub use path_matching::{Candidates, PathMatchCandidateSet};
 pub use project_search::{Search, SearchResults};
 pub use worktree_store::WorktreePaths;
 
@@ -132,7 +134,7 @@ use util::{
     paths::{PathStyle, SanitizedPath, is_absolute},
     rel_path::RelPath,
 };
-use worktree::{CreatedEntry, Snapshot, Traversal};
+use worktree::CreatedEntry;
 pub use worktree::{
     Entry, EntryKind, FS_WATCH_LATENCY, File, LocalWorktree, PathChange, ProjectEntryId,
     UpdatedEntriesSet, UpdatedGitRepositoriesSet, Worktree, WorktreeId, WorktreeSettings,
@@ -1778,7 +1780,6 @@ impl Project {
     ///
     /// `new_path` is a relative path to worktree root.
     /// If root entry is renamed then its new root name is used instead.
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn rename_entry(
         &mut self,
         entry_id: ProjectEntryId,
@@ -1802,10 +1803,12 @@ impl Project {
             let (old_abs_path, new_abs_path) = {
                 let root_path = worktree.read_with(cx, |this, _| this.abs_path());
                 let new_abs_path = if is_root_entry {
-                    root_path
-                        .parent()
-                        .unwrap()
-                        .join(new_path.path.as_std_path())
+                    match root_path.parent() {
+                        Some(parent_path) => parent_path.join(new_path.path.as_std_path()),
+                        None => {
+                            return Err(anyhow!("no parent for worktree root path {root_path:?}"));
+                        }
+                    }
                 } else {
                     root_path.join(&new_path.path.as_std_path())
                 };
@@ -1999,9 +2002,10 @@ impl Project {
         project_searchable: bool,
         cx: &mut Context<Self>,
     ) -> Entity<Buffer> {
-        if self.is_remote() {
-            panic!("called create_local_buffer on a remote project")
-        }
+        assert!(
+            !self.is_remote(),
+            "called create_local_buffer on a remote project"
+        );
         self.buffer_store.update(cx, |buffer_store, cx| {
             buffer_store.create_local_buffer(text, language, project_searchable, cx)
         })
@@ -3872,7 +3876,6 @@ impl Project {
     }
 
     // Collab sends UpdateWorktree protos as messages
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn handle_update_worktree(
         this: Entity<Self>,
         envelope: TypedEnvelope<proto::UpdateWorktree>,
@@ -3882,8 +3885,13 @@ impl Project {
             let worktree_id = WorktreeId::from_proto(envelope.payload.worktree_id);
             if let Some(worktree) = project.worktree_for_id(worktree_id, cx) {
                 worktree.update(cx, |worktree, _| {
-                    let worktree = worktree.as_remote_mut().unwrap();
-                    worktree.update_from_remote(envelope.payload);
+                    if let Some(remote) = worktree.as_remote_mut() {
+                        remote.update_from_remote(envelope.payload);
+                    } else {
+                        log::error!(
+                            "dropping UpdateWorktree for non-remote worktree {worktree_id} from collab host"
+                        );
+                    }
                 });
             }
             Ok(())
@@ -4478,173 +4486,6 @@ pub fn path_suffix(path: &Path, detail: usize) -> String {
         .collect();
     components.reverse();
     components.join("/")
-}
-
-pub struct PathMatchCandidateSet {
-    pub snapshot: Snapshot,
-    pub include_ignored: bool,
-    pub include_root_name: bool,
-    pub candidates: Candidates,
-}
-
-pub enum Candidates {
-    /// Only consider directories.
-    Directories,
-    /// Only consider files.
-    Files,
-    /// Consider directories and files.
-    Entries,
-}
-
-impl<'a> fuzzy::PathMatchCandidateSet<'a> for PathMatchCandidateSet {
-    type Candidates = PathMatchCandidateSetIter<'a>;
-
-    fn id(&self) -> usize {
-        self.snapshot.id().to_usize()
-    }
-
-    fn len(&self) -> usize {
-        match self.candidates {
-            Candidates::Files => {
-                if self.include_ignored {
-                    self.snapshot.file_count()
-                } else {
-                    self.snapshot.visible_file_count()
-                }
-            }
-
-            Candidates::Directories => {
-                if self.include_ignored {
-                    self.snapshot.dir_count()
-                } else {
-                    self.snapshot.visible_dir_count()
-                }
-            }
-
-            Candidates::Entries => {
-                if self.include_ignored {
-                    self.snapshot.entry_count()
-                } else {
-                    self.snapshot.visible_entry_count()
-                }
-            }
-        }
-    }
-
-    fn prefix(&self) -> Arc<RelPath> {
-        if self.snapshot.root_entry().is_some_and(|e| e.is_file()) || self.include_root_name {
-            self.snapshot.root_name().into()
-        } else {
-            RelPath::empty_arc()
-        }
-    }
-
-    fn root_is_file(&self) -> bool {
-        self.snapshot.root_entry().is_some_and(|f| f.is_file())
-    }
-
-    fn path_style(&self) -> PathStyle {
-        self.snapshot.path_style()
-    }
-
-    fn candidates(&'a self, start: usize) -> Self::Candidates {
-        PathMatchCandidateSetIter {
-            traversal: match self.candidates {
-                Candidates::Directories => self.snapshot.directories(self.include_ignored, start),
-                Candidates::Files => self.snapshot.files(self.include_ignored, start),
-                Candidates::Entries => self.snapshot.entries(self.include_ignored, start),
-            },
-        }
-    }
-}
-
-pub struct PathMatchCandidateSetIter<'a> {
-    traversal: Traversal<'a>,
-}
-
-impl<'a> Iterator for PathMatchCandidateSetIter<'a> {
-    type Item = fuzzy::PathMatchCandidate<'a>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.traversal
-            .next()
-            .map(|entry| fuzzy::PathMatchCandidate {
-                is_dir: entry.kind.is_dir(),
-                path: &entry.path,
-                char_bag: entry.char_bag,
-            })
-    }
-}
-
-impl<'a> fuzzy_nucleo::PathMatchCandidateSet<'a> for PathMatchCandidateSet {
-    type Candidates = PathMatchCandidateSetNucleoIter<'a>;
-    fn id(&self) -> usize {
-        self.snapshot.id().to_usize()
-    }
-    fn len(&self) -> usize {
-        match self.candidates {
-            Candidates::Files => {
-                if self.include_ignored {
-                    self.snapshot.file_count()
-                } else {
-                    self.snapshot.visible_file_count()
-                }
-            }
-            Candidates::Directories => {
-                if self.include_ignored {
-                    self.snapshot.dir_count()
-                } else {
-                    self.snapshot.visible_dir_count()
-                }
-            }
-            Candidates::Entries => {
-                if self.include_ignored {
-                    self.snapshot.entry_count()
-                } else {
-                    self.snapshot.visible_entry_count()
-                }
-            }
-        }
-    }
-    fn prefix(&self) -> Arc<RelPath> {
-        if self.snapshot.root_entry().is_some_and(|e| e.is_file()) || self.include_root_name {
-            self.snapshot.root_name().into()
-        } else {
-            RelPath::empty_arc()
-        }
-    }
-    fn root_is_file(&self) -> bool {
-        self.snapshot.root_entry().is_some_and(|f| f.is_file())
-    }
-    fn path_style(&self) -> PathStyle {
-        self.snapshot.path_style()
-    }
-    fn candidates(&'a self, start: usize) -> Self::Candidates {
-        PathMatchCandidateSetNucleoIter {
-            traversal: match self.candidates {
-                Candidates::Directories => self.snapshot.directories(self.include_ignored, start),
-                Candidates::Files => self.snapshot.files(self.include_ignored, start),
-                Candidates::Entries => self.snapshot.entries(self.include_ignored, start),
-            },
-        }
-    }
-}
-
-pub struct PathMatchCandidateSetNucleoIter<'a> {
-    traversal: Traversal<'a>,
-}
-
-impl<'a> Iterator for PathMatchCandidateSetNucleoIter<'a> {
-    type Item = fuzzy_nucleo::PathMatchCandidate<'a>;
-    fn next(&mut self) -> Option<Self::Item> {
-        self.traversal
-            .next()
-            .map(|entry| fuzzy_nucleo::PathMatchCandidate {
-                is_dir: entry.kind.is_dir(),
-                path: &entry.path,
-                char_bag: entry.char_bag,
-            })
-    }
 }
 
 impl EventEmitter<Event> for Project {}
