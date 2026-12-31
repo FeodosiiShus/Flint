@@ -9159,7 +9159,9 @@ async fn omp_matrix_startup_model_is_applied_for_omp(cx: &mut TestAppContext) {
 }
 
 mod compaction_notices;
+mod cut_off_at_tests;
 mod deep_omp_regression;
+mod scheduled_terminal_tests;
 
 #[gpui::test]
 async fn one_failed_usage_request_does_not_end_the_quota(cx: &mut TestAppContext) {
@@ -9692,38 +9694,6 @@ async fn a_replayed_omp_job_report_stays_a_notice(cx: &mut TestAppContext) {
                 "notice: Background job sleep-1 finished after 12s: sleep 12",
                 "user: Background job nine is stuck, why?",
             ]
-        );
-    });
-}
-
-#[gpui::test]
-async fn a_scheduled_prompt_waits_while_the_session_is_in_the_terminal(cx: &mut TestAppContext) {
-    let launcher = omp_agent(|_, _| {});
-    let thread = start_omp(&launcher, cx);
-    thread.update(cx, |thread, cx| {
-        thread.send("/schedule 10m check the build".into(), cx)
-    });
-    cx.run_until_parked();
-    thread.update(cx, |thread, cx| {
-        assert!(thread.continue_in_terminal(cx).is_some());
-        thread.omp.scheduling.scheduled[0].due = chrono::Utc::now() - chrono::Duration::seconds(1);
-    });
-
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(11 * 60));
-    cx.run_until_parked();
-
-    thread.read_with(cx, |thread, _| {
-        assert_eq!(
-            thread
-                .omp
-                .scheduling
-                .scheduled
-                .iter()
-                .map(|prompt| prompt.text.as_str())
-                .collect::<Vec<_>>(),
-            ["check the build"],
-            "the prompt cannot be sent from here, so it stays scheduled"
         );
     });
 }

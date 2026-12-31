@@ -40,6 +40,17 @@ struct Mark {
     at_turn_start: bool,
 }
 
+impl Mark {
+    /// Whether placing this mark ends its turn, rather than sitting inside
+    /// or before it.
+    fn ends_turn(&self) -> bool {
+        match &self.kept {
+            Kept::TurnEnd(_) => true,
+            Kept::Notice { text, .. } => text == STOPPED && !self.at_turn_start,
+        }
+    }
+}
+
 fn shares(tail: &[ThreadEntry], start: usize, index: usize) -> (usize, usize) {
     let mut answers = 0;
     let mut tools = 0;
@@ -172,6 +183,14 @@ fn next_user(tail: &[ThreadEntry], from: usize) -> Option<(usize, &SharedString)
         })
 }
 
+/// Where a mark belongs in the replayed turn: to be inserted there, or
+/// already there (the replay carries the turn's end itself).
+enum Place {
+    Insert(usize),
+    AlreadyAt(usize),
+    Nowhere,
+}
+
 impl Transcript {
     /// Puts the marks of `tail` into the turns they belong to.
     fn keep_marks(&mut self, tail: &[ThreadEntry]) {
@@ -190,21 +209,40 @@ impl Transcript {
             if already_there {
                 continue;
             }
-            if let Some(index) = self.place_of(mark) {
-                let entry = match &mark.kept {
-                    Kept::Notice { text, kind } => ThreadEntry::Notice {
-                        text: text.clone(),
-                        kind: *kind,
-                    },
-                    Kept::TurnEnd(stats) => ThreadEntry::TurnEnd(stats.clone()),
-                };
-                self.insert(index, entry);
+            match self.place_of(mark) {
+                Place::Insert(index) => {
+                    let entry = match &mark.kept {
+                        Kept::Notice { text, kind } => ThreadEntry::Notice {
+                            text: text.clone(),
+                            kind: *kind,
+                        },
+                        Kept::TurnEnd(stats) => ThreadEntry::TurnEnd(stats.clone()),
+                    };
+                    self.insert(index, entry);
+                    // The kept end says the turn was over: record its end, as
+                    // `note_turn_ended` did when it ended live, or the replayed
+                    // prompt reads as unanswered and is sent again on the next
+                    // restart. Only a mark that ends a turn counts: a notice at
+                    // the turn's start, or one inside it, ends nothing.
+                    if mark.ends_turn() {
+                        self.note_turn_ended(index);
+                    }
+                }
+                // The replay already carries this turn's end (an agent's own
+                // `Stopped.` notice, or a `TurnEnd`): nothing to insert, but
+                // the end still has to be recorded, as above.
+                Place::AlreadyAt(index) => {
+                    if mark.ends_turn() {
+                        self.note_turn_ended(index);
+                    }
+                }
+                Place::Nowhere => {}
             }
         }
     }
 
-    fn place_of(&self, mark: &Mark) -> Option<usize> {
-        let start = self
+    fn place_of(&self, mark: &Mark) -> Place {
+        let Some(start) = self
             .iter()
             .enumerate()
             .rev()
@@ -212,9 +250,12 @@ impl Transcript {
                 |(_, entry)| matches!(entry, ThreadEntry::User { text } if *text == mark.prompt),
             )
             .nth(mark.later_alike)
-            .map(|(index, _)| index)?;
+            .map(|(index, _)| index)
+        else {
+            return Place::Nowhere;
+        };
         if mark.at_turn_start {
-            return Some(start);
+            return Place::Insert(start);
         }
         let turn = self
             .iter()
@@ -224,21 +265,27 @@ impl Transcript {
         let end = start + 1 + turn.len();
         match &mark.kept {
             Kept::TurnEnd(_) => {
-                let has_one = turn
+                let existing = turn
                     .iter()
-                    .any(|entry| matches!(entry, ThreadEntry::TurnEnd(_)));
-                (!has_one).then_some(end)
+                    .position(|entry| matches!(entry, ThreadEntry::TurnEnd(_)));
+                match existing {
+                    Some(offset) => Place::AlreadyAt(start + 1 + offset),
+                    None => Place::Insert(end),
+                }
             }
             Kept::Notice { text, .. } if text == STOPPED => {
                 // Claude Code's replay says it itself.
-                let is_said = turn.iter().any(
+                let existing = turn.iter().position(
                     |entry| matches!(entry, ThreadEntry::Notice { text, .. } if text == STOPPED),
                 );
-                (!is_said).then_some(end)
+                match existing {
+                    Some(offset) => Place::AlreadyAt(start + 1 + offset),
+                    None => Place::Insert(end),
+                }
             }
             Kept::Notice { .. } => {
                 let before = place_offset(&turn, mark.answers_before, mark.tools_before);
-                Some(before.map_or(end, |offset| start + 1 + offset))
+                Place::Insert(before.map_or(end, |offset| start + 1 + offset))
             }
         }
     }

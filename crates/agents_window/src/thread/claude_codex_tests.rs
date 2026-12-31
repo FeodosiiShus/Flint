@@ -2419,7 +2419,9 @@ async fn a_codex_command_still_open_at_the_end_of_a_turn_runs_in_the_background(
     });
 }
 
+mod cut_off_at_tests;
 mod deep_resume_tests;
+mod stopped_retry_tests;
 
 #[gpui::test]
 async fn modes_without_questions_are_left_as_they_are(cx: &mut TestAppContext) {
@@ -2502,22 +2504,4 @@ async fn only_claude_code_is_asked_for_its_retries(cx: &mut TestAppContext) {
             _ => assert_eq!(sent, Value::Null),
         }
     }
-}
-
-#[gpui::test]
-async fn a_stopped_turn_no_longer_says_that_it_retries(cx: &mut TestAppContext) {
-    let launcher = replaying_agent(adapter(CODEX_SESSION), Vec::new(), |_, _| false);
-    let thread = start(Harness::Codex, &launcher, Some("Hi"), cx);
-    cx.run_until_parked();
-    launcher.agent().update(
-        "session-1",
-        json!({"sessionUpdate": "session_info_update",
-            "_meta": {"codex": {"error": {"message": "Overloaded", "willRetry": true}}}}),
-    );
-    cx.run_until_parked();
-    thread.update(cx, |thread, cx| {
-        assert_eq!(thread.retry_line().as_deref(), Some("Retrying: Overloaded"));
-        thread.stop_turn(cx);
-        assert_eq!(thread.retry_line(), None);
-    });
 }

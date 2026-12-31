@@ -151,13 +151,19 @@ fn thread_of(test: &mut AgentsTest) -> gpui::Entity<crate::thread::AgentThread> 
 }
 
 async fn send_turn(test: &mut AgentsTest, message: &str) {
+    // Parking lets the clock run in real time, so `run_turn`'s wait for
+    // the opening checkpoint is measured against the real `git` work
+    // taking it, and the prompt goes out right after it. Advancing the
+    // clock here would make that wait's timer win over `git`, and the
+    // checkpoint would race whatever the test writes next. What was
+    // there before the turn must already be written by the caller.
+    test.cx.executor().allow_parking();
     let thread = thread_of(test);
     test.cx.update(|_, cx| {
         thread.update(cx, |thread, cx| thread.send(message.to_string(), cx));
     });
     test.cx.run_until_parked();
-    test.cx.executor().advance_clock(Duration::from_secs(3));
-    for _ in 0..200 {
+    for _ in 0..1000 {
         test.cx.run_until_parked();
         if test
             .launcher
@@ -723,11 +729,25 @@ async fn a_row_unfolds_and_opens_its_file_with_the_keyboard(cx: &mut TestAppCont
         test.draw();
         let focused = test.cx.update(|window, cx| window.focused(cx));
         seen.push(format!("{focused:?}"));
-        if focused.as_ref() == Some(&row_focus) {
+        // A redraw can recreate the row's handles; compare against the
+        // handles of the frame that was just drawn, not the first one.
+        let current = test.view.read_with(&test.cx, |window, cx| {
+            let view = window
+                .active_session()
+                .expect("a session is active")
+                .view
+                .read(cx);
+            view.timeline.read(cx).turn_file_focuses()
+        });
+        let (row_now, name_now) = current
+            .into_iter()
+            .next()
+            .unwrap_or((row_focus.clone(), name_focus.clone()));
+        if focused.as_ref() == Some(&row_now) {
             on_row = true;
             break;
         }
-        if focused.as_ref() == Some(&name_focus) {
+        if focused.as_ref() == Some(&name_now) {
             break;
         }
     }
@@ -828,16 +848,24 @@ async fn a_turn_the_agent_dies_over_still_shows_its_card(cx: &mut TestAppContext
     assert!(joined.contains("+1"), "its one added line: {joined}");
     // The row's old side is the pre-turn state (the file did not exist):
     // unfolding shows only the added line, so the opening checkpoint
-    // behind the card predates the edit.
+    // behind the card predates the edit. The sign and the line text are
+    // separate nodes, and a removed line renders with a U+2212 minus:
+    // look for the sign node belonging to this line's text.
     click_card_row(&mut test, 0);
-    let unfolded = texts_in_card(&mut test).join(" ");
+    let lines = texts_in_card(&mut test);
+    // The tree order is the line text, its number, then its sign.
+    let signed = |sign: &str, wanted: &str| {
+        lines
+            .windows(3)
+            .any(|triple| triple[0] == wanted && triple[2] == sign)
+    };
     assert!(
-        unfolded.contains("changed before the agent died"),
-        "the added line unfolds: {unfolded}"
+        signed("+", "changed before the agent died"),
+        "the added line unfolds as added: {lines:?}"
     );
     assert!(
-        !unfolded.contains("-changed before"),
-        "no removed line from a stale opening snapshot: {unfolded}"
+        !signed("\u{2212}", "changed before the agent died"),
+        "no removed line from a stale opening snapshot: {lines:?}"
     );
     assert!(
         joined.contains("1 changed file"),
@@ -854,8 +882,6 @@ async fn a_turn_the_agent_dies_over_after_streaming_keeps_the_prompt_unanswered(
     answer(&mut test, "Opening answer.");
     finish_turn(&mut test).await;
     send_turn(&mut test, "answer and die 🎉").await;
-    test.cx.executor().advance_clock(Duration::from_secs(3));
-    test.cx.run_until_parked();
     answer(&mut test, "Working on it 🎉");
     test.launcher.agent().exit();
     test.cx.run_until_parked();

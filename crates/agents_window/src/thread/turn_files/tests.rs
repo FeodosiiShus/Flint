@@ -161,22 +161,61 @@ fn undecodable_sides_never_read_as_known_zero_counts() {
     let row = checkpoint_row(&added, Path::new("/repo")).expect("the file is shown");
     assert_eq!(row.file.old_text, None, "still an added file");
     assert_eq!(row.state, DiffState::Pending);
-    // An added file whose old side is (absent) and new side decoded is
-    // unaffected, and an old-bad added file keeps `old_text: None`.
-    let after_bad_old = checkpoint_file(
+    // A renamed file whose old side is undecodable but whose new side
+    // decoded: the new side still counts, against the bad side shown
+    // empty. This is not an added file: its old side is present.
+    let renamed_bad_old = checkpoint_file(
         "new-name.txt",
         Some("старое.bin"),
         Some(b"\x89PNG\r\n\x1a\n\0\0"),
         Some("чистый текст\n".as_bytes()),
         false,
     );
-    let row = checkpoint_row(&after_bad_old, Path::new("/repo")).expect("the file is shown");
+    let row = checkpoint_row(&renamed_bad_old, Path::new("/repo")).expect("the file is shown");
     assert_eq!(
         row.file.old_text,
         Some(String::new()),
         "old side present but bad"
     );
     assert_eq!((row.added, row.removed), (1, 0), "new side counted");
+    assert_eq!(row.state, DiffState::Ready);
+    // A modified file whose new side is undecodable: the good old side
+    // still counts as removed lines, shown against the bad side empty.
+    let modified_bad_new = checkpoint_file(
+        "modified.bin",
+        None,
+        Some("было\nещё строка\n".as_bytes()),
+        Some(b"\x89PNG\r\n\x1a\n\0\0"),
+        false,
+    );
+    let row = checkpoint_row(&modified_bad_new, Path::new("/repo")).expect("the file is shown");
+    assert_eq!(
+        (row.added, row.removed),
+        (0, 2),
+        "old side counted as removed"
+    );
+    assert_eq!(row.file.new_text, "", "bad new side shown empty");
+    assert_eq!(row.state, DiffState::Ready);
+    assert!(
+        row.lines
+            .iter()
+            .any(|line| matches!(line, DiffLine::Removed(text)
+            if text == "ещё строка")),
+        "the removed lines stay visible: {:?}",
+        row.lines
+    );
+    // A file with no old side at all cannot have a bad old side: a pure
+    // added file with a decoded new side counts every line as added.
+    let pure_added = checkpoint_file(
+        "pure-added.txt",
+        None,
+        None,
+        Some("added 🎉\n".as_bytes()),
+        false,
+    );
+    let row = checkpoint_row(&pure_added, Path::new("/repo")).expect("the file is shown");
+    assert_eq!(row.file.old_text, None, "still an added file");
+    assert_eq!((row.added, row.removed), (1, 0));
     assert_eq!(row.state, DiffState::Ready);
 }
 
@@ -215,8 +254,11 @@ async fn a_failed_opening_or_closing_checkpoint_falls_back_to_reported(
     assert_eq!(rows[0].file.path, PathBuf::from("/repo/reported.txt"));
 
     // An opening whose finish fails (closing checkpoint or diff):
-    // reported only, the same fallback `compute_files` gives a card
-    // when one bad blob fails the whole listing.
+    // reported only. This pins the `Err => reported` wiring of
+    // `compute_files`; that a real bad blob is what makes
+    // `read_diff_files` fail inside a repository is covered by that
+    // function's own contract (one bad blob fails the whole listing),
+    // not driven end to end here.
     let fs = fs::FakeFs::new(cx.executor());
     fs.insert_tree("/repo", serde_json::json!({".git": {}, "a.txt": "old\n"}))
         .await;
