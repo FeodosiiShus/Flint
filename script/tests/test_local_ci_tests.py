@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import tempfile
 import tomllib
@@ -23,6 +24,10 @@ esac
 
 FAKE_CARGO = """#!/usr/bin/env bash
 echo "$RUSTC" > "$FAKE_COMPILER"
+echo "$*" >> "$FAKE_COMPILER.calls"
+echo "Compiling a crate"
+echo "error: a mistake"
+exit "${FAKE_EXIT:-0}"
 """
 
 
@@ -53,3 +58,68 @@ class LocalCiTestsTest(unittest.TestCase):
             (tools / "compiler").read_text().strip(),
             f"/toolchains/{pinned['toolchain']['channel']}/bin/rustc",
         )
+
+    def test_an_agent_task_runs_the_same_tests_of_the_same_code_once(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        repository, tools = root / "repository", root / "tools"
+        tools.mkdir()
+        for name, content in (("rustup", FAKE_RUSTUP), ("cargo", FAKE_CARGO)):
+            (tools / name).write_text(content)
+            (tools / name).chmod(0o755)
+        source = SCRIPT_DIRECTORY.parent
+        for name in (
+            "script/local-ci-tests",
+            "script/agent-test",
+            "rust-toolchain.toml",
+            "tooling/lints/rust-toolchain.toml",
+        ):
+            (repository / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(source / name, repository / name)
+        code = repository / "crates/markdown/src/markdown.rs"
+        code.parent.mkdir(parents=True)
+        code.write_text("one")
+
+        def git(*arguments):
+            identity = ["-c", "user.name=test", "-c", "user.email=test@localhost"]
+            subprocess.run(["git", *identity, *arguments], cwd=repository, check=True)
+
+        git("init", "--quiet")
+        git("add", ".")
+        git("commit", "--quiet", "--message", "Start")
+        environment = dict(
+            os.environ,
+            PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
+            FAKE_COMPILER=str(tools / "compiler"),
+            FAKE_EXIT="101",
+            AGENT_TASK_WORK=str(root / "work"),
+            AGENT_TASK_BASE="HEAD",
+        )
+
+        def run(*tests):
+            command = ["script/local-ci-tests", "-p", "markdown", "--", *tests]
+            result = subprocess.run(
+                command, cwd=repository, env=environment, capture_output=True, text=True
+            )
+            self.assertEqual(result.returncode, 101, result.stderr)
+            # The answer is what matters, and the rest is in the file that it names.
+            self.assertIn("error: a mistake", result.stdout)
+            self.assertNotIn("Compiling", result.stdout)
+            return (tools / "compiler.calls").read_text().splitlines()
+
+        self.assertEqual(len(run("a", "b")), 1)
+        self.assertEqual(len(run("a", "b")), 1, "nothing changed")
+        self.assertEqual(len(run("c")), 2, "another test")
+        code.write_text("two")
+        calls = run("a", "b")
+        self.assertEqual(len(calls), 3, "the code changed")
+        # Only what the task changes is built incrementally: the rest comes from the build of CI.
+        self.assertNotIn("package.markdown", calls[0])
+        self.assertIn("profile.dev.package.markdown.incremental=true", calls[2])
+        git("commit", "--quiet", "--all", "--message", "The same code")
+        self.assertEqual(len(run("a", "b")), 3, "a commit changes no code")
+
+
+if __name__ == "__main__":
+    unittest.main()
