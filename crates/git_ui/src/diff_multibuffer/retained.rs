@@ -1,17 +1,14 @@
 use anyhow::Result;
-use buffer_diff::BufferDiff;
 use collections::HashSet;
 use editor::{
     EditorEvent,
     actions::{Redo, Undo},
     multibuffer_context_lines,
 };
-use git::{repository::RepoPath, status::FileStatus};
-use gpui::{App, Context, Entity, Focusable as _, Subscription, Task, Window};
-use language::{Buffer, BufferId, DiskState};
-use multi_buffer::PathKey;
-use project::{ConflictSet, Project};
-use util::ResultExt as _;
+use git::repository::RepoPath;
+use gpui::{App, Context, Entity, Focusable as _, Task, Window};
+use language::{Buffer, BufferId, DiskState, Point};
+use project::Project;
 
 use super::{BufferSubscriptions, DiffMultibuffer};
 
@@ -21,32 +18,51 @@ use super::{BufferSubscriptions, DiffMultibuffer};
 /// bring the hunk back instead of losing it.
 pub(super) struct RetainedBuffer {
     pub(super) repo_path: RepoPath,
-    pub(super) subscriptions: BufferSubscriptions,
+    subscriptions: BufferSubscriptions,
 }
 
 /// How many removed files stay undoable. Older ones are forgotten, least
 /// recently removed first.
-pub(super) const MAX_RETAINED_BUFFERS: usize = 32;
+const MAX_RETAINED_BUFFERS: usize = 32;
 
 impl RetainedBuffer {
     fn display_buffer_id(&self, cx: &App) -> BufferId {
         self.subscriptions.display_buffer.read(cx).remote_id()
     }
 
-    /// Whether this buffer may be written to disk by a save of the diff:
-    /// it is dirty, can be written, is not conflicted, and was not deleted.
+    /// The buffer a save of this diff would write for this file: the base
+    /// of the excerpted display buffer, like the editor's own save.
+    pub(super) fn save_target(&self, cx: &App) -> Entity<Buffer> {
+        self.subscriptions
+            .display_buffer
+            .read(cx)
+            .base_buffer()
+            .unwrap_or_else(|| self.subscriptions.display_buffer.clone())
+    }
+
+    /// Whether this buffer may be written to disk by an autosave of the
+    /// diff: it is dirty, can be written, is not conflicted, and was not
+    /// deleted. The item-level autosave gate cannot see per-buffer
+    /// deletions inside a multi-file diff, so the retained-save path
+    /// applies the same guards the editor's autosave filter does.
     pub(super) fn can_save(&self, cx: &App) -> bool {
-        let buffer = self.subscriptions.main_buffer.read(cx);
+        let target = self.save_target(cx);
+        let buffer = target.read(cx);
         buffer.is_dirty()
             && !buffer.read_only()
             && !buffer.has_conflict()
-            && buffer.file().is_some_and(|file| {
-                !matches!(
-                    file.disk_state(),
-                    DiskState::Deleted | DiskState::Historic { .. }
-                )
-            })
+            && is_savable_file(buffer.file().map(|file| file.disk_state()))
     }
+}
+
+/// Whether a buffer's file may be written by an autosave: a file that is
+/// present, new or untitled — never one deleted on disk or a historic
+/// (version-control) buffer.
+pub(super) fn is_savable_file(disk_state: Option<DiskState>) -> bool {
+    !matches!(
+        disk_state,
+        Some(DiskState::Deleted | DiskState::Historic { .. })
+    )
 }
 
 impl DiffMultibuffer {
@@ -56,23 +72,15 @@ impl DiffMultibuffer {
     }
 
     /// Keeps a buffer whose file left the diff alive while its last edit can
-    /// still be undone. A file that stays changed under a new status is not
-    /// retained: keeping its diff alive would show the stale pre-change diff
-    /// when it is registered again.
-    pub(super) fn retain_buffer(
-        &mut self,
-        repo_path: RepoPath,
-        subscriptions: BufferSubscriptions,
-    ) {
+    /// still be undone.
+    pub(super) fn retain_buffer(&mut self, subscription: BufferSubscriptions) {
+        let repo_path = subscription.repo_path.clone();
         self.retained_buffers
-            .retain(|(existing, _)| existing != &repo_path);
-        self.retained_buffers.push((
-            repo_path.clone(),
-            RetainedBuffer {
-                repo_path,
-                subscriptions,
-            },
-        ));
+            .retain(|buffer| buffer.repo_path != repo_path);
+        self.retained_buffers.push(RetainedBuffer {
+            repo_path,
+            subscriptions: subscription,
+        });
         while self.retained_buffers.len() > MAX_RETAINED_BUFFERS {
             self.retained_buffers.remove(0);
         }
@@ -114,9 +122,24 @@ impl DiffMultibuffer {
             if let Some(index) = self
                 .retained_buffers
                 .iter()
-                .position(|(_, buffer)| buffer.display_buffer_id(cx) == *buffer_id)
+                .position(|buffer| buffer.display_buffer_id(cx) == *buffer_id)
             {
-                let (_, buffer) = self.retained_buffers.remove(index);
+                let buffer = self.retained_buffers.remove(index);
+                // The file may have been reloaded as a new buffer since it
+                // left (the store only holds buffers weakly, and this view
+                // was the only thing keeping the old one alive). If the
+                // diff already shows the file from a different buffer,
+                // readmitting the old one would show it twice; forget it
+                // and swallow the action rather than undoing an older edit
+                // in another file.
+                let live_is_other = self
+                    .buffer_subscriptions
+                    .get(&buffer.repo_path)
+                    .is_some_and(|live| live.display_buffer.read(cx).remote_id() != *buffer_id);
+                if live_is_other {
+                    self.retained_buffers.extend(retained);
+                    return true;
+                }
                 retained.push(buffer);
             } else if let Some(repo_path) = self
                 .buffer_subscriptions
@@ -126,14 +149,14 @@ impl DiffMultibuffer {
                 })
                 .map(|(repo_path, _)| repo_path.clone())
             {
-                let subscriptions = self.buffer_subscriptions.remove(&repo_path);
-                if let Some(subscriptions) = subscriptions {
-                    retained.push(RetainedBuffer {
+                match self.buffer_subscriptions.remove(&repo_path) {
+                    Some(subscriptions) => retained.push(RetainedBuffer {
                         repo_path: repo_path.clone(),
                         subscriptions,
-                    });
-                } else {
-                    still_missing.insert(*buffer_id);
+                    }),
+                    None => {
+                        still_missing.insert(*buffer_id);
+                    }
                 }
             } else {
                 still_missing.insert(*buffer_id);
@@ -148,10 +171,7 @@ impl DiffMultibuffer {
         if !still_missing.is_empty() {
             // Only part of the transaction could be readmitted; put them
             // back rather than undoing half of it.
-            for buffer in retained {
-                let repo_path = buffer.repo_path.clone();
-                self.retained_buffers.push((repo_path, buffer));
-            }
+            self.retained_buffers.extend(retained);
             return true;
         }
 
@@ -162,56 +182,27 @@ impl DiffMultibuffer {
 
         let rhs_editor = self.editor.read(cx).rhs_editor().clone();
         if redo {
-            rhs_editor.update(cx, |editor, cx| {
-                eprintln!("DIAG retained redo call");
-                editor.redo(&Redo, window, cx);
-            });
+            rhs_editor.update(cx, |editor, cx| editor.redo(&Redo, window, cx));
         } else {
-            rhs_editor.update(cx, |editor, cx| {
-                eprintln!("DIAG retained undo call");
-                editor.undo(&Undo, window, cx);
-            });
+            rhs_editor.update(cx, |editor, cx| editor.undo(&Undo, window, cx));
         }
-        // Route the result through the item's autosave, like a normal edit:
-        // the pane checks the autosave setting and the conflict/deleted
-        // guards before writing. Only a buffer the undo actually changed
-        // (dirty now) counts, so a stale peek never saves anything.
-        let changed: Vec<Entity<Buffer>> = retained
-            .iter()
-            .filter(|buffer| buffer.can_save(cx))
-            .map(|buffer| buffer.subscriptions.main_buffer.clone())
-            .collect();
-        if !changed.is_empty() {
-            cx.emit(EditorEvent::BufferEdited);
+        // The undo made the readmitted buffer dirty again, and it is
+        // excerpted again, so from here it is an ordinary edit in the view:
+        // the editor's BufferEdited (from the undo above) starts the usual
+        // delayed autosave, and an explicit save reaches it through its
+        // excerpt. Keep its subscription registered, so the next time the
+        // file leaves the diff it is retained again.
+        for buffer in retained {
+            self.buffer_subscriptions
+                .insert(buffer.repo_path.clone(), buffer.subscriptions);
         }
         true
     }
 
-    /// Whether a reported edit is a genuine one (typing, Restore, undo)
-    /// rather than the diff refreshing its excerpts or recalculating a diff:
-    /// a refresh never makes a clean buffer dirty, and a genuine edit always
-    /// does (until saved), so only forward while some buffer is dirty. A
-    /// refresh still running also reshapes excerpts, which must not count
-    /// even while an unrelated buffer has unsaved edits.
-    pub(super) fn should_forward_edit(&self, cx: &App) -> bool {
-        self.suppress_edit_events == 0
-            && self._task.is_ready()
-            && (self
-                .multibuffer
-                .read(cx)
-                .all_buffers()
-                .iter()
-                .any(|buffer| buffer.read(cx).is_dirty())
-                || self
-                    .retained_buffers
-                    .iter()
-                    .any(|(_, buffer)| buffer.can_save(cx)))
-    }
-
     /// Chains the save of dirty retained buffers after another save task.
-    /// Retained buffers have no excerpt, so the editor's save does not reach
-    /// them; they are saved only with the same guards the item's autosave
-    /// applies (dirty, writable, not conflicted, not deleted).
+    /// Retained buffers have no excerpt, so the editor's save does not
+    /// reach them; they are saved only with the same guards the item's
+    /// autosave applies (dirty, writable, not conflicted, not deleted).
     pub(super) fn save_after(
         &self,
         first: Task<Result<()>>,
@@ -221,8 +212,8 @@ impl DiffMultibuffer {
         let retained: HashSet<Entity<Buffer>> = self
             .retained_buffers
             .iter()
-            .filter(|(_, buffer)| buffer.can_save(cx))
-            .map(|(_, buffer)| buffer.subscriptions.main_buffer.clone())
+            .filter(|buffer| buffer.can_save(cx))
+            .map(|buffer| buffer.save_target(cx))
             .collect();
         if retained.is_empty() {
             return first;
@@ -235,6 +226,36 @@ impl DiffMultibuffer {
         })
     }
 
+    /// Forwards genuine edits (typing, Restore, undo) as `BufferEdited`, so
+    /// the pane starts the usual delayed autosave. The multibuffer reports
+    /// those with the edited buffer and a dirty buffer; excerpt reshapes
+    /// and diff recalculations have no edited buffer and are not edits.
+    /// Edits typed while a refresh is still running count too.
+    pub(super) fn handle_multibuffer_event(
+        &mut self,
+        event: &multi_buffer::Event,
+        cx: &mut Context<Self>,
+    ) {
+        if let multi_buffer::Event::Edited {
+            edited_buffer: Some(buffer),
+            ..
+        } = event
+            && (buffer.read(cx).is_dirty()
+                || self
+                    .multibuffer
+                    .read(cx)
+                    .all_buffers()
+                    .iter()
+                    .any(|buffer| buffer.read(cx).is_dirty())
+                || self
+                    .retained_buffers
+                    .iter()
+                    .any(|buffer| buffer.can_save(cx)))
+        {
+            cx.emit(EditorEvent::BufferEdited);
+        }
+    }
+
     pub(super) fn readmit_retained(
         &mut self,
         retained: &RetainedBuffer,
@@ -242,10 +263,9 @@ impl DiffMultibuffer {
         cx: &mut Context<Self>,
     ) {
         let subscriptions = &retained.subscriptions;
-        self.suppress_edit_events += 1;
         self.editor.update(cx, |editor, cx| {
             let snapshot = subscriptions.display_buffer.read(cx).snapshot();
-            let full = language::Point::zero()..snapshot.max_point();
+            let full = Point::zero()..snapshot.max_point();
             editor.update_excerpts_for_path(
                 subscriptions.path_key.clone(),
                 subscriptions.display_buffer.clone(),
@@ -260,7 +280,6 @@ impl DiffMultibuffer {
                 });
             }
         });
-        self.suppress_edit_events -= 1;
         cx.notify();
         if self.focus_handle.is_focused(window) {
             self.editor.update(cx, |editor, cx| {

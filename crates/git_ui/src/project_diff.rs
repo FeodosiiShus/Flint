@@ -282,11 +282,6 @@ impl ProjectDiff {
             .update(cx, |diff, cx| diff.set_repo(repo.clone(), cx));
     }
 
-    #[cfg(test)]
-    pub(crate) fn workspace_clone_for_test(&self, _cx: &App) -> Option<Entity<Workspace>> {
-        self.workspace.upgrade()
-    }
-
     pub fn move_to_project_path(
         &mut self,
         project_path: &ProjectPath,

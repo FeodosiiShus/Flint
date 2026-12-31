@@ -514,41 +514,21 @@ impl MultiBuffer {
         }
     }
     pub fn undo(&mut self, cx: &mut Context<Self>) -> Option<TransactionId> {
-        eprintln!(
-            "DIAG MB undo start, buffers={:?}",
-            self.buffers.keys().collect::<Vec<_>>()
-        );
         let mut transaction_id = None;
         if let Some(buffer) = self.as_singleton() {
             transaction_id = buffer.update(cx, |buffer, cx| buffer.undo(cx));
         } else {
             while let Some(transaction) = self.history.pop_undo() {
-                eprintln!(
-                    "DIAG MB undo popped {:?} buffers={:?}",
-                    transaction.id,
-                    transaction.buffer_transactions.keys().collect::<Vec<_>>()
-                );
                 let mut undone = false;
                 for (buffer_id, buffer_transaction_id) in &mut transaction.buffer_transactions {
                     if let Some(BufferState { buffer, .. }) = self.buffers.get(buffer_id) {
-                        let result = buffer.update(cx, |buffer, cx| {
+                        undone |= buffer.update(cx, |buffer, cx| {
                             let undo_to = *buffer_transaction_id;
                             if let Some(entry) = buffer.peek_undo_stack() {
                                 *buffer_transaction_id = entry.transaction_id();
                             }
-                            eprintln!(
-                                "DIAG MB undo buffer {:?} undo_to {:?} stored {:?} text={:?}",
-                                buffer_id,
-                                undo_to,
-                                *buffer_transaction_id,
-                                buffer.text()
-                            );
                             buffer.undo_to_transaction(undo_to, cx)
                         });
-                        eprintln!("DIAG MB undo buffer {:?} result {}", buffer_id, result);
-                        undone |= result;
-                    } else {
-                        eprintln!("DIAG MB undo buffer {:?} NOT in buffers", buffer_id);
                     }
                 }
 

@@ -7691,7 +7691,6 @@ impl Editor {
     }
 
     pub fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
-        eprintln!("DIAG Editor::undo called");
         if self.read_only(cx) {
             return;
         }
@@ -7724,7 +7723,6 @@ impl Editor {
     }
 
     pub fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
-        eprintln!("DIAG Editor::redo called");
         if self.read_only(cx) {
             return;
         }

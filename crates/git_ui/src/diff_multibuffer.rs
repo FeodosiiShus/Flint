@@ -38,12 +38,12 @@ use project::{
     },
 };
 use retained::RetainedBuffer;
-use settings::{GitPanelGroupBy, GitPanelSortBy, Settings, SettingsStore};
+use settings::{Settings, SettingsStore};
 use sorting::{CONFLICT_SORT_PREFIX, project_diff_path_key};
 use std::{collections::BTreeMap, sync::Arc};
 use theme::ActiveTheme;
 use ui::{Spinner, prelude::*};
-use util::{ResultExt as _, rel_path::RelPath};
+use util::ResultExt as _;
 use workspace::{
     ItemNavHistory, Workspace,
     item::{Item, SaveOptions},
@@ -57,6 +57,7 @@ struct BufferSubscriptions {
     _diff: Entity<BufferDiff>,
     display_buffer: Entity<Buffer>,
     main_buffer: Entity<Buffer>,
+    repo_path: RepoPath,
     file_status: FileStatus,
     path_key: PathKey,
     _diff_subscription: Subscription,
@@ -71,10 +72,7 @@ pub struct DiffMultibuffer {
     buffer_subscriptions: HashMap<RepoPath, BufferSubscriptions>,
     /// Files removed from the view whose edits are still undoable, in the
     /// order they left, so the most recent removal can be evicted last.
-    retained_buffers: Vec<(RepoPath, RetainedBuffer)>,
-    /// While greater than zero the diff is reshaping its excerpts (a refresh),
-    /// so editor events from that are not edits by the user.
-    suppress_edit_events: u32,
+    retained_buffers: Vec<RetainedBuffer>,
     workspace: WeakEntity<Workspace>,
     focus_handle: FocusHandle,
     pending_scroll: Option<PathKey>,
@@ -118,6 +116,10 @@ impl DiffMultibuffer {
             diff_display_editor
         });
         let editor_subscription = cx.subscribe_in(&editor, window, Self::handle_editor_event);
+        let multibuffer_subscription =
+            cx.subscribe(&multibuffer, |this, _, event: &multi_buffer::Event, cx| {
+                this.handle_multibuffer_event(event, cx);
+            });
 
         let branch_diff_subscription = cx.subscribe_in(
             &branch_diff,
@@ -182,14 +184,16 @@ impl DiffMultibuffer {
             multibuffer,
             buffer_subscriptions: Default::default(),
             retained_buffers: Vec::new(),
-            suppress_edit_events: 0,
             pending_scroll: None,
             auto_anchor: None,
             empty_label: empty_label.into(),
             not_shown: Vec::new(),
             loaded: false,
             _task: task,
-            _subscription: Subscription::join(branch_diff_subscription, editor_subscription),
+            _subscription: Subscription::join(
+                Subscription::join(branch_diff_subscription, editor_subscription),
+                multibuffer_subscription,
+            ),
         }
     }
 
@@ -266,7 +270,7 @@ impl DiffMultibuffer {
             || self
                 .retained_buffers
                 .iter()
-                .any(|(_, buffer)| buffer.can_save(cx))
+                .any(|buffer| buffer.can_save(cx))
     }
 
     pub(crate) fn has_conflict(&self, cx: &App) -> bool {
@@ -455,11 +459,6 @@ impl DiffMultibuffer {
             } => {
                 self.auto_anchor = None;
             }
-            EditorEvent::BufferEdited => {
-                if self.should_forward_edit(cx) {
-                    cx.emit(event.clone());
-                }
-            }
             EditorEvent::Saved => {
                 self._task =
                     cx.spawn_in(window, async move |this, cx| Self::refresh(this, cx).await);
@@ -535,11 +534,12 @@ impl DiffMultibuffer {
             })
         });
         self.buffer_subscriptions.insert(
-            repo_path,
+            repo_path.clone(),
             BufferSubscriptions {
                 _diff: diff.clone(),
                 display_buffer: display_buffer.clone(),
                 main_buffer: main_buffer.clone(),
+                repo_path,
                 file_status,
                 path_key: path_key.clone(),
                 _diff_subscription: diff_subscription,
@@ -574,7 +574,6 @@ impl DiffMultibuffer {
         let buffer_id = snapshot.text.remote_id();
         let mut needs_fold = false;
 
-        self.suppress_edit_events += 1;
         let (was_empty, is_excerpt_newly_added) = self.editor.update(cx, |editor, cx| {
             let was_empty = editor.rhs_editor().read(cx).buffer().read(cx).is_empty();
             let is_newly_added = editor.update_excerpts_for_path(
@@ -592,7 +591,6 @@ impl DiffMultibuffer {
             }
             (was_empty, is_newly_added)
         });
-        self.suppress_edit_events -= 1;
 
         let new_conflict =
             is_excerpt_newly_added && path_key.sort_prefix == Some(CONFLICT_SORT_PREFIX);
@@ -694,20 +692,14 @@ impl DiffMultibuffer {
                 })
                 .collect::<HashMap<_, _>>();
 
-            // Files that are back in the diff are shown from their live
-            // buffers again, so they no longer need retaining.
-            this.retained_buffers
-                .retain(|(repo_path, _)| !live_repo_paths.contains(repo_path));
-
-            this.suppress_edit_events += 1;
-            let mut to_retain: Vec<(RepoPath, BufferSubscriptions)> = Vec::new();
+            let mut to_retain: Vec<BufferSubscriptions> = Vec::new();
             this.editor.update(cx, |editor, cx| {
                 for (path, buffer_id) in previous_paths {
                     if let Some(repo_path) = repo_path_by_display_id.get(&buffer_id)
                         && let Some(subscription) = this.buffer_subscriptions.remove(repo_path)
                         && !live_repo_paths.contains(repo_path)
                     {
-                        to_retain.push((repo_path.clone(), subscription));
+                        to_retain.push(subscription);
                     }
                     editor.rhs_editor().update(cx, |editor, cx| {
                         conflict_view::buffers_removed(editor, &[buffer_id], cx);
@@ -717,9 +709,8 @@ impl DiffMultibuffer {
                     editor.remove_excerpts_for_path(path, cx);
                 }
             });
-            this.suppress_edit_events -= 1;
-            for (repo_path, subscription) in to_retain {
-                this.retain_buffer(repo_path, subscription);
+            for subscription in to_retain {
+                this.retain_buffer(subscription);
             }
 
             // An excerpt can also disappear by being re-registered with no
@@ -734,7 +725,7 @@ impl DiffMultibuffer {
                 .collect();
             for repo_path in no_longer_live {
                 if let Some(subscription) = this.buffer_subscriptions.remove(&repo_path) {
-                    this.retain_buffer(repo_path, subscription);
+                    this.retain_buffer(subscription);
                 }
             }
 
@@ -784,14 +775,22 @@ impl DiffMultibuffer {
         }
         this.update(cx, |this, cx| {
             if !buffers_to_fold.is_empty() {
-                this.suppress_edit_events += 1;
                 this.editor.update(cx, |editor, cx| {
                     editor
                         .rhs_editor()
                         .update(cx, |editor, cx| editor.fold_buffers(buffers_to_fold, cx));
                 });
-                this.suppress_edit_events -= 1;
             }
+            // Files that are back in the diff are shown from their live
+            // buffers again, so they no longer need retaining — unless the
+            // retained buffer still holds unsaved edits, which must stay
+            // visible and savable. This runs after the loads above, so a
+            // retained buffer is still alive while its file reloads and
+            // can be reused instead of being loaded again as a new buffer
+            // (whose history is separate).
+            this.retained_buffers.retain(|buffer| {
+                !this.buffer_subscriptions.contains_key(&buffer.repo_path) || buffer.can_save(cx)
+            });
             this.pending_scroll.take();
             this.not_shown = not_shown;
             this.loaded = true;
@@ -870,7 +869,17 @@ impl DiffMultibuffer {
             .read(cx)
             .rhs_editor()
             .read(cx)
-            .for_each_project_item(cx, f)
+            .for_each_project_item(cx, f);
+        // A retained buffer that can still be saved is part of this tab's
+        // unsaved work: report it, so the tab stays marked and closing it
+        // prompts instead of silently discarding the edit. Retained and
+        // live subscriptions are disjoint, so nothing is reported twice.
+        for buffer in &self.retained_buffers {
+            if buffer.can_save(cx) {
+                let target = buffer.save_target(cx);
+                f(target.entity_id(), target.read(cx));
+            }
+        }
     }
 
     pub(crate) fn save(
