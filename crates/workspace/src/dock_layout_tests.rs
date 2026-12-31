@@ -290,7 +290,7 @@ async fn a_low_window_shrinks_the_bottom_tool_window_and_gives_it_back_its_heigh
     let chosen_height = bounds_of("tool_window_bottom", cx).size.height;
     assert!(chosen_height > px(80.), "{chosen_height:?}");
 
-    for window_height in [380., 240.] {
+    for window_height in [380., 300.] {
         cx.simulate_resize(gpui::size(px(900.), px(window_height)));
         cx.run_until_parked();
         let center = bounds_of("center_island", cx);
@@ -301,6 +301,16 @@ async fn a_low_window_shrinks_the_bottom_tool_window_and_gives_it_back_its_heigh
              {window_height}: the editor is {center:?}, the tool window {bottom:?}"
         );
     }
+
+    // At 240 px the window cannot hold the tool window's minimum and the
+    // editor's together; the tool window keeps its minimum.
+    cx.simulate_resize(gpui::size(px(900.), px(240.)));
+    cx.run_until_parked();
+    let bottom = bounds_of("tool_window_bottom", cx);
+    assert!(
+        bottom.size.height >= px(160.),
+        "the tool window keeps its usable height in the smallest window: {bottom:?}"
+    );
 
     cx.simulate_resize(gpui::size(px(1100.), px(760.)));
     cx.run_until_parked();
@@ -360,7 +370,7 @@ async fn a_bottom_tool_window_keeps_its_chosen_height_after_a_restart_in_a_low_w
         dock.set_open(true, window, cx);
     });
     cx.run_until_parked();
-    cx.simulate_resize(gpui::size(px(360.), px(240.)));
+    cx.simulate_resize(gpui::size(px(360.), px(300.)));
     cx.run_until_parked();
 
     let center_height = cx
@@ -369,7 +379,7 @@ async fn a_bottom_tool_window_keeps_its_chosen_height_after_a_restart_in_a_low_w
         .unwrap_or(px(0.));
     assert!(
         center_height >= px(80.),
-        "the editor keeps its tabs and some lines after a restart in the smallest window: \
+        "the editor keeps its tabs and some lines after a restart in a low window: \
          its height is {center_height:?}"
     );
 
@@ -588,13 +598,45 @@ async fn a_narrow_window_shrinks_a_sidebar_and_gives_it_back_its_width(cx: &mut 
     cx.run_until_parked();
     let chosen_width = bounds_of("tool_window_left", cx).size.width;
 
-    cx.simulate_resize(gpui::size(px(640.), px(800.)));
+    cx.simulate_resize(gpui::size(px(400.), px(800.)));
     cx.run_until_parked();
+    let narrow_width = bounds_of("tool_window_left", cx).size.width;
+    assert!(
+        narrow_width < chosen_width,
+        "the sidebar really shrinks in a window too narrow for it: {narrow_width:?}          against the chosen {chosen_width:?}"
+    );
     let center = bounds_of("center_island", cx);
     assert!(
         center.size.width >= px(160.),
         "the editor keeps some room beside the sidebar in a narrow window: {center:?}"
     );
+    workspace.read_with(cx, |workspace, cx| {
+        let dock = workspace.left_dock().read(cx);
+        assert_eq!(
+            dock.stored_panel_size_state(&panel)
+                .and_then(|state| state.size),
+            Some(px(400.)),
+            "the smaller drawn width must not overwrite the chosen width while narrow"
+        );
+    });
+
+    // Dragging the edge in the narrow window must not store the drawn width
+    // either: the handle can only be pulled a little way from where it is
+    // drawn, well inside the chosen width.
+    let handle = bounds_of("dock_resize_handle_left", cx).center();
+    let target = point(handle.x + px(20.), handle.y);
+    start_drag(handle, target, cx);
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        let dock = workspace.left_dock().read(cx);
+        assert_eq!(
+            dock.stored_panel_size_state(&panel)
+                .and_then(|state| state.size),
+            Some(px(400.)),
+            "dragging the edge while narrow must not overwrite the chosen width"
+        );
+    });
 
     cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
     cx.run_until_parked();
@@ -709,7 +751,7 @@ async fn a_bottom_tool_window_keeps_its_chosen_height_when_the_app_quits_in_a_lo
         let database_id = workspace
             .read_with(cx, |workspace, _| workspace.database_id())
             .expect("the workspace has a database id");
-        add_test_panel(&workspace, DockPosition::Bottom, 100, cx);
+        let panel = add_test_panel(&workspace, DockPosition::Bottom, 100, cx);
         let dock = workspace.read_with(cx, |workspace, _| workspace.bottom_dock().clone());
         dock.update_in(cx, |dock, window, cx| {
             dock.activate_panel(0, window, cx);
@@ -721,8 +763,43 @@ async fn a_bottom_tool_window_keeps_its_chosen_height_when_the_app_quits_in_a_lo
         });
         cx.run_until_parked();
         let chosen_height = bounds_of("tool_window_bottom", cx).size.height;
-        cx.simulate_resize(gpui::size(px(360.), px(240.)));
+        cx.simulate_resize(gpui::size(px(360.), px(300.)));
         cx.run_until_parked();
+        let low_height = bounds_of("tool_window_bottom", cx).size.height;
+        assert!(
+            low_height < chosen_height,
+            "the tool window really shrinks while the window is low: \
+             {low_height:?} against the chosen {chosen_height:?}"
+        );
+        workspace.read_with(cx, |workspace, cx| {
+            let dock = workspace.bottom_dock().read(cx);
+            assert_eq!(
+                dock.stored_panel_size_state(&panel)
+                    .and_then(|state| state.size),
+                Some(px(300.)),
+                "the smaller drawn height must not overwrite the chosen height while low"
+            );
+        });
+
+        // Dragging the edge in the low window must not store the drawn height
+        // either: the handle can only be pulled a little way from where it is
+        // drawn, well inside the chosen height. Quitting now persists whatever
+        // is stored, so the restart below would come back at the drawn height
+        // if the drag overwrote it.
+        let handle = bounds_of("dock_resize_handle_bottom", cx).center();
+        let target = point(handle.x, handle.y - px(20.));
+        start_drag(handle, target, cx);
+        cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let dock = workspace.bottom_dock().read(cx);
+            assert_eq!(
+                dock.stored_panel_size_state(&panel)
+                    .and_then(|state| state.size),
+                Some(px(300.)),
+                "dragging the edge while low must not overwrite the chosen height"
+            );
+        });
         (database_id, chosen_height)
     };
 
@@ -781,6 +858,340 @@ async fn switching_to_a_tool_window_with_a_tiny_saved_size_makes_it_usable(
     assert!(
         bottom.size.height > ui::TAB_ROW_HEIGHT,
         "switching back to a tool window with a tiny saved size makes it usable: {bottom:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_flexible_side_panel_keeps_its_minimum_and_leaves_the_editor_room(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, cx) = workspace_window(cx).await;
+    let panel = cx.new(|cx| TestPanel::new_flexible(DockPosition::Right, 500, cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.add_panel(panel.clone(), window, cx);
+    });
+    cx.run_until_parked();
+    let right_dock = workspace.read_with(cx, |workspace, _| workspace.right_dock().clone());
+    right_dock.update_in(cx, |dock, window, cx| {
+        dock.activate_panel(0, window, cx);
+        dock.set_open(true, window, cx);
+    });
+    cx.run_until_parked();
+
+    // Drag the edge to the left window edge, so the panel takes nearly all the
+    // width and its ratio is large.
+    let handle = bounds_of("dock_resize_handle_right", cx).center();
+    let target = point(px(0.), handle.y);
+    start_drag(handle, target, cx);
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let chosen_width = bounds_of("tool_window_right", cx).size.width;
+    assert!(
+        chosen_width > px(800.),
+        "dragging to the edge makes the flexible panel wide: {chosen_width:?}"
+    );
+
+    // Narrow the window: the drawn width is capped beside the editor, and the
+    // panel keeps its usable minimum; the ratio is untouched.
+    cx.simulate_resize(gpui::size(px(640.), px(800.)));
+    cx.run_until_parked();
+    let narrow = bounds_of("tool_window_right", cx);
+    let center = bounds_of("center_island", cx);
+    assert!(
+        narrow.size.width >= px(160.),
+        "the flexible panel stays usable in a narrow window: {narrow:?}"
+    );
+    assert!(
+        center.size.width >= px(160.),
+        "the editor keeps some room beside the flexible panel: {center:?}"
+    );
+    let flex_while_narrow = right_dock.read_with(cx, |dock, _| {
+        dock.stored_panel_size_state(&panel)
+            .and_then(|state| state.flex)
+    });
+    assert!(flex_while_narrow.is_some(), "the ratio survives narrowing");
+
+    cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
+    cx.run_until_parked();
+    assert_eq!(
+        bounds_of("tool_window_right", cx).size.width,
+        chosen_width,
+        "the chosen share comes back when there is room again"
+    );
+
+    // A small ratio the other way: choose the minimum width, then narrow.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.resize_right_dock(px(160.), window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_resize(gpui::size(px(640.), px(800.)));
+    cx.run_until_parked();
+    let narrow = bounds_of("tool_window_right", cx);
+    assert!(
+        narrow.size.width >= px(160.),
+        "a flexible panel at its minimum stays usable when the window narrows: {narrow:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_bottom_tool_window_with_a_tiny_default_opens_at_a_usable_height(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, cx) = workspace_window(cx).await;
+    let panel = cx.new(|cx| {
+        let mut panel = TestPanel::new(DockPosition::Bottom, 100, cx);
+        panel.default_size = px(10.);
+        panel
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.add_panel(panel, window, cx);
+    });
+    cx.run_until_parked();
+    let dock = workspace.read_with(cx, |workspace, _| workspace.bottom_dock().clone());
+    dock.update_in(cx, |dock, window, cx| {
+        dock.activate_panel(0, window, cx);
+        dock.set_open(true, window, cx);
+    });
+    cx.run_until_parked();
+    let bottom = bounds_of("tool_window_bottom", cx);
+    assert!(
+        bottom.size.height >= px(160.),
+        "a tool window whose default height is tiny opens usable: {bottom:?}"
+    );
+}
+
+#[gpui::test]
+async fn growing_a_sidebar_by_keyboard_while_narrow_keeps_its_chosen_width(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, cx) = workspace_window(cx).await;
+    let panel = add_test_panel(&workspace, DockPosition::Left, 100, cx);
+    show_left_panel(&workspace, 0, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.resize_left_dock(px(400.), window, cx);
+    });
+    cx.run_until_parked();
+    let chosen_width = bounds_of("tool_window_left", cx).size.width;
+
+    // Narrow the window so the sidebar is drawn below its chosen width, then
+    // grow it by keyboard: the chosen width must survive.
+    cx.simulate_resize(gpui::size(px(400.), px(800.)));
+    cx.run_until_parked();
+    let drawn_width = bounds_of("tool_window_left", cx).size.width;
+    assert!(
+        drawn_width < chosen_width,
+        "the sidebar is drawn smaller while narrow: {drawn_width:?}"
+    );
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_panel_focus::<TestPanel>(window, cx);
+    });
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.resize_pane(Axis::Horizontal, px(10.), window, cx);
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        let dock = workspace.left_dock().read(cx);
+        assert_eq!(
+            dock.stored_panel_size_state(&panel)
+                .and_then(|state| state.size),
+            Some(px(400.)),
+            "growing by keyboard while narrow must not overwrite the chosen width"
+        );
+    });
+
+    cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
+    cx.run_until_parked();
+    assert_eq!(
+        bounds_of("tool_window_left", cx).size.width,
+        chosen_width,
+        "the chosen width comes back when there is room again"
+    );
+}
+
+#[gpui::test]
+async fn switching_fixed_and_flexible_while_narrow_keeps_the_chosen_share(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace_window(cx).await;
+    let panel = cx.new(|cx| TestPanel::new_flexible(DockPosition::Right, 500, cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.add_panel(panel.clone(), window, cx);
+    });
+    cx.run_until_parked();
+    let right_dock = workspace.read_with(cx, |workspace, _| workspace.right_dock().clone());
+    right_dock.update_in(cx, |dock, window, cx| {
+        dock.activate_panel(0, window, cx);
+        dock.set_open(true, window, cx);
+    });
+    cx.run_until_parked();
+
+    // Drag the edge to the left window edge, so the panel takes nearly all the
+    // width and its ratio is large.
+    let handle = bounds_of("dock_resize_handle_right", cx).center();
+    let target = point(px(0.), handle.y);
+    start_drag(handle, target, cx);
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let chosen_width = bounds_of("tool_window_right", cx).size.width;
+    assert!(
+        chosen_width > px(800.),
+        "dragging to the edge makes the flexible panel wide: {chosen_width:?}"
+    );
+    let chosen_flex = right_dock
+        .read_with(cx, |dock, _| {
+            dock.stored_panel_size_state(&panel)
+                .and_then(|state| state.flex)
+        })
+        .expect("dragging to the edge stores a flex ratio");
+    let panel_handle = panel.clone();
+
+    // Narrow the window so the panel is drawn far below its chosen share, then
+    // switch it to a fixed width. The toggle goes through the workspace, as the
+    // panel's menu does. A flexible panel's chosen share is its ratio, so the
+    // fixed width stored must give that same ratio back in this narrower
+    // window, not the width the editor reserve leaves for drawing.
+    cx.simulate_resize(gpui::size(px(640.), px(800.)));
+    cx.run_until_parked();
+    let center = bounds_of("center_island", cx);
+    assert!(
+        center.size.width >= px(160.),
+        "the editor keeps its minimum beside the flexible panel while narrow: {center:?}"
+    );
+    let drawn_width = bounds_of("tool_window_right", cx).size.width;
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_dock_panel_flexible_size(
+            &workspace.right_dock().clone(),
+            &panel_handle,
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let fixed_size = right_dock
+        .read_with(cx, |dock, _| {
+            dock.stored_panel_size_state(&panel)
+                .and_then(|state| state.size)
+        })
+        .expect("switching to fixed stores a width");
+    assert_ne!(
+        fixed_size, drawn_width,
+        "switching to fixed while narrow does not store the drawn width"
+    );
+    let flex_back = workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.dock_flex_for_size(DockPosition::Right, fixed_size, window, cx)
+        })
+        .expect("the stored fixed width has a flex ratio");
+    assert!(
+        (flex_back - chosen_flex).abs() < 0.01,
+        "switching to fixed while narrow keeps the chosen share: the stored width \
+         {fixed_size:?} gives ratio {flex_back:?} against {chosen_flex:?}, drawn \
+         {drawn_width:?}"
+    );
+
+    // And back to flexible, again while narrow: the ratio must describe the
+    // chosen share, so regrowing shows the chosen width.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_dock_panel_flexible_size(
+            &workspace.right_dock().clone(),
+            &panel_handle,
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let round_trip_flex = right_dock
+        .read_with(cx, |dock, _| {
+            dock.stored_panel_size_state(&panel)
+                .and_then(|state| state.flex)
+        })
+        .expect("switching to flexible stores a ratio");
+    assert!(
+        (round_trip_flex - chosen_flex).abs() < 0.01,
+        "switching to flexible while narrow keeps the chosen ratio: \
+         {round_trip_flex:?} against {chosen_flex:?}"
+    );
+    cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
+    cx.run_until_parked();
+    assert_eq!(
+        bounds_of("tool_window_right", cx).size.width,
+        chosen_width,
+        "the chosen share comes back after the round trip"
+    );
+}
+
+#[gpui::test]
+async fn switching_fixed_and_flexible_while_closed_keeps_the_chosen_size(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace_window(cx).await;
+    let panel = add_test_panel(&workspace, DockPosition::Left, 100, cx);
+    let left_dock = workspace.read_with(cx, |workspace, _| workspace.left_dock().clone());
+    left_dock.update_in(cx, |dock, window, cx| {
+        dock.activate_panel(0, window, cx);
+        dock.set_open(true, window, cx);
+    });
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.resize_left_dock(px(460.), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        bounds_of("tool_window_left", cx).size.width,
+        px(460.),
+        "the chosen width is shown while the dock is open"
+    );
+    left_dock.update_in(cx, |dock, window, cx| {
+        dock.set_open(false, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        !left_dock.read_with(cx, |dock, _| dock.is_open()),
+        "the dock is closed before toggling"
+    );
+
+    // Toggling while closed (the header is still drawn during the fade-out)
+    // must start from the chosen size, not from nothing.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_dock_panel_flexible_size(
+            &workspace.left_dock().clone(),
+            &panel,
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let flex = left_dock
+        .read_with(cx, |dock, _| dock.stored_panel_size_state(&panel))
+        .and_then(|state| state.flex)
+        .expect("switching to flexible while closed stores a ratio");
+    assert!(
+        flex > 0.1,
+        "switching to flexible while closed keeps the chosen width: {flex:?}"
+    );
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_dock_panel_flexible_size(
+            &workspace.left_dock().clone(),
+            &panel,
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let size = left_dock
+        .read_with(cx, |dock, _| dock.stored_panel_size_state(&panel))
+        .and_then(|state| state.size)
+        .expect("switching back to fixed while closed stores a width");
+    assert!(
+        (size - px(460.)).abs() < px(1.),
+        "switching back to fixed while closed keeps the chosen width: {size:?}"
+    );
+
+    left_dock.update_in(cx, |dock, window, cx| {
+        dock.set_open(true, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        bounds_of("tool_window_left", cx).size.width,
+        px(460.),
+        "the chosen width comes back when the dock reopens"
     );
 }
 

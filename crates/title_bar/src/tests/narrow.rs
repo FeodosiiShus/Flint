@@ -67,3 +67,29 @@ async fn a_narrow_restricted_window_keeps_the_branch_readable_beside_the_warning
         );
     }
 }
+
+#[gpui::test]
+async fn project_tabs_start_at_the_drawn_sidebar_edge_in_a_narrow_window(cx: &mut TestAppContext) {
+    let (workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
+    workspace.update_in(cx, |workspace, window, cx| {
+        let panel = cx.new(|cx| {
+            workspace::dock::test::TestPanel::new(workspace::dock::DockPosition::Right, 0, cx)
+        });
+        workspace.add_panel(panel, window, cx);
+        workspace.toggle_dock(workspace::dock::DockPosition::Right, window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_resize(size(px(640.), px(800.)));
+    draw_title_bar(cx);
+
+    let sidebar = cx
+        .debug_bounds("tool_window_left")
+        .expect("the sidebar is drawn");
+    let tab = project_tab_bounds(cx, "PROJECT_TAB-flint");
+    assert_eq!(
+        tab.left(),
+        sidebar.size.width + PROJECT_TABS_START_GAP,
+        "in a narrow window the tabs start at the drawn edge of the sidebar, \\
+         not at its chosen width: the sidebar is drawn {sidebar:?}, the tab {tab:?}"
+    );
+}
