@@ -362,6 +362,10 @@ class AgentTaskTest(unittest.TestCase):
         result, _, _ = self.run_task(message=message, FAKE_LISTENING_STAGE="write")
         self.assertEqual(self.received, f"{message}\n", result.stderr)
 
+    def test_a_session_hears_that_its_time_ends(self):
+        result, _, _ = self.run_task(FAKE_LISTENING_STAGE="write", WRITE_LIMIT="300")
+        self.assertIn("This stage ends in 5 minutes.", self.received, result.stderr)
+
     def test_the_review_sees_new_files(self):
         result, _, _ = self.run_task()
         self.assertIn("\n+formatted\n", self.reviewed, result.stderr)

@@ -112,13 +112,18 @@ message() {
     jq --raw-input --slurp --compact-output '{type: "user", message: {role: "user", content: .}}'
 }
 
-# say <prompt> <file that fills when the session has answered> <stage>
+# say <prompt> <file that fills when the session has answered> <stage> <seconds>
 say() {
-    local file
+    local file end="$((SECONDS + $4 - ${LAST_CALL:-300}))" called=false
     message <<< "$1"
     until [ -s "$2" ]; do
         # A message is about the code, so the reviewer doesn't get it.
         if [ "$3" != "review" ]; then
+            # A session doesn't see the clock, and one wrote until its time was over without a build.
+            if [ "$called" = false ] && ((SECONDS >= end)); then
+                called=true
+                message <<< "This stage ends in $((${LAST_CALL:-300} / 60)) minutes. Finish what you are writing, run the tests of the change, fix what they show, and end."
+            fi
             for file in "${inbox}"/*; do
                 if [ ! -f "$file" ]; then continue; fi
                 echo "=== A message for the session: $(cat "$file")" >&2
@@ -160,7 +165,7 @@ ask() {
         fi
         status=0
         ended="$(mktemp)"
-        say "$prompt" "$ended" "$1" |
+        say "$prompt" "$ended" "$1" "$2" |
             { "${call[@]}" && code=0 || code=$?; echo "$code" >> "$ended"; exit "$code"; } |
             sed --unbuffered "/\"type\":\"result\"/w ${ended}" |
             jq --raw-output --unbuffered "$show" || status="${PIPESTATUS[1]}"
