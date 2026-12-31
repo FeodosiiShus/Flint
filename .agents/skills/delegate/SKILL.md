@@ -7,7 +7,7 @@ description: Only in a Claude Code cloud session, where CLAUDE_CODE_REMOTE is tr
 
 Only in a Claude Code cloud session (`CLAUDE_CODE_REMOTE` is `true`). Anywhere else, do the task yourself as `ship-change` says. A prompt that starts with `Stage:` is the worker: do the task.
 
-The workflow "Agent task" does the work: one session writes the tests and the code and runs only these tests. A fresh one reviews once, while Clippy and our own lints check the code, and the first one fixes what they found. Then the job opens the pull request, starts "Checks", and if they are red, fixes them by their log, twice at most. It starts with the fix as soon as a linter is red and doesn't wait for the tests. Your part is to hand out, to read the diff and to turn on auto-merge.
+The workflow "Agent task" does the work: one session writes the tests and the code and runs only these tests. A fresh one reviews once, while Clippy checks the code, and the first one fixes what they found. Then the job opens the pull request, starts "Checks", and if they are red, fixes them by their log, twice at most. It starts with the fix as soon as a linter is red and doesn't wait for the tests. Your part is to hand out, to read the diff and to turn on auto-merge.
 
 ## Spend little
 

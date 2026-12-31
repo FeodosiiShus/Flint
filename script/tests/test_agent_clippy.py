@@ -20,7 +20,7 @@ exit 101
 """
 
 
-class AgentLintTest(unittest.TestCase):
+class AgentClippyTest(unittest.TestCase):
     def test_it_says_each_error_of_the_current_code_once(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -54,7 +54,7 @@ class AgentLintTest(unittest.TestCase):
         def clippy():
             git("add", "--all")
             result = subprocess.run(
-                [str(SCRIPT_DIRECTORY / "agent-lint"), "clippy", str(build), str(work)],
+                [str(SCRIPT_DIRECTORY / "agent-clippy"), str(build), str(work)],
                 cwd=repository,
                 env=environment,
                 capture_output=True,

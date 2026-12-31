@@ -17,8 +17,8 @@ inputs:
   test-environment:
     description: Whether to prepare nightly cargo with workspace feature unification, GPUI leak detection, cargo-nextest and the graphics drivers.
     default: "false"
-  linter-builds:
-    description: Folder to put the builds of the jobs "Clippy" and "Dylint" into, next to the one of cache-key. For script/agent-lint.
+  clippy-build:
+    description: Folder to put the build of the job "Clippy" into, next to the one of cache-key. For script/agent-clippy.
     default: ""
 
 outputs:
@@ -94,7 +94,6 @@ runs:
         PREFIX="build-${CACHE_KEY}-${ARCHITECTURE_AND_TOOLCHAINS}"
         {
           echo "clippy=build-linux-check-${ARCHITECTURE_AND_TOOLCHAINS}"
-          echo "dylint=build-linux-dylint-${ARCHITECTURE_AND_TOOLCHAINS}"
           echo "prefix=${PREFIX}"
           echo "key=${PREFIX}${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           echo "paths<<END"
@@ -107,7 +106,7 @@ runs:
         } >> "$GITHUB_OUTPUT"
 
     - name: Restore the build for Clippy
-      if: runner.os == 'Linux' && inputs.linter-builds != ''
+      if: runner.os == 'Linux' && inputs.clippy-build != ''
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ${{ steps.names.outputs.paths }}
@@ -116,29 +115,10 @@ runs:
 
     # A cache is always restored to where it was saved.
     - name: Put it where Clippy works
-      if: runner.os == 'Linux' && inputs.linter-builds != ''
+      if: runner.os == 'Linux' && inputs.clippy-build != ''
       shell: bash
       env:
-        FOLDER: ${{ inputs.linter-builds }}/clippy
-      run: |
-        if [ -d target ]; then
-          mkdir -p "$FOLDER"
-          mv target "${FOLDER}/target"
-        fi
-
-    - name: Restore the build for our lints
-      if: runner.os == 'Linux' && inputs.linter-builds != ''
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-      with:
-        path: ${{ steps.names.outputs.paths }}
-        key: ${{ steps.names.outputs.dylint }}
-        restore-keys: ${{ steps.names.outputs.dylint }}
-
-    - name: Put it where our lints works
-      if: runner.os == 'Linux' && inputs.linter-builds != ''
-      shell: bash
-      env:
-        FOLDER: ${{ inputs.linter-builds }}/dylint
+        FOLDER: ${{ inputs.clippy-build }}
       run: |
         if [ -d target ]; then
           mkdir -p "$FOLDER"
