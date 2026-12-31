@@ -5,8 +5,8 @@
 mod dialogs;
 mod force;
 
-use self::dialogs::CompletionSender;
-pub(crate) use self::dialogs::{create_branch_from, rebase_remote_into_local};
+use self::dialogs::{CompletionSender, checkout_and_rebase_remote, checkout_remote};
+pub(crate) use self::dialogs::{checkout_revision_at, create_branch_from};
 
 use std::cell::RefCell;
 use std::pin::pin;
@@ -50,10 +50,11 @@ use crate::merge_tool::conflict_resolution::{
 };
 
 const HEAD_REFERENCE: &str = "HEAD";
+const SHORT_HASH_LENGTH: usize = 8;
 const BRANCH_SWITCH_TIMEOUT: Duration = Duration::from_secs(5);
 const NEW_BRANCH_TITLE: &str = "Create New Branch";
 const CREATE_LABEL: &str = "Create";
-const CHECKOUT_LABEL: &str = "Checkout";
+pub(super) const CHECKOUT_LABEL: &str = "Checkout";
 const EMPTY_REPOSITORY_MESSAGE: &str =
     "Cannot create new branch in empty repository. Make initial commit first";
 const CHECKOUT_AND_REBASE_FAILED: &str = "Checkout and Rebase failed";
@@ -80,15 +81,6 @@ pub fn checkout(context: BranchContext, target: RefTarget, window: &mut Window, 
     }
 }
 
-fn progress_title(run: &StepRun) -> String {
-    match &run.step {
-        CheckoutStep::SwitchBranch { name, .. } => checking_out_progress_title(name),
-        CheckoutStep::Detach { revision } => checking_out_progress_title(revision),
-        CheckoutStep::CreateBranch { name, .. } => creating_branch_progress_title(name),
-        CheckoutStep::RebaseOnto { branch, .. } => rebasing_progress_title(branch),
-    }
-}
-
 pub fn checkout_and_rebase_onto_current(
     context: BranchContext,
     target: RefTarget,
@@ -108,7 +100,7 @@ pub fn checkout_and_rebase_onto_current(
                 CHECKOUT_AND_REBASE_FAILED,
             );
             let saving = context.save_documents(cx);
-            let progress = context.start_progress(progress_title(&run), cx);
+            let progress = context.start_progress(run.progress_title(), cx);
             window
                 .spawn(cx, async move |cx| {
                     saving.await;
@@ -245,15 +237,15 @@ pub fn checkout_tag_or_revision(context: BranchContext, window: &mut Window, cx:
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CreateBranchRequest {
-    name: String,
-    start: String,
-    checkout: bool,
-    overwrite: bool,
-    peel_start: bool,
+    pub(crate) name: String,
+    pub(crate) start: String,
+    pub(crate) checkout: bool,
+    pub(crate) overwrite: bool,
+    pub(crate) peel_start: bool,
 }
 
 impl CreateBranchRequest {
-    fn from_dialog(request: NewBranchRequest, start: String, peel_start: bool) -> Self {
+    pub(super) fn from_dialog(request: NewBranchRequest, start: String, peel_start: bool) -> Self {
         Self {
             name: request.name,
             start,
@@ -263,8 +255,13 @@ impl CreateBranchRequest {
         }
     }
 
-    fn start_label(&self) -> &str {
-        display_ref_name(&self.start)
+    pub(crate) fn start_label(&self) -> &str {
+        let name = display_ref_name(&self.start);
+        let is_full_hash = name.len() >= 40 && name.bytes().all(|byte| byte.is_ascii_hexdigit());
+        match name.get(..SHORT_HASH_LENGTH) {
+            Some(short) if is_full_hash => short,
+            _ => name,
+        }
     }
 
     fn progress_title(&self) -> String {
@@ -352,7 +349,7 @@ enum StepOutcome {
 }
 
 #[derive(Clone)]
-struct StepRun {
+pub(super) struct StepRun {
     step: CheckoutStep,
     completion: Completion,
     failure_title: String,
@@ -362,6 +359,15 @@ struct StepRun {
 }
 
 impl StepRun {
+    fn progress_title(&self) -> String {
+        match &self.step {
+            CheckoutStep::SwitchBranch { name, .. } => checking_out_progress_title(name),
+            CheckoutStep::Detach { revision } => checking_out_progress_title(revision),
+            CheckoutStep::CreateBranch { name, .. } => creating_branch_progress_title(name),
+            CheckoutStep::RebaseOnto { branch, .. } => rebasing_progress_title(branch),
+        }
+    }
+
     fn switch_branch(name: &str) -> Self {
         Self {
             step: CheckoutStep::SwitchBranch {
@@ -379,14 +385,18 @@ impl StepRun {
     }
 
     fn detach(revision: &str) -> Self {
+        Self::detach_labelled(revision, revision)
+    }
+
+    fn detach_labelled(revision: &str, label: &str) -> Self {
         Self {
             step: CheckoutStep::Detach {
                 revision: revision.to_string(),
             },
             completion: Completion::CheckedOut {
-                label: revision.to_string(),
+                label: label.to_string(),
             },
-            failure_title: format!("Could not checkout {revision}"),
+            failure_title: format!("Could not checkout {label}"),
             operation: SmartOperation::Checkout,
             ref_name: revision.to_string(),
             result_completion: None,
@@ -451,7 +461,9 @@ impl StepRun {
                 checkout: true,
                 ..
             } => Some(name),
-            CheckoutStep::CreateBranch { .. } | CheckoutStep::RebaseOnto { .. } => None,
+            // A rebase onto another branch checks that branch out.
+            CheckoutStep::RebaseOnto { branch, .. } => Some(branch),
+            CheckoutStep::CreateBranch { .. } => None,
         }
     }
 
@@ -491,6 +503,23 @@ impl StepRun {
 
     fn with_completion(mut self, completion: Option<CompletionSender>) -> Self {
         self.result_completion = completion.map(|sender| Rc::new(RefCell::new(Some(sender))));
+        self
+    }
+
+    /// Answers the dialog that started the step, if one waits for it.
+    fn report_result(&self, outcome: Option<&StepOutcome>) {
+        match outcome {
+            Some(StepOutcome::RebaseStopped | StepOutcome::RebaseHalted { .. }) => {
+                self.complete_err(format!("The rebase of {} stopped", self.ref_name));
+            }
+            // The step before a rebase leaves the answer to the rebase.
+            Some(StepOutcome::Completed) if self.completion == Completion::Silent => {}
+            Some(StepOutcome::Completed) | None => self.complete_ok(),
+        }
+    }
+
+    fn sharing_completion(mut self, earlier: &StepRun) -> Self {
+        self.result_completion = earlier.result_completion.clone();
         self
     }
 
@@ -566,9 +595,9 @@ impl LocalCommitsPrompt {
     }
 }
 
-fn spawn_step(context: BranchContext, run: StepRun, window: &mut Window, cx: &mut App) {
+pub(super) fn spawn_step(context: BranchContext, run: StepRun, window: &mut Window, cx: &mut App) {
     let saving = context.save_documents(cx);
-    let progress = context.start_progress(progress_title(&run), cx);
+    let progress = context.start_progress(run.progress_title(), cx);
     window
         .spawn(cx, async move |cx| {
             saving.await;
@@ -589,101 +618,6 @@ async fn rebase_may_start(
             integrate::notify_failure(context, CHECKOUT_AND_REBASE_FAILED, &error, cx);
             false
         }
-    }
-}
-
-fn checkout_remote(context: BranchContext, target: RefTarget, window: &mut Window, cx: &mut App) {
-    let remote = target.name.to_string();
-    let remotes = remote_names(&context.repository.read(cx).branch_list);
-    let local_name = target.name_without_remote(&remotes).to_string();
-    let existing = local_branch(&context, &local_name, cx);
-    let collides = existing
-        .as_ref()
-        .is_some_and(|branch| tracks_different_remote(upstream_ref_name(branch), &remote));
-    if collides {
-        let options = NewBranchDialogOptions {
-            title: format!("Checkout {remote}").into(),
-            confirm_label: CHECKOUT_LABEL.into(),
-            initial_name: local_name,
-            show_checkout_option: false,
-        };
-        let submit_context = context.clone();
-        new_branch_dialog::open(
-            &context,
-            options,
-            move |request, window, cx, completion| {
-                let request = CreateBranchRequest::from_dialog(request, remote.clone(), false);
-                create_branch_from(
-                    submit_context.clone(),
-                    request,
-                    window,
-                    cx,
-                    Some(completion),
-                );
-            },
-            window,
-            cx,
-        );
-    } else {
-        let request = CreateBranchRequest {
-            name: local_name,
-            start: remote,
-            checkout: true,
-            overwrite: existing.is_some(),
-            peel_start: false,
-        };
-        create_branch_from(context, request, window, cx, None);
-    }
-}
-
-fn checkout_and_rebase_remote(
-    context: BranchContext,
-    target: RefTarget,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let remote = target.name.to_string();
-    let remotes = remote_names(&context.repository.read(cx).branch_list);
-    let local_name = target.name_without_remote(&remotes).to_string();
-    let existing = local_branch(&context, &local_name, cx);
-    let collides = existing
-        .as_ref()
-        .is_some_and(|branch| tracks_different_remote(upstream_ref_name(branch), &remote));
-    if collides {
-        let options = NewBranchDialogOptions {
-            title: format!("Checkout {remote}").into(),
-            confirm_label: CHECKOUT_LABEL.into(),
-            initial_name: local_name,
-            show_checkout_option: false,
-        };
-        let submit_context = context.clone();
-        new_branch_dialog::open(
-            &context,
-            options,
-            move |request, window, cx, completion| {
-                rebase_remote_into_local(
-                    submit_context.clone(),
-                    remote.clone(),
-                    request.name,
-                    request.overwrite,
-                    window,
-                    cx,
-                    Some(completion),
-                );
-            },
-            window,
-            cx,
-        );
-    } else {
-        rebase_remote_into_local(
-            context,
-            remote,
-            local_name,
-            existing.is_some(),
-            window,
-            cx,
-            None,
-        );
     }
 }
 
@@ -731,33 +665,76 @@ async fn ask_local_commits(
 }
 
 async fn run_step_async(context: BranchContext, run: StepRun, cx: &mut AsyncWindowContext) -> bool {
-    let checked_out = run.checked_out_reference().map(str::to_string);
-    let pending_switch = match checked_out {
+    let head_before = cx
+        .update(|_, cx| current_head_name(&context.repository.read(cx)))
+        .log_err()
+        .flatten();
+    // A step that keeps the branch leaves no other branch's files to save or restore.
+    let checked_out = run
+        .checked_out_reference()
+        .filter(|reference| head_before.as_deref() != Some(*reference))
+        .map(str::to_string);
+    let pending_switch = match &checked_out {
         Some(_) => cx
             .update(|_, cx| branch_workspace::branch_will_change(&context, cx))
             .log_err()
             .flatten(),
         None => None,
     };
-    let head_before = match checked_out {
-        Some(_) => cx
-            .update(|_, cx| current_head_name(&context.repository.read(cx)))
-            .log_err()
-            .flatten(),
-        None => None,
-    };
-    let completed = run_step(context.clone(), run.clone(), cx).await;
-    run.complete_ok();
-    if completed && let Some(reference) = checked_out {
-        if let Some(head_before) = head_before {
-            cx.update(|_, cx| remember_previous_branch(&context, head_before, cx))
-                .log_err();
-        }
+    let outcome = run_step(context.clone(), run.clone(), cx).await;
+    run.report_result(outcome.as_ref());
+    // A stopped rebase has checked its branch out already.
+    let moved = outcome.is_some();
+    if moved
+        && run.checked_out_reference().is_some()
+        && let Some(head_before) = head_before.as_deref()
+    {
+        cx.update(|_, cx| remember_previous_branch(&context, head_before.to_string(), cx))
+            .log_err();
+    }
+    if moved && let Some(reference) = checked_out {
         branch_workspace::branch_has_changed(&context, pending_switch, &reference, cx)
             .await
             .log_err();
+        // A detached checkout of the commit that was checked out already changes no head.
+        if matches!(run.step, CheckoutStep::Detach { .. }) {
+            forget_switch_if_head_stayed(&context, head_before, cx).await;
+        }
+    } else if pending_switch.is_some() {
+        forget_switch(&context, cx);
     }
-    completed
+    outcome == Some(StepOutcome::Completed)
+}
+
+fn forget_switch(context: &BranchContext, cx: &mut AsyncWindowContext) {
+    cx.update(|_, cx| branch_workspace::clear_pending_switch(&context.repository_path(cx), cx))
+        .log_err();
+}
+
+/// The head is only known once the queued scans have run.
+async fn forget_switch_if_head_stayed(
+    context: &BranchContext,
+    head_before: Option<String>,
+    cx: &mut AsyncWindowContext,
+) {
+    let scanned = cx
+        .update(|_, cx| {
+            context
+                .repository
+                .update(cx, |repository, _| repository.barrier())
+        })
+        .log_err();
+    let scanned = match scanned {
+        Some(scanned) => scanned.await.log_err().is_some(),
+        None => false,
+    };
+    let head_after = cx
+        .update(|_, cx| current_head_name(&context.repository.read(cx)))
+        .log_err()
+        .flatten();
+    if !scanned || head_after == head_before {
+        forget_switch(context, cx);
+    }
 }
 
 /// HEAD before a checkout, as IntelliJ's `GitBranchOperation` records it: the branch, or the
@@ -783,14 +760,17 @@ fn remember_previous_branch(context: &BranchContext, head_before: String, cx: &m
     crate::branches_popup::state::record_previous_branch(key, head_before, cx).detach();
 }
 
-async fn run_step(context: BranchContext, run: StepRun, cx: &mut AsyncWindowContext) -> bool {
+/// How far a step got: `None` if it failed, so HEAD is where it was.
+async fn run_step(
+    context: BranchContext,
+    run: StepRun,
+    cx: &mut AsyncWindowContext,
+) -> Option<StepOutcome> {
     if stashes_local_changes_first(&run.step) {
         return stash_and_retry(&context, &run, cx).await;
     }
     match execute_step(&context.repository, &run.step, cx).await {
-        Ok(outcome) => {
-            announce(&context, &run, outcome, None, None, cx).await == StepOutcome::Completed
-        }
+        Ok(outcome) => Some(announce(&context, &run, outcome, None, None, cx).await),
         Err(error) => recover(context, run, error, cx).await,
     }
 }
@@ -971,7 +951,7 @@ async fn recover(
     run: StepRun,
     error: anyhow::Error,
     cx: &mut AsyncWindowContext,
-) -> bool {
+) -> Option<StepOutcome> {
     let overwritten_files = match git_failure(&error).map(|failure| &failure.kind) {
         Some(GitFailureKind::LocalChangesWouldBeOverwritten { files }) => files.clone(),
         Some(GitFailureKind::BranchCheckedOutInWorktree { path })
@@ -993,7 +973,7 @@ async fn recover(
         }
         _ => {
             report_failure(&context, &run, &error, cx);
-            return false;
+            return None;
         }
     };
     force::ask(context, run, overwritten_files, cx).await
@@ -1025,7 +1005,7 @@ async fn resolve_worktree_conflict(
     run: StepRun,
     path: String,
     cx: &mut AsyncWindowContext,
-) -> bool {
+) -> Option<StepOutcome> {
     let presentable_path = std::path::Path::new(&path)
         .compact()
         .to_string_lossy()
@@ -1050,9 +1030,9 @@ async fn resolve_worktree_conflict(
                 context.open_worktree(std::path::PathBuf::from(path), window, cx)
             })
             .log_err();
-            false
+            None
         }
-        WorktreeConflictAnswer::Cancel => false,
+        WorktreeConflictAnswer::Cancel => None,
     }
 }
 
@@ -1060,17 +1040,17 @@ async fn stash_and_retry(
     context: &BranchContext,
     run: &StepRun,
     cx: &mut AsyncWindowContext,
-) -> bool {
+) -> Option<StepOutcome> {
     let message = run.operation.stash_message();
     let Ok(stashing) = cx.update(|_, cx| stash_local_changes(context, message, cx)) else {
-        return false;
+        return None;
     };
     let stash = match stashing.await {
         Ok(stash) => stash,
         Err(error) => {
             run.complete_err(failure_message(&error));
             integrate::notify_failure(context, stash_failure_title(run.operation), &error, cx);
-            return false;
+            return None;
         }
     };
     let initial_branch = cx
@@ -1093,7 +1073,7 @@ async fn stash_and_retry(
         }
     };
     if outcome == Some(StepOutcome::RebaseStopped) {
-        return false;
+        return outcome;
     }
     let completed = outcome == Some(StepOutcome::Completed);
     let labels = RestoreLabels::new(run.operation.verb(), run.ref_name.clone());
@@ -1101,7 +1081,7 @@ async fn stash_and_retry(
     if completed {
         notify_completion(context, run, cx);
     }
-    completed
+    outcome
 }
 
 fn stash_failure_title(operation: SmartOperation) -> String {
@@ -1247,14 +1227,14 @@ fn local_branch(context: &BranchContext, name: &str, cx: &App) -> Option<Branch>
     context.find_branch(&RefTarget::local(name.to_string()), cx)
 }
 
-fn upstream_ref_name(branch: &Branch) -> Option<&str> {
+pub(super) fn upstream_ref_name(branch: &Branch) -> Option<&str> {
     branch
         .upstream
         .as_ref()
         .and_then(|upstream| upstream.stripped_ref_name())
 }
 
-fn tracks_different_remote(upstream: Option<&str>, remote: &str) -> bool {
+pub(super) fn tracks_different_remote(upstream: Option<&str>, remote: &str) -> bool {
     upstream.is_some_and(|upstream| upstream != remote)
 }
 

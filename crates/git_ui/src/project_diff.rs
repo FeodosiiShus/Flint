@@ -254,7 +254,7 @@ impl ProjectDiff {
         cx: &mut Context<Self>,
     ) -> Self {
         let diff_event_subscription = cx.subscribe(&diff, |_, _, event: &EditorEvent, cx| {
-            if event == &(EditorEvent::SelectionsChanged { local: true }) {
+            if DiffMultibuffer::forwards_editor_event(event) {
                 cx.emit(event.clone())
             }
         });
@@ -870,7 +870,7 @@ impl Render for ProjectDiffToolbar {
 
 #[cfg(test)]
 mod tests {
-    mod uncommitted_scroll_after_merge;
+    mod uncommitted_changes;
     use buffer_diff::DiffHunkSecondaryStatus;
     use db::indoc;
     use editor::test::editor_test_context::{EditorTestContext, assert_state_with_diff};

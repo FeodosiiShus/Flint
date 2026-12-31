@@ -248,6 +248,11 @@ impl FindBar {
         this
     }
 
+    #[cfg(test)]
+    pub(super) fn query_text(&self, cx: &App) -> String {
+        self.query.read(cx).text(cx)
+    }
+
     pub(super) fn focus_and_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self.query.read(cx).editor().clone();
         let focus = self.query.read(cx).focus_handle(cx);
@@ -298,7 +303,12 @@ impl FindBar {
             return;
         };
         self.timeline.update(cx, |timeline, cx| {
-            timeline.reveal_text(text_match.row, text_match.range.start, cx)
+            timeline.reveal_text(
+                text_match.row,
+                &text_match.markdown,
+                text_match.range.start,
+                cx,
+            )
         });
     }
 
@@ -332,7 +342,13 @@ impl FindBar {
         } else {
             self.active
                 .and_then(|active| self.matches.get(active))
-                .map(|text_match| (text_match.row, text_match.range.start))
+                .map(|text_match| {
+                    (
+                        text_match.row,
+                        text_match.markdown.clone(),
+                        text_match.range.start,
+                    )
+                })
         };
         let texts = self.timeline.read(cx).searchable_texts(cx);
         let mut matches = Vec::new();
@@ -341,10 +357,14 @@ impl FindBar {
             matches.extend(matches_in(&markdown, row, &regex, cx));
         }
         self.matches = matches;
-        self.active = if let Some((row, start)) = previous_active {
+        self.active = if let Some((row, markdown, start)) = previous_active {
             self.matches
                 .iter()
-                .position(|text_match| text_match.row == row && text_match.range.start == start)
+                .position(|text_match| {
+                    text_match.row == row
+                        && text_match.markdown == markdown
+                        && text_match.range.start == start
+                })
                 .or_else(|| self.first_in_sight(cx))
         } else {
             self.first_in_sight(cx)

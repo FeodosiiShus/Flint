@@ -2,6 +2,7 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 2524 lines")
 )]
+mod branch_workspace;
 mod closing_conflicts;
 mod rebase_update;
 mod smart_checkout_conflicts;
@@ -319,26 +320,6 @@ async fn repository_named(fixture: &mut GitFixture, root: PathBuf) -> Entity<Rep
         })
         .await;
     found.expect("the repository is loaded")
-}
-
-#[gpui::test]
-async fn checking_out_a_local_branch_switches_head_to_it(cx: &mut TestAppContext) {
-    let Sandbox { directory, root } = sandbox(cx).await;
-    git(&root, &["switch", "-q", "-c", "topic"]).await;
-    commit_file(&root, "topic.txt", "topic").await;
-    git(&root, &["switch", "-q", "main"]).await;
-    let mut fixture = GitFixture::open(cx, directory).await;
-
-    menu(
-        &mut fixture,
-        MenuAction::Checkout,
-        RefTarget::local("topic"),
-    );
-    reported(&mut fixture, "Checked out topic").await;
-
-    assert_eq!(current(&root).await, "topic");
-    assert!(root.join("topic.txt").exists());
-    assert_eq!(stashes(&root).await, "");
 }
 
 #[gpui::test]

@@ -244,7 +244,7 @@ A click on a web or mail link from the agent asks what to do: **Open in Browser*
 
 Text in your messages, commands and output can be selected and copied with the menu like an answer. Long messages start folded under Show more, and pictures you sent stay above their message.
 
-`⌘F` finds text where the keyboard is: in the conversation, or in the changes panel where it searches the changes you see. `Enter` or `⌘G` goes to the next match, `⇧Enter` or `⇧⌘G` to the previous one, and `Esc` closes the bar. Elsewhere `⌘F` still searches the sessions. What you type or paste after a click on the conversation goes to the message field.
+`⌘F` finds text where the keyboard is: in the conversation, or in the changes panel where it searches the changes you see. In the conversation it also finds the command, the output and the thought of a step you have opened; folded steps are left out, and folding one while the search is open takes its matches away. `Enter` or `⌘G` goes to the next match, `⇧Enter` or `⇧⌘G` to the previous one, and `Esc` closes the bar. Elsewhere `⌘F` still searches the sessions. What you type or paste after a click on the conversation goes to the message field.
 
 ### Diagrams
 

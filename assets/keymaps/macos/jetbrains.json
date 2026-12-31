@@ -12,13 +12,10 @@
       "ctrl->": ["zed::IncreaseBufferFontSize", { "persist": true }],
       "ctrl-<": ["zed::DecreaseBufferFontSize", { "persist": true }],
       "ctrl-shift-j": "editor::JoinLines",
-      "cmd-d": "editor::DuplicateSelection",
       "cmd-backspace": "editor::DeleteLine",
       "cmd-pagedown": "editor::MovePageDown",
       "cmd-pageup": "editor::MovePageUp",
       "ctrl-alt-shift-b": "editor::SelectToPreviousWordStart",
-      "cmd-alt-enter": "editor::NewlineAbove",
-      "shift-enter": "editor::NewlineBelow",
       "cmd--": "editor::Fold",
       "cmd-+": "editor::UnfoldLines",
       "alt-shift-g": "editor::SplitSelectionIntoLines",
@@ -75,6 +72,14 @@
     },
   },
   {
+    "context": "Editor && mode != single_line",
+    "bindings": {
+      "cmd-d": "editor::DuplicateSelection",
+      "cmd-alt-enter": "editor::NewlineAbove",
+      "shift-enter": "editor::NewlineBelow",
+    },
+  },
+  {
     "context": "Editor && mode == auto_height",
     "bindings": {
       "shift-enter": "editor::Newline",
@@ -91,6 +96,14 @@
     "context": "BufferSearchBar",
     "bindings": {
       "shift-enter": "search::SelectPreviousMatch",
+    },
+  },
+  {
+    "context": "BufferSearchBar && !in_replace > Editor && mode == auto_height",
+    "bindings": {
+      "shift-enter": "search::SelectPreviousMatch",
+      "cmd-alt-enter": null,
+      "cmd-d": null,
     },
   },
   {

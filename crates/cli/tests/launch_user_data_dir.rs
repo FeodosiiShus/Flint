@@ -13,7 +13,10 @@
 
 use std::{
     fs, io,
-    os::unix::fs::PermissionsExt as _,
+    os::unix::{
+        fs::PermissionsExt as _,
+        net::{UnixDatagram, UnixListener},
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
@@ -178,6 +181,186 @@ fn bundled_app_forwards_user_data_dir_with_spaces() {
         Some(expected),
         "launched arguments: {lines:?}"
     );
+}
+
+/// A Flint already running with this data folder opens the project itself:
+/// the call hands it the project through the socket of that folder and no
+/// second copy is started. This is #603 for the bundled app.
+#[test]
+fn bundled_app_with_a_data_dir_opens_in_the_running_flint() {
+    let directory = tempfile::tempdir().unwrap();
+    let (cli, recorded) = write_bundle(directory.path());
+    let data_dir = directory.path().join("flint-test");
+    fs::create_dir(&data_dir).unwrap();
+    let project = directory.path().join("project");
+    fs::create_dir(&project).unwrap();
+
+    // The Flint that is already running with this data folder.
+    let socket = data_dir.join(format!(
+        "zed-{}.sock",
+        *release_channel::RELEASE_CHANNEL_NAME
+    ));
+    let listener = UnixDatagram::bind(&socket).unwrap();
+    listener
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+
+    let mut process = CliProcess {
+        child: Command::new(&cli)
+            .arg("--user-data-dir")
+            .arg(&data_dir)
+            .arg(&project)
+            .env("ZED_ALLOW_ROOT", "true")
+            .env_remove("ZED_ASKPASS_SOCKET")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+        stopped: false,
+    };
+
+    // The url the running Flint receives from this call, whenever it arrives.
+    // Answering it is what proves to `cli` that the call was received, so
+    // the running Flint answers before doing anything else with it.
+    let mut delivered = Vec::new();
+    let mut buf = [0u8; 4096];
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while delivered.is_empty() {
+        match listener.recv_from(&mut buf) {
+            Ok((len, sender)) => {
+                delivered.extend_from_slice(&buf[..len]);
+                let Some(sender_path) = sender.as_pathname() else {
+                    panic!("the cli call did not arrive from a socket");
+                };
+                listener
+                    .send_to(b"ok", sender_path)
+                    .expect("the cli call can be answered");
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                assert!(
+                    !recorded.exists(),
+                    "a second Flint was started although one runs with this data folder"
+                );
+                assert!(
+                    Instant::now() < deadline,
+                    "the project was never handed to the running Flint"
+                );
+                assert!(
+                    process.child.try_wait().unwrap().is_none(),
+                    "cli ended before the running Flint could open the project"
+                );
+            }
+            Err(error) => panic!("receiving on the running Flint's socket: {error}"),
+        }
+    }
+    let url = String::from_utf8(delivered).unwrap();
+    let server_name = url
+        .strip_prefix("zed-cli://")
+        .expect("the running Flint was handed something else: {url}");
+    // Connect back like the running Flint does, and have it open the project.
+    let handshake =
+        cli::ipc::IpcSender::<cli::IpcHandshake>::connect(server_name.to_string()).unwrap();
+    let (request_tx, request_rx) = cli::ipc::channel::<cli::CliRequest>().unwrap();
+    let (response_tx, response_rx) = cli::ipc::channel::<cli::CliResponse>().unwrap();
+    handshake
+        .send(cli::IpcHandshake {
+            requests: request_tx,
+            responses: response_rx,
+        })
+        .unwrap();
+    let request = request_rx.recv().unwrap();
+    let cli::CliRequest::Open { paths, .. } = request else {
+        panic!("the running Flint got something other than an open request");
+    };
+    assert_eq!(paths.len(), 1, "one project was handed over: {paths:?}");
+    assert!(
+        Path::new(&paths[0]).ends_with("project"),
+        "the running Flint was asked to open something else: {paths:?}"
+    );
+    response_tx
+        .send(cli::CliResponse::Exit { status: 0 })
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(status) = process.child.try_wait().unwrap() {
+            process.stopped = true;
+            assert_eq!(
+                status.code(),
+                Some(0),
+                "cli did not report the opening: {status}"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "cli did not finish after the running Flint opened the project"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        !recorded.exists(),
+        "a second Flint was started beside the running one"
+    );
+}
+
+/// A Flint running with another data folder does not receive the call: the
+/// bundled app is started with this data folder forwarded to it.
+#[test]
+fn bundled_app_with_a_data_dir_starts_when_another_flint_runs() {
+    let directory = tempfile::tempdir().unwrap();
+    let (cli, recorded) = write_bundle(directory.path());
+    let other_data_dir = directory.path().join("other-data");
+    fs::create_dir(&other_data_dir).unwrap();
+    let data_dir = directory.path().join("flint-test");
+    fs::create_dir(&data_dir).unwrap();
+    let project = directory.path().join("project");
+    fs::create_dir(&project).unwrap();
+
+    // A Flint runs, but with another data folder: nothing listens on ours.
+    let _other = UnixListener::bind(other_data_dir.join(format!(
+        "zed-{}.sock",
+        *release_channel::RELEASE_CHANNEL_NAME
+    )))
+    .unwrap();
+
+    let mut process = CliProcess {
+        child: Command::new(&cli)
+            .arg("--user-data-dir")
+            .arg(&data_dir)
+            .arg(&project)
+            .env("ZED_ALLOW_ROOT", "true")
+            .env_remove("ZED_ASKPASS_SOCKET")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+        stopped: false,
+    };
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !recorded.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "no Flint was started for this data folder"
+        );
+        assert!(
+            process.child.try_wait().unwrap().is_none(),
+            "cli ended without starting a Flint for this data folder"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    let lines = fs::read_to_string(&recorded)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        user_data_dir_argument(&lines),
+        Some(data_dir.to_str().unwrap()),
+        "launched arguments: {lines:?}"
+    );
+    process.stop().unwrap();
 }
 
 #[test]
