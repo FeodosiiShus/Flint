@@ -35,7 +35,7 @@ To get the id of the run, add `-F return_run_details=true -H 'X-GitHub-Api-Versi
 
 ## Watch and step in
 
-Run this in the background. It prints what every job of the run does, about 15 seconds later, and ends with the run:
+Run this in the background. It prints what every job of the run does, about 15 seconds later, and ends with the run; if a session says nothing for 3 minutes while its job still runs, it prints `=== <label>-<round>: silent for 3 minutes` once for that silence:
 
 ```sh
 script/agent-watch <run id> > <log file>
