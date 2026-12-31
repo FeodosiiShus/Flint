@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Temporary: prints the arguments for the measurement.
+for r in all pedantic cognitive_complexity excessive_nesting too_many_lines too_many_arguments type_complexity multiple_inherent_impl \
+ struct_excessive_bools fn_params_excessive_bools option_option partial_pub_fields map_err_ignore result_large_err let_underscore_must_use let_underscore_future \
+ wildcard_enum_match_arm shadow_unrelated large_futures rc_buffer rc_mutex await_holding_lock await_holding_refcell_ref \
+ unwrap_used get_unwrap string_slice indexing_slicing panic todo unimplemented unchecked_time_subtraction expect_used unreachable \
+ allow_attributes allow_attributes_without_reason clone_on_ref_ptr undocumented_unsafe_blocks multiple_unsafe_ops_per_block unused_result_ok \
+ assertions_on_result_states deref_by_slicing empty_drop empty_enum_variants_with_brackets empty_structs_with_brackets fn_to_numeric_cast_any \
+ if_then_some_else_none redundant_type_annotations renamed_function_params unnecessary_safety_comment unnecessary_safety_doc unneeded_field_pattern \
+ print_stdout print_stderr mem_forget exit rest_pat_in_fully_bound_structs str_to_string mod_module_files redundant_clone; do printf -- '--force-warn=clippy::%s\n' "$r"; done
+printf -- '--force-warn=%s\n' unsafe_op_in_unsafe_fn unused_qualifications elided_lifetimes_in_paths unreachable_pub trivial_casts trivial_numeric_casts missing_debug_implementations unused_lifetimes redundant_imports

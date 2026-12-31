@@ -4,8 +4,14 @@ avoid-breaking-exported-api = false
 allow-unwrap-in-tests = true
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
-excessive-nesting-threshold = 10
-too-many-lines-threshold = 150
+excessive-nesting-threshold = 4
+cognitive-complexity-threshold = 8
+too-many-arguments-threshold = 3
+max-struct-bools = 1
+max-fn-params-bools = 1
+type-complexity-threshold = 100
+inherent-impl-lint-scope = "crate"
+too-many-lines-threshold = 40
 disallowed-methods = [
     { path = "std::process::Command::spawn", reason = "Spawning `std::process::Command` can block the current thread for an unknown duration", replacement = "smol::process::Command::spawn" },
     { path = "std::process::Command::output", reason = "Spawning `std::process::Command` can block the current thread for an unknown duration", replacement = "smol::process::Command::output" },

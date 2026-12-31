@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Temporary: one short line for each finding.
+jq -R -c 'fromjson? | select(.reason=="compiler-message") | . as $m | .message | select(.code!=null or .level=="error")
+ | {c:(.code.code // "none"), l:.level, p:($m.package_id|split("#")[0]|split("/")|last), k:$m.target.kind[0],
+    s:[.spans[]|select(.is_primary)|[.file_name,.line_start,.line_end,.column_start]], m:.message}'

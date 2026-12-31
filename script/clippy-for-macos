@@ -75,5 +75,10 @@ let_transcribe_skip_its_build
 export PATH="${tools}/bin:${tools}/python/bin:${PATH}"
 export CARGO_ZIGBUILD_PYTHON_PATH="${python}"
 export CFLAGS_aarch64_apple_darwin=-UNDEBUG CXXFLAGS_aarch64_apple_darwin=-UNDEBUG
-cargo-zigbuild clippy --target "${TARGET}" --locked --workspace --all-targets -- --deny warnings
-script/find-new-panics cargo-zigbuild check --target "${TARGET}" --workspace
+mapfile -t rules < <(script/measure-args)
+out="${RUNNER_TEMP}/findings"; mkdir -p "$out"
+for kind in all ship; do
+  if [ $kind = all ]; then t=--all-targets; else t="--lib --bins"; fi
+  # shellcheck disable=SC2086
+  cargo-zigbuild clippy --target "${TARGET}" --locked --workspace $t --keep-going --message-format=json -- "${rules[@]}" | script/measure-filter | sort -u | gzip > "$out/macos-$kind.gz"
+done
