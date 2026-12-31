@@ -383,9 +383,9 @@ impl ChangesView {
         let old_key =
             existing.and_then(|index| self.files.get(index).map(|entry| entry.key.clone()));
         let old_buffer_id = existing.and_then(|index| {
-            self.files[index]
-                .content
-                .as_ref()
+            self.files
+                .get(index)
+                .and_then(|entry| entry.content.as_ref())
                 .map(|content| content_buffer_id(content, cx))
         });
         let was_folded = old_buffer_id.is_some_and(|id| is_folded(&editor, id, cx));
@@ -432,16 +432,33 @@ impl ChangesView {
             kind: desired.kind,
             content: Some(EntryContent::Note(NoteContent {
                 text: note_text.to_string(),
-                buffer: note_buffer,
-                diff: note_diff,
+                buffer: note_buffer.clone(),
+                diff: note_diff.clone(),
             })),
             renamed_from: desired.renamed_from.clone(),
         };
+        let mut replaced = false;
         if let Some(index) = existing {
             self.forget_blocks_for_path(&desired.path, cx);
-            self.files[index] = entry;
-        } else {
-            self.files.push(entry);
+            if let Some(slot) = self.files.get_mut(index) {
+                *slot = entry;
+                replaced = true;
+            }
+        }
+        if !replaced {
+            self.files.push(FileEntry {
+                path: desired.path.clone(),
+                relative: desired.relative.clone(),
+                key: desired.key.clone(),
+                diff: desired.diff.clone(),
+                kind: desired.kind,
+                content: Some(EntryContent::Note(NoteContent {
+                    text: note_text.to_string(),
+                    buffer: note_buffer,
+                    diff: note_diff,
+                })),
+                renamed_from: desired.renamed_from.clone(),
+            });
         }
         self.files.sort_by(|left, right| left.key.cmp(&right.key));
     }
@@ -560,23 +577,34 @@ impl ChangesView {
             .files
             .iter()
             .position(|entry| entry.path == desired.path);
-        let existing_note = index.and_then(|index| match self.files[index].content.as_ref() {
-            Some(EntryContent::Note(note)) => Some(note.buffer.read(cx).remote_id()),
-            Some(EntryContent::Text(_)) | None => None,
+        let existing_note = index.and_then(|index| {
+            self.files
+                .get(index)
+                .and_then(|entry| match entry.content.as_ref() {
+                    Some(EntryContent::Note(note)) => Some(note.buffer.read(cx).remote_id()),
+                    Some(EntryContent::Text(_)) | None => None,
+                })
         });
-        let rename_changed =
-            index.is_some_and(|index| self.files[index].renamed_from != desired.renamed_from);
+        let rename_changed = index.is_some_and(|index| {
+            self.files
+                .get(index)
+                .is_some_and(|entry| entry.renamed_from != desired.renamed_from)
+        });
         let shown = if rename_changed {
             None
         } else {
-            index.and_then(|index| match self.files[index].content.as_ref() {
-                Some(EntryContent::Text(text)) => Some(text.clone()),
-                Some(EntryContent::Note(_)) | None => None,
+            index.and_then(|index| {
+                self.files
+                    .get(index)
+                    .and_then(|entry| match entry.content.as_ref() {
+                        Some(EntryContent::Text(text)) => Some(text.clone()),
+                        Some(EntryContent::Note(_)) | None => None,
+                    })
             })
         };
         let remove_old_excerpt = index
             .filter(|_| shown.is_none())
-            .map(|index| self.files[index].key.clone());
+            .and_then(|index| self.files.get(index).map(|entry| entry.key.clone()));
         Step::Text(TextUpdate {
             desired,
             shown,
@@ -629,18 +657,23 @@ impl ChangesView {
             .rev()
             .find(|wanted| wanted.path == update.desired.path)
             .map_or(update.desired.kind, |wanted| wanted.kind);
-        if let Some(index) = self
+        let existing_index = self
             .files
             .iter()
-            .position(|entry| entry.path == update.desired.path)
+            .position(|entry| entry.path == update.desired.path);
+        let mut updated = false;
+        if let Some(index) = existing_index
+            && let Some(entry) = self.files.get_mut(index)
         {
-            self.files[index].relative = update.desired.relative.clone();
-            self.files[index].key = update.desired.key.clone();
-            self.files[index].diff = update.desired.diff.clone();
-            self.files[index].kind = kind;
-            self.files[index].renamed_from = update.desired.renamed_from.clone();
-            self.files[index].content = Some(EntryContent::Text(text_diff));
-        } else {
+            entry.relative = update.desired.relative.clone();
+            entry.key = update.desired.key.clone();
+            entry.diff = update.desired.diff.clone();
+            entry.kind = kind;
+            entry.renamed_from = update.desired.renamed_from.clone();
+            entry.content = Some(EntryContent::Text(text_diff.clone()));
+            updated = true;
+        }
+        if !updated {
             self.files.push(FileEntry {
                 path: update.desired.path.clone(),
                 relative: update.desired.relative.clone(),
