@@ -767,20 +767,9 @@ pub(super) fn checkout_revision(
 ) {
     let revision = commit.to_string();
     let label = short_hash(&revision);
-    let receiver = context
-        .repository
-        .update(cx, |repository, _| repository.checkout_detached(revision));
-    window
-        .spawn(cx, async move |cx| {
-            let notice = match receiver.await {
-                Ok(Ok(())) => BranchNotice::info(format!("Checked out {label}")),
-                Ok(Err(error)) => BranchNotice::error(error_output(&error))
-                    .title(format!("Could not checkout {label}")),
-                Err(_) => return,
-            };
-            notify(&context, notice, cx);
-        })
-        .detach();
+    crate::branch_operations::checkout::checkout_revision_at(
+        context, &revision, &label, window, cx,
+    );
 }
 
 pub(crate) fn new_branch_from_commit(

@@ -5,8 +5,8 @@
 mod dialogs;
 mod force;
 
-use self::dialogs::CompletionSender;
-pub(crate) use self::dialogs::{create_branch_from, rebase_remote_into_local};
+use self::dialogs::{CompletionSender, checkout_and_rebase_remote, checkout_remote};
+pub(crate) use self::dialogs::{checkout_revision_at, create_branch_from};
 
 use std::cell::RefCell;
 use std::pin::pin;
@@ -53,7 +53,7 @@ const HEAD_REFERENCE: &str = "HEAD";
 const BRANCH_SWITCH_TIMEOUT: Duration = Duration::from_secs(5);
 const NEW_BRANCH_TITLE: &str = "Create New Branch";
 const CREATE_LABEL: &str = "Create";
-const CHECKOUT_LABEL: &str = "Checkout";
+pub(super) const CHECKOUT_LABEL: &str = "Checkout";
 const EMPTY_REPOSITORY_MESSAGE: &str =
     "Cannot create new branch in empty repository. Make initial commit first";
 const CHECKOUT_AND_REBASE_FAILED: &str = "Checkout and Rebase failed";
@@ -80,15 +80,6 @@ pub fn checkout(context: BranchContext, target: RefTarget, window: &mut Window, 
     }
 }
 
-fn progress_title(run: &StepRun) -> String {
-    match &run.step {
-        CheckoutStep::SwitchBranch { name, .. } => checking_out_progress_title(name),
-        CheckoutStep::Detach { revision } => checking_out_progress_title(revision),
-        CheckoutStep::CreateBranch { name, .. } => creating_branch_progress_title(name),
-        CheckoutStep::RebaseOnto { branch, .. } => rebasing_progress_title(branch),
-    }
-}
-
 pub fn checkout_and_rebase_onto_current(
     context: BranchContext,
     target: RefTarget,
@@ -108,7 +99,7 @@ pub fn checkout_and_rebase_onto_current(
                 CHECKOUT_AND_REBASE_FAILED,
             );
             let saving = context.save_documents(cx);
-            let progress = context.start_progress(progress_title(&run), cx);
+            let progress = context.start_progress(run.progress_title(), cx);
             window
                 .spawn(cx, async move |cx| {
                     saving.await;
@@ -245,15 +236,15 @@ pub fn checkout_tag_or_revision(context: BranchContext, window: &mut Window, cx:
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CreateBranchRequest {
-    name: String,
-    start: String,
-    checkout: bool,
-    overwrite: bool,
-    peel_start: bool,
+    pub(crate) name: String,
+    pub(crate) start: String,
+    pub(crate) checkout: bool,
+    pub(crate) overwrite: bool,
+    pub(crate) peel_start: bool,
 }
 
 impl CreateBranchRequest {
-    fn from_dialog(request: NewBranchRequest, start: String, peel_start: bool) -> Self {
+    pub(super) fn from_dialog(request: NewBranchRequest, start: String, peel_start: bool) -> Self {
         Self {
             name: request.name,
             start,
@@ -263,7 +254,7 @@ impl CreateBranchRequest {
         }
     }
 
-    fn start_label(&self) -> &str {
+    pub(crate) fn start_label(&self) -> &str {
         display_ref_name(&self.start)
     }
 
@@ -352,7 +343,7 @@ enum StepOutcome {
 }
 
 #[derive(Clone)]
-struct StepRun {
+pub(super) struct StepRun {
     step: CheckoutStep,
     completion: Completion,
     failure_title: String,
@@ -362,6 +353,15 @@ struct StepRun {
 }
 
 impl StepRun {
+    fn progress_title(&self) -> String {
+        match &self.step {
+            CheckoutStep::SwitchBranch { name, .. } => checking_out_progress_title(name),
+            CheckoutStep::Detach { revision } => checking_out_progress_title(revision),
+            CheckoutStep::CreateBranch { name, .. } => creating_branch_progress_title(name),
+            CheckoutStep::RebaseOnto { branch, .. } => rebasing_progress_title(branch),
+        }
+    }
+
     fn switch_branch(name: &str) -> Self {
         Self {
             step: CheckoutStep::SwitchBranch {
@@ -379,14 +379,18 @@ impl StepRun {
     }
 
     fn detach(revision: &str) -> Self {
+        Self::detach_labelled(revision, revision)
+    }
+
+    fn detach_labelled(revision: &str, label: &str) -> Self {
         Self {
             step: CheckoutStep::Detach {
                 revision: revision.to_string(),
             },
             completion: Completion::CheckedOut {
-                label: revision.to_string(),
+                label: label.to_string(),
             },
-            failure_title: format!("Could not checkout {revision}"),
+            failure_title: format!("Could not checkout {label}"),
             operation: SmartOperation::Checkout,
             ref_name: revision.to_string(),
             result_completion: None,
@@ -451,7 +455,9 @@ impl StepRun {
                 checkout: true,
                 ..
             } => Some(name),
-            CheckoutStep::CreateBranch { .. } | CheckoutStep::RebaseOnto { .. } => None,
+            // A rebase onto another branch checks that branch out.
+            CheckoutStep::RebaseOnto { branch, .. } => Some(branch),
+            CheckoutStep::CreateBranch { .. } => None,
         }
     }
 
@@ -566,9 +572,9 @@ impl LocalCommitsPrompt {
     }
 }
 
-fn spawn_step(context: BranchContext, run: StepRun, window: &mut Window, cx: &mut App) {
+pub(super) fn spawn_step(context: BranchContext, run: StepRun, window: &mut Window, cx: &mut App) {
     let saving = context.save_documents(cx);
-    let progress = context.start_progress(progress_title(&run), cx);
+    let progress = context.start_progress(run.progress_title(), cx);
     window
         .spawn(cx, async move |cx| {
             saving.await;
@@ -589,101 +595,6 @@ async fn rebase_may_start(
             integrate::notify_failure(context, CHECKOUT_AND_REBASE_FAILED, &error, cx);
             false
         }
-    }
-}
-
-fn checkout_remote(context: BranchContext, target: RefTarget, window: &mut Window, cx: &mut App) {
-    let remote = target.name.to_string();
-    let remotes = remote_names(&context.repository.read(cx).branch_list);
-    let local_name = target.name_without_remote(&remotes).to_string();
-    let existing = local_branch(&context, &local_name, cx);
-    let collides = existing
-        .as_ref()
-        .is_some_and(|branch| tracks_different_remote(upstream_ref_name(branch), &remote));
-    if collides {
-        let options = NewBranchDialogOptions {
-            title: format!("Checkout {remote}").into(),
-            confirm_label: CHECKOUT_LABEL.into(),
-            initial_name: local_name,
-            show_checkout_option: false,
-        };
-        let submit_context = context.clone();
-        new_branch_dialog::open(
-            &context,
-            options,
-            move |request, window, cx, completion| {
-                let request = CreateBranchRequest::from_dialog(request, remote.clone(), false);
-                create_branch_from(
-                    submit_context.clone(),
-                    request,
-                    window,
-                    cx,
-                    Some(completion),
-                );
-            },
-            window,
-            cx,
-        );
-    } else {
-        let request = CreateBranchRequest {
-            name: local_name,
-            start: remote,
-            checkout: true,
-            overwrite: existing.is_some(),
-            peel_start: false,
-        };
-        create_branch_from(context, request, window, cx, None);
-    }
-}
-
-fn checkout_and_rebase_remote(
-    context: BranchContext,
-    target: RefTarget,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let remote = target.name.to_string();
-    let remotes = remote_names(&context.repository.read(cx).branch_list);
-    let local_name = target.name_without_remote(&remotes).to_string();
-    let existing = local_branch(&context, &local_name, cx);
-    let collides = existing
-        .as_ref()
-        .is_some_and(|branch| tracks_different_remote(upstream_ref_name(branch), &remote));
-    if collides {
-        let options = NewBranchDialogOptions {
-            title: format!("Checkout {remote}").into(),
-            confirm_label: CHECKOUT_LABEL.into(),
-            initial_name: local_name,
-            show_checkout_option: false,
-        };
-        let submit_context = context.clone();
-        new_branch_dialog::open(
-            &context,
-            options,
-            move |request, window, cx, completion| {
-                rebase_remote_into_local(
-                    submit_context.clone(),
-                    remote.clone(),
-                    request.name,
-                    request.overwrite,
-                    window,
-                    cx,
-                    Some(completion),
-                );
-            },
-            window,
-            cx,
-        );
-    } else {
-        rebase_remote_into_local(
-            context,
-            remote,
-            local_name,
-            existing.is_some(),
-            window,
-            cx,
-            None,
-        );
     }
 }
 
@@ -732,7 +643,7 @@ async fn ask_local_commits(
 
 async fn run_step_async(context: BranchContext, run: StepRun, cx: &mut AsyncWindowContext) -> bool {
     let checked_out = run.checked_out_reference().map(str::to_string);
-    let pending_switch = match checked_out {
+    let pending_switch = match &checked_out {
         Some(_) => cx
             .update(|_, cx| branch_workspace::branch_will_change(&context, cx))
             .log_err()
@@ -749,13 +660,54 @@ async fn run_step_async(context: BranchContext, run: StepRun, cx: &mut AsyncWind
     let completed = run_step(context.clone(), run.clone(), cx).await;
     run.complete_ok();
     if completed && let Some(reference) = checked_out {
-        if let Some(head_before) = head_before {
-            cx.update(|_, cx| remember_previous_branch(&context, head_before, cx))
+        if let Some(head_before) = head_before.as_deref() {
+            cx.update(|_, cx| remember_previous_branch(&context, head_before.to_string(), cx))
                 .log_err();
         }
+        let has_pending_switch = pending_switch.is_some();
         branch_workspace::branch_has_changed(&context, pending_switch, &reference, cx)
             .await
             .log_err();
+        // A checkout that leaves HEAD where it was may never produce the
+        // scan that takes the mark away, so take it here; a moved head
+        // leaves the mark for that scan. The head is only known once the
+        // queued scans have run, so wait for them first.
+        if has_pending_switch {
+            let scanned = cx
+                .update(|_, cx| {
+                    context
+                        .repository
+                        .update(cx, |repository, _| repository.barrier())
+                })
+                .log_err();
+            let scanned = match scanned {
+                Some(scanned) => scanned.await.log_err().is_some(),
+                None => false,
+            };
+            if scanned {
+                let head_after = cx
+                    .update(|_, cx| current_head_name(&context.repository.read(cx)))
+                    .log_err()
+                    .flatten();
+                if head_after == head_before {
+                    let repository_path =
+                        cx.update(|_, app| context.repository_path(app)).log_err();
+                    if let Some(repository_path) = repository_path {
+                        cx.update(|_, app| {
+                            branch_workspace::clear_pending_switch(&repository_path, app)
+                        })
+                        .log_err();
+                    }
+                }
+            }
+        }
+    } else if pending_switch.is_some() {
+        // The step never moved HEAD, so no scan will take the mark away.
+        let repository_path = cx.update(|_, app| context.repository_path(app)).log_err();
+        if let Some(repository_path) = repository_path {
+            cx.update(|_, app| branch_workspace::clear_pending_switch(&repository_path, app))
+                .log_err();
+        }
     }
     completed
 }
@@ -1247,14 +1199,14 @@ fn local_branch(context: &BranchContext, name: &str, cx: &App) -> Option<Branch>
     context.find_branch(&RefTarget::local(name.to_string()), cx)
 }
 
-fn upstream_ref_name(branch: &Branch) -> Option<&str> {
+pub(super) fn upstream_ref_name(branch: &Branch) -> Option<&str> {
     branch
         .upstream
         .as_ref()
         .and_then(|upstream| upstream.stripped_ref_name())
 }
 
-fn tracks_different_remote(upstream: Option<&str>, remote: &str) -> bool {
+pub(super) fn tracks_different_remote(upstream: Option<&str>, remote: &str) -> bool {
     upstream.is_some_and(|upstream| upstream != remote)
 }
 

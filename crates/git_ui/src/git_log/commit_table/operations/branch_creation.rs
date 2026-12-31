@@ -1,10 +1,9 @@
 use futures::channel::oneshot;
 use gpui::{App, Window};
 
-use super::{error_output, notify};
+use crate::branch_operations::BranchContext;
+use crate::branch_operations::checkout::{CreateBranchRequest, create_branch_from};
 use crate::branch_operations::new_branch_dialog::NewBranchRequest;
-use crate::branch_operations::{BranchContext, BranchNotice};
-use crate::merge_tool::conflict_resolution::labels::short_hash;
 
 pub(super) fn create_branch(
     context: BranchContext,
@@ -14,51 +13,20 @@ pub(super) fn create_branch(
     cx: &mut App,
     completion: oneshot::Sender<anyhow::Result<()>>,
 ) {
-    let short = short_hash(&start_point);
-    let NewBranchRequest {
-        name,
-        checkout,
-        overwrite,
-    } = request;
-    let receiver = context.repository.update(cx, |repository, _| {
-        repository.create_branch_at(name.clone(), start_point, checkout, overwrite)
+    // A new branch from a commit starts at that commit itself, not at the
+    // peeled end of a branch name, so no tracking branch is set up.
+    let request = CreateBranchRequest {
+        name: request.name,
+        start: start_point,
+        checkout: request.checkout,
+        overwrite: request.overwrite,
+        peel_start: true,
+    };
+    // The shared flow saves documents first, which updates the workspace this
+    // call can already be inside.
+    window.defer(cx, move |window, cx| {
+        create_branch_from(context, request, window, cx, Some(completion));
     });
-    window
-        .spawn(cx, async move |cx| {
-            let result = match receiver.await {
-                Ok(Ok(())) if checkout => {
-                    notify(
-                        &context,
-                        BranchNotice::success(format!(
-                            "Checked out new branch {name} from {short}"
-                        )),
-                        cx,
-                    );
-                    Ok(())
-                }
-                Ok(Ok(())) => {
-                    notify(
-                        &context,
-                        BranchNotice::success(format!("Branch {name} was created")),
-                        cx,
-                    );
-                    Ok(())
-                }
-                Ok(Err(error)) => {
-                    let message = error_output(&error);
-                    notify(
-                        &context,
-                        BranchNotice::error(message.clone())
-                            .title(format!("Could not create new branch {name}")),
-                        cx,
-                    );
-                    Err(anyhow::anyhow!(message))
-                }
-                Err(_) => Err(anyhow::anyhow!("The git operation was cancelled")),
-            };
-            completion.send(result).ok();
-        })
-        .detach();
 }
 
 #[cfg(test)]
@@ -125,11 +93,27 @@ mod tests {
             );
         });
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            let notices = cx.global::<BatchNotices>().0.borrow();
-            assert_eq!(notices.len(), 1);
-            notices[0].severity
-        })
+        // The shared checkout step reports through the workspace, not through
+        // the log's BatchNotices, so read the notice the user would see.
+        let severities: Vec<NoticeSeverity> = workspace.read_with(&cx, |workspace, cx| {
+            workspace
+                .notification_views()
+                .into_iter()
+                .filter_map(|view| view.downcast::<crate::branch_operations::branch_notification::BranchNotification>().ok())
+                .map(|notification| {
+                    notification.read_with(cx, |notification, _| notification.notice().severity)
+                })
+                .collect()
+        });
+        assert_eq!(
+            severities.len(),
+            1,
+            "exactly one branch notice is shown: {severities:?}"
+        );
+        severities
+            .first()
+            .copied()
+            .expect("the branch creation is reported")
     }
 
     #[gpui::test]

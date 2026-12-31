@@ -3,12 +3,15 @@ use gpui::{App, AsyncWindowContext, Window};
 use util::ResultExt as _;
 
 use super::{
-    CHECKOUT_AND_REBASE_FAILED, CreateBranchRequest, HEAD_REFERENCE, LocalCommitsAnswer,
-    LocalCommitsPrompt, REBASE_FAILED, StepRun, ask_local_commits, current_base_label,
-    failure_message, is_current_branch, local_branch, local_commits_missing_from, rebase_may_start,
-    run_step_async,
+    CHECKOUT_AND_REBASE_FAILED, CHECKOUT_LABEL, CreateBranchRequest, HEAD_REFERENCE,
+    LocalCommitsAnswer, LocalCommitsPrompt, REBASE_FAILED, StepRun, ask_local_commits,
+    current_base_label, failure_message, is_current_branch, local_branch,
+    local_commits_missing_from, rebase_may_start, run_step_async, spawn_step,
+    tracks_different_remote, upstream_ref_name,
 };
+use crate::branch_operations::new_branch_dialog::{self, NewBranchDialogOptions};
 use crate::branch_operations::{BranchContext, BranchNotice, integrate, rebasing_progress_title};
+use crate::branch_refs::{RefTarget, remote_names};
 
 pub(super) type CompletionSender = oneshot::Sender<anyhow::Result<()>>;
 
@@ -167,4 +170,121 @@ async fn create_branch_flow(
         cx,
     )
     .await;
+}
+
+/// Checks out a revision through the same step a branch checkout uses, so the
+/// open files of the branch that is left are saved and restored afterwards.
+pub fn checkout_revision_at(
+    context: BranchContext,
+    revision: &str,
+    label: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    spawn_step(
+        context,
+        StepRun::detach_labelled(revision, label),
+        window,
+        cx,
+    );
+}
+
+pub(super) fn checkout_remote(
+    context: BranchContext,
+    target: RefTarget,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let remote = target.name.to_string();
+    let remotes = remote_names(&context.repository.read(cx).branch_list);
+    let local_name = target.name_without_remote(&remotes).to_string();
+    let existing = local_branch(&context, &local_name, cx);
+    let collides = existing
+        .as_ref()
+        .is_some_and(|branch| tracks_different_remote(upstream_ref_name(branch), &remote));
+    if collides {
+        let options = NewBranchDialogOptions {
+            title: format!("Checkout {remote}").into(),
+            confirm_label: CHECKOUT_LABEL.into(),
+            initial_name: local_name,
+            show_checkout_option: false,
+        };
+        let submit_context = context.clone();
+        new_branch_dialog::open(
+            &context,
+            options,
+            move |request, window, cx, completion| {
+                let request = CreateBranchRequest::from_dialog(request, remote.clone(), false);
+                create_branch_from(
+                    submit_context.clone(),
+                    request,
+                    window,
+                    cx,
+                    Some(completion),
+                );
+            },
+            window,
+            cx,
+        );
+    } else {
+        let request = CreateBranchRequest {
+            name: local_name,
+            start: remote,
+            checkout: true,
+            overwrite: existing.is_some(),
+            peel_start: false,
+        };
+        create_branch_from(context, request, window, cx, None);
+    }
+}
+
+pub(super) fn checkout_and_rebase_remote(
+    context: BranchContext,
+    target: RefTarget,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let remote = target.name.to_string();
+    let remotes = remote_names(&context.repository.read(cx).branch_list);
+    let local_name = target.name_without_remote(&remotes).to_string();
+    let existing = local_branch(&context, &local_name, cx);
+    let collides = existing
+        .as_ref()
+        .is_some_and(|branch| tracks_different_remote(upstream_ref_name(branch), &remote));
+    if collides {
+        let options = NewBranchDialogOptions {
+            title: format!("Checkout {remote}").into(),
+            confirm_label: CHECKOUT_LABEL.into(),
+            initial_name: local_name,
+            show_checkout_option: false,
+        };
+        let submit_context = context.clone();
+        new_branch_dialog::open(
+            &context,
+            options,
+            move |request, window, cx, completion| {
+                rebase_remote_into_local(
+                    submit_context.clone(),
+                    remote.clone(),
+                    request.name,
+                    request.overwrite,
+                    window,
+                    cx,
+                    Some(completion),
+                );
+            },
+            window,
+            cx,
+        );
+    } else {
+        rebase_remote_into_local(
+            context,
+            remote,
+            local_name,
+            existing.is_some(),
+            window,
+            cx,
+            None,
+        );
+    }
 }

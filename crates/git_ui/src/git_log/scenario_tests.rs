@@ -584,10 +584,10 @@ async fn a_checkout_that_would_overwrite_local_changes_keeps_them(cx: &mut TestA
     scenario.right_click_commit(&history.first).await;
     scenario.choose_starting_with("Checkout Revision").await;
 
-    let title = format!("Could not checkout {}", &history.first[..8]);
-    scenario
-        .wait_for("the refusal", |scenario| scenario.reported(&title))
-        .await;
+    // The shared checkout step offers to stash a colliding change; declining keeps it.
+    scenario.wait_for_modal().await;
+    scenario.cx.dispatch_action(menu::Cancel);
+    scenario.cx.run_until_parked();
     assert_eq!(head(&history.repository), history.third);
     assert_eq!(read(&history.repository, "a.txt"), "uncommitted\n");
 }

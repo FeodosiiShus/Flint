@@ -283,3 +283,71 @@ async fn checking_out_a_local_branch_switches_head_to_it(cx: &mut TestAppContext
     assert!(root.join("topic.txt").exists());
     assert_eq!(stashes(&root).await, "");
 }
+
+#[gpui::test]
+async fn branch_workspace_same_head_checkout_then_external_switch_saves_the_branch_it_leaves(
+    cx: &mut TestAppContext,
+) {
+    let Sandbox { directory, root } = both_files_sandbox(cx).await;
+    let mut fixture = GitFixture::open(cx, directory).await;
+    remember_both_workspaces(&mut fixture, &root).await;
+
+    open_file(&mut fixture, &root, "main.txt").await;
+    assert_eq!(
+        open_file_names(&mut fixture),
+        vec!["file.txt".to_string(), "main.txt".to_string()]
+    );
+
+    // Overwriting the branch that is already checked out, with checkout,
+    // leaves HEAD on `main`: no scan reports a new head, so the mark this
+    // checkout leaves behind must be taken here, not by a later scan.
+    menu(
+        &mut fixture,
+        MenuAction::NewBranchFrom,
+        RefTarget::local("main"),
+    );
+    fixture.cx.simulate_input("main");
+    fixture.cx.run_until_parked();
+    click(&mut fixture, "NEW_BRANCH_OVERWRITE");
+    fixture.cx.dispatch_action(menu::Confirm);
+    reported(&mut fixture, "Checked out new branch main from main").await;
+    wait_for_branch(&mut fixture, "main").await;
+    scans_complete(&mut fixture).await;
+    wait_for_tabs(&mut fixture, &["file.txt", "main.txt"]).await;
+
+    open_file(&mut fixture, &root, "topic.txt").await;
+    assert_eq!(
+        open_file_names(&mut fixture),
+        vec![
+            "file.txt".to_string(),
+            "main.txt".to_string(),
+            "topic.txt".to_string()
+        ]
+    );
+
+    git(&root, &["switch", "-q", "topic"]).await;
+    wait_for_branch(&mut fixture, "topic").await;
+    git_jobs_finished(&mut fixture).await;
+
+    // Close a tab on `topic`, so the tabs on return can only be right if
+    // leaving `main` outside Flint saved them.
+    close_file(&mut fixture, "topic.txt");
+    assert_eq!(
+        open_file_names(&mut fixture),
+        vec!["file.txt".to_string(), "main.txt".to_string()]
+    );
+
+    menu(&mut fixture, MenuAction::Checkout, RefTarget::local("main"));
+    reported(&mut fixture, "Checked out main").await;
+    wait_for_branch(&mut fixture, "main").await;
+    scans_complete(&mut fixture).await;
+    wait_for_tabs(&mut fixture, &["file.txt", "main.txt", "topic.txt"]).await;
+    assert_eq!(
+        open_file_names(&mut fixture),
+        vec![
+            "file.txt".to_string(),
+            "main.txt".to_string(),
+            "topic.txt".to_string()
+        ]
+    );
+}

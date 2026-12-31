@@ -1,11 +1,14 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use collections::HashSet;
+use collections::{HashMap, HashSet};
 use db::kvp::KeyValueStore;
-use gpui::{App, AsyncWindowContext, Entity, EntityId};
-use language::DiskState;
-use project::{Project, project_settings::ProjectSettings};
+use gpui::{App, AppContext as _, AsyncWindowContext, Context, Entity, EntityId};
+use project::{
+    Project,
+    git_store::{GitStoreEvent, Repository, RepositoryEvent, RepositoryId},
+    project_settings::ProjectSettings,
+};
 use serde::{Deserialize, Serialize};
 use settings::Settings as _;
 use util::ResultExt as _;
@@ -28,6 +31,232 @@ pub struct BranchWorkspace {
 /// `branch_has_changed`: the files that were open when it started.
 pub struct PendingBranchSwitch {
     open_before: Vec<PathBuf>,
+}
+
+#[derive(Default)]
+struct PendingSwitches(HashMap<PathBuf, u32>);
+
+impl gpui::Global for PendingSwitches {}
+
+fn mark_internal_switch(repository_path: &Path, cx: &mut App) {
+    *cx.default_global::<PendingSwitches>()
+        .0
+        .entry(repository_path.to_path_buf())
+        .or_default() += 1;
+}
+
+fn clear_internal_switch(repository_path: &Path, cx: &mut App) {
+    let Some(pending) = cx.try_global::<PendingSwitches>() else {
+        return;
+    };
+    let Some(count) = pending.0.get(repository_path).copied() else {
+        return;
+    };
+    let switches = cx.default_global::<PendingSwitches>();
+    if count <= 1 {
+        switches.0.remove(repository_path);
+    } else if let Some(value) = switches.0.get_mut(repository_path) {
+        *value -= 1;
+    }
+}
+
+fn has_pending_switch(repository_path: &Path, cx: &App) -> bool {
+    cx.try_global::<PendingSwitches>()
+        .and_then(|pending| pending.0.get(repository_path))
+        .is_some_and(|count| *count > 0)
+}
+
+/// Whether Flint itself is switching this repository, taking the mark away.
+/// The scan that reports the new head runs after the checkout, so the mark
+/// has to stay until that scan is seen, not until the restore has run.
+fn take_pending_switch(repository_path: &Path, cx: &mut App) -> bool {
+    if !has_pending_switch(repository_path, cx) {
+        return false;
+    }
+    clear_internal_switch(repository_path, cx);
+    true
+}
+
+pub fn clear_pending_switch(repository_path: &Path, cx: &mut App) {
+    clear_internal_switch(repository_path, cx);
+}
+
+#[derive(Default)]
+struct Watchers(HashMap<EntityId, Entity<BranchWorkspaceWatcher>>);
+
+impl gpui::Global for Watchers {}
+
+/// Watches one workspace's repositories for a branch change made outside
+/// Flint and saves the open files under the branch that was left. The tabs
+/// themselves are left alone.
+pub struct BranchWorkspaceWatcher {
+    workspace: gpui::WeakEntity<Workspace>,
+    project: Entity<Project>,
+    heads: HashMap<RepositoryId, (PathBuf, Option<String>)>,
+    _subscription: Option<gpui::Subscription>,
+}
+
+pub fn init(cx: &mut App) {
+    cx.observe_new(|workspace: &mut Workspace, _, cx| {
+        BranchWorkspaceWatcher::register(workspace, cx);
+    })
+    .detach();
+}
+
+impl BranchWorkspaceWatcher {
+    fn register(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+        let project = workspace.project().clone();
+        let workspace_handle = cx.entity().downgrade();
+        let workspace_id = cx.entity_id();
+        let git_store = project.read(cx).git_store().clone();
+        let mut heads = HashMap::default();
+        for (id, repository) in project.read(cx).repositories(cx).iter() {
+            let (path, name) = {
+                let repo_ref = repository.read(cx);
+                (
+                    repo_ref.work_directory_abs_path.to_path_buf(),
+                    head_name_of(&repo_ref),
+                )
+            };
+            heads.insert(*id, (path, name));
+        }
+        let watcher = cx.new(|_| Self {
+            workspace: workspace_handle.clone(),
+            project: project.clone(),
+            heads,
+            _subscription: None,
+        });
+        let subscription = watcher.update(cx, |_watcher, cx| {
+            cx.subscribe(&git_store, |this, _, event, cx| {
+                this.handle_git_store_event(event, cx);
+            })
+        });
+        watcher.update(cx, |watcher, _| {
+            watcher._subscription = Some(subscription);
+        });
+        cx.default_global::<Watchers>()
+            .0
+            .insert(workspace_id, watcher);
+        cx.on_release(move |_, cx| {
+            if let Some(watchers) = cx.try_global::<Watchers>() {
+                if watchers.0.contains_key(&workspace_id) {
+                    cx.default_global::<Watchers>().0.remove(&workspace_id);
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn handle_git_store_event(&mut self, event: &GitStoreEvent, cx: &mut Context<Self>) {
+        match event {
+            GitStoreEvent::RepositoryUpdated(id, RepositoryEvent::HeadChanged, _) => {
+                self.on_head_changed(*id, cx);
+            }
+            GitStoreEvent::RepositoryUpdated(
+                _,
+                RepositoryEvent::StatusesChanged
+                | RepositoryEvent::BranchListChanged
+                | RepositoryEvent::StashEntriesChanged
+                | RepositoryEvent::GitWorktreeListChanged
+                | RepositoryEvent::PendingOpsChanged { .. }
+                | RepositoryEvent::GraphEvent(..)
+                | RepositoryEvent::ScanCompleted
+                | RepositoryEvent::ScanError(_),
+                _,
+            ) => {}
+            GitStoreEvent::RepositoryAdded | GitStoreEvent::ActiveRepositoryChanged(_) => {
+                self.sync_heads(cx);
+            }
+            GitStoreEvent::RepositoryRemoved(id) => {
+                self.remove_head(*id, cx);
+            }
+            GitStoreEvent::IndexWriteError(_)
+            | GitStoreEvent::JobsUpdated
+            | GitStoreEvent::ConflictsUpdated
+            | GitStoreEvent::GlobalConfigurationUpdated
+            | GitStoreEvent::DiffBaseChanged(_)
+            | GitStoreEvent::ConsoleUpdated => {}
+        }
+    }
+
+    fn sync_heads(&mut self, cx: &mut Context<Self>) {
+        let repositories: Vec<(RepositoryId, Entity<Repository>)> = self
+            .project
+            .read(cx)
+            .repositories(cx)
+            .iter()
+            .map(|(id, repository)| (*id, repository.clone()))
+            .collect();
+        for (id, repository) in repositories {
+            let (path, name) = {
+                let repo_ref = repository.read(cx);
+                (
+                    repo_ref.work_directory_abs_path.to_path_buf(),
+                    head_name_of(&repo_ref),
+                )
+            };
+            self.heads.insert(id, (path, name));
+        }
+    }
+
+    fn remove_head(&mut self, id: RepositoryId, cx: &mut Context<Self>) {
+        if let Some((path, _)) = self.heads.remove(&id) {
+            clear_pending_switch(&path, cx);
+        }
+    }
+
+    fn on_head_changed(&mut self, id: RepositoryId, cx: &mut Context<Self>) {
+        let Some(repository) = self.project.read(cx).repositories(cx).get(&id).cloned() else {
+            self.heads.remove(&id);
+            return;
+        };
+        let (repo_path, new_head) = {
+            let repo_ref = repository.read(cx);
+            (
+                repo_ref.work_directory_abs_path.to_path_buf(),
+                head_name_of(&repo_ref),
+            )
+        };
+        let previous = self
+            .heads
+            .insert(id, (repo_path.clone(), new_head.clone()))
+            .and_then(|(_, name)| name);
+        // Every scan takes the mark away, even one that reports the head the
+        // watcher already knew: a later outside scan must not be read as the
+        // internal switch it is not.
+        let internal = take_pending_switch(&repo_path, cx);
+        let Some(previous) = previous else {
+            return;
+        };
+        let Some(new_name) = &new_head else {
+            return;
+        };
+        if previous == *new_name {
+            return;
+        }
+        if internal {
+            return;
+        }
+        if !restore_enabled(cx) {
+            return;
+        }
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let snapshot = capture(workspace.read(cx), cx);
+        let context = BranchContext::new(self.workspace.clone(), repository);
+        save(&context, &previous, &snapshot, cx);
+    }
+}
+
+fn head_name_of(repository: &Repository) -> Option<String> {
+    match &repository.branch {
+        Some(branch) => Some(branch.name().to_string()),
+        None => repository
+            .head_commit
+            .as_ref()
+            .map(|commit| commit.sha.to_string()),
+    }
 }
 
 pub fn restored_message(branch: &str) -> String {
@@ -84,6 +313,20 @@ pub fn opened_during_checkout(open_before: &[PathBuf], open_now: &[PathBuf]) -> 
         .collect()
 }
 
+/// The tabs that were open before the restore and were closed by it because
+/// the saved workspace restored to does not have them either.
+fn closed_tabs_not_in_saved(
+    open_before_restore: &[PathBuf],
+    saved: &BranchWorkspace,
+    opened_during: &[PathBuf],
+) -> Vec<PathBuf> {
+    open_before_restore
+        .iter()
+        .filter(|path| !saved.open_paths.contains(path) && !opened_during.contains(path))
+        .cloned()
+        .collect()
+}
+
 fn head_name(context: &BranchContext, cx: &App) -> Option<String> {
     let repository = context.repository.read(cx);
     match &repository.branch {
@@ -95,7 +338,8 @@ fn head_name(context: &BranchContext, cx: &App) -> Option<String> {
     }
 }
 
-/// Saves the open editors under the branch being left, before the checkout.
+/// Saves the open editors under the branch being left, before the checkout,
+/// marking it internal so the watcher leaves it alone while it runs.
 pub fn branch_will_change(context: &BranchContext, cx: &mut App) -> Option<PendingBranchSwitch> {
     let workspace = context.workspace.upgrade()?;
     let snapshot = capture(workspace.read(cx), cx);
@@ -103,6 +347,12 @@ pub fn branch_will_change(context: &BranchContext, cx: &mut App) -> Option<Pendi
     if let Some(branch) = head_name(context, cx) {
         save(context, &branch, &snapshot, cx);
     }
+    let repository_path = context
+        .repository
+        .read(cx)
+        .work_directory_abs_path
+        .to_path_buf();
+    mark_internal_switch(&repository_path, cx);
     Some(PendingBranchSwitch { open_before })
 }
 
@@ -135,6 +385,18 @@ pub async fn branch_has_changed(
     let Some(pending) = pending else {
         return Ok(());
     };
+    // The mark stays until the watcher takes it when the scan reports the
+    // new head, which is after this restore; a checkout that did not move
+    // HEAD takes it in `run_step_async` instead.
+    restore_branch_workspace(context, &pending, branch, cx).await
+}
+
+async fn restore_branch_workspace(
+    context: &BranchContext,
+    pending: &PendingBranchSwitch,
+    branch: &str,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
     let Some(saved) = cx.update(|_, app| {
         if restore_enabled(app) {
             load(context, branch, app)
@@ -179,7 +441,13 @@ pub async fn branch_has_changed(
             names.join(", ")
         );
     }
-    let notice = BranchNotice::info(message).action(ROLLBACK_LABEL, move |window, cx| {
+    let closed_unrestored =
+        closed_tabs_not_in_saved(&before_restore.open_paths, &saved, &opened_during);
+    // The notice stays until closed only when the restore closed a tab that
+    // no saved set has: closing one can only be undone from it.
+    let mut notice = BranchNotice::info(message);
+    notice.stays_until_closed = !closed_unrestored.is_empty();
+    let notice = notice.action(ROLLBACK_LABEL, move |window, cx| {
         let Some(workspace) = rollback_workspace.upgrade() else {
             return;
         };
@@ -262,35 +530,27 @@ async fn apply(
 
 /// Whether `path` has no file left. Opening it would make an empty new buffer, which Save would
 /// write there, or bring back a deleted one that something still holds. A tab that is still open
-/// stays as it is.
+/// stays as it is. The file system is asked directly: a buffer loaded for a
+/// file that a checkout has just brought back can still report the state it
+/// had while the file was gone.
 async fn is_removed(
     workspace: &Entity<Workspace>,
     path: &Path,
     cx: &mut AsyncWindowContext,
 ) -> bool {
-    let loading = workspace.update_in(cx, |workspace, _, cx| {
-        let project = workspace.project().clone();
-        let project_path = project.read(cx).find_project_path(path, cx)?;
-        let is_open = {
-            let project_ref = project.read(cx);
-            workspace.items(cx).any(|item| {
-                single_file_path(item.as_ref(), &project_ref, cx).as_deref() == Some(path)
-            })
-        };
-        (!is_open).then(|| project.update(cx, |project, cx| project.open_buffer(project_path, cx)))
-    });
-    let Some(loading) = loading.log_err().flatten() else {
+    let Ok((is_open, fs)) = workspace.update_in(cx, |workspace, _, cx| {
+        let project = workspace.project().read(cx);
+        let is_open = workspace
+            .items(cx)
+            .any(|item| single_file_path(item.as_ref(), &project, cx).as_deref() == Some(path));
+        (is_open, workspace.app_state().fs.clone())
+    }) else {
         return false;
     };
-    // A file that can't be loaded as text is left to `open`, which reports why.
-    let Ok(buffer) = loading.await else {
+    if is_open {
         return false;
-    };
-    buffer.read_with(cx, |buffer, _| {
-        buffer
-            .file()
-            .is_some_and(|file| matches!(file.disk_state(), DiskState::New | DiskState::Deleted))
-    })
+    }
+    !fs.path_exists(path)
 }
 
 async fn open(
@@ -320,6 +580,7 @@ mod tests {
     use crate::project_diff::ProjectDiff;
     use git::status::StatusCode;
     use gpui::{TestAppContext, VisualContext as _};
+    use std::time::Duration;
     use workspace::Item as _;
     use zed_actions::git::ViewUncommittedChanges;
 
@@ -477,6 +738,88 @@ mod tests {
         assert_ne!(
             storage_key(Path::new("/one"), "main"),
             storage_key(Path::new("/one"), "feature")
+        );
+    }
+
+    #[gpui::test]
+    async fn the_rollback_notice_stays_until_closed_when_the_restore_closes_a_tab(
+        cx: &mut TestAppContext,
+    ) {
+        let mut fixture = Fixture::open(cx, |_, _| {}).await;
+        fixture.open_file("a.txt");
+
+        fixture.run(|context, window, cx| {
+            checkout::checkout(context, RefTarget::local("topic"), window, cx)
+        });
+        fixture.close_file("a.txt");
+        fixture.open_file("b.txt");
+
+        fixture.run(|context, window, cx| {
+            checkout::checkout(context, RefTarget::local("main"), window, cx)
+        });
+        assert_eq!(fixture.open_file_names(), vec!["a.txt".to_string()]);
+        let restored = "Workspace associated with branch 'main' has been restored";
+        assert!(
+            fixture
+                .notice_texts()
+                .contains(&(None, restored.to_string())),
+            "{:?}",
+            fixture.notice_texts()
+        );
+
+        // The restore closed `b.txt`, which the saved workspace for `main` does
+        // not have, so the notice outlives the usual dismiss delay.
+        fixture.cx.executor().advance_clock(Duration::from_secs(30));
+        fixture.cx.run_until_parked();
+        assert!(
+            fixture
+                .notice_texts()
+                .contains(&(None, restored.to_string())),
+            "{:?}",
+            fixture.notice_texts()
+        );
+        fixture.click_action(restored, "Rollback");
+        assert_eq!(fixture.open_file_names(), vec!["b.txt".to_string()]);
+    }
+
+    #[gpui::test]
+    async fn the_restored_notice_dismisses_when_the_restore_closes_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        let mut fixture = Fixture::open(cx, |_, _| {}).await;
+        fixture.open_file("a.txt");
+        fixture.open_file("b.txt");
+
+        fixture.run(|context, window, cx| {
+            checkout::checkout(context, RefTarget::local("topic"), window, cx)
+        });
+        fixture.close_file("a.txt");
+        assert_eq!(fixture.open_file_names(), vec!["b.txt".to_string()]);
+
+        fixture.run(|context, window, cx| {
+            checkout::checkout(context, RefTarget::local("main"), window, cx)
+        });
+        assert_eq!(
+            fixture.open_file_names(),
+            vec!["b.txt".to_string(), "a.txt".to_string()]
+        );
+        let restored = "Workspace associated with branch 'main' has been restored";
+        assert!(
+            fixture
+                .notice_texts()
+                .contains(&(None, restored.to_string())),
+            "{:?}",
+            fixture.notice_texts()
+        );
+
+        fixture.cx.executor().advance_clock(Duration::from_secs(30));
+        fixture.cx.run_until_parked();
+        assert!(
+            !fixture
+                .notice_texts()
+                .contains(&(None, restored.to_string())),
+            "{:?}",
+            fixture.notice_texts()
         );
     }
 }

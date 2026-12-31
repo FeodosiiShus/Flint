@@ -113,6 +113,7 @@ pub fn init(cx: &mut App) {
     commit_view::init(cx);
     git_graph::init(cx);
     merge_tool::init(cx);
+    branch_operations::init(cx);
 
     git_ui_core::set_branch_picker_builder(
         |workspace, repository, window, cx| {
@@ -1261,17 +1262,6 @@ impl Component for GitStatusIcon {
     }
 }
 
-fn clone_address_problem(address: &str) -> Option<&'static str> {
-    let address = address.trim();
-    if address.is_empty() {
-        return None;
-    }
-    // A single word is a folder next to the chosen one, which git clones too.
-    let has_remote_prefix = address.contains("://") || address.contains('@');
-    let has_whitespace = has_remote_prefix && address.chars().any(char::is_whitespace);
-    has_whitespace.then_some("This isn\u{2019}t the address of a repository.")
-}
-
 struct GitCloneModal {
     panel: Entity<GitPanel>,
     input: Entity<InputField>,
@@ -1289,7 +1279,7 @@ impl GitCloneModal {
     }
 
     fn address_problem(&self, cx: &App) -> Option<&'static str> {
-        clone_address_problem(&self.input.read(cx).text(cx))
+        clone::clone_address_problem(&self.input.read(cx).text(cx))
     }
 
     fn refresh_address_error(&mut self, cx: &mut Context<Self>) {

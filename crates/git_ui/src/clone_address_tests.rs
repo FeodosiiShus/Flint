@@ -1,4 +1,4 @@
-use super::clone_address_problem;
+use crate::clone::clone_address_problem;
 
 const NOT_AN_ADDRESS: &str = "This isn\u{2019}t the address of a repository.";
 

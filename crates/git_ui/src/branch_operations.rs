@@ -141,6 +141,13 @@ impl BranchContext {
         self.repository.read(cx).snapshot()
     }
 
+    pub fn repository_path(&self, cx: &App) -> PathBuf {
+        self.repository
+            .read(cx)
+            .work_directory_abs_path
+            .to_path_buf()
+    }
+
     /// Goes through the worktree switch so the worktree becomes a project tab in this window,
     /// or the window that already holds it comes to the front; it never opens a new window.
     pub fn open_worktree(&self, path: PathBuf, window: &mut Window, cx: &mut App) {
@@ -365,6 +372,10 @@ impl BranchContext {
                 .log_err();
         });
     }
+}
+
+pub fn init(cx: &mut App) {
+    branch_workspace::init(cx);
 }
 
 pub(crate) fn pull_request_target(
