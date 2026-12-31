@@ -1,10 +1,29 @@
 use crate::{CharClassifier, CharKind, CharScopeContext, LanguageScope};
 use anyhow::{Context, anyhow};
 use imara_diff::{Algorithm, Diff, InternedInput, Interner, Token, sources::lines};
-use std::{fmt::Write, iter, ops::Range, sync::Arc};
+use std::{iter, ops::Range, sync::Arc};
 
 const MAX_WORD_DIFF_LEN: usize = 512;
 const MAX_WORD_DIFF_LINE_COUNT: usize = 8;
+
+fn text_range<'a>(text: &'a str, range: &Range<usize>) -> &'a str {
+    text.get(range.clone()).unwrap_or("")
+}
+
+fn token_slice<'a>(tokens: &'a [Token], range: &Range<usize>) -> &'a [Token] {
+    tokens.get(range.clone()).unwrap_or(&[])
+}
+
+fn token_range(range: &Range<u32>) -> Range<usize> {
+    range.start as usize..range.end as usize
+}
+
+fn token_len(input: &InternedInput<&str>, tokens: &[Token]) -> usize {
+    tokens
+        .iter()
+        .map(|token| input.interner[*token].len())
+        .sum()
+}
 
 /// Computes a diff between two strings, returning a unified diff string.
 pub fn unified_diff(old_text: &str, new_text: &str) -> String {
@@ -89,14 +108,14 @@ impl<'a> OffsetUnifiedDiffBuilder<'a> {
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn print_tokens(&mut self, tokens: &[Token], prefix: char) {
         for &token in tokens {
-            writeln!(&mut self.buffer, "{prefix}{}", self.interner[token]).unwrap();
+            self.buffer.push(prefix);
+            self.buffer.push_str(self.interner[token]);
+            self.buffer.push('\n');
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn flush(&mut self) {
         if self.before_hunk_len == 0 && self.after_hunk_len == 0 {
             return;
@@ -105,24 +124,27 @@ impl<'a> OffsetUnifiedDiffBuilder<'a> {
         let end = (self.pos + self.context_lines).min(self.before.len() as u32);
         self.update_pos(end, end);
 
-        writeln!(
-            &mut self.dst,
-            "@@ -{},{} +{},{} @@",
+        self.dst.push_str(&format!(
+            "@@ -{},{} +{},{} @@\n",
             self.before_hunk_start + 1 + self.old_line_offset,
             self.before_hunk_len,
             self.after_hunk_start + 1 + self.new_line_offset,
             self.after_hunk_len,
-        )
-        .unwrap();
-        write!(&mut self.dst, "{}", self.buffer).unwrap();
+        ));
+        self.dst.push_str(&self.buffer);
         self.buffer.clear();
         self.before_hunk_len = 0;
         self.after_hunk_len = 0;
     }
 
     fn update_pos(&mut self, print_to: u32, move_to: u32) {
-        self.print_tokens(&self.before[self.pos as usize..print_to as usize], ' ');
-        let len = print_to - self.pos;
+        self.print_tokens(
+            self.before
+                .get(self.pos as usize..print_to as usize)
+                .unwrap_or(&[]),
+            ' ',
+        );
+        let len = print_to.saturating_sub(self.pos);
         self.pos = move_to;
         self.before_hunk_len += len;
         self.after_hunk_len += len;
@@ -131,7 +153,7 @@ impl<'a> OffsetUnifiedDiffBuilder<'a> {
 
 impl OffsetUnifiedDiffBuilder<'_> {
     fn process_change(&mut self, before: Range<u32>, after: Range<u32>) {
-        if before.start - self.pos > self.context_lines * 2 {
+        if before.start.saturating_sub(self.pos) > self.context_lines * 2 {
             self.flush();
         }
         if self.before_hunk_len == 0 && self.after_hunk_len == 0 {
@@ -143,10 +165,17 @@ impl OffsetUnifiedDiffBuilder<'_> {
         self.before_hunk_len += before.end - before.start;
         self.after_hunk_len += after.end - after.start;
         self.print_tokens(
-            &self.before[before.start as usize..before.end as usize],
+            self.before
+                .get(before.start as usize..before.end as usize)
+                .unwrap_or(&[]),
             '-',
         );
-        self.print_tokens(&self.after[after.start as usize..after.end as usize], '+');
+        self.print_tokens(
+            self.after
+                .get(after.start as usize..after.end as usize)
+                .unwrap_or(&[]),
+            '+',
+        );
     }
 
     fn finish(mut self) -> String {
@@ -209,17 +238,21 @@ pub fn text_diff_keeping_rows(old_text: &str, new_text: &str) -> Vec<(Range<usiz
             edits.extend(row_edits.chunks(rows_per_edit).filter_map(|chunk| {
                 let (first_old, first_new) = chunk.first()?;
                 let (last_old, last_new) = chunk.last()?;
+                let new_range = first_new.start..last_new.end;
                 Some((
                     first_old.start..last_old.end,
-                    new_text[first_new.start..last_new.end].into(),
+                    text_range(new_text, &new_range).into(),
                 ))
             }));
         } else {
             let old_start = old_bytes.start;
             edits.extend(
-                text_diff(&old_text[old_bytes], &new_text[new_bytes])
-                    .into_iter()
-                    .map(|(range, text)| (old_start + range.start..old_start + range.end, text)),
+                text_diff(
+                    text_range(old_text, &old_bytes),
+                    text_range(new_text, &new_bytes),
+                )
+                .into_iter()
+                .map(|(range, text)| (old_start + range.start..old_start + range.end, text)),
             );
         }
     }
@@ -237,13 +270,13 @@ fn row_edits(
     let old_rows = row_ranges(old_text, old_bytes.clone());
     let new_rows = row_ranges(new_text, new_bytes.clone());
     let mut input = InternedInput::default();
-    input.update_before(old_rows.iter().map(|row| old_text[row.clone()].trim()));
-    input.update_after(new_rows.iter().map(|row| new_text[row.clone()].trim()));
+    input.update_before(old_rows.iter().map(|row| text_range(old_text, row).trim()));
+    input.update_after(new_rows.iter().map(|row| text_range(new_text, row).trim()));
     let diff = Diff::compute(Algorithm::Histogram, &input);
 
     let mut edits = Vec::new();
     let mut push = |old: Range<usize>, new: Range<usize>| {
-        if old_text[old.clone()] != new_text[new.clone()] {
+        if text_range(old_text, &old) != text_range(new_text, &new) {
             edits.push((old, new));
         }
     };
@@ -256,10 +289,13 @@ fn row_edits(
         .map(|hunk| (hunk.before, hunk.after))
         .chain([(end, new_end)])
     {
-        for (old, new) in old_rows[old_row..old_hunk.start as usize]
-            .iter()
-            .zip(&new_rows[new_row..new_hunk.start as usize])
-        {
+        let old_prefix: &[Range<usize>] = old_rows
+            .get(old_row..old_hunk.start as usize)
+            .unwrap_or(&[]);
+        let new_prefix: &[Range<usize>] = new_rows
+            .get(new_row..new_hunk.start as usize)
+            .unwrap_or(&[]);
+        for (old, new) in old_prefix.iter().zip(new_prefix.iter()) {
             let (old_start, old_end) = trimmed_bounds(old_text, old);
             let (new_start, new_end) = trimmed_bounds(new_text, new);
             push(old.start..old_start, new.start..new_start);
@@ -268,10 +304,16 @@ fn row_edits(
         old_row = old_hunk.end as usize;
         new_row = new_hunk.end as usize;
 
-        let old_hunk = &old_rows[old_hunk.start as usize..old_row];
-        let new_hunk = &new_rows[new_hunk.start as usize..new_row];
+        let old_hunk: &[Range<usize>] = old_rows
+            .get(old_hunk.start as usize..old_row)
+            .unwrap_or(&[]);
+        let new_hunk: &[Range<usize>] = new_rows
+            .get(new_hunk.start as usize..new_row)
+            .unwrap_or(&[]);
         for (old, new) in old_hunk.iter().zip(new_hunk) {
-            if old_text[old.clone()].ends_with('\n') && new_text[new.clone()].ends_with('\n') {
+            if text_range(old_text, old).ends_with('\n')
+                && text_range(new_text, new).ends_with('\n')
+            {
                 push(old.start..old.end - 1, new.start..new.end - 1);
             } else {
                 push(old.clone(), new.clone());
@@ -292,7 +334,7 @@ fn row_edits(
 
 fn row_ranges(text: &str, bytes: Range<usize>) -> Vec<Range<usize>> {
     let mut start = bytes.start;
-    text[bytes]
+    text_range(text, &bytes)
         .split_inclusive('\n')
         .map(|row| {
             let range = start..start + row.len();
@@ -305,7 +347,7 @@ fn row_ranges(text: &str, bytes: Range<usize>) -> Vec<Range<usize>> {
 /// The start and the end of the text in a row, without the whitespace around it. The start of a
 /// blank row is in front of its line break.
 fn trimmed_bounds(text: &str, row: &Range<usize>) -> (usize, usize) {
-    let line = &text[row.clone()];
+    let line = text_range(text, row);
     let without_break = line.strip_suffix('\n').unwrap_or(line);
     let start = row.start + without_break.len() - without_break.trim_start().len();
     let end = row.start + without_break.trim_end().len();
@@ -362,11 +404,7 @@ pub fn char_diff<'a>(old_text: &'a str, new_text: &'a str) -> Vec<(Range<usize>,
     input.update_after(tokenize_chars(new_text));
     let mut edits: Vec<(Range<usize>, &str)> = Vec::new();
     diff_internal(&input, &mut |old_byte_range, new_byte_range, _, _| {
-        let replacement = if new_byte_range.is_empty() {
-            ""
-        } else {
-            &new_text[new_byte_range]
-        };
+        let replacement = text_range(new_text, &new_byte_range);
         edits.push((old_byte_range, replacement));
     });
     edits
@@ -395,7 +433,6 @@ pub fn text_diff_with_options(
     new_text: &str,
     options: DiffOptions,
 ) -> Vec<(Range<usize>, Arc<str>)> {
-    let empty: Arc<str> = Arc::default();
     let mut edits = Vec::new();
     let mut hunk_input = InternedInput::default();
     let input = InternedInput::new(lines(old_text), lines(new_text));
@@ -414,11 +451,11 @@ pub fn text_diff_with_options(
             let new_offset = new_byte_range.start;
             hunk_input.clear();
             hunk_input.update_before(tokenize(
-                &old_text[old_byte_range],
+                text_range(old_text, &old_byte_range),
                 options.language_scope.clone(),
             ));
             hunk_input.update_after(tokenize(
-                &new_text[new_byte_range],
+                text_range(new_text, &new_byte_range),
                 options.language_scope.clone(),
             ));
             diff_internal(&hunk_input, &mut |old_byte_range, new_byte_range, _, _| {
@@ -426,19 +463,11 @@ pub fn text_diff_with_options(
                     old_offset + old_byte_range.start..old_offset + old_byte_range.end;
                 let new_byte_range =
                     new_offset + new_byte_range.start..new_offset + new_byte_range.end;
-                let replacement_text = if new_byte_range.is_empty() {
-                    empty.clone()
-                } else {
-                    new_text[new_byte_range].into()
-                };
+                let replacement_text: Arc<str> = text_range(new_text, &new_byte_range).into();
                 edits.push((old_byte_range, replacement_text));
             });
         } else {
-            let replacement_text = if new_byte_range.is_empty() {
-                empty.clone()
-            } else {
-                new_text[new_byte_range].into()
-            };
+            let replacement_text: Arc<str> = text_range(new_text, &new_byte_range).into();
             edits.push((old_byte_range, replacement_text));
         }
     });
@@ -486,20 +515,20 @@ fn diff_internal(
         let new_tokens = hunk.after;
         old_offset += token_len(
             input,
-            &input.before[old_token_ix as usize..old_tokens.start as usize],
+            token_slice(
+                &input.before,
+                &(old_token_ix as usize..old_tokens.start as usize),
+            ),
         );
         new_offset += token_len(
             input,
-            &input.after[new_token_ix as usize..new_tokens.start as usize],
+            token_slice(
+                &input.after,
+                &(new_token_ix as usize..new_tokens.start as usize),
+            ),
         );
-        let old_len = token_len(
-            input,
-            &input.before[old_tokens.start as usize..old_tokens.end as usize],
-        );
-        let new_len = token_len(
-            input,
-            &input.after[new_tokens.start as usize..new_tokens.end as usize],
-        );
+        let old_len = token_len(input, token_slice(&input.before, &token_range(&old_tokens)));
+        let new_len = token_len(input, token_slice(&input.after, &token_range(&new_tokens)));
         let old_byte_range = old_offset..old_offset + old_len;
         let new_byte_range = new_offset..new_offset + new_len;
         old_token_ix = old_tokens.end;
@@ -514,7 +543,8 @@ fn tokenize_chars(text: &str) -> impl Iterator<Item = &str> {
     let mut chars = text.char_indices().peekable();
     iter::from_fn(move || {
         let (start, c) = chars.next()?;
-        Some(&text[start..start + c.len_utf8()])
+        let end = start + c.len_utf8();
+        text.get(start..end)
     })
 }
 
@@ -531,7 +561,7 @@ fn tokenize(text: &str, language_scope: Option<LanguageScope>) -> impl Iterator<
             if let Some((prev_char, prev_kind)) = prev
                 && (kind != prev_kind || (kind == CharKind::Punctuation && c != prev_char))
             {
-                token = Some(&text[start_ix..ix]);
+                token = text.get(start_ix..ix);
                 start_ix = ix;
             }
             prev = Some((c, kind));
@@ -540,19 +570,12 @@ fn tokenize(text: &str, language_scope: Option<LanguageScope>) -> impl Iterator<
             }
         }
         if start_ix < text.len() {
-            let token = &text[start_ix..];
+            let token = text.get(start_ix..);
             start_ix = text.len();
-            return Some(token);
+            return token;
         }
         None
     })
-}
-
-fn token_len(input: &InternedInput<&str>, tokens: &[Token]) -> usize {
-    tokens
-        .iter()
-        .map(|token| input.interner[*token].len())
-        .sum()
 }
 
 #[cfg(test)]
@@ -590,6 +613,12 @@ mod tests {
         assert_eq!(
             tokenize(text, None).collect::<Vec<_>>(),
             vec!["   ", "one", "\n ", "two", " ", "three"]
+        );
+
+        let text = "Привет 🎉 мир";
+        assert_eq!(
+            tokenize(text, None).collect::<Vec<_>>(),
+            vec!["Привет", " ", "🎉", " ", "мир"]
         );
     }
 
@@ -638,6 +667,16 @@ mod tests {
         let edits = text_diff_keeping_rows(&old_text, &new_text);
         assert_eq!(edits.len(), MAX_ROW_EDITS);
         assert_eq!(apply(&old_text, &edits), new_text);
+    }
+
+    #[test]
+    fn test_text_diff_cyrillic_and_emoji() {
+        let old_text = "Привет 🎉\nмир\n";
+        let new_text = "  Привет 🎊\nмир\n";
+        let edits = text_diff_keeping_rows(old_text, new_text);
+        assert_eq!(apply(old_text, &edits), new_text);
+        assert_eq!(char_diff("🎉", "🎉🎊"), vec![(4..4, "🎊")]);
+        assert_eq!(unified_diff(old_text, new_text).contains("Привет"), true);
     }
 
     #[test]
