@@ -115,7 +115,7 @@ class AgentSuiteTest(unittest.TestCase):
     def test_a_red_test_comes_with_the_code_that_it_passed_with(self):
         old = "fn a_word() {}"
         cases = {
-            "it passed before the last fix": (dict(builds=("green", 0), before=old), "passed in this round before"),
+            "it passed before the last fix": (dict(builds=("green", 0), before=old), "passed in this round with other code"),
             "CI found only something else": (dict(before=old, red_in_ci="unused"), "wasn't red in CI when"),
             "it was red in CI as well": (dict(before=old, red_in_ci="FAIL movement::a_word"), "passes on main"),
             "it is on main": (dict(before=old), "passes on main"),
