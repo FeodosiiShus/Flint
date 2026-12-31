@@ -184,6 +184,13 @@ async fn operations_on_entries_that_do_not_exist_fail(cx: &mut TestAppContext) {
         project.delete_file((id, rel_path("a.txt")).into(), cx)
     });
     assert!(deleted.is_none());
+    let expanded = project.update(cx, |project, cx| {
+        project.expand_all_for_entry(id, missing_entry, cx)
+    });
+    let Some(expanded) = expanded else {
+        panic!("a valid worktree should return an expand-all task");
+    };
+    assert!(expanded.await.is_err());
 }
 
 #[gpui::test]
