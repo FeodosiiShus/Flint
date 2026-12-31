@@ -17,8 +17,8 @@ use gpui::SharedString;
 use serde_json::Value;
 
 use super::{
-    AgentFile, AgentImage, NamedImage, PendingPermission, ThreadEntry, ThreadEvent, ToolEntry,
-    ToolFailure,
+    AgentFile, AgentImage, ComputedDiff, NamedImage, PendingPermission, ThreadEntry, ThreadEvent,
+    ToolEntry, ToolFailure,
 };
 
 mod marks;
@@ -48,6 +48,9 @@ pub struct Transcript {
     user_image_numbers: HashMap<usize, Vec<usize>>,
     answer_images: HashMap<usize, Vec<AgentImage>>,
     answer_files: HashMap<usize, Vec<AgentFile>>,
+    /// The files a turn changed, under the entry the turn ends at. Worked out
+    /// once when the turn ends; not kept when the session is stored.
+    turn_files: HashMap<usize, Vec<ComputedDiff>>,
     /// How many of the entries, from the first on, the listeners know.
     published: usize,
     updated: BTreeSet<usize>,
@@ -174,6 +177,33 @@ impl Transcript {
         self.entries.len().checked_sub(1).is_some_and(|last| {
             self.answer_images.contains_key(&last) || self.answer_files.contains_key(&last)
         })
+    }
+
+    /// The files of the turn that ends at `end`, once worked out.
+    pub fn turn_files(&self, end: usize) -> &[ComputedDiff] {
+        self.turn_files
+            .get(&end)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// Stores the files one turn changed, under the entry it ends at, and
+    /// counts that row as updated so it is measured again.
+    pub fn set_turn_files(&mut self, end: usize, files: Vec<ComputedDiff>) {
+        if files.is_empty() {
+            self.turn_files.remove(&end);
+            return;
+        }
+        self.turn_files.insert(end, files);
+        self.note_update(end);
+    }
+
+    pub fn take_turn_files(&mut self) -> HashMap<usize, Vec<ComputedDiff>> {
+        std::mem::take(&mut self.turn_files)
+    }
+
+    pub fn replace_turn_files(&mut self, files: HashMap<usize, Vec<ComputedDiff>>) {
+        self.turn_files = files;
     }
 
     pub fn take_attachments(&mut self) -> AnswerAttachments {
@@ -315,6 +345,7 @@ impl Transcript {
             without_entry(std::mem::take(&mut self.user_image_numbers), index);
         self.answer_images = without_entry(std::mem::take(&mut self.answer_images), index);
         self.answer_files = without_entry(std::mem::take(&mut self.answer_files), index);
+        self.turn_files = without_entry(std::mem::take(&mut self.turn_files), index);
         if index < self.published {
             self.published -= 1;
             self.removed.push(index..index + 1);
@@ -359,6 +390,7 @@ impl Transcript {
         self.user_image_numbers.clear();
         self.answer_images.clear();
         self.answer_files.clear();
+        self.turn_files.clear();
         self.was_replaced |= self.published > 0;
         self.published = 0;
         self.updated.clear();

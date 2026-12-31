@@ -66,6 +66,7 @@ mod text_search;
 mod tool_text;
 mod transcript;
 pub(crate) mod transcript_tail;
+mod turn_files;
 pub(crate) mod working_folder;
 use changed_files::FileChanges;
 pub(crate) use changed_files::{BranchChangeSet, ChangesRange, ChangesState, FolderChangeSet};
@@ -197,6 +198,19 @@ pub struct TurnStats {
 }
 
 impl TurnStats {
+    /// Whether the agent reported numbers for this turn. A turn that ended
+    /// without any still gets an entry, so that its card has a row to hang
+    /// on, but it shows no numbers.
+    pub(crate) fn has_numbers(&self) -> bool {
+        self.input_tokens.is_some()
+            || self.output_tokens.is_some()
+            || self.cached_read_tokens.is_some()
+            || self.cached_write_tokens.is_some()
+            || self.total_tokens.is_some()
+            || self.cost.is_some()
+            || self.credits.is_some()
+    }
+
     pub fn tokens_per_second(&self) -> Option<f64> {
         self.rate_of(self.output_tokens)
     }
@@ -1556,6 +1570,7 @@ pub(in crate::thread) struct TranscriptState {
     user_images: HashMap<usize, Vec<NamedImage>>,
     user_image_numbers: HashMap<usize, Vec<usize>>,
     attachments: transcript::AnswerAttachments,
+    turn_files: HashMap<usize, Vec<ComputedDiff>>,
     plan: Vec<PlanItem>,
     permissions: Vec<PendingPermission>,
     elicitations: Vec<elicitation::Elicitation>,
@@ -1637,6 +1652,12 @@ pub struct AgentThread {
     quota_unsupported: bool,
     /// The prompt the agent works on.
     turn: Option<RunningTurn>,
+    /// The opening checkpoint of the running turn, still being taken.
+    turn_files_pending: Option<Task<Option<turn_files::TurnStart>>>,
+    /// The opening checkpoint of the running turn, once taken.
+    turn_files_start: Option<turn_files::TurnStart>,
+    /// Works out the files the last ended turn changed.
+    _turn_files: Task<()>,
     /// The session being opened, if one is.
     loading: Option<Loading>,
     /// Tells the answer to an abandoned request for a session from the one
@@ -2013,6 +2034,9 @@ impl AgentThread {
             session_id: None,
             language_registry,
             fs: workspace::AppState::try_global(cx).map(|app_state| app_state.fs.clone()),
+            turn_files_pending: None,
+            turn_files_start: None,
+            _turn_files: Task::ready(()),
             _events: Task::ready(()),
             _title: Task::ready(()),
             _turn: Task::ready(()),
@@ -2484,6 +2508,7 @@ impl AgentThread {
         }
         self.turn = Some(turn);
         self.turn_credits = None;
+        self.begin_turn_files(cx);
         self.note_sent_message(&message.text);
         cx.emit(ThreadEvent::MessageSent);
         self.settle_status(cx);
@@ -2534,6 +2559,14 @@ impl AgentThread {
     }
 
     /// The pictures that follow the text of an answer.
+    /// The files of the turn that ends at `end`, once worked out.
+    pub(crate) fn turn_files(&self, end: usize) -> &[ComputedDiff] {
+        if self.stored_tail.is_some() {
+            return &[];
+        }
+        self.entries.turn_files(end)
+    }
+
     pub(crate) fn answer_images(&self, index: usize) -> &[AgentImage] {
         if self.stored_tail.is_some() {
             return &[];
@@ -2641,14 +2674,19 @@ impl AgentThread {
                 if let Some(notice) = notice {
                     self.push_notice(notice, false);
                 }
-                if let Some(stats) = self.turn_stats(
+                let stats = self.turn_stats(
                     &turn,
                     response.usage.as_ref().or(kiro_usage.as_ref()),
                     &generated,
-                ) {
-                    self.entries.push(ThreadEntry::TurnEnd(stats.clone()));
-                    self.last_turn = Some(stats);
+                );
+                if let Some(stats) = &stats {
+                    self.last_turn = Some(stats.clone());
                 }
+                // Every ended turn gets its end entry, so that the card of
+                // the files it changed has a row to hang on. A turn without
+                // numbers shows no line for them.
+                self.entries
+                    .push(ThreadEntry::TurnEnd(stats.unwrap_or_default()));
             }
             Err(error) => {
                 let limit = self.limit_reached(&error);
@@ -2672,8 +2710,15 @@ impl AgentThread {
                     // only repeats it as "Internal error".
                     self.push_failed_notice(message, is_limit);
                 }
+                // A failed turn shows what it changed until then, under the
+                // same end entry as a finished one.
+                self.entries
+                    .push(ThreadEntry::TurnEnd(TurnStats::default()));
             }
         }
+        // The prompt entry was taken above, before a waiting message starts
+        // the next turn.
+        self.finish_turn_files(prompt_entry, cx);
         let previous_status = self.status.clone();
         if let Some(reason) = failure {
             self.status = ThreadStatus::Failed(reason.into());

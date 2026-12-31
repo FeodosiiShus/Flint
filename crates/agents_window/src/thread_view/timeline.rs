@@ -120,6 +120,12 @@ pub(crate) enum EntryKey {
         ordinal: usize,
     },
     Steps(Box<EntryKey>),
+    /// A row of the card under a finished answer: the entry its turn ends
+    /// at and the file it changed.
+    TurnFile {
+        turn_end: u64,
+        path: std::path::PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -738,7 +744,8 @@ impl Timeline {
             | EntryKey::Thought { .. }
             | EntryKey::ChildSession(_)
             | EntryKey::User { .. }
-            | EntryKey::Notice { .. } => keys.contains(key),
+            | EntryKey::Notice { .. }
+            | EntryKey::TurnFile { .. } => true,
         };
         self.disclosed.retain(|key, _| is_present(key));
         self.thoughts.retain(|key, _| is_present(key));
@@ -1170,6 +1177,18 @@ impl Timeline {
             cx.notify();
             return;
         }
+        if let EntryKey::TurnFile { turn_end, .. } = key {
+            // The card hangs on its turn's end row, or on the trailing row
+            // when the turn has no end entry of its own.
+            let count = self.thread.read(cx).shown_entries().len();
+            let rendered = (*turn_end as usize).min(count);
+            if !is_open {
+                self.list.pause_following_tail();
+            }
+            self.list.remeasure_items(rendered..rendered + 1);
+            cx.notify();
+            return;
+        }
         let row = self.keys.iter().position(|row| row.as_ref() == Some(key));
         if let Some(row) = row {
             if matches!(key, EntryKey::User { .. }) {
@@ -1286,12 +1305,31 @@ impl Timeline {
         let entries = thread.shown_entries();
         let row = match entries.get(index) {
             Some(entry) => self.render_entry(index, entry, window, cx),
-            None => v_flex()
-                .pb(px(24.))
-                .children(self.render_start_state(cx))
-                .children(self.render_generating(cx))
-                .children(self.render_last_turn_footer(cx))
-                .into_any_element(),
+            None => {
+                // A turn that ends the transcript hangs its card on its own
+                // end entry; the trailing row only carries it when the last
+                // turn has no end entry.
+                let ends_with_turn_end = matches!(entries.last(), Some(ThreadEntry::TurnEnd(_)));
+                let turn_end = (!ends_with_turn_end)
+                    .then(|| {
+                        entries
+                            .iter()
+                            .rposition(|entry| matches!(entry, ThreadEntry::TurnEnd(_)))
+                    })
+                    .flatten();
+                let card = turn_end.and_then(|turn_end| {
+                    self.render_turn_files_card(turn_end, entries.len(), window, cx)
+                });
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .pb(px(24.))
+                    .children(self.render_start_state(cx))
+                    .children(self.render_generating(cx))
+                    .children(self.render_last_turn_footer(cx))
+                    .children(card)
+                    .into_any_element()
+            }
         };
         let follows_subagent = index > 0
             && matches!(entries.get(index), Some(ThreadEntry::Subagent(_)))
@@ -1730,9 +1768,16 @@ impl Timeline {
             ThreadEntry::Thought { text, .. } => self.render_thought_single(index, text, cx),
             ThreadEntry::Tool(tool) => self.render_tool_and_files(index, tool, window, cx),
             ThreadEntry::Subagent(session_id) => self.render_child_session(index, session_id, cx),
-            ThreadEntry::TurnEnd(stats) => self
-                .render_turn_footer(index, Some(stats), cx)
-                .unwrap_or_else(|| gpui::Empty.into_any_element()),
+            ThreadEntry::TurnEnd(stats) => {
+                let footer = self.render_turn_footer(index, Some(stats), cx);
+                let card = self.render_turn_files_card(index, index, window, cx);
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .children(footer)
+                    .children(card)
+                    .into_any_element()
+            }
             ThreadEntry::Notice { text, kind } => {
                 render_notice_row(index, text, *kind, &self.pulses, cx)
             }

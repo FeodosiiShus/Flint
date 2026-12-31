@@ -313,7 +313,8 @@ impl<'a> Subject<'a> {
             | EntryKey::Thought { .. }
             | EntryKey::User { .. }
             | EntryKey::Notice { .. }
-            | EntryKey::Steps(_) => None,
+            | EntryKey::Steps(_)
+            | EntryKey::TurnFile { .. } => None,
         }
     }
 
@@ -509,7 +510,8 @@ impl Timeline {
                 | EntryKey::Thought { .. }
                 | EntryKey::User { .. }
                 | EntryKey::Notice { .. }
-                | EntryKey::Steps(_) => None,
+                | EntryKey::Steps(_)
+                | EntryKey::TurnFile { .. } => None,
             };
             (subject.state(thread).is_running(), file)
         };
@@ -945,7 +947,8 @@ impl Timeline {
                 | EntryKey::Thought { .. }
                 | EntryKey::User { .. }
                 | EntryKey::Notice { .. }
-                | EntryKey::Steps(_) => ToolLook::Plain,
+                | EntryKey::Steps(_)
+                | EntryKey::TurnFile { .. } => ToolLook::Plain,
             };
             let mut copy_label = "Copy Message";
             let mut text = None;
@@ -1070,7 +1073,8 @@ impl Timeline {
             | EntryKey::Thought { .. }
             | EntryKey::User { .. }
             | EntryKey::Notice { .. }
-            | EntryKey::Steps(_) => return None,
+            | EntryKey::Steps(_)
+            | EntryKey::TurnFile { .. } => return None,
         };
         let entries = subject.entries(&opened.transcript);
         let text_of = |part: CardPart, copy_id: Option<String>| {
