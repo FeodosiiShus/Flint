@@ -15,7 +15,8 @@ use streaming::stream_utf8_into_rope;
 
 use child_order::swap_to_front;
 use git_dir_spelling::{
-    add_missing, discover_git_paths, git_dirs_as_known, through_root, watch_linked_git_dir,
+    add_missing, discover_git_paths, git_dirs_as_known, is_bare_dot_git, is_dot_git, through_root,
+    watch_linked_git_dir,
 };
 
 use ::ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -4045,7 +4046,7 @@ impl BackgroundScannerState {
         dot_git_abs_path: Arc<Path>,
         fs: &dyn Fs,
         watcher: &dyn Watcher,
-    ) -> Result<LocalRepositoryEntry> {
+    ) -> Result<Option<LocalRepositoryEntry>> {
         let work_dir_entry = self
             .snapshot
             .entry_for_path(&work_directory.path_key().0)
@@ -4059,6 +4060,18 @@ impl BackgroundScannerState {
                 )
             })?;
         let work_directory_abs_path = self.snapshot.work_directory_abs_path(&work_directory);
+
+        // A bare repository has no working directory, so it is not a
+        // repository to work in: registering it would make every later git
+        // operation fail. Skipping it is normal, so it is not an error.
+        // Linked worktrees of a bare repository arrive here through a
+        // gitfile, which is not bare itself, and stay registered.
+        if is_bare_dot_git(&dot_git_abs_path, fs).await {
+            log::debug!(
+                "not registering bare git directory at {dot_git_abs_path:?} as a working repository"
+            );
+            return Ok(None);
+        }
 
         let (repository_dir_abs_path, common_dir_abs_path) =
             discover_git_paths(&dot_git_abs_path, fs).await;
@@ -4112,26 +4125,8 @@ impl BackgroundScannerState {
             .insert(work_directory_id, local_repository.clone());
 
         log::trace!("inserting new local git repository");
-        Ok(local_repository)
+        Ok(Some(local_repository))
     }
-}
-
-async fn is_dot_git(path: &Path, fs: &dyn Fs) -> bool {
-    if let Some(file_name) = path.file_name()
-        && file_name == DOT_GIT
-    {
-        return true;
-    }
-
-    // If we're in a bare repository, we are not inside a `.git` folder. In a
-    // bare repository, the root folder contains what would normally be in the
-    // `.git` folder.
-    let head_metadata = fs.metadata(&path.join("HEAD")).await;
-    if !matches!(head_metadata, Ok(Some(_))) {
-        return false;
-    }
-    let config_metadata = fs.metadata(&path.join("config")).await;
-    matches!(config_metadata, Ok(Some(_)))
 }
 
 async fn build_gitignore(abs_path: &Path, fs: &dyn Fs) -> Result<Gitignore> {
@@ -4834,7 +4829,8 @@ impl BackgroundScanner {
             && self.track_git_repositories
         {
             maybe!(async {
-                self.state
+                let inserted = self
+                    .state
                     .lock()
                     .await
                     .insert_git_repository_for_path(
@@ -4845,7 +4841,7 @@ impl BackgroundScanner {
                     )
                     .await
                     .log_err()?;
-                Some(ancestor_dot_git)
+                inserted.is_some().then_some(ancestor_dot_git)
             })
             .await
         } else {
