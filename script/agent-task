@@ -35,10 +35,10 @@ title="$(grep -m 1 '[^[:space:]]' "$task" | sed 's/^#* *//' | cut -c 1-100)"
 # The lines of a build or a test run that say what is wrong. script/agent-test uses it as well.
 export AGENT_TASK_ERRORS='^(error|warning: unused|warning: .* never |Diff in )|panicked at|^test .* FAILED$|^test result: |^ +FAIL \['
 
-# What the job log shows of a session: what the model says, the tools it calls, the start of
-# what they answer, and at the end how long it took and how many tokens.
+# What the job log shows of a session: what the model says, the tools it calls, the start and
+# the end of what they answer, and at the end how long it took and how many tokens.
 show='
-  def cut: .[0:600];
+  def cut: if length > 1000 then .[0:600] + " … " + .[-300:] else . end;
   if .type == "assistant" then
     .message.content[] | if .type == "text" then .text
       elif .type == "tool_use" then "→ \(.name) \(.input | tojson | cut)" else empty end

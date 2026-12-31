@@ -183,8 +183,8 @@ jobs:
           # of Flint can take longer than the default limit of a command.
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
           CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1"
-          BASH_DEFAULT_TIMEOUT_MS: "900000"
-          BASH_MAX_TIMEOUT_MS: "1800000"
+          BASH_DEFAULT_TIMEOUT_MS: "480000"
+          BASH_MAX_TIMEOUT_MS: "900000"
           MODEL: ${{ inputs.model }}
           FIX_CHECKS: ${{ inputs.fix_checks }}
           MAIN: ${{ steps.base.outputs.main }}
