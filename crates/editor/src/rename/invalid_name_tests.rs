@@ -419,7 +419,7 @@ async fn test_rename_to_a_private_name_is_accepted(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     let mut cx = EditorLspTestContext::new_typescript(rename_capabilities(), cx).await;
 
-    cx.set_state("class Counter {\n  #value = 0;\n  get() { return this.#valuˇe; }\n}\n");
+    cx.set_state("class Counter {\n  #value = 0;\n  get() { return this.#vaˇlue; }\n}\n");
 
     let mut prepare_rename_handler = cx
         .set_request_handler::<lsp::request::PrepareRenameRequest, _, _>(
