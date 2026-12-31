@@ -155,7 +155,7 @@ impl AgentThread {
                 return;
             }
             this.update(cx, |this, cx| {
-                this.deliver_turn_files(generation, session.clone(), end, rows);
+                this.deliver_turn_files(generation, session.clone(), rows);
                 cx.notify();
             })
             .log_err();
@@ -171,68 +171,62 @@ impl AgentThread {
         &mut self,
         generation: u64,
         session: Option<schema::SessionId>,
-        end: usize,
         rows: Vec<ComputedDiff>,
     ) {
         if self.session_id == session {
-            let prompt = self
-                .turn_files_ends
-                .get(&generation)
-                .map(|(_, prompt)| *prompt);
-            if self.turn_files_end_is(end, prompt) {
-                self.entries.set_turn_files(end, rows);
+            // Read the end back from the map, remapped on every move since
+            // the turn ended; the copy captured when the work started would
+            // point at whatever moved into its place.
+            let pending = self.turn_files_ends.remove(&generation);
+            if let Some((end, prompt)) = pending {
+                if self.turn_files_end_is(end, prompt) {
+                    self.entries.set_turn_files(end, rows);
+                } else {
+                    log::warn!(
+                        "dropping the card of turn {generation}: end {end} is no longer the last entry of its turn (prompt {prompt}, {} entries)",
+                        self.entries.len()
+                    );
+                }
+            } else {
+                log::warn!("dropping the card of turn {generation}: no pending end is recorded");
             }
-            self.turn_files_ends.remove(&generation);
         } else {
-            self.turn_files_waiting
-                .insert(generation, (session, end, rows));
+            self.turn_files_waiting.insert(generation, (session, rows));
         }
     }
 
     /// Whether `end` is still the last entry of the turn that began at
     /// `prompt`: entries were inserted, removed or moved since, so the index
     /// alone no longer proves it.
-    fn turn_files_end_is(&self, end: usize, prompt: Option<usize>) -> bool {
-        let Some(prompt) = prompt else {
-            return false;
-        };
-        if self.entries.get(end).is_none() || self.entries.get(prompt).is_none() {
-            return false;
-        }
-        // The prompt is still the user entry that began this turn, and no
-        // later user entry sits between it and `end`: the card still belongs
-        // to this turn, wherever insertions or removals moved it to. The
-        // index in `turn_files_ends` was remapped on every such move, so
-        // `end` is that turn's last entry, not a later turn's.
-        end >= prompt
-            && matches!(self.entries.get(prompt), Some(ThreadEntry::User { .. }))
-            && end > prompt
-            && !self
-                .entries
-                .iter()
-                .skip(prompt + 1)
-                .take(end - prompt - 1)
-                .any(|entry| matches!(entry, ThreadEntry::User { .. }))
-            && !matches!(self.entries.get(end), Some(ThreadEntry::User { .. }))
+    fn turn_files_end_is(&self, end: usize, prompt: usize) -> bool {
+        is_turn_files_end(&self.entries, end, prompt)
     }
 
     /// The cards waiting for the session shown now.
     pub(super) fn take_waiting_turn_files(&mut self) {
         let session = self.session_id.clone();
         let waiting = std::mem::take(&mut self.turn_files_waiting);
-        for (generation, (of_session, end, rows)) in waiting {
+        for (generation, (of_session, rows)) in waiting {
             if of_session == session {
-                let prompt = self
-                    .turn_files_ends
-                    .get(&generation)
-                    .map(|(_, prompt)| *prompt);
-                if self.turn_files_end_is(end, prompt) {
-                    self.entries.set_turn_files(end, rows);
+                let pending = self.turn_files_ends.remove(&generation);
+                if let Some((end, prompt)) = pending {
+                    if self.turn_files_end_is(end, prompt) {
+                        self.entries.set_turn_files(end, rows);
+                    } else {
+                        log::warn!(
+                            "dropping the waiting card of turn {generation}: end {end} is no longer the last entry of its turn (prompt {prompt}, {} entries)",
+                            self.entries.len()
+                        );
+                    }
+                } else {
+                    log::warn!(
+                        "dropping the waiting card of turn {generation}: no pending end is recorded ({} entries)",
+                        self.entries.len()
+                    );
                 }
-                self.turn_files_ends.remove(&generation);
             } else {
                 self.turn_files_waiting
-                    .insert(generation, (of_session, end, rows));
+                    .insert(generation, (of_session, rows));
             }
         }
     }
@@ -249,6 +243,41 @@ impl AgentThread {
         let pending = self.turn_files_pending_task.take();
         Some((end, (generation, pending)))
     }
+}
+
+/// Whether `end` is still the last entry of the turn that began at
+/// `prompt`: entries were inserted, removed or moved since, so the index
+/// alone no longer proves it.
+fn is_turn_files_end(entries: &[ThreadEntry], end: usize, prompt: usize) -> bool {
+    if entries.get(end).is_none() || entries.get(prompt).is_none() {
+        return false;
+    }
+    // The prompt is still the user entry that began this turn, `end` is not
+    // before it, and no answer entry stands between `end` and the next user
+    // entry (or the end of the transcript): `end` is still its turn's last
+    // entry, whether what follows it is the next turn's prompt, a notice,
+    // or nothing. A notice between `end` and a later answer does not save
+    // a stale `end`: the turn went on past it, notice or not. A user entry
+    // between the prompt and `end` is no objection: a message sent mid-turn
+    // joins the turn and stands inside it. A turn whose prompt is also its
+    // last entry, one that changed nothing but got an error notice, has
+    // `end == prompt` and holds the same way.
+    end >= prompt
+        && matches!(entries.get(prompt), Some(ThreadEntry::User { .. }))
+        && !entries
+            .iter()
+            .skip(end.saturating_add(1))
+            .take_while(|entry| !matches!(entry, ThreadEntry::User { .. }))
+            .any(|entry| {
+                matches!(
+                    entry,
+                    ThreadEntry::Assistant { .. }
+                        | ThreadEntry::Thought { .. }
+                        | ThreadEntry::Tool(_)
+                        | ThreadEntry::Subagent(_)
+                        | ThreadEntry::TurnEnd(_)
+                )
+            })
 }
 
 /// What a finished turn still owes its card: its opening checkpoint, still
@@ -561,5 +590,308 @@ mod tests {
             "shown as the other diffs show it: {:?}",
             row.lines
         );
+    }
+
+    fn user(text: &str) -> ThreadEntry {
+        ThreadEntry::User { text: text.into() }
+    }
+
+    fn assistant(text: &str) -> ThreadEntry {
+        ThreadEntry::Thought {
+            text: text.into(),
+            started: std::time::Instant::now(),
+            duration: None,
+        }
+    }
+
+    fn notice(text: &str) -> ThreadEntry {
+        ThreadEntry::Notice {
+            text: text.into(),
+            kind: super::super::NoticeKind::Info,
+        }
+    }
+
+    fn turn_end_is(entries: &[ThreadEntry], end: usize, prompt: usize) -> bool {
+        is_turn_files_end(entries, end, prompt)
+    }
+
+    #[test]
+    fn a_pending_end_held_after_an_insert_before_it_still_holds() {
+        // Insert before `end` and remap the pending end with it; the strict
+        // check then still sees `end` as this turn's last entry.
+        let entries = [user("fix 🎉"), assistant("one"), assistant("two")];
+        assert!(turn_end_is(&entries, 2, 0));
+        // A later turn has not started, and the entry after `end` is absent.
+        let with_next = [
+            user("fix 🎉"),
+            assistant("one"),
+            assistant("two"),
+            user("next"),
+        ];
+        assert!(
+            turn_end_is(&with_next, 2, 0),
+            "the next user entry bounds the turn"
+        );
+        // An answer entry right after `end` means the turn goes on there.
+        let goes_on = [
+            user("fix 🎉"),
+            assistant("one"),
+            assistant("two"),
+            assistant("three"),
+        ];
+        assert!(!turn_end_is(&goes_on, 2, 0), "not the last entry any more");
+        // A card under an earlier entry of the same turn is refused the
+        // same way: an answer follows it inside the turn.
+        assert!(!turn_end_is(&goes_on, 1, 0));
+        // The turn that follows in `other_turn` ends at its own last entry:
+        // for its prompt, that entry holds; claimed for the earlier turn,
+        // the answer that follows `end` inside the later turn refuses it.
+        let other_turn = [
+            user("fix 🎉"),
+            assistant("one"),
+            user("next"),
+            assistant("two"),
+            assistant("three"),
+        ];
+        assert!(turn_end_is(&other_turn, 4, 2));
+        assert!(!turn_end_is(&other_turn, 3, 0));
+        // A user entry inside the turn is a message that joined it: the
+        // turn's last entry still holds for the prompt it began at.
+        let joined = [
+            user("fix 🎉"),
+            user("and this too"),
+            assistant("one"),
+            assistant("two"),
+        ];
+        assert!(turn_end_is(&joined, 3, 0));
+        // A prompt that is also its turn's last entry holds, at the end of
+        // the transcript or right before the next turn's prompt.
+        let lone = [notice("before"), user("fix")];
+        assert!(turn_end_is(&lone, 1, 1));
+        let lone_next = [user("fix"), user("next")];
+        assert!(turn_end_is(&lone_next, 0, 0));
+        // A notice between `end` and a later answer does not hide that the
+        // turn went on: the scan runs to the next user entry, not one step.
+        let separated = [
+            user("fix 🎉"),
+            assistant("one"),
+            notice("a note 🚀"),
+            assistant("two"),
+        ];
+        assert!(!turn_end_is(&separated, 1, 0), "an answer after a notice");
+        // Notices alone after `end` still hold, up to the next user entry.
+        let noted = [
+            user("fix 🎉"),
+            assistant("one"),
+            notice("a note 🚀"),
+            user("next"),
+        ];
+        assert!(turn_end_is(&noted, 1, 0), "only notices follow");
+    }
+
+    /// A thread whose first message is `prompt`, with the harness answering
+    /// session setup and holding every prompt until the test ends it.
+    fn started_thread(prompt: &str, cx: &mut gpui::TestAppContext) -> gpui::Entity<AgentThread> {
+        use std::sync::Arc;
+
+        use serde_json::json;
+
+        use crate::{
+            acp::tests::{FakeLauncher, method},
+            harness::Harness,
+            thread::StartOptions,
+        };
+        let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(
+                    id,
+                    json!({"protocolVersion": 1,
+                        "agentCapabilities": {"promptCapabilities": {"image": true}}}),
+                ),
+                Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+                Some("session/prompt") => {}
+                _ => {
+                    agent.respond(id, json!({}));
+                }
+            }
+        }));
+        let thread = cx.new(|cx| {
+            AgentThread::start(
+                StartOptions {
+                    harness: Harness::ClaudeCode,
+                    command: crate::acp::AgentCommand {
+                        program: PathBuf::from("agent"),
+                        arguments: Vec::new(),
+                        environment: Vec::new(),
+                    },
+                    directory: PathBuf::from("/code/app"),
+                    model: None,
+                    effort: None,
+                    mode: None,
+                    client_version: "0.0.0".into(),
+                },
+                Some(prompt.to_string()),
+                launcher,
+                None,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        thread
+    }
+
+    fn edit_tool(id: &str, path: &str, old_text: &str, new_text: &str) -> ThreadEntry {
+        use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
+
+        ThreadEntry::Tool(super::super::ToolEntry {
+            id: id.into(),
+            title: "Edit".into(),
+            kind: ToolKind::Edit,
+            status: ToolCallStatus::Completed,
+            paths: vec![PathBuf::from(path)],
+            diffs: vec![reported(path, Some(old_text), new_text)],
+            output: None,
+            raw_output: None,
+            raw_input: None,
+            tool_name: Some("edit".into()),
+            failure: None,
+            background: false,
+            line: None,
+            images: Vec::new(),
+            files: Vec::new(),
+            readings: Default::default(),
+        })
+    }
+
+    /// One file under the last entry of the turn, as the reader sees it.
+    fn card_files(thread: &AgentThread) -> Vec<PathBuf> {
+        thread
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, _)| {
+                let files = thread.entries.turn_files(index);
+                (!files.is_empty()).then(|| files[0].file.path.clone())
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    async fn a_pending_card_follows_its_end_through_removal_insertion_and_move(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext as _;
+
+        // Each scenario: the first message opens the turn, a reported edit
+        // and an answer end it, and its card is still being worked out when
+        // an entry before the turn's end is removed, a kept mark is inserted
+        // before it, or an entry inside the turn moves to the end. The card
+        // must land under the turn's last entry whichever way it moved.
+        for scenario in ["removed", "inserted", "moved"] {
+            let thread = started_thread("fix 🎉", cx);
+            let answer =
+                cx.new(|cx| markdown::Markdown::new_answer("It builds again 🚀".into(), None, cx));
+            thread.update(cx, |thread, cx| {
+                thread.entries.push(notice("before the turn 🚀"));
+                thread.entries.push(user("and this too 🚀"));
+                thread.entries.push(edit_tool(
+                    "edit-1",
+                    "/code/app/файл.txt",
+                    "старая\n",
+                    "новая 🎉\n",
+                ));
+                thread.entries.push(ThreadEntry::Assistant {
+                    text: "It builds again 🚀".into(),
+                    markdown: answer,
+                });
+                // The turn ends here: its card starts being worked out, with
+                // the end still pending delivery. Its opening checkpoint is
+                // still being taken, so the work cannot deliver yet either.
+                thread.turn_files_pending = 7;
+                let (release, hold) =
+                    futures::channel::oneshot::channel::<Option<super::TurnStart>>();
+                std::mem::forget(release);
+                thread.turn_files_pending_task =
+                    Some(cx.spawn(async move |_, _| hold.await.ok().flatten()));
+                thread.finish_turn_files(Some(0), cx);
+            });
+            thread.read_with(cx, |thread, _| {
+                assert!(
+                    thread.turn_files_ends.contains_key(&7),
+                    "{scenario}: the card is still pending: {:?}",
+                    thread.turn_files_ends
+                );
+            });
+
+            thread.update(cx, |thread, _| match scenario {
+                // An entry before the turn's end goes away.
+                "removed" => thread.remove_entry(1),
+                // A kept mark lands before the turn's end, as a replay puts
+                // a notice the agent left out back into its turn.
+                "inserted" => {
+                    thread.keep_marks_with_pending(&[user("fix 🎉"), notice("kept 🚀")]);
+                }
+                // The joined message inside the turn moves behind the answer.
+                _ => thread.move_entry_to_end(2),
+            });
+            thread.read_with(cx, |thread, _| {
+                assert!(
+                    thread.turn_files_ends.contains_key(&7),
+                    "{scenario}: the pending end survived: {:?}",
+                    thread.turn_files_ends
+                );
+            });
+
+            // The worked-out card arrives now, and must sit under the
+            // turn's last entry, none earlier.
+            thread.update(cx, |thread, _| {
+                thread.deliver_turn_files(
+                    7,
+                    thread.session_id.clone(),
+                    vec![reported(
+                        "/code/app/файл.txt",
+                        Some("старая\n"),
+                        "новая 🎉\n",
+                    )],
+                );
+            });
+            thread.read_with(cx, |thread, _| {
+                // The turn's last entry after the move: the answer, at the
+                // index the remapping above moved its end to.
+                let expected = match scenario {
+                    "inserted" => 5,
+                    _ => 3,
+                };
+                assert!(
+                    matches!(
+                        thread.entries.get(expected),
+                        Some(ThreadEntry::Assistant { .. })
+                    ),
+                    "{scenario}: the expected entry is the answer"
+                );
+                let landed: Vec<usize> = thread
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| !thread.entries.turn_files(*index).is_empty())
+                    .map(|(index, _)| index)
+                    .collect();
+                assert_eq!(
+                    landed,
+                    [expected],
+                    "{scenario}: the card sits under the turn's last entry"
+                );
+                assert_eq!(
+                    card_files(thread),
+                    [PathBuf::from("/code/app/файл.txt")],
+                    "{scenario}: the card of the turn"
+                );
+                assert!(
+                    thread.turn_files_ends.is_empty(),
+                    "{scenario}: nothing is left pending"
+                );
+            });
+        }
     }
 }

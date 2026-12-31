@@ -215,11 +215,6 @@ impl Transcript {
         self.answered_ends.insert(end);
     }
 
-    /// Whether the turn that ends at `end` is over.
-    pub fn turn_ended_at(&self, end: usize) -> bool {
-        self.answered_ends.contains(&end)
-    }
-
     /// The entries of turns that ended, for [`Self::unanswered_messages`]
     /// in the thread: the last such entry, if any.
     pub fn last_answered_end(&self) -> Option<usize> {

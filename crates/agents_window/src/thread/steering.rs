@@ -138,7 +138,7 @@ impl AgentThread {
         }
     }
 
-    fn move_entry_to_end(&mut self, index: usize) {
+    pub(super) fn move_entry_to_end(&mut self, index: usize) {
         let last = self.entries.len().saturating_sub(1);
         let moved = |entry: usize| match entry.cmp(&index) {
             Ordering::Less => entry,
@@ -155,10 +155,14 @@ impl AgentThread {
             .reported_message
             .take()
             .map(|(entry, id)| (moved(entry), id));
-        for (end, prompt) in self.turn_files_ends.values_mut() {
+        self.turn_files_ends.retain(|_, (end, prompt)| {
+            if *end == index || *prompt == index {
+                return false;
+            }
             *end = moved(*end);
             *prompt = moved(*prompt);
-        }
+            true
+        });
         self.entries.move_to_end(index);
     }
 
