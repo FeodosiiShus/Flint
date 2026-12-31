@@ -62,8 +62,6 @@ use client::{
     proto::{self, ErrorCode, PanelId, PeerId},
 };
 use collections::{HashMap, HashSet, TypeIdHashMap, hash_map};
-#[cfg(test)]
-use dock::PANEL_MIN_SIZE;
 use dock::{Dock, DockPosition, DrawnDockSize, EDITOR_MIN_SIZE, PanelHandle, panel_minimum_size};
 use futures::{
     Future, FutureExt, StreamExt,
@@ -173,7 +171,7 @@ pub use workspace_settings::{
 };
 use zed_actions::theme::ToggleMode;
 
-use crate::{dock::PanelSizeState, item::ItemBufferKind, notifications::NotificationId};
+use crate::{item::ItemBufferKind, notifications::NotificationId};
 use crate::{
     persistence::{
         SerializedAxis,
@@ -7873,8 +7871,10 @@ impl Workspace {
                 };
                 // The drawn size is the stored size, or the width the ratio
                 // gives, kept between the usable minimum and what fits beside
-                // the other side and the editor. The stored size and ratio stay
-                // untouched, so regrowing restores the chosen share.
+                // the other side and the editor. In a window too narrow for all
+                // three minimums the sides keep theirs and the editor gives way.
+                // The stored size and ratio stay untouched, so regrowing
+                // restores the chosen share.
                 let sizes = self.drawn_sizes(position, window, cx);
                 if let Some(grow) = flex_grow {
                     let grow =
@@ -7914,7 +7914,8 @@ impl Workspace {
                     .unwrap_or_else(|| panel.default_size(window, cx));
                 // Like the sides, the bottom side is drawn between its usable
                 // minimum and what fits above the editor, whether its size was
-                // chosen or is the default; the stored size is preserved.
+                // chosen or is the default; the stored size is preserved. In a
+                // window too low for both minimums the editor gives way.
                 let gap = ui::IslandMetrics::current(cx).gap;
                 let minimum = panel_minimum_size(panel.as_ref(), window, cx) + gap;
                 let sizes = self.drawn_sizes(position, window, cx);
@@ -16211,7 +16212,6 @@ mod tests {
             workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
             workspace.bounds.size.width = px(1920.);
 
-            let dock = workspace.right_dock().read(cx);
             let initial_width = workspace
                 .dock_natural_panel_size(DockPosition::Right, window, cx)
                 .expect("flexible dock should have an initial width");

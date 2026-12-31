@@ -64,12 +64,9 @@ fn natural_container_size(
         .unwrap_or_default();
     if let Some(panel) = panel
         && uses_flexible_width(dock.position, panel.as_ref(), window, cx)
-        && let Some(flex) = state
-            .flex
-            .or_else(|| dock_flex_default(dock, opposite, center_columns))
     {
-        let flex = flex.max(0.001).min(1_000_000.);
-        let opposite_flex = opposite_flexible_ratio(opposite, dock, center_columns, window, cx);
+        let flex = state.flex.unwrap_or(1.0).max(0.001).min(1_000_000.);
+        let opposite_flex = opposite_flexible_ratio(opposite, window, cx);
         if let Some(opposite_flex) = opposite_flex {
             let total = flex + center_columns + opposite_flex.max(0.001);
             return (flex / total * workspace_width + island_gap).max(Pixels::ZERO);
@@ -84,17 +81,7 @@ fn natural_container_size(
     panel_size + island_gap
 }
 
-fn dock_flex_default(_dock: &Dock, _opposite: &Dock, _center_columns: f32) -> Option<f32> {
-    Some(1.0)
-}
-
-fn opposite_flexible_ratio(
-    opposite: &Dock,
-    _dock: &Dock,
-    _center_columns: f32,
-    window: &Window,
-    cx: &App,
-) -> Option<f32> {
+fn opposite_flexible_ratio(opposite: &Dock, window: &Window, cx: &App) -> Option<f32> {
     let panel = opposite.visible_panel()?;
     if !uses_flexible_width(opposite.position, panel.as_ref(), window, cx) {
         return None;
@@ -120,37 +107,26 @@ fn opposite_drawn_container_for_natural(opposite: &Dock, window: &Window, cx: &A
     state.size.unwrap_or_else(|| panel.default_size(window, cx))
 }
 
-/// The drawn container size of the opposite side, for reserving its room: its
-/// chosen size kept between its own usable minimum and the viewport, or zero
-/// while it is closed.
-pub(crate) fn opposite_drawn_container(
-    opposite: &Dock,
-    gap: Pixels,
-    window: &Window,
-    cx: &App,
+/// The room the opposite side takes in `budget`, the width left for both sides
+/// beside the editor. Both sides use this one rule, so they agree on what each
+/// gets: the chosen sizes if they fit, else both give up the same share of what
+/// they have above their minimums.
+fn opposite_share(
+    natural: Pixels,
+    minimum: Pixels,
+    opposite_natural: Pixels,
+    opposite_minimum: Pixels,
+    budget: Pixels,
 ) -> Pixels {
-    let Some(panel) = opposite.visible_panel() else {
-        return Pixels::ZERO;
-    };
-    let minimum = opposite.visible_panel_minimum_container(gap, window, cx);
-    let state = opposite
-        .stored_panel_size_state(panel.as_ref())
-        .unwrap_or_default();
-    let chosen = if uses_flexible_width(opposite.position, panel.as_ref(), window, cx) {
-        // A flexible opposite side may take the whole window by ratio; reserving
-        // only its minimum keeps this side usable, and the flexible side is
-        // capped by its own maximum against this side's minimum.
-        minimum
+    let excess = (natural - minimum).max(Pixels::ZERO);
+    let opposite_excess = (opposite_natural - opposite_minimum).max(Pixels::ZERO);
+    let available = (budget - minimum - opposite_minimum).max(Pixels::ZERO);
+    let total = excess + opposite_excess;
+    if total <= available {
+        opposite_minimum + opposite_excess
     } else {
-        state.size.unwrap_or_else(|| panel.default_size(window, cx)) + opposite.island_gap(gap)
-    };
-    let viewport = window.viewport_size();
-    let along = if opposite.position.axis() == Axis::Vertical {
-        viewport.height
-    } else {
-        viewport.width
-    };
-    chosen.clamp(minimum, along.max(minimum))
+        opposite_minimum + available * (opposite_excess / total)
+    }
 }
 
 /// Keeps `natural` between the panel's usable minimum container size and what
@@ -275,14 +251,34 @@ impl Dock {
             cx,
         );
         let minimum = self.visible_panel_minimum_container(gap, window, cx);
-        let opposite_drawn = opposite_drawn_container(opposite, gap, window, cx);
+        let gap_budget = gap * 3.;
+        let opposite_drawn = if opposite.visible_panel().is_some() {
+            let opposite_natural = natural_container_size(
+                opposite,
+                self,
+                center_columns,
+                workspace_width,
+                opposite.island_gap(gap),
+                window,
+                cx,
+            );
+            opposite_share(
+                natural,
+                minimum,
+                opposite_natural,
+                opposite.visible_panel_minimum_container(gap, window, cx),
+                viewport.width - editor_minimum - gap_budget,
+            )
+        } else {
+            Pixels::ZERO
+        };
         Some(clamp_container(
             natural,
             minimum,
             opposite_drawn,
             viewport.width,
             editor_minimum,
-            gap * 3.,
+            gap_budget,
         ))
     }
 
@@ -398,30 +394,6 @@ impl Dock {
             cx,
         )
         .map(|sizes| sizes.panel_sizes(self.island_gap(gap)).0)
-    }
-
-    /// The most this dock may take in stored panel units beside the other side
-    /// and the editor.
-    pub(crate) fn drawn_panel_maximum(
-        &self,
-        opposite: &Dock,
-        center_columns: f32,
-        editor_minimum: Pixels,
-        gap: Pixels,
-        workspace_width: Pixels,
-        window: &Window,
-        cx: &App,
-    ) -> Option<Pixels> {
-        self.drawn_sizes(
-            opposite,
-            center_columns,
-            editor_minimum,
-            gap,
-            workspace_width,
-            window,
-            cx,
-        )
-        .map(|sizes| sizes.panel_sizes(self.island_gap(gap)).1)
     }
 
     /// Whether storing `size`, already kept between the usable minimum and

@@ -2,6 +2,7 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1627 lines")
 )]
+use super::dock_sizing::PANEL_MIN_SIZE;
 use super::test::{TestPanel, ToggleTestPanel};
 use super::*;
 use crate::persistence::model::DockData;

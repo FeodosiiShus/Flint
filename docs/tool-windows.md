@@ -64,7 +64,7 @@ Right-click a tab to move its window to another side or to hide its tab; the Cha
 
 The tabs of a window itself, such as several terminals, File and Project, or Log and Console, follow the tool windows after a thin line. The buttons of the Project tool window show while the mouse is over the sidebar.
 
-The bottom side opens under the editor, 304 px high until you drag its edge. It cannot be dragged below a usable height, and in a low window it shrinks while the window is low so the editor keeps its tabs and some lines; your chosen height comes back when the window grows again, even after a restart in between. The same goes for the sides: a chosen width comes back when the window grows again. In a window too narrow for every side and the editor together, the sides keep a usable width and the editor gives way. To let it run across the whole window, set:
+The bottom side opens under the editor, 304 px high until you drag its edge. It cannot be dragged below a usable height, and in a low window it shrinks while the window is low so the editor keeps its tabs and some lines; your chosen height comes back when the window grows again, even after a restart in between. In a window too low for both, the bottom side keeps a usable height and the editor gives way. The same goes for the sides: a chosen width comes back when the window grows again. In a window too narrow for every side and the editor together, the sides keep a usable width and the editor gives way. To let it run across the whole window, set:
 
 ```json
 {
