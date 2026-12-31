@@ -12,7 +12,7 @@ You get the text of the report (or the requested behavior), the file and name of
 
 Answer each question, with `file:line` as evidence:
 
-1. Does the test run the path the app takes for what the report describes, and assert what the user sees? Or does it run a copy of the logic, a mock or a constant?
+1. Does the test reproduce the report at the right level? If the report depends on focus, input, action routing, rendering or the platform, the test has to take the path the app takes and assert what the user sees: a test of a helper doesn't prove it. For pure logic, such as parsing or a text range calculation, a plain `#[test]` that gives the function the app calls an input and expects an output is enough: don't ask for a GPUI test. A copy of the logic, a mock or a constant proves nothing.
 2. Does the failure output show the reported reason? A compile error, broken setup, a timeout or a missing helper proves nothing. For new behavior, the reason is that the behavior is missing.
 3. Would it still pass with the problem present? Would it fail after a correct fix, because it is tied to the implementation?
 4. Does another test already cover this? Then that one should be extended.

@@ -18,7 +18,7 @@ The test suites run in GitHub Actions, never on this machine, whether that is a 
 
 For a bug, the test is the proof that the issue exists:
 
-1. Write only the test, from the report, not from a theory about the cause. It takes the path a user takes and asserts what the user sees. Commit it on its own.
+1. Write only the test, from the report, not from a theory about the cause. It is the cheapest test that fails for the reported reason ("Which test" in the `gpui-test` skill): for an interaction, it takes the path a user takes and asserts what the user sees. Commit it on its own.
 2. See it fail once for the reported reason, whichever way is faster, and write the fix at the same time:
    - The crate is already built here: `bash script/local-ci-tests -p <crate> <test>`.
    - Otherwise push the commit, open the pull request without auto-merge, and read the failure in the job that runs the test. This takes a few minutes. A push cancels the run, so push the fix after that job has failed.
