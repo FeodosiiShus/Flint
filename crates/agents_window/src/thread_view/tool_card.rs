@@ -1,5 +1,9 @@
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
-use gpui::{AnyElement, App, Context, Pixels, RenderOnce, ScrollHandle, SharedString, Window};
+use gpui::{
+    AnyElement, App, Context, Entity, Hsla, IntoElement, Pixels, RenderOnce, ScrollHandle,
+    SharedString, Window,
+};
+use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 use theme::ActiveTheme as _;
 use ui::{
     DiffStat, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, Tooltip, WithScrollbar as _, prelude::*,
@@ -15,7 +19,10 @@ use super::{
     },
     scroll_wheel,
     timeline::{CardPart, EntryKey, Timeline, tool_detail},
-    tool_body::{PreparedTool, ToolLook, ToolSection, ToolSummary, render_sections, tool_running},
+    tool_body::{
+        BodyTexts, PreparedTool, ToolLook, ToolSection, ToolSummary, render_sections_with_texts,
+        tool_running,
+    },
 };
 use crate::{
     design,
@@ -25,6 +32,37 @@ use crate::{
 
 const PLAN_MAX_HEIGHT: Pixels = px(360.);
 const BODY_MAX_HEIGHT: Pixels = px(240.);
+
+/// The command of a step row, drawn in its header where the matches ⌘F found in it are painted.
+/// The row keeps it to one line, as it does the plain label it replaces.
+#[derive(IntoElement)]
+struct HeaderCommand {
+    id: SharedString,
+    markdown: Entity<Markdown>,
+    color: Hsla,
+}
+
+impl RenderOnce for HeaderCommand {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.markdown
+            .update(cx, |markdown, cx| markdown.parse_before_first_draw(cx));
+        let mut style = MarkdownStyle {
+            paragraph_spacing: gpui::px(0.),
+            ..Default::default()
+        };
+        style.base_text_style = AgentText::Code.text_style(self.color, cx);
+        style.paragraph_line_height = AgentText::Code.line_height(cx);
+        style.selection_background_color = cx.theme().colors().element_selection_background;
+        style.syntax = cx.theme().syntax().clone();
+        div()
+            .id(self.id)
+            .debug_selector(|| "thread-command-header-text".into())
+            .min_w_0()
+            .max_h(AgentText::Code.row_height(cx))
+            .overflow_hidden()
+            .child(MarkdownElement::new(self.markdown, style))
+    }
+}
 
 fn shows_planned_subagents(sections: &[ToolSection]) -> bool {
     sections
@@ -173,11 +211,12 @@ impl Timeline {
                 })
                 .map(|this| match plan {
                     Some(plan) => this.child(plan_card(index, tool, plan, cx)),
-                    None => this.children(render_sections(
+                    None => this.children(render_sections_with_texts(
                         &format!("tool-{}", tool.id),
                         sections,
                         thread.working_directory(),
                         None,
+                        self.body_texts(tool, needs_answer).as_ref(),
                         running,
                         !needs_answer,
                         Some(&cx.weak_entity()),
@@ -301,11 +340,12 @@ impl Timeline {
                 .min_w_0()
                 .gap(px(12.))
                 .pb(px(8.))
-                .children(render_sections(
+                .children(render_sections_with_texts(
                     &format!("tool-{}", tool.id),
                     sections,
                     self.thread.read(cx).working_directory(),
                     title,
+                    self.body_texts(tool, false).as_ref(),
                     running,
                     true,
                     Some(&cx.weak_entity()),
@@ -313,6 +353,20 @@ impl Timeline {
                     cx,
                 )),
         )
+    }
+
+    /// The Markdown ⌘F searches in this call's body, or none where the body is not the
+    /// conversation's: a question that waits for an answer shows its command on its own
+    /// card, which ⌘F does not search.
+    fn body_texts(&self, tool: &ToolEntry, asked: bool) -> Option<BodyTexts> {
+        if asked {
+            return None;
+        }
+        let texts = self.tool_texts.get(&tool.id)?;
+        Some(BodyTexts {
+            command: texts.command.clone(),
+            output: texts.output.clone(),
+        })
     }
 
     pub(super) fn render_background_time(
@@ -398,11 +452,26 @@ impl Timeline {
         } else {
             AgentText::Body
         };
-        let label = div()
-            .min_w_0()
-            .truncate()
-            .agent_text(text_style, cx)
-            .child(summary.label.clone());
+        // In a step row whose body holds the command back because this header says it whole,
+        // the header draws the searched Markdown instead of the plain label, so that its
+        // matches are painted where the user reads the command and stepping reveals them here.
+        let header_command = is_rail
+            .then(|| self.header_command_text(tool, summary, cx))
+            .flatten();
+        let label = match header_command {
+            Some(markdown) => HeaderCommand {
+                id: format!("tool-{}-header-command", tool.id).into(),
+                markdown,
+                color: colors.text_muted,
+            }
+            .into_any_element(),
+            None => div()
+                .min_w_0()
+                .truncate()
+                .agent_text(text_style, cx)
+                .child(summary.label.clone())
+                .into_any_element(),
+        };
         let label = match &summary.location {
             Some(location) => self.render_location(index, location, label, cx),
             None => div().min_w_0().child(label).into_any_element(),
