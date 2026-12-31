@@ -83,7 +83,7 @@ use std::{
     str,
     sync::{Arc, LazyLock},
 };
-use syntax_map::{QueryCursorHandle, SyntaxSnapshot, flattened_highlight_regions};
+use syntax_map::{SyntaxSnapshot, flattened_highlight_regions};
 pub use text_diff::{
     DiffOptions, apply_diff_patch, apply_reversed_diff_patch, char_diff, line_diff, text_diff,
     text_diff_with_options, unified_diff, unified_diff_with_context, unified_diff_with_offsets,
@@ -94,10 +94,13 @@ pub use toolchain::{
     LanguageToolchainStore, LocalLanguageToolchainStore, Toolchain, ToolchainList, ToolchainLister,
     ToolchainMetadata, ToolchainScope,
 };
-use tree_sitter::{self, QueryCursor, WasmStore, wasmtime};
+use tree_sitter::{self, QueryCursor};
 use util::rel_path::RelPath;
 
 pub use available_languages::AvailableLanguage;
+
+mod parser_pool;
+
 pub use buffer::Operation;
 pub use buffer::*;
 pub use diagnostic::{
@@ -110,6 +113,7 @@ pub use language_registry::{
 };
 pub use lsp::{LanguageServerId, LanguageServerName};
 pub use outline::*;
+pub use parser_pool::{with_parser, with_query_cursor};
 pub use server_activation::{
     InstalledPackage, ProjectFit, ServerActivationRule, ServerProjectFit, find_installed_package,
     installed_package_in, package_resolution_directories,
@@ -122,6 +126,8 @@ pub use syntax_map::{
 pub use text::{AnchorRangeExt, LineEnding};
 pub use tree_sitter::{Node, Parser, QueryCapture, Tree, TreeCursor};
 
+static QUERY_CURSORS: Mutex<Vec<QueryCursor>> = Mutex::new(vec![]);
+
 pub(crate) fn to_settings_soft_wrap(value: language_core::SoftWrap) -> settings::SoftWrap {
     match value {
         language_core::SoftWrap::None => settings::SoftWrap::None,
@@ -130,46 +136,6 @@ pub(crate) fn to_settings_soft_wrap(value: language_core::SoftWrap) -> settings:
         language_core::SoftWrap::Bounded => settings::SoftWrap::Bounded,
     }
 }
-
-static QUERY_CURSORS: Mutex<Vec<QueryCursor>> = Mutex::new(vec![]);
-static PARSERS: Mutex<Vec<Parser>> = Mutex::new(vec![]);
-
-#[ztracing::instrument(skip_all)]
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
-pub fn with_parser<F, R>(func: F) -> R
-where
-    F: FnOnce(&mut Parser) -> R,
-{
-    let mut parser = PARSERS.lock().pop().unwrap_or_else(|| {
-        let mut parser = Parser::new();
-        parser
-            .set_wasm_store(WasmStore::new(&WASM_ENGINE).unwrap())
-            .unwrap();
-        parser
-    });
-    // Tree-sitter auto-resets the parser at the end of a successful parse,
-    // but the cancellation paths (progress callback returning `Break`,
-    // cancelled balancing) leave outstanding state on the parser. The next
-    // call to `parse_with_options` would then *resume* that cancelled parse
-    // instead of starting fresh.
-    parser.reset();
-    parser.set_included_ranges(&[]).unwrap();
-    let result = func(&mut parser);
-    PARSERS.lock().push(parser);
-    result
-}
-
-pub fn with_query_cursor<F, R>(func: F) -> R
-where
-    F: FnOnce(&mut QueryCursor) -> R,
-{
-    let mut cursor = QueryCursorHandle::new();
-    func(cursor.deref_mut())
-}
-
-static WASM_ENGINE: LazyLock<wasmtime::Engine> = LazyLock::new(|| {
-    wasmtime::Engine::new(&wasmtime::Config::new()).expect("Failed to create Wasmtime engine")
-});
 
 /// A shared grammar for plain text, exposed for reuse by downstream crates.
 pub static PLAIN_TEXT: LazyLock<Arc<Language>> = LazyLock::new(|| {
@@ -541,7 +507,6 @@ pub trait LspAdapter: 'static + Send + Sync + DynLspInstaller {
         None
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn labels_for_completions(
         self: Arc<Self>,
         completions: &[lsp::CompletionItem],
@@ -552,7 +517,9 @@ pub trait LspAdapter: 'static + Send + Sync + DynLspInstaller {
             let label = self.label_for_completion(completion, language).await;
             if let Some(label) = label {
                 labels.resize(ix + 1, None);
-                *labels.last_mut().unwrap() = Some(label);
+                if let Some(last) = labels.last_mut() {
+                    *last = Some(label);
+                }
             }
         }
         Ok(labels)
@@ -566,7 +533,6 @@ pub trait LspAdapter: 'static + Send + Sync + DynLspInstaller {
         None
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn labels_for_symbols(
         self: Arc<Self>,
         symbols: &[Symbol],
@@ -577,7 +543,9 @@ pub trait LspAdapter: 'static + Send + Sync + DynLspInstaller {
             let label = self.label_for_symbol(symbol, language).await;
             if let Some(label) = label {
                 labels.resize(ix + 1, None);
-                *labels.last_mut().unwrap() = Some(label);
+                if let Some(last) = labels.last_mut() {
+                    *last = Some(label);
+                }
             }
         }
         Ok(labels)
@@ -1449,7 +1417,7 @@ impl LanguageScope {
                 if let Some(next_disabled_ix) = disabled_ids.first()
                     && ix == *next_disabled_ix as usize
                 {
-                    disabled_ids = &disabled_ids[1..];
+                    disabled_ids = disabled_ids.get(1..).unwrap_or(&[]);
                     is_enabled = false;
                 }
                 (bracket, is_enabled)
@@ -1511,7 +1479,6 @@ impl Debug for Language {
     }
 }
 
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn parse_text(grammar: &Grammar, text: &Rope, old_tree: Option<Tree>) -> Tree {
     with_parser(|parser| {
         parser
@@ -1527,7 +1494,7 @@ pub(crate) fn parse_text(grammar: &Grammar, text: &Rope, old_tree: Option<Tree>)
                 old_tree.as_ref(),
                 None,
             )
-            .unwrap()
+            .expect("parsing without a cancellation callback cannot be cancelled")
     })
 }
 
@@ -2021,7 +1988,7 @@ mod tests {
         // Drain the shared pool so this test sees a deterministic LIFO order:
         // the parser we push at the end of the first `with_parser` call is the
         // one we pop at the start of the second call.
-        PARSERS.lock().clear();
+        crate::parser_pool::PARSERS.lock().clear();
 
         // Large enough that tree-sitter invokes the progress callback before
         // the parse completes; otherwise the cancellation never fires.

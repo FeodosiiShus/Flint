@@ -5,6 +5,8 @@
 use regex::Regex;
 use std::{num::NonZeroU32, sync::LazyLock};
 
+mod emacs;
+
 /// The settings extracted from an emacs/vim modelines.
 ///
 /// The parsing tries to best match the modeline directives and
@@ -57,7 +59,7 @@ pub fn parse_modeline(first_lines: &[&str], last_lines: &[&str]) -> Option<Model
     parse_modelines(first_lines, &mut settings);
 
     // Parse Emacs Local Variables in last lines
-    parse_emacs_local_variables(last_lines, &mut settings);
+    emacs::parse_emacs_local_variables(last_lines, &mut settings);
 
     // Also check for vim modelines in last lines if we don't have settings yet
     if !settings.has_settings() {
@@ -93,113 +95,7 @@ fn parse_emacs_modeline(line: &str, settings: &mut ModelineSettings) {
         return;
     };
     for part in modeline_content.split(';') {
-        parse_emacs_key_value(part, settings, true);
-    }
-}
-
-/// Parse Emacs-style Local Variables block
-///
-/// Emacs supports a "Local Variables" block at the end of files:
-/// ```text
-/// /* Local Variables: */
-/// /* mode: c */
-/// /* tab-width: 4 */
-/// /* End: */
-/// ```
-///
-/// Emacs related code is hack-local-variables--find-variables in
-/// https://cgit.git.savannah.gnu.org/cgit/emacs.git/tree/lisp/files.el#n4346
-fn parse_emacs_local_variables(lines: &[&str], settings: &mut ModelineSettings) {
-    const LOCAL_VARIABLES: &str = "Local Variables:";
-
-    let Some((start_idx, prefix, suffix)) = lines.iter().enumerate().find_map(|(i, line)| {
-        let prefix_len = line.find(LOCAL_VARIABLES)?;
-        let suffix_start = prefix_len + LOCAL_VARIABLES.len();
-        Some((i, line.get(..prefix_len)?, line.get(suffix_start..)?))
-    }) else {
-        return;
-    };
-
-    let mut continuation = String::new();
-
-    for line in &lines[start_idx + 1..] {
-        let Some(content) = line
-            .strip_prefix(prefix)
-            .and_then(|l| l.strip_suffix(suffix))
-            .map(str::trim)
-        else {
-            return;
-        };
-
-        if let Some(continued) = content.strip_suffix('\\') {
-            continuation.push_str(continued);
-            continue;
-        }
-
-        let to_parse = if continuation.is_empty() {
-            content
-        } else {
-            continuation.push_str(content);
-            &continuation
-        };
-
-        if to_parse == "End:" {
-            return;
-        }
-
-        parse_emacs_key_value(to_parse, settings, false);
-        continuation.clear();
-    }
-}
-
-fn parse_emacs_key_value(part: &str, settings: &mut ModelineSettings, bare: bool) {
-    let part = part.trim();
-    if part.is_empty() {
-        return;
-    }
-
-    if let Some((key, value)) = part.split_once(':') {
-        let key = key.trim();
-        let value = value.trim();
-
-        match key.to_lowercase().as_str() {
-            "mode" => {
-                settings.mode = Some(value.to_string());
-            }
-            "c-basic-offset" | "python-indent-offset" => {
-                if let Ok(size) = value.parse::<NonZeroU32>() {
-                    settings.indent_size = Some(size);
-                }
-            }
-            "fill-column" => {
-                if let Ok(size) = value.parse::<NonZeroU32>() {
-                    settings.preferred_line_length = Some(size);
-                }
-            }
-            "tab-width" => {
-                if let Ok(size) = value.parse::<NonZeroU32>() {
-                    settings.tab_size = Some(size);
-                }
-            }
-            "indent-tabs-mode" => {
-                settings.hard_tabs = Some(value != "nil");
-            }
-            "electric-indent-mode" => {
-                settings.auto_indent = Some(value != "nil");
-            }
-            "require-final-newline" => {
-                settings.ensure_final_newline = Some(value != "nil");
-            }
-            "show-trailing-whitespace" => {
-                settings.show_trailing_whitespace = Some(value != "nil");
-            }
-            key => settings
-                .emacs_extra_variables
-                .push((key.to_string(), value.to_string())),
-        }
-    } else if bare {
-        // Handle bare mode specification (e.g., -*- rust -*-)
-        settings.mode = Some(part.to_string());
+        emacs::parse_emacs_key_value(part, settings, true);
     }
 }
 
@@ -413,6 +309,17 @@ mod tests {
                 ..Default::default()
             }
         );
+    }
+
+    #[test]
+    fn test_emacs_local_variables_on_last_line() {
+        // The "Local Variables:" marker is the final line, so there is
+        // nothing after it to parse; this must not panic.
+        let settings = parse_modeline(
+            &[],
+            &["\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442} /* Local Variables: */"],
+        );
+        assert_eq!(settings, None);
     }
 
     #[test]
