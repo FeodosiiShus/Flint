@@ -1,0 +1,144 @@
+name: Sample main
+
+# Two changes that passed their checks alone can fail together, and pull requests don't have to
+# contain the newest main. This runs every Linux test on it now and then. It blocks nothing: no
+# pull request waits for it, and it has no check of the name that the ruleset of main requires.
+# script/sample-main says what counts as a sample.
+on:
+  # Four times a day, at a minute when GitHub starts few other schedules.
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+# A second start waits for the running one and then finds its sample.
+concurrency:
+  group: sample-main
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Look for a commit to sample
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Reading the manifests works with any version, and the runner already has this one.
+      RUSTUP_TOOLCHAIN: stable
+      GH_TOKEN: ${{ github.token }}
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      started: ${{ steps.check.outputs.started }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Skip a commit that already has a sample
+        id: check
+        run: |
+          echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
+          script/sample-main check --commit "$GITHUB_SHA" \
+            --timings "${RUNNER_TEMP}/plan/test-timings.json" >> "$GITHUB_OUTPUT"
+
+      # Without a base every package is tested: compared with itself, main would have nothing to
+      # test. Four shards, so that the checks of pull requests keep nearly all runners.
+      - name: Plan every test
+        id: plan
+        if: steps.check.outputs.needed == 'true'
+        run: |
+          script/ci-plan plan --timings "${RUNNER_TEMP}/plan/test-timings.json" \
+            --output "${RUNNER_TEMP}/plan/plan.json" --maximum-shards 4 >> "$GITHUB_OUTPUT"
+
+      # run-checks.yml and the result read the plan from this artifact.
+      - name: Keep the plan
+        if: steps.check.outputs.needed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan
+          retention-days: 1
+          overwrite: true
+
+      - name: Say that nothing was tested
+        if: steps.check.outputs.needed != 'true'
+        run: echo "**No new sample**, nothing was tested. ${GITHUB_SHA} already has one." >> "$GITHUB_STEP_SUMMARY"
+
+  # The test jobs of pull requests, and nothing else of their checks.
+  tests:
+    name: Sample
+    needs: plan
+    # A skipped plan has no shards at all.
+    if: needs.plan.outputs.shards != '' && needs.plan.outputs.shards != '[]'
+    uses: ./.github/workflows/run-checks.yml
+    with:
+      format: false
+      check-app: false
+      clippy: false
+      clippy-macos: false
+      unused-dependencies: false
+      dylint: false
+      lint-tests: false
+      audit: false
+      shards: ${{ needs.plan.outputs.shards }}
+      record: false
+
+  result:
+    name: Sample result
+    needs:
+      - plan
+      - tests
+    # Also after failed tests. A cancelled run leaves no sample.
+    if: >-
+      !cancelled() && needs.plan.result == 'success'
+      && needs.plan.outputs.shards != '' && needs.plan.outputs.shards != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Download the plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan
+
+      - name: Download test reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: junit-*
+          path: ${{ runner.temp }}/reports
+
+      - name: Count what ran
+        env:
+          STARTED: ${{ needs.plan.outputs.started }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/reports"
+          set -o pipefail
+          script/sample-main result --commit "$GITHUB_SHA" --plan "${RUNNER_TEMP}/plan/plan.json" \
+            --reports "${RUNNER_TEMP}/reports" --run "$GITHUB_RUN_ID" --started "$STARTED" \
+            --output "${RUNNER_TEMP}/sample.json" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Only a complete sample writes the file, also one with failed tests.
+      - name: Keep the sample
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: main-sample-${{ github.sha }}
+          path: ${{ runner.temp }}/sample.json
+          if-no-files-found: ignore
+          retention-days: 90
+          overwrite: true

@@ -89,20 +89,22 @@ class SampleMainTests(unittest.TestCase):
                                broken="name=main-sample-")
         self.assertNotEqual(finished.returncode, 0)
         self.assertNotIn("needed=", finished.stdout)
+        self.assertIn("HTTP 502", finished.stderr)
 
     def sample(self, *shards):
         """One (exit code, report) for each planned shard; None where nothing was uploaded."""
-        reports = self.folder / "reports"
+        folder = Path(tempfile.mkdtemp(dir=self.folder))
+        reports = folder / "reports"
         for index, (exit_code, report) in enumerate(shards):
             of_shard = reports / f"junit-{index}"
-            of_shard.mkdir(parents=True, exist_ok=True)
+            of_shard.mkdir(parents=True)
             if exit_code is not None:
                 (of_shard / f"exit-code-{index}").write_text(f"{exit_code}\n")
             if report is not None:
                 (of_shard / f"junit-{index}.xml").write_text(report)
-        plan = self.folder / "plan.json"
+        plan = folder / "plan.json"
         plan.write_text(json.dumps({"shards": [{"name": f"shard {index}"} for index in range(len(shards))]}))
-        output = self.folder / "sample.json"
+        output = folder / "sample.json"
         jobs = [{"name": f"Sample / Tests (shard {index})", "html_url": f"{RUN}/job/{index}"}
                 for index in range(len(shards))]
         finished = self.script("result", "--commit", SHA, "--plan", str(plan), "--reports", str(reports),
@@ -126,8 +128,9 @@ class SampleMainTests(unittest.TestCase):
 
     def test_what_did_not_run_to_the_end_is_no_sample(self):
         cases = {"job cancelled or timed out": [(0, PASSING), (None, None)],
-                 "build or doctest failed": [(101, None)],
-                 "no report": [(0, None)],
+                 "build failed": [(101, None)],
+                 "doctest failed after the tests passed": [(101, PASSING)],
+                 "no report of one shard": [(0, PASSING), (0, None)],
                  "failed without a failed test": [(100, PASSING)],
                  "no test executed": [(0, junit())],
                  "nothing planned": []}
