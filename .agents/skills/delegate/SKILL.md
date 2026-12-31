@@ -11,7 +11,7 @@ The workflow "Agent task" takes an issue from its text to the merge without you:
 
 1. One session writes the tests and the code.
 2. Four others, which only read, look for what is wrong: against the task, in the behavior, in what can fail, in the code. The linters and Clippy run at the same time.
-3. The first one fixes what they found, and another one judges the fix. This happens four times at most, and after two a fresh session fixes.
+3. The first one fixes what they found, and another one judges the fix. A fix that breaks tests which passed before it is taken back, and a fresh session tries again. This happens four times at most, and after two a fresh session fixes.
 4. CI runs. If it is red, or something is still open, a fresh session goes on from there, in two more rounds at most.
 5. When the review and CI find nothing, the run opens the pull request, merges it and closes the issue.
 
