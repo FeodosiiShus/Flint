@@ -147,6 +147,10 @@ fn restored_notice_shown(fixture: &mut GitFixture, branch: &str) -> bool {
 }
 
 async fn checkout_branch(fixture: &mut GitFixture, branch: &str) {
+    // A notice left by an earlier switch must not satisfy a wait of this one.
+    fixture.workspace.update(&mut fixture.cx, |workspace, cx| {
+        workspace.clear_all_notifications(cx);
+    });
     menu(fixture, MenuAction::Checkout, RefTarget::local(branch));
     reported(fixture, &format!("Checked out {branch}")).await;
     let expected_branch = branch.to_string();

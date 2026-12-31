@@ -4,6 +4,7 @@
 //! reaching into `Workspace` internals from outside the crate.
 
 use gpui::{App, Context, Entity, Window};
+use util::ResultExt as _;
 
 use crate::{Member, Pane, PaneGroup, Workspace};
 
@@ -59,6 +60,13 @@ impl Workspace {
         if self.last_active_center_pane == Some(pane.downgrade()) {
             self.last_active_center_pane = None;
         }
+    }
+
+    /// Takes an empty side out of the editor area's split tree.
+    pub fn remove_restored_pane(&mut self, pane: &Entity<Pane>, cx: &mut Context<Self>) {
+        self.center.remove(pane, cx).log_err();
+        self.forget_restored_pane(pane);
+        cx.notify();
     }
 
     /// Makes `pane` the active pane and focuses the workspace, as a restore

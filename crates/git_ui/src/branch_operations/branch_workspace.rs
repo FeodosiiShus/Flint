@@ -14,9 +14,8 @@ use settings::Settings as _;
 use util::ResultExt as _;
 use workspace::{ItemHandle, Workspace, item::ItemBufferKind};
 
-use super::branch_workspace_tree::{
-    BranchPane, BranchPaneGroup, capture_tree, group_paths, restore_tree,
-};
+use super::branch_workspace_restore::restore_tree;
+use super::branch_workspace_tree::{BranchPane, BranchPaneGroup, capture_tree, group_paths};
 use super::{BranchContext, BranchNotice};
 
 const KEY_PREFIX: &str = "git_branch_workspace";
@@ -467,7 +466,7 @@ async fn restore_branch_workspace(
         closed_tabs_not_in_saved(&before_restore.open_paths, &saved, &opened_during);
     // The notice stays until closed only when the restore closed a tab that
     // no saved set has: closing one can only be undone from it.
-    let mut notice = BranchNotice::info(message).replacing_same(format!("restored:{branch}"));
+    let mut notice = BranchNotice::info(message);
     notice.stays_until_closed = !closed_unrestored.is_empty();
     let notice = notice.action(ROLLBACK_LABEL, move |window, cx| {
         let Some(workspace) = rollback_workspace.upgrade() else {
