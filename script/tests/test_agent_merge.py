@@ -70,6 +70,9 @@ source = "registry"
 dependencies = [%s]
 """
 OLD = {"Cargo.toml": MANIFEST % ("", "deny"), "Cargo.lock": LOCK % ""}
+WORKFLOW = SCRIPT_DIRECTORY.parent / ".github" / "workflows" / "agent-task-one.yml"
+# How GitHub runs a step on Linux, by its `shell`, as the table in its workflow syntax says.
+SHELLS = {None: ("bash", "-e"), "bash": ("bash", "--noprofile", "--norc", "-eo", "pipefail")}
 
 
 class AgentMergeTest(unittest.TestCase):
@@ -166,6 +169,53 @@ class AgentMergeTest(unittest.TestCase):
         self.assertEqual(self.merge(history="ж" * 60_000 + "the end").returncode, 0)
         self.assertLess(len(self.body), 65_536)
         self.assertIn("the end", self.body)
+
+
+class RoundThatPassedTest(unittest.TestCase):
+    """The step of the workflow that picks the round to merge, run as GitHub would run it."""
+
+    def find(self, *results):
+        # Ruby reads the YAML: a Mac and GitHub's Ubuntu image have it, a parser for Python only the latter might.
+        parsed = subprocess.run(
+            ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))", str(WORKFLOW)],
+            capture_output=True, text=True, check=True)
+        workflow = json.loads(parsed.stdout)
+        job = workflow["jobs"]["merge"]
+        index = next(index for index, step in enumerate(job["steps"]) if step.get("id") == "passed")
+        step = job["steps"][index]
+        defaults = [part.get("defaults", {}).get("run", {}).get("shell") for part in (job, workflow)]
+        shell = next((shell for shell in (step.get("shell"), *defaults) if shell), None)
+        # A step without a condition of its own is skipped once one before it failed.
+        self.assertEqual([later.get("if") for later in job["steps"][index + 1:]], [None, None])
+        # A skipped job has no outputs.
+        rounds = [
+            {"result": result, "round": str(number), "branch": f"agent/issue-12-{number}"} if result else {}
+            for number, result in enumerate(results, 1)]
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        script, output = Path(folder.name) / "step.sh", Path(folder.name) / "output"
+        script.write_text(step["run"])
+        output.touch()
+        result = subprocess.run(
+            [*SHELLS[shell], str(script)],
+            env=dict(os.environ, ROUNDS=json.dumps(rounds), GITHUB_OUTPUT=str(output)), capture_output=True, text=True)
+        return result, output.read_text().splitlines()
+
+    def test_the_step_fails_when_no_round_passed(self):
+        for results in (("failure", "failure"), ("failure", None)):
+            with self.subTest(results):
+                result, outputs = self.find(*results)
+                self.assertIn("Nothing to merge.", result.stderr)
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(outputs, [])
+
+    def test_the_round_that_passed_is_selected(self):
+        for results, number in ((("success", None), 1), (("failure", "success"), 2)):
+            with self.subTest(results):
+                result, outputs = self.find(*results)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"round={number}", outputs)
+                self.assertIn(f"branch=agent/issue-12-{number}", outputs)
 
 
 if __name__ == "__main__":
