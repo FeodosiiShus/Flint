@@ -53,12 +53,16 @@ jobs:
     if: github.triggering_actor == github.repository_owner
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      issues: read
     outputs:
       tasks: ${{ steps.tasks.outputs.tasks }}
+      texts: ${{ steps.tasks.outputs.texts }}
     steps:
       - name: List the tasks
         id: tasks
         env:
+          GH_TOKEN: ${{ github.token }}
           ISSUES: ${{ inputs.issue }}
           LABEL: ${{ inputs.label }}
           REF: ${{ inputs.ref }}
@@ -72,7 +76,30 @@ jobs:
               else ($issues[0] // "") as $issue
                 | [{issue: $issue, label: (if $label != "" then $label elif $issue != "" then "issue-\($issue)" else "task" end)}]
               end')"
+          # Each issue is read here and nowhere else, so that every round works with what was there when
+          # the run began. A step of a round takes the text in one variable, which Linux ends at 128 KiB,
+          # and the outputs of a job end at 1 MB, counted as UTF-16.
+          texts='{}'
+          for issue in $(jq --raw-output '.[].issue | select(. != "")' <<< "$tasks"); do
+            if ! gh api "repos/${GITHUB_REPOSITORY}/issues/${issue}" > "${RUNNER_TEMP}/issue.json"; then
+              echo "::error::The text of issue ${issue} can't be read, so no task of this run starts."
+              exit 1
+            fi
+            texts="$(jq --compact-output --arg issue "$issue" --slurpfile answer "${RUNNER_TEMP}/issue.json" '
+              $answer[0] as $read
+              | if ($read.title // "") == "" then error("The text of issue \($issue) is empty") else . end
+              | "# \($read.title)\n\n\($read.body // "")" as $text
+              | if ($text | utf8bytelength) > 128000 then
+                  error("The text of issue \($issue) is too long: at most 128000 bytes. Shorten the issue")
+                else .[$issue] = $text end' <<< "$texts")"
+          done
+          # UTF-16 takes at most twice the bytes of UTF-8.
+          if [ "$(printf '%s' "$texts" | wc -c)" -gt 500000 ]; then
+            echo "::error::The texts of these issues together are too long for one run: start fewer at once."
+            exit 1
+          fi
           echo "tasks=${tasks}" | tee -a "$GITHUB_OUTPUT"
+          echo "texts=${texts}" >> "$GITHUB_OUTPUT"
 
   task:
     name: ${{ matrix.label }}
@@ -92,6 +119,8 @@ jobs:
     with:
       issue: ${{ matrix.issue }}
       label: ${{ matrix.label }}
+      # Empty if GitHub dropped the output. The round stops then.
+      text: ${{ fromJSON(needs.plan.outputs.texts || '{}')[matrix.issue] || '' }}
       task: ${{ inputs.task }}
       ref: ${{ inputs.ref }}
       merge: ${{ inputs.merge }}

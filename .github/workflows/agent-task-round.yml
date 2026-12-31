@@ -10,6 +10,9 @@ on:
     inputs:
       issue:
         type: string
+      text:
+        description: Title and body of the issue as the run found them
+        type: string
       task:
         type: string
       round:
@@ -59,7 +62,6 @@ jobs:
     if: github.triggering_actor == github.repository_owner
     permissions:
       contents: read
-      issues: read
       actions: read
     env:
       # Whether there is a change already that nobody told how to go on.
@@ -139,12 +141,18 @@ jobs:
           LABEL: ${{ inputs.label }}
           GH_TOKEN: ${{ github.token }}
           ISSUE: ${{ inputs.issue }}
+          ISSUE_TEXT: ${{ inputs.text }}
           TASK: ${{ inputs.task }}
           REF: ${{ inputs.ref }}
           HEAD: ${{ steps.base.outputs.sha }}
         run: |
           if [ -n "$ISSUE" ]; then
-            gh api "repos/${GITHUB_REPOSITORY}/issues/${ISSUE}" --jq '"# \(.title)\n\n\(.body // "")"' > "${RUNNER_TEMP}/task.md"
+            # Never the issue as it is now: it can have changed since the run began.
+            if [ -z "$ISSUE_TEXT" ]; then
+              echo "::error::The text of issue ${ISSUE} didn't arrive from the job Plan. GitHub drops an output that may contain a secret, and says so in the log of that job."
+              exit 1
+            fi
+            printf '%s\n' "$ISSUE_TEXT" > "${RUNNER_TEMP}/task.md"
           fi
           printf '\n%s\n' "$TASK" >> "${RUNNER_TEMP}/task.md"
           if [ "$ROUND" != 1 ]; then
