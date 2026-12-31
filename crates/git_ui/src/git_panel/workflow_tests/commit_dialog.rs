@@ -2,6 +2,127 @@ use super::*;
 
 mod files;
 
+/// One text node of the commit dialog, in scaled coordinates like the accessibility tree reports.
+#[derive(Debug, Clone)]
+struct DialogNode {
+    text: String,
+    center_x: f64,
+    center_y: f64,
+}
+
+fn dialog_nodes(harness: &mut Harness) -> Vec<DialogNode> {
+    harness.cx.update(|window, _| window.refresh());
+    harness.cx.run_until_parked();
+    let dialog = harness
+        .cx
+        .debug_bounds(ui::SurfaceKind::Dialog.debug_selector())
+        .expect("the commit dialog is painted");
+    let scale = f64::from(harness.cx.update(|window, _| window.scale_factor()));
+    let left = f64::from(dialog.left().as_f32()) * scale;
+    let right = f64::from(dialog.right().as_f32()) * scale;
+    let top = f64::from(dialog.top().as_f32()) * scale;
+    let bottom = f64::from(dialog.bottom().as_f32()) * scale;
+    harness.cx.update(|window, cx| {
+        window
+            .read_accessibility_tree(cx)
+            .into_iter()
+            .filter_map(|node| {
+                let bounds = node.bounds()?;
+                let center_x = (bounds.x0 + bounds.x1) / 2.;
+                let center_y = (bounds.y0 + bounds.y1) / 2.;
+                if center_x < left || center_x > right || center_y < top || center_y > bottom {
+                    return None;
+                }
+                let text = node.value().or(node.label())?.to_string();
+                Some(DialogNode {
+                    text,
+                    center_x,
+                    center_y,
+                })
+            })
+            .collect()
+    })
+}
+
+fn dialog_texts(harness: &mut Harness) -> Vec<String> {
+    dialog_nodes(harness)
+        .into_iter()
+        .map(|node| node.text)
+        .collect()
+}
+
+fn assert_commit_button_reachable_in_small_window(
+    harness: &mut Harness,
+    height: Pixels,
+    show_field: bool,
+    show_file: bool,
+) {
+    harness.cx.simulate_resize(gpui::size(px(685.), height));
+    harness.cx.run_until_parked();
+    harness.cx.update(|window, _| window.refresh());
+    harness.cx.run_until_parked();
+
+    let viewport = harness
+        .cx
+        .update(|window, _| gpui::Bounds::new(gpui::Point::default(), window.viewport_size()));
+    let mut names = vec![
+        ui::SurfaceKind::Dialog.debug_selector(),
+        "commit-modal-commit-button",
+        "commit-modal-commit-and-push-button",
+    ];
+    if show_field {
+        names.insert(1, "INPUT_FIELD");
+    }
+    for name in names {
+        let bounds = harness
+            .cx
+            .debug_bounds(name)
+            .unwrap_or_else(|| panic!("{name} is painted in a {height:?} high window"));
+        assert!(
+            bounds.top() >= viewport.top()
+                && bounds.bottom() <= viewport.bottom() + px(0.5)
+                && bounds.left() >= viewport.left()
+                && bounds.right() <= viewport.right() + px(0.5),
+            "{name} fits in a {height:?} high window: {bounds:?} in {viewport:?}"
+        );
+    }
+
+    let dialog = harness
+        .cx
+        .debug_bounds(ui::SurfaceKind::Dialog.debug_selector())
+        .expect("the dialog is painted");
+    let commit = harness
+        .cx
+        .debug_bounds(COMMIT_BUTTON)
+        .expect("the commit button is painted");
+    assert!(
+        commit.bottom() <= dialog.bottom() + px(0.5),
+        "the commit button is inside the dialog in a {height:?} high window: {commit:?} in {dialog:?}"
+    );
+
+    // Cancel is seen, not only laid out below the fold; at this height the file being
+    // committed is seen too (at the smallest height it may need a scroll first).
+    let scale = f64::from(harness.cx.update(|window, _| window.scale_factor()));
+    let nodes = dialog_nodes(harness);
+    let mut wanted = vec!["Cancel"];
+    if show_file {
+        wanted.insert(0, "file.txt");
+    }
+    for wanted in wanted {
+        assert!(
+            nodes.iter().any(|node| {
+                node.text.contains(wanted)
+                    && node.center_x >= 0.
+                    && node.center_x <= f64::from(viewport.right().as_f32()) * scale
+                    && node.center_y >= 0.
+                    && node.center_y <= f64::from(viewport.bottom().as_f32()) * scale
+            }),
+            "{wanted} is visible in a {height:?} high window: {nodes:?}"
+        );
+    }
+    harness.click(COMMIT_BUTTON);
+}
+
 #[gpui::test]
 async fn a_message_typed_into_a_commit_dialog_opened_at_startup_is_committed(
     cx: &mut TestAppContext,
@@ -379,6 +500,46 @@ async fn the_commit_dialog_fits_into_a_narrow_window(cx: &mut TestAppContext) {
             );
         }
     }
+}
+
+#[gpui::test]
+async fn the_commit_dialog_keeps_its_buttons_visible_in_a_small_window(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "file.txt", "one\n", "first");
+    write(&root, "file.txt", "two\n");
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    harness.set_message("Small window commit");
+    harness.open_commit_modal().await;
+
+    assert_commit_button_reachable_in_small_window(&mut harness, px(400.), true, true);
+    harness.wait_for_idle().await;
+    assert_eq!(
+        git(&root, &["log", "-1", "--format=%s"]),
+        "Small window commit"
+    );
+}
+
+#[gpui::test]
+async fn the_commit_dialog_keeps_its_buttons_visible_in_the_smallest_window(
+    cx: &mut TestAppContext,
+) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "file.txt", "one\n", "first");
+    write(&root, "file.txt", "two\n");
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    harness.set_message("Smallest window commit");
+    harness.open_commit_modal().await;
+
+    // At the smallest window the field may stay tall inside a scrolling middle; only the
+    // dialog and its buttons have to fit, and the file and Cancel have to be reachable.
+    assert_commit_button_reachable_in_small_window(&mut harness, px(277.), false, false);
+    harness.wait_for_idle().await;
+    assert_eq!(
+        git(&root, &["log", "-1", "--format=%s"]),
+        "Smallest window commit"
+    );
 }
 
 #[gpui::test]

@@ -53,6 +53,9 @@ mod project_transaction_tab;
 mod project_transaction_undo;
 mod prompt_editor;
 mod rust_analyzer_ext;
+mod save_caret;
+#[cfg(test)]
+mod save_caret_tests;
 pub mod scroll;
 mod selections_collection;
 pub mod semantic_tokens;

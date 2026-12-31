@@ -34,7 +34,8 @@ Click the branch name at the right end of the title bar. From this popup you can
 - **Unstaging or restoring one hunk**: other staged changes in the file stay staged, also when the file no longer has them. Only staged lines that Git counts as one change with the hunk are unstaged together with it.
 - **Editing and undoing in a diff tab**: what you type or restore in Uncommitted Changes, Unstaged Changes or a branch diff is saved like in a normal tab. A file that another program deleted or changed meanwhile is left alone. A file with unsaved changes stays in the tab, also when it no longer differs. In the same tab `⌘Z` brings back a restored hunk after it was saved, also when the file has left the tab; one Restore over several files is undone at once. Switching to another repository ends this for the files of the previous one.
 - **Files with no changed lines**: a file whose only change is its line endings or its permissions still has a row in Uncommitted Changes, Unstaged Changes and a branch diff. The row says why it shows no lines ("Only line endings changed", or "No text changes" when only permissions changed). Stage (`⌘⏎` Toggle Staged) stages the whole file from that row, and Restore discards the change from disk. A click on the file in the Changes list goes to its row and keeps it selected.
-- **Switching branches**: Flint remembers which files were open on each branch and reopens them when you return. A file that is no longer on disk is left closed and named in the notice. `"git": { "restore_workspace_on_branch_switch": false }` turns that off.
+- **Switching branches**: Flint remembers which files were open on each branch and reopens them when you return. A file that is no longer on disk is left closed and named in the notice. The notice stays until you close it if the restore closed a tab that no saved set has, so Rollback can still bring it back. Checking out a commit from the Git log offers to stash local changes that would be overwritten. `"git": { "restore_workspace_on_branch_switch": false }` turns that off.
+- **Switching branches outside Flint**: if the branch changes in a terminal, Flint saves the open files under the branch that was left and leaves the tabs as they are. When you return to that branch in Flint, the saved files are open again.
 - **Deleting a branch**: a local branch or a tag is deleted without a question, and the notification has a Restore link. That notification stays until you close it or use one of its links other than View Commits. Deleting a remote branch asks first.
 
 ## Protected branches
@@ -49,7 +50,9 @@ Click the branch name at the right end of the title bar. From this popup you can
 
 ## Commit and push
 
-`⌘K` opens the commit window. It lists the files the commit will contain: staged changes when you staged something, otherwise all changes to tracked files, with untracked files left out and counted. The menu behind the gear has Amend, Signoff and Skip Hooks. **Commit and Push…** does both.
+`⌘K` opens the commit window. It lists all the files the commit will contain, each with its state (`M` modified, `A` added, `D` deleted): staged changes when you staged something, otherwise all changes to tracked files, with untracked files left out and counted. In a small window the list scrolls; the buttons stay visible. The menu behind the gear has Amend, Signoff and Skip Hooks. **Commit and Push…** does both.
+
+In a folder that isn't in a Git repository, the commit window says so and offers **Initialize Repository** instead of the message field. In a small window that offer scrolls, like the file list.
 
 If a commit fails, for example because of a hook, Flint keeps your message and shows the output. What was staged stays as it was.
 

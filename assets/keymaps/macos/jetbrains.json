@@ -18,6 +18,10 @@
       "ctrl-alt-shift-b": "editor::SelectToPreviousWordStart",
       "cmd--": "editor::Fold",
       "cmd-+": "editor::UnfoldLines",
+      // IntelliJ: Collapse All, Collapse Recursively, Expand Recursively. Expand All has no key: ⇧⌘= arrives as cmd-+, which is Expand above.
+      "cmd-_": "editor::FoldAll",
+      "alt-cmd--": "editor::FoldRecursive",
+      "alt-cmd-=": "editor::UnfoldRecursive",
       "alt-shift-g": "editor::SplitSelectionIntoLines",
       "ctrl-g": ["editor::SelectNext", { "replace_newest": false }],
       "ctrl-shift-g": "editor::UndoSelection",
