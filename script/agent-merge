@@ -2,7 +2,11 @@
 # The last step of the workflow "Agent task": opens the pull request of a change that passed its review
 # and its checks, and merges it. Runs nothing that the model wrote.
 #
+# If this run has merged the pull request of BRANCH already, this only does what is missing of what follows a
+# merge, and writes state=merged to GITHUB_OUTPUT. It creates and merges nothing then.
+#
 # Usage: script/agent-merge <work folder of script/agent-task>
+#        script/agent-merge --finish, which does nothing if nothing is merged yet
 # BRANCH and COMMIT are the change, CHECKS is the id of the run of "Checks" that passed for it. ISSUE is
 # closed after the merge, if there is one. MERGE=false only opens the pull request.
 set -euo pipefail
@@ -10,6 +14,94 @@ set -euo pipefail
 work="$1"
 repository="repos/${GITHUB_REPOSITORY}"
 export GH_REPO="$GITHUB_REPOSITORY"
+
+# retried <command>: a command that GitHub didn't answer is made again, three times in all. What a failed
+# attempt printed isn't passed on.
+retried() {
+    local answer
+    for _ in 1 2 3; do
+        if answer="$("$@")"; then
+            if [ -n "$answer" ]; then printf '%s\n' "$answer"; fi
+            return
+        fi
+        sleep "${RETRY_SECONDS:-10}"
+    done
+    return 1
+}
+
+# script/agent-judge reads this from the job, and runs it once more.
+unreachable() {
+    echo "::error::GitHub or the remote didn't answer, also when asked again."
+    exit 1
+}
+
+# The state of GitHub says what was merged, not a file of the session: the pull request of this branch that
+# names this run, as the text below does.
+merged_pull() {
+    retried gh api "${repository}/pulls?head=${GITHUB_REPOSITORY_OWNER}:${BRANCH}&state=closed&per_page=100" \
+        --jq "[.[] | select(.merged_at and ((.body // \"\") | test(\"/actions/runs/${GITHUB_RUN_ID}(?![0-9])\")))] | .[0].number // empty"
+}
+
+# follows <workflow> <time>: whether it has run for main since then
+follows() {
+    local count
+    count="$(retried gh api "${repository}/actions/workflows/$1/runs?branch=main&created=%3E%3D$2&per_page=1" \
+        --jq .total_count)" || unreachable
+    [ "$count" != 0 ]
+}
+
+# follow_up <pull request> <its files> [<when it was merged, to do only what is missing since then>]
+follow_up() {
+    local pull="$1" files="$2" since="${3:-}" issue head workflow run
+    if [ -n "$ISSUE" ]; then
+        issue="open"
+        # Somebody who opened it again wants it open.
+        if [ -n "$since" ]; then
+            issue="$(retried gh api "${repository}/issues/${ISSUE}" --jq '.state_reason // .state')" || unreachable
+        fi
+        if [ "$issue" = "open" ]; then retried gh issue close "$ISSUE" --reason completed || unreachable; fi
+    fi
+    # What a merge with the token of a workflow doesn't start by itself.
+    if grep -qE '^(crates|assets)/|^Cargo' <<< "$files"; then
+        for workflow in warm-cache.yml performance.yml; do
+            if [ -n "$since" ] && follows "$workflow" "$since"; then continue; fi
+            retried gh workflow run "$workflow" --ref main || unreachable
+        done
+    fi
+    # The merge deletes the branch. It can be there still if the merge was cut off.
+    if [ -n "$since" ]; then
+        head="$(retried gh api "${repository}/pulls?head=${GITHUB_REPOSITORY_OWNER}:${BRANCH}&state=closed&per_page=100" \
+            --jq ".[] | select(.number == ${pull}) | .head.sha")" || unreachable
+        if [ "$(retried gh api "${repository}/git/matching-refs/heads/${BRANCH}" \
+            --jq ".[] | select(.ref == \"refs/heads/${BRANCH}\") | .object.sha")" = "$head" ]; then
+            retried gh api -X DELETE "${repository}/git/refs/heads/${BRANCH}" || unreachable
+        fi
+    fi
+    # GitHub holds back the checks of a pull request that a workflow opened until somebody allows them.
+    # They have run already, so these runs would only wait forever.
+    retried gh api "${repository}/actions/runs?branch=${BRANCH}&event=pull_request&status=action_required&per_page=100" \
+        --jq '.workflow_runs[].id' |
+        while read -r run; do retried gh api -X DELETE "${repository}/actions/runs/${run}" || unreachable; done
+}
+
+# Ends here if there is nothing left to merge.
+finish_if_merged() {
+    local pull files since
+    pull="$(merged_pull)" || unreachable
+    if [ -z "$pull" ]; then return; fi
+    echo "Merged already: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/pull/${pull}" | tee -a "$GITHUB_STEP_SUMMARY"
+    if [ "$MERGE" = "true" ]; then
+        files="$(retried gh api --paginate "${repository}/pulls/${pull}/files?per_page=100" --jq '.[].filename')" || unreachable
+        since="$(retried gh api "${repository}/pulls?head=${GITHUB_REPOSITORY_OWNER}:${BRANCH}&state=closed&per_page=100" \
+            --jq ".[] | select(.number == ${pull}) | .merged_at")" || unreachable
+        follow_up "$pull" "$files" "$since"
+    fi
+    echo "state=merged" >> "$GITHUB_OUTPUT"
+    exit 0
+}
+
+finish_if_merged
+if [ "$work" = "--finish" ]; then exit; fi
 
 test "$(gh api "${repository}/actions/runs/${CHECKS}" --jq '"\(.conclusion) \(.head_sha)"')" = "success ${COMMIT}"
 
@@ -86,15 +178,8 @@ for _ in 1 2 3 4 5 6; do
     fi
     sleep "${RETRY_SECONDS:-10}"
 done
+# The answer of a merge can get lost.
+if [ -z "$merged" ]; then finish_if_merged; fi
 test -n "$merged"
 
-if [ -n "$ISSUE" ]; then gh issue close "$ISSUE" --reason completed; fi
-# What a merge with the token of a workflow doesn't start by itself.
-if grep -qE '^(crates|assets)/|^Cargo' <<< "$files"; then
-    gh workflow run warm-cache.yml --ref main
-    gh workflow run performance.yml --ref main
-fi
-# GitHub holds back the checks of a pull request that a workflow opened until somebody allows them.
-# They have run already, so these runs would only wait forever.
-gh api "${repository}/actions/runs?branch=${BRANCH}&event=pull_request&status=action_required&per_page=100" --jq '.workflow_runs[].id' |
-    while read -r run; do gh api -X DELETE "${repository}/actions/runs/${run}"; done
+follow_up "$pull" "$files"

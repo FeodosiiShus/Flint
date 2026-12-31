@@ -3,6 +3,8 @@ name: One agent task
 # One task of the workflow "Agent task", from the issue to the merge. A round writes or fixes the
 # change, reviews it and runs CI, all until nothing is wrong. If that takes too long, a second round
 # goes on with it on a new machine. What is wrong then needs somebody else.
+# If a runner, a fetch or a service fails, what failed runs once more, and only once for the whole task, see
+# script/agent-judge. A task whose pull request is merged already is only finished.
 on:
   workflow_call:
     inputs:
@@ -37,6 +39,7 @@ permissions:
   issues: write
   statuses: write
   actions: write
+  checks: read
 
 # Bash that is asked for runs with `pipefail`, so no pipe hides a command that failed.
 defaults:
@@ -44,9 +47,35 @@ defaults:
     shell: bash
 
 jobs:
-  # script/agent-watch goes by these names.
+  # A run that is started again after the merge starts no session, see script/agent-merge.
+  look:
+    name: Look for a merge
+    if: github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      state: ${{ steps.finish.outputs.state || 'fine' }}
+    steps:
+      # The scripts of this workflow. Nothing that the model wrote runs here.
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Finish the task if it is merged already
+        id: finish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.ref != 'main' && inputs.ref || format('agent/{0}-{1}', inputs.label, github.run_id) }}
+          ISSUE: ${{ inputs.issue }}
+          MERGE: ${{ inputs.merge }}
+        run: script/agent-merge --finish
+
+  # script/agent-watch and script/agent-judge go by these names.
   first:
     name: Round 1
+    needs: look
+    if: needs.look.outputs.state == 'fine'
     uses: ./.github/workflows/agent-task-round.yml
     with:
       round: "1"
@@ -55,6 +84,30 @@ jobs:
       task: ${{ inputs.task }}
       label: ${{ inputs.label }}
       ref: ${{ inputs.ref }}
+      merge: ${{ inputs.merge }}
+      may_retry: true
+      model: ${{ inputs.model }}
+      effort: ${{ inputs.effort }}
+      review_effort: ${{ inputs.review_effort }}
+    secrets:
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+
+  first_again:
+    name: Round 1b
+    needs: [look, first]
+    if: ${{ !cancelled() && needs.first.outputs.state == 'retry' }}
+    uses: ./.github/workflows/agent-task-round.yml
+    with:
+      round: "1"
+      issue: ${{ inputs.issue }}
+      text: ${{ inputs.text }}
+      task: ${{ inputs.task }}
+      label: ${{ inputs.label }}
+      ref: ${{ needs.first.outputs.ref }}
+      merge: ${{ inputs.merge }}
+      again: true
+      go_on: ${{ needs.first.outputs.go_on == 'true' }}
+      publish_only: ${{ needs.first.outputs.publish_only == 'true' }}
       model: ${{ inputs.model }}
       effort: ${{ inputs.effort }}
       review_effort: ${{ inputs.review_effort }}
@@ -63,8 +116,8 @@ jobs:
 
   second:
     name: Round 2
-    needs: first
-    if: ${{ !cancelled() && needs.first.outputs.result == 'failure' }}
+    needs: [first, first_again]
+    if: ${{ !cancelled() && ((needs.first.outputs.state == 'fine' && needs.first.outputs.result == 'failure') || (needs.first_again.outputs.state == 'fine' && needs.first_again.outputs.result == 'failure')) }}
     uses: ./.github/workflows/agent-task-round.yml
     with:
       round: "2"
@@ -72,7 +125,33 @@ jobs:
       text: ${{ inputs.text }}
       task: ${{ inputs.task }}
       label: ${{ inputs.label }}
-      ref: ${{ needs.first.outputs.branch }}
+      ref: ${{ needs.first_again.outputs.branch || needs.first.outputs.branch }}
+      merge: ${{ inputs.merge }}
+      before: ${{ needs.first_again.outputs.round || needs.first.outputs.round }}
+      may_retry: ${{ needs.first_again.result == 'skipped' }}
+      model: ${{ inputs.model }}
+      effort: ${{ inputs.effort }}
+      review_effort: ${{ inputs.review_effort }}
+    secrets:
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+
+  second_again:
+    name: Round 2b
+    needs: [first, first_again, second]
+    if: ${{ !cancelled() && needs.second.outputs.state == 'retry' }}
+    uses: ./.github/workflows/agent-task-round.yml
+    with:
+      round: "2"
+      issue: ${{ inputs.issue }}
+      text: ${{ inputs.text }}
+      task: ${{ inputs.task }}
+      label: ${{ inputs.label }}
+      ref: ${{ needs.second.outputs.ref }}
+      merge: ${{ inputs.merge }}
+      again: true
+      go_on: ${{ needs.second.outputs.go_on == 'true' }}
+      publish_only: ${{ needs.second.outputs.publish_only == 'true' }}
+      before: ${{ needs.first_again.outputs.round || needs.first.outputs.round }}
       model: ${{ inputs.model }}
       effort: ${{ inputs.effort }}
       review_effort: ${{ inputs.review_effort }}
@@ -81,8 +160,86 @@ jobs:
 
   merge:
     name: Merge
-    needs: [first, second]
-    if: ${{ !cancelled() }}
+    needs: [look, first, first_again, second, second_again]
+    if: >-
+      ${{ !cancelled() && github.triggering_actor == github.repository_owner && needs.look.outputs.state == 'fine'
+      && !contains(needs.*.outputs.state, 'stop') && !contains(needs.*.outputs.state, 'merged') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The scripts of this workflow. Nothing that the model wrote runs here.
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Find the round that passed
+        id: passed
+        env:
+          ROUNDS: ${{ toJSON(needs.*.outputs) }}
+        run: |
+          jq --raw-output '
+            map(select(.result == "success")) | last // error("Nothing to merge. The summary of the last round says what is wrong or what the task leaves open")
+            | to_entries[] | "\(.key)=\(.value)"' <<< "$ROUNDS" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Fetch what the round says about its change
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: agent-task-${{ inputs.label }}-${{ steps.passed.outputs.round }}
+          path: ${{ runner.temp }}/agent-task
+
+      - name: Merge the change
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.passed.outputs.branch }}
+          COMMIT: ${{ steps.passed.outputs.commit }}
+          CHECKS: ${{ steps.passed.outputs.checks }}
+          ISSUE: ${{ inputs.issue }}
+          MERGE: ${{ inputs.merge }}
+        run: script/agent-merge "${RUNNER_TEMP}/agent-task"
+
+  judge_merge:
+    name: What next
+    needs: [first_again, second_again, merge]
+    if: ${{ !cancelled() && github.triggering_actor == github.repository_owner && needs.merge.result == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      state: ${{ steps.finish.outputs.state || steps.judge.outputs.state }}
+    steps:
+      # The scripts of this workflow. Nothing that the model wrote runs here.
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Finish the task if it is merged already
+        id: finish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.ref != 'main' && inputs.ref || format('agent/{0}-{1}', inputs.label, github.run_id) }}
+          ISSUE: ${{ inputs.issue }}
+          MERGE: ${{ inputs.merge }}
+        run: script/agent-merge --finish
+
+      - name: Say whether the merge runs once more
+        id: judge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGED: ${{ steps.finish.outputs.state }}
+          LABEL: ${{ inputs.label }}
+          JOB: Merge
+          REF: ${{ inputs.ref }}
+          GO_ON: "false"
+          MAY_RETRY: ${{ needs.first_again.result == 'skipped' && needs.second_again.result == 'skipped' }}
+        run: |
+          if [ "$MERGED" != "merged" ]; then script/agent-judge; fi
+
+  # The same steps as the job "Merge". Ruby, which reads this file in the tests, takes no anchors of YAML.
+  merge_again:
+    name: Merge again
+    needs: [first, first_again, second, second_again, judge_merge]
+    if: ${{ !cancelled() && github.triggering_actor == github.repository_owner && needs.judge_merge.outputs.state == 'retry' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

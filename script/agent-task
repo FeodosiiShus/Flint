@@ -47,6 +47,7 @@ cause="${AGENT_TASK_WORK}/cause.md"
 stopped="${AGENT_TASK_WORK}/stopped.md"
 history="${AGENT_TASK_WORK}/history.md"
 inbox="${AGENT_TASK_WORK}/inbox"
+service_failed="${AGENT_TASK_WORK}/service-failed"
 mkdir -p "$inbox" "${AGENT_TASK_WORK}/read"
 base="$(git rev-parse HEAD)"
 # script/local-ci-tests builds the crates that changed since then incrementally.
@@ -193,7 +194,7 @@ new_session() {
 # ask <stage> <seconds> <prompt> [<file that the session has to write>]
 ask() {
     local effort="${EFFORT:-medium}" session prompt status attempt ended started more="${MORE_TIME:-600}"
-    if [ "$1" = "review" ]; then effort="${REVIEW_EFFORT:-high}"; fi
+    if [ "$1" = "review" ]; then effort="${REVIEW_EFFORT:-high}"; else rm -f "$service_failed"; fi
     prompt="$(printf 'Stage: %s\n\nThis stage ends after %s minutes.\n\nYour stage:\n%s\n\nThe task:\n%s' \
         "$1" "$(($2 / 60))" "$3" "$(cat "$task")")"
     for attempt in 1 2; do
@@ -250,6 +251,12 @@ $3"
         fi
         return
     done
+    # The workflow runs a round once more if the service answered with an error of its own, not if the request
+    # was wrong or a limit is reached: https://code.claude.com/docs/en/headless
+    if jq --raw-input --exit-status \
+        'fromjson? | select(.type == "result" and .is_error) | (.api_error_status // 0) >= 500' "$ended" > /dev/null 2>&1; then
+        touch "$service_failed"
+    fi
     return 1
 }
 
@@ -392,6 +399,7 @@ review_change() {
     for part in "$@"; do rm -f "${AGENT_TASK_WORK}/review-${part}.md"; done
     # A session can end without an answer. No answer is no PASS.
     for _ in 1 2; do
+        rm -f "$service_failed"
         running=()
         for part in "$@"; do
             if [ -n "$(verdict_of "$part")" ]; then continue; fi

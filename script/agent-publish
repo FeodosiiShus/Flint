@@ -8,7 +8,8 @@
 # repository, and nothing of it is executed here.
 #
 # Usage: script/agent-publish <folder for the downloads>, in a clone of the repository
-# LABEL and ROUND name the task, REF is the branch it goes on with, or main.
+# LABEL and ROUND name the task, REF is the branch it goes on with, or main. With PUBLISH_ONLY=true the session
+# has ended before, and only this job runs once more for what it left.
 set -euo pipefail
 
 folder="$1"
@@ -16,12 +17,41 @@ repository="repos/${GITHUB_REPOSITORY}"
 export GH_REPO="$GITHUB_REPOSITORY"
 work="${LABEL} / Round ${ROUND} / Write the code"
 branch="$REF"
+if [ "$REF" = "main" ]; then branch="agent/${LABEL}-${GITHUB_RUN_ID}"; fi
+
+# retried <command>: a command that GitHub or the remote didn't answer is made again, three times in all. What a
+# failed attempt printed isn't passed on.
+retried() {
+    local answer
+    answer="$(mktemp)"
+    for _ in 1 2 3; do
+        if "$@" > "$answer"; then
+            cat "$answer"
+            return
+        fi
+        sleep "${RETRY_SECONDS:-10}"
+    done
+    return 1
+}
+
+# script/agent-judge reads this from the job, and runs it once more.
+unreachable() {
+    echo "::error::GitHub or the remote didn't answer, also when asked again."
+    exit 1
+}
+
 # The commit that this pushed last. Only that one is replaced, never one of somebody else.
 pushed=""
-if [ "$REF" = "main" ]; then
-    branch="agent/${LABEL}-${GITHUB_RUN_ID}"
-    # A second attempt of the same run goes on with the branch of the first one.
-    pushed="$(git ls-remote origin "refs/heads/${branch}" | cut -f 1)"
+# A second attempt of the same run goes on with the branch of the first one, and so does a job that only
+# pushes what an earlier one of the run didn't finish.
+if [ "$REF" = "main" ] || [ "${PUBLISH_ONLY:-false}" = "true" ]; then
+    pushed="$(retried git ls-remote origin "refs/heads/${branch}")" || unreachable
+    pushed="${pushed%%$'\t'*}"
+    if [ -n "$pushed" ]; then
+        retried git fetch --quiet origin "$branch" || unreachable
+        # On a branch that was there before the run, only a commit of this round is the run's own.
+        if [ "$REF" != "main" ] && ! git log -1 --format=%B "$pushed" | grep -q "^Agent-Task: ${LABEL}-${ROUND}-"; then pushed=""; fi
+    fi
 fi
 # The code of that commit, before a newer main came in.
 pushed_code=""
@@ -35,7 +65,7 @@ git config user.email "agent@localhost"
 download() {
     rm -rf "$2"
     mkdir -p "$2"
-    gh api "${repository}/actions/artifacts/$1/zip" > "${2}.zip"
+    retried gh api "${repository}/actions/artifacts/$1/zip" > "${2}.zip" || unreachable
     unzip -q -o "${2}.zip" -d "$2"
 }
 
@@ -56,7 +86,7 @@ bring_in() {
 # apply <folder with a patch>: leaves the change as HEAD and its code in "code", or fails if there is none
 apply() {
     local main merge conflict=""
-    git fetch --quiet origin main "$REF" || return 1
+    retried git fetch --quiet origin main "$REF" || unreachable
     start="$(known "$1/start" "$REF")"
     main="$(known "$1/merged" main)"
     if [ -z "$start" ]; then
@@ -92,12 +122,37 @@ apply() {
     fi
 }
 
+# Pushes HEAD. A push whose answer got lost has arrived, and one that somebody else's commit refuses is not
+# made again.
+send() {
+    local there
+    for _ in 1 2 3; do
+        if git push --quiet --force-with-lease="refs/heads/${branch}:${pushed}" origin "HEAD:refs/heads/${branch}"; then return; fi
+        if there="$(git ls-remote origin "refs/heads/${branch}")"; then
+            there="${there%%$'\t'*}"
+            if [ "$there" = "$(git rev-parse HEAD)" ]; then return; fi
+            if [ "$there" != "$pushed" ]; then
+                echo "::error::Somebody else pushed to ${branch}."
+                exit 1
+            fi
+        fi
+        sleep "${RETRY_SECONDS:-10}"
+    done
+    unreachable
+}
+
 # push <name>
 push() {
+    # The same code is there already, with its checks.
+    if [ -n "$pushed" ] && [ "$(git rev-parse --quiet --verify "${pushed}^{tree}" || true)" = "$code" ]; then
+        git checkout --quiet --force --detach "$pushed"
+        pushed_code="$code"
+        return
+    fi
     # script/agent-live.mjs finds the run of the checks by this line.
     git commit --quiet --amend --message "$(git log -1 --format=%B)" --message "Agent-Task: $1"
     if [ -z "$pushed" ] && [ "$REF" != "main" ]; then pushed="$start"; fi
-    git push --quiet --force-with-lease="refs/heads/${branch}:${pushed}" origin "HEAD:refs/heads/${branch}"
+    send
     pushed="$(git rev-parse HEAD)"
     pushed_code="$code"
     echo "=== Pushed ${pushed} as $1"
@@ -106,9 +161,14 @@ push() {
 # A push with the token of a workflow starts no checks, but this may start them. They cancel those of the
 # commit before: https://docs.github.com/en/actions/concepts/security/github_token
 start_checks() {
+    # Checks that passed for this commit aren't made again.
+    run="$(gh api "${repository}/actions/workflows/checks.yml/runs?head_sha=${pushed}&status=success&per_page=1" \
+        --jq '.workflow_runs[0].id // empty' || true)"
     # Without the last field this version of the API doesn't say which run it started.
-    run="$(gh api -X POST -H "X-GitHub-Api-Version: 2022-11-28" "${repository}/actions/workflows/checks.yml/dispatches" \
-        -f "ref=${branch}" -f 'inputs[only-changes]=true' -F return_run_details=true --jq .workflow_run_id)"
+    if [ -z "$run" ]; then
+        run="$(retried gh api -X POST -H "X-GitHub-Api-Version: 2022-11-28" "${repository}/actions/workflows/checks.yml/dispatches" \
+            -f "ref=${branch}" -f 'inputs[only-changes]=true' -F return_run_details=true --jq .workflow_run_id)" || unreachable
+    fi
     test -n "$run"
     checked="$pushed"
     echo "The checks: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${run}" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -175,7 +235,7 @@ if [ "$verdict" = "PASS" ]; then
         if [ -z "$conclusion" ]; then sleep "${LOOK_SECONDS:-30}"; fi
     done
     # Another change may have been merged meanwhile. Then the next round resolves the conflict.
-    git fetch --quiet origin main
+    retried git fetch --quiet origin main || unreachable
     if [ "$conclusion" != "success" ] || ! git merge-tree --write-tree "$pushed" origin/main > /dev/null; then conclusion="failure"; fi
 fi
 {
