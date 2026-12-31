@@ -33,12 +33,7 @@ use util::{ResultExt, paths::PathMatcher, post_inc};
 use workspace::{Workspace, item::PreviewTabsSettings};
 use zed_actions::search_everywhere::Tab;
 
-use crate::{
-    SearchEverywhere, actions, files,
-    results::Results,
-    symbols,
-    text,
-};
+use crate::{SearchEverywhere, actions, files, results::Results, symbols, text};
 use query_field::query_row;
 
 pub(crate) const SEARCH_DEBOUNCE: Duration = Duration::from_millis(100);
