@@ -6,6 +6,8 @@ use language::{BufferSnapshot, Point};
 use multi_buffer::Anchor;
 use ui::{ContextMenu, ContextMenuEntry};
 
+use util::ResultExt as _;
+
 use super::Inspector;
 use super::changes_view::{ChangesView, extend_inspector_path_menu};
 use crate::thread_view::{attachments::Attachment, relative_path};
@@ -29,19 +31,15 @@ pub(super) fn custom_context_menu(
 ) -> Option<Entity<ContextMenu>> {
     let snapshot = editor.display_snapshot(cx);
     let point = snapshot.display_point_to_point(point, Bias::Right);
-    let (buffer, _) = snapshot.buffer_snapshot().point_to_buffer_point(point)?;
-    let buffer_id = buffer.remote_id();
-    let path = buffer
-        .file()
-        .and_then(|file| file.as_local())
-        .map(|local| local.abs_path(cx))
-        .or_else(|| {
-            view.read_with(cx, |view, app| view.path_for_buffer(buffer_id, app))
-                .ok()
-                .flatten()
-        })?;
+    let (buffer, buffer_point) = snapshot.buffer_snapshot().point_to_buffer_point(point)?;
+    let path = buffer_path(buffer, &view, cx)?;
+    let buffer_row = buffer_point.row;
+    let note_line = line_text(buffer, buffer_row, 0, buffer.line_len(buffer_row));
+    let directory = inspector
+        .upgrade()
+        .map(|inspector| inspector.read(cx).directory.clone());
     let (line, has_selection, comment) =
-        diff_comment(editor, &snapshot, point, &view, &inspector, cx);
+        diff_comment(editor, &snapshot, point, &view, directory.as_deref(), cx);
     let anchor_point = if has_selection {
         editor.selections.newest::<Point>(&snapshot).range().end
     } else {
@@ -65,6 +63,8 @@ pub(super) fn custom_context_menu(
                 comment,
                 path.clone(),
                 anchor,
+                buffer_row,
+                note_line.clone(),
                 editor_entity,
                 view.clone(),
             )
@@ -90,64 +90,46 @@ pub(super) fn add_note_at_cursor(
     // map is a separate entity, so snapshot that instead of the editor.
     let display_map = editor_entity.read_with(cx, |editor, _app| editor.display_map.clone());
     let snapshot = display_map.update(cx, move |map, cx| map.snapshot(cx));
-    let (comment, path, anchor) = editor_entity.read_with(cx, |editor, cx| {
-        let range = editor.selections.newest::<Point>(&snapshot).range();
-        let has_selection = editor.has_non_empty_selection(&snapshot);
-        let (point, anchor_point) = if has_selection {
-            (range.start, range.end)
-        } else {
-            let cursor = editor.selections.newest::<Point>(&snapshot).head();
-            (cursor, cursor)
-        };
-        let (_, _, comment) = comment_at(editor, &snapshot, point, &directory, &view, cx);
-        let path = snapshot
-            .buffer_snapshot()
-            .point_to_buffer_point(point)
-            .and_then(|(buffer, _)| {
-                let buffer_id = buffer.remote_id();
-                buffer
-                    .file()
-                    .and_then(|file| file.as_local())
-                    .map(|local| local.abs_path(cx))
-                    .or_else(|| {
-                        view.read_with(cx, |view, app| view.path_for_buffer(buffer_id, app))
-                            .ok()
-                            .flatten()
-                    })
+    let (comment, path, anchor, buffer_row, note_line) =
+        editor_entity.read_with(cx, |editor, cx| {
+            let range = editor.selections.newest::<Point>(&snapshot).range();
+            let has_selection = editor.has_non_empty_selection(&snapshot);
+            let (point, anchor_point) = if has_selection {
+                (range.start, range.end)
+            } else {
+                let cursor = editor.selections.newest::<Point>(&snapshot).head();
+                (cursor, cursor)
+            };
+            let (_, _, comment) =
+                diff_comment(editor, &snapshot, point, &view, Some(&directory), cx);
+            let found = snapshot.buffer_snapshot().point_to_buffer_point(point);
+            let path = found
+                .as_ref()
+                .and_then(|(buffer, _)| buffer_path(buffer, &view, cx));
+            let (buffer_row, note_line) = found.map_or((0, String::new()), |(buffer, p)| {
+                (p.row, line_text(buffer, p.row, 0, buffer.line_len(p.row)))
             });
-        let anchor = snapshot
-            .buffer_snapshot()
-            .anchor_at(anchor_point, Bias::Right);
-        (comment, path, anchor)
-    });
+            let anchor = snapshot
+                .buffer_snapshot()
+                .anchor_at(anchor_point, Bias::Right);
+            (comment, path, anchor, buffer_row, note_line)
+        });
     let (Some(comment), Some(path)) = (comment, path) else {
         return;
     };
     view.update(cx, |view, cx| {
-        view.begin_diff_note(comment, path, anchor, &editor_entity, window, cx);
+        view.begin_diff_note(
+            comment,
+            path,
+            anchor,
+            buffer_row,
+            note_line,
+            &editor_entity,
+            window,
+            cx,
+        );
     })
-    .ok();
-}
-
-fn comment_at(
-    editor: &Editor,
-    snapshot: &DisplaySnapshot,
-    point: Point,
-    directory: &Path,
-    view: &WeakEntity<ChangesView>,
-    cx: &App,
-) -> (u32, bool, Option<String>) {
-    let line = snapshot
-        .buffer_snapshot()
-        .point_to_buffer_point(point)
-        .map_or(1, |(_, buffer_point)| buffer_point.row + 1);
-    let has_selection = editor.has_non_empty_selection(snapshot);
-    let groups = if has_selection {
-        selected_groups(editor, snapshot, view, cx)
-    } else {
-        point_group(snapshot, point, view, cx).into_iter().collect()
-    };
-    (line, has_selection, format_groups(groups, directory))
+    .log_err();
 }
 
 pub(super) fn diff_comment(
@@ -155,26 +137,24 @@ pub(super) fn diff_comment(
     snapshot: &DisplaySnapshot,
     point: Point,
     view: &WeakEntity<ChangesView>,
-    inspector: &WeakEntity<Inspector>,
-    cx: &mut Context<Editor>,
+    directory: Option<&Path>,
+    cx: &App,
 ) -> (u32, bool, Option<String>) {
     let line = snapshot
         .buffer_snapshot()
         .point_to_buffer_point(point)
         .map_or(1, |(_, buffer_point)| buffer_point.row + 1);
     let has_selection = editor.has_non_empty_selection(snapshot);
-    let comment = match inspector.upgrade() {
-        Some(inspector) => {
-            let directory = inspector.read_with(cx, |inspector, _| inspector.directory.clone());
+    let comment = directory
+        .map(|directory| {
             let groups = if has_selection {
                 selected_groups(editor, snapshot, view, cx)
             } else {
                 point_group(snapshot, point, view, cx).into_iter().collect()
             };
-            format_groups(groups, &directory)
-        }
-        None => None,
-    };
+            format_groups(groups, directory)
+        })
+        .flatten();
     (line, has_selection, comment)
 }
 
@@ -367,6 +347,8 @@ fn add_note_item(
     comment: Option<String>,
     path: PathBuf,
     anchor: Anchor,
+    buffer_row: u32,
+    note_line: String,
     editor: Entity<Editor>,
     view: WeakEntity<ChangesView>,
 ) -> ContextMenu {
@@ -377,10 +359,13 @@ fn add_note_item(
         ContextMenuEntry::new("Add Note").handler(move |window, cx| {
             let formatted = comment.clone();
             let path = path.clone();
+            let note_line = note_line.clone();
             view.update(cx, |view, cx| {
-                view.begin_diff_note(formatted, path, anchor, &editor, window, cx);
+                view.begin_diff_note(
+                    formatted, path, anchor, buffer_row, note_line, &editor, window, cx,
+                );
             })
-            .ok();
+            .log_err();
         }),
     )
 }
@@ -436,8 +421,23 @@ impl Inspector {
         });
     }
 
-    pub(super) fn send_diff_notes(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.changes_view.read(cx).diff_notes_count() == 0 {
+    pub(super) fn send_diff_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let notes_count = {
+            let view = self.changes_view.read(cx);
+            let saved = view
+                .diff_notes
+                .notes
+                .iter()
+                .filter(|note| note.editor.is_none())
+                .count();
+            let editing_has_text = view.diff_notes.notes.iter().any(|note| {
+                note.editor
+                    .as_ref()
+                    .is_some_and(|editor| !editor.read(cx).text(cx).trim().is_empty())
+            });
+            saved + usize::from(editing_has_text)
+        };
+        if notes_count == 0 {
             return;
         }
         let Some(composer) = self
@@ -480,5 +480,8 @@ impl Inspector {
         // the thread's own send path; the draft in the field is not touched.
         self.thread
             .update(cx, |thread, cx| thread.send_after_turn(message, cx));
+        self.changes_view.update(cx, |view, cx| {
+            view.focus_diff_editor(window, cx);
+        });
     }
 }

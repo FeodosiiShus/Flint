@@ -49,7 +49,7 @@ struct NoteContent {
     diff: Entity<BufferDiff>,
 }
 
-enum EntryContent {
+pub(super) enum EntryContent {
     Text(TextDiff),
     Note(NoteContent),
 }
@@ -60,7 +60,7 @@ pub(super) struct FileEntry {
     key: PathKey,
     diff: Arc<FileDiff>,
     kind: ChangeKind,
-    content: Option<EntryContent>,
+    pub(super) content: Option<EntryContent>,
     renamed_from: Option<PathBuf>,
 }
 
@@ -168,7 +168,7 @@ impl ChangesView {
             );
             let rhs = splittable.rhs_editor().clone();
             rhs.update(cx, |editor, cx| {
-                configure_editor(
+                editor_setup::configure_editor(
                     editor,
                     window,
                     cx,
@@ -176,7 +176,7 @@ impl ChangesView {
                     editor_inspector.clone(),
                     true,
                 );
-                editor.register_addon(ChangesAddon {
+                editor.register_addon(editor_setup::ChangesAddon {
                     changes_view: view.clone(),
                     inspector: editor_inspector.clone(),
                 });
@@ -185,6 +185,9 @@ impl ChangesView {
             splittable
         });
         let subscriptions = vec![
+            cx.observe(&editor, |this, _editor, cx| {
+                this.sync_note_blocks(cx);
+            }),
             cx.subscribe_in(
                 &editor,
                 window,
@@ -212,7 +215,7 @@ impl ChangesView {
                     let view = cx.weak_entity();
                     let inspector = this.inspector.clone();
                     lhs.update(cx, |editor, cx| {
-                        configure_editor(
+                        editor_setup::configure_editor(
                             editor,
                             window,
                             cx,
@@ -220,7 +223,7 @@ impl ChangesView {
                             inspector.clone(),
                             false,
                         );
-                        editor.register_addon(ChangesAddon {
+                        editor.register_addon(editor_setup::ChangesAddon {
                             changes_view: view,
                             inspector,
                         });
@@ -239,7 +242,7 @@ impl ChangesView {
             _load_task: None,
             pending_reveal: None,
             is_cursor_placed: false,
-            diff_notes: DiffNotes::new(),
+            diff_notes: DiffNotes::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -311,7 +314,30 @@ impl ChangesView {
                 false
             }
         });
+        if changed {
+            // Notes of a file that left the diff lose their block; the note
+            // itself stays and is shown again when its line comes back.
+            self.forget_blocks_for_missing_paths(paths, cx);
+        }
         changed
+    }
+
+    /// Removes the shown blocks of notes whose path is absent, so the note
+    /// can be shown again when its file comes back.
+    pub(super) fn forget_blocks_for_missing_paths(
+        &mut self,
+        paths: &HashSet<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.diff_notes
+            .remove_blocks_for(&|path| !paths.contains(path), cx);
+    }
+
+    /// Removes the shown blocks of notes of one path, for when its buffer
+    /// is replaced.
+    pub(super) fn forget_blocks_for_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.diff_notes
+            .remove_blocks_for(&|note_path| note_path == path, cx);
     }
 
     fn reconcile(&mut self, desired: &[DesiredFile], cx: &mut Context<Self>) -> bool {
@@ -411,9 +437,11 @@ impl ChangesView {
             })),
             renamed_from: desired.renamed_from.clone(),
         };
-        match existing {
-            Some(index) => self.files[index] = entry,
-            None => self.files.push(entry),
+        if let Some(index) = existing {
+            self.forget_blocks_for_path(&desired.path, cx);
+            self.files[index] = entry;
+        } else {
+            self.files.push(entry);
         }
         self.files.sort_by(|left, right| left.key.cmp(&right.key));
     }
@@ -524,6 +552,7 @@ impl ChangesView {
             if self.pending_reveal.as_deref() == Some(desired.path.as_path()) {
                 self.reveal(&desired.path, window, cx);
             }
+            self.sync_note_blocks(cx);
             cx.notify();
             return Step::Progressed;
         }
@@ -582,6 +611,9 @@ impl ChangesView {
         let buffer = text_diff.buffer.clone();
         let diff = text_diff.diff.clone();
         let remove_old = update.remove_old_excerpt.clone();
+        if remove_old.is_some() {
+            self.forget_blocks_for_path(&update.desired.path, cx);
+        }
         editor.update(cx, |editor, cx| {
             if let Some(old_key) = remove_old {
                 editor.remove_excerpts_for_path(old_key, cx);
@@ -789,7 +821,7 @@ impl ChangesView {
     }
 }
 
-fn content_buffer_id(content: &EntryContent, cx: &App) -> BufferId {
+pub(super) fn content_buffer_id(content: &EntryContent, cx: &App) -> BufferId {
     match content {
         EntryContent::Text(text_diff) => text_diff.buffer.read(cx).remote_id(),
         EntryContent::Note(note) => note.buffer.read(cx).remote_id(),
@@ -851,117 +883,9 @@ fn fold_buffer(editor: &Entity<SplittableEditor>, buffer_id: BufferId, cx: &mut 
     });
 }
 
-fn configure_editor(
-    editor: &mut Editor,
-    window: &mut Window,
-    cx: &mut Context<Editor>,
-    view: WeakEntity<ChangesView>,
-    inspector: WeakEntity<Inspector>,
-    is_new_version: bool,
-) {
-    editor.set_read_only(true);
-    editor.set_show_gutter(true, cx);
-    editor.set_show_line_numbers(true, cx);
-    editor.set_show_code_actions(false, cx);
-    editor.disable_inline_diagnostics();
-    editor.disable_diagnostics(cx);
-    editor.disable_code_lens(cx);
-    editor.disable_mouse_wheel_zoom();
-    editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
-    editor.set_show_wrap_guides(false, cx);
-    editor.set_show_indent_guides(false, cx);
-    editor.set_show_breakpoints(false, cx);
-    editor.set_show_bookmarks(false, cx);
-    editor.set_delegate_open_excerpts(true);
-    if editor.git_blame_inline_enabled() {
-        editor.toggle_git_blame_inline(&ToggleGitBlameInline, window, cx);
-    }
-    let note_view = view.clone();
-    let note_editor = cx.entity();
-    let note_inspector = inspector.clone();
-    editor.set_custom_context_menu(move |editor, point, window, cx| {
-        custom_context_menu(
-            editor,
-            point,
-            view.clone(),
-            inspector.clone(),
-            is_new_version,
-            window,
-            cx,
-        )
-    });
-    if is_new_version {
-        editor
-            .register_action(move |_: &super::diff_comment::AddDiffNote, window, cx| {
-                super::diff_comment::add_note_at_cursor(
-                    note_editor.clone(),
-                    note_view.clone(),
-                    note_inspector.upgrade(),
-                    window,
-                    cx,
-                );
-            })
-            .detach();
-    }
-}
-
-fn custom_context_menu(
-    editor: &mut Editor,
-    point: editor::DisplayPoint,
-    view: WeakEntity<ChangesView>,
-    inspector: WeakEntity<Inspector>,
-    is_new_version: bool,
-    window: &mut Window,
-    cx: &mut Context<Editor>,
-) -> Option<Entity<ContextMenu>> {
-    super::diff_comment::custom_context_menu(
-        editor,
-        point,
-        view,
-        inspector,
-        is_new_version,
-        window,
-        cx,
-    )
-}
-
-struct ChangesAddon {
-    changes_view: WeakEntity<ChangesView>,
-    inspector: WeakEntity<Inspector>,
-}
-
-impl Addon for ChangesAddon {
-    fn to_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn override_status_for_buffer_id(&self, buffer_id: BufferId, cx: &App) -> Option<FileStatus> {
-        self.changes_view
-            .upgrade()?
-            .read(cx)
-            .status_for_buffer(buffer_id, cx)
-    }
-
-    fn extend_buffer_header_context_menu(
-        &self,
-        menu: ContextMenu,
-        buffer: &language::BufferSnapshot,
-        _window: &mut Window,
-        cx: &mut App,
-    ) -> ContextMenu {
-        let Some(path) = buffer
-            .file()
-            .and_then(|file| file.as_local())
-            .map(|local| local.abs_path(cx))
-        else {
-            return menu;
-        };
-        extend_inspector_path_menu(menu, &path, &self.inspector, false, None, cx)
-    }
-}
-
 mod desired;
 mod directory;
+mod editor_setup;
 mod path_menu;
 pub(super) use path_menu::extend_inspector_path_menu;
 #[cfg(test)]

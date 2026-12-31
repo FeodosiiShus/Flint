@@ -97,7 +97,18 @@ impl Inspector {
         let changes_view = self.changes_view.read(cx);
         let editor = changes_view.editor().clone();
         let has_files = changes_view.has_files();
-        let notes_count = changes_view.diff_notes_count();
+        let notes_count = changes_view
+            .diff_notes
+            .notes
+            .iter()
+            .filter(|note| {
+                note.editor.is_none()
+                    || note
+                        .editor
+                        .as_ref()
+                        .is_some_and(|editor| !editor.read(cx).text(cx).trim().is_empty())
+            })
+            .count();
         let send_notes_label = if notes_count == 1 {
             "Send 1 Note".to_string()
         } else {
