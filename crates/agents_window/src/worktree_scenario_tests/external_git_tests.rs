@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AppContext as _, Entity, Modifiers, TestAppContext, VisualContext as _, VisualTestContext,
+    AppContext as _, Entity, Modifiers, Role, TestAppContext, VisualContext as _, VisualTestContext,
 };
 use project::Project;
 use project::trusted_worktrees::{DbTrustedPaths, TrustedWorktrees};
@@ -663,34 +663,44 @@ pub(super) async fn open_commit_dialog_from_changes(test: &mut AgentsTest) {
 
 /// Waits until the dialog's Commit button is enabled, as a user sees it turn
 /// on once the panel has loaded the buffer and read the changes. The clock
-/// advance lets the panel's debounced work land. Enabled is read from the
-/// painted button's tooltip: while disabled it names the reason.
+/// advances let the panel's debounced work land. Enabled is the painted
+/// button's own computed state: the node at its bounds carries no disabled
+/// flag. Absence of a tooltip proves nothing, so it is not waited on.
 pub(super) async fn wait_for_dialog_commit_buffer(test: &mut AgentsTest) {
-    let bounds = test
-        .cx
-        .debug_bounds(COMMIT_MODAL_COMMIT)
-        .expect("the commit button is painted");
     for _ in 0..500 {
         test.cx.executor().advance_clock(Duration::from_millis(100));
         test.cx.run_until_parked();
         test.draw();
-        test.cx
-            .simulate_mouse_move(bounds.center(), None, Modifiers::none());
-        test.cx.executor().advance_clock(Duration::from_secs(1));
-        test.cx.run_until_parked();
-        test.draw();
-        let texts = window_texts(test);
-        let disabled = texts.iter().any(|t| {
-            t.contains("Loading the commit message")
-                || t.contains("No changes to commit")
-                || t.contains("No commit message")
-                || t.contains("Commit in progress")
-        });
-        if !disabled && test.cx.debug_bounds(COMMIT_MODAL_COMMIT).is_some() {
+        let Some(bounds) = test.cx.debug_bounds(COMMIT_MODAL_COMMIT) else {
+            test.cx.executor().timer(Duration::from_millis(10)).await;
+            continue;
+        };
+        let enabled = commit_button_enabled_at(test, bounds);
+        if enabled {
             return;
         }
+        test.cx.executor().timer(Duration::from_millis(10)).await;
     }
     panic!("the commit button never becomes enabled");
+}
+
+fn commit_button_enabled_at(test: &mut AgentsTest, bounds: gpui::Bounds<gpui::Pixels>) -> bool {
+    let center = bounds.center();
+    let scale = test.cx.update(|window, _cx| window.scale_factor());
+    let center = gpui::point(center.x * scale, center.y * scale);
+    test.cx
+        .update(|window, cx| window.read_accessibility_tree(cx))
+        .into_iter()
+        .any(|node| {
+            node.role() == Role::Button
+                && !node.is_disabled()
+                && node.bounds().is_some_and(|rect| {
+                    rect.x0 <= f64::from(center.x)
+                        && f64::from(center.x) <= rect.x1
+                        && rect.y0 <= f64::from(center.y)
+                        && f64::from(center.y) <= rect.y1
+                })
+        })
 }
 
 pub(super) fn type_commit_message(test: &mut AgentsTest, message: &str) {

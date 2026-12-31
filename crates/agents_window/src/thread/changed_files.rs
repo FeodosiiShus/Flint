@@ -152,6 +152,7 @@ impl AgentThread {
         self.changes.range
     }
 
+    #[cfg(test)]
     pub(crate) fn uncommitted_file_count(&self) -> usize {
         self.changes.folder.diffs.len()
     }

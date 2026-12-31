@@ -1498,7 +1498,7 @@ impl Fixture {
                     .spawn(cx, async move |cx| {
                         let mut request = request;
                         let again =
-                            after_failed_push(&context, &mut request, error, true, cx).await;
+                            after_failed_push(&context, &mut request, error, true, None, cx).await;
                         push_again.set(Some(again));
                     })
                     .detach();

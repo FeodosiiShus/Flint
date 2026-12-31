@@ -32,7 +32,28 @@ impl Inspector {
             .collect()
     }
 
+    /// Refreshes the cached commit state from this window's root session, off
+    /// render: reading the root entity during render panics.
+    pub(super) fn refresh_commit_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let found = window
+            .root::<crate::AgentsWindow>()
+            .flatten()
+            .and_then(|agents| {
+                agents.read_with(cx, |agents, cx| agents.commit_state_of(&self.thread, cx))
+            });
+        match found {
+            Some(state) => {
+                if state != self.commit_state {
+                    self.commit_state = state;
+                    cx.notify();
+                }
+            }
+            None => log::error!("could not read the commit state of this session's folder"),
+        }
+    }
+
     pub(super) fn refresh_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_commit_state(window, cx);
         let revision = self.thread.read(cx).changes_revision();
         if revision == self.changes_revision {
             return;

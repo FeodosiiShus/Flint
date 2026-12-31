@@ -93,6 +93,12 @@ mod diff_multibuffer;
 pub mod git_graph;
 mod git_log;
 pub mod git_panel;
+
+/// Forgets idle detached commit panels hosted in `layer` (window closed under its dialog).
+pub fn commit_dialog_forget_idle_in(layer: &Entity<workspace::ModalLayer>, cx: &mut gpui::App) {
+    crate::commit_dialog::forget_idle_hosted_in(layer, cx);
+}
+
 mod git_panel_settings;
 mod git_runtime_diagnostics;
 mod git_tool_window;

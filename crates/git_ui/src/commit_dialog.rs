@@ -5,6 +5,7 @@
 //! It lives as long as the dialog, and as long as the commit or push the dialog started
 //! still runs after the dialog closed.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
@@ -15,10 +16,14 @@ use workspace::{ModalLayer, Workspace};
 use crate::commit_modal::CommitModal;
 use crate::git_panel::GitPanel;
 
-/// Detached panels whose commit or push still runs. A panel leaves when its work does.
+/// Detached panels whose commit or push still runs, and the message typed in a
+/// cancelled dialog before its buffer loaded, keyed by work directory: the panel
+/// is dropped with its dialog, so neither may live only in the panel.
+/// A panel leaves when its work does; a draft leaves when a commit clears it.
 #[derive(Default)]
 struct DetachedPanels {
     alive: Vec<Entity<GitPanel>>,
+    drafts: HashMap<String, String>,
 }
 
 impl gpui::Global for DetachedPanels {}
@@ -34,6 +39,59 @@ pub(crate) fn remember(panel: &Entity<GitPanel>, cx: &mut App) {
     }
 }
 
+/// Stashes a loading panel's typed draft by folder and forgets it if idle,
+/// for a caller dismissing the dialog or dropping its window. Returns nothing;
+/// the draft is consumed at the next load/merge decision or cleared on commit.
+pub(crate) fn stash_draft_and_forget_idle(
+    panel: &GitPanel,
+    entity: &Entity<GitPanel>,
+    cx: &mut App,
+) {
+    if panel.detached_repository.is_some() && panel.is_loading_commit_message() {
+        let draft = panel.commit_message_buffer(cx).read(cx).text();
+        let folder = panel.detached_repository.as_ref().map(|repository| {
+            repository
+                .read(cx)
+                .work_directory_abs_path
+                .to_string_lossy()
+                .into_owned()
+        });
+        if let (Some(folder), false) = (folder, draft.trim().is_empty()) {
+            keep_draft(folder, draft, cx);
+        }
+    }
+    forget_self_idle(panel, entity, cx);
+}
+
+/// Forgets idle detached panels hosted in `layer` and stashes their loading
+/// drafts, retaining panels whose commit or push still runs. Called when the
+/// owning window or modal layer is dropped, which never dismisses the modal.
+pub(crate) fn forget_idle_hosted_in(layer: &Entity<ModalLayer>, cx: &mut App) {
+    if cx.try_global::<DetachedPanels>().is_none() {
+        return;
+    }
+    let panels: Vec<Entity<GitPanel>> = cx.global_mut::<DetachedPanels>().alive.clone();
+    for panel in panels {
+        let hosted = panel.read_with(cx, |panel, _| {
+            panel
+                .remote_host
+                .as_ref()
+                .is_some_and(|(host, _)| host == layer)
+        });
+        if !hosted {
+            continue;
+        }
+        panel.update(cx, |panel, cx| {
+            stash_draft_and_forget_idle(panel, &cx.entity(), cx);
+        });
+    }
+}
+
+/// Clears any stashed draft for `work_directory` (on commit and on failed load).
+pub(crate) fn clear_draft(work_directory: &str, cx: &mut App) {
+    let _ = take_draft(work_directory, cx);
+}
+
 /// Drops the panel from the holder if it is idle, for a caller that already
 /// holds the panel mutably. Identity comes from the entity it was updated through.
 pub(crate) fn forget_self_idle(panel: &GitPanel, entity: &Entity<GitPanel>, cx: &mut App) {
@@ -42,13 +100,25 @@ pub(crate) fn forget_self_idle(panel: &GitPanel, entity: &Entity<GitPanel>, cx: 
     }
 }
 
-/// Drops every held panel. Called when a detached panel is released, so a
-/// window closed under its dialog cannot leak the holder.
-pub(crate) fn forget_all_detached(cx: &mut App) {
+/// Keeps a cancelled dialog's typed message for its folder, outside the panel
+/// that the dialog took with it when it closed.
+pub(crate) fn keep_draft(work_directory: String, text: String, cx: &mut App) {
     if cx.try_global::<DetachedPanels>().is_none() {
-        return;
+        cx.set_global(DetachedPanels::default());
     }
-    cx.global_mut::<DetachedPanels>().alive.clear();
+    cx.global_mut::<DetachedPanels>()
+        .drafts
+        .insert(work_directory, text);
+}
+
+/// The message kept for `work_directory`, a dialog cancelled before it loaded.
+pub(crate) fn take_draft(work_directory: &str, cx: &mut App) -> Option<String> {
+    if cx.try_global::<DetachedPanels>().is_none() {
+        return None;
+    }
+    cx.global_mut::<DetachedPanels>()
+        .drafts
+        .remove(work_directory)
 }
 
 fn forget_entity(panel: &Entity<GitPanel>, cx: &mut App) {
@@ -95,6 +165,9 @@ pub(crate) fn open_dialog(
             error.context("the editor window went away while its detached panel was made")
         })?;
     remember(&panel, cx);
+    panel.update(cx, |panel, _| {
+        panel.remote_host = Some((modal_layer.clone(), window.window_handle()));
+    });
     if modal_layer.read(cx).has_active_modal() {
         return Ok((workspace, panel));
     }

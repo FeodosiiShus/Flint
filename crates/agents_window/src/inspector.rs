@@ -183,6 +183,9 @@ pub struct Inspector {
     language_registry: Option<Arc<LanguageRegistry>>,
     changes: Vec<ChangedFile>,
     changes_revision: u64,
+    /// Reading state and uncommitted count of the folder this session works in,
+    /// refreshed off-render; render only reads this cache.
+    commit_state: (crate::thread::ChangesState, usize),
     #[cfg(test)]
     changes_reads: usize,
     changes_view: Entity<ChangesView>,
@@ -262,6 +265,7 @@ impl Inspector {
             language_registry: language_registry.clone(),
             changes: Vec::new(),
             changes_revision,
+            commit_state: (crate::thread::ChangesState::Reading, 0),
             #[cfg(test)]
             changes_reads: 0,
             changes_view,
@@ -295,6 +299,7 @@ impl Inspector {
         this.refresh_ignored(cx);
         this.check_deleted_files(window, cx);
         this.load_directory(directory, cx);
+        this.refresh_commit_state(window, cx);
         this
     }
 
@@ -556,7 +561,7 @@ impl Render for Inspector {
             .and_then(|path| self.tabs.iter().find(|tab| &tab.path == path))
         {
             Some(tab) => self.render_file(tab, cx),
-            None => self.render_changes(cx),
+            None => self.render_changes(window, cx),
         };
         let tab_strip = self.render_tab_strip(window, cx);
         let search_row = self.render_search_row(cx);
@@ -592,6 +597,16 @@ impl Render for Inspector {
         let content = div()
             .key_context("Inspector")
             .track_focus(&self.focus_handle)
+            .on_key_down(|event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "tab" {
+                    if event.keystroke.modifiers.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                    cx.stop_propagation();
+                }
+            })
             .on_action(cx.listener(|this, _: &CloseSession, window, cx| {
                 this.close_active_tab(window, cx);
             }))

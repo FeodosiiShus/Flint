@@ -263,6 +263,7 @@ async fn the_commit_dialog_opens_commits_and_closes_with_the_keyboard_only(
         test.cx.simulate_keystrokes("tab");
         test.draw();
         if test.cx.debug_bounds(COMMIT_BUTTON_SEL).is_some() {
+            // pressed every tab; success requires the dialog to appear
             // Enter on the focused button; a button answers on key-up.
             test.cx.simulate_keystrokes("enter");
             test.cx.simulate_event(gpui::KeyUpEvent {
@@ -380,6 +381,45 @@ async fn typing_right_after_the_click_reaches_the_loaded_message(cx: &mut TestAp
     assert!(
         texts.iter().any(|t| t.contains("Typed at once")),
         "text typed before the buffer loaded is in the message: {texts:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_dialog_cancelled_before_load_keeps_its_typed_message(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let worktree = fixture.linked_worktree("linked");
+    let file = worktree.join("packages/web/index.ts");
+    write_file(&file, "export {}\nexport const one = 1\n");
+    git(&worktree, &["add", "packages/web/index.ts"]);
+
+    let (_project, _editor_cx, _workspace, _panel) = open_editor_window(cx, &fixture.app);
+    let mut test = session_with_changes_shown(&worktree, cx).await;
+    test.expect_changes(&[file.as_path()]).await;
+
+    bind_default_keymap(cx);
+    // Click, type at once (buffer still loading), cancel before it loads.
+    test.click(COMMIT_BUTTON_SEL);
+    test.cx.simulate_input("Before load");
+    test.cx.simulate_keystrokes("escape");
+    test.cx.run_until_parked();
+    for _ in 0..200 {
+        test.draw();
+        if test.cx.debug_bounds(COMMIT_BODY_SEL).is_none() {
+            break;
+        }
+        test.cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    assert!(
+        test.cx.debug_bounds(COMMIT_BODY_SEL).is_none(),
+        "escape closes the dialog"
+    );
+
+    open_commit_dialog_from_changes(&mut test).await;
+    let texts = dialog_texts(&mut test);
+    assert!(
+        texts.iter().any(|t| t.contains("Before load")),
+        "reopening shows text typed before load: {texts:?}"
     );
 }
 

@@ -18,6 +18,9 @@ mod notifications;
 mod open_in_editor;
 mod open_timer;
 mod opening;
+mod window_handle;
+use window_handle::GlobalAgentsWindow;
+use window_handle::agents_window_handle;
 mod repository_root;
 pub(crate) use repository_root::folder_and_branch;
 pub(crate) use repository_root::folder_name;
@@ -394,15 +397,6 @@ fn step_window(offset: isize, active_window: Option<AnyWindowHandle>, cx: &mut A
             None => window.activate_window(),
         })
         .log_err();
-}
-
-struct GlobalAgentsWindow(WindowHandle<AgentsWindow>);
-
-impl Global for GlobalAgentsWindow {}
-
-fn agents_window_handle(cx: &App) -> Option<WindowHandle<AgentsWindow>> {
-    cx.try_global::<GlobalAgentsWindow>()
-        .map(|GlobalAgentsWindow(handle)| *handle)
 }
 
 /// Shows the agents window in the place of `code_window`, opening it if needed. `code_window` is
@@ -1095,6 +1089,7 @@ impl AgentsWindow {
                 this.store.read(cx).flush()
             }),
             cx.on_release(|this, cx| {
+                git_ui::commit_dialog_forget_idle_in(&this.commit_layers.modal_layer(), cx);
                 this.save_state(cx);
                 this.save_running_transcripts(cx);
                 this.clear_session_activity(cx);

@@ -89,6 +89,7 @@ impl GitPanel {
         }
 
         self.update_counts(repo);
+        self.status_read = true;
         cx.notify();
     }
 }

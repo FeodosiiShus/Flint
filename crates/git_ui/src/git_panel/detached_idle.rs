@@ -10,6 +10,5 @@ impl GitPanel {
             && !self.detached_work_pending
             && self.pending_commit.is_none()
             && self.pending_remote_operation.is_none()
-            && !self.is_loading_commit_message()
     }
 }

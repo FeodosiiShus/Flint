@@ -76,14 +76,13 @@ impl ModalView for CommitModal {
             drop(self.completion.take());
         }
         self.dismissed = true;
-        // A detached panel of another window's dialog is forgotten once nothing it
-        // started still runs; while it runs, the holder in `commit_dialog` keeps it.
+        // The dialog owns its detached panel: when the dialog goes, the panel goes
+        // with it unless its commit or push still runs. Text typed before the
+        // buffer loaded is kept by folder, because it lives only in that panel.
         if !self.working {
             let git_panel = self.git_panel.clone();
             git_panel.update(cx, |panel, cx| {
-                if panel.is_detached_idle() {
-                    crate::commit_dialog::forget_self_idle(panel, &cx.entity(), cx);
-                }
+                crate::commit_dialog::stash_draft_and_forget_idle(panel, &cx.entity(), cx);
             });
         }
         workspace::DismissDecision::Dismiss(true)
