@@ -390,11 +390,13 @@ async fn jetbrains_keys_break_no_line_in_the_query_but_still_work_in_replace(
     init_globals(cx);
     let (_, search_bar, cx) = init_hosted_test(cx);
     cx.update(|_, cx| {
-        for asset_path in ["keymaps/macos/jetbrains.json"] {
-            cx.bind_keys(
-                settings::KeymapFile::load_asset_allow_partial_failure(asset_path, cx).unwrap(),
-            );
-        }
+        cx.bind_keys(
+            settings::KeymapFile::load_asset_allow_partial_failure(
+                "keymaps/macos/jetbrains.json",
+                cx,
+            )
+            .unwrap(),
+        );
     });
     search_bar
         .update_in(cx, |search_bar, window, cx| {
