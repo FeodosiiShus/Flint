@@ -18,6 +18,7 @@ impl AgentThread {
             turn_files: self.entries.take_turn_files(),
             turn_files_waiting: std::mem::take(&mut self.turn_files_waiting),
             turn_files_ends: std::mem::take(&mut self.turn_files_ends),
+            answered_ends: self.entries.take_answered_ends(),
             entries: self.entries.take(),
             plan: std::mem::take(&mut self.plan),
             permissions: std::mem::take(&mut self.permissions),
@@ -52,6 +53,7 @@ impl AgentThread {
             .replace_user_image_numbers(state.user_image_numbers);
         self.entries.replace_attachments(state.attachments);
         self.entries.replace_turn_files(state.turn_files);
+        self.entries.replace_answered_ends(state.answered_ends);
         // Cards of other sessions that arrived meanwhile stay waiting; this
         // session's saved waiting joins them without replacing any.
         for (generation, card) in state.turn_files_waiting {

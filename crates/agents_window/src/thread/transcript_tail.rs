@@ -198,21 +198,26 @@ impl TranscriptTail {
         let started = std::time::Instant::now();
         self.0
             .into_iter()
-            .map(|entry| match entry {
-                TailEntry::User { text } => ThreadEntry::User { text },
-                TailEntry::Assistant { text } => ThreadEntry::Assistant {
+            .filter_map(|entry| match entry {
+                TailEntry::User { text } => Some(ThreadEntry::User { text }),
+                TailEntry::Assistant { text } => Some(ThreadEntry::Assistant {
                     text: text.to_string(),
                     markdown: cx
                         .new(|cx| Markdown::new_answer(text, language_registry.clone(), cx)),
-                },
-                TailEntry::Thought { text, duration } => ThreadEntry::Thought {
+                }),
+                TailEntry::Thought { text, duration } => Some(ThreadEntry::Thought {
                     text: text.to_string(),
                     started,
                     duration: Some(duration),
-                },
-                TailEntry::Tool(tool) => ThreadEntry::Tool(tool.into_entry()),
-                TailEntry::Notice { text, kind } => ThreadEntry::Notice { text, kind },
-                TailEntry::TurnEnd(stats) => ThreadEntry::TurnEnd(stats),
+                }),
+                TailEntry::Tool(tool) => Some(ThreadEntry::Tool(tool.into_entry())),
+                TailEntry::Notice { text, kind } => Some(ThreadEntry::Notice { text, kind }),
+                // An end entry without numbers shows nothing; drop it as it
+                // was stored by an older version.
+                TailEntry::TurnEnd(stats) if stats.has_numbers() => {
+                    Some(ThreadEntry::TurnEnd(stats))
+                }
+                TailEntry::TurnEnd(_) => None,
             })
             .collect()
     }
@@ -236,7 +241,10 @@ impl TailEntry {
                 text: text.clone(),
                 kind: *kind,
             },
-            ThreadEntry::TurnEnd(stats) => Self::TurnEnd(stats.clone()),
+            // An end entry without numbers shows nothing once stored; only
+            // the numbers are kept for a reopened session.
+            ThreadEntry::TurnEnd(stats) if stats.has_numbers() => Self::TurnEnd(stats.clone()),
+            ThreadEntry::TurnEnd(_) => return None,
             // What it shows is in the session it runs as, which only the agent has.
             ThreadEntry::Subagent(_) => return None,
         })

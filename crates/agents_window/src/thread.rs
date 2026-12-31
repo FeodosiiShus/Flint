@@ -198,9 +198,7 @@ pub struct TurnStats {
 }
 
 impl TurnStats {
-    /// Whether the agent reported numbers for this turn. A turn that ended
-    /// without any still gets an entry, so that its card has a row to hang
-    /// on, but it shows no numbers.
+    /// Whether the agent reported numbers for this turn.
     pub(crate) fn has_numbers(&self) -> bool {
         self.input_tokens.is_some()
             || self.output_tokens.is_some()
@@ -1573,7 +1571,10 @@ pub(in crate::thread) struct TranscriptState {
     turn_files: HashMap<usize, Vec<ComputedDiff>>,
     /// Cards worked out for this session while another one was shown.
     turn_files_waiting: HashMap<u64, (Option<schema::SessionId>, usize, Vec<ComputedDiff>)>,
-    turn_files_ends: HashMap<u64, usize>,
+    /// Which entry each not-yet-delivered card belongs to, by turn generation,
+    /// with the prompt entry its turn began at, to tell it from a later turn.
+    turn_files_ends: HashMap<u64, (usize, usize)>,
+    answered_ends: std::collections::HashSet<usize>,
     plan: Vec<PlanItem>,
     permissions: Vec<PendingPermission>,
     elicitations: Vec<elicitation::Elicitation>,
@@ -1661,7 +1662,7 @@ pub struct AgentThread {
     /// Cards worked out while another session was shown, by turn generation.
     turn_files_waiting: HashMap<u64, (Option<schema::SessionId>, usize, Vec<ComputedDiff>)>,
     /// Which entry each waiting card belongs to, by turn generation.
-    turn_files_ends: HashMap<u64, usize>,
+    turn_files_ends: HashMap<u64, (usize, usize)>,
     /// The generation of the last turn whose files were asked for.
     turn_files_generation: u64,
     /// The turn whose opening checkpoint is being taken, and that task.
@@ -2473,6 +2474,21 @@ impl AgentThread {
             .take()
             .filter(|(entry, _)| *entry != index)
             .map(|(entry, id)| (shifted(entry), id));
+        self.turn_files_ends.retain(|_, (end, prompt)| {
+            if *end == index {
+                return false;
+            }
+            if *end > index {
+                *end -= 1;
+            }
+            if *prompt == index {
+                return false;
+            }
+            if *prompt > index {
+                *prompt -= 1;
+            }
+            true
+        });
         if let Some(kiro) = &mut self.kiro {
             kiro.entry_removed(index);
         }
@@ -2521,7 +2537,7 @@ impl AgentThread {
         self.turn = Some(turn);
         self.turn_credits = None;
         self.turn_files_generation += 1;
-        self.begin_turn_files(self.turn_files_generation, cx);
+        let opening_checkpoint = self.begin_turn_files(self.turn_files_generation, cx);
         self.note_sent_message(&message.text);
         cx.emit(ThreadEvent::MessageSent);
         self.settle_status(cx);
@@ -2540,6 +2556,17 @@ impl AgentThread {
                 .ok();
             }
             let prompt = prompt.await;
+            // The opening checkpoint must be taken before the agent can
+            // write anything, or its first writes land in the snapshot the
+            // card compares against.
+            let opening = match opening_checkpoint {
+                Some(task) => task.await,
+                None => None,
+            };
+            this.update(cx, |this, _| {
+                this.turn_files_pending_task = Some(Task::ready(opening));
+            })
+            .log_err();
             // A cancel sent before the prompt stops nothing, so a prompt the
             // user stopped by now is not sent at all.
             let is_stopped = this
@@ -2587,21 +2614,28 @@ impl AgentThread {
         self.entries.answer_images(index)
     }
 
-    /// Pushes the end entry of a finished turn, with its numbers if the agent
-    /// reported any. Every ended turn gets one, so that the card of the files
-    /// it changed has a row to hang on; without numbers it shows no line.
+    /// Pushes the end entry of a finished turn that reported numbers. A turn
+    /// without numbers leaves no entry: the card of its files hangs on the
+    /// turn's last entry instead, and only appears once worked out.
     fn push_turn_end(
         &mut self,
         turn: &RunningTurn,
         usage: Option<&schema::Usage>,
         generated: &Generated,
     ) {
-        let stats = self.turn_stats(turn, usage, generated);
-        if let Some(stats) = &stats {
-            self.last_turn = Some(stats.clone());
+        let Some(stats) = self.turn_stats(turn, usage, generated) else {
+            return;
+        };
+        self.last_turn = Some(stats.clone());
+        self.entries.push(ThreadEntry::TurnEnd(stats));
+    }
+
+    /// Notes that the turn that just ended is over at its last entry, so a
+    /// later retry can tell it from a turn the agent never answered.
+    fn note_turn_ended(&mut self) {
+        if let Some(end) = self.entries.len().checked_sub(1) {
+            self.entries.note_turn_ended(end);
         }
-        self.entries
-            .push(ThreadEntry::TurnEnd(stats.unwrap_or_default()));
     }
 
     fn finish_turn(&mut self, response: Result<schema::PromptResponse>, cx: &mut Context<Self>) {
@@ -2732,14 +2766,11 @@ impl AgentThread {
                     // only repeats it as "Internal error".
                     self.push_failed_notice(message, is_limit);
                 }
-                // A failed turn shows what it changed until then, under the
-                // same end entry as a finished one.
-                self.entries
-                    .push(ThreadEntry::TurnEnd(TurnStats::default()));
             }
         }
         // The prompt entry was taken above, before a waiting message starts
         // the next turn.
+        self.note_turn_ended();
         self.finish_turn_files(prompt_entry, cx);
         let previous_status = self.status.clone();
         if let Some(reason) = failure {

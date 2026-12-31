@@ -90,21 +90,26 @@ impl TurnStart {
 }
 
 impl AgentThread {
-    /// Starts watching what the turn changes. The opening checkpoint runs in
-    /// the background, so the message goes out without waiting for it.
-    /// `generation` is the running turn's, so that the work of this turn
-    /// reaches its own entry even if the thread opens another session or the
-    /// next turn ends before it is done.
-    pub(super) fn begin_turn_files(&mut self, generation: u64, cx: &mut Context<Self>) {
+    /// Starts watching what the turn changes and returns the opening
+    /// checkpoint's task. The caller awaits it before the prompt goes out,
+    /// so no write of the turn can land in the opening snapshot; taking it
+    /// runs in the background, so the message itself is not held up beyond
+    /// that wait. `generation` is the running turn's, so that the work of
+    /// this turn reaches its own entry even if the thread opens another
+    /// session or the next turn ends before it is done.
+    pub(super) fn begin_turn_files(
+        &mut self,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Option<TurnStart>>> {
         // The thread's file system comes from the app state. Where there is
         // none, there is no folder to look at either.
         self.turn_files_pending = generation;
         self.turn_files_pending_task = None;
-        let Some(fs) = self.fs.clone() else {
-            return;
-        };
+        let fs = self.fs.clone()?;
         let folder = self.working_directory().to_path_buf();
-        self.turn_files_pending_task = Some(TurnStart::begin(fs, folder, cx));
+        let task = TurnStart::begin(fs, folder, cx);
+        Some(task)
     }
 
     /// The files the turn changed, combined from what the agent reported.
@@ -121,11 +126,11 @@ impl AgentThread {
     }
 
     /// Works out the files of the turn that just ended, once, and stores them
-    /// under its end entry. Each turn keeps its own task until it reaches its
-    /// entry: a later turn, or another session opened meanwhile, neither takes
-    /// it away nor receives it. `generation` is the finished turn's, and
-    /// `end` the entry it ends at, taken when the turn ends. `prompt` is the
-    /// entry the turn began at, for the reports.
+    /// under the turn's last entry. Each turn keeps its own task until it
+    /// reaches its entry: a later turn, or another session opened meanwhile,
+    /// neither takes it away nor receives it. `generation` is the finished
+    /// turn's, and `end` the last entry of the turn, taken when the turn
+    /// ends. `prompt` is the entry the turn began at, for the reports.
     pub(super) fn finish_turn_files(&mut self, prompt: Option<usize>, cx: &mut Context<Self>) {
         let Some(prompt) = prompt else {
             return;
@@ -133,10 +138,13 @@ impl AgentThread {
         let Some((end, (generation, pending))) = self.turn_files_end() else {
             return;
         };
+        // A turn that is asked for again from its own last entry must not
+        // lose that card: delivering below replaces it.
+        self.entries.remove_turn_files(end);
         let reported = self.reported_files(prompt);
         let turn = FinishedTurnFiles { pending };
         let session = self.session_id.clone();
-        self.turn_files_ends.insert(generation, end);
+        self.turn_files_ends.insert(generation, (end, prompt));
         let task = cx.spawn(async move |this, cx| {
             let rows = compute_files(turn, reported).await;
             if rows.is_empty() {
@@ -155,10 +163,10 @@ impl AgentThread {
         self.turn_files_tasks.push(task);
     }
 
-    /// Puts the files of a finished turn under that turn's end entry, if the
-    /// entry there is still that turn's end. A card whose session is no longer
-    /// shown waits with its session, tagged by the session it belongs to, so
-    /// that restoring another session neither claims it nor loses it.
+    /// Puts the files of a finished turn under the turn's last entry, still
+    /// there. A card whose session is no longer shown waits with its session,
+    /// tagged by the session it belongs to, so that restoring another session
+    /// neither claims it nor loses it.
     pub(super) fn deliver_turn_files(
         &mut self,
         generation: u64,
@@ -167,7 +175,11 @@ impl AgentThread {
         rows: Vec<ComputedDiff>,
     ) {
         if self.session_id == session {
-            if matches!(self.entries.get(end), Some(ThreadEntry::TurnEnd(_))) {
+            let prompt = self
+                .turn_files_ends
+                .get(&generation)
+                .map(|(_, prompt)| *prompt);
+            if self.turn_files_end_is(end, prompt) {
                 self.entries.set_turn_files(end, rows);
             }
             self.turn_files_ends.remove(&generation);
@@ -177,13 +189,44 @@ impl AgentThread {
         }
     }
 
+    /// Whether `end` is still the last entry of the turn that began at
+    /// `prompt`: entries were inserted, removed or moved since, so the index
+    /// alone no longer proves it.
+    fn turn_files_end_is(&self, end: usize, prompt: Option<usize>) -> bool {
+        let Some(prompt) = prompt else {
+            return false;
+        };
+        if self.entries.get(end).is_none() || self.entries.get(prompt).is_none() {
+            return false;
+        }
+        // The prompt is still the user entry that began this turn, and no
+        // later user entry sits between it and `end`: the card still belongs
+        // to this turn, wherever insertions or removals moved it to. The
+        // index in `turn_files_ends` was remapped on every such move, so
+        // `end` is that turn's last entry, not a later turn's.
+        end >= prompt
+            && matches!(self.entries.get(prompt), Some(ThreadEntry::User { .. }))
+            && end > prompt
+            && !self
+                .entries
+                .iter()
+                .skip(prompt + 1)
+                .take(end - prompt - 1)
+                .any(|entry| matches!(entry, ThreadEntry::User { .. }))
+            && !matches!(self.entries.get(end), Some(ThreadEntry::User { .. }))
+    }
+
     /// The cards waiting for the session shown now.
     pub(super) fn take_waiting_turn_files(&mut self) {
         let session = self.session_id.clone();
         let waiting = std::mem::take(&mut self.turn_files_waiting);
         for (generation, (of_session, end, rows)) in waiting {
             if of_session == session {
-                if matches!(self.entries.get(end), Some(ThreadEntry::TurnEnd(_))) {
+                let prompt = self
+                    .turn_files_ends
+                    .get(&generation)
+                    .map(|(_, prompt)| *prompt);
+                if self.turn_files_end_is(end, prompt) {
                     self.entries.set_turn_files(end, rows);
                 }
                 self.turn_files_ends.remove(&generation);
@@ -194,16 +237,16 @@ impl AgentThread {
         }
     }
 
-    /// The end entry of the turn that just finished, with the checkpoint work
-    /// of that turn. Taken out of the running turn, so nothing of it is left
-    /// for the next one.
+    /// The last entry of the turn that just finished, with the checkpoint
+    /// work of that turn. Taken out of the running turn, so nothing of it is
+    /// left for the next one.
     fn turn_files_end(&mut self) -> Option<(usize, (u64, Option<Task<Option<TurnStart>>>))> {
-        let end = self
-            .entries
-            .iter()
-            .rposition(|entry| matches!(entry, ThreadEntry::TurnEnd(_)))?;
-        let pending = self.turn_files_pending_task.take();
         let generation = self.turn_files_pending;
+        if generation == 0 {
+            return None;
+        }
+        let end = self.entries.len().checked_sub(1)?;
+        let pending = self.turn_files_pending_task.take();
         Some((end, (generation, pending)))
     }
 }

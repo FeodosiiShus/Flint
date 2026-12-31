@@ -155,6 +155,10 @@ impl AgentThread {
             .reported_message
             .take()
             .map(|(entry, id)| (moved(entry), id));
+        for (end, prompt) in self.turn_files_ends.values_mut() {
+            *end = moved(*end);
+            *prompt = moved(*prompt);
+        }
         self.entries.move_to_end(index);
     }
 

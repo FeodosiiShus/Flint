@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use gpui::App;
 
-use super::{EntryKey, ThreadEntry, Timeline};
+use super::{EntryKey, Timeline};
 
 impl Timeline {
     pub(super) fn forget_missing_entries(&mut self, cx: &App) {
@@ -14,7 +14,6 @@ impl Timeline {
             .iter()
             .filter_map(|run| self.run_key(run))
             .collect::<HashSet<_>>();
-        let entries = self.thread.read(cx).shown_entries();
         let is_present = |key: &EntryKey| match key {
             EntryKey::Subagent { tool, .. } => keys.contains(&EntryKey::Tool(tool.clone())),
             EntryKey::Steps(_) => run_keys.contains(key),
@@ -23,9 +22,12 @@ impl Timeline {
             | EntryKey::ChildSession(_)
             | EntryKey::User { .. }
             | EntryKey::Notice { .. } => keys.contains(key),
-            EntryKey::TurnFile { turn_end, .. } => entries
-                .get(*turn_end as usize)
-                .is_some_and(|e| matches!(e, ThreadEntry::TurnEnd(_))),
+            // A card row is present while its turn still has files under it.
+            EntryKey::TurnFile { turn_end, .. } => !self
+                .thread
+                .read(cx)
+                .turn_files(*turn_end as usize)
+                .is_empty(),
         };
         self.disclosed.retain(|key, _| is_present(key));
         self.thoughts.retain(|key, _| is_present(key));

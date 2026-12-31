@@ -70,8 +70,6 @@ impl Timeline {
         let entries = self.thread.read(cx).shown_entries();
         let prompt = prompt_before(entries, end);
         let has_answer = answers_before(entries, end).next().is_some();
-        // An end entry without numbers is there for the card under it; it
-        // shows no line of its own.
         let stats = stats.filter(|stats| stats.has_numbers());
         if stats.is_none() && !has_answer {
             return None;

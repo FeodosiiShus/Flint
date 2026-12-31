@@ -63,7 +63,8 @@ fn marks(tail: &[ThreadEntry]) -> Vec<Mark> {
     for (index, entry) in tail.iter().enumerate() {
         match entry {
             ThreadEntry::User { text } => turn = Some((index, text)),
-            ThreadEntry::TurnEnd(stats) => {
+            // An end entry without numbers shows nothing; there is nothing to keep.
+            ThreadEntry::TurnEnd(stats) if stats.has_numbers() => {
                 if let Some((start, prompt)) = turn {
                     marks.push(Mark {
                         prompt: prompt.clone(),
@@ -75,6 +76,7 @@ fn marks(tail: &[ThreadEntry]) -> Vec<Mark> {
                     });
                 }
             }
+            ThreadEntry::TurnEnd(_) => {}
             ThreadEntry::Notice { text, kind }
                 if *kind != NoticeKind::Compacting && text.as_ref() != COMPACTING_NOTICE =>
             {
@@ -252,8 +254,20 @@ impl Transcript {
         self.user_image_numbers = with_room(std::mem::take(&mut self.user_image_numbers), index);
         self.answer_images = with_room(std::mem::take(&mut self.answer_images), index);
         self.answer_files = with_room(std::mem::take(&mut self.answer_files), index);
+        self.turn_files = with_room(std::mem::take(&mut self.turn_files), index);
+        self.answered_ends = with_room_set(std::mem::take(&mut self.answered_ends), index);
         self.tell_again();
     }
+}
+
+fn with_room_set(
+    beside: std::collections::HashSet<usize>,
+    added: usize,
+) -> std::collections::HashSet<usize> {
+    beside
+        .into_iter()
+        .map(|entry| if entry >= added { entry + 1 } else { entry })
+        .collect()
 }
 
 fn with_room<Value>(

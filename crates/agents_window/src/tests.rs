@@ -1797,7 +1797,16 @@ pub(crate) mod window {
             assert_eq!(this.active_session, Some(id));
             let thread = this.sessions[0].thread.read(cx);
             assert!(matches!(thread.status, ThreadStatus::Closed(_)));
-            assert_eq!(thread.entries.len(), 3, "the chat stays readable");
+            // The chat stays readable: the user's message and the agent's answer.
+            assert_eq!(thread.entries.len(), 2, "the chat stays readable");
+            assert!(matches!(
+                &thread.entries[0],
+                thread::ThreadEntry::User { .. }
+            ));
+            assert!(matches!(
+                &thread.entries[1],
+                thread::ThreadEntry::Assistant { .. }
+            ));
         });
         cx.dispatch_action(CloseSession);
         assert!(

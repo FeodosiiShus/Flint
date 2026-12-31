@@ -8,6 +8,7 @@
 mod activity;
 mod agent_text;
 mod cleanup;
+mod starting;
 mod turn_files;
 pub(super) use activity::activity_line;
 use std::{
@@ -28,10 +29,7 @@ use gpui::{
 };
 use markdown::{Markdown, MarkdownStyle};
 use theme::ActiveTheme as _;
-use ui::{
-    GLASS_RADIUS_LARGE, GLASS_RADIUS_XSMALL, ScrollableHandle, WithScrollbar as _, prelude::*,
-    right_click_menu,
-};
+use ui::{GLASS_RADIUS_LARGE, ScrollableHandle, WithScrollbar as _, prelude::*, right_click_menu};
 use util::paths::PathWithPosition;
 
 use super::{
@@ -54,7 +52,6 @@ use super::{
 use crate::{
     RetrySession, design,
     harness::Harness,
-    shell_environment,
     text_style::{AgentText, StyledAgentText as _, markdown_style},
     thread::{
         AgentFile, AgentThread, NoticeKind, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus,
@@ -123,7 +120,7 @@ pub(crate) enum EntryKey {
         ordinal: usize,
     },
     Steps(Box<EntryKey>),
-    /// A row of the card under a finished answer.
+    /// A row of the card under a finished answer, hung on the turn's last entry.
     TurnFile {
         turn_end: u64,
         path: PathBuf,
@@ -392,7 +389,7 @@ impl Timeline {
         });
     }
 
-    fn starting_visible(&self, cx: &App) -> bool {
+    pub(super) fn starting_visible(&self, cx: &App) -> bool {
         self.starting_since.is_some_and(|since| {
             cx.background_executor()
                 .now()
@@ -1156,7 +1153,7 @@ impl Timeline {
             return;
         }
         if let EntryKey::TurnFile { turn_end, .. } = key {
-            // The card hangs on its turn's end row.
+            // The card hangs on its turn's last entry.
             let count = self.thread.read(cx).shown_entries().len();
             let rendered = (*turn_end as usize).min(count);
             if !is_open {
@@ -1281,7 +1278,20 @@ impl Timeline {
         let thread = thread.read(cx);
         let entries = thread.shown_entries();
         let row = match entries.get(index) {
-            Some(entry) => self.render_entry(index, entry, window, cx),
+            Some(entry) => {
+                let body = self.render_entry(index, entry, window, cx);
+                // The card of a finished turn hangs on its last entry, below
+                // what else that entry shows.
+                match self.render_turn_files_card(index, index, window, cx) {
+                    Some(card) => v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .child(body)
+                        .child(card)
+                        .into_any_element(),
+                    None => body,
+                }
+            }
             None => v_flex()
                 .pb(px(24.))
                 .children(self.render_start_state(cx))
@@ -1726,62 +1736,13 @@ impl Timeline {
             ThreadEntry::Thought { text, .. } => self.render_thought_single(index, text, cx),
             ThreadEntry::Tool(tool) => self.render_tool_and_files(index, tool, window, cx),
             ThreadEntry::Subagent(session_id) => self.render_child_session(index, session_id, cx),
-            ThreadEntry::TurnEnd(stats) => v_flex()
-                .w_full()
-                .min_w_0()
-                .children(self.render_turn_footer(index, Some(stats), cx))
-                .children(self.render_turn_files_card(index, index, window, cx))
-                .into_any_element(),
+            ThreadEntry::TurnEnd(stats) => self
+                .render_turn_footer(index, Some(stats), cx)
+                .unwrap_or_else(|| gpui::Empty.into_any_element()),
             ThreadEntry::Notice { text, kind } => {
                 render_notice_row(index, text, *kind, &self.pulses, cx)
             }
         }
-    }
-
-    fn render_start_state(&self, cx: &App) -> Option<AnyElement> {
-        let thread = self.thread.read(cx);
-        match &thread.status {
-            // What is there of the conversation already shows, and the composer says the rest.
-            ThreadStatus::Starting if thread.stored_tail().is_some() => None,
-            ThreadStatus::Starting if !self.starting_visible(cx) => None,
-            ThreadStatus::Starting => Some(self.render_starting(thread.harness, cx)),
-            ThreadStatus::Failed(reason) => {
-                Some(render_failure(reason.clone(), FailureKind::Failed, cx))
-            }
-            ThreadStatus::Closed(reason) => {
-                Some(render_failure(reason.clone(), FailureKind::Closed, cx))
-            }
-            _ => None,
-        }
-    }
-
-    /// The placeholder while the agent starts: a few lines where its first answer will be, breathing
-    /// unless the user asked macOS to reduce motion.
-    fn render_starting(&self, harness: Harness, cx: &App) -> AnyElement {
-        let thread = self.thread.read(cx);
-        let label: SharedString = if !thread.has_agent_command() && shell_environment::is_slow(cx) {
-            SharedString::new_static("Waiting for your shell to start…")
-        } else {
-            format!("Starting {}…", harness.name()).into()
-        };
-        let fill = ui::raised_fill(cx);
-        let lines = [0.92, 0.78, 0.55].into_iter().map(|width| {
-            self.pulses
-                .bar(fill, GLASS_RADIUS_XSMALL)
-                .h(px(10.))
-                .w(relative(width))
-        });
-        v_flex()
-            .debug_selector(|| "thread-starting".into())
-            .w_full()
-            .gap(px(8.))
-            .child(
-                Label::new(label)
-                    .size(LabelSize::Small)
-                    .color(Color::Placeholder),
-            )
-            .children(lines)
-            .into_any_element()
     }
 }
 
@@ -1975,13 +1936,13 @@ impl ScrollableHandle for TimelineScroll {
 }
 
 #[derive(Clone, Copy)]
-enum FailureKind {
+pub(super) enum FailureKind {
     Failed,
     Closed,
 }
 
 /// Why the agent failed, with a way to start it again and to copy the message for a bug report.
-fn render_failure(reason: SharedString, kind: FailureKind, cx: &App) -> AnyElement {
+pub(super) fn render_failure(reason: SharedString, kind: FailureKind, cx: &App) -> AnyElement {
     let danger = ui::danger_color(cx);
     let (fill, icon, icon_color) = match kind {
         FailureKind::Failed => (

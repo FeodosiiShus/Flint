@@ -396,7 +396,11 @@ impl AgentThread {
     }
 
     fn last_answer(&self) -> Option<usize> {
-        self.entries.iter().rposition(|entry| {
+        // A turn that ended leaves its end here even when it shows no entry
+        // of its own; a turn still running has answer entries but its end
+        // is not here yet, so its messages stay unanswered.
+        let ended = self.entries.last_answered_end();
+        let shown = self.entries.iter().rposition(|entry| {
             matches!(
                 entry,
                 ThreadEntry::Assistant { .. }
@@ -405,7 +409,12 @@ impl AgentThread {
                     | ThreadEntry::Subagent(_)
                     | ThreadEntry::TurnEnd(_)
             )
-        })
+        });
+        match (ended, shown) {
+            (Some(end), Some(shown)) => Some(end.max(shown)),
+            (Some(end), None) => Some(end),
+            (None, shown) => shown,
+        }
     }
 
     pub(super) fn last_user_entry(&self) -> Option<usize> {

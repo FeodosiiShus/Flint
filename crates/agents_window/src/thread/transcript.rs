@@ -7,7 +7,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     ops::{Deref, Range},
     time::Duration,
 };
@@ -51,6 +51,10 @@ pub struct Transcript {
     /// The files a turn changed, under the entry the turn ends at. Worked out
     /// once when the turn ends; not kept when the session is stored.
     turn_files: HashMap<usize, Vec<ComputedDiff>>,
+    /// The last entry of each turn that ended, by the entry it ends at. A turn
+    /// that ended without numbers leaves no entry of its own, so this is what
+    /// tells a later one from a turn the agent never answered.
+    answered_ends: HashSet<usize>,
     /// How many of the entries, from the first on, the listeners know.
     published: usize,
     updated: BTreeSet<usize>,
@@ -196,6 +200,38 @@ impl Transcript {
         }
         self.turn_files.insert(end, files);
         self.note_update(end);
+    }
+
+    /// Drops the files stored under `end`, as a turn that ends there again
+    /// will store its own. Counts the row as updated if there were any.
+    pub fn remove_turn_files(&mut self, end: usize) {
+        if self.turn_files.remove(&end).is_some() {
+            self.note_update(end);
+        }
+    }
+
+    /// Notes that the turn ending at `end` is over, answered or not.
+    pub fn note_turn_ended(&mut self, end: usize) {
+        self.answered_ends.insert(end);
+    }
+
+    /// Whether the turn that ends at `end` is over.
+    pub fn turn_ended_at(&self, end: usize) -> bool {
+        self.answered_ends.contains(&end)
+    }
+
+    /// The entries of turns that ended, for [`Self::unanswered_messages`]
+    /// in the thread: the last such entry, if any.
+    pub fn last_answered_end(&self) -> Option<usize> {
+        self.answered_ends.iter().copied().max()
+    }
+
+    pub fn take_answered_ends(&mut self) -> HashSet<usize> {
+        std::mem::take(&mut self.answered_ends)
+    }
+
+    pub fn replace_answered_ends(&mut self, ends: HashSet<usize>) {
+        self.answered_ends = ends;
     }
 
     pub fn take_turn_files(&mut self) -> HashMap<usize, Vec<ComputedDiff>> {
@@ -346,6 +382,7 @@ impl Transcript {
         self.answer_images = without_entry(std::mem::take(&mut self.answer_images), index);
         self.answer_files = without_entry(std::mem::take(&mut self.answer_files), index);
         self.turn_files = without_entry(std::mem::take(&mut self.turn_files), index);
+        self.answered_ends = without_entry_set(std::mem::take(&mut self.answered_ends), index);
         if index < self.published {
             self.published -= 1;
             self.removed.push(index..index + 1);
@@ -391,6 +428,7 @@ impl Transcript {
         self.answer_images.clear();
         self.answer_files.clear();
         self.turn_files.clear();
+        self.answered_ends.clear();
         self.was_replaced |= self.published > 0;
         self.published = 0;
         self.updated.clear();
@@ -437,6 +475,14 @@ impl Transcript {
         let added = (known..self.entries.len()).map(ThreadEvent::NewEntry);
         removed.chain(updated).chain(added).collect()
     }
+}
+
+fn without_entry_set(beside: HashSet<usize>, removed: usize) -> HashSet<usize> {
+    beside
+        .into_iter()
+        .filter(|entry| *entry != removed)
+        .map(|entry| if entry > removed { entry - 1 } else { entry })
+        .collect()
 }
 
 fn without_entry<Value>(beside: HashMap<usize, Value>, removed: usize) -> HashMap<usize, Value> {
