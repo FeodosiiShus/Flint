@@ -66,6 +66,10 @@ pub(crate) struct ModelPickerDelegate {
     /// The query the entries were built for, so a refusal learned while
     /// the picker is open can rebuild the same list.
     query: String,
+    /// The searched entries before any refused models moved last, so
+    /// clearing a refusal restores the search's own order instead of
+    /// leaving the model where the refusal put it.
+    ranked_entries: Vec<ModelEntry>,
 }
 
 /// Why the list is missing or old, and what tries again.
@@ -91,6 +95,7 @@ impl ModelPickerDelegate {
             problem: None,
             watches_refusals: false,
             query: String::new(),
+            ranked_entries: Vec::new(),
         };
         delegate.entries = grouped_entries(&delegate.choices);
         delegate.selected_index =
@@ -151,17 +156,17 @@ impl ModelPickerDelegate {
             .map(|choice| choice.value.clone());
         if self.query.trim().is_empty() {
             self.rebuild_grouped(cx);
-        } else if unavailable::any_refused(cx) {
-            // Re-rank the matches already found: the refused models move
-            // after the ones that work, as a fresh search would put them.
-            self.entries.sort_by_key(|entry| match entry {
-                ModelEntry::Choice { index, .. } => {
-                    self.choices.get(*index).is_some_and(|choice| {
-                        unavailable::is_refused_except(&choice.value, Some(&self.current), cx)
-                    })
-                }
-                ModelEntry::Header(_) => false,
-            });
+        } else {
+            // Re-rank from the matches as the search found them: refused
+            // models move after the ones that work, and a model whose
+            // refusal cleared returns to the place the search gave it.
+            // Sorting the live entries instead could never undo a move.
+            let ranked = if self.ranked_entries.is_empty() {
+                self.entries.clone()
+            } else {
+                self.ranked_entries.clone()
+            };
+            self.entries = self.matched_entries_from_ranked(ranked, cx);
         }
         if let Some(value) = selected_value
             && let Some(row) = self.entries.iter().position(|entry| {
@@ -178,9 +183,18 @@ impl ModelPickerDelegate {
         self
     }
 
-    fn matched_entries_for_current(&self, matches: Vec<StringMatch>, cx: &App) -> Vec<ModelEntry> {
+    /// The matches as the search ranked them, before refused models move
+    /// last; `refusals_changed` re-ranks from these.
+    fn ranked_entries_for_current(&self, matches: Vec<StringMatch>) -> Vec<ModelEntry> {
         let preferred = provider_for_value(&self.choices, &self.current);
-        let mut entries = matched_entries_ranked(&self.choices, matches, preferred.as_deref());
+        matched_entries_ranked(&self.choices, matches, preferred.as_deref())
+    }
+
+    fn matched_entries_from_ranked(
+        &self,
+        mut entries: Vec<ModelEntry>,
+        cx: &App,
+    ) -> Vec<ModelEntry> {
         if self.watches_refusals && unavailable::any_refused(cx) {
             entries.sort_by_key(|entry| match entry {
                 ModelEntry::Choice { index, .. } => {
@@ -512,8 +526,9 @@ impl PickerDelegate for ModelPickerDelegate {
                 .update(cx, |picker, cx| {
                     let delegate = &mut picker.delegate;
                     delegate.candidates.built.get_or_init(|| built);
-                    let entries = delegate.matched_entries_for_current(matches, cx);
-                    delegate.entries = entries;
+                    delegate.ranked_entries = delegate.ranked_entries_for_current(matches);
+                    let ranked = delegate.ranked_entries.clone();
+                    delegate.entries = delegate.matched_entries_from_ranked(ranked, cx);
                     delegate.selected_index = 0;
                     cx.notify();
                 })

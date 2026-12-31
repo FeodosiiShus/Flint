@@ -854,6 +854,80 @@ fn the_button_names_the_provider_only_when_names_alike() {
 }
 
 #[gpui::test]
+fn clearing_a_refusal_restores_a_searched_models_rank(cx: &mut TestAppContext) {
+    use crate::thread::omp::unavailable;
+    let choices = vec![
+        choice("a/flash", "Flash", Some("a")),
+        choice("b/other", "Other", Some("b")),
+    ];
+    let mut delegate = cx.update(|app| {
+        ModelPickerDelegate::new(WeakEntity::new_invalid(), &model_option("b/other", choices))
+            .refused(app)
+    });
+
+    cx.update(|app| {
+        unavailable::refuse(
+            "a/flash".into(),
+            "Model flash isn't included in a".into(),
+            app,
+        )
+    });
+    delegate.ranked_entries = vec![
+        ModelEntry::Choice {
+            index: 0,
+            positions: Vec::new(),
+        },
+        ModelEntry::Choice {
+            index: 1,
+            positions: Vec::new(),
+        },
+    ];
+    delegate.query = "fl".into();
+    delegate.entries = vec![
+        ModelEntry::Choice {
+            index: 1,
+            positions: Vec::new(),
+        },
+        ModelEntry::Choice {
+            index: 0,
+            positions: Vec::new(),
+        },
+    ];
+    cx.update(|app| delegate.refusals_changed(app));
+    assert_eq!(
+        delegate.entries,
+        [
+            ModelEntry::Choice {
+                index: 1,
+                positions: Vec::new()
+            },
+            ModelEntry::Choice {
+                index: 0,
+                positions: Vec::new()
+            }
+        ],
+        "a refused model moves last while the refusal stands"
+    );
+
+    cx.update(|app| unavailable::works("a/flash", app));
+    cx.update(|app| delegate.refusals_changed(app));
+    assert_eq!(
+        delegate.entries,
+        [
+            ModelEntry::Choice {
+                index: 0,
+                positions: Vec::new()
+            },
+            ModelEntry::Choice {
+                index: 1,
+                positions: Vec::new()
+            }
+        ],
+        "clearing the last refusal puts the model back where the search ranked it"
+    );
+}
+
+#[gpui::test]
 fn search_ranks_the_current_or_remembered_provider_first(cx: &mut TestAppContext) {
     let choices = vec![
         choice(
@@ -878,7 +952,10 @@ fn search_ranks_the_current_or_remembered_provider_first(cx: &mut TestAppContext
         &model_option("opencode-go/claude-haiku-5-5", choices.clone()),
     );
     assert_eq!(
-        cx.update(|app| delegate.matched_entries_for_current(vec![found(0), found(1)], app)),
+        cx.update(|app| {
+            let ranked = delegate.ranked_entries_for_current(vec![found(0), found(1)]);
+            delegate.matched_entries_from_ranked(ranked, app)
+        }),
         [
             ModelEntry::Choice {
                 index: 1,
@@ -896,7 +973,10 @@ fn search_ranks_the_current_or_remembered_provider_first(cx: &mut TestAppContext
         Rc::new(|_, _, _| {}),
     );
     assert_eq!(
-        cx.update(|app| picking.matched_entries_for_current(vec![found(0), found(1)], app)),
+        cx.update(|app| {
+            let ranked = picking.ranked_entries_for_current(vec![found(0), found(1)]);
+            picking.matched_entries_from_ranked(ranked, app)
+        }),
         [
             ModelEntry::Choice {
                 index: 1,
@@ -933,8 +1013,14 @@ fn search_ranks_the_current_or_remembered_provider_first(cx: &mut TestAppContext
         ..found(candidate_id)
     };
     assert_eq!(
-        cx.update(|app| delegate
-            .matched_entries_for_current(vec![scored(2, 3.), scored(0, 2.), scored(1, 1.)], app)),
+        cx.update(|app| {
+            let ranked = delegate.ranked_entries_for_current(vec![
+                scored(2, 3.),
+                scored(0, 2.),
+                scored(1, 1.),
+            ]);
+            delegate.matched_entries_from_ranked(ranked, app)
+        }),
         [
             ModelEntry::Choice {
                 index: 2,

@@ -354,7 +354,7 @@ async fn a_refusal_learned_while_the_dropdown_searches_reranks_it(cx: &mut TestA
     // Another session refuses FLASH while this dropdown stays open on its
     // search; the open list must re-rank without retyping.
     let failing = Arc::new(AtomicBool::new(true));
-    let launcher2 = refusing_agent(failing, FLASH_ERROR);
+    let launcher2 = refusing_agent(failing.clone(), FLASH_ERROR);
     let cli2 = HubCli::new(Some(listing_with_flash_first()));
     let (view2, cx) = open(Harness::Omp, &launcher2, &cli2, &app_state, cx);
     choose_flash_and_prompt(&view2, cx);
@@ -374,4 +374,165 @@ async fn a_refusal_learned_while_the_dropdown_searches_reranks_it(cx: &mut TestA
         FLASH,
         "after: {after:?}"
     );
+
+    // The other session now succeeds with FLASH while this search stays
+    // open; clearing the last refusal must restore the search's order.
+    failing.store(false, Ordering::SeqCst);
+    cx.simulate_input("hello again");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| omp_unavailable::refused_reason(FLASH, app)),
+        None,
+        "a successful turn cleared the refusal"
+    );
+    let cleared = values(cx);
+    assert_eq!(
+        cleared.first().map(String::as_str),
+        Some(FLASH),
+        "after clearing: {cleared:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_model_switched_while_the_prompt_is_built_is_the_one_marked(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let failing = Arc::new(AtomicBool::new(true));
+    let launcher = refusing_agent(failing.clone(), FLASH_ERROR);
+    let cli = HubCli::new(Some(listing_with_flash_first()));
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+
+    // The prompt is built and then sent; the switch below lands between
+    // starting the turn and `session/prompt` going out.
+    cx.simulate_input("hello");
+    let mid_window = cx.windows()[0];
+    // Dispatch Enter without running tasks: the turn spawns, but the
+    // prompt is still being built when the model switches below.
+    cx.dispatch_keystroke(
+        mid_window,
+        gpui::Keystroke::parse("enter").expect("enter parses"),
+    );
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.set_option("model", FLASH.into(), cx);
+        })
+    });
+    cx.run_until_parked();
+
+    assert!(
+        view.read_with(cx, |view, cx| view.thread.read(cx).last_turn_failed()),
+        "the refused turn failed"
+    );
+    assert_eq!(
+        cx.update(|_, app| omp_unavailable::refused_reason(FLASH, app))
+            .as_deref()
+            .map(|reason| reason.contains("deepseek-v4-flash")),
+        Some(true),
+        "the model actually sent is marked, not the one at send time"
+    );
+    assert_eq!(
+        cx.update(|_, app| omp_unavailable::refused_reason(SONNET, app)),
+        None,
+        "the model at send time is not marked"
+    );
+
+    // And a successful turn with a model switched in mid-build clears it:
+    // start this one on Sonnet, then switch to FLASH before the prompt
+    // goes out.
+    failing.store(false, Ordering::SeqCst);
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.set_option("model", SONNET.into(), cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.simulate_input("hello again");
+    cx.dispatch_keystroke(
+        mid_window,
+        gpui::Keystroke::parse("enter").expect("enter parses"),
+    );
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.set_option("model", FLASH.into(), cx);
+        })
+    });
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |view, cx| view.thread.read(cx).last_turn_failed()));
+    assert_eq!(
+        cx.update(|_, app| omp_unavailable::refused_reason(FLASH, app)),
+        None,
+        "a successful turn clears the model that was sent"
+    );
+}
+
+#[gpui::test]
+async fn an_enter_pressed_while_the_hub_searches_takes_the_found_model(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(Some(listing_with_flash_first()));
+    let (view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    run_command("/model", cx);
+
+    // The search runs on the background executor; parking is allowed so
+    // Enter lands before it completes and waits in `confirm_when_found`.
+    cx.executor().allow_parking();
+    let hub_window = cx.windows()[0];
+    cx.dispatch_keystroke(
+        hub_window,
+        gpui::Keystroke {
+            modifiers: gpui::Modifiers::none(),
+            key: "o".into(),
+            key_char: Some("o".into()),
+        },
+    );
+    cx.dispatch_keystroke(
+        hub_window,
+        gpui::Keystroke {
+            modifiers: gpui::Modifiers::none(),
+            key: "p".into(),
+            key_char: Some("p".into()),
+        },
+    );
+    cx.dispatch_keystroke(
+        hub_window,
+        gpui::Keystroke {
+            modifiers: gpui::Modifiers::none(),
+            key: "u".into(),
+            key_char: Some("u".into()),
+        },
+    );
+    cx.dispatch_keystroke(
+        hub_window,
+        gpui::Keystroke {
+            modifiers: gpui::Modifiers::none(),
+            key: "s".into(),
+            key_char: Some("s".into()),
+        },
+    );
+    let is_searching = read_hub(&view, cx, |hub, _| hub.is_searching);
+    assert!(is_searching, "the search is still running");
+    cx.dispatch_keystroke(
+        hub_window,
+        gpui::Keystroke::parse("enter").expect("enter parses"),
+    );
+    assert!(
+        read_hub(&view, cx, |hub, _| hub.confirm_when_found),
+        "Enter while searching waits for the found model"
+    );
+
+    // Another session's refusal rebuilds the hub list and starts a fresh
+    // search; the pending Enter must survive that rebuild.
+    cx.update(|_, app| omp_unavailable::refuse(FLASH.into(), FLASH_ERROR.into(), app));
+    assert!(
+        read_hub(&view, cx, |hub, _| hub.confirm_when_found),
+        "the pending Enter survives a refusal rebuild"
+    );
+    cx.executor().forbid_parking();
+    cx.run_until_parked();
+
+    assert!(
+        !is_open(&view, cx),
+        "the pending Enter took the found model"
+    );
+    assert_eq!(switched_models(&launcher), [json!(OPUS)]);
 }
