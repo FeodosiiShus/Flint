@@ -1,3 +1,4 @@
+use super::attachment_tests::{external_paths, file_agent};
 use super::*;
 use crate::typing::{PaintedSegment, painted, painted_lines};
 use gpui::{EntityInputHandler as _, UpdateGlobal as _};
