@@ -471,7 +471,9 @@ fn init_with_jetbrains(cx: &mut TestAppContext) {
 }
 
 /// With the JetBrains keymap loaded, ⇧Enter goes to the previous match in the
-/// file's find field instead of breaking it, and ⌥⌘Enter and ⌘D leave it alone.
+/// file's find field instead of breaking it, and ⌥⌘Enter leaves it alone. ⌘D is
+/// voice input here (specific-overrides), so the duplicate guard is proven at
+/// editor level instead (`crates/editor/src/single_line_tests.rs`).
 #[gpui::test]
 async fn jetbrains_keys_in_the_files_find_field(cx: &mut TestAppContext) {
     init_with_jetbrains(cx);
@@ -533,7 +535,7 @@ async fn jetbrains_keys_in_the_files_find_field(cx: &mut TestAppContext) {
     draw(cx);
     assert_eq!(query(cx), "name", "the query is typed in the find field");
     assert!(has_match(cx), "an active match is shown");
-    let first_line = selected_line(cx);
+    assert_eq!(selected_line(cx), 2, "the last match is selected at first");
 
     cx.simulate_keystrokes("shift-enter");
     cx.run_until_parked();
@@ -544,10 +546,10 @@ async fn jetbrains_keys_in_the_files_find_field(cx: &mut TestAppContext) {
         "⇧Enter puts no line break in the find field"
     );
     assert!(has_match(cx), "⇧Enter goes to the previous match");
-    assert_ne!(
+    assert_eq!(
         selected_line(cx),
-        first_line,
-        "⇧Enter selects the previous match in the file"
+        1,
+        "⇧Enter selects the previous match in the file, not the next one"
     );
 
     cx.simulate_keystrokes("cmd-alt-enter");
@@ -558,9 +560,4 @@ async fn jetbrains_keys_in_the_files_find_field(cx: &mut TestAppContext) {
         "name",
         "⌥⌘Enter puts no line break in the find field"
     );
-
-    cx.simulate_keystrokes("cmd-d");
-    cx.run_until_parked();
-    draw(cx);
-    assert_eq!(query(cx), "name", "⌘D duplicates nothing in the find field");
 }

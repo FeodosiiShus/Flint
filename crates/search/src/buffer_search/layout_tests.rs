@@ -379,3 +379,83 @@ async fn a_wrong_expression_with_a_collapse_button_starts_at_the_text(cx: &mut T
         "the reason starts at the text of the field, not at the edge of the bar"
     );
 }
+
+/// The query field is one line: the JetBrains line-break keys must not break it.
+/// The replacement field is multi-line, so ⌥⌘Enter and ⌘D keep working there;
+/// ⇧Enter still goes to the previous match from the query field.
+#[gpui::test]
+async fn jetbrains_keys_break_no_line_in_the_query_but_still_work_in_replace(
+    cx: &mut TestAppContext,
+) {
+    init_globals(cx);
+    let (_, search_bar, cx) = init_hosted_test(cx);
+    cx.update(|_, cx| {
+        for asset_path in ["keymaps/macos/jetbrains.json"] {
+            cx.bind_keys(
+                settings::KeymapFile::load_asset_allow_partial_failure(asset_path, cx).unwrap(),
+            );
+        }
+    });
+    search_bar
+        .update_in(cx, |search_bar, window, cx| {
+            search_bar.search("us", None, true, window, cx)
+        })
+        .await
+        .unwrap();
+    search_bar.update_in(cx, |search_bar, window, cx| {
+        let handle = search_bar.query_editor.focus_handle(cx);
+        window.focus(&handle, cx);
+    });
+    let query_editor = search_bar.read_with(cx, |bar, _| bar.query_editor.clone());
+    query_editor.update_in(cx, |editor, window, cx| {
+        editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
+    });
+    cx.simulate_keystrokes("cmd-alt-enter");
+    cx.simulate_keystrokes("cmd-d");
+    cx.run_until_parked();
+    assert_eq!(
+        search_bar.read_with(cx, |bar, cx| bar.query(cx)),
+        "us",
+        "⌥⌘Enter and ⌘D put no line break in the query field"
+    );
+
+    search_bar.update_in(cx, |search_bar, window, cx| {
+        search_bar.toggle_replace(&ToggleReplace, window, cx)
+    });
+    cx.run_until_parked();
+    draw_until_layout_settles(cx);
+    search_bar.update_in(cx, |search_bar, window, cx| {
+        assert!(
+            search_bar
+                .replacement_editor
+                .focus_handle(cx)
+                .is_focused(window),
+            "toggle_replace focuses the replacement field"
+        );
+    });
+    let replacement_editor = search_bar.read_with(cx, |bar, _| bar.replacement_editor.clone());
+    replacement_editor.update_in(cx, |editor, window, cx| {
+        editor.set_text("ab", window, cx);
+        editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
+    });
+
+    cx.simulate_keystrokes("cmd-alt-enter");
+    cx.run_until_parked();
+    assert_eq!(
+        search_bar.update(cx, |bar, cx| bar.replacement(cx)),
+        "\nab",
+        "⌥⌘Enter still breaks the line in the replacement field"
+    );
+
+    replacement_editor.update_in(cx, |editor, window, cx| {
+        editor.set_text("ab", window, cx);
+        editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
+    });
+    cx.simulate_keystrokes("cmd-d");
+    cx.run_until_parked();
+    assert_eq!(
+        search_bar.update(cx, |bar, cx| bar.replacement(cx)),
+        "ab\nab",
+        "⌘D still duplicates the line in the replacement field"
+    );
+}

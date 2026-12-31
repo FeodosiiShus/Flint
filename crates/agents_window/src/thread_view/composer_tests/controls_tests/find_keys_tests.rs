@@ -44,8 +44,10 @@ fn conversation_find_query(
 }
 
 /// With the JetBrains keymap loaded, ⇧Enter steps back through the conversation's
-/// matches instead of breaking the one-line find field, ⌥⌘Enter and ⌘D leave it
-/// alone, and the multi-line message field keeps its line breaks.
+/// matches instead of breaking the one-line find field, ⌥⌘Enter leaves it
+/// alone, and the multi-line message field keeps its line breaks. ⌘D is voice
+/// input here (specific-overrides), so the duplicate guard is proven at editor
+/// level instead (`crates/editor/src/single_line_tests.rs`).
 #[gpui::test]
 async fn jetbrains_keys_in_the_find_field_and_the_message_field(cx: &mut TestAppContext) {
     let app_state = init_with_jetbrains(cx);
@@ -91,14 +93,6 @@ async fn jetbrains_keys_in_the_find_field_and_the_message_field(cx: &mut TestApp
         find_count(cx).as_deref(),
         Some("3/3"),
         "⌥⌘Enter leaves the search alone"
-    );
-
-    cx.simulate_keystrokes("cmd-d");
-    cx.run_until_parked();
-    assert_eq!(
-        conversation_find_query(&view, cx).as_deref(),
-        Some("build"),
-        "⌘D duplicates nothing in the find field"
     );
 }
 

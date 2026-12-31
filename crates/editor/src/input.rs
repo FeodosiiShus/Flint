@@ -83,7 +83,7 @@ impl Editor {
     pub fn handle_input(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text: Arc<str> = text.into();
 
-        if self.read_only(cx) {
+        if self.input_refused(&text, cx) {
             return;
         }
 
@@ -543,7 +543,7 @@ impl Editor {
 
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only(cx) {
+        if self.refuse_editing(cx) {
             return;
         }
 
@@ -795,7 +795,7 @@ impl Editor {
     }
 
     pub fn newline_above(&mut self, _: &NewlineAbove, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only(cx) {
+        if self.refuse_editing(cx) {
             return;
         }
 
@@ -864,7 +864,7 @@ impl Editor {
     }
 
     pub fn newline_below(&mut self, _: &NewlineBelow, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only(cx) {
+        if self.refuse_editing(cx) {
             return;
         }
 
