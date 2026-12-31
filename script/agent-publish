@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# Pushes what a session of the workflow "Agent task" has written and starts the checks for it, while the
+# session still works: script/agent-task gives out a candidate whenever its reviewers begin, so CI runs next
+# to the review, and the session that wrote the change also fixes what CI finds, see script/agent-live.mjs.
+# When the session has ended, this says whether the review and CI passed for the same commit.
+#
+# Everything that comes from the session is untrusted: it is a patch that is applied to a commit of this
+# repository, and nothing of it is executed here.
+#
+# Usage: script/agent-publish <folder for the downloads>, in a clone of the repository
+# LABEL and ROUND name the task, REF is the branch it goes on with, or main.
+set -euo pipefail
+
+folder="$1"
+repository="repos/${GITHUB_REPOSITORY}"
+export GH_REPO="$GITHUB_REPOSITORY"
+work="${LABEL} / Round ${ROUND} / Write the code"
+branch="$REF"
+# The commit that this pushed last. Only that one is replaced, never one of somebody else.
+pushed=""
+if [ "$REF" = "main" ]; then
+    branch="agent/${LABEL}-${GITHUB_RUN_ID}"
+    # A second attempt of the same run goes on with the branch of the first one.
+    pushed="$(git ls-remote origin "refs/heads/${branch}" | cut -f 1)"
+fi
+# The code of that commit, before a newer main came in.
+pushed_code=""
+checked=""
+run=""
+
+git config user.name "agent task"
+git config user.email "agent@localhost"
+
+# download <id of an artifact> <folder>
+download() {
+    rm -rf "$2"
+    mkdir -p "$2"
+    gh api "${repository}/actions/artifacts/$1/zip" > "${2}.zip"
+    unzip -q -o "${2}.zip" -d "$2"
+}
+
+# known <file with a commit> <branch>: prints the commit if it is one of that branch
+known() {
+    local commit
+    commit="$(head -c 40 "$1" 2> /dev/null || true)"
+    if [[ "$commit" =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$commit" "origin/$2"; then echo "$commit"; fi
+}
+
+# bring_in <commit of main>. With a partial clone, git 2.56 asks GitHub for the files that a merge has just
+# made, and stops because GitHub doesn't have them. The first command writes them down. It fails on a conflict.
+bring_in() {
+    git merge-tree --write-tree HEAD "$1" > /dev/null || true
+    git merge --quiet --no-edit "$1"
+}
+
+# apply <folder with a patch>: leaves the change as HEAD and its code in "code", or fails if there is none
+apply() {
+    local main merge conflict=""
+    git fetch --quiet origin main "$REF" || return 1
+    start="$(known "$1/start" "$REF")"
+    main="$(known "$1/merged" main)"
+    if [ -z "$start" ]; then
+        echo "::error::The change starts with a commit that isn't on ${REF}."
+        return 1
+    fi
+    if [ ! -s "$1/agent-task.patch" ] && [ "$REF" = "main" ]; then
+        echo "::warning::The task changed nothing."
+        return 1
+    fi
+    git checkout --quiet --force --detach "$start" || return 1
+    # The patch was made on top of this merge.
+    if [ -n "$main" ] && ! bring_in "$main"; then
+        conflict=yes
+        git checkout --theirs Cargo.lock 2> /dev/null || true
+        git add --all && git commit --quiet --no-edit || return 1
+    fi
+    merge="$(git rev-parse HEAD)"
+    if [ -s "$1/agent-task.patch" ] && ! git am --quiet --3way "$1/agent-task.patch"; then
+        git am --abort
+        return 1
+    fi
+    # No commit with the marks of git gets into main.
+    if [ -n "$conflict" ]; then
+        git reset --quiet --soft "$merge" && git commit --quiet --amend --no-edit || return 1
+    fi
+    code="$(git rev-parse "HEAD^{tree}")"
+    # GitHub refuses a new branch whose workflows aren't those of main, which can have changed while the
+    # model worked.
+    if [ "$REF" = "main" ] && ! git diff --quiet HEAD...origin/main -- .github/workflows && ! bring_in origin/main; then
+        git merge --abort
+        return 1
+    fi
+}
+
+# push <name>
+push() {
+    # script/agent-live.mjs finds the run of the checks by this line.
+    git commit --quiet --amend --message "$(git log -1 --format=%B)" --message "Agent-Task: $1"
+    if [ -z "$pushed" ] && [ "$REF" != "main" ]; then pushed="$start"; fi
+    git push --quiet --force-with-lease="refs/heads/${branch}:${pushed}" origin "HEAD:refs/heads/${branch}"
+    pushed="$(git rev-parse HEAD)"
+    pushed_code="$code"
+    echo "=== Pushed ${pushed} as $1"
+}
+
+# A push with the token of a workflow starts no checks, but this may start them. They cancel those of the
+# commit before: https://docs.github.com/en/actions/concepts/security/github_token
+start_checks() {
+    # Without the last field this version of the API doesn't say which run it started.
+    run="$(gh api -X POST -H "X-GitHub-Api-Version: 2022-11-28" "${repository}/actions/workflows/checks.yml/dispatches" \
+        -f "ref=${branch}" -f 'inputs[only-changes]=true' -F return_run_details=true --jq .workflow_run_id)"
+    test -n "$run"
+    checked="$pushed"
+    echo "The checks: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${run}" | tee -a "$GITHUB_STEP_SUMMARY"
+}
+
+names="${LABEL}-${ROUND}-${GITHUB_RUN_ATTEMPT}"
+last=0
+looks=0
+ended=""
+result=""
+while true; do
+    # One request for everything: a repository has 1000 an hour. The newest artifact comes first.
+    artifacts="$(gh api "${repository}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" \
+        --jq '.artifacts[] | "\(.name) \(.id)"' || true)"
+    # Only the last candidate counts.
+    read -r number id < <(sed -nE "s/^candidate-${names//./\\.}-([0-9]+ [0-9]+)\$/\1/p" <<< "$artifacts" | sort -n | tail -n 1) || true
+    if [ "${number:-0}" -gt "$last" ]; then
+        last="$number"
+        download "$id" "${folder}/candidate"
+        if apply "${folder}/candidate"; then
+            push "${names}-${number}"
+            start_checks
+        fi
+        continue
+    fi
+    result="$(awk -v name="agent-task-${LABEL}-${ROUND}" '$1 == name { print $2; exit }' <<< "$artifacts")"
+    if [ -n "$result" ] || [ -n "$ended" ]; then break; fi
+    # A session that was stopped leaves no result. What it left before it ended is found by one more look.
+    if [ $((looks % 10)) = 9 ] && [ "$(gh api "${repository}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+        --jq ".jobs[] | select(.name == \"${work}\") | .status" || true)" = "completed" ]; then
+        ended=yes
+        continue
+    fi
+    looks=$((looks + 1))
+    sleep "${LOOK_SECONDS:-30}"
+done
+
+verdict=""
+if [ -n "$result" ]; then
+    download "$result" "${folder}/result"
+    verdict="$(head -n 1 "${folder}/result/verdict" 2> /dev/null || true)"
+    if [ "$verdict" = "STOPPED" ]; then exit; fi
+    # What came after the last candidate.
+    if apply "${folder}/result" && [ "$code" != "$pushed_code" ]; then
+        if [ "$(git rev-parse HEAD)" = "$start" ]; then pushed="$start"; else push "${names}-end"; fi
+    fi
+fi
+if [ -z "$pushed" ]; then exit; fi
+
+conclusion="failure"
+if [ "$verdict" = "PASS" ]; then
+    if [ "$checked" != "$pushed" ]; then start_checks; fi
+    conclusion=""
+    while [ -z "$conclusion" ]; do
+        conclusion="$(gh api "${repository}/actions/runs/${run}" --jq '.conclusion // empty' || true)"
+        if [ -z "$conclusion" ]; then sleep "${LOOK_SECONDS:-30}"; fi
+    done
+    # Another change may have been merged meanwhile. Then the next round resolves the conflict.
+    git fetch --quiet origin main
+    if [ "$conclusion" != "success" ] || ! git merge-tree --write-tree "$pushed" origin/main > /dev/null; then conclusion="failure"; fi
+fi
+{
+    echo "branch=${branch}"
+    echo "commit=${pushed}"
+    echo "checks=${run}"
+    echo "result=${conclusion}"
+} | tee -a "$GITHUB_OUTPUT"

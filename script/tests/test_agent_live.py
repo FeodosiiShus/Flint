@@ -36,12 +36,66 @@ const github = {
   },
 };
 await live(github, artifact, { owner: "o", repo: "r", name: "live", work, done: `${work}/done`,
-  prefix: "To 7/issue-1: ", since: "2026-01-01T12:00:00Z", seconds: 0.01, log() {} });
+  candidate: "candidate-", branch: "b", prefix: "To 7/issue-1: ", since: "2026-01-01T12:00:00Z", seconds: 0.01, log() {} });
 console.log(JSON.stringify(calls));
 """
 
 
+# The checks of the second candidate, one step further with each look at their jobs.
+CHECKS = """
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { live } from "%s";
+const [work, scenario] = process.argv.slice(2);
+const { runs, jobs, patience } = JSON.parse(scenario);
+const uploads = [];
+let looks = 0;
+const artifact = { async uploadArtifact(name, files) { uploads.push(`${name}: ${files.map((file) => readFileSync(file, "utf8")).join()}`); } };
+const github = {
+  async request(route, options) {
+    if (route.includes("agent-message")) return { headers: {}, data: { workflow_runs: [] } };
+    if (route.includes("checks.yml")) return { headers: {}, data: { workflow_runs: runs.map(([id, message]) => ({ id, head_commit: { message } })) } };
+    if (route.endsWith("/logs")) return { data: "2026-01-02T00:00:00.1Z error: the emoji 🙂\\n2026-01-02T00:00:00.2Z   at line 2\\n" };
+    if (options.run_id !== 8) throw new Error("the wrong run");
+    const now = jobs[Math.min(looks++, jobs.length - 1)];
+    return { data: { jobs: Object.entries(now).map(([name, conclusion], id) => ({ id, name, conclusion, status: conclusion ? "completed" : "in_progress" })) } };
+  },
+};
+const ended = setInterval(() => { if (existsSync(`${work}/ci/2/result`)) { writeFileSync(`${work}/done`, ""); clearInterval(ended); } }, 5);
+await live(github, artifact, { owner: "o", repo: "r", name: "live", work, done: `${work}/done`, prefix: "To", since: "",
+  candidate: "candidate-issue-1-1-1-", branch: "b", seconds: 0.01, patience, log: console.error });
+console.log(JSON.stringify({ uploads, looks }));
+"""
+
+
 class AgentLiveTest(unittest.TestCase):
+    def test_ci_says_what_is_wrong_with_the_last_candidate(self):
+        runs = [[9, "Fix\n\nAgent-Task: issue-1-1-1-1"], [8, "Fix\n\nAgent-Task: issue-1-1-1-2"]]
+        clippy, tests, end = "Checks / Clippy", "Checks / Tests (editor 1/2)", "Checks result"
+        cases = [
+            ("all passed", runs, [{clippy: None}, {clippy: "success", tests: None}, {clippy: "success", tests: "success", end: "success"}],
+             "success", [], 3),
+            ("a linter failed and the tests still run", runs, [{clippy: "failure", tests: None}], "failure", ["Checks - Clippy.log"], 1),
+            ("tests failed and others still run", runs, [{clippy: "success", tests: "failure", end: None}, {clippy: "success", tests: "failure", end: "failure"}],
+             "failure", ["Checks - Tests (editor 1-2).log"], 2),
+            ("nobody runs them", runs[:1], [{}], "never started", [], 0),
+        ]
+        for name, runs, jobs, result, logs, looks in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                work = Path(folder)
+                for number in ("1", "2"):
+                    (work / "candidate" / number).mkdir(parents=True)
+                    (work / "candidate" / number / "agent-task.patch").write_text(f"patch {number}")
+                (work / "driver.mjs").write_text(CHECKS % (SCRIPT_DIRECTORY / "agent-live.mjs").as_uri())
+                scenario = json.dumps({"runs": runs, "jobs": jobs, "patience": 0.2 if result == "never started" else 60})
+                ran = subprocess.run(["node", str(work / "driver.mjs"), str(work), scenario], capture_output=True, text=True, timeout=30)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                said = json.loads(ran.stdout)
+                self.assertEqual(said["uploads"], ["candidate-issue-1-1-1-1: patch 1", "candidate-issue-1-1-1-2: patch 2"])
+                self.assertEqual(said["looks"], looks)
+                self.assertEqual((work / "ci/2/result").read_text(), result + "\n")
+                found = {path.name: path.read_text() for path in (work / "ci/2").glob("*.log")}
+                self.assertEqual(found, {log: "error: the emoji 🙂\n  at line 2\n" for log in logs})
+
     def test_the_log_goes_out_and_the_messages_come_in(self):
         with tempfile.TemporaryDirectory() as folder:
             work = Path(folder)

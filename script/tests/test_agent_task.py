@@ -104,6 +104,14 @@ case "$stage" in
       if [ -z "${FAKE_CRATE:-}" ] || [ "$FAKE_CODE" = "builds for minutes" ] || [ -s "$AGENT_TASK_WORK/suite.log" ]; then break; fi
       sleep 0.01
     done
+    # CI says something about the candidate that came with this review.
+    number="$(ls "$AGENT_TASK_WORK/candidate" 2> /dev/null | sort -n | tail -n 1)"
+    if [ -n "$number" ]; then
+      mkdir -p "$AGENT_TASK_WORK/ci/$number"
+      said="$(cut -d " " -f "$number" <<< "$FAKE_CI")"
+      if [ "$said" = failure ]; then echo "error: the finding of CI" > "$AGENT_TASK_WORK/ci/$number/Checks - Tests.log"; fi
+      if [ "$said" != late ]; then echo "$said" > "$AGENT_TASK_WORK/ci/$number/result"; fi
+    fi
     # A reviewer that tries something out.
     echo "tried out" > code
     echo "tried out" > "tried-$part"
@@ -214,6 +222,9 @@ class AgentTaskTest(unittest.TestCase):
         git("init", "--quiet")
         git("add", ".")
         git("commit", "--quiet", "--message", "Start")
+        if "FAKE_CI" in settings:
+            commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repository, check=True, capture_output=True, text=True)
+            (work / "start").write_text(commit.stdout)
         # A worker of the pipeline runs this test with its own effort set.
         inherited = {k: v for k, v in os.environ.items() if k not in ("EFFORT", "REVIEW_EFFORT", "MAIN", "GO_ON")}
         environment = dict(
@@ -257,6 +268,7 @@ class AgentTaskTest(unittest.TestCase):
         self.reviewed = reviewed.read_text() if reviewed.exists() else ""
         built = root / "built"
         self.built = built.read_text().splitlines() if built.exists() else []
+        self.candidates = [path.read_text() for path in sorted(work.glob("candidate/*/agent-task.patch"))]
         patch = work / "agent-task.patch"
         return result, stages, patch.read_text() if patch.exists() else ""
 
@@ -353,6 +365,25 @@ class AgentTaskTest(unittest.TestCase):
         for line, expected in lines.items():
             with self.subTest(line):
                 self.assertEqual(f"added to crates/editor/new.rs: {line}" in shown, expected)
+
+    def test_ci_runs_next_to_the_review_and_the_same_session_fixes_what_it_finds(self):
+        result, stages, patch = self.run_task(FAKE_CI="failure success")
+        self.assertEqual(" ".join(stages), f"write {WHOLE} fix review", result.stderr)
+        self.assertEqual(self.sessions[-2:], ["fix=continued", "review=new"])
+        self.assertIn("error: the finding of CI", self.prompts["fix"])
+        self.assertEqual(self.left["verdict"], "PASS\n")
+        self.assertEqual(["+broken" in self.candidates[0], "+fixed" in self.candidates[1]], [True, True])
+        self.assertIn("+formatted", self.candidates[0], "CI gets what is in the change in the end")
+        self.assertEqual(len(self.candidates), 2)
+
+    def test_a_slow_ci_is_left_to_the_workflow_and_not_waited_for_when_a_reviewer_found_something(self):
+        result, stages, _ = self.run_task(FAKE_CI="late", CI_LIMIT="1")
+        self.assertEqual(" ".join(stages), f"write {WHOLE}", result.stderr)
+        self.assertEqual(self.left["verdict"], "PASS\n")
+        result, stages, _ = self.run_task(review="FAIL", FAKE_FINDER="use", FAKE_CI="late success", CI_LIMIT="60")
+        self.assertEqual(" ".join(stages), f"write {WHOLE} fix review", result.stderr)
+        self.assertEqual(self.left["verdict"], "PASS\n")
+        self.assertNotIn("Waiting for CI", result.stderr)
 
     def test_the_reviewer_hears_the_cause_and_which_new_tests_never_failed(self):
         code = """#[gpui::test]

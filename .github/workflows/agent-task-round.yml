@@ -3,7 +3,8 @@ name: Round of an agent task
 # One round of the workflow "Agent task": Claude Code on a cheap model of OpenCode Go writes the change,
 # or fixes what the round before left wrong, and reviews it, see script/agent-task. Its job can't write
 # to the repository, because the model runs commands in it. A second job, which runs nothing that the
-# model wrote, pushes the result, and if the review passed, starts the checks and waits for them.
+# model wrote, pushes the change and starts the checks while the first one still reviews it, see
+# script/agent-publish.
 on:
   workflow_call:
     inputs:
@@ -53,10 +54,6 @@ defaults:
 jobs:
   work:
     name: Write the code
-    outputs:
-      base: ${{ steps.base.outputs.sha }}
-      main: ${{ steps.base.outputs.main }}
-      verdict: ${{ steps.work.outputs.verdict }}
     # Only the owner spends the model's limits. A Claude session runs under the owner's name,
     # and a re-run counts as its author's, not as the first one's.
     if: github.triggering_actor == github.repository_owner
@@ -69,8 +66,8 @@ jobs:
       GO_ON: ${{ inputs.round != '1' || (inputs.ref != 'main' && inputs.task == '') }}
     # The machine that saves the build restored below.
     runs-on: ubuntu-24.04-arm
-    # The script limits each stage and begins no fix after 45 minutes, so the longest way takes 70.
-    timeout-minutes: 85
+    # The script limits each stage and begins no fix after 45 minutes, so the longest way takes 95 with CI.
+    timeout-minutes: 110
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -81,13 +78,14 @@ jobs:
           filter: tree:0
           persist-credentials: false
 
-      # A second run on a branch works with the newest main. The job below repeats the merge.
+      # A second run on a branch works with the newest main. script/agent-publish repeats the merge.
       - name: Remember where the work starts and merge main
         id: base
         run: |
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           date -u +time=%FT%TZ >> "$GITHUB_OUTPUT"
           mkdir -p "${RUNNER_TEMP}/agent-task/inbox"
+          git rev-parse HEAD > "${RUNNER_TEMP}/agent-task/start"
           git config user.name "agent task"
           git config user.email "agent@localhost"
           main="$(git rev-parse origin/main)"
@@ -96,14 +94,14 @@ jobs:
             echo "::warning::main has changed workflows, so the work goes on without the newest main."
             exit
           fi
-          echo "main=${main}" >> "$GITHUB_OUTPUT"
+          echo "$main" > "${RUNNER_TEMP}/agent-task/merged"
           # With a partial clone, git 2.56 asks GitHub for the files that a merge has just made, and
           # stops because GitHub doesn't have them. This writes them down first. It fails on a conflict.
           git merge-tree --write-tree HEAD "$main" > /dev/null || true
           if ! git merge --no-edit "$main"; then
             # Cargo writes the rest of it by itself.
             git checkout --theirs Cargo.lock 2> /dev/null || true
-            # The model resolves the others, and the job below makes one commit of both.
+            # The model resolves the others, and script/agent-publish makes one commit of both.
             git diff --name-only --diff-filter=U -- . ':!Cargo.lock' | tee "${RUNNER_TEMP}/agent-task/conflicts"
             git add --all
             git commit --no-edit
@@ -185,9 +183,11 @@ jobs:
           ARTIFACT: live-${{ inputs.label }}-${{ inputs.round }}
           PREFIX: "To ${{ github.run_id }}/${{ inputs.label }}: "
           SINCE: ${{ steps.base.outputs.time }}
+          CANDIDATE: candidate-${{ inputs.label }}-${{ inputs.round }}-${{ github.run_attempt }}-
+          BRANCH: ${{ inputs.ref != 'main' && inputs.ref || format('agent/{0}-{1}', inputs.label, github.run_id) }}
         with:
           script: |
-            const { RUNNER_TEMP, ARTIFACT, PREFIX, SINCE } = process.env;
+            const { RUNNER_TEMP, ARTIFACT, PREFIX, SINCE, CANDIDATE, BRANCH } = process.env;
             const { DefaultArtifactClient } = await import(`${RUNNER_TEMP}/live/node_modules/@actions/artifact/lib/artifact.js`);
             const { live } = await import(`${RUNNER_TEMP}/pipeline/script/agent-live.mjs`);
             await live(github, new DefaultArtifactClient(), {
@@ -197,6 +197,8 @@ jobs:
               done: `${RUNNER_TEMP}/done`,
               prefix: PREFIX,
               since: SINCE,
+              candidate: CANDIDATE,
+              branch: BRANCH,
             });
 
       - name: Write, review and fix
@@ -233,7 +235,7 @@ jobs:
           bash "${RUNNER_TEMP}/pipeline/script/agent-task" "${RUNNER_TEMP}/task.md" "${RUNNER_TEMP}/agent-task" 2>&1 |
             while IFS= read -r line; do printf '%(%T)T %s\n' -1 "$line"; done |
             tee "${RUNNER_TEMP}/agent-task/live.log"
-          echo "verdict=$(cat "${RUNNER_TEMP}/agent-task/verdict")" | tee -a "$GITHUB_OUTPUT"
+          cat "${RUNNER_TEMP}/agent-task/verdict"
           cat "${RUNNER_TEMP}/agent-task/history.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Wait until all of it is shown
@@ -249,110 +251,34 @@ jobs:
 
   publish:
     name: Push it and run the checks
-    needs: work
-    if: ${{ !cancelled() && needs.work.outputs.base != '' }}
+    # At the same time as the job above: it takes over each candidate that its reviewers get.
+    if: github.triggering_actor == github.repository_owner
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 140
     permissions:
       contents: write
       # To start the checks.
       actions: write
     outputs:
-      branch: ${{ steps.push.outputs.branch }}
-      commit: ${{ steps.push.outputs.commit }}
-      checks: ${{ steps.checks.outputs.run }}
-      result: ${{ steps.push.outputs.branch != '' && needs.work.outputs.verdict != 'STOPPED' && (steps.checks.outputs.result || 'failure') || '' }}
+      branch: ${{ steps.publish.outputs.branch }}
+      commit: ${{ steps.publish.outputs.commit }}
+      checks: ${{ steps.publish.outputs.checks }}
+      result: ${{ steps.publish.outputs.result }}
     steps:
-      - name: Check out where the work started
+      - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ needs.work.outputs.base }}
           fetch-depth: 0
           filter: tree:0
 
-      - name: Fetch the patch
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: agent-task-${{ inputs.label }}-${{ inputs.round }}
-          path: ${{ runner.temp }}/agent-task
-
-      - name: Push the change
-        id: push
-        env:
-          LABEL: ${{ inputs.label }}
-          REF: ${{ inputs.ref }}
-          MAIN: ${{ needs.work.outputs.main }}
-        run: |
-          patch="${RUNNER_TEMP}/agent-task/agent-task.patch"
-          if [ ! -s "$patch" ] && [ "$REF" = "main" ]; then
-            echo "::warning::The task changed nothing."
-            exit 0
-          fi
-          git config user.name "agent task"
-          git config user.email "agent@localhost"
-          # The patch was made on top of this merge.
-          conflict=""
-          # Without this, git 2.56 fails to merge in a partial clone, see the job above.
-          if [ -n "$MAIN" ]; then git merge-tree --write-tree HEAD "$MAIN" > /dev/null || true; fi
-          if [ -n "$MAIN" ] && ! git merge --no-edit "$MAIN"; then
-            conflict=yes
-            git checkout --theirs Cargo.lock 2> /dev/null || true
-            git add --all
-            git commit --no-edit
-          fi
-          merge="$(git rev-parse HEAD)"
-          if [ -s "$patch" ]; then git am --3way "$patch"; fi
-          # No commit with the marks of git gets into main.
-          if [ -n "$conflict" ]; then
-            git reset --soft "$merge"
-            git commit --amend --no-edit
-          fi
-          branch="$REF"
-          if [ "$REF" = "main" ]; then
-            branch="agent/${LABEL}-${GITHUB_RUN_ID}"
-            # GitHub refuses a new branch whose workflows aren't those of main, which can have changed
-            # while the model worked.
-            git fetch origin main
-            if ! git diff --quiet HEAD...FETCH_HEAD -- .github/workflows; then
-              git merge-tree --write-tree HEAD FETCH_HEAD > /dev/null || true
-              git merge --no-edit FETCH_HEAD
-            fi
-          fi
-          git push origin "HEAD:refs/heads/${branch}"
-          { echo "branch=${branch}"; echo "commit=$(git rev-parse HEAD)"; } | tee -a "$GITHUB_OUTPUT"
-
-      # A push with the token of a workflow starts no checks, but this may start them:
-      # https://docs.github.com/en/actions/concepts/security/github_token
-      - name: Start the checks and wait for them
-        id: checks
-        if: steps.push.outputs.branch != '' && needs.work.outputs.verdict == 'PASS'
+      - name: Push what the session writes and run the checks
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ steps.push.outputs.branch }}
+          LABEL: ${{ inputs.label }}
+          ROUND: ${{ inputs.round }}
+          REF: ${{ inputs.ref }}
         run: |
-          # Without the last field this version of the API doesn't say which run it started.
-          run="$(gh api -X POST -H "X-GitHub-Api-Version: 2022-11-28" \
-            "repos/${GITHUB_REPOSITORY}/actions/workflows/checks.yml/dispatches" \
-            -f "ref=${BRANCH}" -f 'inputs[only-changes]=true' -F return_run_details=true --jq .workflow_run_id)"
-          test -n "$run"
-          echo "run=${run}" >> "$GITHUB_OUTPUT"
-          echo "The checks: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${run}" | tee -a "$GITHUB_STEP_SUMMARY"
-          # The tests of a deep crate take ten minutes longer than the linters. When one of these fails, the
-          # fix doesn't wait for the tests: they have to start again after it anyway.
-          result=""
-          while [ -z "$result" ]; do
-            sleep 15
-            result="$(gh run view "$run" --json conclusion,jobs --jq '
-              if .conclusion != "" then .conclusion
-              elif .jobs | map(select(.name | test("^Checks / (Tests|Record)|^Checks result") | not))
-                | any(.conclusion == "failure") and all(.status == "completed") then "failure"
-              else "" end' || true)"
-          done
-          if [ "$result" = "failure" ]; then
-            gh run cancel "$run" 2> /dev/null || true
-            gh run watch "$run" --interval 5 > /dev/null || true
-          fi
-          # Another change may have been merged meanwhile. Then the next round resolves the conflict.
-          git fetch origin main
-          if [ "$result" != "success" ] || ! git merge-tree --write-tree HEAD FETCH_HEAD; then result="failure"; fi
-          echo "result=${result}" | tee -a "$GITHUB_OUTPUT"
+          # Not from the clone, whose files change while it runs.
+          cp script/agent-publish "${RUNNER_TEMP}/"
+          "${RUNNER_TEMP}/agent-publish" "${RUNNER_TEMP}/agent-task"

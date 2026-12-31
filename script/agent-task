@@ -3,17 +3,20 @@
 # tests and the code. Then the linters, Clippy and other sessions, which only read, look for what is
 # wrong, the first session fixes it, and they look again. The last word is always theirs, and
 # <work folder>/verdict says PASS only when none of them found anything.
-# Nothing here plays CI: the workflow does that, and comes back with GO_ON=true if CI is red.
+# CI runs at the same time: whenever the reviewers begin, <work folder>/candidate/<number> gets the change as a
+# patch, and script/agent-live.mjs writes what CI says about it into <work folder>/ci/<number>. Without a file
+# "start", which names the commit that the branch had, there is nobody who runs CI. If CI is still red at the
+# end, the workflow comes back with GO_ON=true.
 #
 # Usage: script/agent-task <task file> <work folder outside the repository>
 # ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN say where Claude Code sends its requests.
 # MODEL picks the model. EFFORT is how long it thinks while it writes, REVIEW_EFFORT while it reviews.
-# GO_ON=true starts with what the work folder says is wrong instead of writing the change: the logs of
-# the failed jobs of CI in checks, or else the open findings of the last review in review.md.
+# GO_ON=true starts with what the work folder says is wrong instead of writing the change: the open
+# findings of the last review in review.md, or else the logs of the failed jobs of CI in checks.
 # The files that conflict with main are named in the file conflicts, with the marks of git in the code.
 # CLIPPY_BUILD is a folder with a build for script/agent-clippy. Without it only the compiler checks the code.
-# WRITE_LIMIT, REVIEW_LIMIT and FIX_LIMIT are how many seconds a stage may take. What a stage has
-# written until then goes on to the next one, after MORE_TIME more if tests are red. A fix that ends with
+# WRITE_LIMIT, REVIEW_LIMIT and FIX_LIMIT are how many seconds a stage may take, CI_LIMIT how long the
+# last one waits for CI. What a stage has written until then goes on to the next one, after MORE_TIME more if tests are red. A fix that ends with
 # tests red that passed before it is taken back. MOST_FIXES is how often the change goes back, and LAST_FIX
 # after how many seconds it doesn't any more.
 # The verdict is STOPPED if the session says in stopped.md why the task can't be done as it is.
@@ -245,11 +248,13 @@ build_errors() {
     fi
 }
 
-# What the logs of the failed jobs of CI say, each mistake once: one that doesn't compile fails them all.
+# failed_checks <folder with the logs of the failed jobs of CI>: what they say, each mistake once, because one
+# that doesn't compile fails them all.
 failed_checks() {
     local log plain short places seen=""
     plain="$(mktemp)"
-    for log in "${AGENT_TASK_WORK}/checks/"*.log; do
+    echo "CI rejected the change, \`git diff ${AGENT_TASK_SINCE}\`. Run a failed test here before and after the fix, but not the linters. If a failure has nothing to do with this change, leave it and write the proof for that into your answer."
+    for log in "$1/"*.log; do
         if [ ! -f "$log" ]; then continue; fi
         # gh writes the escape character as "^[".
         sed -E 's/(\x1b|\^\[)\[[0-9;]*m//g' "$log" > "$plain"
@@ -388,15 +393,43 @@ review_change() {
     { echo "$verdict"; cat "${review}.new"; } > "$review"
 }
 
+# Gives the change in the index to CI.
+offered=0
+offer() {
+    local commit folder="${AGENT_TASK_WORK}/candidate"
+    if [ ! -e "${AGENT_TASK_WORK}/start" ]; then return; fi
+    # Nothing is new since the last run of CI.
+    if git diff --cached --quiet "$(cat "${AGENT_TASK_WORK}/start")"; then return; fi
+    mkdir -p "${folder}/new"
+    commit="$(git -c user.name="agent task" -c user.email="agent@localhost" commit-tree "$(git write-tree)" -p "$base" -m "$title")"
+    git format-patch --binary --stdout "${base}..${commit}" > "${folder}/new/agent-task.patch"
+    cp "${AGENT_TASK_WORK}/start" "${folder}/new/"
+    if [ -e "${AGENT_TASK_WORK}/merged" ]; then cp "${AGENT_TASK_WORK}/merged" "${folder}/new/"; fi
+    offered=$((offered + 1))
+    # Not visible before it is complete.
+    mv "${folder}/new" "${folder}/${offered}"
+}
+
+# ci_says <seconds>: what CI has found wrong with the change, after waiting that long for its end
+ci_says() {
+    local ci="${AGENT_TASK_WORK}/ci/${offered}" end="$((SECONDS + $1))"
+    if [ "$offered" = 0 ]; then return; fi
+    if [ "$1" -gt 0 ] && [ ! -e "${ci}/result" ]; then echo "=== Waiting for CI" >&2; fi
+    while [ ! -e "${ci}/result" ] && [ "$SECONDS" -lt "$end" ]; do sleep 1; done
+    echo "=== CI: $(cat "${ci}/result" 2> /dev/null || echo "not finished")" >&2
+    if compgen -G "${ci}/*.log" > /dev/null; then failed_checks "$ci"; fi
+}
+
 # check <tree before the fix> <what was wrong before>, both empty when the whole change is new to the reviewers.
-# Leaves everything that is wrong in review.md. The machine is asked at the same time as the reviewers,
-# so it costs no time. Only CI runs our own lints: here they check every crate again, which takes longer.
+# Leaves everything that is wrong in review.md. CI and this machine are asked at the same time as the
+# reviewers. CI takes longest, so it is waited for only when nobody else has found anything.
 check() {
-    local found building testing change="${AGENT_TASK_WORK}/change.diff" changes
+    local ci found building testing change="${AGENT_TASK_WORK}/change.diff" changes
     found="$(quick_checks)"
     # Also shows the reviewers and the build the files that are new.
     git add --all
     found+="$(git diff --cached --check "$AGENT_TASK_SINCE" | grep 'conflict marker' || true)"
+    offer
     build_errors > "${AGENT_TASK_WORK}/build-errors" &
     building="$!"
     "${pipeline}/agent-suite" "$AGENT_TASK_WORK" > "${AGENT_TASK_WORK}/failed-tests" &
@@ -445,6 +478,8 @@ $(suspicious)"
     if ! grep -q '^ *Starting ' "${AGENT_TASK_WORK}/suite.log" 2> /dev/null; then kill "$testing" 2> /dev/null || true; fi
     wait "$testing" || true
     if [ -s "${AGENT_TASK_WORK}/failed-tests" ]; then found+=$'\n\n'"$(cat "${AGENT_TASK_WORK}/failed-tests")"; fi
+    if [ -z "$found" ] && [ "$(head -n 1 "$review")" = "PASS" ]; then ci="$(ci_says "${CI_LIMIT:-1500}")"; else ci="$(ci_says 0)"; fi
+    if [ -n "$ci" ]; then found+=$'\n\n'"$ci"; fi
     if [ -n "$found" ]; then
         { echo FAIL; tail -n +2 "$review"; printf '\n%s\n' "$found"; } > "${review}.new"
         mv "${review}.new" "$review"
@@ -454,11 +489,11 @@ $(suspicious)"
 
 wrong=""
 if [ "${GO_ON:-false}" = "true" ]; then
-    if [ -d "${AGENT_TASK_WORK}/checks" ]; then
-        wrong="CI rejected the change, \`git diff ${AGENT_TASK_SINCE} HEAD\`. Run a failed test here before and after the fix, but not the linters. If a failure has nothing to do with this change, leave it and write the proof for that into your answer.
-$(failed_checks)"
-    elif [ "$(head -n 1 "$review" 2> /dev/null)" = "FAIL" ]; then
+    # It also says what CI said.
+    if [ "$(head -n 1 "$review" 2> /dev/null)" = "FAIL" ]; then
         wrong="$(tail -n +2 "$review")"
+    elif [ -d "${AGENT_TASK_WORK}/checks" ]; then
+        wrong="$(failed_checks "${AGENT_TASK_WORK}/checks")"
     fi
 fi
 
