@@ -2,6 +2,9 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 2753 lines")
 )]
+#[cfg(unix)]
+pub(crate) mod cli_socket;
+
 use crate::handle_open_request;
 use crate::restore_or_create_workspace;
 use anyhow::{Context as _, Result, anyhow};
@@ -241,32 +244,6 @@ impl OpenListener {
             .context("no listener for open requests")
             .log_err();
     }
-}
-
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn listen_for_cli_connections(opener: OpenListener) -> Result<()> {
-    use release_channel::RELEASE_CHANNEL_NAME;
-    use std::os::unix::net::UnixDatagram;
-
-    let sock_path = paths::data_dir().join(format!("zed-{}.sock", *RELEASE_CHANNEL_NAME));
-    // remove the socket if the process listening on it has died
-    if let Err(e) = UnixDatagram::unbound()?.connect(&sock_path)
-        && e.kind() == std::io::ErrorKind::ConnectionRefused
-    {
-        std::fs::remove_file(&sock_path)?;
-    }
-    let listener = UnixDatagram::bind(&sock_path)?;
-    thread::spawn(move || {
-        let mut buf = [0u8; 1024];
-        while let Ok(len) = listener.recv(&mut buf) {
-            opener.open(RawOpenRequest {
-                urls: vec![String::from_utf8_lossy(&buf[..len]).to_string()],
-                ..Default::default()
-            });
-        }
-    });
-    Ok(())
 }
 
 fn connect_to_cli(
@@ -1058,6 +1035,8 @@ pub async fn derive_paths_with_position(
 mod tests {
     mod launch_tests;
 
+    #[cfg(unix)]
+    use super::cli_socket::listen_for_cli_connections_in;
     use super::*;
     use crate::zed::{open_listener::open_local_workspace, tests::init_test};
     use cli::CliResponse;
