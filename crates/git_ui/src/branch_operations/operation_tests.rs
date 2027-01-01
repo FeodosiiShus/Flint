@@ -2073,7 +2073,7 @@ impl GitFixture {
         })
     }
 
-    pub(super) fn click_action(&mut self, message: &str, label: &str) {
+    pub(crate) fn click_action(&mut self, message: &str, label: &str) {
         let (notification, index) = self
             .workspace
             .read_with(&self.cx, |workspace, cx| {
