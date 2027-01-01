@@ -103,6 +103,7 @@ class AgentMergeTest(unittest.TestCase):
             capture_output=True, text=True,
         )
         self.calls = (root / "calls").read_text()
+        self.summary = (root / "step").read_text() if (root / "step").exists() else ""
         self.body = (root / "body").read_text() if (root / "body").exists() else ""
         return result
 
@@ -147,6 +148,10 @@ class AgentMergeTest(unittest.TestCase):
                 self.assertEqual(result.returncode, code, result.stderr)
                 for call in ("pr merge", "statuses", "issue close"):
                     self.assertNotIn(call, self.calls)
+                # Only these wait for a person. The others failed, or nothing else was asked for.
+                waits = code == 1 and name != "the checks failed"
+                for said in (result.stdout, self.summary):
+                    self.assertEqual("Human review required: https://github.invalid/someone/flint/pull/5" in said, waits, said)
 
     def test_a_crate_may_use_a_package_that_is_there(self):
         contents = {"Cargo.toml": MANIFEST % ('unicase = "2.6"', "deny"), "Cargo.lock": LOCK % '"serde"'}
