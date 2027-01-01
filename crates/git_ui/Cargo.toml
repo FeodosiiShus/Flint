@@ -91,5 +91,8 @@ unindent.workspace = true
 workspace = { workspace = true, features = ["test-support"] }
 zlog.workspace = true
 
+[package.metadata.flint]
+layer = 4
+
 [package.metadata.cargo-shear]
 ignored = ["component", "tracing"]

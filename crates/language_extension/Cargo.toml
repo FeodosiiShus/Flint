@@ -29,5 +29,8 @@ tracing.workspace = true
 util.workspace = true
 ztracing.workspace = true
 
+[package.metadata.flint]
+layer = 3
+
 [package.metadata.cargo-shear]
 ignored = ["tracing"]
