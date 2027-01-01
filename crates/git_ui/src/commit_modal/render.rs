@@ -18,7 +18,7 @@ impl Render for CommitModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let max_title_length = GitPanelSettings::get_global(cx).commit_title_max_length;
         let title_exceeds_limit = if max_title_length > 0 {
-            let text = self.message_field.read(cx).text(cx);
+            let text = self.message_field.text(cx);
             text.lines()
                 .next()
                 .is_some_and(|title| commit_title_exceeds_limit(title, max_title_length))
@@ -28,15 +28,14 @@ impl Render for CommitModal {
         let has_repository = self.git_panel.read(cx).active_repository.as_ref().is_some();
         let desired_lines = message_lines(
             window,
-            title_exceeds_limit || self.commit_error.is_some(),
+            title_exceeds_limit || self.progress.error().is_some(),
             cx,
         );
         let desired_line_range = Some((desired_lines, desired_lines));
-        let current_line_range = self.message_field.read(cx).line_range();
+        let current_line_range = self.message_field.line_range(cx);
         if current_line_range != desired_line_range {
-            self.message_field.update(cx, |field, cx| {
-                field.set_lines(desired_lines..=desired_lines, cx);
-            });
+            self.message_field
+                .set_lines(desired_lines..=desired_lines, cx);
         }
         let title = if AmendAndToggles::amend_pending(self.git_panel.read(cx)) {
             "Amend"
@@ -169,17 +168,15 @@ fn render_body(
                 .px(DIALOG_METRICS.padding_x)
                 .gap(SECTION_GAP)
                 .child(modal.render_branch_row(window, cx))
-                .child(modal.message_field.clone())
+                .child(modal.message_field.entity())
                 .when_some(
-                    commit_contents::render(&modal.git_panel, modal.batch_commit, cx),
+                    commit_contents::render(&modal.git_panel, modal.progress.is_batch(), cx),
                     |this, contents| this.child(contents),
                 )
-                .when_some(modal.commit_error.clone(), |this, error| {
+                .when_some(modal.progress.error().cloned(), |this, error| {
                     let workspace = modal.git_panel.read(cx).workspace.clone();
-                    let output = modal
-                        .commit_error_output
-                        .clone()
-                        .unwrap_or_else(|| error.clone());
+                    let output = error.output();
+                    let error = error.message().clone();
                     this.child(
                         div()
                             .debug_selector(|| "commit-modal-error-banner".into())
@@ -209,7 +206,7 @@ fn render_body(
                     )
                 })
                 .when(
-                    modal.commit_error.is_none() && title_exceeds_limit,
+                    modal.progress.error().is_none() && title_exceeds_limit,
                     |this| {
                         this.child(Banner::new().severity(Severity::Warning).child(Label::new(
                             format!(
