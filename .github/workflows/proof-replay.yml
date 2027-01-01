@@ -1,0 +1,143 @@
+name: Proof replay
+
+# Temporary, removed before the merge. Holds no secret and spends nothing: a server on the runner stands in for the model.
+on:
+  push:
+    branches: [ci/agent-task-proof-fix]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  probe:
+    name: What Claude Code allows
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: bash script/agent-install
+      - name: Send the commands that a writer would use
+        run: |
+          cat > "${RUNNER_TEMP}/model.py" <<'PY'
+          import http.server, json, os
+          E = os.environ["EXPERIMENTS"]
+          setup = "git config user.name a; git config user.email a@a; echo a > f; git add f; git commit -qm a; git log --oneline | cat"
+          commands = [
+              "D=$(mktemp -d); cd $D; git init -q; " + setup,
+              f"cd {E} && git init -q one && git -C one status --short",
+              f"git init -q {E}/two && git -C {E}/two config user.name a && git -C {E}/two config user.email a@a && echo a > {E}/two/f && git -C {E}/two add f && git -C {E}/two commit -qm a && git -C {E}/two rev-list --count HEAD",
+              f"printf '%s\\n' 'set -e' 'cd {E}' 'git init -q three' 'cd three' '{setup}' > {E}/three.sh && bash {E}/three.sh",
+              f"git -C {E} init -q four && ls -a {E}/four",
+              "git init -q inside && git -C inside status --short; rm -rf inside; ls -d inside",
+          ]
+          class Model(http.server.BaseHTTPRequestHandler):
+              def log_message(self, *arguments):
+                  pass
+              def do_POST(self):
+                  body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                  if "count_tokens" in self.path:
+                      return self.answer("application/json", json.dumps({"input_tokens": 1}))
+                  results = [part for message in body["messages"] if isinstance(message["content"], list)
+                             for part in message["content"] if part.get("type") == "tool_result"]
+                  if any(tool["name"] == "Bash" for tool in body.get("tools", [])) and len(results) < len(commands):
+                      block = {"type": "tool_use", "id": f"toolu_{len(results)}", "name": "Bash", "input": {}}
+                      delta = {"type": "input_json_delta", "partial_json": json.dumps({"command": commands[len(results)]})}
+                      stop = "tool_use"
+                  else:
+                      block, delta, stop = {"type": "text", "text": ""}, {"type": "text_delta", "text": "done"}, "end_turn"
+                  usage = {"input_tokens": 1, "output_tokens": 1}
+                  events = [
+                      {"type": "message_start", "message": {"id": f"msg_{len(results)}", "type": "message", "role": "assistant",
+                          "model": body["model"], "content": [], "stop_reason": None, "stop_sequence": None, "usage": usage}},
+                      {"type": "content_block_start", "index": 0, "content_block": block},
+                      {"type": "content_block_delta", "index": 0, "delta": delta},
+                      {"type": "content_block_stop", "index": 0},
+                      {"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None}, "usage": usage},
+                      {"type": "message_stop"},
+                  ]
+                  self.answer("text/event-stream", "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events))
+              def answer(self, kind, text):
+                  data = text.encode()
+                  self.send_response(200)
+                  self.send_header("content-type", kind)
+                  self.send_header("content-length", str(len(data)))
+                  self.end_headers()
+                  self.wfile.write(data)
+          http.server.ThreadingHTTPServer(("127.0.0.1", 8765), Model).serve_forever()
+          PY
+          export EXPERIMENTS="$(mktemp -d)"
+          python3 "${RUNNER_TEMP}/model.py" &
+          server="$!"
+          sleep 1
+          for added in yes no; do
+            echo "=== with --add-dir: ${added}"
+            rm -rf "${EXPERIMENTS:?}"/*
+            extra=()
+            if [ "$added" = yes ]; then extra=(--add-dir "$EXPERIMENTS"); fi
+            ANTHROPIC_BASE_URL=http://127.0.0.1:8765 ANTHROPIC_AUTH_TOKEN=not-a-key CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 \
+              CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 timeout 300 claude -p "Run the commands." --model test \
+              --allowedTools Bash Read Edit Write --disallowedTools "Bash(git push *)" "Bash(git log *)" \
+              "${extra[@]}" --output-format stream-json --verbose |
+              jq --raw-output 'if .type == "assistant" then .message.content[] | select(.type == "tool_use") | "→ " + .input.command
+                elif .type == "user" then .message.content | arrays | .[] | select(.type == "tool_result") |
+                  "error=\(.is_error // false): " + (.content | if type == "string" then . else map(.text? // "") | join("\n") end | .[0:700])
+                else empty end'
+          done
+          kill "$server"
+
+  replay:
+    name: Proof of issue ${{ matrix.issue }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - issue: 755
+            crates: -p worktree
+          - issue: 772
+            crates: -p git_ui
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      BASE: 7660becc858723d173dcd73a58cc7787b76a89fe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          filter: tree:0
+          persist-credentials: false
+      - name: Take the scripts of this branch and check out the change
+        run: |
+          cp -r script "${RUNNER_TEMP}/pipeline"
+          git checkout --detach "origin/agent/issue-${{ matrix.issue }}-53061841813"
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-tests
+          test-environment: "true"
+      - run: npm install --global @ast-grep/cli@0.51.4
+      - name: Build the tests of the change, as the writer has done by then
+        env:
+          AGENT_TASK_BASE: ${{ env.BASE }}
+        run: script/local-ci-tests nextest --profile ci --tests ${{ matrix.crates }} --no-run
+      - name: Get the proof
+        env:
+          AGENT_TASK_BASE: ${{ env.BASE }}
+          AGENT_TASK_SINCE: ${{ env.BASE }}
+          AGENT_TASK_WORK: ${{ runner.temp }}/work
+        run: |
+          mkdir -p "$AGENT_TASK_WORK"
+          before="$(git status --porcelain)"
+          started="$SECONDS"
+          "${RUNNER_TEMP}/pipeline/agent-proof" prove
+          echo "=== The step took $((SECONDS - started)) s"
+          test "$(git status --porcelain)" = "$before"
+          "${RUNNER_TEMP}/pipeline/agent-proof" facts
+          echo "=== Shown"
+          "${RUNNER_TEMP}/pipeline/agent-proof" shown
+          echo "=== Records"
+          cat "$AGENT_TASK_WORK/proof.jsonl"
