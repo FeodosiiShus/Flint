@@ -578,7 +578,7 @@ impl Timeline {
                 }
                 self.sync_row(*row, cx);
             }
-            ThreadEvent::EntriesRemoved(rows) => self.remove_rows(rows.clone(), cx),
+            ThreadEvent::EntriesRemoved(rows) => remove_rows::remove_rows(self, rows.clone(), cx),
             ThreadEvent::EntriesReset => {
                 self.hovered_prompt = None;
                 self.focused_prompt = None;

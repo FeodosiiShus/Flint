@@ -20,6 +20,7 @@ mod opening;
 mod repository_root;
 mod session_events;
 mod session_running;
+mod session_subscriptions;
 pub(crate) use repository_root::folder_and_branch;
 pub(crate) use repository_root::folder_name;
 #[cfg(test)]
@@ -2775,7 +2776,7 @@ impl AgentsWindow {
     }
 
     /// What the session of `thread` is called now: `/clear` and `/resume` turn to another one.
-    fn session_of(&self, thread: &Entity<AgentThread>) -> Option<ThreadId> {
+    pub(crate) fn session_of(&self, thread: &Entity<AgentThread>) -> Option<ThreadId> {
         self.sessions
             .iter()
             .find(|session| session.thread == *thread)
@@ -5131,73 +5132,7 @@ impl AgentsWindow {
         self.activate_session(Some(id), window, cx);
     }
 
-    fn session_subscriptions(
-        &self,
-        parts: SessionParts,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<Subscription> {
-        let SessionParts {
-            thread,
-            view,
-            composer,
-            harness,
-            activity_id,
-            project_for_observe,
-        } = parts;
-        vec![
-            cx.subscribe_in(&thread, window, {
-                move |this, thread, event, window, cx| {
-                    this.on_thread_event(
-                        &thread,
-                        event,
-                        session_events::SessionEventContext {
-                            harness,
-                            activity_id,
-                            id: None,
-                        },
-                        window,
-                        cx,
-                    );
-                }
-            }),
-            // A thread and its view change with every streamed word, so what they show elsewhere
-            // is compared before anything else is redrawn.
-            cx.observe(&thread, {
-                let project = project_for_observe.clone();
-                move |this, thread, cx| {
-                    start_prompt::remember_commands(&thread, &project, cx);
-                    if let Some(id) = this.session_of(&thread) {
-                        this.sync_changed_session(id, cx);
-                    }
-                }
-            }),
-            cx.subscribe(&composer, {
-                let thread_for_composer = thread.clone();
-                move |this, _, event: &EditorEvent, cx| {
-                    if matches!(event, EditorEvent::BufferEdited)
-                        && let Some(id) = this.session_of(&thread_for_composer)
-                    {
-                        this.note_session_worked(id, cx);
-                        this.schedule_state_save(cx);
-                    }
-                }
-            }),
-            cx.observe_in(&view, window, {
-                let mut shown = title_row::open_panels(view.read(cx), window, cx);
-                move |_, view, window, cx| {
-                    let previous = shown;
-                    shown = title_row::open_panels(view.read(cx), window, cx);
-                    if shown != previous {
-                        cx.notify();
-                    }
-                }
-            }),
-        ]
-    }
-
     /// Lists a session whose agent runs from now on.
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn insert_session(
         &mut self,
         id: ThreadId,
@@ -5244,11 +5179,11 @@ impl AgentsWindow {
                 activity.session_failed(activity_id)
             });
         }
-        let subscriptions = self.session_subscriptions(
-            SessionParts {
+        let subscriptions = session_subscriptions::session_subscriptions(
+            session_subscriptions::SessionParts {
                 thread: thread.clone(),
                 view: view.clone(),
-                composer: composer.clone(),
+                composer: composer,
                 harness,
                 activity_id,
                 project_for_observe: new_session.project.clone(),
@@ -5867,15 +5802,6 @@ impl AgentsWindow {
 enum Unanswered {
     SendAgain,
     Leave,
-}
-
-struct SessionParts {
-    thread: Entity<AgentThread>,
-    view: Entity<ThreadView>,
-    composer: Entity<editor::Editor>,
-    harness: Harness,
-    activity_id: AgentActivityId,
-    project_for_observe: PathBuf,
 }
 
 struct NewAgentSession {

@@ -9,7 +9,7 @@ use std::time::Duration;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use settings::SettingsStore;
 
-use super::toolbar::{click_document, init_with_keymap};
+use super::toolbar::init_with_keymap;
 use super::*;
 use crate::thread::ThreadStatus;
 
@@ -76,12 +76,57 @@ fn tooltip_text(cx: &mut VisualTestContext, selector: &'static str) -> Option<St
     texts.into_iter().find(|text| text.contains("Commit"))
 }
 
-fn commit_button_enabled(inspector: &Entity<Inspector>, cx: &mut TestAppContext) -> bool {
-    inspector.read_with(cx, |inspector, cx| {
-        let thread = inspector.thread.read(cx);
-        thread.uncommitted_change_count() > 0
-            && matches!(thread.changes_state(), crate::thread::ChangesState::Read)
-    })
+/// Whether the drawn Commit button is enabled, observed on the rendered
+/// button: a disabled button is not a tab stop, so walking the tab order
+/// with `focus_next` from the panel handle never lands on it, while an
+/// enabled one is reached. Asserts focus actually advances (the panel
+/// handle is not itself a tab stop in these tests, so the first
+/// `focus_next` moves to the first stop).
+fn commit_button_shown_enabled(inspector: &Entity<Inspector>, cx: &mut VisualTestContext) -> bool {
+    draw(cx);
+    let (panel, button) = inspector.read_with(cx, |inspector, cx| {
+        (
+            inspector.focus_handle(cx),
+            inspector.toolbar.commit_button.read(cx).focus_handle(cx),
+        )
+    });
+    cx.update(|window, cx| window.focus(&panel, cx));
+    cx.run_until_parked();
+    draw(cx);
+    assert!(
+        cx.update(|window, _| panel.is_focused(window)),
+        "tab walk starts on the panel"
+    );
+    let mut advanced = false;
+    for _ in 0..24 {
+        cx.update(|window, cx| window.focus_next(cx));
+        draw(cx);
+        if !cx.update(|window, _| button.is_focused(window)) {
+            advanced = true;
+        }
+        if cx.update(|window, _| button.is_focused(window)) {
+            return true;
+        }
+    }
+    assert!(advanced, "tab walk moved focus at all");
+    false
+}
+
+fn push_commit_state(
+    inspector: &Entity<Inspector>,
+    cx: &mut TestAppContext,
+    state: Option<(bool, bool)>,
+    has_uncommitted: bool,
+) {
+    inspector.update(cx, |inspector, cx| {
+        inspector.set_commit_state(
+            crate::folder_changes::following::SessionCommitState {
+                state,
+                has_uncommitted,
+            },
+            cx,
+        );
+    });
 }
 
 #[gpui::test]
@@ -102,11 +147,12 @@ async fn inspector_commit_disabled_without_changes_says_why(cx: &mut TestAppCont
         );
     });
     cx.run_until_parked();
+    push_commit_state(&inspector, cx, Some((true, false)), false);
     draw(cx);
     assert_bounds(cx, "inspector-commit");
     assert!(
-        !commit_button_enabled(&inspector, cx),
-        "with nothing uncommitted the button is disabled"
+        !commit_button_shown_enabled(&inspector, cx),
+        "with nothing uncommitted the rendered button is not a tab stop"
     );
     let text = tooltip_text(cx, "inspector-commit").unwrap_or_default();
     assert!(
@@ -141,13 +187,40 @@ async fn inspector_commit_disabled_outside_a_repository_says_why(cx: &mut TestAp
         );
     });
     cx.run_until_parked();
+    push_commit_state(&inspector, cx, Some((false, false)), false);
     draw(cx);
     assert_bounds(cx, "inspector-commit");
-    assert!(!commit_button_enabled(&inspector, cx));
+    assert!(
+        !commit_button_shown_enabled(&inspector, cx),
+        "outside a repository the rendered button is not a tab stop"
+    );
     let text = tooltip_text(cx, "inspector-commit").unwrap_or_default();
     assert!(
         text.contains("No Git repository"),
         "tooltip says why: {text:?}"
+    );
+}
+
+#[gpui::test]
+async fn inspector_commit_enabled_button_is_a_tab_stop(cx: &mut TestAppContext) {
+    init_commit_tests(cx);
+    let fs = project_fs(cx).await;
+    let thread = start_thread(cx);
+    let (inspector, cx) = open_inspector_with_thread(fs, thread.clone(), cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    thread.update(cx, |thread, cx| {
+        thread.set_folder_changes(
+            folder_changes(vec![computed_file("b.txt", Some("old\n"), "new\n")]),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    push_commit_state(&inspector, cx, Some((true, false)), true);
+    draw(cx);
+    assert_bounds(cx, "inspector-commit");
+    assert!(
+        commit_button_shown_enabled(&inspector, cx),
+        "with uncommitted changes the rendered button is reached by tabbing"
     );
 }
 
@@ -168,6 +241,7 @@ async fn inspector_commit_warns_while_the_agent_works(cx: &mut TestAppContext) {
         };
     });
     cx.run_until_parked();
+    push_commit_state(&inspector, cx, Some((true, false)), true);
     draw(cx);
     let opened = install_fake_opener(cx);
 
@@ -213,21 +287,24 @@ async fn inspector_commit_opens_for_the_working_folder_and_focus_returns(cx: &mu
         thread.set_working_folder(Some(working.clone()), cx);
     });
     cx.run_until_parked();
+    push_commit_state(&_inspector, cx, Some((true, false)), true);
     draw(cx);
     let opened = install_fake_opener(cx);
 
-    // Focus the button itself, then press it with the keyboard path.
-    let button = _inspector.read_with(cx, |inspector, cx| {
-        inspector.toolbar.commit_button.read(cx).focus_handle(cx)
+    // The user's keyboard is in the panel's search field, not on the
+    // button: press the button with the mouse, and focus must come back
+    // to the search field, not merely to the button.
+    let search = _inspector.read_with(cx, |inspector, cx| {
+        inspector.toolbar.search_bar.read(cx).focus_handle(cx)
     });
-    cx.update(|window, cx| window.focus(&button, cx));
+    cx.update(|window, cx| window.focus(&search, cx));
     cx.run_until_parked();
     draw(cx);
-    click_document(cx);
-    cx.update(|window, cx| window.focus(&button, cx));
-    cx.run_until_parked();
-    draw(cx);
-    cx.simulate_keystrokes("enter");
+    assert!(
+        cx.update(|window, _| search.is_focused(window)),
+        "the search field holds the keyboard before the commit"
+    );
+    click_at(cx, "inspector-commit");
     cx.run_until_parked();
     draw(cx);
 
@@ -237,7 +314,100 @@ async fn inspector_commit_opens_for_the_working_folder_and_focus_returns(cx: &mu
         "the commit window opens for the folder the session works in now"
     );
     assert!(
-        cx.update(|window, _| button.is_focused(window)),
-        "focus returns to the Commit… button after the window closed"
+        cx.update(|window, _| search.is_focused(window)),
+        "focus returns to the search field that held it before the commit window"
+    );
+}
+
+#[gpui::test]
+async fn inspector_commit_rereads_the_folder_after_the_working_prompt(cx: &mut TestAppContext) {
+    init_commit_tests(cx);
+    let fs = project_fs(cx).await;
+    let thread = start_thread(cx);
+    let (_inspector, cx) = open_inspector_with_thread(fs, thread.clone(), cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    let first = path("trees/first");
+    let second = path("trees/second");
+    thread.update(cx, |thread, cx| {
+        thread.set_folder_changes(
+            folder_changes(vec![computed_file("b.txt", Some("old\n"), "new\n")]),
+            cx,
+        );
+        thread.set_working_folder(Some(first.clone()), cx);
+        thread.status = ThreadStatus::Working {
+            since: std::time::Instant::now(),
+        };
+    });
+    cx.run_until_parked();
+    push_commit_state(&_inspector, cx, Some((true, false)), true);
+    draw(cx);
+    let opened = install_fake_opener(cx);
+
+    click_at(cx, "inspector-commit");
+    assert!(
+        cx.has_pending_prompt(),
+        "while the agent works the commit is announced first"
+    );
+    // While the prompt waits, the agent moves to another worktree.
+    thread.update(cx, |thread, cx| {
+        thread.set_working_folder(Some(second.clone()), cx);
+    });
+    cx.simulate_prompt_answer("Commit anyway");
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(
+        opened.borrow().as_deref(),
+        Some(second.as_path()),
+        "after the prompt the commit window opens for the folder the session works in now"
+    );
+}
+
+#[gpui::test]
+async fn inspector_commit_after_the_prompt_opens_nothing_when_nothing_is_left(
+    cx: &mut TestAppContext,
+) {
+    init_commit_tests(cx);
+    let fs = project_fs(cx).await;
+    let thread = start_thread(cx);
+    let (_inspector, cx) = open_inspector_with_thread(fs, thread.clone(), cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    thread.update(cx, |thread, cx| {
+        thread.set_folder_changes(
+            folder_changes(vec![computed_file("b.txt", Some("old\n"), "new\n")]),
+            cx,
+        );
+        thread.status = ThreadStatus::Working {
+            since: std::time::Instant::now(),
+        };
+    });
+    cx.run_until_parked();
+    push_commit_state(&_inspector, cx, Some((true, false)), true);
+    draw(cx);
+    let opened = install_fake_opener(cx);
+
+    click_at(cx, "inspector-commit");
+    assert!(
+        cx.has_pending_prompt(),
+        "while the agent works the commit is announced first"
+    );
+    // While the prompt waits, the remaining change is committed elsewhere.
+    thread.update(cx, |thread, cx| {
+        thread.set_folder_changes(
+            FolderChangeSet {
+                diffs: Vec::new(),
+                versions: Vec::new(),
+                state: ChangesState::Read,
+            },
+            cx,
+        );
+    });
+    push_commit_state(&_inspector, cx, Some((true, false)), false);
+    cx.simulate_prompt_answer("Commit anyway");
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(
+        opened.borrow().as_deref(),
+        None,
+        "with nothing left to commit after the prompt, no commit window opens"
     );
 }

@@ -73,7 +73,10 @@ pub(crate) use transcript_state::TranscriptState;
 mod turn_files;
 pub(crate) mod working_folder;
 use changed_files::FileChanges;
-pub(crate) use changed_files::{BranchChangeSet, ChangesRange, ChangesState, FolderChangeSet};
+pub(crate) use changed_files::{
+    BranchChangeSet, ChangesRange, ChangesState, FolderChangeSet, note_commit_window_closed,
+    uncommitted_change_count,
+};
 pub use notice::NoticeKind;
 
 #[cfg(test)]

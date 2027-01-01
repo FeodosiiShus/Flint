@@ -233,6 +233,26 @@ impl AgentsWindow {
         }
     }
 
+    /// Whether the folder the session of `thread` works in now is a read
+    /// repository with uncommitted changes of its own. The panel's aggregated
+    /// change set counts every followed repository, so it cannot say this for
+    /// the folder the commit window would open for.
+    pub(crate) fn commit_state_of(
+        &self,
+        thread: &Entity<crate::thread::AgentThread>,
+        cx: &App,
+    ) -> SessionCommitState {
+        let Some(session) = self
+            .sessions
+            .iter()
+            .find(|session| session.thread == *thread)
+        else {
+            return SessionCommitState::default();
+        };
+        let folder = thread.read(cx).working_directory().to_path_buf();
+        commit_state_for(&session.followed, &folder, cx)
+    }
+
     pub(crate) fn changed_lines(&self, session: &AgentSession, cx: &App) -> Option<(usize, usize)> {
         session.followed.has_known_counts(cx).then(|| {
             let diffs = session.thread.read(cx).changed_diffs();
@@ -423,10 +443,19 @@ impl AgentsWindow {
             (changes.is_read() && *working != current).then_some(current)
         });
         let thread = session.thread.clone();
+        let commit_state = self.commit_state_of(&thread, cx);
         thread.update(cx, |thread, cx| {
             thread.set_folder_changes(changes, cx);
             thread.set_branch_changes(branch, cx);
         });
+        if let Some(inspector) = self
+            .session(id)
+            .and_then(|session| session.view.read(cx).review_panel().cloned())
+        {
+            inspector.update(cx, |inspector, cx| {
+                inspector.set_commit_state(commit_state, cx);
+            });
+        }
         if let Some((branch, is_linked_worktree)) = checkout {
             self.set_checkout(id, branch, is_linked_worktree, cx);
         }
@@ -438,6 +467,31 @@ impl AgentsWindow {
         if self.active_session == Some(id) {
             cx.notify();
         }
+    }
+}
+
+/// What the Commit… button may say about the folder the session works in
+/// now: whether that folder's own repository was read, and whether it has
+/// uncommitted changes of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SessionCommitState {
+    pub(crate) state: Option<(bool, bool)>,
+    pub(crate) has_uncommitted: bool,
+}
+
+fn commit_state_for(followed: &FollowedFolders, folder: &Path, cx: &App) -> SessionCommitState {
+    let has_uncommitted = followed
+        .repository_of(folder)
+        .is_some_and(|changes| !changes.read(cx).files().is_empty());
+    let state = match followed.state_of(folder, cx) {
+        ChangesState::NoRepository => Some((false, false)),
+        ChangesState::Reading => None,
+        ChangesState::Failed(_) => Some((false, true)),
+        ChangesState::Read => Some((true, false)),
+    };
+    SessionCommitState {
+        state,
+        has_uncommitted,
     }
 }
 

@@ -1,6 +1,17 @@
 use gpui::{Context, SharedString};
 
-use super::{AgentThread, ComputedDiff};
+use super::{AgentThread, ComputedDiff, ThreadEvent};
+
+/// How many files of `thread` are uncommitted now, whatever range the panel shows.
+pub(crate) fn uncommitted_change_count(thread: &AgentThread) -> usize {
+    thread.changes.folder.diffs.len()
+}
+
+/// Tells whoever watches `thread`'s checkout that a commit window opened from
+/// the panel closed, so the changes are read again.
+pub(crate) fn note_commit_window_closed(_thread: &mut AgentThread, cx: &mut Context<AgentThread>) {
+    cx.emit(ThreadEvent::CommitWindowClosed);
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ChangesRange {
@@ -162,16 +173,5 @@ impl AgentThread {
 
     pub(crate) fn changes_revision(&self) -> u64 {
         self.changes.revision
-    }
-
-    /// How many files are uncommitted now, whatever range the panel shows.
-    pub(crate) fn uncommitted_change_count(&self) -> usize {
-        self.changes.folder.diffs.len()
-    }
-
-    /// Tells whoever watches this thread's checkout that a commit window
-    /// opened from the panel closed, so the changes are read again.
-    pub(crate) fn note_commit_window_closed(&mut self, cx: &mut Context<Self>) {
-        cx.emit(super::ThreadEvent::CommitWindowClosed);
     }
 }

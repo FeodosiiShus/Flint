@@ -61,12 +61,29 @@ impl PanelToolbar {
         }
     }
 
+    pub(super) fn set_commit_state(
+        &self,
+        state: crate::folder_changes::following::SessionCommitState,
+        cx: &mut gpui::App,
+    ) {
+        self.commit_button
+            .update(cx, |button, cx| button.set_session_state(state, cx));
+    }
+
     pub(super) fn is_searching(&self, cx: &App) -> bool {
         !self.search_bar.read(cx).is_dismissed()
     }
 }
 
 impl Inspector {
+    pub(crate) fn set_commit_state(
+        &self,
+        state: crate::folder_changes::following::SessionCommitState,
+        cx: &mut App,
+    ) {
+        self.toolbar.set_commit_state(state, cx);
+    }
+
     pub(super) fn shown_editor(&self, cx: &App) -> Option<Entity<SplittableEditor>> {
         if let Some(shown_file) = &self.active_file {
             let tab = self.tabs.iter().find(|tab| &tab.path == shown_file)?;

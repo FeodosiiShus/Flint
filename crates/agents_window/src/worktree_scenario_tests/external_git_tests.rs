@@ -476,3 +476,172 @@ impl AgentsTest {
         assert_eq!(rows, expected.len(), "the files in the Changes tab");
     }
 }
+
+use gpui::{Modifiers, VisualContext as _, VisualTestContext};
+use std::time::Instant;
+
+const COMMIT_BUTTON: &str = "commit-modal-commit-button";
+const TIMEOUT: Duration = Duration::from_secs(60);
+const TICK: Duration = Duration::from_millis(20);
+
+async fn wait_for(
+    cx: &mut VisualTestContext,
+    description: &str,
+    mut reached: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        cx.run_until_parked();
+        if reached(cx) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {description}"
+        );
+        cx.executor().timer(TICK).await;
+    }
+}
+
+/// The message field takes the focus through a double defer after the
+/// modal opens; wait until input actually reaches it instead of assuming
+/// the frame that first paints the commit button has focused it yet.
+/// Clicking the field is how a user lands there when it was missed.
+async fn type_message(cx: &mut VisualTestContext, message: &str) {
+    wait_for(cx, "the message field", |cx| {
+        cx.update(|window, _| window.refresh());
+        cx.debug_bounds("INPUT_FIELD").is_some()
+    })
+    .await;
+    let bounds = cx
+        .debug_bounds("INPUT_FIELD")
+        .unwrap_or_else(|| panic!("the message field is not rendered"));
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_input(message);
+    cx.run_until_parked();
+}
+
+fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is not rendered"));
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// Clicks the commit window's button until the commit has run (git shows
+/// it) or the window closes; an early click is lost while the repository
+/// scan still runs, so keep clicking. Test time advances each round so
+/// the scan and the commit can finish.
+async fn commit_until_done(
+    commit_cx: &mut VisualTestContext,
+    linked: &Path,
+    agents_window_id: gpui::WindowId,
+) {
+    let mut committed = false;
+    for _ in 0..200 {
+        let window_open = commit_cx
+            .windows()
+            .into_iter()
+            .any(|handle| handle.window_id() != agents_window_id);
+        if !window_open {
+            committed = git(linked, &["log", "-1", "--format=%s"]) == "Work in the linked worktree";
+            break;
+        }
+        commit_cx.run_until_parked();
+        commit_cx.update(|window, _| window.refresh());
+        commit_cx.run_until_parked();
+        if git(linked, &["log", "-1", "--format=%s"]) == "Work in the linked worktree" {
+            committed = true;
+            break;
+        }
+        if commit_cx
+            .debug_bounds("commit-modal-error-banner")
+            .is_some()
+        {
+            panic!("the commit window shows an error instead of committing");
+        }
+        if commit_cx.debug_bounds(COMMIT_BUTTON).is_some() {
+            click(COMMIT_BUTTON, commit_cx);
+            commit_cx.run_until_parked();
+        }
+        commit_cx.executor().advance_clock(TICK);
+        commit_cx.executor().timer(TICK).await;
+    }
+    assert!(committed, "the commit window never committed");
+}
+
+#[gpui::test]
+async fn committing_one_of_two_files_in_a_linked_worktree_updates_the_changes_list(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let linked = fixture.linked_worktree("linked");
+    let committed = linked.join("packages/web/index.ts");
+    let other = linked.join("second.ts");
+    std::fs::write(&committed, "export const one = 1\n").expect("the file is written");
+    std::fs::write(&other, "export const two = 2\n").expect("the file is written");
+
+    let mut test = session_with_changes_shown(&linked, cx).await;
+    test.edit(&committed, "export {}\n", "export const one = 1\n")
+        .await;
+    test.edit(&other, "", "export const two = 2\n").await;
+    crate::sidebar::tests::end_turn(&test.launcher.agent());
+    test.cx.run_until_parked();
+    test.expect_changes(&[&committed, &other]).await;
+    git(&linked, &["config", "user.name", "Test"]);
+    git(&linked, &["config", "user.email", "test@example.com"]);
+    git(&linked, &["add", "packages/web/index.ts"]);
+
+    // The real commit window, installed by git_ui as in the app.
+    test.cx.update(|_, cx| {
+        git_ui::init(cx);
+        project::trusted_worktrees::init(project::trusted_worktrees::DbTrustedPaths::default(), cx);
+    });
+    test.cx.run_until_parked();
+
+    let agents_window_id = test.cx.window_handle().window_id();
+    test.click("inspector-commit");
+    let mut commit_cx = {
+        let mut commit_cx = None;
+        for _ in 0..100 {
+            test.cx.run_until_parked();
+            if let Some(handle) = test
+                .cx
+                .windows()
+                .into_iter()
+                .find(|handle| handle.window_id() != agents_window_id)
+            {
+                commit_cx = Some(VisualTestContext::from_window(handle, &mut test.cx));
+                break;
+            }
+            test.cx.executor().timer(TICK).await;
+        }
+        commit_cx.expect("the commit window opened over the Agents window")
+    };
+
+    wait_for(&mut commit_cx, "the commit button", |cx| {
+        cx.update(|window, _| window.refresh());
+        cx.debug_bounds(COMMIT_BUTTON).is_some()
+    })
+    .await;
+
+    type_message(&mut commit_cx, "Work in the linked worktree").await;
+    commit_until_done(&mut commit_cx, &linked, agents_window_id).await;
+
+    assert_eq!(
+        git(&linked, &["log", "-1", "--format=%s"]),
+        "Work in the linked worktree"
+    );
+    assert_eq!(
+        git(&linked, &["branch", "--show-current"]),
+        "linked",
+        "the commit landed on the worktree's own branch"
+    );
+    let status = git(&linked, &["status", "--porcelain", "--untracked-files=all"]);
+    assert_eq!(status, "?? second.ts", "only the unchosen file is left");
+
+    // Back in the Agents window, the list shows only the other file.
+    test.expect_changes(&[&other]).await;
+}

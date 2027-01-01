@@ -1,5 +1,5 @@
 pub(crate) mod branch;
-mod following;
+pub(crate) mod following;
 mod renamed;
 #[cfg(test)]
 mod renamed_tests;
