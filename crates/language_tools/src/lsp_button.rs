@@ -21,7 +21,7 @@ use project::{
 };
 use ui::prelude::*;
 
-use util::{ResultExt, paths::PathExt, rel_path::RelPath};
+use util::{ResultExt, rel_path::RelPath};
 use workspace::Workspace;
 
 use crate::lsp_log_view;
@@ -33,6 +33,9 @@ actions!(
         ToggleFocus
     ]
 );
+
+mod server_info;
+use server_info::tooltip_for_server_binary;
 
 pub(crate) struct LanguageServerState {
     pub(crate) items: Vec<LspMenuItem>,
@@ -182,88 +185,6 @@ pub(crate) struct ServerMetadata {
     pub(crate) server_version: Option<SharedString>,
     pub(crate) binary_display_path: Option<SharedString>,
     pub(crate) process_id: Option<u32>,
-}
-
-impl ServerInfo {
-    pub(crate) fn server_selector(&self) -> LanguageServerSelector {
-        LanguageServerSelector::Id(self.id)
-    }
-
-    pub(crate) fn can_stop(&self) -> bool {
-        self.binary_status.as_ref().is_none_or(|status| {
-            matches!(status.status, BinaryStatus::None | BinaryStatus::Starting)
-        })
-    }
-
-    pub(crate) fn status_display(&self) -> (Color, &'static str) {
-        self.binary_status
-            .as_ref()
-            .and_then(|binary_status| match binary_status.status {
-                BinaryStatus::None => None,
-                BinaryStatus::CheckingForUpdate
-                | BinaryStatus::Downloading
-                | BinaryStatus::Starting => Some((Color::Modified, "Starting…")),
-                BinaryStatus::Stopping | BinaryStatus::Stopped => {
-                    Some((Color::Disabled, "Stopped"))
-                }
-                BinaryStatus::Failed { .. } => Some((Color::Error, "Error")),
-            })
-            .or_else(|| {
-                Some(match self.health? {
-                    ServerHealth::Ok => (Color::Success, "Running"),
-                    ServerHealth::Warning => (Color::Warning, "Warning"),
-                    ServerHealth::Error => (Color::Error, "Error"),
-                })
-            })
-            .unwrap_or((Color::Success, "Running"))
-    }
-
-    pub(crate) fn display_message(&self) -> Option<SharedString> {
-        self.message
-            .as_ref()
-            .or_else(|| self.binary_status.as_ref()?.message.as_ref())
-            .cloned()
-    }
-}
-
-impl LanguageServerHealthStatus {
-    fn health(&self) -> Option<ServerHealth> {
-        self.health.as_ref().map(|(_, health)| *health)
-    }
-
-    fn message(&self) -> Option<SharedString> {
-        self.health
-            .as_ref()
-            .and_then(|(message, _)| message.clone())
-    }
-}
-
-fn tooltip_for_server_binary(
-    server_binary: &lsp::LanguageServerBinary,
-    path_style: PathStyle,
-) -> SharedString {
-    let runtime = path_style.file_name(&server_binary.path).and_then(|name| {
-        ["node", "python"]
-            .into_iter()
-            .find(|runtime| name.starts_with(runtime))
-    });
-
-    let target_path = runtime
-        .and_then(|_runtime| {
-            server_binary
-                .arguments
-                .iter()
-                .find(|arg| !arg.to_string_lossy().starts_with('-'))
-        })
-        .map(Path::new)
-        .unwrap_or(&server_binary.path);
-
-    let display_path = path_style.normalize(&target_path.compact().to_string_lossy());
-
-    match runtime {
-        Some(runtime) => format!("{display_path} ({runtime})").into(),
-        None => display_path.into(),
-    }
 }
 
 impl LanguageServers {
@@ -613,14 +534,16 @@ impl LanguageServerState {
         };
         let project = workspace.read(cx).project().clone();
 
-        let mut buffers = self.open_buffers(&project, Some(server_name), cx);
+        let mut buffers = self.open_buffers(&project, server_name, cx);
         if buffers.is_empty() {
-            buffers = self.open_buffers(&project, None, cx);
+            // The server's per-buffer entries are gone (it was removed when it
+            // failed): fall back to all of the project's open buffers, as a
+            // full restart does, so the server for its files can still restart
+            // even while buffers of other languages are open.
+            buffers = project.read(cx).buffer_store().read(cx).buffers().collect();
         }
-        if buffers.is_empty() {
-            return;
-        }
-
+        // With no buffers open, still clear the stopped/exit suppression for
+        // this server, so opening one of its files later can start it.
         self.lsp_store
             .update(cx, |lsp_store, cx| {
                 lsp_store.restart_language_servers_for_buffers(
@@ -636,7 +559,7 @@ impl LanguageServerState {
     fn open_buffers(
         &self,
         project: &Entity<Project>,
-        only_for_server: Option<&LanguageServerName>,
+        only_for_server: &LanguageServerName,
         cx: &App,
     ) -> Vec<Entity<Buffer>> {
         let project = project.read(cx);
@@ -647,11 +570,10 @@ impl LanguageServerState {
             .servers_per_buffer_abs_path
             .iter()
             .filter_map(|(abs_path, servers)| {
-                if let Some(server_name) = only_for_server
-                    && !servers
-                        .servers
-                        .values()
-                        .any(|name| name.as_ref() == Some(server_name))
+                if !servers
+                    .servers
+                    .values()
+                    .any(|name| name.as_ref() == Some(only_for_server))
                 {
                     return None;
                 }
@@ -898,21 +820,56 @@ impl LanguageServerState {
                 BinaryStatus::Stopped | BinaryStatus::Failed { .. } => {}
             }
 
-            if let Some(worktrees_for_name) = server_names_to_worktrees.get(server_name)
-                && let Some((worktree, server_id)) = worktrees_for_name
-                    .iter()
-                    .find(|(worktree, _)| active_worktrees.contains(worktree))
-                    .or_else(|| worktrees_for_name.iter().next())
-            {
-                let worktree_name = SharedString::new(worktree.read(cx).root_name_str());
-                servers_per_worktree.entry(worktree_name).or_default().push(
-                    ServerData::WithBinaryStatus {
-                        server_name,
-                        binary_status,
-                        server_id: *server_id,
-                    },
-                );
-            }
+            // A failed/stopped server has no running entry left to hang its row
+            // on: still show it (grouped under its worktree when we know it, and
+            // with the worktree the active editor is in otherwise), so the
+            // existing Restart action stays reachable for it.
+            let known = server_names_to_worktrees
+                .get(server_name)
+                .and_then(|worktrees| {
+                    worktrees
+                        .iter()
+                        .find(|(worktree, _)| active_worktrees.contains(worktree))
+                        .or_else(|| worktrees.iter().next())
+                        .map(|(worktree, server_id)| (worktree.clone(), *server_id))
+                });
+            let (worktree_name, server_id) = match known {
+                Some((worktree, server_id)) => (
+                    SharedString::new(worktree.read(cx).root_name_str()),
+                    server_id,
+                ),
+                None if matches!(
+                    binary_status.status,
+                    BinaryStatus::Stopped | BinaryStatus::Failed { .. }
+                ) =>
+                {
+                    let worktree_name = active_worktrees
+                        .iter()
+                        .next()
+                        .map(|worktree| SharedString::new(worktree.read(cx).root_name_str()))
+                        .unwrap_or_else(|| SharedString::new(""));
+                    // No live id exists for a forgotten server. Give it one
+                    // derived from its name — unique per server, unlike a shared
+                    // placeholder — so element ids and selection stay per-row.
+                    // Real server ids come from `next_language_server_id` and are
+                    // small; this keeps clear of them.
+                    use std::hash::{Hash, Hasher};
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    server_name.hash(&mut hasher);
+                    let id = LanguageServerId(
+                        usize::MAX / 2 + (hasher.finish() as usize % (usize::MAX / 4)),
+                    );
+                    (worktree_name, id)
+                }
+                None => continue,
+            };
+            servers_per_worktree.entry(worktree_name).or_default().push(
+                ServerData::WithBinaryStatus {
+                    server_name,
+                    binary_status,
+                    server_id,
+                },
+            );
         }
 
         let mut new_lsp_items = Vec::with_capacity(servers_per_worktree.len() + 1);
