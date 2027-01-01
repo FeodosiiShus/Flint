@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Picks the issues that the workflow "Agent task" takes by itself, see the job "Pick up".
+
+Usage: script/agent-pickup choose | take | hand
+
+The owner approves an issue with the label agent-ready. `choose` picks the approved issues that may start,
+so that at most two tasks that were picked up run at once, and writes their checked texts to RUNNER_TEMP.
+ISSUE is the issue of a label event, empty for a sweep over all of them. `take` uses up each approval by
+taking the label off, and writes the outputs issues and texts. `hand` only says which ISSUES a run that
+was started by hand holds.
+
+A run says which issues it holds with an artifact of that name, which `choose` and `hand` give as the
+output record. It counts as long as the run hasn't completed, so a run that ends frees its places by itself.
+
+Runs of this job never overlap: the workflow puts them into one concurrency group.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+LABEL = "agent-ready"
+MOST = 2
+# The same limit as in the job "Plan".
+MOST_BYTES = 128000
+RECORD = re.compile("agent-holds-(auto|hand)((?:-[0-9]+)+)")
+# The statuses of a run that hasn't completed, in the order in which a run passes through them, so that one
+# that moves on while they are read is found by a later one.
+RUNNING = ("requested", "waiting", "pending", "queued", "in_progress")
+ISSUE_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      number state title body lastEditedAt
+      labels(first: 100) { nodes { name } }
+      blockedBy(first: 100) { nodes { number state } }
+      timelineItems(last: 100, itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT]) {
+        nodes {
+          __typename
+          ... on LabeledEvent { createdAt label { name } actor { __typename login } }
+          ... on RenamedTitleEvent { createdAt }
+        }
+      }
+    }
+  }
+}"""
+LIST_QUERY = """query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    issues(labels: ["agent-ready"], states: OPEN, first: 100, orderBy: {field: CREATED_AT, direction: ASC}) {
+      nodes { number }
+    }
+  }
+}"""
+
+
+def gh(*arguments):
+    finished = subprocess.run(["gh", "api", *arguments], capture_output=True, text=True)
+    if finished.returncode != 0:
+        sys.exit(f"::error::gh api failed, so nothing is picked up and the approvals stay:\n{finished.stderr}")
+    return json.loads(finished.stdout)
+
+
+def graphql(query, *variables):
+    owner, name = os.environ["GITHUB_REPOSITORY"].split("/")
+    return gh("graphql", "-f", f"owner={owner}", "-f", f"name={name}", *variables, "-f", f"query={query}")["data"]["repository"]
+
+
+def say(line):
+    print(line)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+        summary.write(f"- {line}\n")
+
+
+def output(name, value):
+    with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
+        outputs.write(f"{name}={value}\n")
+
+
+def temporary(name):
+    return Path(os.environ["RUNNER_TEMP"]) / name
+
+
+def record(kind, issues):
+    name = f"agent-holds-{kind}-{'-'.join(issues)}"
+    temporary("holds").write_text(name)
+    output("record", name)
+
+
+def held():
+    """The issues that other runs hold: all of them, and those that were picked up."""
+    repository = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions"
+    busy, picked_up, runs = set(), set(), set()
+    for status in RUNNING:
+        pages = gh("--paginate", "--slurp", f"{repository}/workflows/agent-task.yml/runs?status={status}&per_page=100")
+        runs |= {run["id"] for page in pages for run in page["workflow_runs"]}
+    for run in runs - {int(os.environ["GITHUB_RUN_ID"])}:
+        pages = gh("--paginate", "--slurp", f"{repository}/runs/{run}/artifacts?per_page=100")
+        for artifact in (artifact for page in pages for artifact in page["artifacts"]):
+            if found := RECORD.fullmatch(artifact["name"]):
+                issues = found[2].lstrip("-").split("-")
+                busy.update(issues)
+                if found[1] == "auto":
+                    picked_up.update(issues)
+    return busy, picked_up
+
+
+def refusal(issue):
+    """Why the issue doesn't start, or None. All of this was read at one moment, also its text."""
+    owner = os.environ["GITHUB_REPOSITORY_OWNER"]
+    if issue["state"] != "OPEN":
+        return "is closed"
+    if LABEL not in [label["name"] for label in issue["labels"]["nodes"]]:
+        return f"doesn't have the label {LABEL}: the approval was used up or taken back"
+    events = issue["timelineItems"]["nodes"]
+    labeled = [event for event in events if event["__typename"] == "LabeledEvent" and event["label"]["name"] == LABEL]
+    actor = (labeled[-1]["actor"] or {}) if labeled else {}
+    if (actor.get("__typename"), actor.get("login")) != ("User", owner):
+        return f"has the label {LABEL} from somebody else than {owner}"
+    # Times of GitHub in UTC, written the same way. The same second counts as after.
+    approved = labeled[-1]["createdAt"]
+    changes = [event["createdAt"] for event in events if event["__typename"] == "RenamedTitleEvent"]
+    if any(changed >= approved for changed in [*changes, issue["lastEditedAt"] or ""]):
+        return f"was changed after the approval: take the label {LABEL} off and put it on again"
+    if blockers := [f"#{blocker['number']}" for blocker in issue["blockedBy"]["nodes"] if blocker["state"] != "CLOSED"]:
+        return f"is blocked by {', '.join(blockers)}"
+    if len(f"# {issue['title']}\n\n{issue['body']}".encode()) > MOST_BYTES:
+        return f"has a text that is too long: at most {MOST_BYTES} bytes"
+    return None
+
+
+def choose():
+    wanted = os.environ["ISSUE"]
+    numbers = [wanted] if wanted else [str(found["number"]) for found in graphql(LIST_QUERY)["issues"]["nodes"]]
+    busy, picked_up = held()
+    picked = {}
+    for number in numbers:
+        if number in busy:
+            say(f"#{number} is running already. The approval stays for the next pickup.")
+            continue
+        if len(picked_up) + len(picked) >= MOST:
+            say(f"#{number}: Two automatic tasks run already. The approval stays for the next pickup.")
+            continue
+        issue = graphql(ISSUE_QUERY, "-F", f"number={number}")["issue"]
+        if reason := refusal(issue):
+            say(f"#{number} {reason}.")
+        else:
+            picked[number] = {"title": issue["title"], "body": issue["body"]}
+    temporary("picked.json").write_text(json.dumps(picked))
+    if picked:
+        record("auto", picked)
+
+
+def take():
+    taken = {}
+    for number, text in json.loads(temporary("picked.json").read_text()).items():
+        removed = subprocess.run(
+            ["gh", "api", "-X", "DELETE", f"repos/{os.environ['GITHUB_REPOSITORY']}/issues/{number}/labels/{LABEL}"],
+            capture_output=True, text=True)
+        if removed.returncode == 0:
+            taken[number] = text
+            say(f"#{number} starts. Its approval is used up.")
+        else:
+            say(f"::warning::#{number} doesn't start, as its label couldn't be taken off. If it is gone, put it on again. "
+                f"{removed.stderr.strip()}")
+    output("issues", " ".join(taken))
+    # One line, and as short as it can be: the outputs of a job end at 1 MB.
+    output("texts", json.dumps(taken, ensure_ascii=False, separators=(",", ":")))
+
+
+def hand():
+    if issues := sorted(set(re.findall("[0-9]+", os.environ["ISSUES"])), key=int):
+        record("hand", issues)
+
+
+if __name__ == "__main__":
+    {"choose": choose, "take": take, "hand": hand}[sys.argv[1]]()
