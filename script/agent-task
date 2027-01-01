@@ -611,6 +611,10 @@ The whole change, \`git diff --cached ${AGENT_TASK_SINCE}\`, is in ${change}."
 
 Lines in the whole change that you have to judge one by one: do they hide an error or get around a check?
 $(suspicious)"
+    # Two changes passed although the writer had left out a part of the task and said so here.
+    if [ -s "$summary" ]; then
+        changes+=$'\n\nWhat the writer says about the change. It proves nothing. Look only for a part of the task that it calls missing, switched off or not ready:\n'"$(head -c 20000 "$summary")"
+    fi
     if [ -z "$1" ]; then
         if [ -s "$cause" ]; then changes+=$'\n\nWhat the writer says about the cause:\n'"$(cat "$cause")"; fi
         changes+=$'\n\nNew tests that never failed while the change was written:\n'"$(never_red)"

@@ -12,7 +12,7 @@ Work in this order:
 
 Report a finding only if you can name what somebody does and what goes wrong then, and it is one of these:
 
-- A sentence of the task isn't done, or something is done that the task excludes.
+- A sentence of the task isn't done, or something is done that the task excludes. That the writer says so and gives a reason changes nothing. Never propose to leave out or switch off what the task asks for: say how it is done right.
 - People meet a mistake in ordinary use: something that worked before is broken, the wrong thing is shown, the keyboard goes to the wrong place, an error is hidden from them, Flint gets slow.
 - Somebody loses work, or Flint closes, however rare it is.
 - The cause of a bug is still there, and only the case of the report is gone.

@@ -760,6 +760,15 @@ fn no_test() {}"""
                 result, _, _ = self.run_task(GO_ON="true", logs={"Tests": log})
                 self.assertIn(warning, self.prompts["fix"], result.stderr)
 
+    def test_the_reviewers_read_what_the_summary_says_is_missing(self):
+        missing = "The rule isn't switched on."
+        for name, settings in (("a whole change", {}), ("a fix", {"GO_ON": "true"})):
+            with self.subTest(name):
+                left = {"summary.md": missing, "review.md": "FAIL\na finding\n"}
+                result, _, _ = self.run_task(left=left, **settings)
+                prompt = self.prompts["reviewfixes" if settings else "reviewtask"]
+                self.assertIn(missing, prompt, result.stderr)
+
     def test_a_prompt_can_be_longer_than_an_argument(self):
         result, stages, _ = self.run_task(task="# Fix the code.\n" + "a long log\n" * 20_000)
         self.assertEqual(stages, f"write {WHOLE}".split(), result.stderr)
