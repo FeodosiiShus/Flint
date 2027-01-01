@@ -325,7 +325,7 @@ class TimingTests(Reports):
                 timed(3, "issue-902 / Round 1 / Write the code", 2, 32, work=(3, 32)),
                 timed(4, "issue-902 / Round 2 / Write the code", 33, 43, work=(35, 43))]
         later = [timed(5, "issue-902 / Round 1 / Write the code", 50, 60, work=(51, 60))]
-        runs = [run(7, "Agent task: pickup"), run(8, "Agent task: 902", created=clock(49)) | {"headSha": "e" * 40}]
+        runs = [run(7, "Agent task: pickup"), run(8, "Agent task: 902", created=clock(20)) | {"headSha": "e" * 40}]
         timing = self.timing({"7": jobs, "8": later}, runs)
         self.assertEqual([(row["Issue"], row["Attempt"], row["Elapsed"], row["Round 2"]) for row in self.table(timing, "Issue")],
                          [("#901", "first", "10", "–"), ("#902", "first", "41", "10"), ("#902", "repeat", "10", "–")])
