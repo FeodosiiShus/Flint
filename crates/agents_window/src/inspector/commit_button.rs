@@ -5,6 +5,7 @@ use gpui::{AnyElement, AnyWindowHandle, Entity, FocusHandle, IntoElement};
 use crate::inspector::Inspector;
 use crate::thread::{AgentThread, ChangesState};
 use ui::{Button, ButtonCommon, ButtonStyle, Clickable, Disableable, SharedString, Tooltip};
+use util::ResultExt;
 
 pub fn render_commit_button(
     thread: Entity<AgentThread>,
@@ -16,7 +17,7 @@ pub fn render_commit_button(
     let agent_running = thread.read(cx).status.is_running();
     let (disabled, reason) = commit_reason(&state, !has_uncommitted, agent_running);
     let dir = directory;
-    let th = thread.clone();
+    let th = thread;
     Button::new("inspector-commit-changes", "Commit…")
         .style(ButtonStyle::Secondary)
         .disabled(disabled)
@@ -30,17 +31,25 @@ pub fn render_commit_button(
             cx.spawn(async move |cx| {
                 if let Ok(outcome) = receiver.await {
                     if outcome.may_have_changed {
-                        let _ = cx.update(|cx| {
+                        cx.update(|cx| {
                             th.update(cx, |_thread, cx| {
                                 cx.notify();
                             });
                         });
                     }
-                    let _ = cx.update(|cx| {
-                        let _ = agents_window.update(cx, |_, window, _| {
-                            window.activate_window();
-                        });
-                        let _ = focused;
+                    cx.update(|cx| {
+                        if let Some(handle) = focused {
+                            agents_window
+                                .update(cx, move |_, window, cx| {
+                                    window.focus(&handle, cx);
+                                })
+                                .log_err();
+                        }
+                        agents_window
+                            .update(cx, |_, window, _| {
+                                window.activate_window();
+                            })
+                            .log_err();
                     });
                 }
             })
