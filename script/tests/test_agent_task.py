@@ -1,8 +1,10 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -188,6 +190,101 @@ printf '{"type":"assistant","message":{"content":[{"type":"text","text":"working
 
 # Stands in for the formatter that belongs to the toolchain of the repository, not to the one that the
 # job sets for the tests.
+# Stands in for omp in RPC mode, which script/agent-omp starts: the stand-in for Claude Code does the stage, and
+# this says in the events of omp what that one prints. It notes what it was started with, and whether it got the key.
+FAKE_OMP = r'''#!/usr/bin/env python3
+import json
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+flags = sys.argv[1:]
+
+
+def value(flag):
+    return flags[flags.index(flag) + 1]
+
+
+with open(os.environ["FAKE_OMP"], "a") as record:
+    record.write(json.dumps({
+        "model": value("--model"),
+        "effort": value("--thinking"),
+        "tools": value("--tools"),
+        "key": any("the-key" in text for text in os.environ.values()),
+        "models": (Path(os.environ["PI_CODING_AGENT_DIR"]) / "models.yml").read_text(),
+        "token": os.environ.get("AGENT_OMP_TOKEN", ""),
+    }) + "\n")
+call = ["claude", "-p", "--model", value("--model").removeprefix("opencode-go/"), "--effort", value("--thinking"),
+        "--append-system-prompt-file", value("--append-system-prompt"), "--settings", '{"claudeMdExcludes": []}',
+        "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--allowedTools", "Bash", "Read(//proc/**)"]
+for flag in ("--session-id", "--resume"):
+    if flag in flags:
+        call += [flag, value(flag)]
+its_own = {"ANTHROPIC_AUTH_TOKEN": "the key", "ANTHROPIC_BASE_URL": "https://model.invalid", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"}
+stage = subprocess.Popen(call, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=os.environ | its_own)
+
+
+def say(**event):
+    print(json.dumps(event), flush=True)
+
+
+def answer(text):
+    say(type="message_end", message={"role": "assistant", "content": [{"type": "text", "text": text}], "stopReason": "stop"})
+    say(type="agent_end", messages=[], isTerminal=True)
+
+
+def pass_on():
+    for line in sys.stdin:
+        command = json.loads(line)
+        told = {"type": "user", "message": {"role": "user", "content": command["message"]}}
+        try:
+            stage.stdin.write(json.dumps(told) + "\n")
+            stage.stdin.flush()
+        except (BrokenPipeError, ValueError):
+            pass
+    try:
+        stage.stdin.close()
+    except BrokenPipeError:
+        pass
+
+
+say(type="ready", protocolVersion=1)
+listener = threading.Thread(target=pass_on)
+listener.start()
+for line in stage.stdout:
+    printed = json.loads(line)
+    if printed["type"] == "result":
+        answer(printed.get("result", ""))
+    elif printed["type"] == "assistant":
+        for part in printed["message"]["content"]:
+            if part["type"] == "tool_use":
+                say(type="tool_execution_start", toolName=part["name"], args=part["input"])
+            else:
+                say(type="message_end", message={"role": "assistant", "content": [part], "stopReason": "toolUse"})
+failed = stage.wait()
+if failed:
+    os._exit(failed)
+# The stage is done, and omp goes on listening until nothing more is said to it.
+answer("")
+listener.join()
+'''
+
+# Stands in for nginx, which script/agent-adapter starts: it keeps its configuration, and runs until it is stopped.
+FAKE_NGINX = '''#!/usr/bin/env bash
+cp "$4" "$FAKE_NGINX"
+sleep 300 > /dev/null 2>&1 &
+echo "$!" | tee "$2/nginx.pid" > "$FAKE_NGINX.pid"
+'''
+
+# Stands in for bubblewrap: the program runs without a namespace.
+FAKE_BWRAP = '''#!/usr/bin/env bash
+while [ "$1" != "--" ]; do shift; done
+shift
+exec "$@"
+'''
+
 FAKE_RUSTFMT = WITNESS + """if [ -n "${RUSTUP_TOOLCHAIN:-}" ]; then exit 1; fi
 sed 's/ugly/formatted/'
 """
@@ -282,8 +379,9 @@ class AgentTaskTest(unittest.TestCase):
         repository, work, tools = root / "repository", root / "work", root / "tools"
         for path in (repository, work, tools):
             path.mkdir()
-        (tools / "claude").write_text(FAKE_CLAUDE)
-        (tools / "claude").chmod(0o755)
+        for name, stand_in in (("claude", FAKE_CLAUDE), ("omp", FAKE_OMP), ("nginx", FAKE_NGINX), ("bwrap", FAKE_BWRAP)):
+            (tools / name).write_text(stand_in)
+            (tools / name).chmod(0o755)
         (tools / "rustfmt").write_text(FAKE_RUSTFMT)
         (tools / "rustfmt").chmod(0o755)
         for linter in ("loq", "bun"):
@@ -354,7 +452,10 @@ class AgentTaskTest(unittest.TestCase):
             commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repository, check=True, capture_output=True, text=True)
             (work / "start").write_text(commit.stdout)
         # A session of the pipeline runs this test with the settings of its own job.
-        its_own = ("CLIPPY_BUILD", "EFFORT", "GO_ON", "MAIN", "MOST_FIXES", "REVIEW_EFFORT", "REVIEW_MODEL")
+        its_own = ("CLIPPY_BUILD", "EFFORT", "GO_ON", "HARNESS", "MAIN", "MOST_FIXES", "REVIEW_EFFORT", "REVIEW_MODEL")
+        # The loop is the same with both programs, so its tests take the one that needs nothing beside it.
+        settings.setdefault("HARNESS", "claude")
+        settings.setdefault("ANTHROPIC_AUTH_TOKEN", "the key")
         inherited = {k: v for k, v in os.environ.items() if k not in its_own}
         environment = dict(
             inherited,
@@ -363,7 +464,6 @@ class AgentTaskTest(unittest.TestCase):
             FAKE_CODE=written,
             FAKE_MODELS=str(root / "models"),
             MODEL="test/model",
-            ANTHROPIC_AUTH_TOKEN="the key",
             ANTHROPIC_BASE_URL="https://model.invalid",
             FAKE_REVIEW=review,
             FAKE_REVIEWED=str(root / "reviewed"),
@@ -374,6 +474,8 @@ class AgentTaskTest(unittest.TestCase):
             FAKE_BUILT=str(root / "built"),
             FAKE_STARTED=str(root / "started"),
             FAKE_LEAKS=str(root / "leaks"),
+            FAKE_OMP=str(root / "omp"),
+            FAKE_NGINX=str(root / "nginx"),
             **settings,
         )
         result = subprocess.run(
@@ -407,9 +509,41 @@ class AgentTaskTest(unittest.TestCase):
         self.leaks = set(leaks.read_text().split()) if leaks.exists() else set()
         built = root / "built"
         self.built = built.read_text().splitlines() if built.exists() else []
+        self.omp = [json.loads(line) for line in (root / "omp").read_text().splitlines()] if (root / "omp").exists() else []
+        self.nginx = (root / "nginx").read_text() if (root / "nginx").exists() else ""
+        self.adapter = int((root / "nginx.pid").read_text()) if (root / "nginx.pid").exists() else None
         self.candidates = [path.read_text() for path in sorted(work.glob("candidate/*/agent-task.patch"))]
         patch = work / "agent-task.patch"
         return result, stages, patch.read_text() if patch.exists() else ""
+
+    def test_a_task_runs_in_omp_and_the_key_stays_with_the_adapter(self):
+        """omp gives its commands all that it has itself, so it gets a token that only the adapter of this run takes."""
+        result, stages, patch = self.run_task(review="FAIL", HARNESS="omp", ANTHROPIC_AUTH_TOKEN="the-key")
+        self.assertEqual(" ".join(stages), f"write {WHOLE} fix review", result.stderr)
+        self.assertEqual(self.left["verdict"], "PASS\n", result.stderr)
+        self.assertIn("\n+fixed\n", patch)
+        # The fix goes on where the writer stopped, as with Claude Code.
+        self.assertEqual(self.sessions, ["write=new", "review=new", "review=new", "fix=continued", "review=new"])
+        self.assertEqual([(session["model"], session["effort"]) for session in self.omp],
+                         [("opencode-go/test/model", effort) for effort in ("medium", "high", "high", "medium", "high")])
+        self.assertEqual(["edit" in session["tools"].split(",") for session in self.omp], [True, False, False, True, False])
+        self.assertEqual([session["key"] for session in self.omp], [False] * 5)
+        # nginx has the key, and omp asks it with a token.
+        self.assertIn('proxy_set_header Authorization "Bearer the-key";', self.nginx)
+        self.assertIn("proxy_pass https://provider/inference/go/v1/responses;", self.nginx)
+        port = re.search(r"listen 127\.0\.0\.1:(\d+);", self.nginx).group(1)
+        for session in self.omp:
+            self.assertIn(f"baseUrl: http://127.0.0.1:{port}/v1", session["models"])
+            self.assertRegex(session["token"], r"^[\w-]{22}\.\d+$")
+        self.assertIn("=== write (effort medium)", result.stdout)
+        self.assertIn("working on write", result.stdout, "the log shows what the session says")
+        # It is stopped with the task.
+        for _ in range(50):
+            if subprocess.run(["kill", "-0", str(self.adapter)], capture_output=True).returncode:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("the adapter still runs")
 
     def test_the_reviews_can_run_on_another_model(self):
         """A model that reviews its own change lets through what it wrote wrong."""

@@ -1,0 +1,239 @@
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from script_loader import SCRIPT_DIRECTORY
+
+SCRIPT = SCRIPT_DIRECTORY / "agent-omp"
+
+# Stands in for omp in RPC mode: it says what it was started with and what it is told, and answers each
+# message with the events that the test gives it.
+FAKE_OMP = r'''#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+home = Path(os.environ["PI_CODING_AGENT_DIR"])
+flags = sys.argv[1:]
+
+
+def note(**what):
+    with open(os.environ["FAKE_RECORD"], "a") as record:
+        record.write(json.dumps(what) + "\n")
+
+
+note(
+    flags=flags,
+    models=(home / "models.yml").read_text(),
+    settings=(home / "config.yml").read_text(),
+    rules=Path(flags[flags.index("--append-system-prompt") + 1]).read_text(),
+    token=os.environ.get("AGENT_OMP_TOKEN"),
+    hidden=os.listdir(os.environ["AGENT_OMP_HIDE"]),
+    outside=os.path.exists("/proc/" + os.environ["FAKE_OUTSIDE"]),
+)
+print(json.dumps({"type": "ready", "protocolVersion": 1}), flush=True)
+answers = json.loads(os.environ["FAKE_EVENTS"])
+for line in sys.stdin:
+    note(command=json.loads(line))
+    for event in answers.pop(0) if answers else []:
+        print(json.dumps(event), flush=True)
+sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
+'''
+
+# Stands in for bubblewrap: it says how it was called, and runs the program without a namespace.
+FAKE_BWRAP = r'''#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_BWRAP"
+while [ "$1" != "--" ]; do shift; done
+shift
+exec "$@"
+'''
+
+
+def said(text, reason="stop", **more):
+    usage = {"input": 10, "output": 5, "cacheRead": 100, "cacheWrite": 1}
+    return {"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": text}],
+                                                "stopReason": reason, "usage": usage, **more}}
+
+
+END = {"type": "agent_end", "messages": [], "isTerminal": True}
+
+
+def message(text):
+    return json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n"
+
+
+class AgentOmpTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.tools, self.home, self.hide = self.root / "tools", self.root / "home", self.root / "adapter"
+        for path in (self.tools, self.hide):
+            path.mkdir()
+        (self.hide / "nginx.conf").write_text("the key")
+        (self.root / "rules.md").write_text("Правила 🙂 of the stage\n")
+        self.put("omp", FAKE_OMP)
+        self.put("bwrap", FAKE_BWRAP)
+
+    def put(self, name, text):
+        (self.tools / name).write_text(text)
+        (self.tools / name).chmod(0o755)
+
+    def start(self, events, stage="write", session=("--session-id", "a-session"), **settings):
+        environment = os.environ | {
+            "PATH": f"{self.tools}{os.pathsep}{os.environ['PATH']}",
+            "AGENT_OMP_HOME": str(self.home),
+            "AGENT_OMP_URL": "http://127.0.0.1:4321/v1",
+            "AGENT_OMP_TOKEN": "a-token.123",
+            "AGENT_OMP_HIDE": str(self.hide),
+            "FAKE_RECORD": str(self.root / "record"),
+            "FAKE_BWRAP": str(self.root / "bwrap"),
+            "FAKE_EVENTS": json.dumps(events),
+            "FAKE_OUTSIDE": str(os.getpid()),
+            **settings,
+        }
+        call = [str(SCRIPT), stage, "--model", "test/model", "--effort", "high", "--rules", str(self.root / "rules.md"), *session]
+        process = subprocess.Popen(call, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
+        self.addCleanup(process.kill)
+        for stream in (process.stdin, process.stdout, process.stderr):
+            self.addCleanup(stream.close)
+        return process
+
+    def until_the_answer(self, process):
+        """What the session printed up to the line that says that it has answered."""
+        lines = []
+        for line in process.stdout:
+            lines.append(json.loads(line))
+            self.assertIn(line.count('"type":"result"'), (0, 1), "script/agent-task finds an answer by these letters")
+            if '"type":"result"' in line:
+                break
+        return lines
+
+    def record(self):
+        return [json.loads(line) for line in (self.root / "record").read_text().splitlines()]
+
+    def test_a_session_of_omp_reads_and_prints_what_one_of_claude_code_does(self):
+        used = {"type": "tool_execution_start", "toolCallId": "1", "toolName": "bash", "args": {"command": "ls crates"}}
+        result = {"type": "tool_execution_end", "toolCallId": "1", "toolName": "bash",
+                  "result": {"content": [{"type": "text", "text": "editor\nменю 🙂"}]}}
+        # Work in the background wakes the model again, so the run before it isn't the answer yet.
+        waiting = {"type": "agent_end", "messages": [], "awaitingAsyncWork": True}
+        process = self.start([
+            [{"type": "turn_start"}, said("I look", "toolUse"), used, result, waiting, said("Done: меню 🙂"), END],
+            [said("More is done"), END],
+        ])
+        process.stdin.write(message("Stage: write\n\nПривет 🙂"))
+        process.stdin.flush()
+        first = self.until_the_answer(process)
+        self.assertEqual([line["type"] for line in first], ["assistant", "assistant", "user", "assistant", "result"])
+        self.assertEqual(first[0]["message"]["content"], [{"type": "text", "text": "I look"}])
+        self.assertEqual(first[1]["message"]["content"], [{"type": "tool_use", "name": "bash", "input": {"command": "ls crates"}}])
+        self.assertEqual(first[2]["message"]["content"], [{"type": "tool_result", "content": "editor\nменю 🙂"}])
+        answer = first[-1]
+        self.assertEqual((answer["is_error"], answer["result"]), (False, "Done: меню 🙂"))
+        self.assertEqual(answer["usage"], {"input_tokens": 20, "output_tokens": 10, "cache_read_input_tokens": 200,
+                                           "cache_creation_input_tokens": 2})
+        # What comes after an answer goes on in the same session.
+        process.stdin.write(message("You aren't done"))
+        process.stdin.flush()
+        self.assertEqual(self.until_the_answer(process)[-1]["result"], "More is done")
+        process.stdin.close()
+        self.assertEqual(process.wait(timeout=20), 0, process.stderr.read())
+        commands = [entry["command"] for entry in self.record()[1:]]
+        # Steered, so that one which comes while the model still works reaches it at its next step.
+        self.assertEqual(commands, [
+            {"type": "prompt", "message": "Stage: write\n\nПривет 🙂", "streamingBehavior": "steer"},
+            {"type": "prompt", "message": "You aren't done", "streamingBehavior": "steer"},
+        ])
+
+    def test_what_omp_is_started_with(self):
+        cases = (
+            ("a writer", "write", ("--session-id", "a-session"), "read,edit,write,bash,grep,glob,wait,todo"),
+            ("a fix in the session of the writer", "fix", ("--resume", "a-session"), "read,edit,write,bash,grep,glob,wait,todo"),
+            # It writes its answer, and changes no code.
+            ("a reviewer", "review", ("--session-id", "another"), "read,write,bash,grep,glob,wait"),
+        )
+        for name, stage, session, tools in cases:
+            with self.subTest(name):
+                (self.root / "record").unlink(missing_ok=True)
+                process = self.start([[said("ok"), END]], stage=stage, session=session)
+                process.stdin.write(message("Stage"))
+                process.stdin.close()
+                self.assertEqual(process.wait(timeout=20), 0, process.stderr.read())
+                started = self.record()[0]
+                flags = started["flags"]
+
+                def value(flag):
+                    return flags[flags.index(flag) + 1]
+
+                self.assertEqual((value("--mode"), value("--model"), value("--thinking"), value("--tools")),
+                                 ("rpc", "opencode-go/test/model", "high", tools))
+                self.assertEqual(value(session[0]), session[1])
+                # Nobody answers a question here, and nothing of the project changes what the session is told.
+                for flag in ("--yolo", "--no-tools", "--no-context-files", "--no-skills", "--no-rules", "--no-title"):
+                    self.assertIn(flag, flags)
+                # A helper of the session is the same model, not a paid one of the same key.
+                self.assertEqual({value("--smol"), value("--slow"), value("--plan")}, {"opencode-go/test/model"})
+                self.assertIn("Правила 🙂 of the stage", started["rules"])
+                # The requests go to the adapter, with the token of this run and not with a key.
+                self.assertIn("baseUrl: http://127.0.0.1:4321/v1", started["models"])
+                self.assertIn("apiKey: AGENT_OMP_TOKEN", started["models"])
+                self.assertEqual(started["token"], "a-token.123")
+                for command in ("cargo build", "cargo test", "cargo nextest", "git push", "git log", "git blame"):
+                    self.assertRegex(started["settings"], rf'match: "{command}\*"\s+approval: deny')
+                self.assertIn("modelFallback: false", started["settings"])
+
+    def test_a_request_that_the_service_refuses_ends_the_session_as_an_error(self):
+        cases = (
+            ("the key is wrong", 401, "This API key has expired"),
+            ("the service fails", 503, "Upstream request failed"),
+        )
+        for name, status, text in cases:
+            with self.subTest(name):
+                process = self.start([[said("", "error", errorStatus=status, errorMessage=text), END]])
+                process.stdin.write(message("Stage"))
+                process.stdin.flush()
+                answer = self.until_the_answer(process)[-1]
+                self.assertEqual((answer["is_error"], answer["api_error_status"], answer["result"]), (True, status, text))
+                # script/agent-task asks again only after a session that failed, and the input is still open.
+                self.assertEqual(process.wait(timeout=20), 1, process.stderr.read())
+
+    def test_a_session_that_breaks_off_is_not_an_answer(self):
+        process = self.start([[said("I begin", "toolUse")]], FAKE_EXIT="7")
+        process.stdin.write(message("Stage"))
+        process.stdin.close()
+        printed = process.stdout.read()
+        self.assertNotIn('"type":"result"', printed)
+        self.assertEqual(process.wait(timeout=20), 7, process.stderr.read())
+
+    def test_omp_runs_apart_from_whatever_holds_the_key(self):
+        process = self.start([[said("ok"), END]])
+        process.stdin.write(message("Stage"))
+        process.stdin.close()
+        self.assertEqual(process.wait(timeout=20), 0, process.stderr.read())
+        called = (self.root / "bwrap").read_text()
+        self.assertIn("--unshare-pid", called)
+        self.assertIn("--proc /proc", called)
+        self.assertIn(f"--tmpfs {self.hide}", called)
+
+    @unittest.skipUnless(os.environ.get("CI") or shutil.which("bwrap"), "needs bubblewrap")
+    def test_omp_sees_neither_the_adapter_nor_the_processes_outside(self):
+        """omp gives its commands all that it has itself, and a command can read what the user of the job can."""
+        (self.tools / "bwrap").unlink()
+        process = self.start([[said("ok"), END]])
+        process.stdin.write(message("Stage"))
+        process.stdin.close()
+        self.assertEqual(process.wait(timeout=20), 0, process.stderr.read())
+        started = self.record()[0]
+        self.assertEqual(started["hidden"], [])
+        self.assertFalse(started["outside"], "the environment of a process outside is in /proc")
+        self.assertEqual((self.hide / "nginx.conf").read_text(), "the key", "it is only hidden")
+
+
+if __name__ == "__main__":
+    unittest.main()
