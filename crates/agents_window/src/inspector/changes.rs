@@ -198,7 +198,13 @@ impl Inspector {
                             open_in_editor::show_uncommitted_changes(directory.clone(), window, cx);
                         }),
                 )),
-            );
+            )
+            .child(super::commit_button::render_commit_button(
+                self.thread.clone(),
+                self.directory.clone(),
+                !self.changes.is_empty(),
+                cx,
+            ));
 
         let range_row = h_flex()
             .w_full()
