@@ -214,6 +214,32 @@ esac
                 self.assertEqual(log.read_text() if log.exists() else None, expected)
                 self.assertEqual("::warning::" in ran.stdout, expected is None, "the run says what is missing")
 
+    def test_a_refusal_of_the_service_is_said_as_that(self):
+        """A reached limit or a wrong key isn't a failure of the model: script/agent-judge stops on this note."""
+        step = next(step for step in self.round["jobs"]["work"]["steps"] if step.get("name") == WRITE)
+        fake = self.root / "pipeline/script/agent-task"
+        fake.parent.mkdir(parents=True)
+        left = self.root / "agent-task"
+        left.mkdir()
+        refused = "::error::The model's service refuses the requests: HTTP 429: ліміт 🙂 is reached"
+        cases = (
+            ("refused", "service-refused", "HTTP 429: ліміт 🙂 is reached\n", 1, [refused]),
+            ("failed", "service-failed", "", 1, [f"::error::{SERVICE}"]),
+            ("answered after all", "service-refused", "HTTP 429: earlier\n", 0, []),
+            ("the model's own failure", "history.md", "### Review: FAIL\n", 1, []),
+        )
+        for name, file, text, code, expected in cases:
+            with self.subTest(name):
+                for old in left.iterdir():
+                    old.unlink()
+                fake.write_text(f"printf '%s' '{text}' > \"$2/{file}\"\necho PASS > \"$2/verdict\"\necho working\nexit {code}\n")
+                ran = subprocess.run(
+                    [*SHELLS["bash"], "-c", step["run"]], capture_output=True, text=True, timeout=60,
+                    env=dict(os.environ, RUNNER_TEMP=str(self.root)))
+                self.assertEqual(ran.returncode, code, ran.stdout + ran.stderr)
+                self.assertEqual([line for line in ran.stdout.splitlines() if line.startswith("::")], expected)
+                self.assertIn("working", (left / "live.log").read_text())
+
     def job_outputs(self, workflow, name, context):
         return {key: resolve(value, context) for key, value in workflow["jobs"][name].get("outputs", {}).items()}
 
@@ -249,7 +275,7 @@ esac
         """agent-task-one.yml. `rounds` and `merge_jobs` say in order what GitHub shows for each run of one."""
         rounds, merge_jobs = list(rounds), list(merge_jobs)
         inputs = {"issue": "12", "label": "issue-12", "text": "# Keep the caret 🙂\n\nЖ", "task": task, "ref": ref,
-                  "merge": merge, "model": "m", "effort": "low", "review_effort": "low"}
+                  "merge": merge, "model": "m", "review_model": "r", "effort": "low", "review_effort": "low"}
         results, self.started, self.merged = {}, [], []
         for name, definition in self.one["jobs"].items():
             needs = definition.get("needs", [])
@@ -299,7 +325,7 @@ esac
                 self.run_task([FETCH_FAILS, Round()], merge=merge)
                 self.assertEqual(self.names(), ["Round 1", "Round 1b"])
                 first, again = (sent for _, sent in self.started)
-                for same in ("round", "issue", "text", "task", "ref", "label", "model", "effort", "review_effort", "merge"):
+                for same in ("round", "issue", "text", "task", "ref", "label", "model", "review_model", "effort", "review_effort", "merge"):
                     self.assertEqual(again[same], first[same], same)
                 self.assertEqual((again["ref"], again["go_on"], again["publish_only"]), ("main", False, False))
                 self.assertEqual(self.merged, ["Merge"])
