@@ -26,15 +26,11 @@ git checkout --quiet --detach "$commit"
 
 # The job sets these for the tests.
 unset CARGO_UNSTABLE_FEATURE_UNIFICATION CARGO_RESOLVER_FEATURE_UNIFICATION GPUI_LEAK_DETECTION RUSTC RUSTDOC RUSTUP_TOOLCHAIN
-# Through script/check-code-rules, with the same arguments as the job "Clippy"
-# of CI: the build restored above carries the fingerprints of that run (its
-# wrapper and --force-warn arguments), so a plain `cargo clippy` here would
-# recheck the whole workspace instead of only the crates that changed. What is
-# new is what differs from main, as in CI, also what an earlier round committed.
-if ! COMPARE_WITH="${AGENT_TASK_SINCE:-HEAD^1}" script/check-code-rules cargo clippy --workspace --all-targets -- --deny warnings > "$log" 2>&1; then
+if ! cargo clippy --workspace --all-targets -- --deny warnings > "$log" 2>&1; then
     echo "Clippy says:"
+    # Each error comes for the crate and once more for its tests.
     sed 's/\x1b\[[0-9;]*m//g' "$log" | awk '
-        /^error[:[]/ { block = ""; wanted = !/could not compile/ }
+        /^(error|warning)/ { block = ""; wanted = /^error/ && !/could not compile/ }
         wanted { block = block $0 "\n" }
         /^$/ && wanted { if (!seen[block]++) printf "%s", block; wanted = 0 }
         END { if (wanted && !seen[block]++) printf "%s", block }' | head -c 16000

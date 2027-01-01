@@ -27,12 +27,14 @@ pub(crate) fn is_directly_in_render_method(cx: &LateContext<'_>, hir_id: HirId) 
 fn is_render_trait_impl(cx: &LateContext<'_>, impl_item_hir_id: HirId) -> bool {
     let parent_owner = cx.tcx.hir_get_parent_item(impl_item_hir_id);
     let node = cx.tcx.hir_node(parent_owner.into());
-    if let Node::Item(item) = node
-        && let rustc_hir::ItemKind::Impl(impl_block) = &item.kind
-        && let Some(trait_ref) = &impl_block.of_trait
-        && let rustc_hir::def::Res::Def(_, trait_def_id) = trait_ref.trait_ref.path.res
-    {
-        return is_gpui_render_trait(cx, trait_def_id);
+    if let Node::Item(item) = node {
+        if let rustc_hir::ItemKind::Impl(impl_block) = &item.kind {
+            if let Some(trait_ref) = &impl_block.of_trait {
+                if let rustc_hir::def::Res::Def(_, trait_def_id) = trait_ref.trait_ref.path.res {
+                    return is_gpui_render_trait(cx, trait_def_id);
+                }
+            }
+        }
     }
     false
 }
@@ -84,11 +86,12 @@ pub(crate) fn is_unit_or_result_unit(cx: &LateContext<'_>, ty: Ty<'_>) -> bool {
     }
     if let Some(adt) = ty.ty_adt_def() {
         let path = cx.tcx.def_path_str(adt.did());
-        if (path == "core::result::Result" || path == "std::result::Result")
-            && let Some(substs) = ty.walk().nth(1)
-            && let Some(inner_ty) = substs.as_type()
-        {
-            return inner_ty.is_unit();
+        if path == "core::result::Result" || path == "std::result::Result" {
+            if let Some(substs) = ty.walk().nth(1) {
+                if let Some(inner_ty) = substs.as_type() {
+                    return inner_ty.is_unit();
+                }
+            }
         }
     }
     false

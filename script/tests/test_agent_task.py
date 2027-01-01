@@ -300,8 +300,6 @@ class AgentTaskTest(unittest.TestCase):
         if "CLIPPY_BUILD" in settings:
             (root / "clippy/target").mkdir(parents=True)
             settings["CLIPPY_BUILD"] = str(root / "clippy")
-            (repository / "script/check-code-rules").write_text(WITNESS + 'exec "$@"\n')
-            (repository / "script/check-code-rules").chmod(0o755)
 
         def git(*arguments):
             identity = ["-c", "user.name=test", "-c", "user.email=test@localhost"]

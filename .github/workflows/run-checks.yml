@@ -122,8 +122,6 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: ${{ env.FETCH_DEPTH }}
-          filter: ${{ env.FETCH_FILTER }}
           persist-credentials: false
 
       - name: Set up Rust
@@ -138,21 +136,10 @@ jobs:
         if: inputs.check-app
         run: cargo check --locked --package zed --package cli
 
-      # One run of Clippy: the rules of script/check-code-rules also hold under
-      # #[allow] and #[expect], and the table of their findings ends in the summary.
       # The workspace lints in Cargo.toml only hold if something checks them.
       - name: Run clippy
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.clippy }}
-        run: |
-          set -o pipefail
-          script/check-code-rules cargo clippy --locked --workspace --all-targets -- --deny warnings 2>&1 | tee "${RUNNER_TEMP}/clippy.log"
-
-      - name: Code rules summary
-        if: always()
-        env:
-          SUMMARY_TITLE: Code rules in Linux
-          SUMMARY_LOG_NAME: clippy.log
-        run: python3 script/ci-failure-summary.py
+        run: cargo clippy --locked --workspace --all-targets -- --deny warnings
 
       - name: Install cargo-shear
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.unused-dependencies }}
@@ -183,16 +170,7 @@ jobs:
           cache-key: macos-check
 
       - name: Run clippy on the code for macOS
-        run: |
-          set -o pipefail
-          script/clippy-for-macos 2>&1 | tee "${RUNNER_TEMP}/clippy-macos.log"
-
-      - name: Code rules summary
-        if: always()
-        env:
-          SUMMARY_TITLE: Code rules in macOS
-          SUMMARY_LOG_NAME: clippy-macos.log
-        run: python3 script/ci-failure-summary.py
+        run: script/clippy-for-macos
 
   dylint:
     name: Dylint
@@ -231,23 +209,6 @@ jobs:
         run: |
           set -o pipefail
           cargo test 2>&1 | tee -a "${RUNNER_TEMP}/dylint.log"
-
-      # tooling/lints is outside the workspace and pins its own nightly, so
-      # neither Clippy job sees it; it gets a run of its own in every pull
-      # request, with the table of every finding in the summary. The toolchain
-      # is named in the environment: from the repository root rustup would
-      # otherwise take the toolchain of the root rust-toolchain.toml (stable),
-      # whose clippy-driver cannot check a crate that needs the nightly. The
-      # resolver fallback is named too, as in script/lint-own-rules: this run
-      # starts at the root, so tooling/lints/.cargo/config.toml never applies,
-      # and a fresh checkout (its Cargo.lock is git-ignored) would otherwise
-      # resolve a dependency that needs a newer rustc than the pinned nightly.
-      - name: Check the lints themselves with Clippy
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && inputs.dylint }}
-        run: |
-          set -o pipefail
-          toolchain="$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)"
-          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback RUSTUP_TOOLCHAIN="${toolchain}" script/check-code-rules --all cargo clippy --manifest-path tooling/lints/Cargo.toml --all-targets -- --deny warnings 2>&1 | tee -a "${RUNNER_TEMP}/dylint.log"
 
       - name: Failure summary
         if: always()

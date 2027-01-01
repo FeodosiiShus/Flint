@@ -18,7 +18,7 @@ bun tooling/fast-lints/bin/check.js
 
 The last command is what the hooks run. In CI the job "Format and dependencies" runs all three, the last one with the commit to compare with.
 
-`bin/new-violations.js` is not for the hooks. `script/check-code-rules` and `script/lint-own-rules` send it the findings of Clippy and Dylint, and it fails if one of them is on a new or changed line, or in an item that changed, for a rule with scope `item`. The rules are in `src/code-rules.js`; `bin/rule-arguments.js <tool>` prints their `--force-warn` arguments. With `--all` as its argument it reports every finding in a table of rule, places and crates with the total, and fails unless the total is 0. `script/check-code-rules --all` covers every crate of the workspace, and a crate outside it, such as `tooling/lints`, gets a run of its own that way. A crash of the tool, unreadable output or a crate that could not be checked is an error, never a pass.
+`bin/new-violations.js` is not for the hooks. `script/check-code-rules` and `script/lint-own-rules` send it the findings of Clippy and Dylint, and it fails if one of them is on a new or changed line, or in an item that changed, for a rule with scope `item`. The rules are in `src/code-rules.js`; `bin/rule-arguments.js <tool>` prints their `--force-warn` arguments.
 
 ## Headless runs of the harnesses
 

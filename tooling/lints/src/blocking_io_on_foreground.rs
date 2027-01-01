@@ -117,11 +117,11 @@ const BLOCKING_METHODS: &[(&str, &str)] = &[
 fn is_blocking_call(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
     match &expr.kind {
         ExprKind::Call(callee, _) => {
-            if let ExprKind::Path(qpath) = &callee.kind
-                && let Res::Def(_, def_id) = cx.qpath_res(qpath, callee.hir_id)
-            {
-                let path = cx.tcx.def_path_str(def_id);
-                return BLOCKING_FN_PATHS.iter().any(|blocked| path == *blocked);
+            if let ExprKind::Path(qpath) = &callee.kind {
+                if let Res::Def(_, def_id) = cx.qpath_res(qpath, callee.hir_id) {
+                    let path = cx.tcx.def_path_str(def_id);
+                    return BLOCKING_FN_PATHS.iter().any(|blocked| path == *blocked);
+                }
             }
             false
         }
@@ -132,33 +132,30 @@ fn is_blocking_call(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
                     return true;
                 }
             }
-            is_blocking_method(cx, segment.ident.name.as_str(), receiver)
+            let method_name = segment.ident.name.as_str();
+            if !BLOCKING_METHODS
+                .iter()
+                .any(|(_, name)| *name == method_name)
+            {
+                return false;
+            }
+            let receiver_ty = cx.typeck_results().expr_ty(receiver).peel_refs();
+            if let Some(adt) = receiver_ty.ty_adt_def() {
+                // Matching on the type name alone would also catch other crates'
+                // types with the same names, such as `parking_lot::Mutex` (whose
+                // ADT is `lock_api::Mutex`), which guard in-memory state and do no IO.
+                if cx.tcx.crate_name(adt.did().krate).as_str() != "std" {
+                    return false;
+                }
+                let type_name = cx.tcx.item_name(adt.did());
+                return BLOCKING_METHODS
+                    .iter()
+                    .any(|(ty, name)| *name == method_name && type_name.as_str() == *ty);
+            }
+            false
         }
         _ => false,
     }
-}
-
-fn is_blocking_method(cx: &LateContext<'_>, method_name: &str, receiver: &Expr<'_>) -> bool {
-    if !BLOCKING_METHODS
-        .iter()
-        .any(|(_, name)| *name == method_name)
-    {
-        return false;
-    }
-    let receiver_ty = cx.typeck_results().expr_ty(receiver).peel_refs();
-    let Some(adt) = receiver_ty.ty_adt_def() else {
-        return false;
-    };
-    // Matching on the type name alone would also catch other crates'
-    // types with the same names, such as `parking_lot::Mutex` (whose
-    // ADT is `lock_api::Mutex`), which guard in-memory state and do no IO.
-    if cx.tcx.crate_name(adt.did().krate).as_str() != "std" {
-        return false;
-    }
-    let type_name = cx.tcx.item_name(adt.did());
-    BLOCKING_METHODS
-        .iter()
-        .any(|(ty, name)| *name == method_name && type_name.as_str() == *ty)
 }
 
 /// Returns `true` if `ty` (after peeling references) is a synchronous GPUI

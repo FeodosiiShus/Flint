@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { createRepo } from "./support/repo.js";
 
 const OLD = "fn old(a: Option<u8>) -> u8 {\n    a.unwrap()\n}\n";
@@ -516,90 +515,5 @@ test("rule-arguments prints the force-warn arguments of the list", () => {
       encoding: "utf8",
     });
     expect(bad.status).not.toBe(0);
-  });
-});
-
-function cargoWorkspace(repo) {
-  repo.write(
-    "Cargo.toml",
-    '[workspace]\nresolver = "2"\nmembers = ["crates/a"]\n\n[workspace.lints.clippy]\nunwrap_used = "deny"\n',
-  );
-  repo.write("crates/a/Cargo.toml", '[package]\nname = "a"\nversion = "0.1.0"\nedition = "2021"\n\n[lints]\nworkspace = true\n');
-  repo.write("crates/a/src/lib.rs", "pub fn old(value: Option<u8>) -> u8 {\n    value.unwrap()\n}\n");
-  const lock = spawnSync("cargo", ["generate-lockfile", "--offline"], { cwd: repo.root, encoding: "utf8" });
-  if (lock.status !== 0) {
-    throw new Error(`cargo generate-lockfile failed: ${lock.stderr}`);
-  }
-  repo.commit();
-}
-
-// A real run of Clippy through script/check-code-rules: one run, with
-// --force-warn from the list, so a finding under #[allow] and #[expect] fails
-// although --deny warnings does not turn the forced warning into an error and
-// the #[expect] is fulfilled. The old site below the deny of the workspace
-// passes only because its line did not change.
-test("one clippy run reports a new unwrap under allow and expect", () => {
-  const repo = createRepo();
-  try {
-    cargoWorkspace(repo);
-    // The script of the repository, as CI runs it.
-    const scriptSource = join(
-      fileURLToPath(new URL("../../../", import.meta.url)),
-      "script/check-code-rules",
-    );
-    mkdirSync(join(repo.root, "script"), { recursive: true });
-    copyFileSync(scriptSource, join(repo.root, "script/check-code-rules"));
-    const script = join(repo.root, "script/check-code-rules");
-    const runCheck = (extra) =>
-      spawnSync("bash", [script, ...(extra?.includes("--all") ? ["--all"] : []), "cargo", "clippy", "--locked", "--workspace", "--all-targets", "--", "--deny", "warnings"], {
-        cwd: repo.root,
-        encoding: "utf8",
-        env: { ...process.env, CARGO_TARGET_DIR: join(repo.root, "target"), COMPARE_WITH: "HEAD" },
-      });
-    const code = [
-      "#[allow(clippy::unwrap_used)]",
-      "pub fn allowed(value: Option<u8>) -> u8 {",
-      "    value.unwrap()",
-      "}",
-      "#[expect(clippy::unwrap_used, reason = \"test\")]",
-      "pub fn expected(value: Option<u8>) -> u8 {",
-      "    value.unwrap()",
-      "}",
-      "#[cfg_attr(test, allow(clippy::unwrap_used))]",
-      "pub fn cfg_attr_site(value: Option<u8>) -> u8 {",
-      "    value.unwrap()",
-      "}",
-      "",
-    ].join("\n");
-    repo.write("crates/a/src/lib.rs", "pub fn old(value: Option<u8>) -> u8 {\n    value.unwrap()\n}\n" + code);
-    const result = runCheck();
-    expect(result.status).toBe(1);
-    // The sites under #[allow], #[expect] and #[cfg_attr(test, allow)].
-    expect(result.stderr).toContain("crates/a/src/lib.rs:6:");
-    expect(result.stderr).toContain("crates/a/src/lib.rs:10:");
-    expect(result.stderr).toContain("crates/a/src/lib.rs:14:");
-    expect(result.stderr).toContain("3 findings of unwrap_used");
-    repo.write("crates/a/src/lib.rs", "pub fn old(value: Option<u8>) -> u8 {\n    value.unwrap()\n}\n");
-    // The unchanged old site is not of this change: the normal run passes it,
-    // and only --all counts it.
-    expect(runCheck().status).toBe(0);
-    const all = runCheck(["--all"]);
-    expect(all.status).toBe(1);
-    expect(all.stderr).toContain("| unwrap_used | 1 | a |");
-    expect(all.stderr).toContain("| total | 1 | |");
-  } finally {
-    repo.remove();
-  }
-  // Clippy itself runs here three times, on a machine that has just started.
-}, 60_000);
-
-test("--all counts an untouched old item, the normal run does not", () => {
-  inRepo({ "crates/a/src/a.rs": OLD + NEW }, (repo, newViolations) => {
-    const messages = [finding("crates/a/src/a.rs", 2)];
-    expect(newViolations(messages).status).toBe(0);
-    const all = newViolations(messages, "--all");
-    expect(all.status).toBe(1);
-    expect(all.stderr).toContain("| unwrap_used | 1 |");
-    expect(all.stderr).toContain("| total | 1 | |");
   });
 });

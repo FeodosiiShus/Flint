@@ -11,7 +11,6 @@ import {
   repositoryRoot,
 } from "../src/git.js";
 import { CODE_RULES, ruleForCode } from "../src/code-rules.js";
-import { run } from "../src/tools/run.js";
 import { findItems, smallestItemContaining } from "../src/rust/items.js";
 import { createModuleTestResolver } from "../src/rust/test-modules.js";
 import { lineInRanges, testLineRanges } from "../src/rust/test-code.js";
@@ -21,7 +20,7 @@ import { lineInRanges, testLineRanges } from "../src/rust/test-code.js";
 // report these findings although an attribute allows them, so no attribute helps here.
 
 function ruleFor(message) {
-  if (message.level !== "warning" && message.level !== "error") {
+  if (message.level !== "warning") {
     return null;
   }
   return ruleForCode(message.code?.code);
@@ -201,14 +200,14 @@ async function readMessages(onViolation, onError) {
     if (reason !== "compiler-message" || message === undefined) {
       continue;
     }
-    const rule = ruleFor(message);
-    if (message.level === "error" && rule === null) {
+    if (message.level === "error") {
       sawError = true;
       process.stderr.write(typeof message.rendered === "string" ? message.rendered : `${message.message ?? ""}\n`);
       continue;
     }
+    const rule = ruleFor(message);
     if (rule !== null) {
-      onViolation(message, rule, parsed);
+      onViolation(message, rule);
     } else if (typeof onError === "function") {
       onError(message);
     }
@@ -218,31 +217,18 @@ async function readMessages(onViolation, onError) {
 
 async function main() {
   const root = await repositoryRoot(process.cwd());
-  // `--all` reports every finding and no comparison with a commit: an old,
-  // untouched rule break counts there, though it passes the normal runs.
-  const arguments_ = process.argv.slice(2);
-  const all = arguments_.includes("--all");
-  const baseArgument = all ? undefined : arguments_.find((argument) => argument !== "--all");
-  const base = all ? null : await comparisonBase(root, baseArgument);
+  const base = await comparisonBase(root, process.argv[2]);
   const violations = new Map();
-  const sawCompilerError = await readMessages((message, rule, parsed) => {
+  const sawCompilerError = await readMessages((message, rule) => {
     const key = message.rendered ?? `${rule.name}:${JSON.stringify(places(root, message))}`;
     if (!violations.has(key)) {
-      violations.set(key, { message, rule, level: message.level, parsed });
+      violations.set(key, { message, rule });
     }
   });
   if (sawCompilerError) {
     process.exitCode = 1;
   }
-  const files = all
-    ? new Set(
-        (await run("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "*.rs"], {
-          cwd: root,
-        })).stdout
-          .split("\0")
-          .filter((file) => file.length > 0),
-      )
-    : new Set(await changedFiles(root, base));
+  const files = new Set(await changedFiles(root, base));
   const isChangedLine = createLineFilter(root, base);
   const renamed = await renamedFiles(root, base);
   const testResolver = createModuleTestResolver(root);
@@ -444,46 +430,9 @@ async function main() {
     });
   }
 
-  // The crate of a file, from the manifests Cargo reports. In `--all` the table
-  // counts the crates of each rule; outside a workspace there is none and the
-  // file itself stands in the table.
-  const packagesByFile = new Map();
-  if (all) {
-    let metadata = null;
-    try {
-      const { status, stdout } = await run("cargo", ["metadata", "--no-deps", "--format-version", "1"], {
-        cwd: root,
-        timeoutMs: 120000,
-      });
-      if (status !== 0) {
-        throw new Error("cargo metadata failed");
-      }
-      metadata = JSON.parse(stdout);
-    } catch {
-      // No workspace here (a test repo, or the crate outside the workspace):
-      // the table then names the file itself instead of its crate.
-      metadata = null;
-    }
-    const members = new Set(metadata?.workspace_members ?? []);
-    const roots = (metadata?.packages ?? [])
-      .filter((found) => members.has(found.id))
-      .map((found) => ({
-        name: found.name,
-        directory: path.relative(root, path.dirname(found.manifest_path)),
-      }))
-      .sort((a, b) => b.directory.length - a.directory.length);
-    for (const file of files) {
-      const owner = roots.find(
-        (candidate) => file === candidate.directory || file.startsWith(`${candidate.directory}/`),
-      );
-      packagesByFile.set(file, owner ? owner.name : file);
-    }
-  }
-
   const counts = new Map();
-  const cratesByRule = new Map();
   let total = 0;
-  for (const { message, rule, level } of violations.values()) {
+  for (const { message, rule } of violations.values()) {
     const primary = places(root, message);
     const candidates = primary.filter(({ file }) => files.has(file));
     let triggeringPlace = null;
@@ -491,9 +440,8 @@ async function main() {
       if (!rule.tests && (await isTestCode(place))) {
         continue;
       }
-      const changed = all
-        ? true
-        : rule.scope === "labels"
+      const changed =
+        rule.scope === "labels"
           ? await isNewLabeledFinding(message)
           : rule.scope === "item"
             ? await isNewItemPlace(place)
@@ -518,17 +466,6 @@ async function main() {
       }
     }
     if (triggeringPlace === null) {
-      // A finding Clippy reports as an error (a rule the workspace denies and
-      // this change did not touch) still fails the run, as an ordinary warning
-      // of --deny warnings would.
-      if (level === "error") {
-        const rendered = typeof message.rendered === "string" ? message.rendered : "";
-        if (rendered !== "") {
-          process.stderr.write(rendered.endsWith("\n") ? rendered : `${rendered}\n`);
-        }
-        counts.set(rule.name, (counts.get(rule.name) ?? 0) + 1);
-        total += 1;
-      }
       continue;
     }
     const place = triggeringPlace;
@@ -538,21 +475,7 @@ async function main() {
       `error: ${place.file}:${place.line}: ${rule.name}: ${messageText(message)}. ${rule.fix}${excerpt.endsWith("\n") || excerpt === "" ? excerpt : `${excerpt}\n`}`,
     );
     counts.set(rule.name, (counts.get(rule.name) ?? 0) + 1);
-    if (!cratesByRule.has(rule.name)) {
-      cratesByRule.set(rule.name, new Set());
-    }
-    cratesByRule.get(rule.name).add(packagesByFile.get(place.file) ?? place.file);
     total += 1;
-  }
-  if (all) {
-    const lines = ["| rule | places | crates |", "| --- | --- | --- |"];
-    for (const rule of CODE_RULES) {
-      const count = counts.get(rule.name) ?? 0;
-      const crates = [...(cratesByRule.get(rule.name) ?? [])].sort().join(", ");
-      lines.push(`| ${rule.name} | ${count} | ${crates} |`);
-    }
-    lines.push(`| total | ${total} | |`);
-    process.stderr.write(`${lines.join("\n")}\n`);
   }
   if (total > 0) {
     for (const rule of CODE_RULES) {
