@@ -1,0 +1,63 @@
+name: Prototype, key outside the writer
+
+# Temporary, for issue 795. Only synthetic credentials, no secret.
+on:
+  push:
+    branches: [ci/agent-key-outside]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  writer:
+    name: Writer next to the adapter
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Claude Code
+        run: bash script/agent-install @ast-grep/cli@0.51.4
+      - name: Run
+        run: bash prototype/key-outside/run.sh
+
+  latency:
+    name: Latency, runner ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Claude Code
+        run: bash script/agent-install
+      - name: Measure
+        run: bash prototype/key-outside/measure.sh
+
+  handover:
+    name: Cost of another user for the build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-tests
+          test-environment: "true"
+          clippy-build: ${{ runner.temp }}/clippy
+      - name: Hand the workspace and the build over to another user
+        run: |
+          sudo useradd --create-home writer
+          du -sh . "$HOME/.cargo" "$HOME/.rustup" "${RUNNER_TEMP}/clippy" 2> /dev/null || true
+          time sudo chown -R writer "$PWD" "$HOME/.cargo" "$HOME/.rustup" "${RUNNER_TEMP}/clippy"
