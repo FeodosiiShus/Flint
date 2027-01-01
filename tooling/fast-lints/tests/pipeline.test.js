@@ -227,6 +227,74 @@ test("new file with a space in its name is checked", () => {
   }
 });
 
+function filterScript(repo) {
+  return join(repo.root, "tooling/fast-lints/bin/new-violations.js");
+}
+
+function compilerFinding(file, line, { code = "clippy::unwrap_used", level = "warning", message = "called `Option::unwrap()` on a `None` value" } = {}) {
+  const rendered = `${level}: ${message}\n  --> ${file}:${line}:5\n`;
+  return JSON.stringify({
+    reason: "compiler-message",
+    message: {
+      code: { code },
+      level,
+      message,
+      spans: [{ file_name: file, line_start: line, line_end: line, column_start: 5, is_primary: true, expansion: null }],
+      rendered,
+    },
+  });
+}
+
+function runFilter(repo, lines) {
+  const result = spawnSync("node", [filterScript(repo)], {
+    cwd: repo.root,
+    encoding: "utf8",
+    input: `${lines.join("\n")}\n`,
+  });
+  return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+}
+
+test("a compiler error fails, and a finding names its file, line, rule, compiler text and fix", () => {
+  const repo = createRepo();
+  try {
+    repo.write("crates/lib.rs", "fn old(a: Option<u8>) -> u8 {\n    a.unwrap()\n}\n");
+    repo.commit();
+    const error = runFilter(repo, [compilerFinding("crates/lib.rs", 1, { code: "E0308", level: "error", message: "mismatched types" })]);
+    expect(error.status).toBe(1);
+    repo.write("crates/lib.rs", "fn old(a: Option<u8>) -> u8 {\n    a.unwrap()\n}\n\nfn fresh(b: Option<u8>) -> u8 {\n    b.unwrap()\n}\n");
+    const finding = runFilter(repo, [compilerFinding("crates/lib.rs", 6)]);
+    expect(finding.status).toBe(1);
+    expect(finding.stderr).toContain("error: crates/lib.rs:6: unwrap_used: called `Option::unwrap()`");
+    expect(finding.stderr).toContain("Handle the missing case");
+    expect(finding.stderr).toContain("1 finding of unwrap_used");
+  } finally {
+    repo.remove();
+  }
+});
+
+test("a finding in test code is left out", () => {
+  const repo = createRepo();
+  try {
+    repo.write("crates/lib.rs", "fn f() {}\n");
+    repo.commit();
+    repo.write(
+      "crates/lib.rs",
+      "#[cfg(test)]\nmod tests {\n    fn t(a: Option<u8>) -> u8 {\n        a.unwrap()\n    }\n}\n",
+    );
+    expect(runFilter(repo, [compilerFinding("crates/lib.rs", 4)]).status).toBe(0);
+    repo.write(
+      "crates/lib.rs",
+      "#[cfg(test)]\nimpl Foo {\n    fn a(x: Option<u8>) -> u8 {\n        x.unwrap()\n    }\n    fn b(x: Option<u8>) -> u8 {\n        x.unwrap()\n    }\n}\n",
+    );
+    expect(runFilter(repo, [compilerFinding("crates/lib.rs", 4)]).status).toBe(0);
+    expect(runFilter(repo, [compilerFinding("crates/lib.rs", 7)]).status).toBe(0);
+    repo.write("crates/lib.rs", "fn t(a: Option<u8>) -> u8 {\n    a.unwrap()\n}\n");
+    expect(runFilter(repo, [compilerFinding("crates/lib.rs", 2)]).status).toBe(1);
+  } finally {
+    repo.remove();
+  }
+});
+
 test("the code that the tests of our lints compile may be wrong", () => {
   const repo = createRepo();
   try {

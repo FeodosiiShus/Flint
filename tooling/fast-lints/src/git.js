@@ -3,7 +3,7 @@ import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { run } from "./tools/run.js";
 
-const HUNK_HEADER = /^@@ -\S+ \+(\d+)(?:,(\d+))? @@/gm;
+const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm;
 
 async function gitOutput(root, args) {
   const { status, stdout } = await run("git", args, { cwd: root });
@@ -73,7 +73,7 @@ export async function changedFiles(root, base) {
 }
 
 /** The former name of each renamed file, by its new name. */
-async function renamedFiles(root, base) {
+export async function renamedFiles(root, base) {
   if (base === null) {
     return new Map();
   }
@@ -89,8 +89,7 @@ async function renamedFiles(root, base) {
   return renamed;
 }
 
-/** The lines that differ from `base`, or null if all of them do. */
-async function changedRanges(root, base, file, formerName) {
+export async function changedRangesFor(root, base, file, formerName) {
   if (base === null) {
     return null;
   }
@@ -104,9 +103,15 @@ async function changedRanges(root, base, file, formerName) {
     throw new Error(`failed to diff ${file}`);
   }
   return [...diff.matchAll(HUNK_HEADER)]
-    .map(([, start, count]) => ({ start: Number(start), count: Number(count ?? 1) }))
-    .filter((hunk) => hunk.count > 0)
-    .map((hunk) => ({ start: hunk.start, end: hunk.start + hunk.count - 1 }));
+    .map(([, oldStart, oldCountRaw, start, countRaw]) => ({
+      start: Number(start),
+      end: Number(start) + Number(countRaw ?? 1) - 1,
+      oldStart: Number(oldStart),
+      oldEnd: Number(oldStart) + Number(oldCountRaw ?? 1) - 1,
+      added: Number(countRaw ?? 1),
+      removed: Number(oldCountRaw ?? 1),
+    }))
+    .filter((hunk) => hunk.added > 0 || hunk.removed > 0);
 }
 
 /** The text of every line of Rust that was removed since `base`. */
@@ -128,9 +133,12 @@ export function createLineFilter(root, base) {
     if (!rangesByFile.has(file)) {
       renamed ??= renamedFiles(root, base);
       const formerName = (await renamed).get(file) ?? file;
-      rangesByFile.set(file, changedRanges(root, base, file, formerName));
+      rangesByFile.set(file, changedRangesFor(root, base, file, formerName));
     }
     const ranges = await rangesByFile.get(file);
-    return ranges === null || ranges.some((range) => line <= range.end && endLine >= range.start);
+    return (
+      ranges === null ||
+      ranges.some((range) => range.added > 0 && line <= range.end && endLine >= range.start)
+    );
   };
 }

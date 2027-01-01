@@ -1777,6 +1777,26 @@ pub fn json_lang() -> Arc<Language> {
     test_language("json", tree_sitter_json::LANGUAGE.into())
 }
 
+/// A JSON language with no grammar, for tests that only need the name and
+/// the `.json` suffix — the path-based registration above needs the
+/// `json` grammar shipped with the test fixture.
+#[doc(hidden)]
+#[cfg(feature = "test-support")]
+pub fn plain_json_lang() -> Arc<Language> {
+    Arc::new(Language::new(
+        LanguageConfig {
+            name: "JSON".into(),
+            matcher: (LanguageMatcher {
+                path_suffixes: vec!["json".to_string()],
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        },
+        None,
+    ))
+}
+
 #[doc(hidden)]
 #[cfg(any(test, feature = "test-support"))]
 pub fn markdown_lang() -> Arc<Language> {

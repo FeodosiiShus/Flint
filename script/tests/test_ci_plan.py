@@ -614,8 +614,8 @@ class LintTest(PlanTest):
     def test_a_changed_script_repeats_only_the_jobs_that_run_it(self):
         for path, jobs in (
             ("script/clippy-for-macos", {"clippy-macos"}),
-            ("script/find-new-panics", {"clippy-macos"}),
-            ("tooling/fast-lints/bin/new-panics.js", {"clippy-macos", "dylint", "format"}),
+            ("script/check-code-rules", {"clippy-macos"}),
+            ("tooling/fast-lints/bin/new-violations.js", {"clippy-macos", "dylint", "format"}),
             ("script/lint-own-rules", {"dylint"}),
             ("script/install-dylint", {"dylint", "lint-tests"}),
         ):

@@ -16,7 +16,7 @@ bun tooling/fast-lints/bin/check.js
 
 The last command is what the hooks run. In CI the job "Format and dependencies" runs all three, the last one with the commit to compare with.
 
-`bin/new-panics.js` is not for the hooks. `script/find-new-panics` and `script/lint-own-rules` send it the findings of Clippy and Dylint, and it fails if one of them is on a new or changed line.
+`bin/new-violations.js` is not for the hooks. `script/check-code-rules` and `script/lint-own-rules` send it the findings of Clippy and Dylint, and it fails if one of them is on a new or changed line, or in an item that changed, for a rule with scope `item`. The rules are in `src/code-rules.js`; `bin/rule-arguments.js <tool>` prints their `--force-warn` arguments.
 
 ## Headless runs of the harnesses
 

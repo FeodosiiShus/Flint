@@ -1,0 +1,86 @@
+/** The rules that CI reports on new or changed code. `name` is as the compiler prints it, without `clippy::`. */
+export const CODE_RULES = [
+  {
+    name: "unwrap_used",
+    tool: "clippy",
+    tests: false,
+    scope: "line",
+    fix: "Handle the missing case with `?`, `let ... else` or an `unwrap_or` instead of `unwrap`.",
+  },
+  {
+    name: "get_unwrap",
+    tool: "clippy",
+    tests: false,
+    scope: "line",
+    fix: "Handle the missing case with `?`, `let ... else` or an `unwrap_or` instead of `unwrap`.",
+  },
+  {
+    name: "string_slice",
+    tool: "clippy",
+    tests: false,
+    scope: "line",
+    fix: "Take the text with `get(..)`, `strip_prefix` or `split_once`, and handle the missing case.",
+  },
+  {
+    name: "indexing_slicing",
+    tool: "clippy",
+    tests: false,
+    scope: "line",
+    fix: "Take the element with `get(..)` or iterate, and handle the missing case.",
+  },
+  {
+    name: "panic",
+    tool: "clippy",
+    tests: false,
+    scope: "line",
+    fix: "Return an error instead of `panic!`.",
+  },
+  {
+    name: "todo",
+    tool: "clippy",
+    tests: false,
+    scope: "line",
+    fix: "Return an error instead of `todo!`, or finish the missing case.",
+  },
+  {
+    name: "unimplemented",
+    tool: "clippy",
+    tests: false,
+    scope: "line",
+    fix: "Return an error instead of `unimplemented!`, or finish the missing case.",
+  },
+  {
+    name: "unchecked_time_subtraction",
+    tool: "clippy",
+    tests: false,
+    scope: "line",
+    fix: "Use `checked_sub` or `saturating_duration_since` instead of subtracting a duration directly.",
+  },
+  {
+    name: "disguised_indexing",
+    tool: "dylint",
+    tests: false,
+    scope: "line",
+    fix: "Handle the missing element instead of unwrapping the lookup, index or slice.",
+  },
+];
+
+export function ruleForCode(code) {
+  if (typeof code !== "string") {
+    return null;
+  }
+  const name = code.replace(/^clippy::/, "");
+  return CODE_RULES.find((rule) => rule.name === name) ?? null;
+}
+
+/** The `--force-warn` arguments for every rule of one tool, one argument per entry. */
+export function forceWarnArguments(tool) {
+  const arguments_ = [];
+  for (const rule of CODE_RULES) {
+    if (rule.tool !== tool) {
+      continue;
+    }
+    arguments_.push(rule.tool === "clippy" ? `--force-warn=clippy::${rule.name}` : `--force-warn ${rule.name}`);
+  }
+  return arguments_;
+}
