@@ -106,6 +106,8 @@ impl OutputKind<'_> {
         match self {
             OutputKind::Markdown => println!("{output}"),
             OutputKind::Json(ident) => {
+                // `CARGO_MANIFEST_DIR` is this crate's directory, `tooling/perf`;
+                // two levels up is the workspace root, where `.perf-runs` lives.
                 let wspace_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?)
                     .join("..")
                     .join("..");
@@ -114,6 +116,9 @@ impl OutputKind<'_> {
                 if ident.to_string_lossy().is_empty() {
                     anyhow::bail!("FATAL: Empty filename specified!");
                 }
+                // Cargo names test binaries `<crate>-<hash>`; the crate name
+                // (everything before the last `-`) is the infix of the saved
+                // run file, e.g. `<ident>.<crate>.json`.
                 let test_bin_stripped = Path::new(t_bin)
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -218,8 +223,11 @@ fn parse_mdata(t_bin: &str, mdata_fn: &str) -> Result<TestMdata, FailKind> {
     })
 }
 
-/// Compares the perf results of two profiles as per the arguments passed in.
+/// Returns the path of the workspace's `.perf-runs` directory, where saved
+/// perf runs live.
 fn compare_runs_dir() -> anyhow::Result<PathBuf> {
+    // `CARGO_MANIFEST_DIR` is this crate's directory, `tooling/perf`; two
+    // levels up is the workspace root, where `.perf-runs` lives.
     let wspace_dir = std::env::var("CARGO_MANIFEST_DIR")?;
     Ok(PathBuf::from(wspace_dir)
         .join("..")
@@ -227,6 +235,7 @@ fn compare_runs_dir() -> anyhow::Result<PathBuf> {
         .join(consts::RUNS_DIR))
 }
 
+/// Compares the perf results of two profiles as per the arguments passed in.
 fn compare_profiles(args: &[String], runs_dir: &Path) -> anyhow::Result<()> {
     let mut save_to = None;
     let mut ident_idx = 0;
@@ -373,6 +382,9 @@ fn spawn_and_iterate(t_bin: &str, t_name: &str, count: NonZero<usize>) -> Option
     let mut cmd = Command::new(t_bin);
     cmd.args([t_name, "--exact"]);
     cmd.env(consts::ITER_ENV_VAR, format!("{count}"));
+    // Keep the child's stdin, stdout and stderr out of the way: we only
+    // measure its runtime, and any output would corrupt the profiler's own
+    // progress and result output.
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::null());
     cmd.stderr(Stdio::null());
@@ -382,6 +394,8 @@ fn spawn_and_iterate(t_bin: &str, t_name: &str, count: NonZero<usize>) -> Option
         child.status().await.ok()
     })?;
     let post = Instant::now();
+    // The child's output was sent to null above, so there is nothing to keep:
+    // all that matters here is whether it succeeded, and how long it took.
     out.success().then_some(post - pre)
 }
 
@@ -419,27 +433,44 @@ fn triage_test(
 }
 
 /// Try to find the hyperfine binary the user has installed.
-fn hyp_binary() -> Option<Command> {
+///
+/// The lookup runs at most once: the result is cached, so profiling many
+/// tests does not re-probe for the binary each time.
+fn hyp_binary() -> Option<PathBuf> {
     const HYP_PATH: &str = "hyperfine";
     fn runs(program: &str) -> bool {
         let mut cmd = Command::new(program);
         cmd.arg("--version");
         smol::block_on(cmd.output()).is_ok_and(|out| out.status.success())
     }
-    if runs(HYP_PATH) {
-        Some(Command::new(HYP_PATH))
-    } else if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
-        let hyp_home = home.join(".cargo/bin/hyperfine");
-        hyp_home.exists().then(|| Command::new(hyp_home))
-    } else {
-        None
-    }
+    static FOUND: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            if runs(HYP_PATH) {
+                Some(PathBuf::from(HYP_PATH))
+            } else if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+                let hyp_home = home.join(".cargo/bin/hyperfine");
+                hyp_home.exists().then_some(hyp_home)
+            } else {
+                None
+            }
+        })
+        .clone()
 }
 
 /// Profiles a given test with hyperfine, returning the mean and standard deviation
 /// for its runtime. If the test errors, returns `None` instead.
-fn hyp_profile(t_bin: &str, t_name: &str, iterations: NonZero<usize>) -> Option<Timings> {
-    let mut perf_cmd = hyp_binary()?;
+fn hyp_profile(
+    hyp_binary: &Path,
+    t_bin: &str,
+    t_name: &str,
+    iterations: NonZero<usize>,
+) -> Option<Timings> {
+    let mut perf_cmd = Command::new(hyp_binary);
+    // One warmup run, so caches are warm for the measured runs; export the
+    // results as markdown to stdout (`-`) so they can be parsed below without
+    // a temporary file. `--style none` keeps hyperfine's own progress display
+    // out of that output.
     perf_cmd.args([
         "--style",
         "none",
@@ -457,8 +488,14 @@ fn hyp_profile(t_bin: &str, t_name: &str, iterations: NonZero<usize>) -> Option<
         return None;
     }
     let cmd_output = String::from_utf8_lossy(&p_out.stdout);
+    // The results row is the fourth line of hyperfine's markdown table. Don't
+    // use `last()` for it: the export ends with a trailing newline, so the
+    // last line is blank rather than the row we want.
     let results_line = cmd_output.lines().nth(3)?;
     let mut res_iter = results_line.split_whitespace();
+    // Hyperfine reports in `--time-unit millisecond`, so the mean and
+    // standard deviation columns of its markdown table are in milliseconds;
+    // convert them to `Duration`s (seconds) below.
     let mean_ms: f64 = res_iter.nth(5)?.parse().ok()?;
     let stddev_ms: f64 = res_iter.nth(1)?.parse().ok()?;
     Some(Timings {
@@ -531,6 +568,19 @@ fn main() {
         }
     };
     let len = i.len();
+    // Look for hyperfine once, before the first test is profiled, so a
+    // missing binary stops the run here instead of failing every test.
+    let hyp_binary = if i.is_empty() {
+        None
+    } else {
+        match hyp_binary() {
+            Some(binary) => Some(binary),
+            None => {
+                eprintln!("Couldn't find the Hyperfine binary on the system");
+                std::process::exit(1);
+            }
+        }
+    };
     for (idx, (t_name, t_mdata)) in i.iter().enumerate() {
         if !QUIET.load(Ordering::Relaxed) {
             eprint!("\rProfiling test {}/{}", idx + 1, len);
@@ -571,7 +621,16 @@ fn main() {
         };
 
         // Now profile!
-        if let Some(timings) = hyp_profile(t_bin, t_name, final_iter_count) {
+        let Some(hyp_binary) = hyp_binary.as_deref() else {
+            fail!(
+                output,
+                t_name_pretty,
+                t_mdata,
+                final_iter_count,
+                FailKind::Profile
+            );
+        };
+        if let Some(timings) = hyp_profile(hyp_binary, t_bin, t_name, final_iter_count) {
             output.success(t_name_pretty, t_mdata, final_iter_count, timings);
         } else {
             fail!(
