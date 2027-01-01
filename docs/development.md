@@ -88,6 +88,7 @@ exec bash script/check-static
 | Lines of a file                                             | 1000, or 1500 for a file of tests | [loq](https://github.com/jakekaplan/loq), [`loq.toml`](../loq.toml) |
 | Lines of code in a function                                 | 150                              | Clippy, `too_many_lines`                |
 | Blocks inside each other                                    | 10                               | Clippy, `excessive_nesting`             |
+| Cyclomatic complexity of a function                         | 8                                | [lizard](https://github.com/terryyin/lizard) 1.26.2, the hook |
 | Code outside tests that can panic                           | None in new code, see below      | Clippy and Dylint                       |
 | `let _ =` on a result or another value that has to be used  | None                             | Clippy, `let_underscore_must_use`       |
 | Modules named `mod.rs`                                      | None                             | Clippy, `mod_module_files`              |
@@ -128,9 +129,12 @@ Claude Code, Codex and omp run fast Rust checks before finishing a coding task a
 | [rustfmt](https://github.com/rust-lang/rustfmt)          | `rustup component add rustfmt`               |
 | [ast-grep](https://ast-grep.github.io/guide/quick-start) | `brew install ast-grep`                      |
 | [loq](https://github.com/jakekaplan/loq)                 | `cargo install --locked loq --version 0.2.0` |
+| [lizard](https://github.com/terryyin/lizard)             | `pipx install lizard==1.26.2`                |
 | [Bun](https://bun.sh/docs/installation)                  | `brew install oven-sh/bun/bun`               |
 
-The hook checks formatting, the limits for files, functions and nested blocks, `mod.rs` files, the `dbg` and `todo` macros, code that can panic, new attributes that switch off a rule, and calls that [`clippy.toml`](../clippy.toml) disallows when they are written with their full path. Except for the formatting and the macros, only what touches lines that the branch changed is reported, so older code doesn't block you. The hook reads the source only, so it can't see types or what macros expand to, and Clippy still runs the same rules for pull requests. The job "Format and dependencies" runs the checks of the hook again, so nothing is gained by working without it.
+The hook checks formatting, the limits for files, functions and nested blocks, the cyclomatic complexity of a function, `mod.rs` files, the `dbg` and `todo` macros, code that can panic, new attributes that switch off a rule, and calls that [`clippy.toml`](../clippy.toml) disallows when they are written with their full path. Except for the formatting and the macros, only what touches lines that the branch changed is reported, so older code doesn't block you. The hook reads the source only, so it can't see types or what macros expand to, and Clippy still runs the same rules for pull requests. The job "Format and dependencies" runs the checks of the hook again, so nothing is gained by working without it.
+
+A function's cyclomatic complexity counts its decisions: each `if`, loop, `match` arm, `&&`, `||` and `?` adds one, and the function itself is one. A closure's decisions count towards the function that contains it. When a function is over 8, split it.
 
 Claude Code and local Codex sessions check both the main agent and coding subagents. Claude Code also checks before a subagent hands back its report. Codex asks whether you trust the project hooks: open `/hooks` and allow them again after their definition changes. Local command hooks do not cover Codex Cloud.
 

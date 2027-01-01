@@ -159,11 +159,13 @@ jobs:
           bash "${RUNNER_TEMP}/pipeline/script/agent-install" bun@1.5.0 @ast-grep/cli@0.51.4 &
           npm install --prefix "${RUNNER_TEMP}/live" @actions/artifact@6.3.1 &
           pipx install loq==0.2.0
+          pipx install lizard==1.26.2
           wait -n
           wait -n
           bun --version
           ast-grep --version
           loq --version
+          lizard --version
 
       - name: Write down the task
         env:
