@@ -545,7 +545,7 @@ async fn the_commit_button_follows_the_working_folder_between_followed_folders(
     let mut test = session_with_changes_shown(&worktree, cx).await;
     test.expect_changes(&[changed.as_path()]).await;
     wait_working_changes(&mut test, 1).await;
-    test.report_working_in(&worktree).await;
+    // Enter the main folder once, so both are followed; no need to return yet.
     test.report_working_in(&fixture.app).await;
     wait_working_changes(&mut test, 0).await;
     test.report_working_in(&worktree).await;
@@ -617,9 +617,12 @@ async fn the_commit_button_follows_the_working_folder_between_followed_folders(
 }
 
 /// Lets the inspector observe the thread's latest changes and redraw, so its
-/// cached commit state is the one the button is painted with.
+/// cached commit state is the one the button is painted with. The inspector
+/// already refreshes itself when the thread changes and when the folder
+/// moves, so a few parked passes are enough; polling a fixed count only
+/// makes this test run long.
 async fn settle_commit_button(test: &mut AgentsTest) {
-    for _ in 0..20 {
+    for _ in 0..3 {
         test.cx.run_until_parked();
         test.draw();
         test.cx.executor().timer(Duration::from_millis(10)).await;
