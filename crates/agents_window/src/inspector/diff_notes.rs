@@ -1,22 +1,18 @@
 use std::{path::PathBuf, sync::Arc};
 
+use super::diff_note_blocks::{note_input_block, saved_note_block};
 use collections::HashSet;
 use editor::{
     Editor,
     display_map::{BlockPlacement, BlockProperties, BlockStyle, CustomBlockId, RenderBlock},
 };
-use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
-    MouseButton, ParentElement as _, WeakEntity, Window, div,
-};
+use gpui::{App, Context, Entity, FocusHandle, Focusable as _, WeakEntity, Window};
 use language::{Bias, Point, ToOffset as _};
-use menu::{Cancel, Confirm};
 use multi_buffer::{Anchor, MultiBufferSnapshot, ToPoint as _};
 use ui::prelude::*;
-use util::ResultExt as _;
 
 use super::changes_view::{ChangesView, content_buffer_id};
-use crate::{text_style::AgentText, thread_view::relative_path, typing::field_for_editor};
+use crate::thread_view::relative_path;
 
 pub(super) struct DiffNote {
     pub(super) formatted: String,
@@ -43,6 +39,9 @@ pub(super) struct DiffNote {
     /// Whether the note is listed as outdated: its file left the diff, or
     /// the line it was written for is not in the diff any more.
     pub(super) outdated: bool,
+    /// Focus handle of this note's Delete button in the outdated list, so
+    /// the keyboard can be told where to go when the diff editor is absent.
+    pub(super) outdated_delete_handle: Option<FocusHandle>,
 }
 
 #[derive(Default)]
@@ -82,6 +81,7 @@ impl DiffNotes {
         note.edit_handle = None;
         note.delete_handle = None;
         note.outdated = false;
+        note.outdated_delete_handle = None;
         if note.text.is_empty() {
             let removed = self.notes.remove(index);
             if let Some(block_id) = removed.block_id {
@@ -139,6 +139,7 @@ impl DiffNotes {
             note.before_edit = None;
             note.edit_handle = None;
             note.delete_handle = None;
+            note.outdated_delete_handle = None;
             if note.text.is_empty() {
                 let removed = self.notes.remove(index);
                 if let Some(block_id) = removed.block_id {
@@ -256,6 +257,7 @@ impl DiffNotes {
         note.block_id = Some(block_id);
         note.edit_handle = None;
         note.delete_handle = None;
+        note.outdated_delete_handle = None;
         self.editing = Some(index);
         window.focus(&input.focus_handle(cx), cx);
         true
@@ -299,12 +301,26 @@ impl DiffNotes {
         // line first, then the new field opens. A line that already has a
         // saved note opens that note instead of a second one.
         self.finish_editing_in_place(&view, &root, cx);
-        if let Some(index) = self.notes.iter().position(|note| {
+        let host_snapshot = editor_entity.read(cx).buffer().read(cx).snapshot(cx);
+        let current_row = host_snapshot
+            .point_to_buffer_point(anchor.to_point(&host_snapshot))
+            .map(|(_, buffer_point)| buffer_point.row);
+        let index = self.notes.iter().position(|note| {
             &note.path == &path
                 && &note.host == editor_entity
                 && !note.outdated
-                && (note.buffer_row == buffer_row || note.anchor == anchor)
-        }) {
+                && note.line_text == line_text
+                && match current_row {
+                    Some(row) => {
+                        note.anchor.is_valid(&host_snapshot)
+                            && host_snapshot
+                                .point_to_buffer_point(note.anchor.to_point(&host_snapshot))
+                                .is_some_and(|(_, buffer_point)| buffer_point.row == row)
+                    }
+                    None => note.buffer_row == buffer_row,
+                }
+        });
+        if let Some(index) = index {
             return self.begin_editing(index, &view, &root, window, cx);
         }
         let input = cx.new(|cx| {
@@ -346,6 +362,7 @@ impl DiffNotes {
             edit_handle: None,
             delete_handle: None,
             outdated: false,
+            outdated_delete_handle: None,
         });
         self.editing = Some(self.notes.len() - 1);
         window.focus(&input.focus_handle(cx), cx);
@@ -354,30 +371,51 @@ impl DiffNotes {
 
     /// Removes the shown blocks of notes whose path matches `keep_absent`
     /// from their hosts and forgets their ids, so a note whose file left
-    /// the diff is not drawn any more.
+    /// the diff is not drawn any more. Returns the field editor that was
+    /// being torn down, if any, so the caller can move the keyboard off it.
     pub(super) fn remove_blocks_for(
         &mut self,
         keep_absent: &impl Fn(&PathBuf) -> bool,
         cx: &mut App,
-    ) {
+    ) -> Option<Entity<Editor>> {
         // An editing note whose file leaves or whose buffer is replaced
-        // must not strand its field: restore the saved text when re-editing,
-        // drop a new draft, and mark it outdated.
+        // must not strand its field or lose what was typed: park the field's
+        // text on the note as outdated, with `editor` cleared. When the
+        // line comes back the note is shown with that text again.
+        let mut torn_down_field: Option<Entity<Editor>> = None;
         if let Some(editing) = self.editing
             && let Some(note) = self.notes.get(editing)
             && keep_absent(&note.path)
         {
             self.editing = None;
+            torn_down_field = note.editor.clone();
+            let parked = note
+                .editor
+                .as_ref()
+                .map(|editor| editor.read(cx).text(cx).trim().to_string())
+                .unwrap_or_default();
+            let Some(note) = self.notes.get_mut(editing) else {
+                return torn_down_field;
+            };
+            // A re-edit keeps what was typed now; a re-edit emptied on
+            // purpose keeps the text from before. A new draft keeps what
+            // was typed, and is dropped below when nothing was typed, so
+            // it is never counted, listed or sent as an empty note.
             if note.before_edit.is_some() {
-                let Some(note) = self.notes.get_mut(editing) else {
-                    return;
+                let before = note.before_edit.take();
+                note.text = if parked.is_empty() {
+                    before.unwrap_or_default()
+                } else {
+                    parked
                 };
-                note.text = note.before_edit.take().unwrap_or_default();
-                note.editor = None;
-                note.edit_handle = None;
-                note.delete_handle = None;
-                note.outdated = true;
             } else {
+                note.text = parked;
+            }
+            note.editor = None;
+            note.edit_handle = None;
+            note.delete_handle = None;
+            note.outdated = true;
+            if note.text.is_empty() && note.before_edit.is_none() {
                 let removed = self.notes.remove(editing);
                 if let Some(block_id) = removed.block_id {
                     removed.host.update(cx, |editor, cx| {
@@ -411,6 +449,7 @@ impl DiffNotes {
                 editor.remove_blocks(ids, None, cx);
             });
         }
+        torn_down_field
     }
 
     /// Removes every block from the editor that hosts it and takes the
@@ -518,6 +557,7 @@ impl DiffNotes {
             // comes off so the note only shows in the outdated list.
             let mut outdated_now = false;
             let mut reanchor: Option<Anchor> = None;
+            let mut current_row: Option<u32> = None;
             {
                 let Some(note) = self.notes.get(index) else {
                     continue;
@@ -541,6 +581,7 @@ impl DiffNotes {
                             if let Some(anchor) = snapshot.anchor_in_excerpt(text_anchor) {
                                 reanchor = Some(anchor);
                                 outdated_now = false;
+                                current_row = Some(note.buffer_row);
                             }
                         }
                     }
@@ -562,6 +603,8 @@ impl DiffNotes {
                             .collect();
                         if line != note.line_text {
                             outdated_now = true;
+                        } else {
+                            current_row = Some(row);
                         }
                     }
                 }
@@ -592,6 +635,12 @@ impl DiffNotes {
             }
             if let Some(anchor) = reanchor {
                 note.anchor = anchor;
+                note.buffer_row = current_row.unwrap_or(note.buffer_row);
+            } else if let Some(row) = current_row {
+                // Lines inserted or removed above move the anchor; the
+                // stored row follows it, so `begin` and a later buffer
+                // swap still tell where the noted line is now.
+                note.buffer_row = row;
             }
             if note.block_id.is_some() {
                 continue;
@@ -637,10 +686,49 @@ impl DiffNotes {
 }
 
 impl ChangesView {
+    /// Whether the diff editor is rendered right now: the inspector shows
+    /// it only when the changes list is non-empty and its files are loaded.
+    pub(super) fn diff_editor_rendered(&self, _cx: &App) -> bool {
+        !self.files.is_empty()
+    }
+
     pub(super) fn focus_diff_editor(&self, window: &mut Window, cx: &mut App) {
         let splittable = self.editor().read(cx);
         let handle = splittable.focus_handle(cx);
         window.focus(&handle, cx);
+    }
+
+    /// Gives the keyboard back after a note's field or a note itself went
+    /// away: to the diff editor when it is rendered, else to the next
+    /// remaining outdated Delete button, else nowhere in particular. The
+    /// target is only known once the removed element is gone from the
+    /// paint, so the focus move is deferred to the next frame.
+    pub(super) fn park_focus_after_delete(
+        &self,
+        view: WeakEntity<ChangesView>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.defer(cx, move |window, cx| {
+            let Some(view_entity) = view.upgrade() else {
+                return;
+            };
+            view_entity.update(cx, |view, cx| {
+                if view.diff_editor_rendered(cx) {
+                    view.focus_diff_editor(window, cx);
+                    return;
+                }
+                let next = view
+                    .diff_notes
+                    .notes
+                    .iter()
+                    .find(|note| note.outdated && note.editor.is_none() && !note.text.is_empty())
+                    .and_then(|note| note.outdated_delete_handle.clone());
+                if let Some(handle) = next {
+                    window.focus(&handle, cx);
+                }
+            });
+        });
     }
 
     fn buffer_id_for_path(&self, path: &PathBuf, cx: &App) -> Option<language::BufferId> {
@@ -688,6 +776,21 @@ impl ChangesView {
         let root = self.directory.clone();
         self.diff_notes
             .sync_blocks(&snapshot_for, &buffer_for, &present, &view, &root, cx);
+    }
+
+    /// Gives the note at `index` the focus handle its outdated Delete
+    /// button is rendered with, creating one on first sight.
+    pub(super) fn outdated_delete_handle(&mut self, index: usize, cx: &mut App) -> FocusHandle {
+        if let Some(note) = self.diff_notes.notes.get_mut(index)
+            && note.outdated_delete_handle.is_none()
+        {
+            note.outdated_delete_handle = Some(cx.focus_handle());
+        }
+        self.diff_notes
+            .notes
+            .get(index)
+            .and_then(|note| note.outdated_delete_handle.clone())
+            .unwrap_or_else(|| cx.focus_handle())
     }
 
     /// The notes whose line or file is gone from the diff, in the order they
@@ -744,7 +847,7 @@ impl ChangesView {
         cx: &mut Context<Self>,
     ) {
         if self.diff_notes.delete_note(index, cx) {
-            self.focus_diff_editor(window, cx);
+            self.park_focus_after_delete(cx.weak_entity(), window, cx);
             cx.notify();
         }
     }
@@ -811,181 +914,4 @@ impl ChangesView {
         };
         self.diff_notes.take_all_sorted(&snapshot_for, cx)
     }
-}
-
-/// The saved note shown below its line: the text, and Edit and Delete that
-/// appear when the mouse is over the note or the keyboard is on one of them.
-/// A double-click edits it too.
-fn saved_note_block(
-    bcx: &mut editor::display_map::BlockContext,
-    text: &str,
-    view: &WeakEntity<ChangesView>,
-    edit_handle: &FocusHandle,
-    delete_handle: &FocusHandle,
-) -> AnyElement {
-    let block_index = match bcx.block_id {
-        editor::display_map::BlockId::Custom(block_id) => {
-            let view_for_index = view.clone();
-            view_for_index
-                .read_with(bcx.app, |changes, _| {
-                    changes
-                        .diff_notes
-                        .notes
-                        .iter()
-                        .position(|note| note.block_id == Some(block_id))
-                })
-                .ok()
-                .flatten()
-        }
-        _ => None,
-    };
-    let Some(index) = block_index else {
-        return div()
-            .id(bcx.block_id)
-            .debug_selector(|| "inspector-diff-note".into())
-            .flex_none()
-            .w_full()
-            .min_w_0()
-            .pl(bcx.anchor_x)
-            .child(Label::new(text.to_string()).size(LabelSize::Default))
-            .into_any_element();
-    };
-    let group = SharedString::from(format!("diff-note-{index}"));
-    let keyboard_visible =
-        edit_handle.is_focused(bcx.window) || delete_handle.is_focused(bcx.window);
-    let edit_view = view.clone();
-    let delete_view = view.clone();
-    let double_view = view.clone();
-    let double_index = index;
-    let edit_button = Button::new(("inspector-diff-note-edit", index), "Edit")
-        .track_focus(edit_handle)
-        .tab_index(-1isize)
-        .style(ButtonStyle::Ghost)
-        .size(ButtonSize::Compact)
-        .on_click(move |_, window, cx| {
-            edit_view
-                .update(cx, |view, cx| view.edit_diff_note(index, window, cx))
-                .log_err();
-        });
-    let delete_button = Button::new(("inspector-diff-note-delete", index), "Delete")
-        .track_focus(delete_handle)
-        .tab_index(-1isize)
-        .style(ButtonStyle::Ghost)
-        .size(ButtonSize::Compact)
-        .on_click(move |_, window, cx| {
-            delete_view
-                .update(cx, |view, cx| view.delete_diff_note(index, window, cx))
-                .log_err();
-        });
-    h_flex()
-        .id(bcx.block_id)
-        .group(group.clone())
-        .debug_selector(|| "inspector-diff-note".into())
-        .flex_none()
-        .w_full()
-        .min_w_0()
-        .pl(bcx.anchor_x)
-        .gap(px(8.))
-        .items_center()
-        .on_mouse_up(
-            MouseButton::Left,
-            move |event: &gpui::MouseUpEvent, _window, cx| {
-                if event.click_count == 2 {
-                    double_view
-                        .update(cx, |view, cx| {
-                            let root = view.directory.clone();
-                            let view_entity = cx.weak_entity();
-                            if view.diff_notes.begin_editing(
-                                double_index,
-                                &view_entity,
-                                &root,
-                                _window,
-                                cx,
-                            ) {
-                                cx.notify();
-                            }
-                        })
-                        .log_err();
-                }
-            },
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(Label::new(text.to_string()).size(LabelSize::Default)),
-        )
-        .child(
-            div()
-                .flex_none()
-                .when(!keyboard_visible, |this| {
-                    this.opacity(0.)
-                        .group_hover(group.clone(), |style| style.opacity(1.))
-                })
-                .child(crate::thread_view::named(
-                    format!("inspector-diff-note-edit-{index}"),
-                    edit_button,
-                )),
-        )
-        .child(
-            div()
-                .flex_none()
-                .when(!keyboard_visible, |this| {
-                    this.opacity(0.)
-                        .group_hover(group.clone(), |style| style.opacity(1.))
-                })
-                .child(crate::thread_view::named(
-                    format!("inspector-diff-note-delete-{index}"),
-                    delete_button,
-                )),
-        )
-        .into_any_element()
-}
-
-fn note_input_block(
-    bcx: &mut editor::display_map::BlockContext,
-    input: &Entity<Editor>,
-    view: &WeakEntity<ChangesView>,
-    root: &std::path::Path,
-) -> AnyElement {
-    let confirm_view = view.clone();
-    let cancel_view = view.clone();
-    let cancel_editor_view = view.clone();
-    let field = ui::field(bcx.app)
-        .flex_1()
-        .min_w_0()
-        .track_focus(&input.focus_handle(bcx.app))
-        .child(div().flex_1().min_w_0().child(field_for_editor(
-            input,
-            Some(root.to_path_buf()),
-            AgentText::Body,
-            bcx.app,
-        )));
-    div()
-        .id(bcx.block_id)
-        .key_context("DiffNoteInput")
-        .debug_selector(|| "inspector-diff-note-input".into())
-        .flex_none()
-        .w_full()
-        .min_w_0()
-        .pl(bcx.anchor_x)
-        .on_action(move |_: &Confirm, window, cx| {
-            confirm_view
-                .update(cx, |view, cx| view.finish_diff_note_input(window, cx))
-                .log_err();
-        })
-        .on_action(move |_: &Cancel, window, cx| {
-            cancel_view
-                .update(cx, |view, cx| view.cancel_diff_note_input(window, cx))
-                .log_err();
-        })
-        .on_action(move |_: &editor::actions::Cancel, window, cx| {
-            cancel_editor_view
-                .update(cx, |view, cx| view.cancel_diff_note_input(window, cx))
-                .log_err();
-        })
-        .on_action(|_: &menu::SelectNext, window, cx| window.focus_next(cx))
-        .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
-        .child(field)
-        .into_any_element()
 }

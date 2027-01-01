@@ -289,3 +289,191 @@ async fn add_note_at_the_second_noted_line_opens_that_note(cx: &mut gpui::TestAp
         "the first line's note is still sent once: {sent}"
     );
 }
+
+#[gpui::test]
+async fn add_note_at_a_line_after_lines_are_added_above_opens_that_note(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (tree, changes) = two_file_diff();
+    let (mut window, inspector, _view, _first) =
+        open_diff_with_notes(cx, true, tree, &changes).await;
+    let main = path("src/main.rs");
+    write_note(&mut window, &inspector, &main, 1, "note on BETA");
+
+    // The agent inserts a line above BETA: BETA is now row 2.
+    set_changes(
+        &mut window,
+        &[
+            (
+                "/code/app/src/main.rs",
+                Some("alpha\nbeta\ngamma\ndelta\n"),
+                "zero\nalpha\nBETA\ngamma\ndelta\n",
+            ),
+            ("/code/app/znotes.md", None, "# Notes\nnew\ntail\n"),
+        ],
+    );
+    draw(&mut window.cx);
+
+    click_line(&inspector, &main, 2, 0, &mut window.cx);
+    window.cx.simulate_keystrokes("cmd-alt-n");
+    window.cx.run_until_parked();
+    draw(&mut window.cx);
+    assert_bounds(&mut window.cx, "inspector-diff-note-input");
+    window.cx.simulate_input(" more");
+    window.cx.simulate_keystrokes("cmd-enter");
+    window.cx.run_until_parked();
+    draw(&mut window.cx);
+
+    click_at(&mut window.cx, "inspector-send-notes");
+    window.cx.run_until_parked();
+    draw(&mut window.cx);
+    window.finish_turn(0);
+    let prompts = sent_prompt_texts(&window);
+    let sent = prompts.last().expect("the note was sent");
+    assert!(sent.contains("note on BETA more"), "{sent}");
+    assert_eq!(
+        sent.matches("src/main.rs:2").count(),
+        1,
+        "one note on BETA, not a second one: {sent}"
+    );
+}
+
+#[gpui::test]
+async fn a_draft_typed_before_its_file_leaves_is_parked_as_outdated(cx: &mut gpui::TestAppContext) {
+    let (tree, changes) = two_file_diff();
+    let (mut window, inspector, _view, _first) =
+        open_diff_with_notes(cx, true, tree, &changes).await;
+    let main = path("src/main.rs");
+
+    right_click_line(&mut window, &inspector, &main, 1);
+    assert_bounds(&mut window.cx, "MENU_ITEM-Add Note");
+    click_at(&mut window.cx, "MENU_ITEM-Add Note");
+    assert_bounds(&mut window.cx, "inspector-diff-note-input");
+    window.cx.simulate_input("typed before it left");
+
+    // The file leaves the diff while the field is open.
+    set_changes(
+        &mut window,
+        &[("/code/app/znotes.md", None, "# Notes\nnew\ntail\n")],
+    );
+    draw(&mut window.cx);
+    assert!(
+        !has_bounds(&mut window.cx, "inspector-diff-note-input"),
+        "the field is gone with its file"
+    );
+    assert_bounds(&mut window.cx, "inspector-outdated-note-0");
+    assert_bounds(&mut window.cx, "inspector-send-notes");
+
+    // The typed text is kept on the note and still sent.
+    click_at(&mut window.cx, "inspector-send-notes");
+    window.cx.run_until_parked();
+    draw(&mut window.cx);
+    window.finish_turn(0);
+    let prompts = sent_prompt_texts(&window);
+    let sent = prompts.last().expect("the parked draft was sent");
+    assert!(sent.contains("typed before it left"), "{sent}");
+    assert!(sent.contains("src/main.rs:2"), "{sent}");
+    assert!(sent.contains("BETA"), "{sent}");
+}
+
+#[gpui::test]
+async fn deleting_an_outdated_note_without_a_diff_editor_keeps_the_keyboard(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (tree, changes) = two_file_diff();
+    let (mut window, inspector, _view, _first) =
+        open_diff_with_notes(cx, true, tree, &changes).await;
+    let main = path("src/main.rs");
+    write_note(&mut window, &inspector, &main, 1, "first outdated");
+    write_note(&mut window, &inspector, &main, 2, "second outdated");
+
+    // Both files leave the diff: no diff editor is rendered any more.
+    set_changes(&mut window, &[]);
+    draw(&mut window.cx);
+    assert_bounds(&mut window.cx, "inspector-outdated-note-0");
+    assert_bounds(&mut window.cx, "inspector-outdated-note-1");
+
+    click_at(&mut window.cx, "inspector-outdated-note-delete-0");
+    window.cx.run_until_parked();
+    draw(&mut window.cx);
+
+    let remaining = inspector.read_with(&mut window.cx, |inspector, cx| {
+        inspector
+            .changes_view
+            .read(cx)
+            .diff_notes
+            .notes
+            .iter()
+            .find(|note| note.text.contains("second"))
+            .and_then(|note| note.outdated_delete_handle.clone())
+            .expect("the remaining note keeps its Delete handle")
+    });
+    assert!(
+        window.cx.update(|w, _| remaining.is_focused(w)),
+        "the keyboard moved to the next remaining Delete button"
+    );
+}
+
+#[gpui::test]
+async fn an_empty_draft_whose_file_leaves_is_dropped_not_sent(cx: &mut gpui::TestAppContext) {
+    let (tree, changes) = two_file_diff();
+    let (mut window, inspector, _view, _first) =
+        open_diff_with_notes(cx, true, tree, &changes).await;
+    let main = path("src/main.rs");
+    let notes_file = path("znotes.md");
+    write_note(
+        &mut window,
+        &inspector,
+        &notes_file,
+        1,
+        "saved on the other file",
+    );
+
+    right_click_line(&mut window, &inspector, &main, 1);
+    assert_bounds(&mut window.cx, "MENU_ITEM-Add Note");
+    click_at(&mut window.cx, "MENU_ITEM-Add Note");
+    assert_bounds(&mut window.cx, "inspector-diff-note-input");
+
+    // Nothing typed, and both files leave the diff while the field is open.
+    set_changes(&mut window, &[]);
+    draw(&mut window.cx);
+    window.cx.run_until_parked();
+    draw(&mut window.cx);
+
+    assert!(
+        !has_bounds(&mut window.cx, "inspector-diff-note-input"),
+        "the field is gone with its file"
+    );
+    assert_bounds(&mut window.cx, "inspector-outdated-note-0");
+    assert!(
+        !has_bounds(&mut window.cx, "inspector-diff-note"),
+        "the saved note is not drawn while its file is gone"
+    );
+    assert_bounds(&mut window.cx, "inspector-send-notes");
+    let count = inspector.read_with(&mut window.cx, |inspector, cx| {
+        inspector.changes_view.read(cx).diff_notes.notes.len()
+    });
+    assert_eq!(
+        count, 1,
+        "the empty draft is dropped, the saved note on the other file stays"
+    );
+
+    // The other file comes back with its line: its note is below its line
+    // again, and no longer outdated.
+    set_changes(&mut window, &changes);
+    draw(&mut window.cx);
+    assert!(
+        !has_bounds(&mut window.cx, "inspector-outdated-note-0"),
+        "the saved note leaves the outdated list when its file returns"
+    );
+    let note_bounds = assert_bounds(&mut window.cx, "inspector-diff-note");
+    let line = position_of(&inspector, &notes_file, 1, 0, &mut window.cx);
+    assert!(
+        note_bounds.top() >= line.y,
+        "the saved note is below its line again: {note_bounds:?} vs {line:?}"
+    );
+    let count = inspector.read_with(&mut window.cx, |inspector, cx| {
+        inspector.changes_view.read(cx).diff_notes.notes.len()
+    });
+    assert_eq!(count, 1, "only the saved note is kept");
+}

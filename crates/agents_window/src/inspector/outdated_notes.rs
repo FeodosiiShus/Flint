@@ -17,6 +17,8 @@ impl Inspector {
         let changes_view = self.changes_view.clone();
         let mut rows = Vec::new();
         for (index, place, first_line, note) in outdated {
+            let delete_handle =
+                changes_view.update(cx, |view, cx| view.outdated_delete_handle(index, cx));
             let selector = format!("inspector-outdated-note-{index}");
             let delete_selector = format!("inspector-outdated-note-delete-{index}");
             let view_for_delete = changes_view.clone();
@@ -49,6 +51,7 @@ impl Inspector {
                         div().flex_none().child(crate::thread_view::named(
                             delete_selector,
                             Button::new(("inspector-outdated-note-delete", index), "Delete")
+                                .track_focus(&delete_handle)
                                 .style(ButtonStyle::Ghost)
                                 .size(ButtonSize::Compact)
                                 .tab_index(0isize)
