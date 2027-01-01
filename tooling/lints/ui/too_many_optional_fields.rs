@@ -45,6 +45,15 @@ struct GenericOptional<T> {
     d: Option<T>,
 }
 
+struct SixOptional {
+    a: Option<u8>,
+    b: Maybe<u8>,
+    c: Option<u8>,
+    d: AlsoMaybe<u8>,
+    e: Option<u8>,
+    f: Option<u8>,
+}
+
 // ================== SHOULD NOT FIRE ==================
 
 // At the limit: 3 optional fields are fine, however many other fields

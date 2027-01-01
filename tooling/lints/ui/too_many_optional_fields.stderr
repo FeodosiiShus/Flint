@@ -36,5 +36,11 @@ warning: struct GenericOptional has 4 optional fields, limit 3: group what is pr
 LL | struct GenericOptional<T> {
    |        ^^^^^^^^^^^^^^^
 
-warning: 6 warnings emitted
+warning: struct SixOptional has 6 optional fields, limit 3: group what is present or absent together into types of their own
+  --> $DIR/too_many_optional_fields.rs:48:8
+   |
+LL | struct SixOptional {
+   |        ^^^^^^^^^^^
+
+warning: 7 warnings emitted
 

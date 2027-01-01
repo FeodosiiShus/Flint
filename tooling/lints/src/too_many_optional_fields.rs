@@ -82,9 +82,6 @@ fn check_fields<'tcx>(cx: &LateContext<'tcx>, what: &str, span: Span, fields: &[
     for field in fields {
         if is_optional(cx, field) {
             count += 1;
-            if count > MAX_OPTIONAL_FIELDS {
-                break;
-            }
         }
     }
     if count > MAX_OPTIONAL_FIELDS {
