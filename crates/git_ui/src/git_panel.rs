@@ -832,7 +832,7 @@ pub(crate) fn commit_title_exceeds_limit(title: &str, max_length: usize) -> bool
 }
 
 #[cfg(test)]
-mod workflow_tests;
+pub(crate) mod workflow_tests;
 #[cfg(test)]
 mod tests {
     use git::{repository::repo_path, status::StatusCode};

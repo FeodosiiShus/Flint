@@ -55,7 +55,7 @@ fn git_output(directory: &Path, arguments: &[&str]) -> std::process::Output {
 }
 
 #[track_caller]
-fn git(directory: &Path, arguments: &[&str]) -> String {
+pub(crate) fn git(directory: &Path, arguments: &[&str]) -> String {
     let output = git_output(directory, arguments);
     assert!(
         output.status.success(),
@@ -67,7 +67,7 @@ fn git(directory: &Path, arguments: &[&str]) -> String {
         .to_string()
 }
 
-fn status(root: &Path) -> Vec<String> {
+pub(crate) fn status(root: &Path) -> Vec<String> {
     let mut lines = git(root, &["status", "--porcelain", "--untracked-files=all"])
         .lines()
         .map(str::to_string)
@@ -76,7 +76,7 @@ fn status(root: &Path) -> Vec<String> {
     lines
 }
 
-fn head(root: &Path) -> String {
+pub(crate) fn head(root: &Path) -> String {
     git(root, &["rev-parse", "HEAD"])
 }
 
@@ -98,7 +98,7 @@ fn stashes(root: &Path) -> Vec<String> {
         .collect()
 }
 
-fn write(root: &Path, name: &str, content: &str) {
+pub(crate) fn write(root: &Path, name: &str, content: &str) {
     let path = root.join(name);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).expect("the parent directory is created");
@@ -149,7 +149,7 @@ fn initialize(root: &Path) {
     configure(root);
 }
 
-fn new_repository(cx: &mut TestAppContext) -> (TempTree, PathBuf) {
+pub(crate) fn new_repository(cx: &mut TestAppContext) -> (TempTree, PathBuf) {
     cx.executor().allow_parking();
     let directory = TempTree::new(json!({}));
     let root = directory.path().join("project");
@@ -191,7 +191,7 @@ fn commit_in_other_clone(remote: &Path, branch: &str, name: &str, content: &str)
     head(&other)
 }
 
-fn install_hook(root: &Path, name: &str, body: &str) {
+pub(crate) fn install_hook(root: &Path, name: &str, body: &str) {
     use std::os::unix::fs::PermissionsExt as _;
     let path = root.join(".git/hooks").join(name);
     write(

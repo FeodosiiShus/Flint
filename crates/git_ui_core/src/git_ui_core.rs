@@ -14,6 +14,7 @@ use project::{ProjectPath, git_store::Repository};
 use workspace::Workspace;
 
 pub mod askpass_modal;
+pub mod commit_window;
 pub mod file_diff_view;
 pub mod no_text_change;
 pub mod notifications;
