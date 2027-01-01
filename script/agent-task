@@ -239,9 +239,14 @@ new_session() {
     python3 -c "import uuid; print(uuid.uuid4())"
 }
 
+# One line that says why the model's service refused a stage, for whoever looks why the task ended.
+service_refused="${AGENT_TASK_WORK}/service-refused"
+
 # ask <stage> <seconds> <prompt> [<file that the session has to write>]
 ask() {
-    local effort="${EFFORT:-medium}" session prompt status attempt ended started more="${MORE_TIME:-600}"
+    local effort="${EFFORT:-medium}" session prompt status attempt ended started refusal more="${MORE_TIME:-600}"
+    # Each reviewer that got no answer is asked again, so what is still refused is written again.
+    rm -f "$service_refused"
     if [ "$1" = "review" ]; then effort="${REVIEW_EFFORT:-high}"; else rm -f "$service_failed"; fi
     prompt="$(printf 'Stage: %s\n\nThis stage ends after %s minutes.\n\nYour stage:\n%s\n\nThe task:\n%s' \
         "$1" "$(($2 / 60))" "$3" "$(cat "$task")")"
@@ -304,6 +309,16 @@ $3"
     if jq --raw-input --exit-status \
         'fromjson? | objects | select(.type == "result" and .is_error) | (.api_error_status // 0) >= 500' "$ended" > /dev/null 2>&1; then
         touch "$service_failed"
+    fi
+    # A limit is reached, the key is wrong, or there is no such model. Without a word about it the run looked like
+    # a failure of the model: https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage
+    refusal="$(jq --raw-input --null-input --raw-output '
+        [inputs | fromjson? | objects | select(.type == "result")] | last
+        | select(.is_error and .api_error_status >= 400 and .api_error_status < 500)
+        | "HTTP \(.api_error_status): \(.result // "" | gsub("\n"; " ") | .[:300])"' "$ended" || true)"
+    if [ -n "$refusal" ]; then
+        echo "$refusal" > "$service_refused"
+        echo "=== The model's service refuses the requests: ${refusal}"
     fi
     return 1
 }
