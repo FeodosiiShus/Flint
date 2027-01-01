@@ -568,6 +568,16 @@ class AgentTaskTest(unittest.TestCase):
                 self.run_task(review="FAIL", FAKE_WRITES=STEPS + feature + writes)
                 self.assertEqual("Nobody has taken this task for a bug fix" in self.prompts["reviewfixes"], asked)
 
+    def test_reviewers_hear_that_no_bug_is_no_answer_once_the_change_needs_a_proof(self):
+        # A task asked for tests, and the writer found a bug with them. The test that proved it was there, but every
+        # reviewer wrote "no bug" because of the text of the task, which never passes then.
+        feature = f"code 'close();' '{ASSERTION}'\n"
+        for name, writes, needed in [("a cause is named", "", True), ("none is", 'rm "$AGENT_TASK_WORK/cause.md"\n', False)]:
+            with self.subTest(name):
+                self.run_task(review="FAIL", FAKE_WRITES=STEPS + feature + writes)
+                for stage in ("reviewtask", "reviewfixes"):
+                    self.assertEqual("This change needs a proof" in self.prompts[stage], needed, stage)
+
     def test_a_fix_that_names_a_cause_makes_no_bug_of_a_task_that_a_reviewer_took_for_a_feature(self):
         feature = STEPS + f"code 'close();' '{ASSERTION}'\n" + 'rm "$AGENT_TASK_WORK/cause.md"\n'
         # A branch with red checks is fixed before anybody has judged the task.
