@@ -124,6 +124,9 @@ about_the_code() {
             FNR == NR { if ($1 == "path") { gsub(/"/, "", $3); path = $3 } else if ($1 == "max_lines") most[path] = $3; next }
             $2 == "total" { next }
             { limit = $2 in most ? most[$2] : $2 ~ /(tests|benches)(\/|\.rs$)/ ? 1500 : 1000; print $2, $1, "of", limit }' loq.toml -
+        # A task that added one field to such a type was planned without the split, and failed after two rounds.
+        printf '\nIts types that are over a limit of our lints. Who changes a line of such a definition has to split it in the same change, so plan that, or put what is new into a type of its own:\n\n'
+        "${pipeline}/agent-limits" --types "crates/${crate}"
     done
 }
 
