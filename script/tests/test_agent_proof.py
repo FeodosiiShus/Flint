@@ -37,6 +37,7 @@ for name in $(sources | awk '/#\\[test\\]/ { test = 1; next } test && match($0, 
   fi
 done
 # At the end cargo-nextest names what failed once more, without the output.
+if [ -n "${failed:-}" ]; then printf '────────────\\n     Summary [   0.005s] 1 test run\\n'; fi
 for name in ${failed:-}; do echo "        FAIL [   0.005s] (1/1) editor tests::$name"; done
 """
 
@@ -171,6 +172,7 @@ class ProofTest(unittest.TestCase):
                 else:
                     self.assertEqual(shown, "editor tests::menu_closes", facts)
                     self.assertIn("меню 🙂 stays open", facts, "the reviewer judges the failure")
+                    self.assertNotIn("Summary", facts, "only what the test said")
                     said = "As on main, because they don't build with its code: crates/editor/src/probe.rs"
                     self.assertEqual(said in facts, name.startswith("other test code"), facts)
 

@@ -252,7 +252,8 @@ def said(lines, at):
     """The panic message of the test whose result stands in this line."""
     message = []
     for line in lines[at + 1:]:
-        if RESULT.match(line):
+        # A line before the next result, or before the summary of all of them.
+        if RESULT.match(line) or line.startswith("───"):
             break
         if message or "panicked at" in line or line.startswith("Error: "):
             message.append(line.strip())
