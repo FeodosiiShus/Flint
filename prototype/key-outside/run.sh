@@ -214,10 +214,14 @@ refused() { test "$(cat "${out}/ask-$1.status")" != 0 && test "$(cat "${out}/ask
 echo "::group::Without authorization"
 seen="$(wc -l < "${out}/provider.log")"
 expired="$("${root}/script/agent-adapter" token -10)"
+asked=()
 ask not-running http://127.0.0.1:8799 "$TOKEN" "say hello" &
+asked+=("$!")
 ask wrong-token "$ADAPTER" "AAAAAAAAAAAAAAAAAAAAAA.9999999999" "say hello" ANTHROPIC_API_KEY=synthetic-other-key &
+asked+=("$!")
 ask expired-token "$ADAPTER" "$expired" "say hello" &
-for _ in 1 2 3; do wait -n || true; done
+asked+=("$!")
+wait "${asked[@]}" || true
 for name in not-running wrong-token expired-token; do check "no answer and a clear end: ${name}" refused "$name"; done
 check "none of these reached the provider" test "$(wc -l < "${out}/provider.log")" = "$seen"
 ADAPTER_KEY="synthetic-key-$(openssl rand -hex 24)" "${root}/script/agent-adapter" start /tmp/adapter-refused 8767 provider.test:8443 /inference/go/anthropic "${out}/provider.crt"
@@ -230,13 +234,17 @@ ask retry-429 "$ADAPTER" "$TOKEN" "say hello [[429:3]]"
 ask retry-500 "$ADAPTER" "$TOKEN" "say hello [[500:3]]"
 ask retry-529 "$ADAPTER" "$TOKEN" "say hello [[529:3]]"
 # Longer than nginx waits by default (60 s), shorter and longer than Claude Code waits for a byte (300 s).
+asked=()
 for way in adapter direct; do
     if [ "$way" = adapter ]; then url="$ADAPTER" token="$TOKEN"; else url="$DIRECT" token="$KEY"; fi
     ask "silent-240s-${way}" "$url" "$token" "say hello [[silent:240]]" &
+    asked+=("$!")
     ask "pause-240s-${way}" "$url" "$token" "say hello [[pause:240]]" &
+    asked+=("$!")
     ask "pause-330s-${way}" "$url" "$token" "say hello [[pause:330]]" &
+    asked+=("$!")
 done
-for _ in 1 2 3 4 5 6; do wait -n || true; done
+wait "${asked[@]}" || true
 for name in retry-429 retry-500 retry-529 silent-240s-adapter pause-240s-adapter; do check "answered: ${name}" answered "$name"; done
 for name in silent-240s pause-240s pause-330s; do
     check "ends the same way with and without the adapter: ${name}" test "$(cat "${out}/ask-${name}-adapter.status")" = "$(cat "${out}/ask-${name}-direct.status")"
