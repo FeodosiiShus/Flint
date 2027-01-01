@@ -20,7 +20,7 @@ impl EditorElement {
             return None;
         }
         self.editor.update(cx, |editor, cx| {
-            gutter_hover_button::layout_gutter_hover_button(
+            gutter_hover_button::layout_gutter_hover_button_in_element(
                 gutter, editor, position, row, window, cx,
             )
         })

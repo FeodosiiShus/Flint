@@ -11,6 +11,7 @@ mod add_to_message;
 mod diff_notes;
 mod diff_notes_edit_tests;
 mod diff_notes_returning_tests;
+mod migration_tests;
 mod outdated_notes;
 
 fn init_with_keymap(cx: &mut TestAppContext) {

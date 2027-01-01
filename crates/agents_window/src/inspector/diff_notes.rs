@@ -1,4 +1,5 @@
 mod migrate;
+mod view;
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -8,13 +9,12 @@ use editor::{
     Editor,
     display_map::{BlockPlacement, BlockProperties, BlockStyle, CustomBlockId, RenderBlock},
 };
-use gpui::{App, Context, Entity, FocusHandle, Focusable as _, WeakEntity, Window};
+use gpui::{App, Entity, FocusHandle, Focusable as _, WeakEntity, Window};
 use language::{Bias, Point, ToOffset as _};
 use multi_buffer::{Anchor, MultiBufferSnapshot, ToPoint as _};
 use ui::prelude::*;
 
-use super::changes_view::{ChangesView, content_buffer_id};
-use crate::thread_view::relative_path;
+use super::changes_view::ChangesView;
 
 pub(super) struct DiffNote {
     pub(super) formatted: String,
@@ -26,10 +26,12 @@ pub(super) struct DiffNote {
     /// when that exact row still holds that exact line.
     pub(super) buffer_row: u32,
     pub(super) line_text: String,
-    /// Host and buffer a failed migration was last tried for, so a note
-    /// whose line is not in the current column is not searched for again on
-    /// every sync. Cleared when the note is written again or moves hosts.
-    pub(super) failed_migration: Option<(gpui::EntityId, language::BufferId)>,
+    /// Host and main buffer a failed migration was last tried for, so a
+    /// note whose line is not in the current column is not searched for
+    /// again on every sync. Keyed on the file's current main buffer, so
+    /// replacing the file's diff searches again. Cleared when the note
+    /// is written again or moves hosts.
+    pub(super) failed_migration: Option<(gpui::EntityId, Option<language::BufferId>)>,
     /// Whether the note was written on a line of the old version (the left
     /// column of Split, or a removed line of Unified). Such a note is shown
     /// in the column it belongs to and can move between the columns when
@@ -53,6 +55,10 @@ pub(super) struct DiffNote {
     /// Whether the note is listed as outdated: its file left the diff, or
     /// the line it was written for is not in the diff any more.
     pub(super) outdated: bool,
+    /// A note parked while its field was open (the file left, or the
+    /// column switch dropped its editor): it reopens for editing when
+    /// its line is shown again, instead of coming back as a saved block.
+    pub(super) was_editing: bool,
     /// Focus handle of this note's Delete button in the outdated list, so
     /// the keyboard can be told where to go when the diff editor is absent.
     pub(super) outdated_delete_handle: Option<FocusHandle>,
@@ -81,6 +87,11 @@ impl DiffNotes {
         let Some(note) = self.notes.get(index) else {
             return false;
         };
+        if note.was_editing {
+            // Parked by a column switch: the typed text already sits on
+            // the note; there is no field to finish in place.
+            return false;
+        }
         let text = note
             .editor
             .as_ref()
@@ -95,6 +106,7 @@ impl DiffNotes {
         note.edit_handle = None;
         note.delete_handle = None;
         note.outdated = false;
+        note.was_editing = false;
         note.outdated_delete_handle = None;
         if note.text.is_empty() {
             let removed = self.notes.remove(index);
@@ -200,7 +212,12 @@ impl DiffNotes {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        if self.editing == Some(index) {
+        if self.editing == Some(index)
+            && self
+                .notes
+                .get(index)
+                .is_some_and(|note| note.editor.is_some())
+        {
             return true;
         }
         let target_block = self.notes.get(index).and_then(|note| note.block_id);
@@ -220,7 +237,7 @@ impl DiffNotes {
         let Some(note) = self.notes.get(index) else {
             return false;
         };
-        if note.editor.is_some() || note.outdated {
+        if note.editor.is_some() {
             return false;
         }
         let old_text = note.text.clone();
@@ -267,6 +284,8 @@ impl DiffNotes {
             return false;
         };
         note.before_edit = Some(note.text.clone());
+        note.outdated = false;
+        note.was_editing = false;
         note.editor = Some(input.clone());
         note.block_id = Some(block_id);
         note.edit_handle = None;
@@ -324,7 +343,7 @@ impl DiffNotes {
         let index = self.notes.iter().position(|note| {
             &note.path == &path
                 && &note.host == editor_entity
-                && !note.outdated
+                && (!note.outdated || note.was_editing)
                 && note.line_text == line_text
                 && match current_row {
                     Some(row) => {
@@ -381,6 +400,7 @@ impl DiffNotes {
             edit_handle: None,
             delete_handle: None,
             outdated: false,
+            was_editing: false,
             outdated_delete_handle: None,
         });
         self.editing = Some(self.notes.len() - 1);
@@ -434,6 +454,7 @@ impl DiffNotes {
             note.edit_handle = None;
             note.delete_handle = None;
             note.outdated = true;
+            note.was_editing = true;
             if note.text.is_empty() && note.before_edit.is_none() {
                 let removed = self.notes.remove(editing);
                 if let Some(block_id) = removed.block_id {
@@ -553,7 +574,6 @@ impl DiffNotes {
         index: usize,
         snapshot: &MultiBufferSnapshot,
         buffer_for: &impl Fn(&DiffNote) -> Option<language::BufferId>,
-        cx: &App,
     ) -> (bool, Option<Anchor>, Option<u32>) {
         let Some(note) = self.notes.get(index) else {
             return (false, None, None);
@@ -588,8 +608,39 @@ impl DiffNotes {
                     }
                 }
             }
-            let _ = cx;
+            // An old-version note only comes back on a row of the old
+            // text, a new-version note only on a row of the new text:
+            // a same-text line of the other side (``gamma`` unchanged,
+            // a repeated ``}``) must not steal it.
+            // In Split's left column the diff is inverted and keyed by
+            // the base buffer, so `buffer_for` alone can miss it.
+            let base_id = buffer_for(note)
+                .and_then(|main| snapshot.diff_for_buffer_id(main))
+                .or_else(|| {
+                    note.note_buffer_id
+                        .and_then(|own| snapshot.diff_for_buffer_id(own))
+                })
+                .map(|diff| diff.base_text().remote_id())
+                .or_else(|| {
+                    buffer_for(note).and_then(|main| {
+                        let diff = snapshot.diff_for_buffer_id(main)?;
+                        if diff.buffer_id() == main {
+                            Some(diff.base_text().remote_id())
+                        } else {
+                            None
+                        }
+                    })
+                });
             for candidate in candidates {
+                // A parked field reopens on the corresponding line of
+                // the target column, context line included; a saved
+                // note only returns on its own version's rows.
+                if !note.was_editing
+                    && let Some(base) = base_id
+                    && (candidate == base) != note.old_version
+                {
+                    continue;
+                }
                 let Some(buffer) = snapshot.buffer_for_id(candidate) else {
                     continue;
                 };
@@ -610,6 +661,11 @@ impl DiffNotes {
                     }
                 }
             }
+            return (true, None, None);
+        }
+        if note.outdated && note.old_version && !note.was_editing {
+            // Only the rebuilt-anchor search above (rows of the old
+            // text) can bring an absent old-version note back.
             return (true, None, None);
         }
         // The anchor is valid, but a replaced buffer can leave it pointing
@@ -662,6 +718,7 @@ impl DiffNotes {
         present: &HashSet<PathBuf>,
         view: &WeakEntity<ChangesView>,
         root: &std::path::Path,
+        window: &mut Window,
         cx: &mut App,
     ) {
         for index in 0..self.notes.len() {
@@ -684,7 +741,7 @@ impl DiffNotes {
             // resolves to the text it was written for. The block, if any,
             // comes off so the note only shows in the outdated list.
             let (outdated_now, reanchor, current_row) =
-                self.note_line_state(index, &snapshot, buffer_for, cx);
+                self.note_line_state(index, &snapshot, buffer_for);
             if outdated_now {
                 let Some(note) = self.notes.get_mut(index) else {
                     continue;
@@ -717,6 +774,12 @@ impl DiffNotes {
                 // stored row follows it, so `begin` and a later buffer
                 // swap still tell where the noted line is now.
                 note.buffer_row = row;
+            }
+            if note.was_editing {
+                // A parked field whose line is back in this column:
+                // reopen it instead of saving it as a finished note.
+                self.begin_editing(index, view, root, window, cx);
+                continue;
             }
             if note.block_id.is_some() {
                 continue;
@@ -758,246 +821,5 @@ impl DiffNotes {
             .into_iter()
             .map(|note| (note.formatted, note.text))
             .collect()
-    }
-}
-
-impl ChangesView {
-    /// Whether the diff editor is rendered right now: the inspector shows
-    /// it only when the changes list is non-empty and its files are loaded.
-    pub(super) fn diff_editor_rendered(&self, _cx: &App) -> bool {
-        !self.files.is_empty()
-    }
-
-    pub(super) fn focus_diff_editor(&self, window: &mut Window, cx: &mut App) {
-        let splittable = self.editor().read(cx);
-        let handle = splittable.focus_handle(cx);
-        window.focus(&handle, cx);
-    }
-
-    /// Gives the keyboard back after a note's field or a note itself went
-    /// away: to the diff editor when it is rendered, else to the next
-    /// remaining outdated Delete button, else nowhere in particular. The
-    /// target is only known once the removed element is gone from the
-    /// paint, so the focus move is deferred to the next frame.
-    pub(super) fn park_focus_after_delete(
-        &self,
-        view: WeakEntity<ChangesView>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        window.defer(cx, move |window, cx| {
-            let Some(view_entity) = view.upgrade() else {
-                return;
-            };
-            view_entity.update(cx, |view, cx| {
-                if view.diff_editor_rendered(cx) {
-                    view.focus_diff_editor(window, cx);
-                    return;
-                }
-                let next = view
-                    .diff_notes
-                    .notes
-                    .iter()
-                    .find(|note| note.outdated && note.editor.is_none() && !note.text.is_empty())
-                    .and_then(|note| note.outdated_delete_handle.clone());
-                if let Some(handle) = next {
-                    window.focus(&handle, cx);
-                }
-            });
-        });
-    }
-
-    fn buffer_id_for_path(&self, path: &PathBuf, cx: &App) -> Option<language::BufferId> {
-        self.files
-            .iter()
-            .find(|entry| &entry.path == path)
-            .and_then(|entry| entry.content.as_ref())
-            .map(|content| content_buffer_id(content, cx))
-    }
-
-    fn note_hosts(&self, cx: &App) -> Vec<Entity<Editor>> {
-        let splittable = self.editor().read(cx);
-        let mut hosts = vec![splittable.rhs_editor().clone()];
-        if let Some(lhs) = splittable.lhs_editor() {
-            hosts.push(lhs.clone());
-        }
-        hosts
-    }
-
-    pub(super) fn sync_note_blocks(&mut self, cx: &mut Context<Self>) {
-        if self.diff_notes.notes.is_empty() {
-            return;
-        }
-        let present = self
-            .files
-            .iter()
-            .map(|entry| entry.path.clone())
-            .collect::<HashSet<PathBuf>>();
-        let hosts = self.note_hosts(cx);
-        self.migrate_note_hosts(&hosts, cx);
-        let hosts = self.note_hosts(cx);
-        let snapshot_for = |host: &Entity<Editor>, cx: &App| {
-            hosts
-                .iter()
-                .any(|candidate| candidate == host)
-                .then(|| host.read(cx).buffer().read(cx).snapshot(cx))
-        };
-        let buffer_ids: std::collections::HashMap<PathBuf, language::BufferId> = present
-            .iter()
-            .filter_map(|path| {
-                self.buffer_id_for_path(path, cx)
-                    .map(|id| (path.clone(), id))
-            })
-            .collect();
-        let buffer_for = |note: &DiffNote| buffer_ids.get(&note.path).copied();
-        let view = cx.weak_entity();
-        let root = self.directory.clone();
-        self.diff_notes
-            .sync_blocks(&snapshot_for, &buffer_for, &present, &view, &root, cx);
-    }
-
-    fn migrate_note_hosts(&mut self, hosts: &[Entity<Editor>], cx: &mut App) {
-        migrate::migrate_notes(self, hosts, cx);
-    }
-
-    /// Gives the note at `index` the focus handle its outdated Delete
-    /// button is rendered with, creating one on first sight.
-    pub(super) fn outdated_delete_handle(&mut self, index: usize, cx: &mut App) -> FocusHandle {
-        if let Some(note) = self.diff_notes.notes.get_mut(index)
-            && note.outdated_delete_handle.is_none()
-        {
-            note.outdated_delete_handle = Some(cx.focus_handle());
-        }
-        self.diff_notes
-            .notes
-            .get(index)
-            .and_then(|note| note.outdated_delete_handle.clone())
-            .unwrap_or_else(|| cx.focus_handle())
-    }
-
-    /// The notes whose line or file is gone from the diff, in the order they
-    /// are sent, with their place, the line they were written for and the note.
-    pub(super) fn outdated_notes(
-        &self,
-        directory: &std::path::Path,
-    ) -> Vec<(usize, String, String, String)> {
-        let mut outdated: Vec<(usize, &DiffNote)> = self
-            .diff_notes
-            .notes
-            .iter()
-            .enumerate()
-            .filter(|(_, note)| note.outdated && note.editor.is_none() && !note.text.is_empty())
-            .collect();
-        outdated.sort_by(|left, right| left.1.path.cmp(&right.1.path));
-        outdated
-            .into_iter()
-            .map(|(index, note)| {
-                let place = relative_path(&note.path, directory);
-                let first = note
-                    .line_text
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .to_string();
-                (index, place, first, note.text.clone())
-            })
-            .collect()
-    }
-
-    /// Starts editing a saved note from its block, a double-click, or the
-    /// keyboard; deletion returns the keyboard to the diff.
-    pub(super) fn edit_diff_note(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let root = self.directory.clone();
-        let view = cx.weak_entity();
-        if self
-            .diff_notes
-            .begin_editing(index, &view, &root, window, cx)
-        {
-            cx.notify();
-        }
-    }
-
-    pub(super) fn delete_diff_note(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.diff_notes.delete_note(index, cx) {
-            self.park_focus_after_delete(cx.weak_entity(), window, cx);
-            cx.notify();
-        }
-    }
-
-    pub(super) fn begin_diff_note(
-        &mut self,
-        formatted: String,
-        path: PathBuf,
-        anchor: Anchor,
-        buffer_row: u32,
-        line_text: String,
-        old_version: bool,
-        note_buffer_id: Option<language::BufferId>,
-        editor_entity: &Entity<Editor>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let root = self.directory.clone();
-        let view = cx.weak_entity();
-        self.diff_notes.begin(
-            formatted,
-            path,
-            anchor,
-            buffer_row,
-            line_text,
-            old_version,
-            note_buffer_id,
-            editor_entity,
-            view,
-            root,
-            window,
-            cx,
-        );
-        cx.notify();
-    }
-
-    pub(super) fn finish_diff_note_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let view = cx.weak_entity();
-        let root = self.directory.clone();
-        self.diff_notes.finish_editing_in_place(&view, &root, cx);
-        self.focus_diff_editor(window, cx);
-        cx.notify();
-    }
-
-    pub(super) fn cancel_diff_note_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let view = cx.weak_entity();
-        let root = self.directory.clone();
-        self.diff_notes.cancel_editing(&view, &root, cx);
-        self.focus_diff_editor(window, cx);
-        cx.notify();
-    }
-
-    pub(super) fn take_diff_notes_for_send(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Vec<(String, String)> {
-        // Send while a field with text is open sends that text as a note too.
-        let view = cx.weak_entity();
-        let root = self.directory.clone();
-        self.diff_notes.finish_editing_in_place(&view, &root, cx);
-        self.diff_notes.remove_blocks(cx);
-        let hosts = self.note_hosts(cx);
-        let snapshot_for = |host: &Entity<Editor>, cx: &App| {
-            hosts
-                .iter()
-                .any(|candidate| candidate == host)
-                .then(|| host.read(cx).buffer().read(cx).snapshot(cx))
-        };
-        self.diff_notes.take_all_sorted(&snapshot_for, cx)
     }
 }

@@ -613,7 +613,10 @@ pub(super) async fn a_note_stays_under_its_line_when_lines_are_added_above(
     assert!(place < gamma_text && gamma_text < note, "{sent}");
 }
 
-fn hover_gutter_and_click_plus(window: &mut TestWindow, position: gpui::Point<gpui::Pixels>) {
+pub(super) fn hover_gutter_and_click_plus(
+    window: &mut TestWindow,
+    position: gpui::Point<gpui::Pixels>,
+) {
     draw(&mut window.cx);
     window
         .cx

@@ -7,7 +7,7 @@ mod breadcrumbs;
 mod design_details;
 mod gutter;
 pub(crate) mod gutter_geometry;
-pub(crate) mod gutter_hover_button;
+pub(super) mod gutter_hover_button;
 mod header;
 mod header_parts;
 pub(crate) mod inlay_hint_pill;

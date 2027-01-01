@@ -36,12 +36,16 @@ pub(super) fn diff_note_origin(
     view: &WeakEntity<ChangesView>,
     cx: &App,
 ) -> Option<DiffNoteOrigin> {
-    let has_selection = editor.has_non_empty_selection(snapshot);
+    // The selection counts only when the hovered point lies inside it:
+    // a `+` clicked elsewhere notes that one line, not the selection.
+    let selection_range = editor.selections.newest::<Point>(snapshot).range();
+    let has_selection = editor.has_non_empty_selection(snapshot)
+        && selection_range.start <= anchor_point
+        && anchor_point <= selection_range.end;
     // Like Add Note at the cursor: a selection's comment starts at its
     // start, and its anchor is the selection's end.
     let (comment_point, anchor_point) = if has_selection {
-        let range = editor.selections.newest::<Point>(snapshot).range();
-        (range.start, range.end)
+        (selection_range.start, selection_range.end)
     } else {
         (anchor_point, anchor_point)
     };

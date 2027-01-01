@@ -112,10 +112,15 @@ pub(super) fn add_note_at_cursor(
             };
             let (_, _, comment) =
                 diff_comment(editor, &snapshot, point, &view, Some(&directory), cx);
+            // The note anchors at the end of a selection, as the menu and
+            // the gutter + do; only the comment is written from its start.
+            let anchor_point = if has_selection { range.end } else { point };
             // In the left column of Split the cursor's point can sit past
             // the end of its region, where point_to_buffer_point fails;
             // clip it into the multibuffer so the note records its line.
-            let found_point = snapshot.buffer_snapshot().clip_point(point, Bias::Right);
+            let found_point = snapshot
+                .buffer_snapshot()
+                .clip_point(anchor_point, Bias::Right);
             let found = snapshot
                 .buffer_snapshot()
                 .point_to_buffer_point(found_point);
@@ -180,7 +185,12 @@ pub(super) fn diff_comment(
         .buffer_snapshot()
         .point_to_buffer_point(point)
         .map_or(1, |(_, buffer_point)| buffer_point.row + 1);
-    let has_selection = editor.has_non_empty_selection(snapshot);
+    // The selection formats the comment only when this point lies in
+    // it; a point elsewhere is noted on its own line.
+    let has_selection = editor.has_non_empty_selection(snapshot) && {
+        let range = editor.selections.newest::<Point>(snapshot).range();
+        range.start <= point && point <= range.end
+    };
     let comment = directory.and_then(|directory| {
         let groups = if has_selection {
             selected_groups(editor, snapshot, view, cx)

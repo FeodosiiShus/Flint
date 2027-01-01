@@ -114,7 +114,7 @@ pub(super) fn render_gutter_hover_button(
     Some(button)
 }
 
-pub(super) fn layout_gutter_hover_button(
+pub(super) fn layout_gutter_hover_button_in_element(
     gutter: &super::Gutter,
     editor: &mut Editor,
     position: multi_buffer::Anchor,
