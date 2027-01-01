@@ -1,0 +1,47 @@
+import os
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from script_loader import SCRIPT_DIRECTORY, load_script
+
+# Answers as rustup does: RUSTUP_TOOLCHAIN picks the toolchain, and without it rust-toolchain.toml
+# of the repository does.
+FAKE_RUSTUP = """#!/usr/bin/env bash
+pinned="$(awk -F'"' '/^channel/ {print $2}' rust-toolchain.toml)"
+echo "/toolchains/${RUSTUP_TOOLCHAIN:-$pinned}/bin/rustc"
+"""
+
+FAKE_CARGO = """#!/usr/bin/env bash
+echo "$RUSTC" > "$FAKE_COMPILER"
+"""
+
+
+class UiCheckTest(unittest.TestCase):
+    def test_the_compiler_stays_the_pinned_one_under_a_nightly_cargo(self):
+        pinned = tomllib.loads((SCRIPT_DIRECTORY.parent / "rust-toolchain.toml").read_text())
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        tools = Path(folder.name)
+        for name, content in (("rustup", FAKE_RUSTUP), ("cargo", FAKE_CARGO)):
+            (tools / name).write_text(content)
+            (tools / name).chmod(0o755)
+        ui_check = load_script("ui-check")
+        # "Set up Rust" leaves this in the environment of every later step of a job.
+        environment = {
+            "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_COMPILER": str(tools / "compiler"),
+            "RUSTUP_TOOLCHAIN": "nightly-2000-01-01",
+        }
+
+        with mock.patch.dict(os.environ, environment), mock.patch.object(ui_check, "OUTPUT", tools / "output"):
+            ui_check.build()
+
+        compiler = (tools / "compiler").read_text().strip()
+        self.assertEqual(compiler, f"/toolchains/{pinned['toolchain']['channel']}/bin/rustc")
+
+
+if __name__ == "__main__":
+    unittest.main()
