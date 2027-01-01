@@ -1,5 +1,9 @@
 use super::*;
 
+/// The most the outdated list takes above the diff: past this it scrolls, so
+/// the diff and every Delete stay reachable.
+const OUTDATED_NOTES_MAX_HEIGHT: Pixels = px(160.);
+
 impl Inspector {
     /// The notes whose line or file is gone from the diff, listed above the
     /// diff: the place, the line the note was written for, the note, and
@@ -12,20 +16,6 @@ impl Inspector {
         }
         let changes_view = self.changes_view.clone();
         let mut rows = Vec::new();
-        rows.push(
-            div()
-                .debug_selector(|| "inspector-outdated-notes".into())
-                .w_full()
-                .flex_none()
-                .px(px(8.))
-                .pt(px(4.))
-                .child(
-                    Label::new("Outdated notes")
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-                .into_any_element(),
-        );
         for (index, place, first_line, note) in outdated {
             let selector = format!("inspector-outdated-note-{index}");
             let delete_selector = format!("inspector-outdated-note-delete-{index}");
@@ -72,6 +62,31 @@ impl Inspector {
                     .into_any_element(),
             );
         }
-        rows
+        vec![
+            div()
+                .debug_selector(|| "inspector-outdated-notes".into())
+                .w_full()
+                .flex_none()
+                .px(px(8.))
+                .pt(px(4.))
+                .child(
+                    Label::new("Outdated notes")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+                .into_any_element(),
+            v_flex()
+                .id("inspector-outdated-notes-list")
+                .debug_selector(|| "inspector-outdated-notes-list".into())
+                .w_full()
+                .min_w_0()
+                .flex_none()
+                .min_h_0()
+                .max_h(OUTDATED_NOTES_MAX_HEIGHT)
+                .overflow_y_scroll()
+                .track_scroll(&self.outdated_scroll)
+                .children(rows)
+                .into_any_element(),
+        ]
     }
 }

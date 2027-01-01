@@ -299,16 +299,12 @@ impl DiffNotes {
         // line first, then the new field opens. A line that already has a
         // saved note opens that note instead of a second one.
         self.finish_editing_in_place(&view, &root, cx);
-        if let Some(index) = self
-            .notes
-            .iter()
-            .position(|note| &note.path == &path && &note.host == editor_entity && !note.outdated)
-            .filter(|&index| {
-                self.notes
-                    .get(index)
-                    .is_some_and(|note| note.buffer_row == buffer_row || note.anchor == anchor)
-            })
-        {
+        if let Some(index) = self.notes.iter().position(|note| {
+            &note.path == &path
+                && &note.host == editor_entity
+                && !note.outdated
+                && (note.buffer_row == buffer_row || note.anchor == anchor)
+        }) {
             return self.begin_editing(index, &view, &root, window, cx);
         }
         let input = cx.new(|cx| {
@@ -461,14 +457,13 @@ impl DiffNotes {
         let text = text.to_string();
         let edit_handle = cx.focus_handle().tab_index(-1isize).tab_stop(true);
         let delete_handle = cx.focus_handle().tab_index(-1isize).tab_stop(true);
-        let text_for_block = text;
         let view_for_block = view.clone();
         let edit_for_block = edit_handle.clone();
         let delete_for_block = delete_handle.clone();
         let render: RenderBlock = Arc::new(move |bcx| {
             saved_note_block(
                 bcx,
-                &text_for_block,
+                &text,
                 &view_for_block,
                 &edit_for_block,
                 &delete_for_block,

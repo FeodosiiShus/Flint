@@ -106,3 +106,36 @@ async fn a_note_comes_back_when_its_line_comes_back(cx: &mut gpui::TestAppContex
         "the note is below its line again: {note_bounds:?} vs {line:?}"
     );
 }
+
+#[gpui::test]
+async fn many_outdated_notes_stay_in_a_bounded_scrollable_list(cx: &mut gpui::TestAppContext) {
+    let (tree, changes) = two_file_diff();
+    let (mut window, inspector, _view, _first) =
+        open_diff_with_notes(cx, true, tree, &changes).await;
+    let main = path("src/main.rs");
+    for row in 0..4 {
+        write_note(
+            &mut window,
+            &inspector,
+            &main,
+            row,
+            &format!("note on row {row}"),
+        );
+    }
+    set_changes(
+        &mut window,
+        &[("/code/app/znotes.md", None, "# Notes\nnew\ntail\n")],
+    );
+    draw(&mut window.cx);
+    let list = assert_bounds(&mut window.cx, "inspector-outdated-notes-list");
+    assert!(
+        list.size.height <= gpui::px(160.),
+        "the outdated list is bounded: {list:?}"
+    );
+    let diff = assert_bounds(&mut window.cx, "inspector-changes");
+    assert!(
+        diff.size.height > gpui::px(0.),
+        "the diff still has height: {diff:?}"
+    );
+    assert_bounds(&mut window.cx, "inspector-outdated-note-0");
+}

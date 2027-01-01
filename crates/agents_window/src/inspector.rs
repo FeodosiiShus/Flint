@@ -203,6 +203,7 @@ pub struct Inspector {
     loading: LoadingGate,
     focus_handle: FocusHandle,
     tabs_scroll: ScrollHandle,
+    outdated_scroll: ScrollHandle,
     placed_width: Option<Pixels>,
     layout: PanelLayout,
     #[cfg(test)]
@@ -279,6 +280,7 @@ impl Inspector {
             loading: LoadingGate::new(),
             focus_handle: cx.focus_handle(),
             tabs_scroll: ScrollHandle::new(),
+            outdated_scroll: ScrollHandle::new(),
             placed_width: None,
             layout: PanelLayout::Beside,
             #[cfg(test)]
