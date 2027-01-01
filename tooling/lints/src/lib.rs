@@ -30,7 +30,11 @@ use rustc_span::Span;
 mod blocking_io_on_foreground;
 mod disguised_indexing;
 mod entity_update_in_render;
+mod fixed_wait_deadline;
 mod fixed_wait_in_test;
+mod fixed_wait_measured;
+mod fixed_wait_polling;
+mod fixed_wait_producer;
 mod lost_error;
 mod map_lookup_then_insert;
 mod notify_in_render;
@@ -678,7 +682,15 @@ mod tests {
             .collect();
 
         let status = Command::new("cargo")
-            .args(["build", "--package", "gpui", "--package", "scheduler"])
+            .args([
+                "build",
+                "--package",
+                "gpui",
+                "--package",
+                "scheduler",
+                "--package",
+                "smol",
+            ])
             .current_dir(&fixture_dir)
             .status()
             .expect("failed to run cargo build for gpui fixture");
@@ -686,12 +698,14 @@ mod tests {
 
         let rlib: PathBuf = fixture_dir.join("target/debug/libgpui.rlib");
         let scheduler_rlib: PathBuf = fixture_dir.join("target/debug/libscheduler.rlib");
+        let smol_rlib: PathBuf = fixture_dir.join("target/debug/libsmol.rlib");
         let deps: PathBuf = fixture_dir.join("target/debug/deps");
 
         vec![
             "--edition=2021".to_string(),
             format!("--extern=gpui={}", rlib.display()),
             format!("--extern=scheduler={}", scheduler_rlib.display()),
+            format!("--extern=smol={}", smol_rlib.display()),
             format!("-Ldependency={}", deps.display()),
         ]
     }

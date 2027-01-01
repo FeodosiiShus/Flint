@@ -2,7 +2,6 @@ use clippy_utils::diagnostics::span_lint;
 use clippy_utils::is_in_test;
 use clippy_utils::source::snippet_opt;
 use clippy_utils::sym;
-use clippy_utils::visitors::for_each_expr;
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::DefId;
 use rustc_hir::{BinOpKind, Expr, ExprKind, HirId, LoopSource, Node, QPath};
@@ -79,13 +78,6 @@ const REAL_TIMER_PATHS: &[&str] = &[
     "async_io::Timer::after",
     "async_io::Timer::at",
 ];
-
-/// Iterator searches that poll a closure until a condition holds. Their
-/// return value is the look: `for_each` is not one, it has no condition.
-const POLLING_METHODS: &[&str] = &["any", "all", "find", "find_map", "position"];
-
-/// Ways a spawned producer hands its result to the test that awaits it.
-const CHANNEL_SEND_METHODS: &[&str] = &["send", "unbounded_send", "send_async"];
 
 impl<'tcx> LateLintPass<'tcx> for FixedWaitInTest {
     fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
@@ -195,6 +187,19 @@ impl FixedWaitInTest {
     }
 }
 
+/// The nearest ancestor that holds a `Cargo.toml`: the crate root.
+fn crate_root_for(path: &std::path::Path) -> Option<PathBuf> {
+    let mut ancestor = path.parent()?.to_path_buf();
+    loop {
+        if ancestor.join("Cargo.toml").exists() {
+            return Some(ancestor);
+        }
+        if !ancestor.pop() {
+            return None;
+        }
+    }
+}
+
 fn find_workspace_root(cx: &LateContext<'_>) -> Option<PathBuf> {
     let source = cx.tcx.sess.local_crate_source_file()?;
     let path = source.local_path()?;
@@ -207,17 +212,11 @@ fn find_workspace_root(cx: &LateContext<'_>) -> Option<PathBuf> {
         }
     }
     // No `crates` ancestor (tooling fixture crates, top-level crates):
-    // fall back to the crate root, so a `tests` folder below it still
-    // counts without matching a checkout folder named `tests` above it.
-    let mut root = path.to_path_buf();
-    loop {
-        if root.file_name().is_some_and(|name| name == "tests") {
-            return root.parent().map(|parent| parent.to_path_buf());
-        }
-        if !root.pop() {
-            return None;
-        }
-    }
+    // anchor to the crate root — the nearest ancestor holding a
+    // `Cargo.toml` — so a `tests` folder below that crate counts without
+    // a checkout folder named `tests` above the crate turning its
+    // production code into test code.
+    crate_root_for(path)
 }
 
 /// `#[gpui::test]` expands to an outer `#[test]` function holding the
@@ -245,9 +244,9 @@ fn in_gpui_test_shape(cx: &LateContext<'_>, hir_id: HirId) -> bool {
 }
 
 fn is_exempt_sleep<'tcx>(cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) -> bool {
-    is_polling_wait(cx, expr.hir_id)
-        || is_measured_sleep(cx, expr.hir_id)
-        || is_spawned_producer_sleep(cx, expr)
+    crate::fixed_wait_polling::is_polling_wait(cx, expr.hir_id)
+        || crate::fixed_wait_measured::is_measured_sleep(cx, expr.hir_id)
+        || crate::fixed_wait_producer::is_spawned_producer_sleep(cx, expr)
 }
 
 fn is_thread_sleep(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
@@ -345,7 +344,7 @@ fn receiver_ty_is_test_scheduler(cx: &LateContext<'_>, receiver: &Expr<'_>) -> b
     receiver_ty_is(cx, receiver, "TestScheduler")
 }
 
-fn call_def_id(cx: &LateContext<'_>, func: &Expr<'_>) -> Option<DefId> {
+pub(crate) fn call_def_id(cx: &LateContext<'_>, func: &Expr<'_>) -> Option<DefId> {
     let ExprKind::Path(qpath) = &func.kind else {
         return None;
     };
@@ -355,423 +354,25 @@ fn call_def_id(cx: &LateContext<'_>, func: &Expr<'_>) -> Option<DefId> {
     }
 }
 
-/// Whether the sleep sits between two looks: in a `while` loop (its
-/// condition is a look), in a loop whose body conditionally exits, or in
-/// the closure of an iterator search that polls it. A closure boundary
-/// stops the search; a loop inside a spawned closure is found first. A
-/// count-only or unconditional loop is not a look and does not exempt.
-fn is_polling_wait(cx: &LateContext<'_>, hir_id: HirId) -> bool {
-    let mut parents = cx.tcx.hir_parent_iter(hir_id).peekable();
-    while let Some((_parent_id, node)) = parents.next() {
-        match node {
-            Node::Expr(parent) => match &parent.kind {
-                ExprKind::Loop(block, _, source, _) => {
-                    if loop_block_is_polling(cx, block, *source) {
-                        return true;
-                    }
-                }
-                ExprKind::Closure(_) => {
-                    return parents
-                        .next()
-                        .is_some_and(|(_, next)| is_polling_call(next));
-                }
-                _ => {}
-            },
-            Node::Item(_) | Node::ImplItem(_) | Node::TraitItem(_) => return false,
-            _ => {}
-        }
-    }
-    false
-}
-
-fn loop_block_is_polling<'tcx>(
-    cx: &LateContext<'tcx>,
-    block: &'tcx rustc_hir::Block<'tcx>,
-    source: LoopSource,
-) -> bool {
-    if source == LoopSource::While {
-        return block_ends_look(cx, block);
-    }
-    block_has_conditional_exit(cx, block)
-}
-
-fn block_ends_look<'tcx>(cx: &LateContext<'tcx>, block: &'tcx rustc_hir::Block<'tcx>) -> bool {
-    block_has_conditional_exit(cx, block) || block_has_deadline_exit(cx, block)
-}
-
-fn block_has_deadline_exit<'tcx>(
-    cx: &LateContext<'tcx>,
-    block: &'tcx rustc_hir::Block<'tcx>,
-) -> bool {
-    let mut found = false;
-    for stmt in block.stmts.iter() {
-        if let rustc_hir::StmtKind::Expr(inner) = &stmt.kind
-            && stmt_is_deadline_exit(cx, inner)
-        {
-            found = true;
-        }
-    }
-    if let Some(tail) = block.expr
-        && stmt_is_deadline_exit(cx, tail)
-    {
-        found = true;
-    }
-    found
-}
-
-fn stmt_is_deadline_exit<'tcx>(cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) -> bool {
-    let mut found = false;
-    for_each_expr(cx, expr, |inner| -> ControlFlow<()> {
-        if is_assert_or_panic(cx, inner) {
-            found = true;
-        }
-        ControlFlow::Continue(())
-    });
-    found
-}
-
-fn block_has_conditional_exit<'tcx>(
-    cx: &LateContext<'tcx>,
-    block: &'tcx rustc_hir::Block<'tcx>,
-) -> bool {
-    block.stmts.iter().any(|stmt| statement_has_exit(cx, stmt))
-        || block.expr.is_some_and(|tail| body_has_exit(cx, tail))
-}
-
-fn statement_has_exit<'tcx>(cx: &LateContext<'tcx>, stmt: &'tcx rustc_hir::Stmt<'tcx>) -> bool {
-    match &stmt.kind {
-        rustc_hir::StmtKind::Expr(inner) => body_has_exit(cx, inner),
-        rustc_hir::StmtKind::Let(local) => {
-            local.els.is_some() || local.init.is_some_and(|init| body_has_exit(cx, init))
-        }
-        _ => false,
-    }
-}
-
-fn body_has_exit<'tcx>(cx: &LateContext<'tcx>, body: &'tcx Expr<'tcx>) -> bool {
-    let mut found = false;
-    for_each_expr(cx, body, |expr| -> ControlFlow<()> {
-        if branch_has_exit(expr) {
-            found = true;
-        }
-        ControlFlow::Continue(())
-    });
-    found
-}
-
-/// A conditional whose branch leaves the loop or the function: `break`,
-/// `return` or `continue` inside an `if`, a match arm, or a `let ... else`.
-fn branch_has_exit(expr: &Expr<'_>) -> bool {
+pub(crate) fn local_of_expr(expr: &Expr<'_>) -> Option<HirId> {
     match &expr.kind {
-        ExprKind::If(_, then, otherwise) => {
-            branch_expr_has_exit(then) || otherwise.is_some_and(|branch| branch_has_exit(branch))
-        }
-        ExprKind::Match(_, arms, _) => arms.iter().any(|arm| branch_expr_has_exit(arm.body)),
-        ExprKind::Let(let_expr) => branch_expr_has_exit(let_expr.init),
-        ExprKind::Block(block, _) => block_has_branch_exit(block),
-        ExprKind::Loop(..) if is_while_loop(expr) => {
-            // The sleeper may sit in the body of the `if` that the while
-            // desugars to, which `for_each_expr` already visits; the
-            // condition itself is the look, and a nested while may be the
-            // polling loop even when an outer count loop is not.
-            false
-        }
-        _ => false,
+        ExprKind::Path(qpath) => local_of(qpath),
+        ExprKind::AddrOf(_, _, inner) => local_of_expr(inner),
+        _ => None,
     }
 }
 
-fn block_has_branch_exit(block: &rustc_hir::Block<'_>) -> bool {
-    block.stmts.iter().any(|stmt| match &stmt.kind {
-        rustc_hir::StmtKind::Expr(inner) => branch_has_exit(inner),
-        rustc_hir::StmtKind::Let(local) => local.els.is_some(),
-        _ => false,
-    }) || block.expr.is_some_and(branch_has_exit)
-}
-
-fn is_while_loop(expr: &Expr<'_>) -> bool {
-    matches!(&expr.kind, ExprKind::Loop(_, _, LoopSource::While, _))
-}
-
-fn branch_expr_has_exit(expr: &Expr<'_>) -> bool {
-    use clippy_utils::visitors::for_each_expr_without_closures;
-    for_each_expr_without_closures(expr, |inner| -> ControlFlow<()> {
-        if matches!(inner.kind, ExprKind::Break(..) | ExprKind::Ret(..)) {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
-    })
-    .is_some()
-}
-
-/// Whether the sleep is the workload of a spawned async task whose real
-/// duration the enclosing test asserts on: the elapsed time is the
-/// quantity under test, so no simulated clock can stand in for it.
-fn is_measured_sleep(cx: &LateContext<'_>, hir_id: HirId) -> bool {
-    has_spawn_above_async(cx, hir_id)
-}
-
-fn has_spawn_above_async(cx: &LateContext<'_>, hir_id: HirId) -> bool {
-    let mut parents = cx.tcx.hir_parent_iter(hir_id).peekable();
-    let mut seen_async = false;
-    while let Some((_parent_id, node)) = parents.next() {
-        match spawn_search_step(node, &mut seen_async) {
-            SpawnStep::Found => return true,
-            SpawnStep::Stop => return false,
-            SpawnStep::Continue => {}
-        }
-    }
-    false
-}
-
-enum SpawnStep {
-    Found,
-    Stop,
-    Continue,
-}
-
-fn spawn_search_step(node: Node<'_>, seen_async: &mut bool) -> SpawnStep {
-    match node {
-        Node::Expr(parent) if is_async_closure(parent) => {
-            *seen_async = true;
-            SpawnStep::Continue
-        }
-        Node::Expr(_) if *seen_async && is_spawn_call(node) => SpawnStep::Found,
-        Node::Item(_) | Node::ImplItem(_) | Node::TraitItem(_) if *seen_async => SpawnStep::Stop,
-        _ => SpawnStep::Continue,
-    }
-}
-
-fn is_async_closure(parent: &Expr<'_>) -> bool {
-    matches!(
-        &parent.kind,
-        ExprKind::Closure(closure)
-            if matches!(closure.kind, rustc_hir::ClosureKind::Coroutine(_))
-    )
-}
-
-fn is_spawn_call(node: Node<'_>) -> bool {
-    let Node::Expr(parent) = node else {
-        return false;
+fn local_of(qpath: &QPath<'_>) -> Option<HirId> {
+    let QPath::Resolved(_, path) = qpath else {
+        return None;
     };
-    match &parent.kind {
-        ExprKind::MethodCall(segment, ..) => {
-            let name = segment.ident.name.as_str();
-            name == "spawn" || name.starts_with("spawn_")
-        }
-        ExprKind::Call(func, _) => {
-            let ExprKind::Path(qpath) = &func.kind else {
-                return false;
-            };
-            matches!(qpath, QPath::Resolved(_, path) if path.segments.last().is_some_and(|seg| seg.ident.name.as_str().starts_with("spawn")))
-        }
-        _ => false,
+    match path.segments.first() {
+        Some(segment) if path.segments.len() == 1 => match segment.res {
+            Res::Local(local) => Some(local),
+            _ => None,
+        },
+        _ => None,
     }
-}
-
-fn is_spawned_producer_sleep<'tcx>(cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) -> bool {
-    let mut parents = cx.tcx.hir_parent_iter(expr.hir_id).peekable();
-    while let Some((_parent_id, node)) = parents.next() {
-        match node {
-            Node::Expr(parent) => match &parent.kind {
-                ExprKind::Closure(closure) => {
-                    let spawned = parents
-                        .by_ref()
-                        .take(4)
-                        .any(|(_, next)| is_thread_spawn_call(cx, next));
-                    return spawned_inserted(ProducerCheck { cx, closure, expr }, spawned);
-                }
-                ExprKind::Loop(..) => {}
-                _ => {}
-            },
-            Node::Item(_) | Node::ImplItem(_) | Node::TraitItem(_) => return false,
-            _ => {}
-        }
-    }
-    false
-}
-
-struct ProducerCheck<'a, 'tcx> {
-    cx: &'a LateContext<'tcx>,
-    closure: &'tcx rustc_hir::Closure<'tcx>,
-    expr: &'tcx Expr<'tcx>,
-}
-
-fn spawned_inserted<'tcx>(check: ProducerCheck<'_, 'tcx>, spawned: bool) -> bool {
-    let ProducerCheck { cx, closure, expr } = check;
-    spawned
-        && (closure_sends_on_channel_after(cx, closure, expr.span)
-            && enclosing_fn_awaits_receiver(cx, expr.hir_id)
-            || closure_text_sends_and_fn_awaits(cx, closure, expr))
-}
-
-fn closure_text_sends_and_fn_awaits<'tcx>(
-    cx: &LateContext<'tcx>,
-    closure: &'tcx rustc_hir::Closure<'tcx>,
-    sleep: &'tcx Expr<'tcx>,
-) -> bool {
-    let closure_span = cx.tcx.hir_body(closure.body).value.span;
-    let Some(closure_text) = snippet_opt(cx, closure_span) else {
-        return false;
-    };
-    let Some(sleep_text) = snippet_opt(cx, sleep.span) else {
-        return false;
-    };
-    let Some(sleep_pos) = closure_text.find(&sleep_text) else {
-        return false;
-    };
-    let after = closure_text
-        .get(sleep_pos + sleep_text.len()..)
-        .unwrap_or("");
-    let sends = CHANNEL_SEND_METHODS
-        .iter()
-        .any(|method| after.contains(&format!(".{method}(")));
-    if !sends {
-        return false;
-    }
-    let owner = cx.tcx.hir_enclosing_body_owner(sleep.hir_id);
-    let fn_span = cx.tcx.def_span(owner.to_def_id());
-    snippet_opt(cx, fn_span).is_some_and(|text| {
-        (text.contains(".next()") || text.contains(".recv()"))
-            && CHANNEL_SEND_METHODS
-                .iter()
-                .any(|method| text.contains(&format!(".{method}(")))
-    })
-}
-
-fn closure_sends_on_channel_after<'tcx>(
-    cx: &LateContext<'tcx>,
-    closure: &'tcx rustc_hir::Closure<'tcx>,
-    sleep_span: Span,
-) -> bool {
-    let body = cx.tcx.hir_body(closure.body);
-    let mut found = false;
-    for_each_expr(cx, body.value, |expr| -> ControlFlow<()> {
-        if expr.span.lo() > sleep_span.lo()
-            && let ExprKind::MethodCall(segment, receiver, ..) = &expr.kind
-            && CHANNEL_SEND_METHODS.contains(&segment.ident.name.as_str())
-            && receiver_is_channel_sender(cx, receiver)
-        {
-            found = true;
-        }
-        ControlFlow::Continue(())
-    });
-    found
-}
-
-fn receiver_is_channel_sender(cx: &LateContext<'_>, receiver: &Expr<'_>) -> bool {
-    let ty = cx.typeck_results().expr_ty(receiver).peel_refs();
-    ty_is_channel_sender(cx, ty)
-}
-
-fn ty_is_channel_sender(cx: &LateContext<'_>, ty: Ty<'_>) -> bool {
-    let ty = ty.peel_refs();
-    let Some(adt) = ty.ty_adt_def() else {
-        return false;
-    };
-    let name = cx.tcx.item_name(adt.did()).as_str().to_owned();
-    let krate = cx.tcx.crate_name(adt.did().krate).as_str().to_owned();
-    if matches!(name.as_str(), "Sender" | "UnboundedSender" | "SyncSender")
-        && matches!(
-            krate.as_str(),
-            "futures_channel" | "futures" | "flume" | "std" | "alloc" | "gpui"
-        )
-    {
-        return true;
-    }
-    if matches!(
-        name.as_str(),
-        "ChannelTx" | "Sender" | "UnboundedSender" | "SyncSender"
-    ) {
-        return true;
-    }
-    false
-}
-
-fn enclosing_fn_awaits_receiver(cx: &LateContext<'_>, hir_id: HirId) -> bool {
-    let owner = cx.tcx.hir_enclosing_body_owner(hir_id);
-    let body = cx.tcx.hir_body_owned_by(owner);
-    let mut found = false;
-    for_each_expr(cx, body.value, |expr| -> ControlFlow<()> {
-        if looks_like_receiver_await(cx, expr) {
-            found = true;
-        }
-        ControlFlow::Continue(())
-    });
-    found
-}
-
-fn looks_like_receiver_await(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
-    let _ = cx;
-    match &expr.kind {
-        ExprKind::MethodCall(segment, receiver, ..) => {
-            let name = segment.ident.name.as_str();
-            (name == "next" || name == "recv") && receiver_is_channel_receiver(cx, receiver)
-        }
-        ExprKind::Yield(inner, _) => matches!(
-            &inner.kind,
-            ExprKind::MethodCall(segment, receiver, ..)
-                if (segment.ident.name.as_str() == "next" || segment.ident.name.as_str() == "recv")
-                    && receiver_is_channel_receiver(cx, receiver)
-        ),
-        _ => false,
-    }
-}
-
-fn receiver_is_channel_receiver(cx: &LateContext<'_>, receiver: &Expr<'_>) -> bool {
-    let ty = cx.typeck_results().expr_ty(receiver).peel_refs();
-    let ty = ty.peel_refs();
-    if let Some(adt) = ty.ty_adt_def() {
-        let name = cx.tcx.item_name(adt.did()).as_str().to_owned();
-        return matches!(
-            name.as_str(),
-            "ChannelRx" | "Receiver" | "UnboundedReceiver"
-        );
-    }
-    // `&mut rx` / `rx` through a local: fall back to the written shape.
-    let _ = receiver;
-    true
-}
-
-fn is_assert_or_panic(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
-    if snippet_opt(cx, expr.span)
-        .is_some_and(|text| text.starts_with("assert") || text.starts_with("panic"))
-    {
-        return true;
-    }
-    match &expr.kind {
-        ExprKind::Call(func, _) => {
-            let ExprKind::Path(qpath) = &func.kind else {
-                return false;
-            };
-            matches!(cx.qpath_res(qpath, func.hir_id), Res::Def(_, def_id)
-            if {
-                let name = cx.tcx.item_name(def_id).as_str().to_owned();
-                name == "assert" || name == "panic"
-            })
-        }
-        _ => false,
-    }
-}
-
-fn is_thread_spawn_call(cx: &LateContext<'_>, node: Node<'_>) -> bool {
-    let Node::Expr(parent) = node else {
-        return false;
-    };
-    let ExprKind::Call(func, _) = &parent.kind else {
-        return false;
-    };
-    call_def_id(cx, func).is_some_and(|def_id| cx.tcx.def_path_str(def_id) == "std::thread::spawn")
-}
-
-fn is_polling_call(node: Node<'_>) -> bool {
-    let Node::Expr(parent) = node else {
-        return false;
-    };
-    let ExprKind::MethodCall(segment, ..) = &parent.kind else {
-        return false;
-    };
-    POLLING_METHODS.contains(&segment.ident.name.as_str())
 }
 
 /// A duration built from literals and constants, such as

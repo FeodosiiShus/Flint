@@ -188,6 +188,16 @@ pub struct Task<R> {
     _marker: PhantomData<fn() -> R>,
 }
 
+impl<R> std::future::Future for Task<R> {
+    type Output = R;
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<R> {
+        std::task::Poll::Pending
+    }
+}
+
 pub struct Subscription;
 
 impl Window {

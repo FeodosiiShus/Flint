@@ -5,6 +5,7 @@
 
 extern crate gpui;
 extern crate scheduler;
+extern crate smol;
 
 use std::time::Duration;
 
@@ -68,6 +69,11 @@ fn fire_real_clock_timer_method() {
 fn fire_real_clock_timer_constant() {
     let clock = gpui::RealClock;
     clock.timer(FIXED);
+}
+
+#[test]
+fn fire_real_clock_timer_associated_after() {
+    let _t = smol::Timer::after(Duration::from_millis(10));
 }
 
 #[test]
@@ -139,6 +145,73 @@ fn fire_spawned_send_without_await() {
     });
 }
 
+#[test]
+fn fire_sleep_spawned_task_dropped_not_awaited() {
+    let executor = gpui::ForegroundExecutor;
+    let started = std::time::Instant::now();
+    let task = executor.spawn(async move {
+        std::thread::sleep(Duration::from_millis(10));
+    });
+    drop(task);
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_millis(5));
+}
+
+#[test]
+fn fire_sleep_in_count_loop_with_exit_in_unused_closure() {
+    for _ in 0..3 {
+        let _unused = || {
+            if ready() {
+                return;
+            }
+        };
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn fire_sleep_in_count_loop_with_break_in_unused_closure() {
+    fn helper() {
+        for _ in 0..3 {
+            let _unused = || loop {
+                break;
+            };
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    let _ = helper;
+}
+
+#[test]
+fn fire_sleep_in_while_with_guarded_deadline_assert() {
+    let started = std::time::Instant::now();
+    while !ready() {
+        if ready() {
+            assert!(started.elapsed() < Duration::from_secs(5));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn fire_sleep_in_while_with_unrelated_assert() {
+    let x = 1;
+    while !ready() {
+        assert!(x > 0);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn fire_sleep_in_while_with_assert_in_unused_closure() {
+    while !ready() {
+        let _unused = || {
+            assert!(false);
+        };
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,10 +244,30 @@ fn ok_sleep_between_two_looks_in_a_loop() {
 }
 
 #[test]
+fn ok_sleep_in_loop_with_tail_conditional_exit() {
+    loop {
+        std::thread::sleep(Duration::from_millis(10));
+        if ready() { break; }
+    }
+}
+
+#[test]
 fn ok_sleep_in_a_while_loop_with_a_deadline() {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !ready() {
         assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn ok_sleep_in_loop_with_elapsed_deadline() {
+    let started = std::time::Instant::now();
+    loop {
+        if ready() {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -194,50 +287,101 @@ fn ok_sleep_in_polling_closure() {
 
 #[test]
 fn ok_sleep_in_slow_writer_loop_in_spawned_thread() {
-    let (tx, mut rx) = futures_channel_fixture();
+    let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for _ in 0..3 {
             std::thread::sleep(Duration::from_millis(10));
         }
-        tx.send(1);
+        let _ = tx.send(1);
     });
-    assert!(rx.next().is_some());
+    let _ = rx.recv();
+}
+
+#[allow(async_fn_in_trait)]
+trait NextAwait {
+    fn next(&mut self) -> impl std::future::Future<Output = Option<u8>>;
+}
+impl NextAwait for ChannelRx {
+    async fn next(&mut self) -> Option<u8> {
+        None
+    }
 }
 
 #[test]
 fn ok_sleep_in_spawned_producer_delivering_over_channel() {
-    let (tx, mut rx) = futures_channel_fixture();
+    let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(10));
-        tx.send(1);
+        let _ = tx.send(1);
     });
-    assert!(rx.next().is_some());
+    let _ = rx.recv();
+}
+
+#[test]
+fn ok_sleep_in_channel_producer_like_test_block_via_channel() {
+    let _cx = gpui::TestAppContext;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _thread = std::thread::spawn(move || {
+        #[cfg(not(target_os = "windows"))]
+        std::fs::metadata("/tmp").unwrap();
+        #[cfg(target_os = "windows")]
+        std::fs::metadata("C:/Windows").unwrap();
+        std::thread::sleep(Duration::from_millis(1000));
+        let _ = tx.send(1);
+    });
+    let _ = rx.recv();
+}
+
+struct ProducerHelper;
+impl ProducerHelper {
+    fn run() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            let _ = tx.send(1);
+        });
+        let _ = rx.recv();
+    }
+}
+
+#[test]
+fn ok_sleep_in_producer_helper_method_is_test_code_via_caller() {
+    let _unused = ProducerHelper::run;
+}
+
+fn run_task_to_completion(task: gpui::Task<()>) -> () {
+    let _ = task;
+    ()
 }
 
 #[test]
 fn ok_sleep_measuring_elapsed_time_in_spawned_task() {
-    let executor = gpui::ForegroundExecutor;
-    let started = std::time::Instant::now();
-    let task = executor.spawn(async move {
-        std::thread::sleep(Duration::from_millis(60));
-    });
-    let _ = task;
-    let elapsed = started.elapsed();
-    assert!(elapsed >= Duration::from_millis(55));
+    async fn inner() {
+        let executor = gpui::ForegroundExecutor;
+        let started = std::time::Instant::now();
+        let task = executor.spawn(async move {
+            std::thread::sleep(Duration::from_millis(60));
+        });
+        task.await;
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_millis(55));
+    }
+    let _ = inner;
 }
 
 #[test]
 fn ok_sleep_measuring_elapsed_time_in_bench_task() {
-    let executor = gpui::ForegroundExecutor;
-    let started = std::time::Instant::now();
-    let mut run_bench = |executor: gpui::ForegroundExecutor| {
-        executor.spawn(async move {
+    async fn inner() {
+        let executor = gpui::ForegroundExecutor;
+        let started = std::time::Instant::now();
+        let task = executor.spawn(async move {
             std::thread::sleep(Duration::from_millis(20));
-        })
-    };
-    let _task = run_bench(executor);
-    let elapsed = started.elapsed();
-    assert!(elapsed >= Duration::from_millis(15));
+        });
+        task.await;
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_millis(15));
+    }
+    let _ = inner;
 }
 
 #[test]
@@ -320,10 +464,13 @@ mod ok_tests {
 struct ChannelTx;
 impl ChannelTx {
     fn send(&self, _value: u8) {}
+    fn unbounded_send(&self, _value: u8) -> Result<(), ()> {
+        Ok(())
+    }
 }
 struct ChannelRx;
 impl ChannelRx {
-    fn next(&mut self) -> Option<u8> {
+    fn next_sync(&mut self) -> Option<u8> {
         None
     }
 }
