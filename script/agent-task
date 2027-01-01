@@ -525,7 +525,9 @@ no_proof() {
     local shown
     if [ ! -e "${AGENT_TASK_WORK}/bug" ]; then return; fi
     while IFS= read -r shown; do
-        if [ -n "$shown" ] && [[ "$judged " == "shown ${shown} "* ]]; then return; fi
+        # Also without the crate, which stands before the first space. The run of #888 ended without a merge
+        # because of that. It still has to be a test that the records name.
+        if [ -n "$shown" ] && [[ "$judged " == "shown ${shown} "* || "$judged " == "shown ${shown#* } "* ]]; then return; fi
     done < <("$AGENT_TASK_PROOF" shown)
     if [ "$judged" = "no bug" ]; then
         echo "The writer or an earlier reviewer takes this for a bug fix, and the last reviewer doesn't."
