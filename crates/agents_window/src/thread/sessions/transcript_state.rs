@@ -8,6 +8,8 @@ impl AgentThread {
         let kiro = self.kiro.as_ref().map(|kiro| kiro.session_snapshot());
         self.reset_kiro_session();
         self.joining_messages.clear();
+        let turn_prompt_entries = std::mem::take(&mut self.turn_prompt_entries);
+        let replay_turn_open = self.replay_turn_open;
         TranscriptState {
             user_images: self.entries.take_user_images(),
             user_image_numbers: self.entries.take_user_image_numbers(),
@@ -34,7 +36,14 @@ impl AgentThread {
             // its place or the switch fails and this session is shown again.
             kept_refusals: std::mem::take(&mut self.kept_refusals),
             kept_marks: std::mem::take(&mut self.kept_marks),
+            kept_turn_prompts: std::mem::take(&mut self.kept_turn_prompts),
+            kept_stopped_at: self.kept_stopped_at.take(),
             stored_tail: self.stored_tail.clone(),
+            stored_tail_as_kept: self.stored_tail_as_kept.clone(),
+            stored_turn_prompts: std::mem::take(&mut self.stored_turn_prompts),
+            stored_stopped_at: self.stored_stopped_at.take(),
+            turn_prompt_entries,
+            replay_turn_open,
         }
     }
 
@@ -60,7 +69,14 @@ impl AgentThread {
         self.turn_credits = state.turn_credits;
         self.kept_refusals = state.kept_refusals;
         self.kept_marks = state.kept_marks;
+        self.kept_turn_prompts = state.kept_turn_prompts;
+        self.kept_stopped_at = state.kept_stopped_at;
         self.stored_tail = state.stored_tail;
+        self.stored_tail_as_kept = state.stored_tail_as_kept;
+        self.stored_turn_prompts = state.stored_turn_prompts;
+        self.stored_stopped_at = state.stored_stopped_at;
+        self.turn_prompt_entries = state.turn_prompt_entries;
+        self.replay_turn_open = state.replay_turn_open;
         if let (Some(kiro), Some(snapshot)) = (self.kiro.as_mut(), state.kiro) {
             kiro.restore_session(snapshot);
         }

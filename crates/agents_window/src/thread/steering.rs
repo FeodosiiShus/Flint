@@ -151,6 +151,9 @@ impl AgentThread {
         for sent in &mut self.sent_messages {
             sent.entry = sent.entry.map(moved);
         }
+        for entry in &mut self.turn_prompt_entries {
+            *entry = moved(*entry);
+        }
         self.reported_message = self
             .reported_message
             .take()

@@ -5722,7 +5722,7 @@ impl AgentsWindow {
         let unapplied_model = thread.unapplied_model();
         let model = unapplied_model.or_else(|| session.model.clone());
         let effort = thread.lasting_effort();
-        let shown = TranscriptTail::of(thread.shown_entries());
+        let shown = thread.shown_tail();
         let approval = thread.chosen_approval();
         let unapplied_mode = thread.unapplied_mode();
         let choices = match thread.chosen_options() {

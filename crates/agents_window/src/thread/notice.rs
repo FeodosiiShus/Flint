@@ -21,6 +21,7 @@ impl NoticeKind {
 
 impl AgentThread {
     pub(crate) fn push_notice(&mut self, text: impl Into<SharedString>, is_error: bool) {
+        self.note_replay_work();
         self.entries.push(ThreadEntry::Notice {
             text: text.into(),
             kind: if is_error {
@@ -32,6 +33,7 @@ impl AgentThread {
     }
 
     pub(crate) fn push_agent_notice(&mut self, text: impl Into<SharedString>, is_error: bool) {
+        self.note_replay_work();
         let text = text.into();
         let kind = if is_error {
             NoticeKind::Error
@@ -97,6 +99,7 @@ impl AgentThread {
     }
 
     pub(crate) fn push_compacting_notice(&mut self) {
+        self.note_replay_work();
         self.entries.push(ThreadEntry::Notice {
             text: SharedString::new_static(COMPACTING_NOTICE),
             kind: NoticeKind::Compacting,
@@ -104,6 +107,7 @@ impl AgentThread {
     }
 
     pub(crate) fn push_failed_notice(&mut self, text: String, is_limit: bool) {
+        self.note_replay_work();
         self.entries.push(ThreadEntry::Notice {
             text: text.into(),
             kind: if is_limit {
