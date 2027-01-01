@@ -1,0 +1,140 @@
+warning: this error is thrown away by `.ok()`: propagate it with `?` or log it with `.log_err()`
+  --> $DIR/lost_error.rs:53:20
+   |
+LL |     let _ignored = io_result().ok();
+   |                    ^^^^^^^^^^^^^^^^
+   |
+   = note: requested on the command line with `--force-warn lost-error`
+
+warning: this error is thrown away by `.ok()`: propagate it with `?` or log it with `.log_err()`
+  --> $DIR/lost_error.rs:54:5
+   |
+LL |     io_result().ok();
+   |     ^^^^^^^^^^^^^^^^
+
+warning: this error is thrown away by `.ok()`: propagate it with `?` or log it with `.log_err()`
+  --> $DIR/lost_error.rs:58:5
+   |
+LL |     anyhow_result().ok();
+   |     ^^^^^^^^^^^^^^^^^^^^
+
+warning: this error is thrown away by `.ok()`: propagate it with `?` or log it with `.log_err()`
+  --> $DIR/lost_error.rs:62:5
+   |
+LL |     serde_result().ok();
+   |     ^^^^^^^^^^^^^^^^^^^
+
+warning: this error is thrown away by `.ok()`: propagate it with `?` or log it with `.log_err()`
+  --> $DIR/lost_error.rs:66:5
+   |
+LL |     workspace_result().ok();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this error is thrown away by `.unwrap_or(..)`: propagate it with `?` or log it with `.log_err()`
+  --> $DIR/lost_error.rs:70:18
+   |
+LL |     let _value = io_result().unwrap_or(0);
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this error is thrown away by `.unwrap_or_else(..)`: propagate it with `?` or log it with `.log_err()`
+  --> $DIR/lost_error.rs:74:18
+   |
+LL |     let _value = io_result().unwrap_or_else(|_error| 0);
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this error is thrown away by `.unwrap_or_default()`: propagate it with `?` or log it with `.log_err()`
+  --> $DIR/lost_error.rs:78:5
+   |
+LL |     io_result().unwrap_or_default()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this error is thrown away by `.unwrap_or(..)`: propagate it with `?` or log it with `.log_err()`
+  --> $DIR/lost_error.rs:82:18
+   |
+LL |     let _value = anyhow_result().unwrap_or(0);
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this error is thrown away by `.unwrap_or(..)`: propagate it with `?` or log it with `.log_err()`
+  --> $DIR/lost_error.rs:86:18
+   |
+LL |     let _value = serde_result().unwrap_or(0);
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this error is thrown away by `.unwrap_or(..)`: propagate it with `?` or log it with `.log_err()`
+  --> $DIR/lost_error.rs:90:18
+   |
+LL |     let _value = workspace_result().unwrap_or(0);
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this error is thrown away by `if let Ok(..)` without an `else`: handle it or log it with `.log_err()`
+  --> $DIR/lost_error.rs:94:5
+   |
+LL | /     if let Ok(value) = io_result() {
+LL | |         let _value = value;
+LL | |     }
+   | |_____^
+
+warning: this error is thrown away by `if let Ok(..)` without an `else`: handle it or log it with `.log_err()`
+  --> $DIR/lost_error.rs:100:5
+   |
+LL | /     if let Ok(value) = anyhow_result() {
+LL | |         let _value = value;
+LL | |     }
+   | |_____^
+
+warning: this error is thrown away by a match arm that ignores it: use the error, log it with `.log_err()`, or propagate it with `?`
+  --> $DIR/lost_error.rs:110:9
+   |
+LL |         Err(_) => {}
+   |         ^^^^^^^^^^^^
+
+warning: this error is thrown away by a match arm that ignores it: use the error, log it with `.log_err()`, or propagate it with `?`
+  --> $DIR/lost_error.rs:119:9
+   |
+LL |         Err(_) => {}
+   |         ^^^^^^^^^^^^
+
+warning: this error is thrown away by a match arm that ignores it: use the error, log it with `.log_err()`, or propagate it with `?`
+  --> $DIR/lost_error.rs:128:9
+   |
+LL |         Err(_error) => {}
+   |         ^^^^^^^^^^^^^^^^^
+
+warning: this error is thrown away by a match arm that ignores it: use the error, log it with `.log_err()`, or propagate it with `?`
+  --> $DIR/lost_error.rs:137:9
+   |
+LL |         Err(error) => {}
+   |         ^^^^^^^^^^^^^^^^
+
+warning: this error is thrown away by `.ok()`: propagate it with `?` or log it with `.log_err()`
+  --> $DIR/lost_error.rs:142:5
+   |
+LL |     io_result().ok()
+   |     ^^^^^^^^^^^^^^^^
+
+warning: this error is thrown away by a match arm that ignores it: use the error, log it with `.log_err()`, or propagate it with `?`
+  --> $DIR/lost_error.rs:151:9
+   |
+LL |         Err(error) if ready => {}
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this error is thrown away by `.ok()`: propagate it with `?` or log it with `.log_err()`
+  --> $DIR/lost_error.rs:159:17
+   |
+LL |     let value = io_result().ok()?;
+   |                 ^^^^^^^^^^^^^^^^
+
+warning: this error is thrown away by `.ok()`: propagate it with `?` or log it with `.log_err()`
+  --> $DIR/lost_error.rs:166:21
+   |
+LL |         let value = r.as_ref().ok()?;
+   |                     ^^^^^^^^^^^^^^^
+
+warning: this error is thrown away by `.ok()`: propagate it with `?` or log it with `.log_err()`
+  --> $DIR/lost_error.rs:172:17
+   |
+LL |     let value = anyhow_result().ok()?;
+   |                 ^^^^^^^^^^^^^^^^^^^^
+
+warning: 22 warnings emitted
+
