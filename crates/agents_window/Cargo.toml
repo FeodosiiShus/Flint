@@ -82,6 +82,7 @@ zed_actions.workspace = true
 zstd.workspace = true
 
 [dev-dependencies]
+git_ui.workspace = true
 db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }

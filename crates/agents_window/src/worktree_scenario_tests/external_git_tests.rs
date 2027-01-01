@@ -7,6 +7,8 @@ use gpui::TestAppContext;
 use serde_json::json;
 
 use super::{AgentsTest, Fixture, git, text};
+
+mod commit_button_tests;
 use crate::{AppState, ToggleReview};
 
 const CHANGED_FILE: &str = "file-head-file-name";

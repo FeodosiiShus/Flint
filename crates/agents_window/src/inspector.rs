@@ -38,6 +38,7 @@ use crate::{
 mod change_refresh;
 mod changes;
 mod changes_view;
+pub(super) mod commit_button;
 mod diff_comment;
 mod diff_note_blocks;
 mod diff_note_origin;

@@ -14,6 +14,7 @@ use super::*;
 
 pub(super) struct PanelToolbar {
     pub(super) search_bar: Entity<BufferSearchBar>,
+    pub(super) commit: super::commit_button::CommitButton,
     shown_editor: Option<EntityId>,
     _subscriptions: Vec<Subscription>,
 }
@@ -51,6 +52,7 @@ impl PanelToolbar {
         });
         Self {
             search_bar,
+            commit: super::commit_button::CommitButton::new(cx),
             shown_editor: None,
             _subscriptions: subscriptions,
         }

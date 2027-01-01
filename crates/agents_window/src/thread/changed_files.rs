@@ -144,6 +144,12 @@ impl AgentThread {
         self.changed_diffs().len()
     }
 
+    /// How many files are uncommitted, also while the Branch range is
+    /// shown, which is what a commit would take.
+    pub(crate) fn uncommitted_file_count(&self) -> usize {
+        self.changes.folder.diffs.len()
+    }
+
     pub(crate) fn changes_state(&self) -> &ChangesState {
         &self.changes.folder.state
     }
