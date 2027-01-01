@@ -12,7 +12,8 @@ SCRIPT = SCRIPT_DIRECTORY / "agent-watch"
 # Stands in for gh: each look at the run (each call for its status) moves to the next round of the
 # scenario, and the other calls of that look answer for that round. A round is
 # {"status": ..., "jobs": [{"name": ..., "status": ..., "conclusion": ...}],
-#  "artifacts": [{"id": ..., "name": ..., "log": ...}]}.
+#  "artifacts": [{"id": ..., "name": ..., "log": ...}]}. An artifact whose log is null can't be
+# downloaded, as one that was just replaced.
 FAKE_GH = """#!/usr/bin/env python3
 import io
 import json
@@ -37,6 +38,8 @@ if endpoint.endswith("/zip"):
     artifact_id = endpoint.split("/")[-2]
     for artifact in current_round()["artifacts"]:
         if str(artifact["id"]) == artifact_id:
+            if artifact["log"] is None:
+                sys.exit("gh: Not Found (HTTP 404)")
             buffer = io.BytesIO()
             with zipfile.ZipFile(buffer, "w") as archive:
                 archive.writestr("live.log", artifact["log"])
@@ -69,7 +72,7 @@ def artifact(artifact_id, round_number, log, label="issue-12"):
 
 
 class AgentWatchTest(unittest.TestCase):
-    def run_watch(self, rounds, silent_seconds=180, watch_seconds=0):
+    def run_watch(self, rounds, silent_seconds=180, watch_seconds=0, options=()):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -89,7 +92,7 @@ class AgentWatchTest(unittest.TestCase):
             SILENT_SECONDS=str(silent_seconds),
         )
         return subprocess.run(
-            [str(SCRIPT), "123"], env=environment, capture_output=True, text=True, timeout=60
+            [str(SCRIPT), *options, "123"], env=environment, capture_output=True, text=True, timeout=60
         )
 
     def test_a_line_is_printed_once_although_every_artifact_holds_the_whole_log(self):
@@ -154,6 +157,73 @@ class AgentWatchTest(unittest.TestCase):
         ], silent_seconds=1, watch_seconds=1)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.count("=== issue-12-2: silent for 3 minutes"), 1, result.stdout)
+
+    def test_stages_shows_once_what_the_harness_did_in_each_task(self):
+        usage = '{"input_tokens":12,"output_tokens":3}'
+        long = "=== A message for the session: " + "ы🙂" * 100
+        first = [
+            "10:00:00 === write (effort medium)",
+            "10:00:01 Сначала прочитаю файл 🙂",
+            '10:00:02 → Bash {"command":"echo \'=== review (effort high)\'"}',
+            "10:00:03 error_action: self=[self] vis=",
+            "10:00:04 === PendingWork ===",
+            f"10:01:31 success after 91s, {usage}",
+            "10:01:32 [task] === review (effort high)",
+            "10:01:33 [task] Смотрю тесты 🙂 === not at the start",
+            f"10:02:00 [task] success after 27s, {usage}",
+            f"10:02:01 {long}",
+        ]
+        second = [
+            "10:00:00 === write (effort medium)",
+            "10:00:05 API Error: 529 Overloaded",
+            f"10:00:06 error_during_execution after 5s, {usage}",
+            "10:25:00 The time of this stage is over. What it wrote goes on.",
+            "10:25:01 === The writer gives up without an edit and is asked once more",
+        ]
+        writes = [job("issue-12 / Round 1 / Write the code"), job("issue-7 / Round 2 / Write the code")]
+        result = self.run_watch([{
+            "status": "in_progress",
+            "jobs": writes,
+            "artifacts": [
+                artifact(1, 1, "\n".join(first) + "\n"),
+                artifact(2, 2, "\n".join(second) + "\n", label="issue-7"),
+            ],
+        }], watch_seconds=600, options=["--stages"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            "=== issue-12 / Round 1 / Write the code: in_progress",
+            "=== issue-7 / Round 2 / Write the code: in_progress",
+            "--- live-issue-12-1",
+            "10:00:00 === write (effort medium)",
+            "10:01:31 success after 91s",
+            "10:01:32 [task] === review (effort high)",
+            "10:02:00 [task] success after 27s",
+            f"10:02:01 {long}"[:160],
+            "--- live-issue-7-2",
+            "10:00:00 === write (effort medium)",
+            "10:00:05 API Error: 529 Overloaded",
+            "10:00:06 error_during_execution after 5s",
+            "10:25:00 The time of this stage is over. What it wrote goes on.",
+            "10:25:01 === The writer gives up without an edit and is asked once more",
+        ])
+
+    def test_stages_names_a_log_that_cannot_be_downloaded_and_goes_on(self):
+        running = "issue-12 / Round 1 / Write the code"
+        result = self.run_watch([{
+            "status": "in_progress",
+            "jobs": [job(running)],
+            "artifacts": [
+                artifact(1, 1, None),
+                artifact(2, 1, "10:00:00 === write (effort medium)\n", label="issue-7"),
+            ],
+        }], options=["--stages"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            f"=== {running}: in_progress",
+            "--- live-issue-12-1: can't be downloaded right now",
+            "--- live-issue-7-1",
+            "10:00:00 === write (effort medium)",
+        ])
 
 
 if __name__ == "__main__":

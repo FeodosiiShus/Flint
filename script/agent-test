@@ -84,8 +84,9 @@ else
     done >> "${runs}/hung"
     # How often each test was red since it was green the last time: "<test> <number>"
     touch "${runs}/in-a-row"
+    # Not "FNR == NR": that holds for the log too while the file with the numbers is empty.
     awk '
-        FNR == NR { count[$1] = $2; next }
+        FILENAME == ARGV[1] { count[$1] = $2; next }
         /^ +PASS \[/ { delete count[$NF] }
         /^ +(FAIL|TIMEOUT|SIG[A-Z]+|ABORT) \[/ && !seen[$NF]++ { count[$NF]++ }
         END { for (test in count) print test, count[test] }' "${runs}/in-a-row" "$log" > "${runs}/in-a-row.new"
@@ -95,11 +96,84 @@ fi
 # red goes back to code that it has tested.
 if [ -n "${AGENT_TASK_PROOF:-}" ]; then "$AGENT_TASK_PROOF" record "$log" "$code" || echo "The run wasn't recorded as proof." >&2; fi
 
+# The end of every answer.
+finish() {
+    if [ -n "$found" ]; then
+        printf 'The fast linters say this. Fix it in one go together with the rest. %s\n%s\n' "$AGENT_TASK_TOO_LONG" "$found"
+    fi
+    index
+    echo "Exit code $(cat "${log}.status"). The whole output is in ${log}."
+    exit "$(cat "${log}.status")"
+}
+# Sessions cut the answer with "tail -15", and then searched the log for the error above the cut: nine runs
+# for one task, each build for one error. So the last lines name all that is to fix, at most 11 of them.
+index() {
+    case "$(cat "${log}.status")" in 0 | 4) return ;; esac
+    sed 's/\x1b\[[0-9;]*m//g' "$log" | awk -v failed="${failed[*]}" -v linters="${found:+yes}" '
+        # An error of the compiler is a line with the message and one with its place below it. Some have no place.
+        function without_place() {
+            if (message != "" && !seen[message]++) bare[++others] = "- " message
+            message = ""
+        }
+        function list(lines, count, one, many,    i) {
+            printf "%d %s. Fix all of them before the next build:\n", count, count == 1 ? one : many
+            for (i = 1; i <= count && i <= 8; i++) print substr(lines[i], 1, 200)
+            if (count > 8) printf "- %d more, in the log.\n", count - 8
+        }
+        /^ +(FAIL|TIMEOUT|SIG[A-Z]+|ABORT) \[/ {
+            test = $NF
+            if ($1 == "TIMEOUT") reason[test] = "did not end in time"
+            next
+        }
+        /^ +PASS \[/ { test = ""; next }
+        test != "" && !(test in reason) && /panicked at / {
+            place = $0
+            sub(/.*panicked at /, "", place)
+            sub(/:$/, "", place)
+            reason[test] = "panicked at " place
+            said = test
+            next
+        }
+        said != "" && NF { sub(/^ +/, ""); reason[said] = reason[said] ": " $0; said = "" }
+        /^(error|warning)/ && $0 ~ ENVIRON["AGENT_TASK_ERRORS"] {
+            without_place()
+            if ($0 !~ /^error: (could not compile|aborting|test run failed)/) message = $0
+            next
+        }
+        message != "" && /^ *--> / {
+            line = "- " $2 ": " message
+            # The library and its tests are compiled one after the other and say the same.
+            if (!seen[line]++) placed[++places] = line
+            message = ""
+        }
+        /^$/ { without_place() }
+        END {
+            without_place()
+            tests = split(failed, names, " ")
+            for (i = 1; i <= tests; i++) lines[i] = "- " names[i] (names[i] in reason ? ": " reason[names[i]] : "")
+            if (tests) list(lines, tests, "test failed", "tests failed")
+            else if (places) list(placed, places, "error of the compiler", "errors of the compiler")
+            else if (others) list(bare, others, "error of the build", "errors of the build")
+            if (linters && (tests || places || others)) print "- The fast linters have findings too, above."
+        }'
+}
+
+# nextest ends with 4, NO_TESTS_RUN, when all was built and no test matched: https://nexte.st/docs/running/
+# That is a typo in a name and says nothing about the code, so what the last run of tests said stays as it is:
+# no new red, and an old one isn't taken for repaired. In the run of #890 "error: no tests to run" was kept as
+# red, and the session was told that its change broke tests. A build that fails ends with 101.
+if [ "$(cat "${log}.status")" = 4 ]; then
+    failed=()
+    echo "No test matches these names, so nothing ran, and this says nothing about the code. Find the exact names with: grep -rn \"fn <part of the name>\" crates/<crate>. A new test runs only if its module is declared with \`mod\`."
+    finish
+fi
+
 # Every error of the build, or every test that failed with its message.
 errors() {
     sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E "$@" "$AGENT_TASK_ERRORS" || true
 }
-errors -A 12 | head -c 16000 || true
+# With the index at the end the whole answer stays as long as it was.
+errors -A 12 | head -c 14000 || true
 mapfile -t failed < <(awk '/^ +(FAIL|TIMEOUT|SIG[A-Z]+|ABORT) \[/ && !seen[$NF]++ { print $NF }' "$log" | head -n 15)
 when_green="$(script/agent-when-green "$code" "${failed[@]}")"
 echo "$when_green"
@@ -138,8 +212,4 @@ fi
 if [ -n "$slow_on_main" ]; then
     printf 'These slow tests are already on main. Being slow is no failure: do not change them. Only if your change made them slow, correct the change.\n%s' "$slow_on_main"
 fi
-if [ -n "$found" ]; then
-    printf 'The fast linters say this. Fix it in one go together with the rest. %s\n%s\n' "$AGENT_TASK_TOO_LONG" "$found"
-fi
-echo "Exit code $(cat "${log}.status"). The whole output is in ${log}."
-exit "$(cat "${log}.status")"
+finish

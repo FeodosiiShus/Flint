@@ -4,14 +4,16 @@
 # wrong, the first session fixes it, and they look again. The last word is always theirs, and
 # <work folder>/verdict says PASS only when none of them found anything.
 # CI runs at the same time: whenever the reviewers begin, <work folder>/candidate/<number> gets the change as a
-# patch, and script/agent-live.mjs writes what CI says about it into <work folder>/ci/<number>. Without a file
+# patch, unless the fast checks reject it already, and script/agent-live.mjs writes what CI says about it into
+# <work folder>/ci/<number>. Without a file
 # "start", which names the commit that the branch had, there is nobody who runs CI. If CI is still red at the
 # end, the workflow comes back with GO_ON=true.
 #
 # Usage: script/agent-task <task file> <work folder outside the repository>
 # ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN say where Claude Code sends its requests.
 # On Linux it needs bubblewrap and socat, see script/agent-install.
-# MODEL picks the model. EFFORT is how long it thinks while it writes, REVIEW_EFFORT while it reviews.
+# MODEL picks the model, and REVIEW_MODEL another one for the reviews. EFFORT is how long it thinks while it writes,
+# REVIEW_EFFORT while it reviews.
 # GO_ON=true starts with what the work folder says is wrong instead of writing the change: the open
 # findings of the last review in review.md, or else the logs of the failed jobs of CI in checks.
 # The files that conflict with main are named in the file conflicts, with the marks of git in the code.
@@ -21,10 +23,11 @@
 # tests red that passed before it is taken back. MOST_FIXES is how often the change goes back, and LAST_FIX
 # after how many seconds it doesn't any more.
 # A fix that leaves nothing but findings of linters counts for MOST_FIXES only from the fourth on.
+# An empty change is never reviewed, and the same code not twice, unless the writer says why a finding is wrong.
 # The verdict is STOPPED if the session says in stopped.md why the task can't be done as it is, and no test is red.
 # It is UNPROVEN if nothing is wrong with a bug fix, but no run shows that a test reproduced the bug, see
 # script/agent-proof. It is a bug fix if the writer names a cause or a reviewer says so, also one of a round
-# before: the file "bug" stays.
+# before: the file "bug" stays. The writer gets one more fix for that proof, which doesn't count for MOST_FIXES.
 # Whoever gave out the task can write to it while it works: each file in <work folder>/inbox reaches
 # the session that writes after its current step.
 # For the pull request it leaves summary.md, what the change does, and history.md, what each review said.
@@ -74,8 +77,9 @@ writer=""
 # The commit is named after the task: it ends up in main.
 title="$(grep -m 1 '[^[:space:]]' "$task" | sed 's/^#* *//' | cut -c 1-100)"
 
-# The lines of a build or a test run that say what is wrong. script/agent-test uses it as well.
-export AGENT_TASK_ERRORS='^(error|warning: unused|warning: .* never |warning: .* more private than |warning: unreachable |warning: variable does not need |Diff in )|panicked at|has been running for over|^timeout: |^test .* FAILED$|^test result: |^ +(FAIL|TIMEOUT|SIG[A-Z]+|ABORT) \['
+# The lines of a build or a test run that say what is wrong. script/agent-test uses it as well. None of them may
+# stand in a log of green tests too: "test result: ok" hid the three findings of a red lint job from the writer.
+export AGENT_TASK_ERRORS='^(error|warning: unused|warning: .* never |warning: .* more private than |warning: unreachable |warning: variable does not need |Diff in )|panicked at|^timeout: |^test .* FAILED$|^test result: FAILED|^ +(FAIL|TIMEOUT|SIG[A-Z]+|ABORT) \['
 
 # What the job log shows of a session: what the model says, the tools it calls, the start and
 # the end of what they answer, and at the end how long it took and how many tokens.
@@ -178,16 +182,21 @@ message() {
     jq --raw-input --slurp --compact-output '{type: "user", message: {role: "user", content: .}}'
 }
 
-# say <prompt> <file that gets a line when the session has answered or is over> <stage> <seconds>
+# What a writer does about a missing proof.
+how_to_prove="Change the test so that it compiles without the names that your fix adds, and fails at an assertion for the reason in the report. It stands in a file of tests, not in one with code of the fix. Then run it. Don't take the fix out for that: the workflow runs the test on the code of main itself. If the bug can't be reproduced by a test here, or Flint does already what is asked, say so in ${cause} and end. Don't bend a test until it fails."
+
+# say <prompt> <file that gets a line when the session has answered or is over> <stage> <seconds> [<file that the
+# session has to write>]
 say() {
     local file end="$((SECONDS + $4))" called=0 answers=0 reminded=0
     message <<< "$1"
     while true; do
         if [ "$(wc -l < "$2")" -gt "$answers" ]; then
             answers=$((answers + 1))
+            if [ "$3" != "review" ]; then forget_red; fi
             # A writer whose test proves nothing on the code of main can still change it.
             if [ "$3" = "write" ] && [ "$reminded" = 0 ] && [ -s "$cause" ] && [ ! -s "$red" ] && ((SECONDS < end - 120)) &&
-                [[ "$(tail -n 1 "$2")" == "{"* ]] && add_all && ! left_to_a_person; then
+                [[ "$(tail -n 1 "$2")" == "{"* ]] && ! untouched && add_all && ! left_to_a_person; then
                 reminded=1
                 prove
                 if [ -z "$("$AGENT_TASK_PROOF" shown)" ]; then
@@ -195,7 +204,7 @@ say() {
 
 $("$AGENT_TASK_PROOF" facts)
 
-Change the test so that it compiles without the names that your fix adds, and fails at an assertion for the reason in the report. Then run it. Don't take the fix out for that: the workflow runs the test on the code of main itself. If the bug can't be reproduced by a test here, or Flint does already what is asked, say so in ${cause} and end. Don't bend a test until it fails."
+${how_to_prove}"
                     continue
                 fi
             fi
@@ -210,6 +219,12 @@ $(cat "$red")
 
 All tests pass on main, so this comes from the change, whichever stage it began in, and nobody repairs it after you. Read the code on the path from the action to the assertion, fix the cause, and run these tests again. If one is wrong itself, say so and why. Then correct what you wrote about the result, and end."
         fi
+        # A reviewer doesn't see the clock either. Two of a slow model read for eight minutes, were stopped without an
+        # answer, and began again from nothing: sixteen minutes, and the round ended without a verdict.
+        if [ "$3" = "review" ] && [ "$called" = 0 ] && ((SECONDS >= end - ${REVIEW_LAST_CALL:-150})); then
+            called=1
+            message <<< "This stage ends in ${REVIEW_LAST_CALL:-150} seconds, and an answer that isn't in its file by then counts as none. Begin no new check. Write ${5} now, in the form that your part asks for, with what you are sure of: FAIL and those findings, or PASS if you have found nothing that must not be merged. Then end."
+        fi
         # A message is about the code, so the reviewer doesn't get it.
         if [ "$3" != "review" ]; then
             # A session doesn't see the clock. One wrote until its time was over without a build, another
@@ -217,6 +232,7 @@ All tests pass on main, so this comes from the change, whichever stage it began 
             if [ "$called" = 0 ] && ((SECONDS >= end - ${LAST_CALL:-300})); then
                 called=1
                 # With red tests it would only stop in the middle of finding out why.
+                forget_red
                 if [ -s "$red" ]; then continue; fi
                 message <<< "This stage ends in $((${LAST_CALL:-300} / 60)) minutes. Finish what you are writing, run the tests of the change, fix what they show, and end."
             elif [ "$called" = 1 ] && ((SECONDS >= end - ${VERY_LAST_CALL:-90})); then
@@ -238,17 +254,29 @@ new_session() {
     python3 -c "import uuid; print(uuid.uuid4())"
 }
 
+# One line that says why the model's service refused a stage, for whoever looks why the task ended.
+service_refused="${AGENT_TASK_WORK}/service-refused"
+
 # ask <stage> <seconds> <prompt> [<file that the session has to write>]
 ask() {
-    local effort="${EFFORT:-medium}" session prompt status attempt ended started more="${MORE_TIME:-600}"
-    if [ "$1" = "review" ]; then effort="${REVIEW_EFFORT:-high}"; else rm -f "$service_failed"; fi
+    local effort="${EFFORT:-medium}" uses="$model" how session prompt status attempt ended started refusal more="${MORE_TIME:-600}"
+    # Each reviewer that got no answer is asked again, so what is still refused is written again.
+    rm -f "$service_refused"
+    if [ "$1" = "review" ]; then
+        effort="${REVIEW_EFFORT:-high}"
+        uses="${REVIEW_MODEL:-$model}"
+    else
+        rm -f "$service_failed"
+    fi
+    how="effort ${effort}"
+    if [ "$uses" != "$model" ]; then how+=", ${uses}"; fi
     prompt="$(printf 'Stage: %s\n\nThis stage ends after %s minutes.\n\nYour stage:\n%s\n\nThe task:\n%s' \
         "$1" "$(($2 / 60))" "$3" "$(cat "$task")")"
     for attempt in 1 2; do
-        echo "=== $1 (effort $effort)"
+        echo "=== $1 (${how})"
         local rules="${AGENT_TASK_WORK}/writer.md"
         if [ "$1" = "review" ]; then rules="${AGENT_TASK_WORK}/reviewer.md"; fi
-        local call=(timeout --kill-after=10 "$2" claude -p --model "$model" --effort "$effort"
+        local call=(timeout --kill-after=10 "$2" claude -p --model "$uses" --effort "$effort"
             --append-system-prompt-file "$rules" --settings "$settings" --allowedTools "${allowed[@]}"
             --disallowedTools "${forbidden[@]}" --input-format stream-json --output-format stream-json --verbose)
         if [ "$1" = "review" ]; then call+=(Edit); else call+=(--add-dir "$experiments"); fi
@@ -264,11 +292,14 @@ ask() {
         status=0
         started="$SECONDS"
         ended="$(mktemp)"
-        say "$prompt" "$ended" "$1" "$2" |
+        say "$prompt" "$ended" "$1" "$2" "${4:-}" |
             {
                 # The scrub keeps the key from what the session itself starts:
                 # https://code.claude.com/docs/en/env-vars#what-the-subprocess-environment-scrub-removes
-                ANTHROPIC_AUTH_TOKEN="$model_key" CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 "${call[@]}" && code=0 || code=$?
+                # A subagent and the background work of a session ask for these names, and get its model.
+                ANTHROPIC_AUTH_TOKEN="$model_key" CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 CLAUDE_CODE_SUBAGENT_MODEL="$uses" \
+                    ANTHROPIC_DEFAULT_OPUS_MODEL="$uses" ANTHROPIC_DEFAULT_SONNET_MODEL="$uses" ANTHROPIC_DEFAULT_HAIKU_MODEL="$uses" \
+                    "${call[@]}" && code=0 || code=$?
                 echo "$code" >> "$ended"
                 exit "$code"
             } |
@@ -304,7 +335,24 @@ $3"
         'fromjson? | objects | select(.type == "result" and .is_error) | (.api_error_status // 0) >= 500' "$ended" > /dev/null 2>&1; then
         touch "$service_failed"
     fi
+    # A limit is reached, the key is wrong, or there is no such model. Without a word about it the run looked like
+    # a failure of the model: https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage
+    refusal="$(jq --raw-input --null-input --raw-output '
+        [inputs | fromjson? | objects | select(.type == "result")] | last
+        | select(.is_error and .api_error_status >= 400 and .api_error_status < 500)
+        | "HTTP \(.api_error_status): \(.result // "" | gsub("\n"; " ") | .[:300])"' "$ended" || true)"
+    if [ -n "$refusal" ]; then
+        echo "$refusal" > "$service_refused"
+        echo "=== The model's service refuses the requests: ${refusal}"
+    fi
     return 1
+}
+
+# start_of <options of head>: the start of what comes in. It reads the rest as well: "head" alone ends whoever
+# still writes with SIGPIPE, and with pipefail the whole script. A run ended with 141 because a fix had 395 KB.
+start_of() {
+    head "$@"
+    cat > /dev/null
 }
 
 quick_checks() {
@@ -325,7 +373,7 @@ build_errors() {
     if [ "${#packages[@]}" = 0 ]; then return; fi
     if ! env -u AGENT_TASK_WORK script/local-ci-tests --no-run "${packages[@]}" > "$log" 2>&1; then
         echo "The tests don't compile:"
-        sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E -A 12 "$AGENT_TASK_ERRORS" | head -c 16000 || tail -n 40 "$log"
+        sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E -A 12 "$AGENT_TASK_ERRORS" | start_of -c 16000 || tail -n 40 "$log"
     fi
 }
 
@@ -340,8 +388,9 @@ failed_checks() {
         # gh writes the escape character as "^[".
         sed -E 's/(\x1b|\^\[)\[[0-9;]*m//g' "$log" > "$plain"
         short="$(grep -E -A 14 "$AGENT_TASK_ERRORS" "$plain" | head -c 12000 || true)"
-        # A check of another kind. After its last words come only the steps that clean up.
-        if [ -z "$short" ]; then short="$(sed '/##\[error\]/q' "$plain" | tail -n 60 | head -c 12000)"; fi
+        # A check of another kind. After its last words come only the steps that clean up. What it found stands
+        # right before them, so a text that is too long is cut at its start.
+        if [ -z "$short" ]; then short="$(sed '/##\[error\]/q' "$plain" | tail -n 60 | tail -c 12000)"; fi
         places="$(grep -E '^ *--> |panicked at|FAILED$|^ +FAIL \[' <<< "$short" | sed -E 's/\[ *[0-9.]+s\]//' | sort -u || true)"
         printf '\n# Failed: %s\n\nIts whole log is in %s. ' "$(basename "$log" .log)" "$log"
         if [ -n "$places" ] && grep -qxF "$(cksum <<< "$places")" <<< "$seen"; then
@@ -420,7 +469,7 @@ suspicious() {
                 print "added to " added[text] ": " text
             for (text in removed) if (!(text in added) && text ~ /assert|#\[(gpui::)?test/)
                 print "removed from " removed[text] ": " text
-        }' | sort | head -n 80
+        }' | sort | start_of -n 80
 }
 
 # New tests that never failed in a run of this task. Such a test may prove nothing, so a reviewer looks closer.
@@ -435,9 +484,21 @@ never_red() {
         done
 }
 
-# look_at <part of reviewer.md> <what to look at>: one reviewer, whose verdict is in review-<part>.md then
+# look_at <part of reviewer.md> <what to look at> <why its first answer can't be used>: one reviewer, whose verdict
+# is in review-<part>.md then
 look_at() {
-    local answer="${AGENT_TASK_WORK}/review-$1.md" proof=""
+    local answer="${AGENT_TASK_WORK}/review-$1.md" proof="" again="" said
+    # A weak model that hears only that it has to answer makes the same mistake in the form again.
+    if [ -n "$3" ]; then
+        if [ -s "$answer" ]; then said="$(cat "$answer")"; else said="nothing"; fi
+        again="
+
+Somebody has done this part already, but the answer can't be used. $3 It was:
+
+${said:0:2000}
+
+Do the part yourself. Take from that answer only what you find in the code as well. Then write the whole answer in the right form. The first line is only the word PASS or only the word FAIL. Then comes the line about the proof, if your part has one. After FAIL comes at least one finding, as a paragraph that begins with \"- \", and after PASS comes none."
+    fi
     rm -f "$answer"
     if [ "$1" != "use" ]; then
         proof="
@@ -459,11 +520,29 @@ This change needs a proof, also if the task itself reports no bug: the writer or
     fi
     ask review "${REVIEW_LIMIT:-480}" "You do only the part \"$1\". Write ${answer}.
 
-$2${proof}" "$answer" 2>&1 | sed --unbuffered "s/^/[$1] /"
+$2${proof}${again}" "$answer" 2>&1 | sed --unbuffered "s/^/[$1] /"
 }
 
+# What a reviewer says after its verdict, without the line about the proof.
+findings_of() {
+    awk 'seen; /[^[:space:]]/ { seen = 1 }' "${AGENT_TASK_WORK}/review-$1.md" | sed '/^Proof:/d'
+}
+
+# verdict_of <part> [why]: PASS or FAIL if the first line with text says only that, also as a heading, in bold or
+# twice. Nothing for an answer that can't be used, and with "why" only the reason. Nobody can fix a FAIL that names
+# no mistake: the review was repeated for it, 140 times in a minute.
 verdict_of() {
-    head -n 1 "${AGENT_TASK_WORK}/review-$1.md" 2> /dev/null | grep -oE 'PASS|FAIL' | head -n 1
+    local word why=""
+    word="$(grep -m 1 '[^[:space:]]' "${AGENT_TASK_WORK}/review-$1.md" 2> /dev/null |
+        sed -nE 's/^[#*`[:space:]]*(PASS|FAIL)([[:space:]]*\1)*[#*`[:space:].:]*$/\1/p' || true)"
+    if [ -z "$word" ]; then
+        why="Its first line is not exactly PASS or FAIL."
+    elif [ "$word" = "FAIL" ] && ! grep -q '[^[:space:]]' <<< "$(findings_of "$1")"; then
+        why="It says FAIL without a finding."
+    elif [ "$word" = "PASS" ] && grep -q '^- ' <<< "$(findings_of "$1")"; then
+        why="It says PASS and has a finding, which is a line that begins with \"- \". With a finding the verdict is FAIL."
+    fi
+    if [ -n "${2:-}" ]; then echo "$why"; elif [ -z "$why" ]; then echo "$word"; fi
 }
 
 # What the reviewer of the whole task or of a fix says about the proof, see reviewer.md.
@@ -471,26 +550,25 @@ proof_of() {
     sed -n 's/^Proof: *//p' "${AGENT_TASK_WORK}/review-$1.md" 2> /dev/null | tail -n 1
 }
 
-answered() {
-    [ -n "$(verdict_of "$1")" ] && { [ "$1" = "use" ] || [ -n "$(proof_of "$1")" ]; }
-}
-
 # review_change <what to look at> <part>...: all parts at once, each by a session of its own, because one
 # that does everything finds less and takes longer. Writes review.md, and FAIL is its first line if anything is wrong.
 review_change() {
-    local part changes="$1" verdict="PASS" running facts
+    local part changes="$1" verdict="PASS" running facts attempt why
     shift
     # Before they start: a run proves something only for the code it ran with, and what one reviewer tries out in
     # the code isn't that of the change.
     facts="$("$AGENT_TASK_PROOF" facts)"
     for part in "$@"; do rm -f "${AGENT_TASK_WORK}/review-${part}.md"; done
     # A session can end without an answer. No answer is no PASS.
-    for _ in 1 2; do
+    for attempt in 1 2; do
         rm -f "$service_failed"
         running=()
         for part in "$@"; do
-            if answered "$part"; then continue; fi
-            look_at "$part" "$changes" &
+            why="$(verdict_of "$part" why)"
+            if [ -z "$why" ] && [ "$part" != "use" ] && [ -z "$(proof_of "$part")" ]; then why="It has no line that begins with \"Proof: \"."; fi
+            if [ -z "$why" ]; then continue; fi
+            if [ "$attempt" = 1 ]; then why=""; fi
+            look_at "$part" "$changes" "$why" &
             running+=("$!")
         done
         if [ "${#running[@]}" -gt 0 ]; then wait "${running[@]}" || true; fi
@@ -504,7 +582,7 @@ review_change() {
             PASS) ;;
             FAIL)
                 verdict="FAIL"
-                tail -n +2 "${AGENT_TASK_WORK}/review-${part}.md" | sed '/^Proof:/d' >> "${review}.new"
+                findings_of "$part" >> "${review}.new"
                 ;;
             *)
                 echo "The reviewer of the part \"${part}\" gave no verdict." >&2
@@ -543,6 +621,9 @@ no_proof() {
 # Gives the change in the index to CI.
 offered=0
 offered_code=""
+# The candidate that has the code which is checked now, or nothing if CI didn't get this code. What CI says about
+# an earlier candidate is about other code, so nobody waits for it or takes it for an answer.
+candidate=""
 offer() {
     local code commit folder="${AGENT_TASK_WORK}/candidate"
     if [ ! -e "${AGENT_TASK_WORK}/start" ]; then return; fi
@@ -564,8 +645,8 @@ offer() {
 
 # ci_says <seconds>: what CI has found wrong with the change, after waiting that long for its end
 ci_says() {
-    local ci="${AGENT_TASK_WORK}/ci/${offered}" end="$((SECONDS + $1))"
-    if [ "$offered" = 0 ]; then return; fi
+    local ci="${AGENT_TASK_WORK}/ci/${candidate}" end="$((SECONDS + $1))"
+    if [ -z "$candidate" ]; then return; fi
     if [ "$1" -gt 0 ] && [ ! -e "${ci}/result" ]; then echo "=== Waiting for CI" >&2; fi
     while [ ! -e "${ci}/result" ] && [ "$SECONDS" -lt "$end" ]; do sleep 1; done
     echo "=== CI: $(cat "${ci}/result" 2> /dev/null || echo "not finished")" >&2
@@ -575,7 +656,8 @@ ci_says() {
 # CI has failed in a job that does more than read the code.
 red_beyond_linters() {
     local log
-    for log in "${AGENT_TASK_WORK}/ci/${offered}/"*.log; do
+    if [ -z "$candidate" ]; then return 1; fi
+    for log in "${AGENT_TASK_WORK}/ci/${candidate}/"*.log; do
         case "$log" in
             *"/*.log" | *"/Checks - Clippy"* | *"/Checks - Dylint.log" | *"/Checks - Format and dependencies.log") ;;
             *) return 0 ;;
@@ -600,8 +682,15 @@ check() {
     rm -f "$corrected"
     # Also shows the reviewers and the build the files that are new.
     add_all
-    found+="$(git diff --cached --check "$AGENT_TASK_SINCE" | grep 'conflict marker' || true)"
-    offer
+    found="$(printf '%s\n%s' "$found" "$(git diff --cached --check "$AGENT_TASK_SINCE" | grep 'conflict marker' || true)")"
+    # A fix has to follow, and its candidate would cancel the checks of this one: on one day 52 runs of CI ended so.
+    if [ -n "$found" ]; then
+        echo "=== The fast checks reject this code, so it isn't offered to CI" >&2
+    else
+        offer
+    fi
+    candidate=""
+    if [ "$(git write-tree)" = "$offered_code" ]; then candidate="$offered"; fi
     prove
     build_errors > "${AGENT_TASK_WORK}/build-errors" &
     building="$!"
@@ -618,7 +707,7 @@ $(cat "$answers" 2> /dev/null || echo "nothing")
 
 What the fix changed, \`git diff --cached $1\`:
 
-$(git diff --cached --unified=12 "$1" -- . ':!Cargo.lock' | head -c 200000)
+$(git diff --cached --unified=12 "$1" -- . ':!Cargo.lock' | start_of -c 200000)
 "
     fi
     if [ -z "$whole" ]; then
@@ -657,7 +746,7 @@ $(suspicious)"
         review_change "$changes" fixes
     fi
     wait "$building" || true
-    found+="$(cat "${AGENT_TASK_WORK}/build-errors")"
+    found="$(printf '%s\n\n%s' "$found" "$(cat "${AGENT_TASK_WORK}/build-errors")")"
     if [ -n "$found" ]; then
         found="$(printf 'The linters and the compiler say this. %s\n\n%s' "$AGENT_TASK_TOO_LONG" "$found")"
     fi
@@ -667,7 +756,7 @@ $(suspicious)"
     if [ -s "${AGENT_TASK_WORK}/failed-tests" ]; then found+=$'\n\n'"$(cat "${AGENT_TASK_WORK}/failed-tests")"; fi
     # What Clippy has corrected by itself makes another change of it, so a reviewer and CI look at it again. What
     # CI says about the lints of the old one is out of date.
-    if [ -s "$corrected" ]; then rm -f "${AGENT_TASK_WORK}/ci/${offered}/Checks - Clippy"*; fi
+    if [ -s "$corrected" ] && [ -n "$candidate" ]; then rm -f "${AGENT_TASK_WORK}/ci/${candidate}/Checks - Clippy"*; fi
     if [ -z "$found" ] && [ ! -s "$corrected" ] && [ "$(head -n 1 "$review")" = "PASS" ]; then
         ci="$(ci_says "${CI_LIMIT:-1500}")"
     else
@@ -716,23 +805,23 @@ broken_by_the_fix() {
     done
 }
 
-# take_back <tests> <tree of the code now>: the code is as it was before the fix, and the next session hears
-# why. What comes after a fix that broke tests only repairs that fix: one change was right except for a few
-# findings, and two hours later eight of its tests were red.
+# take_back <why> <what to do instead>: the code is as it was before the fix, and the next session hears why. What
+# comes after a fix that broke tests only repairs that fix: one change was right except for a few findings, and two
+# hours later eight of its tests were red.
 take_back() {
-    echo "=== The fix broke tests and is taken back"
+    echo "=== The fix is taken back"
     git read-tree --reset -u "$before"
     if [ -e "${summary}.before" ]; then mv "${summary}.before" "$summary"; fi
     taken_back="
 
-Someone tried this before you. All of it was taken back, because these tests passed before and were red after it:
-$1
-\`git diff ${before} $2\` shows the attempt, which said about itself:
+Someone tried this before you. All of it was taken back, because $1
+\`git diff ${before} ${after}\` shows the attempt, which said about itself:
 $(cat "$answers" 2> /dev/null || echo "nothing")
-Don't do the same again. Fix one finding after the other and run these tests after each. If one can't be fixed without breaking them, leave the code as it is there and write why."
-    printf '\n### Taken back\n\nThe fix broke these tests:\n%s\n' "$1" >> "$history"
+Don't do the same again. $2"
+    printf '\n### Taken back\n\nThe fix was taken back, because %s\n' "$1" >> "$history"
     rm -f "$red"
     writer=""
+    after=""
 }
 
 still_not_right() {
@@ -745,24 +834,61 @@ no_more_fixes() {
     [ "$fixes" -ge "$((${MOST_FIXES:-3} + not_counted))" ] || [ "$SECONDS" -ge "${LAST_FIX:-2700}" ]
 }
 
-# Whether the writer has changed nothing in the project.
+# Whether the writer has changed nothing in the project. It may be working in it at the same time.
 untouched() {
-    git diff --quiet "$base" && [ -z "$(git ls-files --others --exclude-standard)" ]
+    git --no-optional-locks diff --quiet "$base" && [ -z "$(git ls-files --others --exclude-standard)" ]
 }
 
-# A writer that gives the task back without an edit has to say once more that it has one of the two reasons
-# that count. One did so after 46 seconds with a task of the usual size, because it was "beyond a single change".
-give_up_twice() {
-    local reason left="$((${WRITE_LIMIT:-1500} - SECONDS + writing_since))"
-    if [ ! -s "$stopped" ] || [ -s "$red" ] || [ "$left" -lt 60 ] || ! untouched; then return; fi
-    reason="$(cat "$stopped")"
-    rm "$stopped"
-    echo "=== The writer gives up without an edit and is asked once more"
-    ask write "$left" "You gave the task back without changing anything and wrote this:
-$reason
+# Tests that were red say nothing once the code that they ran with is gone. A session took its edits back, and was
+# told twice that the red tests come from its change.
+forget_red() {
+    if untouched; then rm -f "$red"; fi
+}
 
-Only two reasons count. Either the task leaves open something that users would notice and that neither its text nor the code answers: then name the question. Or it needs more than about 800 changed lines: then count them file by file and name the parts. Many places, difficult code or strict limits are no reason, and a list of places is done one after the other. If you have one of the two, write it into ${stopped} again and end. If not, do the task now: write the change with its tests, and ${summary}. For a bug also ${cause}."
-    if [ ! -s "$stopped" ] && untouched; then echo "$reason" > "$stopped"; fi
+# A writer that ends without an edit is asked once more, in the same session. One gave a task of the usual size back
+# after 46 seconds, because it was "beyond a single change". Another wrote only the summary, and the reviewers read
+# an empty change.
+give_up_twice() {
+    local said reason="" left="$((${WRITE_LIMIT:-1500} - SECONDS + writing_since))"
+    forget_red
+    if [ "$left" -lt 60 ] || ! untouched; then return; fi
+    if [ -s "$stopped" ]; then
+        reason="$(cat "$stopped")"
+        rm "$stopped"
+        echo "=== The writer gives up without an edit and is asked once more"
+        said="You gave the task back without changing anything and wrote this:
+$reason"
+    else
+        echo "=== The writer ends without an edit and is asked once more"
+        said="You ended, but no file of the project has changed. So nothing of the task is done, whatever ${summary} says."
+    fi
+    ask write "$left" "${said}
+
+Only two reasons count for leaving it undone. Either the task leaves open something that users would notice and that neither its text nor the code answers: then name the question. Or it needs more than about 800 changed lines: then count them file by file and name the parts. Many places, difficult code or strict limits are no reason, and a list of places is done one after the other. If you have one of the two, write it into ${stopped} and end. If not, do the task now: write the change with its tests, and ${summary}. For a bug also ${cause}."
+    if [ -n "$reason" ] && [ ! -s "$stopped" ] && untouched; then echo "$reason" > "$stopped"; fi
+}
+
+# A fix that changed no file is asked for an edit, in the same session. One wrote in its answer that the finding was
+# right and ended after seven seconds.
+ask_for_an_edit() {
+    local said left="$((${FIX_LIMIT:-900} - SECONDS + fixing_since))"
+    # A test that proves the bug by now stays as it is.
+    if [ "$left" -lt 60 ] || { [ "$proving" = "now" ] && worth_a_review; }; then return; fi
+    said="$(cat "$answers" 2> /dev/null || echo "nothing")"
+    rm -f "$answers"
+    echo "=== The fix changed no file and is asked for an edit"
+    ask fix "$left" "You ended without changing a file. About the findings you wrote this:
+${said}
+
+A finding is settled only by an edit, or by a line in ${answers} that names the file and the line which prove it wrong. That it is right, difficult or too large settles nothing. Do that now for each finding, then run the tests of the change and end. ${answers} is empty again, so write all of it. What they found:
+
+${wrong}${taken_back}"
+}
+
+# Whether another review can say something new about code that is the same: the writer says why the findings are
+# wrong, or a run shows the proof that was missing.
+worth_a_review() {
+    if [ "$proving" = "now" ]; then [ -n "$("$AGENT_TASK_PROOF" shown)" ]; else [ -s "$answers" ]; fi
 }
 
 conflicts=""
@@ -780,7 +906,10 @@ if [ "${GO_ON:-false}" != "true" ]; then
 If the task can't be done as it is, write only ${stopped}.
 
 ${conflicts}"
+    # A git repository that the writer left behind is no change.
+    "$AGENT_TASK_LEFTOVERS"
     give_up_twice
+    forget_red
     # One ran out of time with one of three tests red and called that a task that can't be done. 32 minutes of
     # work were thrown away, which the next stages could have finished.
     if [ -s "$stopped" ] && [ -s "$red" ]; then
@@ -797,12 +926,21 @@ ${conflicts}"
         echo STOPPED > "${AGENT_TASK_WORK}/verdict"
         exit 0
     fi
+    if untouched; then
+        echo "=== The writer changed nothing"
+        printf '\n### The writer changed nothing\n\n%s\n' "$(cat "$summary" "$cause" 2> /dev/null || true)" >> "$history"
+        echo FAIL | tee "${AGENT_TASK_WORK}/verdict" > "$review"
+        echo "No file of the project has changed, so nothing of the task is done." >> "$review"
+        exit 0
+    fi
 fi
 fixes=0
 not_counted=0
 corrections=0
 only_linters=""
 taken_back=""
+# "now" in the one fix that is only for the proof of a bug fix, and then "over".
+proving=""
 while true; do
     if [ -s "$corrected" ]; then
         add_all
@@ -816,10 +954,11 @@ while true; do
         corrections=$((corrections + 1))
         echo "Nobody wrote this fix. It is what Clippy itself suggests and can apply." > "$answers"
     elif [ -n "$wrong" ]; then
-        fixes=$((fixes + 1))
+        if [ "$proving" != "now" ]; then fixes=$((fixes + 1)); fi
         add_all
         if [ ! -s "$corrected" ]; then before="$(git write-tree)"; fi
         began="$(mktemp)"
+        fixing_since="$SECONDS"
         feature=""
         if taken_for_a_feature; then feature=1; fi
         rm -f "$answers"
@@ -827,15 +966,34 @@ while true; do
         ask fix "${FIX_LIMIT:-900}" "Others found something wrong with the change. Check each finding against the code. Fix those that are right at their cause, all in one go, everywhere the same mistake occurs. Leave the code as it is where one is wrong or wants more than the task. If a finding is about what an earlier fix added, don't add one more condition: take it out, or replace it with a simpler way that can't make this mistake. Then run the tests of the change once more and end. Write into ${answers} one line for each finding: what you did, or which line of which file proves that it is wrong. If the change does something else now, correct ${AGENT_TASK_WORK}/summary.md. What they found:
 
 ${wrong}${taken_back}"
+        add_all
+        after="$(git write-tree)"
+        if [ "$after" = "$before" ]; then
+            ask_for_an_edit
+            add_all
+            after="$(git write-tree)"
+        fi
         # A fix names the cause of a mistake that the change itself made. That doesn't turn the task into a bug
         # fix, which could never be proven: the reviewer of the fix still decides that from the task.
         if [ -n "$feature" ]; then rm -f "$cause"; fi
         printf '\n### Answer\n\n%s\n' "$(cat "$answers" 2> /dev/null || echo "none")" >> "$history"
-        add_all
-        after="$(git write-tree)"
         broken="$(broken_by_the_fix "$after")"
-        if [ -n "$broken" ]; then
-            take_back "$broken" "$after"
+        if [ "$after" = "$before" ] && ! worth_a_review; then
+            echo "=== The fix changed nothing"
+            printf '\n### The fix changed nothing\n' >> "$history"
+            writer=""
+            after=""
+        # Who looks only for what was wrong before finds nothing of it in a change that is gone, and an empty one passes.
+        elif [ "$after" != "$before" ] && git diff --cached --quiet "$AGENT_TASK_SINCE"; then
+            take_back "it threw the whole change away, and nothing of the task was done after it." "Correct the change that is there."
+        elif [ -n "$broken" ]; then
+            take_back "these tests passed before and were red after it:
+$broken" "Fix one finding after the other and run these tests after each. If one can't be fixed without breaking them, leave the code as it is there and write why."
+        fi
+        # The code is as it was before the fix.
+        if [ -z "$after" ]; then
+            # Nothing was wrong with this code but the proof, and that is still missing.
+            if [ "$proving" = "now" ]; then break; fi
             if no_more_fixes; then
                 { echo FAIL; echo "$wrong"; } > "$review"
                 still_not_right
@@ -845,21 +1003,36 @@ ${wrong}${taken_back}"
         taken_back=""
     fi
     check "$before" "${wrong:-${before:+Clippy rejected the lines that this replaces.}}"
-    if [ "$(head -n 1 "$review")" = "PASS" ]; then break; fi
+    if [ "$(head -n 1 "$review")" = "PASS" ]; then
+        missing="$(no_proof)"
+        # Seven of the 32 red runs of a day ended here. The writer had not heard of it, unless it took the task for a
+        # bug itself, and a round without proof gets no second one.
+        if [ -z "$missing" ] || [ -n "$proving" ] || [ "$SECONDS" -ge "${LAST_FIX:-2700}" ] || left_to_a_person; then break; fi
+        echo "=== Nothing is wrong, and the writer is asked once for the proof"
+        printf '\n### The proof is missing, so the writer is asked for it once\n' >> "$history"
+        proving="now"
+        wrong="Nothing else is wrong with the change. But it counts as a bug fix, and a bug fix isn't merged without one test that fails at an assertion with the code of main and passes with the change. No run shows that yet:
+
+${missing}
+
+${how_to_prove}"
+        continue
+    fi
+    if [ -n "$proving" ]; then proving="over"; fi
     # The change is right and a lint is left over. Five second rounds ended there after 8 to 21 minutes, and the
     # next run began with the whole change again. Three times at most, for a lint that the model can't solve.
     if [ "$fixes" -gt 0 ] && [ -n "$only_linters" ] && [ "$not_counted" -lt 3 ]; then not_counted=$((not_counted + 1)); fi
     wrong="$(tail -n +2 "$review" | sed '/./,$!d')"
-    # A correction without a session costs no fix, but it can't go on without end.
+    # A correction without a session costs no fix, but it can't go on without end. Without a correction either, the
+    # next look would be at the same code.
     if [ -z "$wrong" ]; then
-        if [ "$corrections" -ge 3 ]; then still_not_right; fi
+        if [ ! -s "$corrected" ] || [ "$corrections" -ge 3 ]; then still_not_right; fi
         continue
     fi
     if no_more_fixes; then still_not_right; fi
     # A session that was wrong twice believes in its way. A new one reads the code and the findings afresh.
     if [ "$fixes" = 2 ]; then writer=""; fi
 done
-missing="$(no_proof)"
 if [ -n "$missing" ] && left_to_a_person; then
     printf '\n### No test was seen to fail\n\nOnly tests of Rust are recorded, and this change has no code of the app. Whoever merges it has to look whether its tests prove it.\n' >> "$history"
 elif [ -n "$missing" ]; then

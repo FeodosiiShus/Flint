@@ -191,7 +191,7 @@ impl<'a> LineTexts<'a> {
 
     pub fn lines_content(&self, first_line: usize, last_line: usize) -> &'a str {
         let (start, end) = self.offsets.lines_range(first_line, last_line, false);
-        &self.text[start..end]
+        self.text.get(start..end).unwrap_or("")
     }
 }
 

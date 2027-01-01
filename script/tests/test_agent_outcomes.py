@@ -262,6 +262,38 @@ class AgentOutcomesTests(Reports):
                     self.assertNotIn(other, row)
                 self.assertIn(f"**{int(result == 'merged')} of 1 issues merged**", report)
 
+    def test_a_round_that_did_not_pass_gives_the_reason_instead_of_the_empty_merge(self):
+        def job(number, name, conclusion="success", failed=None):
+            steps = [{"name": failed, "conclusion": "failure"}] if failed else []
+            return {"id": number, "name": f"issue-901 / {name}", "conclusion": conclusion, "run_attempt": 1, "steps": steps,
+                    "started_at": "2026-12-31T19:00:00Z", "completed_at": "2026-12-31T19:10:00Z"}
+
+        def note(message, level="warning"):
+            return [{"annotation_level": level, "message": message}]
+
+        first = "The round didn't pass: verdict FAIL. first"
+        second = "The round didn't pass: verdict FAIL. ### Review: FAIL a | b 🙂"
+        push = "Push it and run the checks"
+        empty = "Find the round that passed"
+        second_round = job(62, f"Round 2 / {push}") | {"started_at": "2026-12-31T19:05:00Z"}
+        jobs = [job(61, f"Round 1 / {push}"), second_round, job(63, "Merge", "failure", empty)]
+        exit_code = note("Process completed with exit code 5.", "failure")
+        cases = [
+            ("both rounds", {"61": note(first), "62": note(second), "63": exit_code}, jobs, "a \\| b 🙂", [first, empty]),
+            ("only the first says it", {"61": note(first), "63": exit_code}, jobs, first, [empty]),
+            ("an older run", {"63": exit_code}, jobs, f"Merge: {empty}", ["didn't pass"]),
+            # A round passed and the merge failed for a reason of its own.
+            ("a refused merge", {"61": note(first), "63": note("Pull request is not mergeable", "failure")}, jobs,
+             "Pull request is not mergeable", [first]),
+        ]
+        for name, notes, of_run, reason, missing in cases:
+            with self.subTest(name):
+                report = self.report(runs=[run(7, "Agent task: 901", "failure")], pulls=[], jobs={"7": of_run}, annotations=notes)
+                row = next(line for line in report.splitlines() if line.startswith("| #901"))
+                self.assertIn(reason, row)
+                for other in missing:
+                    self.assertNotIn(other, row)
+
     def test_failed_call_stops_the_report(self):
         for broken in ("run list", "pr list", "/jobs?", "/annotations"):
             with self.subTest(broken=broken):
