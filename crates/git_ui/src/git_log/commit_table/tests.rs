@@ -10,6 +10,7 @@ use serde_json::json;
 use settings::SettingsStore;
 
 use super::*;
+use crate::git_panel::AmendAndToggles;
 
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -552,7 +553,7 @@ async fn a_failed_undo_commit_keeps_the_commit_message_draft(cx: &mut TestAppCon
         workspace.add_panel(panel.clone(), window, cx)
     });
     cx.run_until_parked();
-    let buffer = panel.read_with(&*cx, |panel, cx| panel.commit_message_buffer(cx));
+    let buffer = panel.read_with(&*cx, |panel, _cx| panel.commit_message.buffer().clone());
     buffer.update(cx, |buffer, cx| buffer.set_text("Merge draft", cx));
     let commit = MenuCommit {
         sha: sha(1),
@@ -566,7 +567,7 @@ async fn a_failed_undo_commit_keeps_the_commit_message_draft(cx: &mut TestAppCon
     cx.run_until_parked();
 
     let message = panel.read_with(&*cx, |panel, cx| {
-        panel.commit_message_buffer(cx).read(cx).text()
+        panel.commit_message.buffer().clone().read(cx).text()
     });
     assert_eq!(message, "Merge draft");
 }
@@ -622,7 +623,9 @@ async fn undoing_a_commit_during_an_amend_keeps_its_message(cx: &mut TestAppCont
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
-    panel.update(cx, |panel, cx| panel.set_amend_pending(true, cx));
+    panel.update(cx, |panel, cx| {
+        AmendAndToggles::set_amend_pending(panel, true, cx)
+    });
     cx.run_until_parked();
     let commit = MenuCommit {
         sha: sha(1),
@@ -640,8 +643,8 @@ async fn undoing_a_commit_during_an_amend_keeps_its_message(cx: &mut TestAppCont
 
     let (amend_pending, message) = panel.read_with(&*cx, |panel, cx| {
         (
-            panel.amend_pending(),
-            panel.commit_message_buffer(cx).read(cx).text(),
+            AmendAndToggles::amend_pending(panel),
+            panel.commit_message.buffer().clone().read(cx).text(),
         )
     });
     assert!(!amend_pending);

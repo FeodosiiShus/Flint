@@ -13,8 +13,6 @@ use ui::prelude::*;
 use util::ResultExt as _;
 use workspace::notifications::NotifyTaskExt;
 
-use crate::git_panel::GitPanel;
-
 use super::DiffMultibuffer;
 
 /// Tag of the folds that stand in for a file with no lines to show, so one
@@ -191,7 +189,7 @@ fn is_without_hunks<'a>(
 /// which only catches up when git status runs again. Without that, a
 /// second Toggle Staged on a row staged a moment ago reads the stale
 /// snapshot, decides to stage again, and does nothing visible. The same
-/// `GitPanel::pending_stage_status` decides the panel's checkboxes, so a
+/// `git_panel::pending_stage_status` decides the panel's checkboxes, so a
 /// Restore registers as unstaged here too.
 fn effective_staging(
     diff: &DiffMultibuffer,
@@ -202,7 +200,7 @@ fn effective_staging(
     let Some(repository) = diff.repo(cx) else {
         return status.staging();
     };
-    GitPanel::pending_stage_status(repo_path, repository.read(cx))
+    crate::git_panel::pending_stage_status(repo_path, repository.read(cx))
         .unwrap_or_else(|| status.staging())
 }
 

@@ -24,7 +24,7 @@ use crate::branch_operations::ongoing::forget_stash_of_previous_operation;
 use crate::branch_operations::{BranchContext, BranchNotice};
 use crate::commit_modal::{CommitModal, ForceMode};
 use crate::git_log::ref_labels::{RefLabel, RefLabelKind};
-use crate::git_panel::GitPanel;
+use crate::git_panel::{AmendAndToggles, GitPanel};
 use crate::merge_tool::conflict_resolution::customizer::CustomizerKind;
 use crate::merge_tool::conflict_resolution::driver::UnresolvedNotice;
 use crate::merge_tool::conflict_resolution::labels::short_hash;
@@ -745,8 +745,10 @@ fn show_commit_dialog(
                 "active repository changed during batch operation"
             );
             // Leaving amend mode restores the draft, so it has to come first.
-            git_panel.update(cx, |git_panel, cx| git_panel.set_amend_pending(false, cx));
-            let buffer = git_panel.read(cx).commit_message_buffer(cx);
+            git_panel.update(cx, |git_panel, cx| {
+                AmendAndToggles::set_amend_pending(git_panel, false, cx)
+            });
+            let buffer = git_panel.read(cx).commit_message.buffer().clone();
             let text = buffer.read(cx).text();
             buffer.update(cx, |buffer, cx| buffer.set_text(message, cx));
             CommitModal::toggle(workspace, Some(ForceMode::Commit), window, cx);
@@ -810,6 +812,7 @@ pub(crate) fn new_branch_from_commit(
 #[cfg(test)]
 mod tests {
     mod commit_modal;
+    use commit_modal::commit_message;
     mod retry;
 
     use super::*;
@@ -1061,19 +1064,6 @@ mod tests {
         assert_batch_requests(&fs, operation, Some(fs::FakeGitOperation::Commit), true);
     }
 
-    fn commit_message(
-        workspace: &gpui::Entity<workspace::Workspace>,
-        cx: &mut gpui::VisualTestContext,
-    ) -> gpui::Entity<language::Buffer> {
-        workspace.read_with(cx, |workspace, cx| {
-            workspace
-                .panel::<GitPanel>(cx)
-                .expect("git panel")
-                .read(cx)
-                .commit_message_buffer(cx)
-        })
-    }
-
     async fn finish_conflict_commit_over_a_draft(
         cx: &mut gpui::TestAppContext,
         finish: impl FnOnce(&gpui::Entity<workspace::Workspace>, &mut gpui::VisualTestContext),
@@ -1218,7 +1208,9 @@ mod tests {
             workspace
                 .panel::<GitPanel>(cx)
                 .expect("git panel")
-                .update(cx, |panel, cx| panel.set_amend_pending(true, cx));
+                .update(cx, |panel, cx| {
+                    AmendAndToggles::set_amend_pending(panel, true, cx)
+                });
         });
         cx.run_until_parked();
 

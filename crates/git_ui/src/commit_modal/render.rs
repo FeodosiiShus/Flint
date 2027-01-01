@@ -2,7 +2,7 @@ use super::{
     BRANCH_ROW_HEIGHT, COMMIT_MESSAGE_BANNER_LINES, COMMIT_MESSAGE_LINES, COMMIT_MESSAGE_MIN_LINES,
     CommitModal, FOOTER_HEIGHT, HEADER_HEIGHT, SECTION_GAP, commit_contents,
 };
-use crate::git_panel::commit_title_exceeds_limit;
+use crate::git_panel::{AmendAndToggles, commit_title_exceeds_limit};
 use crate::git_panel_settings::GitPanelSettings;
 use gpui::*;
 use settings::Settings;
@@ -26,7 +26,7 @@ impl Render for CommitModal {
             false
         };
         let has_repository = self.git_panel.read(cx).active_repository.as_ref().is_some();
-        let desired_lines = self.message_lines(
+        let desired_lines = message_lines(
             window,
             title_exceeds_limit || self.commit_error.is_some(),
             cx,
@@ -38,7 +38,7 @@ impl Render for CommitModal {
                 field.set_lines(desired_lines..=desired_lines, cx);
             });
         }
-        let title = if self.git_panel.read(cx).amend_pending() {
+        let title = if AmendAndToggles::amend_pending(self.git_panel.read(cx)) {
             "Amend"
         } else {
             "Commit"
@@ -94,146 +94,159 @@ impl Render for CommitModal {
                         ),
                     ),
             )
-            .child(self.render_body(
+            .child(render_body(
+                self,
                 window,
                 cx,
-                has_repository,
-                title_exceeds_limit,
-                max_title_length,
+                CommitBodyArgs {
+                    has_repository,
+                    title_exceeds_limit,
+                    max_title_length,
+                },
             ))
             .child(self.render_footer(window, cx))
     }
 }
 
-impl CommitModal {
-    fn render_body(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        has_repository: bool,
-        title_exceeds_limit: bool,
-        max_title_length: usize,
-    ) -> impl IntoElement {
-        if !has_repository {
-            // The offer is taller than the smallest window leaves the body, so it scrolls
-            // like the repository body instead of being cut off below the dialog.
-            return v_flex()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .debug_selector(|| "commit-modal-body".into())
-                .vertical_scrollbar_for(&self.body_scroll_handle, window, cx)
-                .overflow_y_scroll()
-                .track_scroll(&self.body_scroll_handle)
-                .child(
-                    div().flex_none().min_h_full().child(
-                        EmptyState::new(IconName::GitBranch, "No Git repository")
-                            .detail("This project isn\u{2019}t under version control.")
-                            .action(
-                                Button::new(
-                                    "commit-modal-initialize-repository",
-                                    "Initialize Repository",
-                                )
-                                .size(ButtonSize::Medium)
-                                .style(ButtonStyle::Secondary)
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(git::Init), cx);
-                                }),
-                            ),
-                    ),
-                )
-                .into_any_element();
-        }
-        v_flex()
+struct CommitBodyArgs {
+    has_repository: bool,
+    title_exceeds_limit: bool,
+    max_title_length: usize,
+}
+
+fn render_body(
+    modal: &CommitModal,
+    window: &mut Window,
+    cx: &mut Context<CommitModal>,
+    args: CommitBodyArgs,
+) -> impl IntoElement {
+    let CommitBodyArgs {
+        has_repository,
+        title_exceeds_limit,
+        max_title_length,
+    } = args;
+    if !has_repository {
+        // The offer is taller than the smallest window leaves the body, so it scrolls
+        // like the repository body instead of being cut off below the dialog.
+        return v_flex()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .debug_selector(|| "commit-modal-body".into())
-            .vertical_scrollbar_for(&self.body_scroll_handle, window, cx)
+            .vertical_scrollbar_for(&modal.body_scroll_handle, window, cx)
             .overflow_y_scroll()
-            .track_scroll(&self.body_scroll_handle)
+            .track_scroll(&modal.body_scroll_handle)
             .child(
-                v_flex()
-                    .min_w_0()
-                    .px(DIALOG_METRICS.padding_x)
-                    .gap(SECTION_GAP)
-                    .child(self.render_branch_row(window, cx))
-                    .child(self.message_field.clone())
-                    .when_some(
-                        commit_contents::render(&self.git_panel, self.batch_commit, cx),
-                        |this, contents| this.child(contents),
-                    )
-                    .when_some(self.commit_error.clone(), |this, error| {
-                        let workspace = self.git_panel.read(cx).workspace.clone();
-                        let output = self
-                            .commit_error_output
-                            .clone()
-                            .unwrap_or_else(|| error.clone());
-                        this.child(
-                            div()
-                                .debug_selector(|| "commit-modal-error-banner".into())
-                                .child(
-                                    Banner::new().severity(Severity::Error).child(
-                                        h_flex()
-                                            .min_w_0()
-                                            .gap(px(8.))
-                                            .child(Label::new(error).truncate())
-                                            .child(ButtonLink::action(
-                                                "commit-show-log",
-                                                "Show Log",
-                                                move |_, window, cx| {
-                                                    let output = output.clone();
-                                                    workspace
-                                                        .update(cx, |workspace, cx| {
-                                                            crate::git_panel::open_output(
-                                                                "commit", workspace, &output,
-                                                                window, cx,
-                                                            );
-                                                        })
-                                                        .log_err();
-                                                },
-                                            )),
-                                    ),
+                div().flex_none().min_h_full().child(
+                    EmptyState::new(IconName::GitBranch, "No Git repository")
+                        .detail("This project isn\u{2019}t under version control.")
+                        .action(
+                            Button::new(
+                                "commit-modal-initialize-repository",
+                                "Initialize Repository",
+                            )
+                            .size(ButtonSize::Medium)
+                            .style(ButtonStyle::Secondary)
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(git::Init), cx);
+                            }),
+                        ),
+                ),
+            )
+            .into_any_element();
+    }
+    v_flex()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .debug_selector(|| "commit-modal-body".into())
+        .vertical_scrollbar_for(&modal.body_scroll_handle, window, cx)
+        .overflow_y_scroll()
+        .track_scroll(&modal.body_scroll_handle)
+        .child(
+            v_flex()
+                .min_w_0()
+                .px(DIALOG_METRICS.padding_x)
+                .gap(SECTION_GAP)
+                .child(modal.render_branch_row(window, cx))
+                .child(modal.message_field.clone())
+                .when_some(
+                    commit_contents::render(&modal.git_panel, modal.batch_commit, cx),
+                    |this, contents| this.child(contents),
+                )
+                .when_some(modal.commit_error.clone(), |this, error| {
+                    let workspace = modal.git_panel.read(cx).workspace.clone();
+                    let output = modal
+                        .commit_error_output
+                        .clone()
+                        .unwrap_or_else(|| error.clone());
+                    this.child(
+                        div()
+                            .debug_selector(|| "commit-modal-error-banner".into())
+                            .child(
+                                Banner::new().severity(Severity::Error).child(
+                                    h_flex()
+                                        .min_w_0()
+                                        .gap(px(8.))
+                                        .child(Label::new(error).truncate())
+                                        .child(ButtonLink::action(
+                                            "commit-show-log",
+                                            "Show Log",
+                                            move |_, window, cx| {
+                                                let output = output.clone();
+                                                workspace
+                                                    .update(cx, |workspace, cx| {
+                                                        crate::git_panel::open_output(
+                                                            "commit", workspace, &output, window,
+                                                            cx,
+                                                        );
+                                                    })
+                                                    .log_err();
+                                            },
+                                        )),
                                 ),
-                        )
-                    })
-                    .when(self.commit_error.is_none() && title_exceeds_limit, |this| {
+                            ),
+                    )
+                })
+                .when(
+                    modal.commit_error.is_none() && title_exceeds_limit,
+                    |this| {
                         this.child(Banner::new().severity(Severity::Warning).child(Label::new(
                             format!(
                                 "Commit message title exceeds {max_title_length}-character limit."
                             ),
                         )))
-                    }),
-            )
-            .into_any_element()
-    }
+                    },
+                ),
+        )
+        .into_any_element()
+}
 
-    /// How many lines the message field gets: the usual count, less when the window is too
-    /// short for the dialog at that count, but never less than the minimum.
-    fn message_lines(&self, window: &Window, banner_shown: bool, cx: &App) -> usize {
-        let preferred = if banner_shown {
-            COMMIT_MESSAGE_BANNER_LINES
-        } else {
-            COMMIT_MESSAGE_LINES
-        };
-        let line_height = editor_line_height(cx);
-        let banner_height = if banner_shown {
-            SECTION_GAP + BANNER_PADDING_Y * 2. + window.line_height()
-        } else {
-            px(0.)
-        };
-        let preferred_height =
-            field_height(preferred, line_height) + BRANCH_ROW_HEIGHT + SECTION_GAP + banner_height;
-        let natural = preferred_height + HEADER_HEIGHT + FOOTER_HEIGHT;
-        let fitted = available_dialog_height(window);
-        if natural <= fitted {
-            return preferred;
-        }
-        let surplus_lines = ((natural - fitted) / line_height).ceil() as usize;
-        preferred
-            .saturating_sub(surplus_lines)
-            .max(COMMIT_MESSAGE_MIN_LINES)
+/// How many lines the message field gets: the usual count, less when the window is too
+/// short for the dialog at that count, but never less than the minimum.
+fn message_lines(window: &Window, banner_shown: bool, cx: &App) -> usize {
+    let preferred = if banner_shown {
+        COMMIT_MESSAGE_BANNER_LINES
+    } else {
+        COMMIT_MESSAGE_LINES
+    };
+    let line_height = editor_line_height(cx);
+    let banner_height = if banner_shown {
+        SECTION_GAP + BANNER_PADDING_Y * 2. + window.line_height()
+    } else {
+        px(0.)
+    };
+    let preferred_height =
+        field_height(preferred, line_height) + BRANCH_ROW_HEIGHT + SECTION_GAP + banner_height;
+    let natural = preferred_height + HEADER_HEIGHT + FOOTER_HEIGHT;
+    let fitted = available_dialog_height(window);
+    if natural <= fitted {
+        return preferred;
     }
+    let surplus_lines = ((natural - fitted) / line_height).ceil() as usize;
+    preferred
+        .saturating_sub(surplus_lines)
+        .max(COMMIT_MESSAGE_MIN_LINES)
 }
 
 fn field_height(lines: usize, line_height: Pixels) -> Pixels {

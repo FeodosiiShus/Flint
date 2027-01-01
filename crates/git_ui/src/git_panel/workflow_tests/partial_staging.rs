@@ -34,7 +34,7 @@ async fn staging_one_hunk_and_committing_leaves_the_other_hunk_uncommitted(
         .wait_for("the panel to see the staged hunk", |harness| {
             harness
                 .panel
-                .read_with(&harness.cx, |panel, _| panel.has_staged_changes())
+                .read_with(&harness.cx, |panel, _| panel.changes.has_staged_changes())
         })
         .await;
     harness.set_message("First hunk");
@@ -69,7 +69,7 @@ async fn a_commit_keeps_a_staged_hunk_apart_before_the_panel_sees_it(cx: &mut Te
     assert!(
         !harness
             .panel
-            .read_with(&harness.cx, |panel, _| panel.has_staged_changes())
+            .read_with(&harness.cx, |panel, _| panel.changes.has_staged_changes())
     );
 
     harness.click(COMMIT_BUTTON);
@@ -141,7 +141,7 @@ async fn the_commit_dialog_names_what_the_index_will_make_it_commit(cx: &mut Tes
     cx.executor().advance_clock(TIMEOUT);
     cx.run_until_parked();
     panel.read_with(cx, |panel, _| {
-        assert_eq!(panel.commit_button_title(), "Commit Tracked");
+        assert_eq!(CommitButton.commit_button_title(panel), "Commit Tracked");
     });
     // The index changes without the file watcher reporting it.
     fs.pause_events();
@@ -165,6 +165,6 @@ async fn the_commit_dialog_names_what_the_index_will_make_it_commit(cx: &mut Tes
         );
     });
     panel.read_with(cx, |panel, _| {
-        assert_eq!(panel.commit_button_title(), "Commit");
+        assert_eq!(CommitButton.commit_button_title(panel), "Commit");
     });
 }

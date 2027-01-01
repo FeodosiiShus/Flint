@@ -21,7 +21,7 @@ use crate::branch_operations::integrate::{
 };
 use crate::branch_operations::{BranchContext, BranchNotice};
 use crate::git_log::changes_browser::commit_data;
-use crate::git_panel::GitPanel;
+use crate::git_panel::{AmendAndToggles, GitPanel};
 use crate::merge_tool::conflict_resolution::labels::short_hash;
 
 const RESET_MODE_KEY: &str = "git_reset_mode";
@@ -546,8 +546,10 @@ fn set_commit_message(context: &BranchContext, message: SharedString, cx: &mut A
             return;
         };
         // Leaving amend mode restores the draft, so it has to come first.
-        git_panel.update(app, |git_panel, cx| git_panel.set_amend_pending(false, cx));
-        let buffer = git_panel.read(app).commit_message_buffer(app);
+        git_panel.update(app, |git_panel, cx| {
+            AmendAndToggles::set_amend_pending(git_panel, false, cx)
+        });
+        let buffer = git_panel.read(app).commit_message.buffer().clone();
         buffer.update(app, |buffer, cx| {
             buffer.set_text(message.to_string(), cx);
         });

@@ -202,7 +202,7 @@ impl UnstagedDiff {
             restore_all,
             prev_next,
             selection,
-            stage_all: diff.can_stage_all(cx),
+            stage_all: crate::diff_multibuffer::staging::can_stage_all(&diff, cx),
         }
     }
 
@@ -520,7 +520,9 @@ impl UnstagedDiffToolbar {
     fn stage_all(&mut self, cx: &mut Context<Self>) {
         if let Some(unstaged_diff) = self.unstaged_diff(cx) {
             let diff = unstaged_diff.read(cx).diff.clone();
-            diff.update(cx, |diff, cx| diff.change_all_files_stage(true, cx));
+            diff.update(cx, |diff, cx| {
+                crate::diff_multibuffer::staging::change_all_files_stage(diff, true, cx)
+            });
         }
     }
 
