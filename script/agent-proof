@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """What the runs of the tests of script/agent-task prove about a bug fix: that a new or extended test failed
-while the code outside tests was still as on main, and passed, unchanged, with the fix.
+with the code outside tests as on main, and passed, unchanged, with the fix.
 
+  agent-proof prove    if no run shows that yet, runs the new and changed tests on the code of main with
+                       only the test code of the change, for at most PROOF_LIMIT seconds, and then with
+                       the change. The code is as before when it returns.
   agent-proof record <log of cargo-nextest> <tree of the code that ran>
   agent-proof facts    says what each new or extended test has proven, for the reviewer
   agent-proof shown    names those that failed without the fix and passed with it
@@ -12,17 +15,23 @@ too.
 """
 
 import bisect
+import functools
 import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
-# Files that only tests read. Test code also stands in the other Rust files, see test_items.
-TEST_FILE = re.compile(r"(^|/)(tests|benches|test_data|test_fixtures)/|(^|/)(tests|\w+_tests?)\.rs$")
+# Folders whose files only tests read. Which Rust files are test code, see is_test_file and test_items.
+DATA_FOLDER = re.compile(r"(^|/)(test_data|test_fixtures)/")
+TEST_FOLDER = re.compile(r"(^|/)(tests|benches)(?=/)")
+# "mod name;" and "mod name {" as rustfmt writes them, indented once for each module around them.
+DECLARATION = re.compile(r"( *)(?:pub(?:\([^)]*\))? )?mod (\w+)(;| \{)$")
 TEST_ATTRIBUTE = re.compile(r"#\[\s*(\w+::)*(\w+_)?test\b|#\[cfg\((?!.*not\(test).*\btest\b")
 FUNCTION = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)")
 ITEMS = ("attribute_item", "const_item", "enum_item", "function_item", "impl_item", "macro_invocation",
@@ -41,12 +50,107 @@ def text_at(tree, path):
     return result.stdout if result.returncode == 0 else b""
 
 
+@functools.lru_cache(maxsize=None)
+def exists(tree, path):
+    return subprocess.run(["git", "cat-file", "-e", f"{tree}:{path}"], capture_output=True).returncode == 0
+
+
 def current_tree():
+    # Not with the git repositories that a session has left in the project.
+    subprocess.run([Path(__file__).with_name("agent-leftovers")], check=True, stdout=sys.stderr)
     with tempfile.TemporaryDirectory() as folder:
         environment = dict(os.environ, GIT_INDEX_FILE=f"{folder}/index")
         git("read-tree", "HEAD", env=environment)
         git("add", "--all", env=environment)
         return git("write-tree", env=environment).decode().strip()
+
+
+@functools.lru_cache(maxsize=None)
+def rust_files(tree, crate):
+    names = git("ls-tree", "-r", "-z", "--name-only", tree, "--", f"{crate}/").decode().split("\0")
+    names = [name for name in names if name.endswith(".rs")]
+    output = git("cat-file", "--batch", input="".join(f"{tree}:{name}\n" for name in names).encode())
+    files, at = {}, 0
+    for name in names:
+        end = output.index(b"\n", at)
+        size = int(output[at:end].split()[-1])
+        files[name] = output[end + 1:end + 1 + size].decode(errors="replace")
+        at = end + size + 2
+    return files
+
+
+def requires_test(attribute):
+    """Whether what has this attribute is built for tests only. "any(test, ...)" is also built for others."""
+    if attribute == "#[cfg(test)]":
+        return True
+    found = re.fullmatch(r"#\[cfg\(all\((.*)\)\)\]", attribute)
+    return bool(found) and "test" in [part.strip() for part in re.sub(r"\w+\([^()]*\)", "", found.group(1)).split(",")]
+
+
+@functools.lru_cache(maxsize=None)
+def declarations(tree, crate):
+    """{file: [(file that declares it as a module, whether only for tests)]}"""
+    files = rust_files(tree, crate)
+    found = {}
+    for parent, text in files.items():
+        folder, stem = os.path.split(parent.removesuffix(".rs"))
+        below = [] if stem in ("lib", "main", "mod") else [stem]
+        lines, around = text.split("\n"), []
+        for at, line in enumerate(lines):
+            if around and line == "    " * (len(around) - 1) + "}":
+                around.pop()
+                continue
+            module = DECLARATION.match(line)
+            if not module or len(module.group(1)) != 4 * len(around):
+                continue
+            attributes = []
+            while at > 0 and lines[at - 1].lstrip().startswith(("#[", "//")):
+                at -= 1
+                attributes.append(lines[at].strip())
+            only_tests = any(map(requires_test, attributes)) or any(only for _, only in around)
+            name = module.group(2)
+            if module.group(3) != ";":
+                around.append((name, only_tests))
+                continue
+            paths = [re.fullmatch(r'#\[path = "([^"]+)"\]', attribute) for attribute in attributes]
+            targets = [os.path.normpath(os.path.join(folder, path.group(1))) for path in paths if path]
+            # Where a path leads from inside a module isn't worked out here, so that file counts as the app.
+            if targets and around:
+                continue
+            if not targets:
+                inside = [outer for outer, _ in around]
+                places = [os.path.join(folder, *below, *inside, name), os.path.join(folder, *inside, name)]
+                targets = [path for place in places for path in (f"{place}.rs", f"{place}/mod.rs") if path in files]
+            if targets:
+                found.setdefault(targets[0], []).append((parent, only_tests))
+    return found
+
+
+def is_test_file(tree, path, seen=frozenset()):
+    """Whether only tests are built with this file. What can't be told apart counts as the app."""
+    if DATA_FOLDER.search(path):
+        return True
+    if not path.endswith(".rs"):
+        return TEST_FOLDER.search(path) is not None
+    # The integration tests and benchmarks of a crate: the folder stands next to its Cargo.toml.
+    for folder in TEST_FOLDER.finditer(path):
+        if exists(tree, f"{path[:folder.start()]}/Cargo.toml".lstrip("/")):
+            return True
+    crate = os.path.dirname(path)
+    while crate and not exists(tree, f"{crate}/Cargo.toml"):
+        crate = os.path.dirname(crate)
+    if not crate or path in seen:
+        return False
+    if re.search(r"^#!\[cfg\(test\)\]", rust_files(tree, crate).get(path, ""), re.MULTILINE):
+        return True
+    parents = declarations(tree, crate).get(path, [])
+    return bool(parents) and all(only or is_test_file(tree, parent, seen | {path}) for parent, only in parents)
+
+
+def is_test(tree, path):
+    """Test code on main as well as in the tree, where the file is there."""
+    sides = [side for side in (os.environ["AGENT_TASK_SINCE"], tree) if exists(side, path)]
+    return bool(sides) and all(is_test_file(side, path) for side in sides)
 
 
 def test_items(source):
@@ -103,7 +207,7 @@ def production_changes(tree):
     since = os.environ["AGENT_TASK_SINCE"]
     found = []
     for path in changed(tree):
-        if path.startswith("docs/") or path.endswith(".md") or TEST_FILE.search(path):
+        if path.startswith("docs/") or path.endswith(".md") or is_test(tree, path):
             continue
         if not path.endswith(".rs") or without_tests(text_at(since, path)) != without_tests(text_at(tree, path)):
             found.append(path)
@@ -156,8 +260,193 @@ def said(lines, at):
     return "\n".join(message)[:400]
 
 
+def test_code(source):
+    """The test code of a Rust file with its doc comments: the spans at the top level, and the rest."""
+    top, nested, done = [], [], 0
+    for start, end, _ in test_items(source):
+        if start < done:
+            continue
+        done = end
+        if start and source[start - 1:start] != b"\n":
+            nested.append(normal(source[start:end]))
+            continue
+        while start and source[:start - 1].rpartition(b"\n")[2].startswith(b"///"):
+            start = source[:start - 1].rfind(b"\n") + 1
+        top.append((start, end))
+    return top, sorted(nested)
+
+
+def with_tests_of(old, new):
+    """The file of main with the test code of the new one, or None if the two can't be separated."""
+    if without_tests(old) == without_tests(new):
+        return new
+    old_top, old_nested = test_code(old)
+    new_top, new_nested = test_code(new)
+    # Test code inside an item of the app, such as a method in an "impl", has no place of its own.
+    if old_nested != new_nested:
+        return None
+    for start, end in reversed(old_top):
+        old = old[:start] + old[end:]
+    return old + b"".join(b"\n" + new[start:end] + b"\n" for start, end in new_top)
+
+
+def entry(tree, path):
+    """(mode, blob) of a file in a tree, or None."""
+    found = git("ls-tree", "-z", tree, "--", path).decode()
+    if not found:
+        return None
+    mode, _, blob = found.split("\t")[0].split()
+    return mode, blob
+
+
+def main_with_tests(tree):
+    """A tree with the code of main and the test code of this one."""
+    since = os.environ["AGENT_TASK_SINCE"]
+    with tempfile.TemporaryDirectory() as folder:
+        environment = dict(os.environ, GIT_INDEX_FILE=f"{folder}/index")
+        git("read-tree", since, env=environment)
+        for path in changed(tree):
+            if path.startswith("docs/") or path.endswith(".md"):
+                continue
+            new = entry(tree, path)
+            if not is_test(tree, path):
+                old = entry(since, path)
+                if not (path.endswith(".rs") and old and new):
+                    continue
+                source = with_tests_of(text_at(since, path), text_at(tree, path))
+                if source is None:
+                    continue
+                new = new[0], git("hash-object", "-w", "--stdin", input=source).decode().strip()
+            if new:
+                git("update-index", "--add", "--cacheinfo", f"{new[0]},{new[1]},{path}", env=environment)
+            else:
+                git("update-index", "--force-remove", "--", path, env=environment)
+        return git("write-tree", env=environment).decode().strip()
+
+
+def put(tree, paths):
+    """Makes these files of the folder as they are in the tree. The new time makes cargo build them again."""
+    for path in paths:
+        found, file = entry(tree, path), Path(path)
+        if file.is_symlink() or not found or found[0] == "120000":
+            file.unlink(missing_ok=True)
+        if not found:
+            continue
+        file.parent.mkdir(parents=True, exist_ok=True)
+        if found[0] == "120000":
+            file.symlink_to(git("cat-file", "blob", found[1]).decode())
+        else:
+            file.write_bytes(git("cat-file", "blob", found[1]))
+
+
+def run_tests(tests, log, deadline):
+    """Runs the tests, {(package, function)}, on the code in the folder. None, or why there is no result."""
+    environment = dict(os.environ, RUST_BACKTRACE="0")
+    # Otherwise script/local-ci-tests takes this for a run of a session.
+    del environment["AGENT_TASK_WORK"]
+    command = ["script/local-ci-tests", "nextest", "--profile", "ci", "--tests", "--color", "never"]
+    command += [argument for package in sorted({package for package, _ in tests}) for argument in ("-p", package)]
+    names = "|".join(sorted({name for _, name in tests}))
+    run = ["--no-fail-fast", "--no-tests=pass", "--status-level", "pass", "--final-status-level", "fail",
+           "--failure-output", "immediate", "-E", f"test(/(^|::)({names})$/)"]
+    with open(log, "w") as output:
+        for options in (["--no-run"], run):
+            left = int(deadline - time.monotonic())
+            if left <= 0:
+                return "time"
+            status = subprocess.run(["timeout", "--kill-after=10", str(left), *command, *options], env=environment,
+                                    stdout=output, stderr=subprocess.STDOUT).returncode
+            if status in (124, 137):
+                return "time"
+            if status and options == ["--no-run"]:
+                return "build"
+    return None
+
+
+def build_error(log):
+    lines = re.sub(r"\x1b\[[0-9;]*m", "", Path(log).read_text(errors="replace")).splitlines()
+    found = [at for at, line in enumerate(lines) if line.startswith("error")]
+    first = found[0] if found else max(len(lines) - 6, 0)
+    return " ".join(line.strip() for line in lines[first:first + 6] if line.strip())[:300]
+
+
+def run_on_main(tree, main, cases, deadline):
+    """Runs the tests on the code of main with the test code of the tree, and records what they show."""
+    present = new_cases(main)
+    notes = {case: "" for case in cases.values()}
+    runnable = {key for key, case in cases.items() if present.get(key) == case}
+    for key in cases.keys() - runnable:
+        notes[cases[key]] = ("It can't be run on the code of main: the change adds it together with code outside "
+                             "tests, in one file or item. A test in a file of tests can.")
+    if runnable:
+        log = Path(os.environ["AGENT_TASK_WORK"], "runs", f"main-{main[:12]}.log")
+        paths = git("diff", "--name-only", "--no-renames", "-z", main, tree).decode().split("\0")[:-1]
+        try:
+            put(main, paths)
+            failed = run_tests(runnable, log, deadline)
+        finally:
+            put(tree, paths)
+        if failed == "build":
+            why = ("The tests don't compile with the code of main and the test code of the change, so they use "
+                   f"something that the change adds: {build_error(log)}")
+        elif failed:
+            why = "The tests weren't built and run on the code of main in time."
+        else:
+            record(log, main)
+            why = ""
+        for key in runnable:
+            passed = [entry for entry in records() if entry.get("case") == cases[key] and not entry.get("changed")
+                      and entry.get("result") == "PASS"]
+            notes[cases[key]] = why or ("It passed with the code of main and the test code of the change, so it "
+                                        "doesn't show the bug." if passed else "")
+    with records_path().open("a") as output:
+        for case, note in notes.items():
+            output.write(json.dumps({"case": case, "note": note, "main_tree": main}) + "\n")
+
+
+def prove():
+    # A killed run still puts the code back.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    tree = current_tree()
+    cases = new_cases(tree)
+    if not cases or any(proven for _, proven, _ in proofs()):
+        return
+    started = time.monotonic()
+    deadline = started + int(os.environ.get("PROOF_LIMIT", "600"))
+    Path(os.environ["AGENT_TASK_WORK"], "runs").mkdir(parents=True, exist_ok=True)
+    main = main_with_tests(tree)
+    ran = all(entry.get("main_tree") != main for entry in records())
+    if ran:
+        print(f"No run shows that a test fails without the fix. Running the new tests on the code of main: "
+              f"{', '.join(sorted(name for _, name in cases))}", file=sys.stderr)
+        run_on_main(tree, main, cases, deadline)
+    # What failed there has to pass with the change.
+    red, latest = set(), {}
+    for entry in records():
+        if "test" in entry and case_of(cases, entry["test"]) == entry["case"]:
+            if entry["changed"]:
+                latest[entry["case"]] = entry["result"]
+            elif entry["result"] == "FAIL":
+                red.add(entry["case"])
+    again = {key for key, case in cases.items() if case in red and latest.get(case) != "PASS"}
+    if again:
+        ran = True
+        log = Path(os.environ["AGENT_TASK_WORK"], "runs", f"change-{tree[:12]}.log")
+        if not run_tests(again, log, deadline):
+            record(log, tree)
+    if ran:
+        print(f"The proof took {time.monotonic() - started:.0f} s.", file=sys.stderr)
+
+
 def records_path():
     return Path(os.environ["AGENT_TASK_WORK"], "proof.jsonl")
+
+
+def records():
+    try:
+        return [json.loads(line) for line in records_path().read_text().splitlines()]
+    except OSError:
+        return []
 
 
 def record(log, tree):
@@ -187,13 +476,13 @@ def record(log, tree):
 def proofs():
     """[(test, whether it proves the bug, what the records say)] of each new or extended test."""
     cases = new_cases(current_tree())
-    try:
-        records = [json.loads(line) for line in records_path().read_text().splitlines()]
-    except OSError:
-        records = []
+    entries = records()
+    # What "prove" has found out, the last word about each case.
+    notes = {entry["case"]: entry["note"] for entry in entries if "note" in entry}
+    entries = [entry for entry in entries if "test" in entry]
     found = []
-    for test in sorted({entry["test"] for entry in records if case_of(cases, entry["test"])}):
-        runs = [entry for entry in records if entry["test"] == test]
+    for test in sorted({entry["test"] for entry in entries if case_of(cases, entry["test"])}):
+        runs = [entry for entry in entries if entry["test"] == test]
         same = [entry for entry in runs if entry["case"] == case_of(cases, test)]
         red = [entry for entry in same if entry["result"] == "FAIL" and not entry["changed"]]
         fixed = [entry for entry in same if entry["changed"]]
@@ -215,16 +504,22 @@ def proofs():
             why = "it never failed"
         if any(entry["result"] == "FAIL" and not entry["changed"] and entry not in same for entry in runs):
             why += ". It failed without the fix before it was changed"
+        if notes.get(case_of(cases, test)):
+            why += f". {notes[case_of(cases, test)]}"
         found.append((test, False, why))
     ran = {test.split("::")[-1].split(" ")[-1] for test, _, _ in found}
-    found += [(f"{crate} {name}", False, "no run of it is recorded: it didn't compile, was filtered out, or never ran")
-              for crate, name in sorted(cases) if name not in ran]
+    for (crate, name), case in sorted(cases.items()):
+        if name not in ran:
+            why = "no run of it is recorded: it didn't compile, was filtered out, or never ran"
+            found.append((f"{crate} {name}", False, f"{why}. {notes[case]}" if notes.get(case) else why))
     return found
 
 
 def main():
     command = sys.argv[1]
-    if command == "record":
+    if command == "prove":
+        prove()
+    elif command == "record":
         record(sys.argv[2], sys.argv[3])
     elif command == "shown":
         for test, proven, _ in proofs():

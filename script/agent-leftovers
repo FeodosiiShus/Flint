@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Keeps the git repositories that a session of script/agent-task has left in the project out of the change. A
+# session can't always remove one: the sandbox mounts its hooks and its config read-only. "git add --all" would
+# add it, or fail if it has no commit. Each is named once, and also in the file leftovers of the work folder.
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+exclude="$(git rev-parse --git-path info/exclude)"
+mkdir -p "$(dirname "$exclude")"
+
+leave_out() {
+    sed 's/[][*?\\]/\\&/g; s|^|/|; s|$|/|' <<< "$1" >> "$exclude"
+    echo "A git repository was left in the project at $1. It isn't part of the change." >&2
+    echo "$1" >> "${AGENT_TASK_WORK}/leftovers"
+}
+
+# One that was added already. The project has no submodules.
+git ls-files --stage -z | while IFS=' ' read -r -d '' mode rest; do
+    path="${rest#*$'\t'}"
+    if [ "$mode" != 160000 ] || git cat-file -e "HEAD:${path}" 2> /dev/null; then continue; fi
+    git rm --cached --quiet --force -- "$path"
+    leave_out "$path"
+done
+# Git lists a repository as a folder, and every other file by its name.
+git ls-files --others --exclude-standard -z | while IFS= read -r -d '' path; do
+    if [[ "$path" == */ ]]; then leave_out "${path%/}"; fi
+done

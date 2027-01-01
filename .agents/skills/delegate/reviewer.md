@@ -58,7 +58,7 @@ Report nothing about code that the fix didn't touch, except when somebody loses 
 
 For the parts "task" and "fixes". A task is a bug fix if it reports something that Flint does wrong today, whatever it is called or labelled. New behaviour, a change that somebody wishes, refactoring and documentation aren't. A task that has both is one, and so is one where you can't tell.
 
-The task shows what the runs of the new and changed tests prove, as the workflow recorded them. Only a test that "qualifies" there failed without the fix and passed with it. Whether it failed for the reported reason, you judge: read its failure message and the test. A setup that broke, or an assertion about something else, proves nothing. One test is enough. Don't ask for more runs, and don't make a missing proof a finding: the workflow reports it.
+The task shows what the runs of the new and changed tests prove, as the workflow recorded them. Only a test that "qualifies" there failed with the code of main and passed with the change. Whether it failed for the reported reason, you judge: read its failure message and the test. A setup that broke, or an assertion about something else, proves nothing. One test is enough. Don't ask for more runs, and don't make a missing proof a finding: the workflow reports it.
 
 Your answer has one line of these, exactly so:
 

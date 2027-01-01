@@ -91,6 +91,11 @@ class ProofTest(unittest.TestCase):
              {lib: '#[cfg(test)]\n#[path = "checks.rs"]\nmod checks;\n'}, CRATE + "src/checks.rs", True),
             ("declared for tests with more conditions",
              {lib: '#[cfg(all(test, feature = "test-support"))]\nmod helpers;\n'}, CRATE + "src/helpers.rs", True),
+            ("declared inside a test module of its parent",
+             {lib: "mod menu;\n", parent: "#[cfg(test)]\nmod tests {\n    mod sorting;\n}\n"},
+             CRATE + "src/menu/tests/sorting.rs", True),
+            ("declared inside a module of the app",
+             {lib: "mod menu;\n", parent: "mod tests {\n    mod sorting;\n}\n"}, CRATE + "src/menu/tests/sorting.rs", False),
             ("in the tests of the crate", {lib: "mod menu;\n"}, CRATE + "tests/integration/menu.rs", True),
             ("a folder named like tests, in the app",
              {lib: "mod menu;\n", parent: "mod scenario_tests;\n", scenarios: "mod unsaved;\n"}, below, False),
@@ -111,7 +116,6 @@ class ProofTest(unittest.TestCase):
                 self.repository(main, {path: PRODUCTION + TEST, CRATE + "tests/proof.rs": TEST})
                 log = self.work / "log"
                 log.write_text("    FAIL [   0.005s] (1/1) editor tests::menu_closes\n")
-                self.write({path: TEST})
                 self.git("add", "--all")
                 self.proof("record", str(log), self.git("write-tree").strip())
                 changed = (self.work / "proof.jsonl").read_text()
@@ -132,7 +136,7 @@ class ProofTest(unittest.TestCase):
             ("the test stands in the file of the fix",
              {source: PRODUCTION}, {source: inline(FIXED, TEST)}, None),
             ("it passes on main", main, {source: fixed, checks: TEST + "// passes on main\n"},
-             "it passed with the code of main"),
+             "passed with the code of main"),
             ("it hangs on main", main, {source: fixed, checks: TEST + "// hangs on main\n"}, "ran out of time or crashed"),
             ("it uses a name that the fix adds",
              main, {source: fixed + "fn added_by_the_fix() {}\n",
