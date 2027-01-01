@@ -8,7 +8,7 @@
 #        script/agent-adapter token <seconds that it is valid>
 # ADAPTER_KEY is the key of the provider, ADAPTER_SECRET makes and checks the tokens. The folder gets the
 # configuration with both, so only the user who starts the adapter can enter it. A run gets
-# ADAPTER_MOST_REQUESTS requests at once, and then one more each minute. Stop it with the id in <folder>/nginx.pid.
+# ADAPTER_MOST_REQUESTS requests (2 or more) at once, and then one more each minute. Stop it with the id in <folder>/nginx.pid.
 set -euo pipefail
 
 # Both go into the configuration of nginx, where other characters could mean something.
@@ -53,7 +53,7 @@ http {
     # No header and no body reaches a log.
     log_format short '\$time_iso8601 \$request_method \$uri \$status \$request_length \$upstream_response_time';
     access_log ${folder}/access.log short;
-    limit_req_zone \$server_name zone=run:1m rate=1r/m;
+    limit_req_zone \$server_port zone=run:1m rate=1r/m;
 
     upstream provider {
         server ${provider};
@@ -100,13 +100,13 @@ http {
 
         location = /v1/messages {
             limit_except POST { deny all; }
-            limit_req zone=run burst=${most} nodelay;
+            limit_req zone=run burst=$((most - 1)) nodelay;
             limit_req_status 403;
             proxy_pass https://provider${path}/v1/messages;
         }
         location = /v1/messages/count_tokens {
             limit_except POST { deny all; }
-            limit_req zone=run burst=${most} nodelay;
+            limit_req zone=run burst=$((most - 1)) nodelay;
             limit_req_status 403;
             proxy_pass https://provider${path}/v1/messages/count_tokens;
         }

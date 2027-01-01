@@ -213,14 +213,14 @@ refused() { test "$(cat "${out}/ask-$1.status")" != 0 && test "$(cat "${out}/ask
 
 echo "::group::Without authorization"
 seen="$(wc -l < "${out}/provider.log")"
-expired="$("${here}/token.sh" -10)"
+expired="$("${root}/script/agent-adapter" token -10)"
 ask not-running http://127.0.0.1:8799 "$TOKEN" "say hello" &
 ask wrong-token "$ADAPTER" "AAAAAAAAAAAAAAAAAAAAAA.9999999999" "say hello" ANTHROPIC_API_KEY=synthetic-other-key &
 ask expired-token "$ADAPTER" "$expired" "say hello" &
 for _ in 1 2 3; do wait -n || true; done
 for name in not-running wrong-token expired-token; do check "no answer and a clear end: ${name}" refused "$name"; done
 check "none of these reached the provider" test "$(wc -l < "${out}/provider.log")" = "$seen"
-ADAPTER_KEY="synthetic-key-$(openssl rand -hex 24)" "${here}/adapter.sh" /tmp/adapter-refused 8767 provider.test:8443 /inference/go/anthropic "${out}/provider.crt"
+ADAPTER_KEY="synthetic-key-$(openssl rand -hex 24)" "${root}/script/agent-adapter" start /tmp/adapter-refused 8767 provider.test:8443 /inference/go/anthropic "${out}/provider.crt"
 ask key-refused http://127.0.0.1:8767 "$TOKEN" "say hello"
 check "no answer and a clear end: key-refused" refused key-refused
 echo "::endgroup::"
@@ -254,10 +254,10 @@ check "a request over 32 MB is refused" test "$(post --data-binary "@${out}/larg
 check "another path is not passed on" test "$(post --data '{}' "${ADAPTER}/v1/files")" = 404
 check "a path that leaves the allowed one is not passed on" test "$(post --path-as-is --data '{}' "${ADAPTER}/v1/messages/../../v1/models")" = 404
 check "another method is not passed on" test "$(post "${ADAPTER}/v1/messages")" = 403
-ADAPTER_MOST_REQUESTS=3 ADAPTER_KEY="$KEY" "${here}/adapter.sh" /tmp/adapter-few 8768 provider.test:8443 /inference/go/anthropic "${out}/provider.crt"
+ADAPTER_MOST_REQUESTS=3 ADAPTER_KEY="$KEY" "${root}/script/agent-adapter" start /tmp/adapter-few 8768 provider.test:8443 /inference/go/anthropic "${out}/provider.crt"
 codes="$(for _ in 1 2 3 4 5 6; do post --data '{"model":"m","messages":[{"role":"user","content":"hi"}]}' http://127.0.0.1:8768/v1/messages; echo -n ' '; done)"
 echo "with a budget of 3 more than one: ${codes}"
-check "the number of requests is limited" test "$codes" = "200 200 200 200 403 403 "
+check "the number of requests is limited" test "$codes" = "200 200 200 403 403 403 "
 check "no key and no token in the logs" bash -c "! grep -r -e synthetic-key- -e '${TOKEN}' /tmp/adapter*/*.log"
 echo "error log of the adapter:"
 cat /tmp/adapter*/error.log | tail -n 20

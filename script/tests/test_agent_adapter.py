@@ -21,7 +21,7 @@ KEY = "synthetic-canary-0123456789-abcdefghijklmnopqrstuvwxyz"
 SECRET = "synthetic-secret-0123456789"
 
 
-def provider(certificate, private_key, received, more):
+def provider(certificate, private_key, received, more, waited):
     """A provider that says what it got, and sends the second part of its answer only after "more"."""
 
     class Handler(BaseHTTPRequestHandler):
@@ -39,7 +39,7 @@ def provider(certificate, private_key, received, more):
             self.end_headers()
             for number, part in enumerate((b"data: first\n\n", "data: Привет 🙂\n\n".encode())):
                 if number:
-                    more.wait(20)
+                    waited.append(more.wait(20))
                 self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
                 self.wfile.flush()
             self.wfile.write(b"0\r\n\r\n")
@@ -67,8 +67,8 @@ class AgentAdapterTest(unittest.TestCase):
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
                         "-addext", "subjectAltName=DNS:localhost", "-keyout", str(private_key), "-out", str(certificate)],
                        check=True, capture_output=True)
-        self.received, self.more = [], threading.Event()
-        server = provider(certificate, private_key, self.received, self.more)
+        self.received, self.more, self.waited = [], threading.Event(), []
+        server = provider(certificate, private_key, self.received, self.more, self.waited)
         self.addCleanup(server.shutdown)
         self.port = free_port()
         self.folder = self.root / "adapter"
@@ -107,10 +107,20 @@ class AgentAdapterTest(unittest.TestCase):
             rest = response.read()
         self.assertEqual(first, b"data: first\n\n")
         self.assertEqual(rest, "data: Привет 🙂\n\n".encode())
+        self.assertEqual(self.waited, [True])
         self.assertEqual(self.received, [("/inference/go/anthropic/v1/messages?beta=true", f"Bearer {KEY}", None)])
         # Only the user who started it can read the key.
         self.assertEqual(self.folder.stat().st_mode & 0o777, 0o700)
         self.assertEqual((self.folder / "nginx.conf").stat().st_mode & 0o777, 0o600)
+
+    def test_the_other_path_of_the_client_and_a_long_conversation_pass(self):
+        self.more.set()
+        self.run_adapter()
+        token = self.token()
+        self.assertEqual(self.refusal(token, "/v1/messages/count_tokens")[0], 200)
+        self.assertEqual(self.refusal(token, body=b"x" * (8 * 1024 * 1024))[0], 200)
+        self.assertEqual([path for path, *_ in self.received],
+                         ["/inference/go/anthropic/v1/messages/count_tokens", "/inference/go/anthropic/v1/messages"])
 
     def test_what_it_refuses_never_reaches_the_provider(self):
         self.run_adapter()
@@ -121,6 +131,7 @@ class AgentAdapterTest(unittest.TestCase):
             ("a wrong token", ("A" * 22 + token[22:],), {}, 401, "missing or wrong"),
             ("the key instead of a token", (KEY,), {}, 401, "missing or wrong"),
             ("an expired token", (self.token(-10),), {}, 401, "expired"),
+            ("an expired token with a later end", (self.token(-10).split(".")[0] + ".9999999999",), {}, 401, "missing or wrong"),
             ("another path", (token, "/v1/files"), {}, 404, "not passed on"),
             ("a path that leaves the allowed one", (token, "/v1/messages/%2e%2e/models"), {}, 404, "not passed on"),
             ("another method", (token,), {"method": "PUT"}, 403, ""),
@@ -142,9 +153,11 @@ class AgentAdapterTest(unittest.TestCase):
         self.more.set()
         self.run_adapter()
         token = self.token()
-        statuses = [self.refusal(token)[0] for _ in range(6)]
-        self.assertEqual(statuses, [200, 200, 200, 200, 403, 403])
-        self.assertEqual(len(self.received), 4)
+        # Both paths count.
+        paths = ["/v1/messages", "/v1/messages/count_tokens"] * 3
+        statuses = [self.refusal(token, path)[0] for path in paths]
+        self.assertEqual(statuses, [200, 200, 200, 403, 403, 403])
+        self.assertEqual(len(self.received), 3)
         logs = "".join(path.read_text() for path in self.folder.glob("*.log"))
         self.assertIn("/v1/messages", logs)
         for secret in (KEY, SECRET, token):

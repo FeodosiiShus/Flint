@@ -31,8 +31,8 @@ sleep 1
 
 begin="$(milliseconds)"
 adapter=/tmp/adapter
-ADAPTER_KEY="$KEY" "${here}/adapter.sh" "$adapter" 8766 provider.test:8443 /inference/go/anthropic "${out}/provider.crt"
-TOKEN="$("${here}/token.sh" 7200)"
+ADAPTER_KEY="$KEY" "${here}/../../script/agent-adapter" start "$adapter" 8766 provider.test:8443 /inference/go/anthropic "${out}/provider.crt"
+TOKEN="$("${here}/../../script/agent-adapter" token 7200)"
 echo "setup: configure and start the adapter, make a token $(($(milliseconds) - begin)) ms"
 DIRECT=https://provider.test:8443/inference/go/anthropic
 ADAPTER=http://127.0.0.1:8766
