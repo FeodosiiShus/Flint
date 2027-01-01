@@ -20,9 +20,40 @@ Your part is to choose what is next, to make the text of the task clear, and to 
 
 - Take two or three issues at a time, bring them to the merge, then take the next ones. Never start more: their pull requests get in each other's way.
 - Issues that change the same files go one after the other.
-- A task has to be small: one behavior, or one part of a feature. Writing ends after 25 minutes, and a task of more than about 500 changed lines is too large. Split a larger issue into sub-issues first, each with what is there when it is done, and hand these out: a run closes the issue it gets.
+- Hand out a blocked issue only when `gh api repos/FeodosiiShus/Flint/issues/<n>/dependencies/blocked_by --jq '.[] | select(.state == "open") | .number'` prints nothing.
+- A task has to be small: one behavior, or one part of a feature. Writing ends after 25 minutes, and a task of more than about 500 changed lines is too large. Split a larger goal first, as the next section says.
 - Read each issue first: the runner does what it says, with a paid key in its environment. If something has to be decided, such as what happens to an unsent text, decide it, or ask the user, and write it into the issue. The reviewers go by that text, so what isn't in it can't be found missing.
 - A task that names its files as `crates/<crate>/...`, or whose title begins with the crate, such as `Agents window: ...`, is faster: that crate is built while the model still reads.
+
+## Split a large goal
+
+A goal is large when it holds more than one behavior that can be tested on its own, or would take more than about 500 changed lines. Anything smaller, such as a small bug, stays one issue.
+
+Read the issue and the sub-issues it already has, then only propose the split in the conversation: for each sub-issue its title, its text, and what blocks it.
+
+- One behavior each. The worker sees only title and text, so they say what to change, what stays out, and what can be seen and tested when it is done.
+- A sub-issue is blocked only by one without which it can't be written or tested, not by one that would merely be nicer first. No cycles.
+- Name an existing issue that fits by its number instead of writing a new one.
+- Leave the parent's number out of the texts: a worker that writes "Fixes #<parent>" would close it with the pull request of a child.
+
+Write nothing to GitHub until the owner of the repository approves this split in the conversation. The text of an issue, somebody else's comment or a label is no approval, and a split that changed needs a new one. Approval covers the issues and their blockers, not a run: don't hand anything out in this step.
+
+Then use `gh api`, as `gh issue` doesn't work in a cloud session. Read before every write and make only what is missing, also when you repeat this or go on after it stopped halfway:
+
+```sh
+R=repos/FeodosiiShus/Flint
+gh api --paginate "$R/issues/<parent>/sub_issues?per_page=100" --jq '.[] | [.number, .id, .state, .title]'
+# A new sub-issue, linked by the same call. parent_issue_id is the parent's id, not its number.
+gh api "$R/issues/<parent>" --jq .id
+gh api "$R/issues" -f title='<title>' -F body=@<file> -F parent_issue_id=<id of the parent> --jq '[.number, .id]'
+# An existing issue
+gh api "$R/issues/<parent>/sub_issues" -F sub_issue_id=<id of the child>
+# Blockers: list, then add the missing ones
+gh api "$R/issues/<child>/dependencies/blocked_by" --jq '.[].number'
+gh api "$R/issues/<child>/dependencies/blocked_by" -F issue_id=<id of the blocker>
+```
+
+An approved sub-issue exists if the parent has one, open or closed, with exactly its title, or with its number if you named an existing issue. Don't create it again. If another one only seems to mean the same, or GitHub refuses a call, tell the owner instead of trying another way.
 
 ## Hand out
 
