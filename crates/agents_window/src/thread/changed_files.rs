@@ -164,3 +164,7 @@ impl AgentThread {
         self.changes.revision
     }
 }
+
+pub(crate) fn uncommitted_change_count(thread: &AgentThread) -> usize {
+    thread.changes.folder.diffs.len()
+}

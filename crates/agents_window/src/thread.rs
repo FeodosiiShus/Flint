@@ -41,7 +41,7 @@ use crate::{
 mod activity;
 mod agent_file;
 mod agent_image;
-mod changed_files;
+pub(crate) mod changed_files;
 pub mod child_sessions;
 pub mod claude;
 pub(crate) mod command_summary;

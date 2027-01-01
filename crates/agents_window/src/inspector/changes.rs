@@ -187,6 +187,11 @@ impl Inspector {
                     )
             })
             .child(
+                div()
+                    .flex_none()
+                    .child(self.toolbar.commit_button.render(cx)),
+            )
+            .child(
                 div().flex_none().child(named(
                     "inspector-worktree-changes",
                     IconButton::new("inspector-worktree-changes", IconName::ArrowUpRight)
