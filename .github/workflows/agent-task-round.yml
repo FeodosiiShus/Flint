@@ -24,6 +24,23 @@ on:
         type: string
       ref:
         type: string
+      merge:
+        type: boolean
+      again:
+        description: This round failed once by a runner, a fetch or a service, and runs for the second time
+        type: boolean
+      publish_only:
+        description: The session of this round has ended well, so only what it left is pushed
+        type: boolean
+      go_on:
+        description: There is a change already, so the session doesn't write one
+        type: boolean
+      before:
+        description: Names the artifact of the round before
+        type: string
+      may_retry:
+        description: false once the task had its retry
+        type: boolean
       model:
         type: string
       effort:
@@ -38,8 +55,8 @@ on:
         description: The branch with the change, empty if there is none
         value: ${{ jobs.publish.outputs.branch }}
       round:
-        description: The number of this round
-        value: ${{ inputs.round }}
+        description: Names the artifact of the session, the number of the round and "b" if it ran again
+        value: ${{ format('{0}{1}', inputs.round, inputs.again && !inputs.publish_only && 'b' || '') }}
       commit:
         description: The last commit of the branch
         value: ${{ jobs.publish.outputs.commit }}
@@ -49,6 +66,18 @@ on:
       result:
         description: success if review and checks passed, failure if a further round can help, unproven for a bug fix without proof
         value: ${{ jobs.publish.outputs.result }}
+      state:
+        description: fine, retry if a runner, a fetch or a service failed, or stop
+        value: ${{ jobs.judge.outputs.state }}
+      ref:
+        description: For a retry, what it works on
+        value: ${{ jobs.judge.outputs.ref }}
+      go_on:
+        description: For a retry, whether there is a change already
+        value: ${{ jobs.judge.outputs.go_on }}
+      publish_only:
+        description: For a retry, whether only the push is missing
+        value: ${{ jobs.judge.outputs.publish_only }}
 
 defaults:
   run:
@@ -59,13 +88,13 @@ jobs:
     name: Write the code
     # Only the owner spends the model's limits. A Claude session runs under the owner's name,
     # and a re-run counts as its author's, not as the first one's.
-    if: github.triggering_actor == github.repository_owner
+    if: github.triggering_actor == github.repository_owner && !inputs.publish_only
     permissions:
       contents: read
       actions: read
     env:
       # Whether there is a change already that nobody told how to go on.
-      GO_ON: ${{ inputs.round != '1' || (inputs.ref != 'main' && inputs.task == '') }}
+      GO_ON: ${{ inputs.go_on || inputs.round != '1' || (inputs.ref != 'main' && inputs.task == '') }}
     # The machine that saves the build restored below.
     runs-on: ubuntu-24.04-arm
     # The script limits each stage and begins no fix after 45 minutes, so the longest way takes 95 with CI.
@@ -118,6 +147,7 @@ jobs:
 
       # What belongs to this workflow, not what an older branch in ref still has.
       - name: Fetch the scripts and the instructions of the worker
+        id: pipeline
         run: |
           mkdir "${RUNNER_TEMP}/pipeline"
           git fetch --quiet origin "$GITHUB_SHA"
@@ -138,6 +168,7 @@ jobs:
       - name: Write down the task
         env:
           ROUND: ${{ inputs.round }}
+          BEFORE: ${{ inputs.before }}
           LABEL: ${{ inputs.label }}
           GH_TOKEN: ${{ github.token }}
           ISSUE: ${{ inputs.issue }}
@@ -157,7 +188,15 @@ jobs:
           printf '\n%s\n' "$TASK" >> "${RUNNER_TEMP}/task.md"
           if [ "$ROUND" != 1 ]; then
             before="${RUNNER_TEMP}/before"
-            gh run download "$GITHUB_RUN_ID" --name "agent-task-${LABEL}-$((ROUND - 1))" --dir "$before"
+            for attempt in 1 2 3; do
+              if gh run download "$GITHUB_RUN_ID" --name "agent-task-${LABEL}-${BEFORE}" --dir "$before"; then break; fi
+              if [ "$attempt" = 3 ]; then
+                echo "::error::GitHub or the remote didn't answer, also when asked again."
+                exit 1
+              fi
+              sleep 10
+              rm -rf "$before"
+            done
             for file in review.md summary.md cause.md history.md proof.jsonl bug; do
               if [ -f "${before}/${file}" ]; then cp "${before}/${file}" "${RUNNER_TEMP}/agent-task/"; fi
             done
@@ -188,12 +227,12 @@ jobs:
         continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
-          ARTIFACT: live-${{ inputs.label }}-${{ inputs.round }}
+          ARTIFACT: live-${{ inputs.label }}-${{ inputs.round }}${{ inputs.again && 'b' || '' }}
           PREFIX: "To ${{ github.run_id }}/${{ inputs.label }}: "
           SINCE: ${{ steps.base.outputs.time }}
-          CANDIDATE: candidate-${{ inputs.label }}-${{ inputs.round }}-${{ github.run_attempt }}-
+          CANDIDATE: candidate-${{ inputs.label }}-${{ inputs.round }}${{ inputs.again && 'b' || '' }}-${{ github.run_attempt }}-
           BRANCH: ${{ inputs.ref != 'main' && inputs.ref || format('agent/{0}-{1}', inputs.label, github.run_id) }}
-          BLOCKED: blocked-${{ inputs.label }}-${{ inputs.round }}-${{ github.run_attempt }}
+          BLOCKED: blocked-${{ inputs.label }}-${{ inputs.round }}${{ inputs.again && 'b' || '' }}-${{ github.run_attempt }}
           # Only to search for it in what is uploaded, see script/agent-scan.mjs.
           MODEL_KEY: ${{ secrets.OPENCODE_API_KEY }}
         with:
@@ -245,7 +284,11 @@ jobs:
           EFFORT: ${{ inputs.effort }}
           REVIEW_EFFORT: ${{ inputs.review_effort }}
         run: |
-          trap 'touch "${RUNNER_TEMP}/done"' EXIT
+          # script/agent-judge reads the annotation and runs the round once more.
+          trap 'code=$?; touch "${RUNNER_TEMP}/done"
+            if [ "$code" != 0 ] && [ -e "${RUNNER_TEMP}/agent-task/service-failed" ]; then
+              echo "::error::The model'\''s service answered with an error, also when asked again."
+            fi' EXIT
           bash "${RUNNER_TEMP}/pipeline/script/agent-task" "${RUNNER_TEMP}/task.md" "${RUNNER_TEMP}/agent-task" 2>&1 |
             while IFS= read -r line; do printf '%(%T)T %s\n' -1 "$line"; done |
             tee "${RUNNER_TEMP}/agent-task/live.log"
@@ -257,7 +300,8 @@ jobs:
       # The model ran commands next to the work folder, so what is uploaded is a copy without its key.
       - name: Search what is uploaded for the key of the model
         id: scan
-        if: ${{ !cancelled() }}
+        # Without the scripts nothing of the model has run, so there is nothing to search.
+        if: ${{ !cancelled() && steps.pipeline.outcome == 'success' }}
         env:
           MODEL_KEY: ${{ secrets.OPENCODE_API_KEY }}
         run: |
@@ -271,7 +315,7 @@ jobs:
         if: ${{ !cancelled() && steps.scan.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: agent-task-${{ inputs.label }}-${{ inputs.round }}
+          name: agent-task-${{ inputs.label }}-${{ inputs.round }}${{ inputs.again && 'b' || '' }}
           path: ${{ runner.temp }}/upload
           retention-days: 3
 
@@ -280,7 +324,7 @@ jobs:
         if: ${{ !cancelled() && steps.scan.outcome == 'failure' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: blocked-${{ inputs.label }}-${{ inputs.round }}-${{ github.run_attempt }}
+          name: blocked-${{ inputs.label }}-${{ inputs.round }}${{ inputs.again && 'b' || '' }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/blocked-reason
           retention-days: 1
           overwrite: true
@@ -312,9 +356,61 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           LABEL: ${{ inputs.label }}
-          ROUND: ${{ inputs.round }}
+          # A job that only pushes reads what the first one of the round left.
+          ROUND: ${{ format('{0}{1}', inputs.round, inputs.again && !inputs.publish_only && 'b' || '') }}
+          PUBLISH_ONLY: ${{ inputs.publish_only }}
           REF: ${{ inputs.ref }}
         run: |
           # Not from the clone, whose files change while it runs.
           cp script/agent-publish "${RUNNER_TEMP}/"
           "${RUNNER_TEMP}/agent-publish" "${RUNNER_TEMP}/agent-task"
+
+  # Whether the round failed for a reason that is worth a second try, see script/agent-judge.
+  judge:
+    name: What next
+    needs: [work, publish]
+    if: ${{ !cancelled() && github.triggering_actor == github.repository_owner }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # To finish a task whose pull request is merged already.
+    permissions:
+      contents: write
+      pull-requests: read
+      issues: write
+      actions: write
+      checks: read
+    outputs:
+      state: ${{ steps.finish.outputs.state || steps.judge.outputs.state }}
+      ref: ${{ steps.judge.outputs.ref }}
+      go_on: ${{ steps.judge.outputs.go_on }}
+      publish_only: ${{ steps.judge.outputs.publish_only }}
+    steps:
+      # The scripts of this workflow. Nothing that the model wrote runs here.
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Finish the task if it is merged already
+        id: finish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.ref != 'main' && inputs.ref || format('agent/{0}-{1}', inputs.label, github.run_id) }}
+          ISSUE: ${{ inputs.issue }}
+          MERGE: ${{ inputs.merge }}
+        run: script/agent-merge --finish
+
+      - name: Say whether the round runs once more
+        id: judge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGED: ${{ steps.finish.outputs.state }}
+          LABEL: ${{ inputs.label }}
+          JOB: Round ${{ inputs.round }}${{ inputs.again && 'b' || '' }}
+          NAME: ${{ format('{0}{1}', inputs.round, inputs.again && !inputs.publish_only && 'b' || '') }}
+          RESULT: ${{ needs.publish.outputs.result }}
+          REF: ${{ inputs.ref }}
+          GO_ON: ${{ inputs.go_on }}
+          MAY_RETRY: ${{ inputs.may_retry }}
+        run: |
+          if [ "$MERGED" != "merged" ]; then script/agent-judge; fi

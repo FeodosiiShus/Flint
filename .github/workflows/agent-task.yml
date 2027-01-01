@@ -81,7 +81,9 @@ jobs:
           # and the outputs of a job end at 1 MB, counted as UTF-16.
           texts='{}'
           for issue in $(jq --raw-output '.[].issue | select(. != "")' <<< "$tasks"); do
-            if ! gh api "repos/${GITHUB_REPOSITORY}/issues/${issue}" > "${RUNNER_TEMP}/issue.json"; then
+            read_issue() { gh api "repos/${GITHUB_REPOSITORY}/issues/${issue}" > "${RUNNER_TEMP}/issue.json"; }
+            # GitHub not answering once isn't a reason to stop the whole run.
+            if ! read_issue && ! { sleep "${RETRY_SECONDS:-10}" && read_issue; }; then
               echo "::error::The text of issue ${issue} can't be read, so no task of this run starts."
               exit 1
             fi
@@ -115,6 +117,7 @@ jobs:
       issues: write
       statuses: write
       actions: write
+      checks: read
     uses: ./.github/workflows/agent-task-one.yml
     with:
       issue: ${{ matrix.issue }}

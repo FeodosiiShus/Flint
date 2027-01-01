@@ -60,7 +60,13 @@ if [ -n "${RUSTUP_TOOLCHAIN:-}" ]; then
   exit 1
 fi
 if [ "$stage" = "${FAKE_FAILING_STAGE:-}" ]; then
-  if [ "$(grep -c "^$stage$" "$FAKE_STAGES")" -le "$FAKE_FAILURES" ]; then exit 1; fi
+  if [ "$(grep -c "^$stage$" "$FAKE_STAGES")" -le "$FAKE_FAILURES" ]; then
+    # What Claude Code says when a request to the model's service failed.
+    if [ -n "${FAKE_API_STATUS:-}" ]; then
+      printf '{"type":"result","subtype":"success","is_error":true,"api_error_status":%s}\n' "$FAKE_API_STATUS"
+    fi
+    exit 1
+  fi
 fi
 if [ "$stage" = "${FAKE_HANGING_STAGE:-}" ]; then
   if [ -n "${FAKE_LEAVES_RED:-}" ]; then
@@ -540,6 +546,14 @@ class AgentTaskTest(unittest.TestCase):
                 self.assertEqual(stages, ["fix", "review"], result.stderr)
                 self.assertEqual(self.left["verdict"], verdict, result.stderr)
 
+    def test_a_retry_that_got_nothing_from_the_first_try_has_no_proof(self):
+        fixed = {"crates/editor/editor.rs": "fn open() {close();}\n#[cfg(test)]\nmod tests {\n    #[test]\n"
+                 f"    fn regression() {{\n        {ASSERTION}\n    }}\n}}\n"}
+        # Also a reviewer that takes the proof for shown doesn't make one.
+        result, stages, _ = self.run_task(GO_ON="true", branch=fixed, FAKE_PROOF=SHOWN)
+        self.assertEqual(stages, WHOLE.split(), result.stderr)
+        self.assertEqual(self.left["verdict"], "UNPROVEN\n", result.stderr)
+
     def test_the_reviewer_hears_the_cause_and_which_new_tests_never_failed(self):
         code = """#[gpui::test]
 async fn seen_red(cx: &mut TestAppContext) {}
@@ -679,6 +693,20 @@ fn no_test() {}"""
                 self.assertEqual(result.returncode == 0, passes, result.stderr)
                 # What was done before the service failed isn't lost.
                 self.assertIn("\n+fixed\n" if passes else "\n+broken\n", patch)
+
+    def test_it_says_when_the_service_failed_also_when_asked_again(self):
+        cases = [
+            ("overloaded twice", "fix", "2", "529", True),
+            ("a reviewer's requests fail", "review", "99", "500", True),
+            ("overloaded once", "fix", "1", "529", False),
+            ("a request that is wrong stays wrong", "fix", "2", "400", False),
+            ("a limit of the plan is reached", "fix", "2", "429", False),
+            ("no answer of the service", "fix", "2", "", False),
+        ]
+        for name, stage, failures, status, said in cases:
+            with self.subTest(name):
+                self.run_task(review="FAIL", FAKE_FAILING_STAGE=stage, FAKE_FAILURES=failures, FAKE_API_STATUS=status)
+                self.assertEqual("service-failed" in self.left, said)
 
     def test_a_stage_that_runs_out_of_time_hands_on_what_it_wrote(self):
         cases = [
