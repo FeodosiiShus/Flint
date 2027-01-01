@@ -24,13 +24,24 @@ echo "${rules}" >"${used_rules}"
 if [[ $# -eq 0 ]]; then
   set -- --workspace --all-targets
 fi
+if [[ "${1:-}" == "--all" ]]; then
+  all=true
+  shift
+else
+  all=false
+fi
 # CI has to say what it compares with. Without that, nothing would count as new.
-if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+if [[ "${all}" == false && -n "${GITHUB_ACTIONS:-}" ]]; then
   : "${COMPARE_WITH:?}"
 fi
 set +e
-cargo dylint --all -- --locked --keep-going --message-format=json "$@" |
-  node tooling/fast-lints/bin/new-violations.js ${COMPARE_WITH:+"${COMPARE_WITH}"}
+if [[ "${all}" == true ]]; then
+  cargo dylint --all -- --locked --keep-going --message-format=json "$@" |
+    node tooling/fast-lints/bin/new-violations.js --all
+else
+  cargo dylint --all -- --locked --keep-going --message-format=json "$@" |
+    node tooling/fast-lints/bin/new-violations.js ${COMPARE_WITH:+"${COMPARE_WITH}"}
+fi
 statuses=("${PIPESTATUS[@]}")
 set -e
 if [[ "${statuses[0]}" -ne 0 ]]; then

@@ -572,11 +572,11 @@ impl<'tcx> Visitor<'tcx> for AwaitVisitor<'_, 'tcx> {
     }
 
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
-        if let ExprKind::Yield(_, YieldSource::Await { .. }) = expr.kind {
-            if self.async_depth == 0 {
-                self.found_await = true;
-                return;
-            }
+        if let ExprKind::Yield(_, YieldSource::Await { .. }) = expr.kind
+            && self.async_depth == 0
+        {
+            self.found_await = true;
+            return;
         }
 
         let is_nested_async_block = matches!(

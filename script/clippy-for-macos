@@ -75,5 +75,5 @@ let_transcribe_skip_its_build
 export PATH="${tools}/bin:${tools}/python/bin:${PATH}"
 export CARGO_ZIGBUILD_PYTHON_PATH="${python}"
 export CFLAGS_aarch64_apple_darwin=-UNDEBUG CXXFLAGS_aarch64_apple_darwin=-UNDEBUG
-cargo-zigbuild clippy --target "${TARGET}" --locked --workspace --all-targets -- --deny warnings
-script/check-code-rules cargo-zigbuild check --target "${TARGET}" --workspace
+# One run of Clippy for all the code of macOS, also the rules that no attribute hides.
+script/check-code-rules cargo-zigbuild clippy --target "${TARGET}" --locked --workspace --all-targets -- --deny warnings

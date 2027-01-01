@@ -7,7 +7,7 @@ if [[ ! " $* " == *" -p "* && ! " $* " == *" --package "* ]]; then
 fi
 
 set -x
-"${CARGO:-cargo}" clippy "$@" --release --all-targets --all-features -- --deny warnings
+script/check-code-rules "${CARGO:-cargo}" clippy "$@" --release --all-targets --all-features -- --deny warnings
 
 # Run the custom dylint suite (tooling/lints) over the same scope.
 # In CI the dylint job installs cargo-dylint, dylint-link and the pinned

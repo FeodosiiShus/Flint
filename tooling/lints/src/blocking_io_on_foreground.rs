@@ -117,11 +117,11 @@ const BLOCKING_METHODS: &[(&str, &str)] = &[
 fn is_blocking_call(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
     match &expr.kind {
         ExprKind::Call(callee, _) => {
-            if let ExprKind::Path(qpath) = &callee.kind {
-                if let Res::Def(_, def_id) = cx.qpath_res(qpath, callee.hir_id) {
-                    let path = cx.tcx.def_path_str(def_id);
-                    return BLOCKING_FN_PATHS.iter().any(|blocked| path == *blocked);
-                }
+            if let ExprKind::Path(qpath) = &callee.kind
+                && let Res::Def(_, def_id) = cx.qpath_res(qpath, callee.hir_id)
+            {
+                let path = cx.tcx.def_path_str(def_id);
+                return BLOCKING_FN_PATHS.iter().any(|blocked| path == *blocked);
             }
             false
         }

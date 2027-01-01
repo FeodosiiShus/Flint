@@ -615,8 +615,11 @@ class LintTest(PlanTest):
     def test_a_changed_script_repeats_only_the_jobs_that_run_it(self):
         for path, jobs in (
             ("script/clippy-for-macos", {"clippy-macos"}),
-            ("script/check-code-rules", {"clippy-macos"}),
-            ("tooling/fast-lints/bin/new-violations.js", {"clippy-macos", "dylint", "format"}),
+            (
+                "script/check-code-rules",
+                {"clippy", "clippy-macos", "dylint"},
+            ),
+            ("tooling/fast-lints/bin/new-violations.js", {"clippy", "clippy-macos", "dylint", "format"}),
             ("script/lint-own-rules", {"dylint"}),
             ("script/install-dylint", {"dylint", "lint-tests"}),
         ):
@@ -632,6 +635,89 @@ class LintTest(PlanTest):
         for paths in ci_plan.JOB_SCRIPTS.values():
             for path in paths:
                 self.assertTrue((repository / path).is_file(), path)
+
+
+class CodeRulesAllTest(unittest.TestCase):
+    """`script/check-code-rules --all` (through its filter) covers every member
+    of the workspace that ships code: the crates of its table are the crates
+    of `cargo metadata`, lib, bin and proc-macro crates alike. The one member
+    left out is `performance_checks`, whose whole crate is compiled only for
+    benchmarks (`#![cfg(feature = "bench-support")]`); the panic rules keep
+    their exemption for tests there, as everywhere."""
+
+    def test_all_covers_every_workspace_member_that_ships_code(self):
+        repository = ci_plan.REPOSITORY_ROOT
+        metadata = json.loads(
+            subprocess.check_output(
+                ["cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"],
+                cwd=repository,
+                text=True,
+            )
+        )
+        members = set(metadata["workspace_members"])
+        shipped_kinds = {"lib", "bin", "proc-macro"}
+
+        def root_target(package):
+            for target in package["targets"]:
+                if not shipped_kinds.intersection(target["kind"]):
+                    continue
+                head = Path(target["src_path"]).read_text(encoding="utf-8")[:2000]
+                if re.search(r'#\!\[cfg\((?:feature = "(?:bench|test)-support"|test)\)\]', head):
+                    continue
+                return target
+            return None
+
+        packages = []
+        skipped = []
+        for package in metadata["packages"]:
+            if package["id"] not in members:
+                continue
+            target = root_target(package)
+            if target is None:
+                skipped.append(package["name"])
+            else:
+                packages.append((package, target))
+        messages = []
+        for package, target in packages:
+            src = Path(target["src_path"]).relative_to(repository).as_posix()
+            messages.append(
+                json.dumps(
+                    {
+                        "reason": "compiler-message",
+                        "message": {
+                            "code": {"code": "clippy::unwrap_used"},
+                            "level": "warning",
+                            "message": "called unwrap",
+                            "spans": [
+                                {
+                                    "file_name": src,
+                                    "line_start": 1,
+                                    "line_end": 1,
+                                    "column_start": 5,
+                                    "is_primary": True,
+                                    "expansion": None,
+                                }
+                            ],
+                            "rendered": f"warning: called unwrap\n --> {src}:1:5\n",
+                        },
+                    }
+                )
+            )
+        result = subprocess.run(
+            ["node", "tooling/fast-lints/bin/new-violations.js", "--all"],
+            cwd=repository,
+            input="\n".join(messages) + "\n",
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(result.returncode, 1)
+        line = next(
+            text for text in result.stderr.splitlines() if text.startswith("| unwrap_used |")
+        )
+        crates = {name.strip() for name in line.split("|")[3].split(",") if name.strip()}
+        self.assertEqual(crates, {package["name"] for package, _ in packages})
+        # The only members not expected are the ones with no shipped code.
+        self.assertEqual(skipped, ["performance_checks"])
 
 
 class MeasuredCodeTest(PlanTest):

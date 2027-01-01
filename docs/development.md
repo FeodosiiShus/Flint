@@ -114,11 +114,11 @@ A panic closes the whole app, with every window. New and changed lines of the co
 
 `.expect("why")` is still allowed for what the code around it guarantees. Tests, benchmarks, examples and `test-support` code may panic.
 
-No attribute switches this off. [`script/check-code-rules`](../script/check-code-rules) lets Clippy report every such place in the job "Clippy for macOS", also under an `#[expect]`, and fails for those on a line that the pull request adds or changes. The job "Dylint" does the same with our own lint `disguised_indexing`, which finds what Clippy doesn't see. Older code stays as it is until someone changes its line. Code that moves to another file counts as new.
+No attribute switches this off. Both Clippy jobs — "Clippy" for Linux and "Clippy for macOS" — run Clippy once and let [`script/check-code-rules`](../script/check-code-rules) add the `--force-warn` arguments of the rules in `tooling/fast-lints/src/code-rules.js`, so Clippy also reports a place under an `#[allow]`, an `#[expect]` or a `#[cfg_attr(...)]`. A forced warning stays a warning under `--deny warnings` and still fulfils an `#[expect]`, so this one run also holds the other warnings of Clippy to error. The script fails for the findings of these rules on a line that the pull request adds or changes, or in an item that changed for a rule about an item. The job "Dylint" does the same with our own lints, which find what Clippy doesn't see. Older code stays as it is until someone changes its line. Code that moves to another file unchanged keeps its old findings, because the comparison follows renames.
 
 A place that becomes able to panic although its line didn't change, because a type changed elsewhere, isn't found. Only a crate that forbids the rule is safe from that.
 
-To look for new places on your own machine: `script/check-code-rules cargo check -p <crate>`.
+To look for new places on your own machine: `script/check-code-rules cargo clippy -p <crate> -- --deny warnings`. With `--all` it reports every finding instead of only the new ones, in a table of rule, places and crates with the total, and fails unless the total is 0; a crate outside the workspace, such as `tooling/lints`, gets a run of its own that way.
 
 ### Checks before an agent finishes
 
@@ -144,9 +144,9 @@ In omp 19.8.15, the main agent is checked before finishing, and a subagent is ch
 
 The checks are in `tooling/fast-lints`. To run them by hand, use `bun tooling/fast-lints/bin/check.js`; [its instructions](../tooling/fast-lints/AGENTS.md) say how to test them and the hooks.
 
-Pull requests check every file on Ubuntu, also the code that is only compiled on macOS: the job "Clippy for macOS" runs [`script/clippy-for-macos`](../script/clippy-for-macos), which compiles the C libraries for a Mac with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild). It links nothing and doesn't compile the Metal shaders. Dylint only sees the code that is compiled on Linux. On a Mac, `bash script/clippy` runs Clippy.
+Pull requests check every file on Ubuntu, also the code that is only compiled on macOS: the job "Clippy for macOS" runs [`script/clippy-for-macos`](../script/clippy-for-macos), which compiles the C libraries for a Mac with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild). It links nothing and doesn't compile the Metal shaders. The job "Clippy" checks the code for Linux in the same way, so code behind `cfg(target_os = ...)` such as `gpui_linux` is seen by one of the two. Dylint only sees the code that is compiled on Linux. On a Mac, `bash script/clippy` runs Clippy.
 
-`bash script/clippy` runs Clippy and, if `cargo-dylint` and `dylint-link` are installed, the project's [own lints](../tooling/lints/README.md).
+`bash script/clippy` runs Clippy through `script/check-code-rules`, so the rules of `code-rules.js` hold there too, and, if `cargo-dylint` and `dylint-link` are installed, the project's [own lints](../tooling/lints/README.md).
 
 ## Compare the windows with the design
 

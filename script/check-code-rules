@@ -1,37 +1,113 @@
 #!/usr/bin/env bash
-# Fails if a new or changed line or item of the code that ships breaks a rule in
-# tooling/fast-lints/src/code-rules.js. No attribute hides such a rule.
-# The arguments are the command that checks the code, such as: script/check-code-rules cargo check
+# Runs the command once and fails if a rule in tooling/fast-lints/src/code-rules.js
+# has a finding on a new or changed line or item. The command is the Clippy run
+# itself, such as: script/check-code-rules cargo clippy --workspace --all-targets -- --deny warnings
+# This script adds --message-format=json before the `--` and the --force-warn
+# arguments after it, so Clippy reports a finding although an #[allow] or
+# #[expect] covers it. A forced warning stays a warning under --deny warnings
+# and still fulfils an #[expect], so this one run also holds the ordinary
+# warnings of Clippy to error. No attribute hides a rule of the list.
+# With --all as the first argument it reports every finding in the table of
+# new-violations.js (rule, places, crates, total) and no commit: a crate
+# outside the workspace, such as tooling/lints, gets its own run that way.
+# Cargo hashes the wrapper below and names the --force-warn arguments on the
+# command line in the fingerprint of a crate, so neither a plain run of Clippy
+# nor a run with another list is replayed where an #[allow] had hidden a rule
+# break. A run that repeats this one replays its findings, as it should.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+all=false
+if [[ "${1:-}" == "--all" ]]; then
+  all=true
+  shift
+fi
+
 # CI has to say what it compares with. Without that, nothing would count as new.
-if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+if [[ "${all}" == false && -n "${GITHUB_ACTIONS:-}" ]]; then
   : "${COMPARE_WITH:?}"
 fi
 
-# Only the library and the programs for now: tests are left out by the filter at the end, and a
-# later change checks --all-targets in one run.
-run_command="$*"
-# `cargo clippy` would check every crate again after the normal run of Clippy, and the normal run
-# again after this one. Cargo keeps the results of a checker with another path apart.
+# Split the arguments at the first `--`: before it are the arguments of Cargo,
+# after it those of Clippy.
+cargo_arguments=()
+clippy_arguments=()
+after_separator=false
+for argument in "$@"; do
+  if [[ "${after_separator}" == false && "${argument}" == "--" ]]; then
+    after_separator=true
+    continue
+  fi
+  if [[ "${after_separator}" == false ]]; then
+    cargo_arguments+=("${argument}")
+  else
+    clippy_arguments+=("${argument}")
+  fi
+done
+if [[ "${after_separator}" == false ]]; then
+  clippy_arguments+=(--deny warnings)
+fi
+
+has_message_format=false
+for argument in "${cargo_arguments[@]}"; do
+  case "${argument}" in
+    --message-format | --message-format=*) has_message_format=true ;;
+  esac
+done
+if [[ "${has_message_format}" == false ]]; then
+  cargo_arguments+=(--message-format=json)
+fi
+
+force_warn_arguments=()
+while IFS= read -r argument; do
+  [[ -n "${argument}" ]] || continue
+  force_warn_arguments+=("${argument}")
+done < <(node tooling/fast-lints/bin/rule-arguments.js clippy)
+# Cargo hashes the wrapper below, so a change of the rules in the list checks
+# every crate again with the new --force-warn arguments; a plain run of Clippy
+# without this wrapper has another fingerprint and its cached findings, where
+# an #[allow] had hidden a rule break, are not replayed here. The arguments
+# ride with the driver through CLIPPY_ARGS, joined by the separator it expects.
+separator=__CLIPPY_HACKERY__
+driver_arguments="${separator}"
+for argument in "${force_warn_arguments[@]}"; do
+  driver_arguments+="${argument}${separator}"
+done
 driver="${CARGO_TARGET_DIR:-target}/check-code-rules/clippy-driver"
 mkdir -p "$(dirname "${driver}")"
 ln -sf "$(rustup which clippy-driver)" "${driver}"
-RUSTC_WORKSPACE_WRAPPER="$(realpath --no-symlinks "${driver}")"
-separator=__CLIPPY_HACKERY__
-clippy_args="-Aclippy::all${separator}"
-while IFS= read -r argument; do
-  [[ -n "${argument}" ]] || continue
-  clippy_args+="${argument}${separator}"
-done < <(node tooling/fast-lints/bin/rule-arguments.js clippy)
-CLIPPY_ARGS="${clippy_args}"
-export RUSTC_WORKSPACE_WRAPPER CLIPPY_ARGS
+wrapper="${CARGO_TARGET_DIR:-target}/check-code-rules/clippy-driver-wrapper"
+# An absolute path without resolving symlinks, in the shell: BSD realpath on
+# macOS has no --no-symlinks, and this script also runs there (script/clippy).
+absolute_path() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s/%s\n' "${PWD}" "$1" ;;
+  esac
+}
+printf '#!/usr/bin/env bash\n# %s\nexec env CLIPPY_ARGS=%q "%s" "$@"\n' "${driver_arguments}" "${driver_arguments}" "$(absolute_path "${driver}")" >"${wrapper}.tmp"
+mv -f "${wrapper}.tmp" "${wrapper}"
+chmod +x "${wrapper}"
+RUSTC_WORKSPACE_WRAPPER="$(absolute_path "${wrapper}")"
+export RUSTC_WORKSPACE_WRAPPER CLIPPY_ARGS="${driver_arguments}"
+# The same arguments also stand on the command line: then Cargo names them in
+# the fingerprint of a crate, and a run that repeats this one replays its
+# findings instead of missing the ones an #[allow] had hidden without them.
+# (The wrapper above is what makes a *first* run after a plain Clippy run a
+# new check of every crate.)
+for argument in "${force_warn_arguments[@]}"; do
+  clippy_arguments+=("${argument}")
+done
 
 set +e
-"$@" --locked --lib --bins --message-format=json |
-  node tooling/fast-lints/bin/new-violations.js ${COMPARE_WITH:+"${COMPARE_WITH}"}
+if [[ "${all}" == true ]]; then
+  "${cargo_arguments[@]}" -- "${clippy_arguments[@]}" |
+    node tooling/fast-lints/bin/new-violations.js --all
+else
+  "${cargo_arguments[@]}" -- "${clippy_arguments[@]}" |
+    node tooling/fast-lints/bin/new-violations.js ${COMPARE_WITH:+"${COMPARE_WITH}"}
+fi
 statuses=("${PIPESTATUS[@]}")
 set -e
 if [[ "${statuses[0]}" -ne 0 ]]; then

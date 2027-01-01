@@ -6,7 +6,7 @@ readonly DYLINT_VERSION=6.3.2
 cd "$(dirname "$0")/.."
 toolchain="$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)"
 
-rustup toolchain install "${toolchain}" --profile minimal --component rustc-dev,rust-src,llvm-tools-preview
+rustup toolchain install "${toolchain}" --profile minimal --component clippy,rustc-dev,rust-src,llvm-tools-preview
 if [[ "${1:-}" != "--only-toolchain" ]]; then
   root="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}"
   if [[ "$("${root}/bin/cargo-dylint" dylint --version 2>/dev/null || true)" != "cargo-dylint ${DYLINT_VERSION}" || ! -x "${root}/bin/dylint-link" ]]; then
