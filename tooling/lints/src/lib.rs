@@ -41,6 +41,7 @@ mod too_many_fields;
 mod too_many_methods;
 mod too_many_optional_fields;
 mod too_many_parameters;
+mod update_inside_own_update;
 
 use blocking_io_on_foreground::BLOCKING_IO_ON_FOREGROUND;
 use disguised_indexing::DISGUISED_INDEXING;
@@ -55,6 +56,7 @@ use too_many_fields::TOO_MANY_FIELDS;
 use too_many_methods::TOO_MANY_METHODS;
 use too_many_optional_fields::TOO_MANY_OPTIONAL_FIELDS;
 use too_many_parameters::TOO_MANY_PARAMETERS;
+use update_inside_own_update::UPDATE_INSIDE_OWN_UPDATE;
 
 // ---------------------------------------------------------------------------
 // Boilerplate: export the dylint ABI version symbol.
@@ -88,6 +90,7 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
         TOO_MANY_METHODS,
         TOO_MANY_OPTIONAL_FIELDS,
         TOO_MANY_PARAMETERS,
+        UPDATE_INSIDE_OWN_UPDATE,
     ]);
     lint_store.register_late_pass(|_| Box::new(SharedStringFromStrLiteral));
     lint_store.register_late_pass(|_| Box::new(AsyncBlockWithoutAwait));
@@ -104,6 +107,8 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
     lint_store.register_late_pass(|_| Box::new(too_many_methods::TooManyMethods));
     lint_store.register_late_pass(|_| Box::new(too_many_optional_fields::TooManyOptionalFields));
     lint_store.register_late_pass(|_| Box::new(too_many_parameters::TooManyParameters));
+    lint_store
+        .register_late_pass(|_| Box::new(update_inside_own_update::UpdateInsideOwnUpdate::new()));
 }
 
 // ===========================================================================
@@ -620,6 +625,44 @@ impl<'tcx> Visitor<'tcx> for AwaitVisitor<'_, 'tcx> {
 
 #[cfg(test)]
 mod tests {
+    // cargo-nextest runs these two tests in parallel processes; both spawn
+    // `cargo build` for the fixture/shared-string examples, and holding the
+    // same target dir from two cargos waits on the build-directory lock until
+    // the slow-timeout kills the test. A file lock in the target dir serializes
+    // them across processes (a mutex cannot: nextest gives each its own).
+    static UI_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn ui_test_guard() -> (std::sync::MutexGuard<'static, ()>, std::fs::File) {
+        let lock = UI_TESTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/ui-tests.lock");
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).expect("failed to create UI test lock directory");
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .open(&path)
+            .expect("failed to open UI test lock file");
+        let mut locked = file;
+        // flock(2) via libc would need a new dev-dependency; std exposes no
+        // file lock, so poll with try_lock through /proc-free retry loop on
+        // the OS lock acquired by `File::try_lock` (stable in std since 1.89).
+        loop {
+            match locked.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(50))
+                }
+                Err(std::fs::TryLockError::Error(error)) => {
+                    panic!("failed to lock UI test lock file: {error}")
+                }
+            }
+        }
+        (lock, locked)
+    }
+
     use std::path::PathBuf;
     use std::process::Command;
 
@@ -649,6 +692,7 @@ mod tests {
 
     #[test]
     fn ui() {
+        let (_guard, _file_guard) = ui_test_guard();
         let flags = gpui_fixture_rustc_flags();
         // The whole path becomes `$DIR` in the output. With only `ui`, these letters are replaced
         // everywhere, also in the name of a lint.
@@ -660,6 +704,7 @@ mod tests {
 
     #[test]
     fn ui_shared_string() {
+        let (_guard, _file_guard) = ui_test_guard();
         dylint_testing::ui_test_examples(env!("CARGO_PKG_NAME"));
     }
 }

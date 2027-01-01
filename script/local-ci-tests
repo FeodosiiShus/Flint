@@ -329,6 +329,40 @@ case "$1" in
             runner=(nextest run)
             shift
         fi
+        # `lints` is not a workspace package: tooling/lints has its own workspace
+        # and pinned toolchain, so `-p lints` can only run there. The agent harness
+        # re-invokes this script as `nextest --color never ... -p lints -- ...`, so
+        # scan every passthrough argument instead of only `$1`/`$2`, and rebuild
+        # the argument list without the `-p lints` pair.
+        lints_args=()
+        found_lints=0
+        prev_arg=""
+        for arg in "$@"; do
+            if [[ "$prev_arg" == "-p" || "$prev_arg" == "--package" ]]; then
+                prev_arg=""
+                if [[ "$arg" == "lints" ]]; then
+                    found_lints=1
+                    unset 'lints_args[${#lints_args[@]}-1]'
+                    continue
+                fi
+                lints_args+=("$arg")
+                continue
+            fi
+            case "$arg" in
+                -p | --package) prev_arg="$arg"; lints_args+=("$arg") ;;
+                -p=lints | --package=lints) found_lints=1; continue ;;
+                *) prev_arg=""; lints_args+=("$arg") ;;
+            esac
+        done
+        if [[ "$found_lints" == 1 ]]; then
+            # No `--locked`: tooling/lints has no committed Cargo.lock (CI runs
+            # plain `cargo test` there), so `--locked` would refuse to resolve.
+            # RUSTC above names the stable compiler for the workspace; this
+            # crate's clippy_utils only builds with its pinned nightly.
+            # The guarded expansion: with only `-p lints` the rebuilt list is
+            # empty, and bash 3.2 under `set -u` aborts on `"${lints_args[@]}"`.
+            exec env -u RUSTC cargo "+${nightly}" "${runner[@]}" --manifest-path tooling/lints/Cargo.toml ${lints_args[@]+"${lints_args[@]}"}
+        fi
         passthrough_features="$(features_for_args "$@")"
         exec cargo "+${nightly}" "${runner[@]}" --locked ${incremental[@]+"${incremental[@]}"} \
             ${passthrough_features:+--features "$passthrough_features"} "$@"
