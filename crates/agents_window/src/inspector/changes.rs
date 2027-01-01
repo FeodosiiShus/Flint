@@ -186,6 +186,7 @@ impl Inspector {
                             .child(self.diff_style_controls(&editor, cx)),
                     )
             })
+            .child(div().flex_none().child(self.toolbar.commit_button.clone()))
             .child(
                 div().flex_none().child(named(
                     "inspector-worktree-changes",

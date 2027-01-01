@@ -18,6 +18,8 @@ mod open_in_editor;
 mod open_timer;
 mod opening;
 mod repository_root;
+mod session_events;
+mod session_running;
 pub(crate) use repository_root::folder_and_branch;
 pub(crate) use repository_root::folder_name;
 #[cfg(test)]
@@ -5129,6 +5131,71 @@ impl AgentsWindow {
         self.activate_session(Some(id), window, cx);
     }
 
+    fn session_subscriptions(
+        &self,
+        parts: SessionParts,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Subscription> {
+        let SessionParts {
+            thread,
+            view,
+            composer,
+            harness,
+            activity_id,
+            project_for_observe,
+        } = parts;
+        vec![
+            cx.subscribe_in(&thread, window, {
+                move |this, thread, event, window, cx| {
+                    this.on_thread_event(
+                        &thread,
+                        event,
+                        session_events::SessionEventContext {
+                            harness,
+                            activity_id,
+                            id: None,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            }),
+            // A thread and its view change with every streamed word, so what they show elsewhere
+            // is compared before anything else is redrawn.
+            cx.observe(&thread, {
+                let project = project_for_observe.clone();
+                move |this, thread, cx| {
+                    start_prompt::remember_commands(&thread, &project, cx);
+                    if let Some(id) = this.session_of(&thread) {
+                        this.sync_changed_session(id, cx);
+                    }
+                }
+            }),
+            cx.subscribe(&composer, {
+                let thread_for_composer = thread.clone();
+                move |this, _, event: &EditorEvent, cx| {
+                    if matches!(event, EditorEvent::BufferEdited)
+                        && let Some(id) = this.session_of(&thread_for_composer)
+                    {
+                        this.note_session_worked(id, cx);
+                        this.schedule_state_save(cx);
+                    }
+                }
+            }),
+            cx.observe_in(&view, window, {
+                let mut shown = title_row::open_panels(view.read(cx), window, cx);
+                move |_, view, window, cx| {
+                    let previous = shown;
+                    shown = title_row::open_panels(view.read(cx), window, cx);
+                    if shown != previous {
+                        cx.notify();
+                    }
+                }
+            }),
+        ]
+    }
+
     /// Lists a session whose agent runs from now on.
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn insert_session(
@@ -5154,32 +5221,7 @@ impl AgentsWindow {
         });
         let composer = view.read(cx).composer().clone();
         let harness = new_session.harness;
-        let agents_window = cx.weak_entity();
-        let window_handle = window.window_handle();
-        thread.update(cx, |thread, cx| {
-            let own_thread = cx.entity_id();
-            thread.set_show_running_session(move |session_id, cx| {
-                let running = agents_window
-                    .read_with(cx, |this, cx| {
-                        this.kept_session(harness, session_id, own_thread, cx)
-                    })
-                    .ok()
-                    .flatten();
-                if let Some(id) = running {
-                    let agents_window = agents_window.clone();
-                    cx.defer(move |cx| {
-                        window_handle
-                            .update(cx, |_, window, cx| {
-                                agents_window.update(cx, |this, cx| {
-                                    this.activate_session(Some(id), window, cx)
-                                })
-                            })
-                            .log_err();
-                    });
-                }
-                running.is_some()
-            });
-        });
+        self.set_show_running_session(&thread, harness, window, cx);
         let activity_id = cx.update_default_global::<AgentActivity, _>(|activity, _| {
             activity.register_session(new_session.directory.clone())
         });
@@ -5202,166 +5244,18 @@ impl AgentsWindow {
                 activity.session_failed(activity_id)
             });
         }
-        let subscriptions = vec![
-            cx.subscribe_in(&thread, window, move |this, thread, event, window, cx| {
-                let Some(id) = this.session_of(thread) else {
-                    return;
-                };
-                this.note_session_worked(id, cx);
-                this.notify_user(id, event, window, cx);
-                if thread.read(cx).status == ThreadStatus::Idle {
-                    this.schedule_hibernation(cx);
-                }
-                match event {
-                    ThreadEvent::SpawnSession { prompt, title } => {
-                        this.spawn_session(id, prompt.clone(), title.clone(), window, cx);
-                        return;
-                    }
-                    ThreadEvent::NewEntry(row) | ThreadEvent::EntryUpdated(row) => {
-                        if let Some(file) = thread.update(cx, |thread, _| {
-                            thread.shell_folder_of_finished_command(*row)
-                        }) {
-                            this.read_shell_folder(id, file, cx);
-                        }
-                        let entries = thread.read(cx).shown_entries();
-                        if entries
-                            .get(*row)
-                            .is_some_and(thread::ThreadEntry::may_have_changed_files)
-                        {
-                            this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
-                        }
-                        return;
-                    }
-                    ThreadEvent::EntriesRemoved(_) | ThreadEvent::EntriesReset => return,
-                    ThreadEvent::WorkingFolderMoved => {
-                        this.locate_working_folder(id, cx);
-                        return;
-                    }
-                    ThreadEvent::SubagentRanCommand => {
-                        this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
-                        return;
-                    }
-                    ThreadEvent::QueueChanged => {
-                        this.schedule_state_save(cx);
-                        return;
-                    }
-                    ThreadEvent::MessageSent => {
-                        this.touch_session(id, true, cx);
-                        this.name_session(id, cx);
-                        this.schedule_state_save(cx);
-                        return;
-                    }
-                    ThreadEvent::SessionChanged { session_id, change } => {
-                        let model = thread.read(cx).chosen_model();
-                        if let Some(session) = this.session_mut(id) {
-                            session.opened_session = Some(session_id.clone());
-                            session.model = model;
-                        }
-                        this.follow_session_change(id, session_id, *change, window, cx);
-                        return;
-                    }
-                    ThreadEvent::OptionsChanged => {
-                        this.note_session_model(id, cx);
-                        this.save_choices(id, cx);
-                    }
-                    ThreadEvent::StatusChanged
-                    | ThreadEvent::TitleChanged
-                    | ThreadEvent::TurnFinished => {}
-                }
-                let status = matches!(event, ThreadEvent::StatusChanged)
-                    .then(|| thread.read(cx).status.clone());
-                if this.active_session == Some(id)
-                    && status
-                        .as_ref()
-                        .is_some_and(|status| *status != ThreadStatus::Starting)
-                {
-                    this.log_agent_ready(matches!(status, Some(ThreadStatus::Failed(_))));
-                }
-                if let Some(status) = &status {
-                    let turn_failed = thread.read(cx).last_turn_failed();
-                    cx.update_default_global::<AgentActivity, _>(|activity, _| match status {
-                        ThreadStatus::Starting => activity.session_starting(activity_id),
-                        ThreadStatus::Working { .. } => activity.session_working(activity_id),
-                        ThreadStatus::Idle if turn_failed => {
-                            activity.session_turn_failed(activity_id)
-                        }
-                        ThreadStatus::Idle => activity.session_idle(activity_id),
-                        ThreadStatus::NeedsApproval => activity.session_needs_approval(activity_id),
-                        ThreadStatus::Failed(_) => activity.session_failed(activity_id),
-                        ThreadStatus::Closed(_) => activity.session_closed(activity_id),
-                    });
-                }
-                if matches!(event, ThreadEvent::TurnFinished) {
-                    cx.update_default_global::<AgentActivity, _>(|activity, _| {
-                        activity.session_turn_finished(activity_id)
-                    });
-                    this.read_checkout(id, Duration::ZERO, cx);
-                }
-                this.follow_turn(id, cx);
-                if this.active_session == Some(id) {
-                    this.visit_watched_session(window, cx);
-                }
-                let stopped = matches!(&status, Some(status) if !is_alive(status));
-                // A turn or a stopped agent spends subscription usage, so the
-                // numbers are fetched again.
-                if matches!(event, ThreadEvent::TurnFinished) || stopped {
-                    this.usage.update(cx, |usage, cx| usage.retry(harness, cx));
-                }
-                if stopped {
-                    this.watch_usage_of_live_sessions(cx);
-                }
-                if matches!(status, Some(ThreadStatus::Working { .. })) {
-                    this.touch_session(id, false, cx);
-                }
-                let thread = thread.read(cx);
-                // While another session loads, the title may already be that one's.
-                if thread.status != ThreadStatus::Starting {
-                    let title = thread.title.clone();
-                    this.store
-                        .update(cx, |store, cx| store.set_title(id, title, cx));
-                    this.store_changed_lines(id, cx);
-                }
-                let is_quiet = status.is_some_and(|status| !status.is_running());
-                if is_quiet || matches!(event, ThreadEvent::TurnFinished) {
-                    this.save_transcript(id, cx);
-                }
-                this.sync_changed_session(id, cx);
-                let restarts = this
-                    .session(id)
-                    .is_some_and(|session| session.thread.read(cx).should_restart_for_approvals());
-                if restarts {
-                    this.restart_session(id, Unanswered::Leave, window, cx);
-                }
-                cx.notify();
-            }),
-            // A thread and its view change with every streamed word, so what they show elsewhere
-            // is compared before anything else is redrawn.
-            cx.observe(&thread, {
-                let project = new_session.project.clone();
-                move |this, thread, cx| {
-                    start_prompt::remember_commands(&thread, &project, cx);
-                    if let Some(id) = this.session_of(&thread) {
-                        this.sync_changed_session(id, cx);
-                    }
-                }
-            }),
-            cx.subscribe(&composer, move |this, _, event: &EditorEvent, cx| {
-                if matches!(event, EditorEvent::BufferEdited) {
-                    this.note_session_worked(id, cx);
-                    this.schedule_state_save(cx);
-                }
-            }),
-            cx.observe_in(&view, window, {
-                let mut shown = title_row::open_panels(view.read(cx), window, cx);
-                move |_, view, window, cx| {
-                    let previous = shown;
-                    shown = title_row::open_panels(view.read(cx), window, cx);
-                    if shown != previous {
-                        cx.notify();
-                    }
-                }
-            }),
-        ];
+        let subscriptions = self.session_subscriptions(
+            SessionParts {
+                thread: thread.clone(),
+                view: view.clone(),
+                composer: composer.clone(),
+                harness,
+                activity_id,
+                project_for_observe: new_session.project.clone(),
+            },
+            window,
+            cx,
+        );
         let project: Arc<Path> = new_session.project.into();
         let worktree = new_session
             .is_linked_worktree
@@ -5973,6 +5867,15 @@ impl AgentsWindow {
 enum Unanswered {
     SendAgain,
     Leave,
+}
+
+struct SessionParts {
+    thread: Entity<AgentThread>,
+    view: Entity<ThreadView>,
+    composer: Entity<editor::Editor>,
+    harness: Harness,
+    activity_id: AgentActivityId,
+    project_for_observe: PathBuf,
 }
 
 struct NewAgentSession {

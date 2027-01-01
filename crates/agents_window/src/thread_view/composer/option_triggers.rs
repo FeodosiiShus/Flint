@@ -1,7 +1,10 @@
 use std::collections::HashSet;
 
-use gpui::{AnyElement, App, Pixels, SharedString, TextRun, Window};
-use ui::{Button, ButtonSize, ButtonStyle, Color, IconName, IconSize, Tooltip, prelude::*};
+use gpui::{AnyElement, App, Entity, Pixels, SharedString, TextRun, WeakEntity, Window};
+use ui::{
+    Button, ButtonSize, ButtonStyle, Color, ContextMenu, ContextMenuEntry, IconName, IconSize,
+    Tooltip, prelude::*,
+};
 
 use crate::{
     design,
@@ -299,4 +302,61 @@ pub(crate) fn model_trigger(id: &'static str, label: SharedString, with_chevron:
     } else {
         button
     }
+}
+
+pub(crate) fn option_menu(
+    thread: &WeakEntity<AgentThread>,
+    option_id: &SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Entity<ContextMenu>> {
+    let option = thread
+        .read_with(cx, |thread, _| find_option(thread, option_id).cloned())
+        .ok()
+        .flatten()?;
+    let thread = thread.clone();
+    let option_id = option.id.clone();
+    Some(choices_menu(
+        option,
+        move |value, cx| {
+            thread
+                .update(cx, |thread, cx| thread.set_option(&option_id, value, cx))
+                .ok();
+        },
+        window,
+        cx,
+    ))
+}
+
+/// The list of an option's choices, with the current one marked.
+pub(crate) fn choices_menu(
+    option: ThreadOption,
+    on_pick: impl Fn(SharedString, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ContextMenu> {
+    ContextMenu::build(window, cx, move |mut menu, _, _| {
+        let mut group = None;
+        for choice in option.choices {
+            if choice.group.is_some() && choice.group != group {
+                if group.is_some() {
+                    menu = menu.separator();
+                }
+                group = choice.group.clone();
+                if let Some(group) = &group {
+                    menu = menu.header(group.clone());
+                }
+            }
+            let on_pick = on_pick.clone();
+            let is_current = choice.value == option.current;
+            let mut entry = ContextMenuEntry::new(choice.name)
+                .toggle(ui::IconPosition::Start, is_current)
+                .handler(move |_, cx| on_pick(choice.value.clone(), cx));
+            if let Some(description) = choice.description {
+                entry = entry.detail(description);
+            }
+            menu = menu.item(entry);
+        }
+        menu
+    })
 }

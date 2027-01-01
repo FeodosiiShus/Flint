@@ -38,6 +38,7 @@ use crate::{
 mod change_refresh;
 mod changes;
 mod changes_view;
+pub(super) mod commit_button;
 mod diff_comment;
 mod diff_note_blocks;
 mod diff_note_origin;
@@ -242,7 +243,7 @@ impl Inspector {
             ChangesView::new(
                 directory.clone(),
                 language_registry.clone(),
-                inspector,
+                inspector.clone(),
                 window,
                 cx,
             )
@@ -270,6 +271,7 @@ impl Inspector {
             }),
         ];
         let changes_revision = thread.read(cx).changes_revision();
+        let toolbar = PanelToolbar::new(language_registry.clone(), thread.clone(), window, cx);
         let mut this = Self {
             directory: directory.clone(),
             thread,
@@ -286,7 +288,7 @@ impl Inspector {
             active_file: None,
             changes_tab_closed: false,
             shown_before: None,
-            toolbar: PanelToolbar::new(language_registry, window, cx),
+            toolbar,
             disk_refresh: None,
             disk_sync: DiskSync::new(window, cx),
             file_actions,

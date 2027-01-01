@@ -21,8 +21,8 @@ mod usage_table;
 
 use column_edges::{footer_room, transcript_edge};
 use option_triggers::{Controls, OptionTriggers, option_trigger_label};
+pub(crate) use option_triggers::{choices_menu, model_trigger, option_trigger_colored};
 use option_triggers::{find_option, without_claude_prefix};
-pub(crate) use option_triggers::{model_trigger, option_trigger_colored};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap, HashSet},
@@ -613,7 +613,8 @@ impl ComposerArea {
             | ThreadEvent::TitleChanged
             | ThreadEvent::SpawnSession { .. }
             | ThreadEvent::SubagentRanCommand
-            | ThreadEvent::WorkingFolderMoved => {}
+            | ThreadEvent::WorkingFolderMoved
+            | ThreadEvent::CommitWindowClosed => {}
         }
     }
 
@@ -1087,7 +1088,7 @@ impl ComposerArea {
                     .menu(move |window, cx| {
                         #[cfg(test)]
                         menus_built.set(menus_built.get() + 1);
-                        option_menu(&thread, &option_id, window, cx)
+                        option_triggers::option_menu(&thread, &option_id, window, cx)
                     })
                     .trigger_with_tooltip(
                         option_triggers::option_menu_trigger(
@@ -2136,63 +2137,6 @@ impl Render for ComposerArea {
                 ),
             )
     }
-}
-
-fn option_menu(
-    thread: &WeakEntity<AgentThread>,
-    option_id: &SharedString,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<Entity<ContextMenu>> {
-    let option = thread
-        .read_with(cx, |thread, _| find_option(thread, option_id).cloned())
-        .ok()
-        .flatten()?;
-    let thread = thread.clone();
-    let option_id = option.id.clone();
-    Some(choices_menu(
-        option,
-        move |value, cx| {
-            thread
-                .update(cx, |thread, cx| thread.set_option(&option_id, value, cx))
-                .ok();
-        },
-        window,
-        cx,
-    ))
-}
-
-/// The list of an option's choices, with the current one marked.
-pub(crate) fn choices_menu(
-    option: ThreadOption,
-    on_pick: impl Fn(SharedString, &mut App) + Clone + 'static,
-    window: &mut Window,
-    cx: &mut App,
-) -> Entity<ContextMenu> {
-    ContextMenu::build(window, cx, move |mut menu, _, _| {
-        let mut group = None;
-        for choice in option.choices {
-            if choice.group.is_some() && choice.group != group {
-                if group.is_some() {
-                    menu = menu.separator();
-                }
-                group = choice.group.clone();
-                if let Some(group) = &group {
-                    menu = menu.header(group.clone());
-                }
-            }
-            let on_pick = on_pick.clone();
-            let is_current = choice.value == option.current;
-            let mut entry = ContextMenuEntry::new(choice.name)
-                .toggle(ui::IconPosition::Start, is_current)
-                .handler(move |_, cx| on_pick(choice.value.clone(), cx));
-            if let Some(description) = choice.description {
-                entry = entry.detail(description);
-            }
-            menu = menu.item(entry);
-        }
-        menu
-    })
 }
 
 pub(super) fn context_ring_track(cx: &App) -> Hsla {

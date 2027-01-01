@@ -59,6 +59,7 @@ mod opening_command;
 mod options;
 mod printed_text;
 mod retry;
+mod session_change;
 pub mod sessions;
 mod steering;
 mod streaming_text;
@@ -66,6 +67,7 @@ mod text_search;
 mod tool_text;
 mod transcript;
 pub(crate) mod transcript_state;
+pub(crate) use session_change::SessionChange;
 pub(crate) mod transcript_tail;
 pub(crate) use transcript_state::TranscriptState;
 mod turn_files;
@@ -1204,22 +1206,14 @@ pub enum ThreadEvent {
     SubagentRanCommand,
     /// [`AgentThread::work_evidence`] is another.
     WorkingFolderMoved,
+    /// A commit window opened from the panel closed; its folder may have
+    /// gained a commit, so the checkout is read again.
+    CommitWindowClosed,
     /// Kiro's `/spawn`: `prompt` runs in a new session with the same agent.
     SpawnSession {
         prompt: String,
         title: Option<SharedString>,
     },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionChange {
-    /// The thread's first session is open.
-    Started,
-    /// Another conversation took the place of the last one, which stays to be
-    /// resumed.
-    Switched,
-    /// A copy took the place of the last session, which nobody needs any more.
-    Replaced,
 }
 
 pub struct StartOptions {

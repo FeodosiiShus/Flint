@@ -38,6 +38,7 @@ mod change_file_menu;
 mod change_stats;
 mod changes_search_bar;
 mod changes_view;
+mod commit_button;
 mod disk;
 mod file_actions;
 mod file_tree;

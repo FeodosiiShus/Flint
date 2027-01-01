@@ -346,7 +346,8 @@ impl Inspector {
             | ThreadEvent::MessageSent
             | ThreadEvent::StatusChanged
             | ThreadEvent::TitleChanged
-            | ThreadEvent::SpawnSession { .. } => false,
+            | ThreadEvent::SpawnSession { .. }
+            | ThreadEvent::CommitWindowClosed => false,
         };
         if !may_have_changed_files || self.disk_refresh.is_some() {
             return;

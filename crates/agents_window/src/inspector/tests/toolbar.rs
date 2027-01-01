@@ -2,7 +2,7 @@ use super::*;
 use crate::sidebar::tests::TestWindow;
 use editor::ToPoint as _;
 
-fn init_with_keymap(cx: &mut TestAppContext) {
+pub(super) fn init_with_keymap(cx: &mut TestAppContext) {
     init(cx);
     cx.update(|cx| {
         let bindings = match settings::KeymapFile::load(
@@ -35,7 +35,7 @@ async fn open_changes(
     (inspector, cx)
 }
 
-fn click_document(cx: &mut VisualTestContext) {
+pub(super) fn click_document(cx: &mut VisualTestContext) {
     draw(cx);
     let bounds = assert_bounds(cx, "agents-inspector");
     cx.simulate_click(
