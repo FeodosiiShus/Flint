@@ -12,6 +12,9 @@ pub(crate) mod inlay_hint_pill;
 mod inspection_widget;
 mod mouse;
 mod redactions;
+mod selection_edges;
+
+pub use selection_edges::{HighlightedRange, HighlightedRangeLine};
 
 pub use breadcrumbs::render_breadcrumb_text;
 
@@ -1194,10 +1197,11 @@ impl EditorElement {
                     let cursor_character_x = cursor_row_layout.x_for_index(cursor_column)
                         + cursor_row_layout
                             .alignment_offset(self.style.text.text_align, text_hitbox.size.width);
-                    let cursor_next_x = cursor_row_layout.x_for_index(cursor_column + 1)
+                    let next_column = cursor_row_layout.next_character_boundary(cursor_column);
+                    let cursor_next_x = cursor_row_layout.x_for_index(next_column)
                         + cursor_row_layout
                             .alignment_offset(self.style.text.text_align, text_hitbox.size.width);
-                    let mut cell_width = cursor_next_x - cursor_character_x;
+                    let mut cell_width = (cursor_next_x - cursor_character_x).abs();
                     if cell_width == Pixels::ZERO {
                         cell_width = em_advance;
                     }
@@ -1266,7 +1270,7 @@ impl EditorElement {
                         }
                     }
 
-                    let x = cursor_character_x - scroll_pixel_position.x.into();
+                    let x = cursor_character_x.min(cursor_next_x) - scroll_pixel_position.x.into();
                     let y = ((cursor_position.row().as_f64() - scroll_position.y)
                         * ScrollPixelOffset::from(line_height))
                     .into();
@@ -6330,26 +6334,43 @@ impl EditorElement {
                             &layout.position_map.line_layouts[row.minus(start_row) as usize];
                         let alignment_offset =
                             line_layout.alignment_offset(layout.text_align, layout.content_width);
+                        let covered = if range.start.row() == range.end.row() {
+                            line_layout.covered_x_interval(
+                                range.start.column() as usize,
+                                range.end.column() as usize,
+                            )
+                        } else if row == range.start.row() {
+                            line_layout
+                                .covered_x_interval(range.start.column() as usize, line_layout.len)
+                        } else if row == range.end.row() {
+                            line_layout.covered_x_interval(0, range.end.column() as usize)
+                        } else {
+                            None
+                        };
                         HighlightedRangeLine {
                             start_x: if row == range.start.row() {
+                                let start_column_x = match covered {
+                                    Some((covered_left, _)) => covered_left,
+                                    None => line_layout.x_for_index(range.start.column() as usize),
+                                };
                                 layout.content_origin.x
                                     + Pixels::from(
-                                        ScrollPixelOffset::from(
-                                            line_layout.x_for_index(range.start.column() as usize)
-                                                + alignment_offset,
-                                        ) - layout.position_map.scroll_pixel_position.x,
+                                        ScrollPixelOffset::from(start_column_x + alignment_offset)
+                                            - layout.position_map.scroll_pixel_position.x,
                                     )
                             } else {
                                 layout.content_origin.x + alignment_offset
                                     - Pixels::from(layout.position_map.scroll_pixel_position.x)
                             },
                             end_x: if row == range.end.row() {
+                                let end_column_x = match covered {
+                                    Some((_, covered_right)) => covered_right,
+                                    None => line_layout.x_for_index(range.end.column() as usize),
+                                };
                                 layout.content_origin.x
                                     + Pixels::from(
-                                        ScrollPixelOffset::from(
-                                            line_layout.x_for_index(range.end.column() as usize)
-                                                + alignment_offset,
-                                        ) - layout.position_map.scroll_pixel_position.x,
+                                        ScrollPixelOffset::from(end_column_x + alignment_offset)
+                                            - layout.position_map.scroll_pixel_position.x,
                                     )
                             } else {
                                 Pixels::from(
@@ -7864,7 +7885,88 @@ impl LineWithInvisibles {
             }
         }
 
+        // At the line length the boundary is the last fragment's own end
+        // boundary, which for a trailing right-to-left fragment is its left
+        // edge, not the accumulated width.
+        let mut last_start_x = Pixels::ZERO;
+        let mut last_start_index = 0usize;
+        for fragment in &self.fragments {
+            match fragment {
+                LineFragment::Text(shaped_line) => {
+                    let fragment_end_index = last_start_index + shaped_line.len();
+                    if index == fragment_end_index {
+                        return last_start_x + shaped_line.x_for_index(index - last_start_index);
+                    }
+                    last_start_x += shaped_line.width();
+                    last_start_index = fragment_end_index;
+                }
+                LineFragment::Element { len, size, .. } => {
+                    let fragment_end_index = last_start_index + len;
+                    if index == fragment_end_index {
+                        return last_start_x + size.width;
+                    }
+                    last_start_x += size.width;
+                    last_start_index = fragment_end_index;
+                }
+                LineFragment::InlayHint(hint) => {
+                    let fragment_end_index = last_start_index + hint.pill.len();
+                    if index == fragment_end_index {
+                        return last_start_x + hint.pill.width();
+                    }
+                    last_start_x += hint.pill.width();
+                    last_start_index = fragment_end_index;
+                }
+            }
+        }
         fragment_start_x
+    }
+
+    /// The next character boundary strictly after `column`, or the line
+    /// length when there is none.
+    pub fn next_character_boundary(&self, column: usize) -> usize {
+        let mut fragment_start_index = 0usize;
+        for fragment in &self.fragments {
+            match fragment {
+                LineFragment::Text(shaped_line) => {
+                    let fragment_end_index = fragment_start_index + shaped_line.len();
+                    if column < fragment_end_index {
+                        let local = column.saturating_sub(fragment_start_index);
+                        // Next glyph start after `local` within this fragment.
+                        let mut next_local: Option<usize> = None;
+                        for run in &shaped_line.runs {
+                            for glyph in &run.glyphs {
+                                if glyph.index > local {
+                                    next_local =
+                                        Some(next_local.map_or(glyph.index, |current: usize| {
+                                            current.min(glyph.index)
+                                        }));
+                                }
+                            }
+                        }
+                        return match next_local {
+                            Some(next) => fragment_start_index + next,
+                            None => fragment_end_index,
+                        };
+                    }
+                    fragment_start_index = fragment_end_index;
+                }
+                LineFragment::Element { len, .. } => {
+                    let fragment_end_index = fragment_start_index + len;
+                    if column < fragment_end_index {
+                        return fragment_end_index;
+                    }
+                    fragment_start_index = fragment_end_index;
+                }
+                LineFragment::InlayHint(hint) => {
+                    let fragment_end_index = fragment_start_index + hint.pill.len();
+                    if column < fragment_end_index {
+                        return fragment_end_index;
+                    }
+                    fragment_start_index = fragment_end_index;
+                }
+            }
+        }
+        self.len
     }
 
     pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
@@ -10731,152 +10833,6 @@ impl CursorLayout {
 
 fn cursor_shape_supports_cursor_animation(shape: CursorShape) -> bool {
     matches!(shape, CursorShape::Bar | CursorShape::Block)
-}
-
-#[derive(Debug)]
-pub struct HighlightedRange {
-    pub start_y: Pixels,
-    pub line_height: Pixels,
-    pub lines: Vec<HighlightedRangeLine>,
-    pub color: Hsla,
-    pub corner_radius: Pixels,
-}
-
-#[derive(Debug)]
-pub struct HighlightedRangeLine {
-    pub start_x: Pixels,
-    pub end_x: Pixels,
-}
-
-impl HighlightedRange {
-    pub fn paint(&self, fill: bool, bounds: Bounds<Pixels>, window: &mut Window) {
-        if self.lines.len() >= 2 && self.lines[0].start_x > self.lines[1].end_x {
-            self.paint_lines(self.start_y, &self.lines[0..1], fill, bounds, window);
-            self.paint_lines(
-                self.start_y + self.line_height,
-                &self.lines[1..],
-                fill,
-                bounds,
-                window,
-            );
-        } else {
-            self.paint_lines(self.start_y, &self.lines, fill, bounds, window);
-        }
-    }
-
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    fn paint_lines(
-        &self,
-        start_y: Pixels,
-        lines: &[HighlightedRangeLine],
-        fill: bool,
-        _bounds: Bounds<Pixels>,
-        window: &mut Window,
-    ) {
-        if lines.is_empty() {
-            return;
-        }
-
-        let first_line = lines.first().unwrap();
-        let last_line = lines.last().unwrap();
-
-        let first_top_left = point(first_line.start_x, start_y);
-        let first_top_right = point(first_line.end_x, start_y);
-
-        let curve_height = point(Pixels::ZERO, self.corner_radius);
-        let curve_width = |start_x: Pixels, end_x: Pixels| {
-            let max = (end_x - start_x) / 2.;
-            let width = if max < self.corner_radius {
-                max
-            } else {
-                self.corner_radius
-            };
-
-            point(width, Pixels::ZERO)
-        };
-
-        let top_curve_width = curve_width(first_line.start_x, first_line.end_x);
-        let mut builder = if fill {
-            gpui::PathBuilder::fill()
-        } else {
-            gpui::PathBuilder::stroke(px(1.))
-        };
-        builder.move_to(first_top_right - top_curve_width);
-        builder.curve_to(first_top_right + curve_height, first_top_right);
-
-        let mut iter = lines.iter().enumerate().peekable();
-        while let Some((ix, line)) = iter.next() {
-            let bottom_right = point(line.end_x, start_y + (ix + 1) as f32 * self.line_height);
-
-            if let Some((_, next_line)) = iter.peek() {
-                let next_top_right = point(next_line.end_x, bottom_right.y);
-
-                match next_top_right.x.partial_cmp(&bottom_right.x).unwrap() {
-                    Ordering::Equal => {
-                        builder.line_to(bottom_right);
-                    }
-                    Ordering::Less => {
-                        let curve_width = curve_width(next_top_right.x, bottom_right.x);
-                        builder.line_to(bottom_right - curve_height);
-                        if self.corner_radius > Pixels::ZERO {
-                            builder.curve_to(bottom_right - curve_width, bottom_right);
-                        }
-                        builder.line_to(next_top_right + curve_width);
-                        if self.corner_radius > Pixels::ZERO {
-                            builder.curve_to(next_top_right + curve_height, next_top_right);
-                        }
-                    }
-                    Ordering::Greater => {
-                        let curve_width = curve_width(bottom_right.x, next_top_right.x);
-                        builder.line_to(bottom_right - curve_height);
-                        if self.corner_radius > Pixels::ZERO {
-                            builder.curve_to(bottom_right + curve_width, bottom_right);
-                        }
-                        builder.line_to(next_top_right - curve_width);
-                        if self.corner_radius > Pixels::ZERO {
-                            builder.curve_to(next_top_right + curve_height, next_top_right);
-                        }
-                    }
-                }
-            } else {
-                let curve_width = curve_width(line.start_x, line.end_x);
-                builder.line_to(bottom_right - curve_height);
-                if self.corner_radius > Pixels::ZERO {
-                    builder.curve_to(bottom_right - curve_width, bottom_right);
-                }
-
-                let bottom_left = point(line.start_x, bottom_right.y);
-                builder.line_to(bottom_left + curve_width);
-                if self.corner_radius > Pixels::ZERO {
-                    builder.curve_to(bottom_left - curve_height, bottom_left);
-                }
-            }
-        }
-
-        if first_line.start_x > last_line.start_x {
-            let curve_width = curve_width(last_line.start_x, first_line.start_x);
-            let second_top_left = point(last_line.start_x, start_y + self.line_height);
-            builder.line_to(second_top_left + curve_height);
-            if self.corner_radius > Pixels::ZERO {
-                builder.curve_to(second_top_left + curve_width, second_top_left);
-            }
-            let first_bottom_left = point(first_line.start_x, second_top_left.y);
-            builder.line_to(first_bottom_left - curve_width);
-            if self.corner_radius > Pixels::ZERO {
-                builder.curve_to(first_bottom_left - curve_height, first_bottom_left);
-            }
-        }
-
-        builder.line_to(first_top_left + curve_height);
-        if self.corner_radius > Pixels::ZERO {
-            builder.curve_to(first_top_left + top_curve_width, first_top_left);
-        }
-        builder.line_to(first_top_right - top_curve_width);
-
-        if let Ok(path) = builder.build() {
-            window.paint_path(path, self.color);
-        }
-    }
 }
 
 enum CursorPopoverType {

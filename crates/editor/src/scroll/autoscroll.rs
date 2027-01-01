@@ -440,11 +440,13 @@ impl Editor {
 
                     let layout = &layouts[head.row().minus(start_row) as usize];
 
+                    let selection_start_x = layout.x_for_index(start_column as usize);
+                    let selection_end_x = layout.x_for_index(end_column as usize);
                     let mut candidate_left = ScrollOffset::from(
-                        layout.x_for_index(start_column as usize) + self.gutter_dimensions.margin,
+                        selection_start_x.min(selection_end_x) + self.gutter_dimensions.margin,
                     );
                     let mut candidate_right =
-                        ScrollOffset::from(layout.x_for_index(end_column as usize)) + em_advance;
+                        ScrollOffset::from(selection_start_x.max(selection_end_x)) + em_advance;
 
                     // If the full selection span (with the same padding used below) doesn't
                     // fit in the viewport, fall back to just tracking the cursor (head)
@@ -452,13 +454,13 @@ impl Editor {
                     if candidate_right - candidate_left > viewport_width {
                         let head_column = head.column();
                         let head_column_clamped = cmp::min(row_line_len, head_column);
+                        let head_start_x = layout.x_for_index(head_column as usize);
+                        let head_end_x = layout.x_for_index(head_column_clamped as usize);
                         candidate_left = ScrollOffset::from(
-                            layout.x_for_index(head_column as usize)
-                                + self.gutter_dimensions.margin,
+                            head_start_x.min(head_end_x) + self.gutter_dimensions.margin,
                         );
                         candidate_right =
-                            ScrollOffset::from(layout.x_for_index(head_column_clamped as usize))
-                                + em_advance;
+                            ScrollOffset::from(head_start_x.max(head_end_x)) + em_advance;
                     }
 
                     target_left = target_left.min(candidate_left);

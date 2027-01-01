@@ -22,6 +22,7 @@ use core_text::{
         kCTFontWidthTrait,
     },
     line::CTLine,
+    run::CTRun,
     string_attributes::kCTFontAttributeName,
 };
 use font_kit::{
@@ -52,6 +53,19 @@ use crate::open_type::apply_features_and_fallbacks;
 
 #[allow(non_upper_case_globals)]
 const kCGImageAlphaOnly: u32 = 7;
+
+const CTRUN_STATUS_RIGHT_TO_LEFT: u32 = 1;
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn CTRunGetStatus(run: core_text::run::CTRunRef) -> u32;
+}
+
+fn run_is_rtl(run: &CTRun) -> bool {
+    // CTRunGetStatus reports whether the run is right-to-left, which a single
+    // glyph's indices cannot show.
+    (unsafe { CTRunGetStatus(run.as_concrete_TypeRef()) } & CTRUN_STATUS_RIGHT_TO_LEFT) != 0
+}
 
 /// macOS text system using CoreText for font shaping.
 pub struct MacTextSystem(RwLock<MacTextSystemState>);
@@ -603,6 +617,7 @@ impl MacTextSystemState {
                     .unwrap()
             };
             let font_id = self.id_for_native_font(font);
+            let is_rtl = run_is_rtl(&run);
 
             let glyphs = match runs.last_mut() {
                 Some(run) if run.font_id == font_id => &mut run.glyphs,
@@ -631,6 +646,7 @@ impl MacTextSystemState {
                     position: point(position.x as f32, position.y as f32).map(px),
                     index: ix_converter.utf8_ix,
                     is_emoji: self.is_emoji(font_id),
+                    is_rtl,
                 });
             }
         }
