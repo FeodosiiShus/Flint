@@ -20,6 +20,7 @@
 # last one waits for CI. What a stage has written until then goes on to the next one, after MORE_TIME more if tests are red. A fix that ends with
 # tests red that passed before it is taken back. MOST_FIXES is how often the change goes back, and LAST_FIX
 # after how many seconds it doesn't any more.
+# A fix that leaves nothing but findings of linters counts for MOST_FIXES only from the fourth on.
 # The verdict is STOPPED if the session says in stopped.md why the task can't be done as it is.
 # It is UNPROVEN if nothing is wrong with a bug fix, but no run shows that a test reproduced the bug, see
 # script/agent-proof. It is a bug fix if the writer names a cause or a reviewer says so, also one of a round
@@ -124,6 +125,9 @@ about_the_code() {
             FNR == NR { if ($1 == "path") { gsub(/"/, "", $3); path = $3 } else if ($1 == "max_lines") most[path] = $3; next }
             $2 == "total" { next }
             { limit = $2 in most ? most[$2] : $2 ~ /(tests|benches)(\/|\.rs$)/ ? 1500 : 1000; print $2, $1, "of", limit }' loq.toml -
+        # A task that added one field to such a type was planned without the split, and failed after two rounds.
+        printf '\nIts types that are over a limit of our lints. Who changes a line of such a definition has to split it in the same change, so plan that, or put what is new into a type of its own:\n\n'
+        "${pipeline}/agent-limits" --types "crates/${crate}"
     done
 }
 
@@ -552,6 +556,18 @@ ci_says() {
     if compgen -G "${ci}/*.log" > /dev/null; then failed_checks "$ci"; fi
 }
 
+# CI has failed in a job that does more than read the code.
+red_beyond_linters() {
+    local log
+    for log in "${AGENT_TASK_WORK}/ci/${offered}/"*.log; do
+        case "$log" in
+            *"/*.log" | *"/Checks - Clippy"* | *"/Checks - Dylint.log" | *"/Checks - Format and dependencies.log") ;;
+            *) return 0 ;;
+        esac
+    done
+    return 1
+}
+
 # check <tree before the fix> <what was wrong before>, both empty when the whole change is new to the reviewers.
 # Leaves everything that is wrong in review.md. CI and this machine are asked at the same time as the
 # reviewers. CI takes longest, so it is waited for only when nobody else has found anything.
@@ -613,6 +629,8 @@ $(suspicious)"
     if [ -s "${AGENT_TASK_WORK}/failed-tests" ]; then found+=$'\n\n'"$(cat "${AGENT_TASK_WORK}/failed-tests")"; fi
     if [ -z "$found" ] && [ "$(head -n 1 "$review")" = "PASS" ]; then ci="$(ci_says "${CI_LIMIT:-1500}")"; else ci="$(ci_says 0)"; fi
     if [ -n "$ci" ]; then found+=$'\n\n'"$ci"; fi
+    only_linters=""
+    if [ "$(head -n 1 "$review")" = "PASS" ] && [ ! -s "${AGENT_TASK_WORK}/failed-tests" ] && ! red_beyond_linters; then only_linters=1; fi
     if [ -n "$found" ]; then
         { echo FAIL; tail -n +2 "$review"; printf '\n%s\n' "$found"; } > "${review}.new"
         mv "${review}.new" "$review"
@@ -677,7 +695,7 @@ still_not_right() {
 }
 
 no_more_fixes() {
-    [ "$fixes" -ge "${MOST_FIXES:-3}" ] || [ "$SECONDS" -ge "${LAST_FIX:-2700}" ]
+    [ "$fixes" -ge "$((${MOST_FIXES:-3} + not_counted))" ] || [ "$SECONDS" -ge "${LAST_FIX:-2700}" ]
 }
 
 conflicts=""
@@ -705,6 +723,8 @@ ${conflicts}"
     fi
 fi
 fixes=0
+not_counted=0
+only_linters=""
 taken_back=""
 while true; do
     if [ -n "$wrong" ]; then
@@ -738,6 +758,9 @@ ${wrong}${taken_back}"
     fi
     check "$before" "$wrong"
     if [ "$(head -n 1 "$review")" = "PASS" ]; then break; fi
+    # The change is right and a lint is left over. Five second rounds ended there after 8 to 21 minutes, and the
+    # next run began with the whole change again. Three times at most, for a lint that the model can't solve.
+    if [ "$fixes" -gt 0 ] && [ -n "$only_linters" ] && [ "$not_counted" -lt 3 ]; then not_counted=$((not_counted + 1)); fi
     if no_more_fixes; then still_not_right; fi
     wrong="$(tail -n +2 "$review")"
     # A session that was wrong twice believes in its way. A new one reads the code and the findings afresh.

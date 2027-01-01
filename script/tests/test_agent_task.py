@@ -142,6 +142,7 @@ case "$stage" in
       mkdir -p "$AGENT_TASK_WORK/ci/$number"
       said="$(cut -d " " -f "$number" <<< "$FAKE_CI")"
       if [ "$said" = failure ]; then echo "error: the finding of CI" > "$AGENT_TASK_WORK/ci/$number/Checks - Tests.log"; fi
+      if [ "$said" = lint ]; then echo "error: the finding of CI" > "$AGENT_TASK_WORK/ci/$number/Checks - Clippy for macOS.log"; said=failure; fi
       if [ "$said" != late ]; then echo "$said" > "$AGENT_TASK_WORK/ci/$number/result"; fi
     fi
     # A reviewer that tries something out.
@@ -282,6 +283,8 @@ class AgentTaskTest(unittest.TestCase):
             (repository / "crates" / crate / "Cargo.toml").write_text("")
             (repository / "crates" / crate / "AGENTS.md").write_text(f"about {crate}\n")
             (repository / "crates" / crate / f"{crate}.rs").write_text("fn open() {}\n")
+        fields = ", ".join(f"field_{number}: u32" for number in range(11))
+        (repository / "crates/agents_window/agents_window.rs").write_text(f"fn open() {{}}\npub struct Panel {{ {fields} }}\n")
         (repository / "crates/AGENTS.md").write_text("about Rust\n")
         (repository / "script").mkdir()
         (repository / "script/local-ci-tests").write_text(FAKE_TESTS)
@@ -316,8 +319,9 @@ class AgentTaskTest(unittest.TestCase):
         if "FAKE_CI" in settings:
             commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repository, check=True, capture_output=True, text=True)
             (work / "start").write_text(commit.stdout)
-        # A worker of the pipeline runs this test with its own effort set.
-        inherited = {k: v for k, v in os.environ.items() if k not in ("EFFORT", "REVIEW_EFFORT", "MAIN", "GO_ON")}
+        # A session of the pipeline runs this test with the settings of its own job.
+        its_own = ("CLIPPY_BUILD", "EFFORT", "GO_ON", "MAIN", "MOST_FIXES", "REVIEW_EFFORT")
+        inherited = {k: v for k, v in os.environ.items() if k not in its_own}
         environment = dict(
             inherited,
             PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
@@ -388,7 +392,17 @@ class AgentTaskTest(unittest.TestCase):
                 "broken",
                 "FAIL",
             ),
-            ("a linter finds something", {"FAKE_LINTER_FINDS": "yes", "MOST_FIXES": "1"}, f"write {WHOLE} fix review", "fixed", "FAIL"),
+            # A fix after which only linters complain isn't counted, but not without end.
+            ("only linters find something", {"FAKE_LINTER_FINDS": "yes", "MOST_FIXES": "1"}, f"write {WHOLE}" + " fix review" * 4, "fixed", "FAIL"),
+            (
+                "a linter and a reviewer find something",
+                {"review": "FAIL", "FAKE_FINDER": "fixes", "FAKE_LINTER_FINDS": "yes", "MOST_FIXES": "1"},
+                f"write {WHOLE} fix review",
+                "fixed",
+                "FAIL",
+            ),
+            ("CI has a lint left", {"FAKE_CI": "failure lint success", "MOST_FIXES": "1"}, f"write {WHOLE}" + " fix review" * 2, "fixed", "PASS"),
+            ("CI has a red test left", {"FAKE_CI": "failure failure success", "MOST_FIXES": "1"}, f"write {WHOLE} fix review", "fixed", "FAIL"),
             ("nothing may be fixed", {"review": "FAIL", "MOST_FIXES": "0"}, f"write {WHOLE}", "broken", "FAIL"),
         ]
         for name, arguments, expected, code, verdict in cases:
@@ -752,6 +766,13 @@ fn no_test() {}"""
         self.assertNotIn("/repository", folder)
         self.assertNotIn("/work", folder)
         self.assertEqual(self.added, {folder}, "Claude Code is given the folder")
+
+    def test_the_writer_hears_of_the_limits_for_fields_before_ci_does(self):
+        copy = "cp crates/agents_window/agents_window.rs crates/editor/editor.rs"
+        result, _, _ = self.run_task(task="Agents window: fix it", FAKE_WRITES=copy)
+        self.assertIn("crates/agents_window/agents_window.rs:2: Panel\n", self.rules["write"], result.stderr)
+        self.assertIn("crates/editor/editor.rs:2: too_many_fields: ", self.prompts["fix"])
+        self.assertNotIn("agents_window.rs:2: too_many_fields: ", self.prompts["fix"], "the change leaves that one alone")
 
     def test_a_message_reaches_the_session_that_writes(self):
         message = "Прочти 🙂 this\nfirst"
