@@ -169,6 +169,7 @@ impl PlatformTextSystem for CodeMessageTextSystem {
                     position: gpui::point(width, px(0.)),
                     index: start + index,
                     is_emoji: false,
+                    is_rtl: false,
                 });
                 width += *advance;
             }

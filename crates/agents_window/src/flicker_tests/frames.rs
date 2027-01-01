@@ -107,6 +107,7 @@ impl PlatformTextSystem for ReadableTextSystem {
                         position,
                         index: start + index,
                         is_emoji: false,
+                        is_rtl: false,
                     }
                 })
                 .collect::<Vec<_>>();
