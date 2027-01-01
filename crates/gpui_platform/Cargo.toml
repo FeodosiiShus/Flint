@@ -6,7 +6,7 @@ publish.workspace = true
 license = "Apache-2.0"
 
 [package.metadata.flint]
-layer = 2
+layer = 1
 
 [lints]
 workspace = true

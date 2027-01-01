@@ -9,22 +9,47 @@ ROOT = SCRIPT_DIRECTORY.parent
 # on its own layer or a lower one, and a layer-4 (feature) crate may not
 # depend on another layer-4 crate.
 #
-#   1: leaves with no workspace dependencies: data types, wire formats,
-#      proc-macros and tiny utilities (collections, path, proto, ...).
-#   2: platform and infrastructure: gpui and its platform backends,
-#      http, rpc, fs, git, rope/text, settings/theme plumbing, util.
-#   3: core editor services and shared widgets: editor, language,
-#      project, workspace, picker, search, ui, theme, extension host,
-#      git_ui_core and the other building blocks several features share.
-#   4: features: a user-facing panel, modal or tool built on layer 3
-#      (file_finder, diagnostics, git_ui, project_panel, ...).
-#   5: the app binary and its entry points (zed, cli, performance_checks).
+#   5 App: zed, cli, performance_checks.
+#   4 Features: agents_window, git_ui, search, project_panel,
+#      command_palette, media_viewer, voice_input, ... A panel, dialog or
+#      tool that the user opens is a feature, also when other features use
+#      it; features must not know other features, except through a small
+#      crate for the interface.
+#   3 Interface: workspace, editor, ui, markdown, theme, picker, ...
+#      A crate that only holds what several features share (such as
+#      picker_preview or git_ui_core) is layer 3. Must not know features.
+#   2 Domain: project, language, git, worktree, lsp, dap, task, ...
+#      Must not know ui, editor, workspace, markdown or theme.
+#   1 Base: util, path, collections, rope, sum_tree, gpui and its
+#      platforms, ... Must not know anything above.
+#
+# A crate gets its layer by what it is, not by what it depends on today.
+# Never choose a layer to avoid an entry in KNOWN_VIOLATIONS.
 #
 # Dependencies that break the two rules today. This list may only get
 # shorter: the test fails if an entry is gone but still listed, so a fix
 # removes its entry in the same change. Entries are (dependent, dependency).
 KNOWN_VIOLATIONS = {
-    ("search_everywhere", "file_finder"),  # feature -> feature: file search helpers
+    ("agents_window", "media_viewer"),  # feature -> feature
+    ("agents_window", "search"),  # feature -> feature
+    ("agents_window", "voice_input"),  # feature -> feature
+    ("file_finder", "open_path_prompt"),  # feature -> feature
+    ("json_schema_store", "theme"),  # domain -> interface
+    ("keymap_editor", "command_palette"),  # feature -> feature
+    ("keymap_editor", "search"),  # feature -> feature
+    ("language", "theme"),  # domain -> interface
+    ("language_selector", "open_path_prompt"),  # feature -> feature
+    ("project", "markdown"),  # domain -> interface
+    ("search_everywhere", "command_palette"),  # feature -> feature
+    ("search_everywhere", "file_finder"),  # feature -> feature
+    ("search_everywhere", "project_symbols"),  # feature -> feature
+    ("search_everywhere", "search"),  # feature -> feature
+    ("settings_ui", "search"),  # feature -> feature
+    ("task", "zed_actions"),  # domain -> interface
+    ("terminal", "theme"),  # domain -> interface
+    ("theme_extension", "theme"),  # domain -> interface
+    ("theme_settings", "theme"),  # domain -> interface
+    ("which_key", "command_palette"),  # feature -> feature
 }
 
 

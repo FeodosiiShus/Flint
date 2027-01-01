@@ -7,7 +7,7 @@ license = "Apache-2.0"
 description = "A HTTP client library for Zed and GPUI"
 
 [package.metadata.flint]
-layer = 2
+layer = 1
 
 [lints]
 workspace = true

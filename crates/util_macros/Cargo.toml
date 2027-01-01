@@ -7,7 +7,7 @@ license = "Apache-2.0"
 description = "Utility macros for Zed"
 
 [package.metadata.flint]
-layer = 2
+layer = 1
 
 [lints]
 workspace = true
