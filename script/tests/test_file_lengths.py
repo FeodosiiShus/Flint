@@ -25,6 +25,8 @@ class FileLengthTest(unittest.TestCase):
         # What the hook tells to install.
         hook = (ROOT / "tooling" / "fast-lints" / "src" / "tools" / "run.js").read_text()
         self.assertIn("cargo install --locked loq --version 0.2.0", hook)
+        self.assertIn("pipx install lizard==1.26.2", checks)
+        self.assertIn("pipx install lizard==1.26.2", hook)
 
 
 if __name__ == "__main__":

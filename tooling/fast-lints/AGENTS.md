@@ -14,6 +14,8 @@ ast-grep test --config sgconfig.yml --skip-snapshot-tests
 bun tooling/fast-lints/bin/check.js
 ```
 
+`src/tools/lizard.js` checks the cyclomatic complexity of the changed functions (limit 8) with [lizard](https://github.com/terryyin/lizard) 1.26.2. The samples in `tests/tools/complexity.test.js` are recorded from a real run of 1.26.2 on them — `if`/`else if`, `match` arms and guards, loops, `&&`/`||`, `?`, a closure's decisions counted into its function, a nested function counted on its own, and a macro call's arguments, but not the text of a string or a comment — and the test runs the real tool when it is installed. To record them again, write the samples to a file and run `lizard --csv -C 8 -L 1000000 -a 1000 -l rust` on it.
+
 The last command is what the hooks run. In CI the job "Format and dependencies" runs all three, the last one with the commit to compare with.
 
 `bin/new-violations.js` is not for the hooks. `script/check-code-rules` and `script/lint-own-rules` send it the findings of Clippy and Dylint, and it fails if one of them is on a new or changed line, or in an item that changed, for a rule with scope `item`. The rules are in `src/code-rules.js`; `bin/rule-arguments.js <tool>` prints their `--force-warn` arguments.
