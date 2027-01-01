@@ -443,7 +443,7 @@ look_at() {
         proof="
 
 What the runs of the new and changed tests prove:
-$("$AGENT_TASK_PROOF" facts)"
+${facts}"
     fi
     # It sees the fix of a fix, and took the missing proof of a feature for that of a bug.
     if [ "$1" = "fixes" ] && [ ! -s "$cause" ] && [ ! -e "${AGENT_TASK_WORK}/bug" ]; then
@@ -478,8 +478,11 @@ answered() {
 # review_change <what to look at> <part>...: all parts at once, each by a session of its own, because one
 # that does everything finds less and takes longer. Writes review.md, and FAIL is its first line if anything is wrong.
 review_change() {
-    local part changes="$1" verdict="PASS" running
+    local part changes="$1" verdict="PASS" running facts
     shift
+    # Before they start: a run proves something only for the code it ran with, and what one reviewer tries out in
+    # the code isn't that of the change.
+    facts="$("$AGENT_TASK_PROOF" facts)"
     for part in "$@"; do rm -f "${AGENT_TASK_WORK}/review-${part}.md"; done
     # A session can end without an answer. No answer is no PASS.
     for _ in 1 2; do
@@ -524,7 +527,7 @@ review_change() {
 no_proof() {
     local shown
     if [ ! -e "${AGENT_TASK_WORK}/bug" ]; then return; fi
-    while IFS= read -r shown; do
+    while read -r _ shown; do
         # Also without the crate, which stands before the first space. The run of #888 ended without a merge
         # because of that. It still has to be a test that the records name.
         if [ -n "$shown" ] && [[ "$judged " == "shown ${shown} "* || "$judged " == "shown ${shown#* } "* ]]; then return; fi

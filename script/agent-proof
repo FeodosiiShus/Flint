@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """What the runs of the tests of script/agent-task prove about a bug fix: that a new or extended test failed
-with the code outside tests as on main, and passed, unchanged, with the fix.
+with the code outside tests as on main, and passed, unchanged, with the fix. Both runs count only for this state
+of main, for the other test code as it is now, and the second one only for the code outside tests as it is now.
 
   agent-proof prove    if no run shows that yet, runs the new and changed tests on the code of main with
                        only the test code of the change, for at most PROOF_LIMIT seconds, and then with
@@ -8,7 +9,7 @@ with the code outside tests as on main, and passed, unchanged, with the fix.
                        most PROOF_TOTAL seconds together.
   agent-proof record <log of cargo-nextest> <tree of the code that ran>
   agent-proof facts    says what each new or extended test has proven, for the reviewer
-  agent-proof shown    names those that failed without the fix and passed with it
+  agent-proof shown    names those that failed without the fix and passed with it, each after the id of its proof
 
 Run in the repository, with AGENT_TASK_WORK and AGENT_TASK_SINCE. The records are in proof.jsonl in the
 work folder. They hold hashes and a few lines of a failure, so a second round on a new machine reads them
@@ -26,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 # Folders whose files only tests read. Which Rust files are test code, see is_test_file and test_items.
@@ -34,6 +36,7 @@ TEST_FOLDER = re.compile(r"(^|/)(tests|benches)(?=/)")
 # "mod name;" and "mod name {" as rustfmt writes them, indented once for each module around them.
 DECLARATION = re.compile(r"( *)(?:pub(?:\([^)]*\))? )?mod (\w+)(;| \{)$")
 TEST_ATTRIBUTE = re.compile(r"#\[\s*(\w+::)*(\w+_)?test\b|#\[cfg\((?!.*not\(test).*\btest\b")
+MODULE = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*\{")
 FUNCTION = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)")
 ITEMS = ("attribute_item", "const_item", "enum_item", "function_item", "impl_item", "macro_invocation",
          "mod_item", "static_item", "struct_item", "trait_item", "type_item", "use_declaration")
@@ -42,6 +45,8 @@ COMMENTS = ("line_comment", "block_comment")
 LITERALS = ("string_literal", "raw_string_literal", "char_literal", "ERROR")
 RULES = "\n---\n".join(json.dumps({"id": name, "language": "rust", "rule": {"any": [{"kind": kind} for kind in kinds]}})
                        for name, kinds in (("item", ITEMS), ("comment", COMMENTS), ("literal", LITERALS)))
+# Stands for the program of a test whose place in the crate can't be worked out.
+UNKNOWN = "?"
 # "FAIL [   0.004s] (1/5) editor editor::tests::name", also with "TRY 2" before it.
 RESULT = re.compile(r"^ +(?:TRY \d+ )?(PASS|FAIL|TIMEOUT|SIG[A-Z]+|ABORT) \[[^\]]*\](?: +\([ \d]+/[ \d]+\))? +(\S+) (\S+)$")
 
@@ -94,7 +99,7 @@ def requires_test(attribute):
 
 @functools.lru_cache(maxsize=None)
 def declarations(tree, crate):
-    """{file: [(file that declares it as a module, whether only for tests)]}"""
+    """{file: [(file that declares it as a module, whether only for tests, its path of modules in there)]}"""
     files = rust_files(tree, crate)
     found = {}
     for parent, text in files.items():
@@ -127,7 +132,52 @@ def declarations(tree, crate):
                 places = [os.path.join(folder, *below, *inside, name), os.path.join(folder, *inside, name)]
                 targets = [path for place in places for path in (f"{place}.rs", f"{place}/mod.rs") if path in files]
             if targets:
-                found.setdefault(targets[0], []).append((parent, only_tests))
+                modules = (*(outer for outer, _ in around), name)
+                found.setdefault(targets[0], []).append((parent, only_tests, modules))
+    return found
+
+
+def crate_of(tree, path):
+    """The folder of the crate that a file belongs to, or nothing."""
+    crate = os.path.dirname(path)
+    while crate and not exists(tree, f"{crate}/Cargo.toml"):
+        crate = os.path.dirname(crate)
+    return crate
+
+
+@functools.lru_cache(maxsize=None)
+def programs(tree, crate):
+    """{file: the program of tests that cargo builds from it, as cargo-nextest names it}"""
+    manifest = tomllib.loads(text_at(tree, f"{crate}/Cargo.toml").decode(errors="replace"))
+    package = manifest.get("package", {}).get("name")
+    if not package:
+        return {}
+    library = manifest.get("lib", {})
+    kind = f"::proc-macro/{library.get('name', package).replace('-', '_')}" if library.get("proc-macro") else ""
+    found = {f"{crate}/{library.get('path', 'src/lib.rs')}": package + kind}
+    for key, folder, kind in (("bin", "src/bin", "bin/"), ("test", "tests", ""), ("bench", "benches", "bench/"),
+                              ("example", "examples", "example/")):
+        for target in manifest.get(key, []):
+            paths = [f"{folder}/{target['name']}.rs", f"{folder}/{target['name']}/main.rs"]
+            paths = [target["path"]] if "path" in target else paths + ["src/main.rs"] * (key == "bin")
+            for path in [path for path in paths if exists(tree, f"{crate}/{path}")][:1]:
+                found[f"{crate}/{path}"] = f"{package}::{kind}{target['name']}"
+        for path in rust_files(tree, crate):
+            if name := re.fullmatch(rf"{re.escape(crate)}/{folder}/(?:(\w[\w-]*)\.rs|([\w-]+)/main\.rs)", path):
+                found.setdefault(path, f"{package}::{kind}{name[1] or name[2]}")
+    found.setdefault(f"{crate}/src/main.rs", f"{package}::bin/{package}")
+    return found
+
+
+def places(tree, path, seen=frozenset()):
+    """[(program, path of modules)] of a Rust file. Nothing where the modules around it can't be worked out."""
+    crate = crate_of(tree, path)
+    if not crate or path in seen:
+        return []
+    program = programs(tree, crate).get(path)
+    found = [(program, ())] if program else []
+    for parent, _, modules in declarations(tree, crate).get(path, []):
+        found += [(program, (*outer, *modules)) for program, outer in places(tree, parent, seen | {path})]
     return found
 
 
@@ -141,15 +191,13 @@ def is_test_file(tree, path, seen=frozenset()):
     for folder in TEST_FOLDER.finditer(path):
         if exists(tree, f"{path[:folder.start()]}/Cargo.toml".lstrip("/")):
             return True
-    crate = os.path.dirname(path)
-    while crate and not exists(tree, f"{crate}/Cargo.toml"):
-        crate = os.path.dirname(crate)
+    crate = crate_of(tree, path)
     if not crate or path in seen:
         return False
     if re.search(r"^#!\[cfg\(test\)\]", rust_files(tree, crate).get(path, ""), re.MULTILINE):
         return True
     parents = declarations(tree, crate).get(path, [])
-    return bool(parents) and all(only or is_test_file(tree, parent, seen | {path}) for parent, only in parents)
+    return bool(parents) and all(only or is_test_file(tree, parent, seen | {path}) for parent, only, _ in parents)
 
 
 def is_test(tree, path):
@@ -228,49 +276,100 @@ def changed(tree):
     return [name for name in names.decode().split("\0") if name]
 
 
+def is_documentation(tree, path):
+    return (path.startswith("docs/") or path.endswith(".md")) and not is_test(tree, path)
+
+
+def short_hash(content):
+    return hashlib.sha1(json.dumps(content, sort_keys=True).encode()).hexdigest()[:12]
+
+
+def hash_of_each(tree, paths, part):
+    """One hash of these files, with "part" of each Rust file and all of the others. Nothing without files."""
+    content = {path: part(path, text_at(tree, path)).decode(errors="surrogateescape") if path.endswith(".rs")
+               else entry(tree, path) for path in paths}
+    return short_hash(content) if content else ""
+
+
 def production_changes(tree):
     """The files whose code outside tests differs from main."""
     since = os.environ["AGENT_TASK_SINCE"]
     found = []
     for path in changed(tree):
-        if path.startswith("docs/") or path.endswith(".md") or is_test(tree, path):
+        if is_test(tree, path) or is_documentation(tree, path):
             continue
         if not path.endswith(".rs") or without_tests(text_at(since, path)) != without_tests(text_at(tree, path)):
             found.append(path)
     return found
 
 
-def package(folder):
-    try:
-        manifest = Path("crates", folder, "Cargo.toml").read_text()
-    except OSError:
-        return folder
-    name = re.search(r'^name = "([^"]+)"', manifest, re.MULTILINE)
-    return name.group(1) if name else folder
+def helpers(source, whole):
+    """The test code of a Rust file, or all of it, without the tests themselves."""
+    items = test_items(source)
+    tests = [(start, end) for start, end, name in items if name]
+    kept, done = [], 0
+    for first, last in [(0, len(source))] if whole else [(start, end) for start, end, _ in items]:
+        # What stands in another item has been taken with that.
+        if first < done:
+            continue
+        done = first
+        for start, end in tests:
+            if done <= start and end <= last:
+                kept.append(normal(source, done, start))
+                done = end
+        kept.append(normal(source, done, last))
+        done = last
+    return b" ".join(part for part in kept if part)
+
+
+def what_ran(tree):
+    """What a run of a test says something about, apart from the test itself: the state of main, and hashes of
+    what the change does to the code outside tests and to what the tests use."""
+    since = os.environ["AGENT_TASK_SINCE"]
+    used = []
+    for path in changed(tree):
+        if path.endswith(".rs"):
+            whole = is_test(tree, path)
+            if helpers(text_at(since, path), whole) != helpers(text_at(tree, path), whole):
+                used.append(path)
+        elif is_test(tree, path):
+            used.append(path)
+    return {"main": git("rev-parse", f"{since}^{{tree}}").decode().strip(),
+            "app": hash_of_each(tree, production_changes(tree), lambda _, source: without_tests(source)),
+            "helpers": hash_of_each(tree, used, lambda path, source: helpers(source, is_test(tree, path)))}
+
+
+def tests_in(tree, path):
+    """[(program and path as cargo-nextest names the test, its text)] of the tests in a Rust file."""
+    source, found = text_at(tree, path), []
+    around = [(start, end, MODULE.match(text)) for start, end, text in parsed(source)["item"]]
+    for start, end, name in test_items(source):
+        if not name:
+            continue
+        inside = [module.group(1) for first, last, module in around if module and first < start and end <= last]
+        # A test whose place isn't known has a name that no run has.
+        for program, outer in places(tree, path) or [(UNKNOWN, (path,))]:
+            found.append((f"{program} {'::'.join([*outer, *inside, name])}", normal(source, start, end)))
+    return found
+
+
+def rust_changes(tree):
+    return [path for path in changed(tree) if path.startswith("crates/") and path.endswith(".rs")]
 
 
 def new_cases(tree):
-    """{(package, function): hash} of the tests that are new or other than on main."""
+    """{test: hash} of the tests that are new or other than on main."""
     since = os.environ["AGENT_TASK_SINCE"]
-    paths = [path for path in changed(tree) if path.startswith("crates/") and path.endswith(".rs")]
-
-    def cases(revision, path):
-        source = text_at(revision, path)
-        return [(name, normal(source, start, end)) for start, end, name in test_items(source) if name]
+    paths = rust_changes(tree)
 
     # A test that only moved to another file is not new.
-    old = {case for path in paths for case in cases(since, path)}
+    old = {(test.split("::")[-1].split(" ")[-1], case) for path in paths for test, case in tests_in(since, path)}
     found = {}
     for path in paths:
-        for name, case in cases(tree, path):
-            if (name, case) not in old:
-                found.setdefault((package(path.split("/")[1]), name), []).append(case)
-    return {key: hashlib.sha1(b"\n".join(sorted(texts))).hexdigest()[:12] for key, texts in found.items()}
-
-
-def case_of(cases, test):
-    binary, _, path = test.partition(" ")
-    return cases.get((binary.split("::")[0], path.split("::")[-1]))
+        for test, case in tests_in(tree, path):
+            if (test.split("::")[-1].split(" ")[-1], case) not in old:
+                found.setdefault(test, []).append(case)
+    return {test: hashlib.sha1(b"\n".join(sorted(texts))).hexdigest()[:12] for test, texts in found.items()}
 
 
 def said(lines, at):
@@ -334,7 +433,7 @@ def main_with_tests(tree, left_out=frozenset()):
         environment = dict(os.environ, GIT_INDEX_FILE=f"{folder}/index")
         git("read-tree", since, env=environment)
         for path in changed(tree):
-            if path.startswith("docs/") or path.endswith(".md"):
+            if is_documentation(tree, path):
                 continue
             new = entry(tree, path)
             if path in left_out:
@@ -372,15 +471,16 @@ def put(tree, paths):
 
 
 def run_tests(tests, log, deadline):
-    """Runs the tests, {(package, function)}, on the code in the folder. None, or why there is no result."""
+    """Runs these tests on the code in the folder. None, or why there is no result."""
     environment = dict(os.environ, RUST_BACKTRACE="0")
     # Otherwise script/local-ci-tests takes this for a run of a session.
     del environment["AGENT_TASK_WORK"]
     command = ["script/local-ci-tests", "nextest", "--profile", "ci", "--tests", "--color", "never"]
-    command += [argument for package in sorted({package for package, _ in tests}) for argument in ("-p", package)]
-    names = "|".join(sorted({name for _, name in tests}))
+    packages = sorted({test.split(" ")[0].split("::")[0] for test in tests})
+    command += [argument for package in packages for argument in ("-p", package)]
+    chosen = " | ".join("(binary_id(={}) & test(={}))".format(*test.split(" ")) for test in sorted(tests))
     run = ["--no-fail-fast", "--no-tests=pass", "--status-level", "pass", "--final-status-level", "fail",
-           "--failure-output", "immediate", "-E", f"test(/(^|::)({names})$/)"]
+           "--failure-output", "immediate", "-E", chosen]
     with open(log, "w") as output:
         for options in (["--no-run"], run):
             left = int(deadline - time.monotonic())
@@ -404,9 +504,7 @@ def build_error(log):
 
 def files_of(tree, cases):
     """The files in which these tests stand."""
-    return {path for path in changed(tree) if path.startswith("crates/") and path.endswith(".rs")
-            and any((package(path.split("/")[1]), name) in cases
-                    for _, _, name in test_items(text_at(tree, path)) if name)}
+    return {path for path in rust_changes(tree) if any(test in cases for test, _ in tests_in(tree, path))}
 
 
 def broken_files(log):
@@ -430,7 +528,7 @@ def build_and_run(tree, cases, deadline):
     while True:
         main = main_with_tests(tree, left_out)
         present = new_cases(main)
-        runnable = {key for key, case in cases.items() if present.get(key) == case}
+        runnable = {test for test, case in cases.items() if present.get(test) == case}
         log = Path(os.environ["AGENT_TASK_WORK"], "runs", f"main-{main[:12]}.log")
         if not runnable:
             return main, runnable, left_out, None, log
@@ -453,15 +551,16 @@ def build_and_run(tree, cases, deadline):
         left_out.update(dict.fromkeys(more, build_error(log)))
 
 
-def run_on_main(tree, key, cases, deadline):
+def run_on_main(tree, cases, deadline):
     """Runs the tests on the code of main with the test code of the tree, and records what they show."""
     main, runnable, left_out, failed, log = build_and_run(tree, cases, deadline)
-    notes = {case: "" for case in cases.values()}
+    now = what_ran(tree)
+    notes = dict.fromkeys(cases, "")
     unbuilt = ("The tests don't compile with the code of main and the test code of the change, so they use "
                "something that the change adds: ")
     for test in cases.keys() - runnable:
         errors = [left_out[path] for path in sorted(files_of(tree, {test}) & left_out.keys())]
-        notes[cases[test]] = unbuilt + errors[0] if errors else (
+        notes[test] = unbuilt + errors[0] if errors else (
             "It can't be run on the code of main: the change adds it together with code outside tests, in one file "
             "or item. A test in a file of tests can.")
     why = ""
@@ -470,29 +569,42 @@ def run_on_main(tree, key, cases, deadline):
     elif failed:
         why = "The tests weren't built and run on the code of main in time."
     elif runnable:
-        record(log, main)
+        # What doesn't build there stays as on main. The note says so, and the run still belongs to this test code.
+        record(log, main, now["helpers"])
         if left_out:
             why = f"As on main, because they don't build with its code: {', '.join(sorted(left_out))}."
     for test in runnable:
-        passed = [entry for entry in records() if entry.get("case") == cases[test] and not entry.get("changed")
-                  and entry.get("result") == "PASS"]
-        if passed and not failed:
+        if not failed and any(entry["result"] == "PASS" for entry in runs_of(test, cases[test], now, app="")):
             why_not = "It passed with the code of main and the test code of the change, so it doesn't show the bug."
-            notes[cases[test]] = f"{why} {why_not}".strip()
+            notes[test] = f"{why} {why_not}".strip()
         else:
-            notes[cases[test]] = why
+            notes[test] = why
     with records_path().open("a") as output:
-        for case, note in notes.items():
-            output.write(json.dumps({"case": case, "note": note, "main_tree": key}) + "\n")
+        for test, note in notes.items():
+            output.write(json.dumps({**now, "test": test, "case": cases[test], "note": note}) + "\n")
+
+
+def runs_of(test, case, now, app):
+    """The recorded runs of a test as it is now, with the same test code around it and this code outside tests."""
+    known = {"test": test, "case": case, "main": now["main"], "helpers": now["helpers"], "app": app}
+    return [entry for entry in records() if "result" in entry and known.items() <= entry.items()]
+
+
+def without_green(cases, now):
+    """The tests that failed on main as they should, and haven't run with the change as it is now."""
+    return {test for test, case in cases.items()
+            if any(entry["result"] == "FAIL" for entry in runs_of(test, case, now, app=""))
+            and not runs_of(test, case, now, now["app"])}
 
 
 def prove():
     # A killed run still puts the code back.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     tree = current_tree()
-    cases = new_cases(tree)
-    if not cases or any(proven for _, proven, _ in proofs()):
+    cases = {test: case for test, case in new_cases(tree).items() if not test.startswith(UNKNOWN)}
+    if not cases or any(proof for _, proof, _ in proofs()):
         return
+    now = what_ran(tree)
     # The job has little time to spare beyond its stages. The file stays on this machine.
     spent_file = Path(os.environ["AGENT_TASK_WORK"], "proof-seconds")
     spent = int(spent_file.read_text()) if spent_file.exists() else 0
@@ -503,26 +615,25 @@ def prove():
     started = time.monotonic()
     deadline = started + left
     Path(os.environ["AGENT_TASK_WORK"], "runs").mkdir(parents=True, exist_ok=True)
-    main = main_with_tests(tree)
-    ran = all(entry.get("main_tree") != main for entry in records())
-    if ran:
-        print(f"No run shows that a test fails without the fix. Running the new tests on the code of main: "
-              f"{', '.join(sorted(name for _, name in cases))}", file=sys.stderr)
-        run_on_main(tree, main, cases, deadline)
-    # What failed there has to pass with the change.
-    red, latest = set(), {}
-    for entry in records():
-        if "test" in entry and case_of(cases, entry["test"]) == entry["case"]:
-            if entry["changed"]:
-                latest[entry["case"]] = entry["result"]
-            elif entry["result"] == "FAIL":
-                red.add(entry["case"])
-    again = {key for key, case in cases.items() if case in red and latest.get(case) != "PASS"}
-    if again:
-        ran = True
+
+    def run_with_the_change():
+        tests = without_green(cases, now) if now["app"] else set()
         log = Path(os.environ["AGENT_TASK_WORK"], "runs", f"change-{tree[:12]}.log")
-        if not run_tests(again, log, deadline):
+        if tests and not run_tests(tests, log, deadline):
             record(log, tree)
+        return bool(tests)
+
+    # A fix of the fix leaves what failed on main as it was, so only the run with the change is missing.
+    ran = run_with_the_change()
+    asked = {(entry["test"], entry["case"]) for entry in records() if "note" in entry
+             and all(entry.get(key) == now[key] for key in ("main", "helpers"))}
+    if not any(proof for _, proof, _ in proofs()) and not cases.items() <= asked:
+        ran = True
+        print(f"No run shows that a test fails without the fix. Running the new tests on the code of main: "
+              f"{', '.join(sorted(cases))}", file=sys.stderr)
+        run_on_main(tree, cases, deadline)
+        # What failed there has to pass with the change.
+        run_with_the_change()
     if ran:
         spent_file.write_text(str(spent + round(time.monotonic() - started)))
         print(f"The proof took {time.monotonic() - started:.0f} s.", file=sys.stderr)
@@ -539,7 +650,7 @@ def records():
         return []
 
 
-def record(log, tree):
+def record(log, tree, helpers_of_the_change=None):
     cases = new_cases(tree)
     if not cases:
         return
@@ -550,60 +661,79 @@ def record(log, tree):
         if not found:
             continue
         result, test = found.group(1), f"{found.group(2)} {found.group(3)}"
-        if case_of(cases, test):
-            entry = {"test": test, "case": case_of(cases, test), "result": result}
+        if test in cases:
+            entry = {"test": test, "case": cases[test], "result": result}
             if result != "PASS":
                 # The summary at the end names the test once more, without what it said.
                 entry["said"] = said(lines, at) or results.get(test, {}).get("said", "")
             results[test] = entry
     if not results:
         return
+    ran = what_ran(tree)
+    if helpers_of_the_change is not None:
+        ran["helpers"] = helpers_of_the_change
     other = production_changes(tree)
     with records_path().open("a") as records:
         for entry in results.values():
-            records.write(json.dumps({**entry, "changed": other[:3]}) + "\n")
+            records.write(json.dumps({**entry, **ran, "changed": other[:3]}) + "\n")
+
+
+def why_not(test, case, runs, now):
+    """Why the recorded runs of a test, one or more, don't prove the bug."""
+    of_this_main = [entry for entry in runs if entry["main"] == now["main"]]
+    if not of_this_main:
+        return "main has changed since its last run"
+    as_now = [entry for entry in of_this_main if entry["case"] == case]
+    same = [entry for entry in as_now if entry["helpers"] == now["helpers"]]
+    red = [entry for entry in same if entry["result"] == "FAIL" and not entry["app"]]
+    if not as_now:
+        why = "it was changed after its last run"
+    elif not same:
+        why = "other test code was changed after its last run, and it may use that"
+    elif red and any(entry["result"] == "PASS" and entry["app"] not in ("", now["app"]) for entry in same):
+        why = "it failed without the fix, but it passed only with an earlier version of the fix"
+    elif red:
+        why = "it failed without the fix, but no later run of it passed with the fix"
+    elif any(entry["result"] == "FAIL" for entry in same):
+        files = ", ".join(next(entry["changed"] for entry in same if entry["result"] == "FAIL"))
+        why = f"it failed only after code outside tests had changed: {files}"
+    elif any(entry["result"] != "PASS" for entry in same):
+        why = "it ran out of time or crashed, and never failed at an assertion"
+    else:
+        why = "it never failed"
+    if any(entry["result"] == "FAIL" and not entry["app"] and entry not in same for entry in of_this_main):
+        why += ". It failed without the fix before it was changed"
+    return why
 
 
 def proofs():
-    """[(test, whether it proves the bug, what the records say)] of each new or extended test."""
-    cases = new_cases(current_tree())
-    entries = records()
-    # What "prove" has found out, the last word about each case.
-    notes = {entry["case"]: entry["note"] for entry in entries if "note" in entry}
-    entries = [entry for entry in entries if "test" in entry]
+    """[(test, id of the proof or None, what the records say)] of each new or extended test."""
+    tree = current_tree()
+    cases, now = new_cases(tree), what_ran(tree)
+    # Records of an older version don't say which code ran, so they prove nothing.
+    entries = [entry for entry in records() if all(key in entry for key in ("test", "main", "app", "helpers"))]
+    # What "prove" has found out, the last word about each test.
+    notes = {entry["test"]: entry["note"] for entry in entries if "note" in entry and entry["case"] == cases.get(entry["test"])
+             and all(entry[key] == now[key] for key in ("main", "helpers"))}
     found = []
-    for test in sorted({entry["test"] for entry in entries if case_of(cases, entry["test"])}):
-        runs = [entry for entry in entries if entry["test"] == test]
-        same = [entry for entry in runs if entry["case"] == case_of(cases, test)]
-        red = [entry for entry in same if entry["result"] == "FAIL" and not entry["changed"]]
-        fixed = [entry for entry in same if entry["changed"]]
-        passed = bool(fixed) and fixed[-1]["result"] == "PASS"
-        if red and passed:
-            aside = f" {notes[case_of(cases, test)]}" if notes.get(case_of(cases, test)) else ""
-            found.append((test, True, "failed while the code outside tests was as on main, and passed, unchanged, "
-                          f"with the change.{aside} It failed with:\n{red[-1]['said']}"))
+    # What ran stands before what didn't.
+    ran = {entry["test"] for entry in entries if "result" in entry}
+    for test, case in sorted(cases.items(), key=lambda item: (item[0] not in ran, item[0])):
+        note = notes.get(test, "")
+        red = [entry for entry in runs_of(test, case, now, app="") if entry["result"] == "FAIL"]
+        fixed = runs_of(test, case, now, now["app"]) if now["app"] else []
+        if red and fixed and fixed[-1]["result"] == "PASS":
+            proof = short_hash([test, case, now])[:8]
+            found.append((test, proof, "failed while the code outside tests was as on main, and passed, unchanged, "
+                          f"with the change.{f' {note}' if note else ''} It failed with:\n{red[-1]['said']}"))
             continue
-        if not same:
-            why = "it was changed after its last run"
-        elif red:
-            why = "it failed without the fix, but no later run of it passed with the fix"
-        elif any(entry["result"] == "FAIL" for entry in same):
-            files = ", ".join(next(entry["changed"] for entry in same if entry["result"] == "FAIL"))
-            why = f"it failed only after code outside tests had changed: {files}"
-        elif any(entry["result"] != "PASS" for entry in same):
-            why = "it ran out of time or crashed, and never failed at an assertion"
+        if test in ran:
+            why = why_not(test, case, [entry for entry in entries if entry["test"] == test and "result" in entry], now)
+        elif test.startswith(UNKNOWN):
+            why = "the workflow can't tell in which program and module this file is, so it finds no run of it"
         else:
-            why = "it never failed"
-        if any(entry["result"] == "FAIL" and not entry["changed"] and entry not in same for entry in runs):
-            why += ". It failed without the fix before it was changed"
-        if notes.get(case_of(cases, test)):
-            why += f". {notes[case_of(cases, test)]}"
-        found.append((test, False, why))
-    ran = {test.split("::")[-1].split(" ")[-1] for test, _, _ in found}
-    for (crate, name), case in sorted(cases.items()):
-        if name not in ran:
             why = "no run of it is recorded: it didn't compile, was filtered out, or never ran"
-            found.append((f"{crate} {name}", False, f"{why}. {notes[case]}" if notes.get(case) else why))
+        found.append((test, None, f"{why}. {note}" if note else why))
     return found
 
 
@@ -614,13 +744,14 @@ def main():
     elif command == "record":
         record(sys.argv[2], sys.argv[3])
     elif command == "shown":
-        for test, proven, _ in proofs():
-            if proven:
-                print(test)
+        for test, proof, _ in proofs():
+            if proof:
+                print(proof, test)
     elif command == "facts":
         # The list is cut, so what proves the bug comes first. Sorted by name, the reviewers of #849 never saw it.
-        found = sorted(proofs(), key=lambda proof: not proof[1])
-        lines = [f"- {test}: {'qualifies' if proven else 'does not qualify'}: {what}" for test, proven, what in found[:8]]
+        found = sorted(proofs(), key=lambda proof: proof[1] is None)
+        lines = [f"- {test} (proof {proof}): qualifies: {what}" if proof else f"- {test}: does not qualify: {what}"
+                 for test, proof, what in found[:8]]
         if found[8:]:
             lines.append(f"- {len(found) - 8} more tests are left out here")
         print("\n".join(lines) or "No test is new or extended.")
