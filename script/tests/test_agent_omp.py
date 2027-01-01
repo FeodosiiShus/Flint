@@ -15,6 +15,7 @@ SCRIPT = SCRIPT_DIRECTORY / "agent-omp"
 FAKE_OMP = r'''#!/usr/bin/env python3
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -35,6 +36,7 @@ note(
     token=os.environ.get("AGENT_OMP_TOKEN"),
     hidden=os.listdir(os.environ["AGENT_OMP_HIDE"]),
     outside=os.path.exists("/proc/" + os.environ["FAKE_OUTSIDE"]),
+    shell=subprocess.run("echo written > /dev/null && echo works", shell=True, capture_output=True, text=True).stdout.strip(),
 )
 print(json.dumps({"type": "ready", "protocolVersion": 1}), flush=True)
 answers = json.loads(os.environ["FAKE_EVENTS"])
@@ -218,6 +220,8 @@ class AgentOmpTest(unittest.TestCase):
         self.assertEqual(process.wait(timeout=20), 0, process.stderr.read())
         called = (self.root / "bwrap").read_text()
         self.assertIn("--unshare-pid", called)
+        # Not --bind: that one takes the devices away, and no command of the session runs without /dev/null.
+        self.assertIn("--dev-bind / /", called)
         self.assertIn("--proc /proc", called)
         self.assertIn(f"--tmpfs {self.hide}", called)
 
@@ -232,6 +236,7 @@ class AgentOmpTest(unittest.TestCase):
         started = self.record()[0]
         self.assertEqual(started["hidden"], [])
         self.assertFalse(started["outside"], "the environment of a process outside is in /proc")
+        self.assertEqual(started["shell"], "works", "every command of a session opens /dev/null")
         self.assertEqual((self.hide / "nginx.conf").read_text(), "the key", "it is only hidden")
 
 
