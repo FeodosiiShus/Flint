@@ -1,3 +1,5 @@
+mod migrate;
+
 use std::{path::PathBuf, sync::Arc};
 
 use super::diff_note_blocks::{note_input_block, saved_note_block};
@@ -24,6 +26,18 @@ pub(super) struct DiffNote {
     /// when that exact row still holds that exact line.
     pub(super) buffer_row: u32,
     pub(super) line_text: String,
+    /// Host and buffer a failed migration was last tried for, so a note
+    /// whose line is not in the current column is not searched for again on
+    /// every sync. Cleared when the note is written again or moves hosts.
+    pub(super) failed_migration: Option<(gpui::EntityId, language::BufferId)>,
+    /// Whether the note was written on a line of the old version (the left
+    /// column of Split, or a removed line of Unified). Such a note is shown
+    /// in the column it belongs to and can move between the columns when
+    /// the view switches, by its buffer row and line text.
+    pub(super) old_version: bool,
+    /// The buffer the note was written for, so it can find its line again
+    /// after a switch between Unified and Split.
+    pub(super) note_buffer_id: Option<language::BufferId>,
     /// The column the note was written in: in Split the old version has its
     /// own multibuffer, so blocks and anchors only live in that editor.
     pub(super) host: Entity<Editor>,
@@ -291,6 +305,8 @@ impl DiffNotes {
         anchor: Anchor,
         buffer_row: u32,
         line_text: String,
+        old_version: bool,
+        note_buffer_id: Option<language::BufferId>,
         editor_entity: &Entity<Editor>,
         view: WeakEntity<ChangesView>,
         root: PathBuf,
@@ -355,6 +371,9 @@ impl DiffNotes {
             anchor,
             buffer_row,
             line_text,
+            failed_migration: None,
+            old_version,
+            note_buffer_id,
             host: editor_entity.clone(),
             block_id: Some(block_id),
             editor: Some(input.clone()),
@@ -758,6 +777,8 @@ impl ChangesView {
             .map(|entry| entry.path.clone())
             .collect::<HashSet<PathBuf>>();
         let hosts = self.note_hosts(cx);
+        self.migrate_note_hosts(&hosts, cx);
+        let hosts = self.note_hosts(cx);
         let snapshot_for = |host: &Entity<Editor>, cx: &App| {
             hosts
                 .iter()
@@ -776,6 +797,10 @@ impl ChangesView {
         let root = self.directory.clone();
         self.diff_notes
             .sync_blocks(&snapshot_for, &buffer_for, &present, &view, &root, cx);
+    }
+
+    fn migrate_note_hosts(&mut self, hosts: &[Entity<Editor>], cx: &mut App) {
+        migrate::migrate_notes(self, hosts, cx);
     }
 
     /// Gives the note at `index` the focus handle its outdated Delete
@@ -859,6 +884,8 @@ impl ChangesView {
         anchor: Anchor,
         buffer_row: u32,
         line_text: String,
+        old_version: bool,
+        note_buffer_id: Option<language::BufferId>,
         editor_entity: &Entity<Editor>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -871,6 +898,8 @@ impl ChangesView {
             anchor,
             buffer_row,
             line_text,
+            old_version,
+            note_buffer_id,
             editor_entity,
             view,
             root,

@@ -21,13 +21,13 @@ use util::{RangeExt, debug_panic};
 use super::{EditorElement, EditorLayout, LineNumberLayout, PositionMap, SplitSide};
 use crate::{
     CURSORS_VISIBLE_FOR, ColumnarMode, DisplayDiffHunk, DisplayPoint, DisplayRow, Editor,
-    EditorSettings, EditorSnapshot, GutterHoverButton, HoveredCursor, JumpData, SelectPhase,
-    Selection, SelectionDragState, display_map::ToDisplayPoint,
-    editor_settings::DoubleClickInMultibuffer, hover_popover::hover_at, mouse_context_menu,
-    scroll::ScrollPixelOffset,
+    EditorSettings, EditorSnapshot, HoveredCursor, JumpData, SelectPhase, Selection,
+    SelectionDragState, display_map::ToDisplayPoint, editor_settings::DoubleClickInMultibuffer,
+    hover_popover::hover_at, mouse_context_menu, scroll::ScrollPixelOffset,
 };
 
 mod gutter_hover;
+mod gutter_hover_button_update;
 
 impl EditorElement {
     pub(crate) fn mouse_moved(
@@ -110,58 +110,15 @@ impl EditorElement {
             }
         }
 
-        let gutter_hover_button = if gutter_hovered && split_side != Some(SplitSide::Left) {
-            // Breakpoints and bookmarks are keyed by absolute file path, so the
-            // gutter button would be a no-op for buffers without a worktree file
-            // (e.g. untitled buffers). Hide it there.
-            if gutter_hover::is_gutter_hover_target(
-                position_map,
-                valid_point,
-                point_for_position.exact_unclipped.row(),
-            ) {
-                let is_visible = editor
-                    .gutter_hover_button
-                    .0
-                    .is_some_and(|indicator| indicator.is_active);
-
-                if !is_visible {
-                    editor.gutter_hover_button.1.get_or_insert_with(|| {
-                        cx.spawn(async move |this, cx| {
-                            cx.background_executor()
-                                .timer(Duration::from_millis(200))
-                                .await;
-
-                            this.update(cx, |this, cx| {
-                                if let Some(indicator) = this.gutter_hover_button.0.as_mut() {
-                                    indicator.is_active = true;
-                                    cx.notify();
-                                }
-                            })
-                            .ok();
-                        })
-                    });
-                }
-
-                Some(GutterHoverButton {
-                    display_row: valid_point.row(),
-                    is_active: is_visible,
-                })
-            } else {
-                editor.gutter_hover_button.1 = None;
-                None
-            }
-        } else if editor.has_mouse_context_menu() {
-            editor.gutter_hover_button.1 = None;
-            editor.gutter_hover_button.0
-        } else {
-            editor.gutter_hover_button.1 = None;
-            None
-        };
-
-        if &gutter_hover_button != &editor.gutter_hover_button.0 {
-            editor.gutter_hover_button.0 = gutter_hover_button;
-            cx.notify();
-        }
+        Self::update_gutter_hover_button(
+            editor,
+            gutter_hovered,
+            valid_point,
+            point_for_position.exact_unclipped.row(),
+            position_map,
+            split_side,
+            cx,
+        );
 
         // Don't trigger hover popover if mouse is hovering over context menu
         if text_hovered {
@@ -284,6 +241,20 @@ impl EditorElement {
                 if phase == DispatchPhase::Bubble {
                     match event.button {
                         MouseButton::Left => editor.update(cx, |editor, cx| {
+                            // A host's custom gutter button handles clicks on
+                            // itself; starting a selection here would swallow
+                            // them. The ordinary editor keeps its handling.
+                            let on_custom_button = editor.custom_gutter_hover_button.is_some()
+                                && editor
+                                    .gutter_hover_button
+                                    .0
+                                    .is_some_and(|button| button.is_active)
+                                && position_map
+                                    .gutter_hover_button_bounds
+                                    .is_some_and(|bounds| bounds.contains(&event.position));
+                            if on_custom_button {
+                                return;
+                            }
                             let pending_mouse_down = editor
                                 .pending_mouse_down
                                 .get_or_insert_with(Default::default)
@@ -318,8 +289,9 @@ impl EditorElement {
 
             move |event: &MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble {
+                    let editor_entity = editor.clone();
                     editor.update(cx, |editor, cx| {
-                        Self::mouse_up(editor, event, &position_map, window, cx)
+                        Self::mouse_up(editor, &editor_entity, event, &position_map, window, cx)
                     });
                 }
             }
@@ -752,11 +724,42 @@ impl EditorElement {
 
     fn mouse_up(
         editor: &mut Editor,
+        editor_entity: &gpui::Entity<Editor>,
         event: &MouseUpEvent,
         position_map: &PositionMap,
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) {
+        // The prepainted custom gutter button never gets click listeners;
+        // run its action here, only for a press and release on the button.
+        if event.button == MouseButton::Left
+            && editor.custom_gutter_hover_button.is_some()
+            && position_map
+                .gutter_hover_button_bounds
+                .is_some_and(|bounds| bounds.contains(&event.position))
+            && editor
+                .pending_mouse_down
+                .as_ref()
+                .is_none_or(|pending| pending.borrow().is_none())
+            && let Some(button) = &editor.gutter_hover_button.0
+            && button.is_active
+        {
+            let row = button.display_row;
+            // This editor is being updated by the mouse-up listener; the
+            // click's own work (reading other editors, opening a field)
+            // cannot run inside that update.
+            let editor_entity = editor_entity.clone();
+            window.defer(cx, move |window, cx| {
+                super::gutter_hover_button::gutter_hover_deferred_click(
+                    editor_entity,
+                    row,
+                    window,
+                    cx,
+                );
+            });
+            cx.stop_propagation();
+            return;
+        }
         let text_hitbox = &position_map.text_hitbox;
         let end_selection = editor.has_pending_selection();
         let pending_nonempty_selections = editor.has_pending_nonempty_selection();

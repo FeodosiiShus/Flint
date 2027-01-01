@@ -25,7 +25,7 @@ pub(super) fn custom_context_menu(
     point: editor::DisplayPoint,
     view: WeakEntity<ChangesView>,
     inspector: WeakEntity<Inspector>,
-    is_new_version: bool,
+    _is_new_version: bool,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Option<Entity<ContextMenu>> {
@@ -47,6 +47,11 @@ pub(super) fn custom_context_menu(
     let anchor: Anchor = snapshot
         .buffer_snapshot()
         .anchor_at(anchor_point, Bias::Right);
+    let old_version = anchor.diff_base_anchor().is_some()
+        || view
+            .read_with(cx, |view, app| view.is_old_version(buffer.remote_id(), app))
+            .unwrap_or(false);
+    let note_buffer_id = Some(buffer.remote_id());
     let editor_entity = cx.entity();
     let focus = editor.focus_handle(cx);
     Some(ContextMenu::build(window, cx, move |menu, _, cx| {
@@ -56,20 +61,18 @@ pub(super) fn custom_context_menu(
             Box::new(editor::actions::Copy),
         );
         let menu = add_to_message_item(menu, comment.clone(), inspector.clone());
-        let menu = if is_new_version {
-            add_note_item(
-                menu,
-                comment,
-                path.clone(),
-                anchor,
-                buffer_row,
-                note_line.clone(),
-                editor_entity,
-                view.clone(),
-            )
-        } else {
-            menu
-        };
+        let menu = add_note_item(
+            menu,
+            comment,
+            path.clone(),
+            anchor,
+            buffer_row,
+            note_line.clone(),
+            old_version,
+            note_buffer_id,
+            editor_entity,
+            view.clone(),
+        );
         extend_inspector_path_menu(menu.separator(), &path, &inspector, true, Some(line), cx)
     }))
 }
@@ -89,8 +92,8 @@ pub(super) fn add_note_at_cursor(
     // map is a separate entity, so snapshot that instead of the editor.
     let display_map = editor_entity.read_with(cx, |editor, _app| editor.display_map.clone());
     let snapshot = display_map.update(cx, move |map, cx| map.snapshot(cx));
-    let (comment, path, anchor, buffer_row, note_line) =
-        editor_entity.read_with(cx, |editor, cx| {
+    let (comment, path, anchor, buffer_row, note_line, old_version, note_buffer_id) = editor_entity
+        .read_with(cx, |editor, cx| {
             let range = editor.selections.newest::<Point>(&snapshot).range();
             let has_selection = editor.has_non_empty_selection(&snapshot);
             let (point, anchor_point) = if has_selection {
@@ -108,10 +111,24 @@ pub(super) fn add_note_at_cursor(
             let (buffer_row, note_line) = found.as_ref().map_or((0, String::new()), |_| {
                 anchor_line(&snapshot, anchor_point, has_selection)
             });
-            let anchor = snapshot
+            let anchor: Anchor = snapshot
                 .buffer_snapshot()
                 .anchor_at(anchor_point, Bias::Right);
-            (comment, path, anchor, buffer_row, note_line)
+            let old_version = anchor.diff_base_anchor().is_some()
+                || found.as_ref().is_some_and(|(buffer, _)| {
+                    view.read_with(cx, |view, app| view.is_old_version(buffer.remote_id(), app))
+                        .unwrap_or(false)
+                });
+            let note_buffer_id = found.as_ref().map(|(buffer, _)| buffer.remote_id());
+            (
+                comment,
+                path,
+                anchor,
+                buffer_row,
+                note_line,
+                old_version,
+                note_buffer_id,
+            )
         });
     let (Some(comment), Some(path)) = (comment, path) else {
         return;
@@ -123,6 +140,8 @@ pub(super) fn add_note_at_cursor(
             anchor,
             buffer_row,
             note_line,
+            old_version,
+            note_buffer_id,
             &editor_entity,
             window,
             cx,
@@ -367,6 +386,8 @@ fn add_note_item(
     anchor: Anchor,
     buffer_row: u32,
     note_line: String,
+    old_version: bool,
+    note_buffer_id: Option<language::BufferId>,
     editor: Entity<Editor>,
     view: WeakEntity<ChangesView>,
 ) -> ContextMenu {
@@ -380,7 +401,16 @@ fn add_note_item(
             let note_line = note_line.clone();
             view.update(cx, |view, cx| {
                 view.begin_diff_note(
-                    formatted, path, anchor, buffer_row, note_line, &editor, window, cx,
+                    formatted,
+                    path,
+                    anchor,
+                    buffer_row,
+                    note_line,
+                    old_version,
+                    note_buffer_id,
+                    &editor,
+                    window,
+                    cx,
                 );
             })
             .log_err();
