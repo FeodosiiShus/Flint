@@ -118,5 +118,23 @@ warning: this error is thrown away by a match arm that ignores it: use the error
 LL |         Err(error) if ready => {}
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^
 
-warning: 19 warnings emitted
+warning: this error is thrown away by `.ok()`: propagate it with `?` or log it with `.log_err()`
+  --> $DIR/lost_error.rs:159:17
+   |
+LL |     let value = io_result().ok()?;
+   |                 ^^^^^^^^^^^^^^^^
+
+warning: this error is thrown away by `.ok()`: propagate it with `?` or log it with `.log_err()`
+  --> $DIR/lost_error.rs:166:21
+   |
+LL |         let value = r.as_ref().ok()?;
+   |                     ^^^^^^^^^^^^^^^
+
+warning: this error is thrown away by `.ok()`: propagate it with `?` or log it with `.log_err()`
+  --> $DIR/lost_error.rs:172:17
+   |
+LL |     let value = anyhow_result().ok()?;
+   |                 ^^^^^^^^^^^^^^^^^^^^
+
+warning: 22 warnings emitted
 

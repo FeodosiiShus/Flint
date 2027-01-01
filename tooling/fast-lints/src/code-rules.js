@@ -105,6 +105,13 @@ export const CODE_RULES = [
     scope: "line",
     fix: "Handle the missing element instead of unwrapping the lookup, index or slice.",
   },
+  {
+    name: "lost_error",
+    tool: "dylint",
+    tests: false,
+    scope: "line",
+    fix: "Propagate the error with `?`, log it with `.log_err()`, or handle it in a match arm that uses it, instead of throwing it away.",
+  },
 ];
 
 export function ruleForCode(code) {

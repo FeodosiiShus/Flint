@@ -285,6 +285,28 @@ test("a new type over the limit in test code is an error", () => {
   });
 });
 
+test("a lost_error finding fails on a new line outside tests and is skipped in test code", () => {
+  const lost = (file, line) =>
+    finding(file, line, {
+      code: "lost_error",
+      message: "this error is thrown away by `.ok()`: propagate it with `?` or log it with `.log_err()`",
+    });
+  inRepo({ "crates/a/src/a.rs": OLD }, (repo, newViolations) => {
+    expect(newViolations([lost("crates/a/src/a.rs", 2)]).status).toBe(0);
+    repo.write("crates/a/src/a.rs", OLD + "fn fresh(r: Result<u8, std::io::Error>) {\n    r.ok();\n}\n");
+    const fresh = newViolations([lost("crates/a/src/a.rs", 5)]);
+    expect(fresh.status).toBe(1);
+    expect(fresh.stderr).toContain("error: crates/a/src/a.rs:5: lost_error:");
+    expect(fresh.stderr).toContain("Propagate the error with");
+    const source =
+      "#[cfg(test)]\nmod tests {\n    fn t(r: Result<u8, std::io::Error>) {\n        r.ok();\n    }\n}\n";
+    repo.write("crates/a/src/a.rs", source);
+    expect(newViolations([lost("crates/a/src/a.rs", 4)]).status).toBe(0);
+    repo.write("crates/a/tests/it.rs", "fn t(r: Result<u8, std::io::Error>) {\n    r.ok();\n}\n");
+    expect(newViolations([lost("crates/a/tests/it.rs", 2)]).status).toBe(0);
+  });
+});
+
 function methodName(index) {
   return `m${String(index + 1).padStart(2, "0")}`;
 }

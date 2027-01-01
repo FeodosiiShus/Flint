@@ -20,11 +20,25 @@ macro_rules! first_or_panic {
 
 pub trait AppContext {
     fn as_app_mut(&mut self) -> &mut App;
+
+    fn update_window<R>(&mut self, _window: AnyWindowHandle, _f: impl FnOnce(AnyView, &mut Window, &mut App) -> R) -> Result<R, anyhow::Error> {
+        unimplemented!()
+    }
+
+    fn read_window<R>(&self, _window: &WindowHandle<Thing>, _f: impl FnOnce(Entity<Thing>, &App) -> R) -> Result<R, anyhow::Error> {
+        unimplemented!()
+    }
 }
 
 // --- App ---
 
 pub struct App;
+
+impl App {
+    pub fn update_window<R>(&mut self, _window: AnyWindowHandle, _f: impl FnOnce(AnyView, &mut Window, &mut App) -> R) -> Result<R, anyhow::Error> {
+        unimplemented!()
+    }
+}
 
 impl AppContext for App {
     fn as_app_mut(&mut self) -> &mut App {
@@ -56,7 +70,159 @@ pub struct Window;
 
 pub struct AsyncApp;
 
+impl AsyncApp {
+    pub fn update_window<R>(&mut self, _window: AnyWindowHandle, _f: impl FnOnce(AnyView, &mut Window, &mut App) -> R) -> Result<R, anyhow::Error> {
+        unimplemented!()
+    }
+
+    pub fn read_window<R>(&self, _window: &WindowHandle<Thing>, _f: impl FnOnce(Entity<Thing>, &App) -> R) -> Result<R, anyhow::Error> {
+        unimplemented!()
+    }
+}
+
 pub struct AsyncWindowContext;
+
+impl AsyncWindowContext {
+    pub fn update<R>(&mut self, _f: impl FnOnce(&mut Window, &mut App) -> R) -> Result<R, anyhow::Error> {
+        unimplemented!()
+    }
+
+    pub fn update_root<R>(&mut self, _f: impl FnOnce(AnyView, &mut Window, &mut App) -> R) -> Result<R, anyhow::Error> {
+        unimplemented!()
+    }
+
+    pub fn update_window<R>(&mut self, _window: AnyWindowHandle, _f: impl FnOnce(AnyView, &mut Window, &mut App) -> R) -> Result<R, anyhow::Error> {
+        unimplemented!()
+    }
+
+    pub fn read_global<R>(&mut self, _f: impl FnOnce(&Thing, &mut Window, &App) -> R) -> Result<R, anyhow::Error> {
+        unimplemented!()
+    }
+
+    pub fn update_global<R>(&mut self, _f: impl FnOnce(&mut Thing, &mut Window, &mut App) -> R) -> Result<R, anyhow::Error> {
+        unimplemented!()
+    }
+}
+
+impl VisualContext for AsyncWindowContext {
+    type Result<T> = Result<T, anyhow::Error>;
+
+    fn window_handle(&self) -> AnyWindowHandle {
+        unimplemented!()
+    }
+
+    fn update_window_entity<T: 'static, R>(
+        &mut self,
+        _entity: &Entity<T>,
+        _update: impl FnOnce(&mut T, &mut Window, &mut Context<T>) -> R,
+    ) -> Self::Result<R> {
+        unimplemented!()
+    }
+
+    fn new_window_entity<T: 'static>(
+        &mut self,
+        _build_entity: impl FnOnce(&mut Window, &mut Context<T>) -> T,
+    ) -> Self::Result<Entity<T>> {
+        unimplemented!()
+    }
+
+    fn replace_root_view<V: 'static + Render>(
+        &mut self,
+        _build_view: impl FnOnce(&mut Window, &mut Context<V>) -> V,
+    ) -> Self::Result<Entity<V>> {
+        unimplemented!()
+    }
+
+    fn focus<V>(&mut self, _entity: &Entity<V>) -> Self::Result<()>
+    where
+        V: Focusable,
+    {
+        unimplemented!()
+    }
+}
+
+pub trait Focusable {
+    fn focus_handle(&self) -> ();
+}
+
+impl AppContext for AsyncWindowContext {
+    fn as_app_mut(&mut self) -> &mut App {
+        unimplemented!()
+    }
+}
+
+pub struct BenchWindowContext2;
+
+impl AppContext for BenchWindowContext2 {
+    fn as_app_mut(&mut self) -> &mut App {
+        unimplemented!()
+    }
+}
+
+impl VisualContext for BenchWindowContext2 {
+    type Result<T> = Result<T, anyhow::Error>;
+
+    fn window_handle(&self) -> AnyWindowHandle {
+        unimplemented!()
+    }
+
+    fn update_window_entity<T: 'static, R>(
+        &mut self,
+        _entity: &Entity<T>,
+        _update: impl FnOnce(&mut T, &mut Window, &mut Context<T>) -> R,
+    ) -> Self::Result<R> {
+        unimplemented!()
+    }
+
+    fn new_window_entity<T: 'static>(
+        &mut self,
+        _build_entity: impl FnOnce(&mut Window, &mut Context<T>) -> T,
+    ) -> Self::Result<Entity<T>> {
+        unimplemented!()
+    }
+
+    fn replace_root_view<V: 'static + Render>(
+        &mut self,
+        _build_view: impl FnOnce(&mut Window, &mut Context<V>) -> V,
+    ) -> Self::Result<Entity<V>> {
+        unimplemented!()
+    }
+
+    fn focus<V>(&mut self, _entity: &Entity<V>) -> Self::Result<()>
+    where
+        V: Focusable,
+    {
+        unimplemented!()
+    }
+}
+
+pub trait VisualContext: AppContext {
+    type Result<T>;
+
+    fn window_handle(&self) -> AnyWindowHandle;
+
+    fn update_window_entity<T: 'static, R>(
+        &mut self,
+        entity: &Entity<T>,
+        update: impl FnOnce(&mut T, &mut Window, &mut Context<T>) -> R,
+    ) -> Self::Result<R>;
+
+    fn new_window_entity<T: 'static>(
+        &mut self,
+        build_entity: impl FnOnce(&mut Window, &mut Context<T>) -> T,
+    ) -> Self::Result<Entity<T>>;
+
+    fn replace_root_view<V>(
+        &mut self,
+        build_view: impl FnOnce(&mut Window, &mut Context<V>) -> V,
+    ) -> Self::Result<Entity<V>>
+    where
+        V: 'static + Render;
+
+    fn focus<V>(&mut self, entity: &Entity<V>) -> Self::Result<()>
+    where
+        V: Focusable;
+}
 
 pub struct TestApp;
 
@@ -144,6 +310,89 @@ impl<T> WeakEntity<T> {
 
 pub use anyhow;
 
+// --- AnyView and window handles ---
+
+pub struct AnyView;
+
+pub struct Thing;
+
+pub struct WindowHandle<V> {
+    _marker: PhantomData<V>,
+}
+
+impl<V> WindowHandle<V> {
+    pub fn update<R, C: AppContext>(
+        &self,
+        _cx: &mut C,
+        _f: impl FnOnce(&mut V, &mut Window, &mut Context<V>) -> R,
+    ) -> Result<R, anyhow::Error> {
+        unimplemented!()
+    }
+
+    pub fn read_with<R, C: AppContext>(
+        &self,
+        _cx: &C,
+        _f: impl FnOnce(&V, &App) -> R,
+    ) -> Result<R, anyhow::Error> {
+        unimplemented!()
+    }
+
+    pub fn read<'a>(&self, _cx: &'a App) -> Result<&'a V, anyhow::Error> {
+        unimplemented!()
+    }
+
+    pub fn entity<C: AppContext>(&self, _cx: &C) -> Result<Entity<V>, anyhow::Error> {
+        unimplemented!()
+    }
+
+    pub fn root<C: AppContext>(&self, _cx: &mut C) -> Result<Entity<V>, anyhow::Error> {
+        unimplemented!()
+    }
+}
+
+pub struct AnyWindowHandle;
+
+impl AnyWindowHandle {
+    pub fn update<R, C: AppContext>(
+        self,
+        _cx: &mut C,
+        _f: impl FnOnce(AnyView, &mut Window, &mut App) -> R,
+    ) -> Result<R, anyhow::Error> {
+        unimplemented!()
+    }
+
+    pub fn read<T, C: AppContext, R>(
+        self,
+        _cx: &C,
+        _f: impl FnOnce(Entity<T>, &App) -> R,
+    ) -> Result<R, anyhow::Error> {
+        unimplemented!()
+    }
+}
+
+// --- Priority queue ---
+
+#[derive(Debug)]
+pub struct RecvError;
+
+impl std::fmt::Display for RecvError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "recv error")
+    }
+}
+
+impl std::error::Error for RecvError {}
+
+pub struct PriorityQueueReceiver<T> {
+    _marker: PhantomData<T>,
+}
+
+impl<T> PriorityQueueReceiver<T> {
+    pub fn pop(&mut self) -> Result<T, RecvError> {
+        unimplemented!()
+    }
+}
+
 // --- Render traits ---
 
 pub trait IntoElement {}
@@ -158,3 +407,9 @@ pub trait RenderOnce: 'static {
 
 impl IntoElement for () {}
 impl IntoElement for &str {}
+
+impl Render for Thing {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        ()
+    }
+}

@@ -153,6 +153,26 @@ fn fire_match_guard_ignores_error() {
     }
 }
 
+// `.ok()?` propagates the `None`, never the error, so it loses the error
+// like any other `.ok()`.
+fn fire_ok_question() -> Option<u8> {
+    let value = io_result().ok()?;
+    Some(value)
+}
+
+fn fire_ok_question_in_closure() -> Option<u8> {
+    let values = [io_result()];
+    values.iter().filter_map(|r| {
+        let value = r.as_ref().ok()?;
+        Some(*value)
+    }).next()
+}
+
+fn fire_ok_question_anyhow() -> Option<u8> {
+    let value = anyhow_result().ok()?;
+    Some(value)
+}
+
 // ================== SHOULD NOT FIRE ====================
 
 fn ok_propagate() -> Result<u8, std::io::Error> {
@@ -261,24 +281,6 @@ fn ok_weak_update_in_ok(weak: &WeakEntity<Counter>, cx: &mut App) {
     .ok();
 }
 
-fn ok_ok_propagate() -> Option<u8> {
-    let value = io_result().ok()?;
-    Some(value)
-}
-
-fn ok_ok_propagate_then_chain() -> Option<u8> {
-    let values = [io_result()];
-    values.iter().filter_map(|r| {
-        let value = r.as_ref().ok()?;
-        Some(*value)
-    }).next()
-}
-
-fn ok_ok_try_in_closure() -> Option<u8> {
-    let value = io_result().ok()?;
-    Some(value)
-}
-
 fn ok_unwrap_or_else_uses_error() {
     let _value = io_result().unwrap_or_else(|error| {
         let _text = error.to_string();
@@ -319,6 +321,159 @@ fn ok_weak_match(weak: &WeakEntity<Counter>, cx: &mut App) {
             let _value = value;
         }
         Err(_) => {}
+    }
+}
+
+// Updating a window fails only because the window is gone, like updating a
+// `WeakEntity` whose entity is gone.
+fn ok_window_handle_update_ok(handle: &WindowHandle<Counter>, cx: &mut App) {
+    handle
+        .update(cx, |counter, _window, _cx| {
+            counter.value += 1;
+        })
+        .ok();
+}
+
+fn ok_window_handle_read_with_ok(handle: &WindowHandle<Counter>, cx: &App) {
+    handle.read_with(cx, |counter, _app| counter.value).ok();
+}
+
+fn ok_any_window_handle_update_ok(handle: AnyWindowHandle, cx: &mut App) {
+    handle
+        .update(cx, |_root, _window, _cx| {})
+        .ok();
+}
+
+fn ok_async_window_context_update_ok(cx: &mut AsyncWindowContext) {
+    cx.update(|_window, _cx| {}).ok();
+}
+
+fn ok_async_window_context_update_root_ok(cx: &mut AsyncWindowContext) {
+    cx.update_root(|_root, _window, _cx| {}).ok();
+}
+
+fn ok_async_app_update_window_ok(cx: &mut AsyncApp, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_root, _window, _cx| {}).ok();
+}
+
+fn ok_app_update_window_ok(app: &mut App, handle: AnyWindowHandle) {
+    app.update_window(handle, |_root, _window, _cx| {}).ok();
+}
+
+fn ok_async_window_context_update_window_ok(
+    cx: &mut AsyncWindowContext,
+    handle: AnyWindowHandle,
+) {
+    cx.update_window(handle, |_root, _window, _cx| {}).ok();
+}
+
+fn ok_window_handle_if_let(handle: &WindowHandle<Counter>, cx: &mut App) {
+    if let Ok(value) = handle.update(cx, |counter, _window, _cx| counter.value) {
+        let _value = value;
+    }
+}
+
+fn ok_window_handle_match(handle: &WindowHandle<Counter>, cx: &mut App) {
+    match handle.update(cx, |counter, _window, _cx| counter.value) {
+        Ok(value) => {
+            let _value = value;
+        }
+        Err(_) => {}
+    }
+}
+
+fn ok_app_update_window_if_let(app: &mut App, handle: AnyWindowHandle) {
+    if let Ok(_) = app.update_window(handle, |_root, _window, _cx| {}) {
+    }
+}
+
+fn ok_async_app_update_window_match(cx: &mut AsyncApp, handle: AnyWindowHandle) {
+    match cx.update_window(handle, |_root, _window, _cx| {}) {
+        Ok(_) => {}
+        Err(_) => {}
+    }
+}
+
+fn ok_window_handle_update_unwrap_or_ok(handle: &WindowHandle<Counter>, cx: &mut App) {
+    let _value = handle
+        .update(cx, |counter, _window, _cx| counter.value)
+        .unwrap_or(0);
+}
+
+fn ok_window_handle_read_ok(handle: &WindowHandle<Counter>, cx: &App) {
+    let _value = handle.read(cx).ok();
+}
+
+fn ok_window_handle_entity_ok(handle: &WindowHandle<Counter>, cx: &mut App) {
+    handle.entity(cx).ok();
+}
+
+fn ok_window_handle_root_ok(handle: &WindowHandle<Counter>, cx: &mut App) {
+    handle.root(cx).ok();
+}
+
+fn ok_any_window_handle_read_ok(handle: AnyWindowHandle, cx: &App) {
+    handle
+        .read::<Counter, _, _>(cx, |_root, _cx| {})
+        .ok();
+}
+
+fn ok_async_window_context_read_global_ok(cx: &mut AsyncWindowContext) {
+    cx.read_global(|_global, _window, _cx| {}).ok();
+}
+
+fn ok_async_window_context_update_global_ok(cx: &mut AsyncWindowContext) {
+    cx.update_global(|_global, _window, _cx| {}).ok();
+}
+
+fn ok_visual_context_update_window_entity_ok(
+    cx: &mut BenchWindowContext2,
+    entity: &Entity<Counter>,
+) {
+    cx.update_window_entity(entity, |_counter, _window, _cx| {}).ok();
+}
+
+fn ok_visual_context_new_window_entity_ok(cx: &mut BenchWindowContext2) {
+    cx.new_window_entity(|_window, _cx| Counter { value: 0 }).ok();
+}
+
+impl Focusable for Counter {
+    fn focus_handle(&self) {}
+}
+
+fn ok_visual_context_focus_ok(cx: &mut BenchWindowContext2, entity: &Entity<Counter>) {
+    cx.focus(entity).ok();
+}
+
+fn ok_visual_context_replace_root_view_ok(cx: &mut BenchWindowContext2) {
+    cx.replace_root_view(|_window, _cx| gpui::Thing).ok();
+}
+
+fn ok_generic_visual_context_focus<VC>(cx: &mut VC, entity: &Entity<Counter>)
+where
+    VC: VisualContext<Result<()> = std::result::Result<(), anyhow::Error>>,
+{
+    cx.focus(entity).ok();
+}
+
+fn ok_generic_app_context_update_window<C: AppContext>(cx: &mut C, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_root, _window, _cx| {}).ok();
+}
+
+fn ok_generic_app_context_read_window<C: AppContext>(
+    cx: &C,
+    handle: &WindowHandle<gpui::Thing>,
+) {
+    cx.read_window(handle, |_root, _cx| {}).ok();
+}
+
+struct QueueIter(PriorityQueueReceiver<u8>);
+
+impl Iterator for QueueIter {
+    type Item = u8;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.pop().ok()
     }
 }
 

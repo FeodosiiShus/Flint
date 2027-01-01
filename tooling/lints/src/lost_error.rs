@@ -1,7 +1,7 @@
 use clippy_utils::diagnostics::span_lint;
 use clippy_utils::path_to_local_with_projections;
 use rustc_hir::def_id::{DefId, LOCAL_CRATE};
-use rustc_hir::{Arm, Expr, ExprKind, LangItem, MatchSource, Node, Pat, PatKind, QPath};
+use rustc_hir::{Arm, Expr, ExprKind, LangItem, MatchSource, Pat, PatKind, QPath};
 use rustc_lint::{LateContext, LateLintPass};
 use rustc_middle::ty::{Ty, TyKind};
 use std::path::PathBuf;
@@ -33,7 +33,17 @@ rustc_session::declare_lint! {
     ///
     /// Updating a `WeakEntity` is not reported: there the error only says
     /// that the entity is already gone, which is the normal end of the
-    /// update, not a failure anybody can act on.
+    /// update, not a failure anybody can act on. The same holds for
+    /// reaching a window through a window handle (`WindowHandle` and
+    /// `AnyWindowHandle` updates and reads), through `AsyncWindowContext`,
+    /// through `update_window`/`read_window` on an app context, and through
+    /// the `VisualContext` methods on any visual context: that error only
+    /// says that the window is gone or has no current window. And
+    /// `.pop().ok()` in `Iterator::next` against a closed priority queue
+    /// only says that the sender is gone, which ends the iteration.
+    ///
+    /// The `Err` arms of those forms are workspace error types, so they are
+    /// exempted by their receiver and method, not by their error type.
     pub LOST_ERROR,
     Allow,
     "an error thrown away with `.ok()`, `.unwrap_or(..)`, a match arm that ignores it, or `if let Ok(..)` without an `else`"
@@ -55,6 +65,22 @@ rustc_session::impl_lint_pass!(LostError => [LOST_ERROR]);
 
 const LOST_METHODS: &[&str] = &["ok", "unwrap_or", "unwrap_or_else", "unwrap_or_default"];
 const WEAK_UPDATE_METHODS: &[&str] = &["update", "update_in", "read_with"];
+const WINDOW_HANDLE_METHODS: &[&str] = &["update", "read", "read_with", "entity", "root"];
+const ASYNC_WINDOW_METHODS: &[&str] = &[
+    "update",
+    "update_root",
+    "update_window",
+    "read_window",
+    "read_global",
+    "update_global",
+];
+const WINDOW_APP_METHODS: &[&str] = &["update_window", "read_window"];
+const VISUAL_CONTEXT_METHODS: &[&str] = &[
+    "update_window_entity",
+    "new_window_entity",
+    "replace_root_view",
+    "focus",
+];
 
 impl<'tcx> LateLintPass<'tcx> for LostError {
     fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
@@ -82,18 +108,13 @@ impl LostError {
             return;
         };
         let name = segment.ident.name.as_str();
-        if !method_is_lost(name) || is_weak_entity_update(cx, receiver) {
+        if !method_is_lost(name)
+            || is_gone_update(cx, receiver)
+            || is_closed_queue_pop(cx, receiver)
+        {
             return;
         }
-        if is_exempt_call(
-            cx,
-            ExemptCall {
-                expr,
-                name,
-                receiver,
-                args,
-            },
-        ) {
+        if is_exempt_call(cx, ExemptCall { name, args }) {
             return;
         }
         if !self.is_lost_result(cx, receiver) {
@@ -113,7 +134,7 @@ impl LostError {
             return;
         };
         if is_variant_pattern(cx, &let_expr.pat, LangItem::ResultOk)
-            && !is_weak_entity_update(cx, let_expr.init)
+            && !is_gone_update(cx, let_expr.init)
             && self.is_lost_result(cx, let_expr.init)
         {
             span_lint(
@@ -139,7 +160,7 @@ impl LostError {
             return;
         };
         if pat_ignores_error(cx, error_arm)
-            && !is_weak_entity_update(cx, scrutinee)
+            && !is_gone_update(cx, scrutinee)
             && self.is_lost_result(cx, scrutinee)
         {
             span_lint(
@@ -253,20 +274,67 @@ fn result_error_ty<'tcx>(cx: &LateContext<'tcx>, ty: Ty<'tcx>) -> Option<Ty<'tcx
     args.types().nth(1)
 }
 
-fn is_weak_entity_update<'tcx>(cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) -> bool {
+/// A call whose error only says that its target is gone: a `WeakEntity`
+/// (the entity is dropped) or a window (the window is closed).
+fn is_gone_update<'tcx>(cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) -> bool {
     let ExprKind::MethodCall(segment, inner, _, _) = &expr.kind else {
         return false;
     };
-    if !WEAK_UPDATE_METHODS.contains(&segment.ident.name.as_str()) {
+    let method = segment.ident.name.as_str();
+    let method_id = cx.typeck_results().type_dependent_def_id(expr.hir_id);
+    is_gone_method_by_resolution(method_id, cx, method)
+        || is_gone_update_on_receiver(cx, inner, method)
+}
+
+/// The trait the resolved method belongs to, when it is a trait method of
+/// `gpui`. The trait's crate is checked, not the method's: an impl in
+/// another crate still resolves to a `gpui` trait item.
+fn is_gone_method_by_resolution(
+    method_id: Option<DefId>,
+    cx: &LateContext<'_>,
+    method: &str,
+) -> bool {
+    let Some(method_id) = method_id else {
+        return false;
+    };
+    let Some(trait_id) = cx.tcx.trait_of_assoc(method_id) else {
+        return false;
+    };
+    if cx.tcx.crate_name(trait_id.krate).as_str() != "gpui" {
         return false;
     }
+    let trait_path = cx.tcx.def_path_str(trait_id);
+    (VISUAL_CONTEXT_METHODS.contains(&method) && trait_path == "gpui::VisualContext")
+        || (WINDOW_APP_METHODS.contains(&method) && trait_path == "gpui::AppContext")
+}
+
+fn is_gone_update_on_receiver<'tcx>(
+    cx: &LateContext<'tcx>,
+    inner: &'tcx Expr<'tcx>,
+    method: &str,
+) -> bool {
     let inner_ty = cx.typeck_results().expr_ty_adjusted(inner).peel_refs();
     let Some(adt) = inner_ty.ty_adt_def() else {
         return false;
     };
     let did = adt.did();
-    cx.tcx.crate_name(did.krate).as_str() == "gpui"
-        && cx.tcx.item_name(did).as_str() == "WeakEntity"
+    if cx.tcx.crate_name(did.krate).as_str() != "gpui" {
+        return false;
+    }
+    is_gone_update_method(cx.tcx.item_name(did).as_str(), method)
+}
+
+fn is_gone_update_method(type_name: &str, method: &str) -> bool {
+    match type_name {
+        "WeakEntity" => WEAK_UPDATE_METHODS.contains(&method),
+        "WindowHandle" | "AnyWindowHandle" => WINDOW_HANDLE_METHODS.contains(&method),
+        "AsyncWindowContext" => {
+            ASYNC_WINDOW_METHODS.contains(&method) || VISUAL_CONTEXT_METHODS.contains(&method)
+        }
+        // `App` and the other app contexts fail `update_window` only when
+        // the window passed to them is gone.
+        _ => WINDOW_APP_METHODS.contains(&method) || VISUAL_CONTEXT_METHODS.contains(&method),
+    }
 }
 
 fn is_variant_pattern(cx: &LateContext<'_>, pat: &Pat<'_>, variant: LangItem) -> bool {
@@ -303,9 +371,7 @@ fn variant_pattern(cx: &LateContext<'_>, path: VariantPath<'_>) -> bool {
 }
 
 struct ExemptCall<'a, 'tcx> {
-    expr: &'tcx Expr<'tcx>,
     name: &'a str,
-    receiver: &'tcx Expr<'tcx>,
     args: &'tcx [Expr<'tcx>],
 }
 
@@ -331,9 +397,8 @@ fn lost_message(name: &str) -> &'static str {
 }
 
 fn is_exempt_call<'tcx>(cx: &LateContext<'tcx>, call: ExemptCall<'_, 'tcx>) -> bool {
-    if call.name == "ok" && ok_result_is_propagated(cx, call.expr) {
-        return true;
-    }
+    // `.ok()?` still throws the error away: `?` propagates the `None`, never
+    // the error, so it is reported like any other `.ok()`.
     call.name == "unwrap_or_else"
         && call
             .args
@@ -341,21 +406,35 @@ fn is_exempt_call<'tcx>(cx: &LateContext<'tcx>, call: ExemptCall<'_, 'tcx>) -> b
             .is_some_and(|arg| closure_uses_its_argument(cx, arg))
 }
 
-/// `.ok()?` propagates the `None` from the `Option` result: `?` desugars to a
-/// match whose scrutinee is the `.ok()` call.
-fn ok_result_is_propagated(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
-    cx.tcx
-        .hir_parent_iter(expr.hir_id)
-        .take(4)
-        .any(|(_id, node)| {
-            matches!(
-                node,
-                Node::Expr(Expr {
-                    kind: ExprKind::Match(_, _, MatchSource::TryDesugar(_)),
-                    ..
-                })
-            )
-        })
+/// `.pop().ok()` in `Iterator::next` against a closed queue: the error only
+/// says that the sender is gone, which ends the iteration — the `None` is
+/// the answer, not a lost failure.
+fn is_closed_queue_pop<'tcx>(cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) -> bool {
+    let ExprKind::MethodCall(segment, receiver, _, _) = &expr.kind else {
+        return false;
+    };
+    if segment.ident.name.as_str() != "pop" {
+        return false;
+    }
+    if !enclosing_fn_is_iterator_next(cx, expr.hir_id) {
+        return false;
+    }
+    let receiver_ty = cx.typeck_results().expr_ty_adjusted(receiver).peel_refs();
+    let Some(adt) = receiver_ty.ty_adt_def() else {
+        return false;
+    };
+    let did = adt.did();
+    cx.tcx.crate_name(did.krate).as_str() == "gpui"
+        && cx.tcx.item_name(did).as_str() == "PriorityQueueReceiver"
+}
+
+fn enclosing_fn_is_iterator_next(cx: &LateContext<'_>, hir_id: rustc_hir::HirId) -> bool {
+    let owner = cx.tcx.hir_enclosing_body_owner(hir_id);
+    cx.tcx.item_name(owner).as_str() == "next"
+        && cx
+            .tcx
+            .trait_of_assoc(owner.into())
+            .is_some_and(|trait_id| cx.tcx.def_path_str(trait_id) == "core::iter::Iterator")
 }
 
 fn closure_uses_its_argument<'tcx>(cx: &LateContext<'tcx>, arg: &'tcx Expr<'tcx>) -> bool {
