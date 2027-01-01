@@ -1,12 +1,18 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use fs::Fs;
 
 use gpui::{FocusHandle, WeakEntity};
 use ui::Color;
 
 use crate::thread::mentions;
+use crate::thread_view::Completes as _;
 use crate::thread_view::ComposerArea;
 
 use super::*;
+use crate::inspector::file_actions::NameEdit;
+use std::rc::Rc;
 
 mod deleted_files;
 pub(super) mod folder_listings;
@@ -16,19 +22,22 @@ mod keys;
 mod render;
 mod rows;
 mod search;
-mod selection;
+pub(super) mod selection;
 mod size;
 mod tree_display;
 mod tree_filter;
 mod tree_settings;
 
 use deleted_files::DeletedFiles;
-pub(super) use folder_listings::{FolderListings, VisibleArgs, VisibleChildren, expanded_folders};
+pub(super) use folder_listings::{
+    FolderListings, LoadContext, VisibleArgs, VisibleChildren, expanded_folders,
+};
 use tree_display::TreeDisplay;
-use tree_filter::{FinishedSearch, TreeFilter};
+use tree_filter::TreeFilter;
 use tree_settings::TreeSettings;
 
-use search::FilterMatch;
+use ignore::IgnoredFiles;
+use search::{FilterMatch, SearchContext};
 
 #[cfg(test)]
 pub(crate) use ignore::ignored_paths;
@@ -180,8 +189,6 @@ impl TreeSelection {
         self.marked.clear();
     }
 
-    /// Marks `target` with `path`, as a shift click does: the previously focused
-    /// entry anchors the range when it is still shown.
     pub(super) fn focus_marking_range(&mut self, rows: &[TreeRow], target: &Path) {
         let paths = rows
             .iter()
@@ -203,8 +210,6 @@ impl TreeSelection {
         self.focused = Some(target.to_path_buf());
     }
 
-    /// Toggles the mark on `path`, then focuses it when it ends up marked and
-    /// drops the focus when it does not, as a ctrl/cmd click does.
     pub(super) fn toggle_mark_focus(&mut self, path: &Path) {
         if self.toggle_marked(path) {
             self.focused = Some(path.to_path_buf());
@@ -225,8 +230,6 @@ impl TreeSelection {
         }
     }
 
-    /// The paths a command on the selection acts on: the marked ones when
-    /// any of them still exists (`present` says so), else the focused one.
     pub(super) fn selected_present(&self, present: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
         let marked = self
             .marked
@@ -255,25 +258,33 @@ pub(crate) struct FileTree {
     pub(crate) display: TreeDisplay,
     pub(crate) settings: TreeSettings,
     pub(crate) focus_handle: FocusHandle,
+    pub(crate) ignored: IgnoredFiles,
 }
 
 impl FileTree {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<Inspector>) -> Self {
+    pub(super) fn new(
+        directory: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Inspector>,
+    ) -> Self {
         load_tree_width(cx);
         let filter_editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Filter files…", window, cx);
+            editor.set_placeholder_text("Filter files\u{2026}", window, cx);
             editor
         });
         let subscription = cx.observe(&filter_editor, |this, editor, cx| {
             let query = editor.read(cx).text(cx);
-            if query != this.file_tree.filter.query() {
-                this.set_filter(query, cx);
+            if query != this.file_tree.filter.query.as_str() {
+                let context = this
+                    .file_tree
+                    .search_context_for(this.fs.clone(), this.directory.clone());
+                this.file_tree.set_filter(query, context, cx);
             }
         });
         let mut file_tree = Self {
             change_stats: ChangeStats::default(),
-            listings: FolderListings::new(),
+            listings: FolderListings::new(directory),
             filter: TreeFilter::new(filter_editor, subscription),
             composer: None,
             selection: TreeSelection::default(),
@@ -281,6 +292,7 @@ impl FileTree {
             display: TreeDisplay::new(),
             settings: TreeSettings::new(),
             focus_handle: cx.focus_handle(),
+            ignored: IgnoredFiles::new(),
         };
         file_tree.settings.sync_settings(cx);
         file_tree
@@ -301,36 +313,195 @@ impl FileTree {
         self.change_stats.counts(path)
     }
 
-    pub(super) fn folder_totals(&self, directory: &Path) -> Option<(usize, usize)> {
-        self.change_stats.folder_totals(directory)
-    }
-}
-
-impl FileTree {
-    pub(super) fn selected_paths(&self, fs: &dyn fs::Fs) -> Vec<PathBuf> {
-        self.selection
-            .selected_present(&|path: &Path| self.deleted.still_present(fs, path))
-    }
-
-    pub(super) fn forget_selection_under(&mut self, roots: &[PathBuf]) {
-        self.selection.forget_under(roots);
-    }
-
-    pub(super) fn drop_stale_selection(&mut self, fs: &dyn fs::Fs) {
-        self.selection
-            .drop_stale(&|path: &Path| self.deleted.still_present(fs, path));
+    pub(super) fn set_filter(
+        &mut self,
+        query: String,
+        context: SearchContext,
+        cx: &mut Context<Inspector>,
+    ) {
+        let empty = query.trim().is_empty();
+        if empty {
+            self.selection.clear();
+        }
+        self.display.invalidate_rows();
+        self.filter.set_query(query, context, cx);
     }
 
-    pub(super) fn remove_paths_from_filter(&mut self, paths: &[PathBuf]) {
-        if self.filter.remove_paths(paths) {
+    pub(super) fn invalidate_filter_index(&mut self, cx: &mut Context<Inspector>) {
+        self.filter.invalidate_index();
+        if let Some(composer) = self.composer.as_ref().and_then(|c| c.upgrade()) {
+            composer.update(cx, |composer, _| {
+                composer.completion_mut().clear_mention_index()
+            });
+        }
+    }
+
+    pub(super) fn rerun_filter(&mut self, context: SearchContext, cx: &mut Context<Inspector>) {
+        if self.filter.rerun(context, cx) {
             self.display.invalidate_rows();
         }
     }
 
-    /// Selects `path` as the only focused entry and scrolls to its row.
-    pub(super) fn select_path(&mut self, path: &Path, rows: &[TreeRow]) {
-        self.selection.select_only(path);
-        self.display.scroll_to_path(rows, path);
+    pub(super) fn search_context_for(&self, fs: Arc<dyn Fs>, root: PathBuf) -> SearchContext {
+        SearchContext {
+            fs,
+            root,
+            composer: self.composer.clone(),
+        }
+    }
+
+    pub(super) fn tree_width_now(&self, panel_width: Pixels, cx: &App) -> Pixels {
+        size::TreeWidth::at(panel_width, cx)
+    }
+
+    pub(super) fn set_tree_width(&mut self, width: Option<Pixels>, cx: &mut Context<Inspector>) {
+        size::TreeWidth::choose(width, cx);
+    }
+
+    pub(super) fn load_visible_children(
+        &mut self,
+        context: &LoadContext,
+        directory: &Path,
+        cx: &mut Context<Inspector>,
+    ) {
+        if !self.settings.auto_fold_dirs() {
+            return;
+        }
+        let entries = match self.listings.listing(directory) {
+            Some(Listing::Loaded(entries)) => entries.clone(),
+            _ => return,
+        };
+        let root = self.listings.root.clone();
+        for child in folder_listings::visible_children_to_load(
+            &self.listings,
+            VisibleChildren {
+                directory,
+                entries: &entries,
+                args: VisibleArgs {
+                    root: &root,
+                    edit_directory: context.edit_directory.as_deref(),
+                },
+            },
+        ) {
+            self.listings.load(context.fs.clone(), child, cx);
+        }
+    }
+
+    pub(super) fn check_deleted_files(
+        &mut self,
+        changes: &[ChangedFile],
+        fs: Arc<dyn Fs>,
+        changes_view: Entity<ChangesView>,
+        window: &mut Window,
+        cx: &mut Context<Inspector>,
+    ) {
+        let (had_deleted, tree_changed) =
+            self.deleted
+                .check_deleted(changes, fs, changes_view.clone(), window, cx);
+        if tree_changed {
+            self.display.invalidate_rows();
+        }
+        if had_deleted {
+            let changes = changes.to_vec();
+            let deleted_files = self.deleted.snapshot();
+            changes_view.update(cx, |view, cx| {
+                view.set_changes(&changes, &deleted_files, window, cx)
+            });
+        }
+    }
+
+    pub(super) fn tree_rows(
+        &mut self,
+        changes: &[ChangedFile],
+        edit: Option<&NameEdit>,
+    ) -> Rc<[TreeRow]> {
+        if let Some(rows) = self.display.cached_rows() {
+            return rows;
+        }
+        let mut rows = Vec::new();
+        if self.filter.has_query() {
+            self.filter.collect_rows(self, &mut rows);
+        } else if self.settings.is_changed_only() {
+            rows::collect_changed_only_rows(
+                rows::ChangedOnlyArgs {
+                    tree: self,
+                    changes,
+                    edit,
+                },
+                &mut rows,
+            );
+        } else {
+            let context = rows::CollectContext {
+                auto_fold: self.settings.auto_fold_dirs(),
+                edit_directory: edit.map(|e| e.directory.clone()),
+                edit_replaces: edit.and_then(|e| e.replaces.clone()),
+            };
+            let root = self.listings.root.clone();
+            rows::collect_tree_rows(
+                rows::CollectArgs {
+                    tree: self,
+                    directory: &root,
+                    depth: 0,
+                    context: Rc::new(context),
+                },
+                &mut rows,
+            );
+        }
+        let rows = Rc::<[TreeRow]>::from(rows);
+        self.display.store_rows(rows.clone());
+        rows
+    }
+
+    pub(super) fn visible_chain_folders(
+        &mut self,
+        changes: &[ChangedFile],
+        edit: Option<&NameEdit>,
+    ) -> HashSet<PathBuf> {
+        let rows = self.tree_rows(changes, edit);
+        let root = self.listings.root.clone();
+        let mut folders = HashSet::default();
+        for row in rows.iter() {
+            let TreeRow::Directory {
+                path, display_name, ..
+            } = row
+            else {
+                continue;
+            };
+            if !display_name.contains('/') {
+                continue;
+            }
+            folders.insert(path.clone());
+            for ancestor in path.ancestors().skip(1) {
+                if ancestor == root.as_path() || !ancestor.starts_with(&root) {
+                    break;
+                }
+                if self.listings.has_folder(ancestor) {
+                    folders.insert(ancestor.to_path_buf());
+                }
+            }
+        }
+        folders
+    }
+
+    pub(super) fn show_folder(
+        &mut self,
+        folder: Folder,
+        fs: Arc<dyn Fs>,
+        cx: &mut Context<Inspector>,
+    ) {
+        let root = self.listings.root.clone();
+        self.listings
+            .insert_folder(root.clone(), Listing::Loaded(folder.0));
+        self.display.invalidate_rows();
+        let context = LoadContext {
+            fs,
+            edit_directory: None,
+        };
+        self.load_visible_children(&context, &root, cx);
+    }
+
+    pub(super) fn total_line_counts(&self, changes: &[ChangedFile]) -> Option<(usize, usize)> {
+        rows::total_line_counts(changes)
     }
 
     pub(super) fn key_context(&self, window: &Window, cx: &App, editing: bool) -> KeyContext {
@@ -349,9 +520,6 @@ impl FileTree {
         context
     }
 
-    /// Hides the tree: forgets the request, clears the selection and the
-    /// filter text, and hands the focus to `panel_focus` when it was in the
-    /// filter editor or the tree.
     pub(crate) fn hide_tree(
         &mut self,
         panel_focus: &FocusHandle,
@@ -363,7 +531,7 @@ impl FileTree {
         self.filter.clear_editor(window, cx);
         keep_focus_of(
             panel_focus,
-            &self.filter.editor().focus_handle(cx),
+            &self.filter.editor.focus_handle(cx),
             window,
             cx,
         );
@@ -371,9 +539,6 @@ impl FileTree {
         cx.notify();
     }
 
-    /// Expands every ancestor of `path` below `root`, and `path` itself when
-    /// it is a listed folder, and marks it as the pending reveal. Returns the
-    /// ancestors to load.
     pub(super) fn reveal_in_tree(&mut self, root: &Path, path: &Path) -> Vec<PathBuf> {
         let mut to_load = Vec::new();
         for ancestor in path.ancestors().skip(1) {
@@ -397,109 +562,6 @@ impl FileTree {
         self.selection.clear();
         cx.notify();
     }
-
-    /// What opening the focused entry should do.
-    pub(super) fn open_selection(&self, rows: &[TreeRow]) -> selection::EntryActivation {
-        match self.selection.focused() {
-            Some(focused) => selection::selected_entry_kind(rows, focused),
-            None => selection::EntryActivation::Nothing,
-        }
-    }
-
-    /// Collapses the focused folder, or focuses its parent directory row.
-    pub(super) fn collapse_selection(&mut self, rows: &[TreeRow]) -> selection::CollapseOutcome {
-        let Some(focused) = self.selection.focused().map(Path::to_path_buf) else {
-            return selection::CollapseOutcome::Nothing;
-        };
-        let outcome = selection::collapse_outcome(rows, &focused);
-        match outcome {
-            selection::CollapseOutcome::Collapse => {
-                self.listings.collapse(&focused);
-                self.selection.focus(&focused);
-                self.display.invalidate_rows();
-            }
-            selection::CollapseOutcome::FocusParent(index) => {
-                if let Some(path) = selection::focus_at(rows, index) {
-                    self.selection.focus(&path);
-                    self.display
-                        .scroll_to_item(index, gpui::ScrollStrategy::Nearest);
-                }
-            }
-            selection::CollapseOutcome::Nothing => {}
-        }
-        outcome
-    }
-
-    /// Expands the focused folder; on an expanded folder focuses the next
-    /// row; on a file asks for it to be opened.
-    pub(super) fn expand_selection(&mut self, rows: &[TreeRow]) -> selection::ExpandOutcome {
-        let Some(focused) = self.selection.focused().map(Path::to_path_buf) else {
-            return selection::ExpandOutcome::Nothing;
-        };
-        let outcome = selection::expand_outcome(rows, &focused);
-        match outcome {
-            selection::ExpandOutcome::Expand => {
-                self.listings.expand(&focused);
-                self.display.invalidate_rows();
-            }
-            selection::ExpandOutcome::FocusNext => {
-                if let Some(index) = selection::row_index_of(rows, &focused)
-                    && let Some(next) = self.selection.next_plain_row(rows, index)
-                {
-                    if let Some(path) = selection::focus_at(rows, next) {
-                        self.selection.focus(&path);
-                        self.display
-                            .scroll_to_item(next, gpui::ScrollStrategy::Nearest);
-                    }
-                }
-            }
-            selection::ExpandOutcome::OpenFile | selection::ExpandOutcome::Nothing => {}
-        }
-        outcome
-    }
-
-    /// Marks the range to `path` (shift), toggles its mark (secondary), or
-    /// selects it alone (plain). Returns what should then happen: the panel
-    /// focuses the tree, and for a plain click it toggles a folder or opens
-    /// the file.
-    pub(super) fn click_row(&mut self, click: selection::ClickRow) -> selection::ClickOutcome {
-        let selection::ClickRow {
-            rows,
-            path,
-            modifiers,
-        } = click;
-        let rows = &rows;
-        let path = path.as_path();
-        if modifiers.shift {
-            self.selection.focus_marking_range(rows, path);
-            return selection::ClickOutcome::Marked;
-        }
-        if modifiers.secondary() {
-            self.selection.toggle_mark_focus(path);
-            return selection::ClickOutcome::Marked;
-        }
-        self.selection.select_only(path);
-        if selection::selected_entry_kind(rows, path) == selection::EntryActivation::ToggleDirectory
-        {
-            selection::ClickOutcome::ToggleDirectory
-        } else {
-            selection::ClickOutcome::OpenFile
-        }
-    }
-
-    /// The folders to load for toggling `directory`, or nothing when it
-    /// collapsed. The toggle itself is applied here.
-    pub(super) fn toggle_directory(&mut self, directory: &Path) -> Option<Vec<PathBuf>> {
-        if self.listings.collapse(directory) {
-            self.display.invalidate_rows();
-            return None;
-        }
-        let mut shown = self.listings.expanded_under(directory);
-        shown.push(directory.to_path_buf());
-        self.listings.expand(directory);
-        self.display.invalidate_rows();
-        Some(shown)
-    }
 }
 
 fn keep_focus_of(panel_focus: &FocusHandle, part: &FocusHandle, window: &mut Window, cx: &mut App) {
@@ -518,12 +580,25 @@ pub(super) fn reload_directory(
     cx: &mut Context<Inspector>,
 ) {
     inspector.file_tree.display.invalidate_rows();
-    let fs = inspector.fs.clone();
-    inspector.file_tree.drop_stale_selection(fs.as_ref());
-    inspector.invalidate_filter_index(cx);
-    inspector.refresh_ignored(cx);
-    inspector.load_directory(directory.to_path_buf(), cx);
-    inspector.rerun_filter(cx);
+    inspector.file_tree.selection.drop_stale(&|path: &Path| {
+        inspector
+            .file_tree
+            .deleted
+            .still_present(inspector.fs.as_ref(), path)
+    });
+    inspector.file_tree.invalidate_filter_index(cx);
+    inspector
+        .file_tree
+        .ignored
+        .refresh(inspector.fs.clone(), inspector.directory.clone(), cx);
+    inspector
+        .file_tree
+        .listings
+        .load(inspector.fs.clone(), directory.to_path_buf(), cx);
+    let context = inspector
+        .file_tree
+        .search_context_for(inspector.fs.clone(), inspector.directory.clone());
+    inspector.file_tree.rerun_filter(context, cx);
     cx.notify();
 }
 
@@ -568,9 +643,15 @@ pub(crate) fn hide_tree(
 pub(super) fn reveal_path(inspector: &mut Inspector, path: &Path, cx: &mut Context<Inspector>) {
     let root = inspector.directory.clone();
     for directory in inspector.file_tree.reveal_in_tree(&root, path) {
-        inspector.load_directory(directory, cx);
+        inspector
+            .file_tree
+            .listings
+            .load(inspector.fs.clone(), directory, cx);
     }
-    let reveal_rows = inspector.tree_rows();
+    let reveal_rows = inspector.file_tree.tree_rows(
+        &inspector.changes.clone(),
+        inspector.name_edit().cloned().as_ref(),
+    );
     inspector
         .file_tree
         .display
@@ -585,7 +666,29 @@ pub(super) fn reveal_and_select(
     cx: &mut Context<Inspector>,
 ) {
     reveal_path(inspector, path, cx);
-    let selected_rows = inspector.tree_rows();
-    inspector.file_tree.select_path(path, &selected_rows);
+    let selected_rows = inspector.file_tree.tree_rows(
+        &inspector.changes.clone(),
+        inspector.name_edit().cloned().as_ref(),
+    );
+    inspector.file_tree.selection.select_only(path);
+    inspector
+        .file_tree
+        .display
+        .scroll_to_path(&selected_rows, path);
     cx.notify();
+}
+
+/// Gives the tree the composer's mention index.
+pub(crate) fn share_composer(inspector: &mut Inspector, composer: WeakEntity<ComposerArea>) {
+    inspector.file_tree.composer = Some(composer);
+}
+
+/// Shows a folder read elsewhere as the tree's root listing.
+pub(crate) fn show_folder_for(
+    inspector: &mut Inspector,
+    folder: Folder,
+    cx: &mut Context<Inspector>,
+) {
+    let fs = inspector.fs.clone();
+    inspector.file_tree.show_folder(folder, fs, cx);
 }

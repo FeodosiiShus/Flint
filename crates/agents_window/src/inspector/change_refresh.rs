@@ -49,7 +49,13 @@ impl Inspector {
         changes_view.update(cx, |view, cx| {
             view.set_changes(&changes, &deleted_files, window, cx);
         });
-        self.check_deleted_files(window, cx);
+        self.file_tree.check_deleted_files(
+            &self.changes.clone(),
+            self.fs.clone(),
+            self.changes_view.clone(),
+            window,
+            cx,
+        );
 
         let written_parents = written_files
             .iter()
@@ -61,15 +67,21 @@ impl Inspector {
             .map(Path::to_path_buf)
             .collect::<HashSet<_>>();
         for parent in written_parents {
-            self.load_directory(parent, cx);
+            self.file_tree.listings.load(self.fs.clone(), parent, cx);
         }
         for path in edited_files {
             self.read_file_again(&path, window, cx);
         }
         if has_other_files {
-            self.invalidate_filter_index(cx);
-            self.refresh_ignored(cx);
-            self.rerun_filter(cx);
+            self.file_tree.invalidate_filter_index(cx);
+            self.file_tree
+                .ignored
+                .refresh(self.fs.clone(), self.directory.clone(), cx);
+            self.file_tree.rerun_filter(
+                self.file_tree
+                    .search_context_for(self.fs.clone(), self.directory.clone()),
+                cx,
+            );
         }
         self.sync_file_diffs(window, cx);
         cx.notify();

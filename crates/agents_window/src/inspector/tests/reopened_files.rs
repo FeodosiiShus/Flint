@@ -369,20 +369,19 @@ async fn the_file_search_ignores_enter_until_it_has_the_files_of_what_was_typed(
     draw(cx);
     assert_bounds(cx, "inspector-tree-main.rs");
 
-    let filter_editor = inspector.read_with(cx, |inspector, _| {
-        inspector.file_tree.filter.editor().clone()
-    });
+    let filter_editor =
+        inspector.read_with(cx, |inspector, _| inspector.file_tree.filter.editor.clone());
     filter_editor.update_in(cx, |editor, window, cx| {
         editor.set_text("widget", window, cx)
     });
     inspector.read_with(cx, |inspector, _| {
-        assert!(inspector.file_tree.filter.is_searching());
+        assert!(inspector.file_tree.filter.searching);
         assert!(filter_paths(inspector).is_empty());
     });
     cx.dispatch_action(menu::Confirm);
     cx.run_until_parked();
     inspector.read_with(cx, |inspector, _| {
-        assert!(!inspector.file_tree.filter.is_searching());
+        assert!(!inspector.file_tree.filter.searching);
         assert!(
             inspector.tabs.is_empty(),
             "the file of the last search stays closed"
@@ -418,15 +417,15 @@ async fn a_deleted_file_is_marked_and_has_nothing_to_open(cx: &mut TestAppContex
     draw(cx);
     inspector.read_with(cx, |inspector, _| {
         assert_eq!(
-            inspector.change_status(&path("b.txt")),
+            inspector.file_tree.change_status(&path("b.txt")),
             Some(Color::Deleted)
         );
         assert_eq!(
-            inspector.change_status(&path("A.md")),
+            inspector.file_tree.change_status(&path("A.md")),
             Some(Color::Modified)
         );
         assert_eq!(
-            inspector.change_status(&path("new.md")),
+            inspector.file_tree.change_status(&path("new.md")),
             Some(Color::Created)
         );
     });

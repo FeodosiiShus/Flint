@@ -651,7 +651,7 @@ impl ThreadView {
                 window,
                 cx,
             );
-            inspector.share_composer(composer_area);
+            crate::inspector::file_tree::share_composer(&mut inspector, composer_area);
             inspector
         });
         self._inspector_events = Some(cx.subscribe_in(
@@ -667,7 +667,9 @@ impl ThreadView {
             },
         ));
         if let Some(folder) = folder {
-            inspector.update(cx, |inspector, cx| inspector.show_folder(folder, cx));
+            inspector.update(cx, |inspector, cx| {
+                crate::inspector::file_tree::show_folder_for(inspector, folder, cx)
+            });
         }
         self.inspector = Some(inspector.clone());
         Some(inspector)
