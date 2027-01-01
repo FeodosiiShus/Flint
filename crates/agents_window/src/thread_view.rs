@@ -83,6 +83,8 @@ use conversation::{Conversation, ConversationLayout};
 use find::{FIND_BAR_CLEARANCE, FindBar};
 use permission_prompts::{AllowAlways, AllowOnce, PermissionPrompts, RejectOnce};
 use pulse::Pulses;
+#[cfg(test)]
+pub(super) use timeline::Timeline as TestTimeline;
 use timeline::{Timeline, TimelineEvent};
 
 actions!(

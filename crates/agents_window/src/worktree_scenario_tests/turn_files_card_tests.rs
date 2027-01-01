@@ -14,6 +14,83 @@ use crate::sidebar::tests::end_turn;
 const CARD: &str = "turn-files-card";
 const ROW: &str = "turn-files-row";
 
+fn row_nodes(test: &mut AgentsTest) -> Vec<(String, Option<bool>, Bounds<Pixels>)> {
+    let card = test.expect_bounds(CARD);
+    test.cx.update(|window, cx| {
+        let scale = f64::from(window.scale_factor());
+        window
+            .read_accessibility_tree(cx)
+            .into_iter()
+            .filter_map(|node| {
+                let rect = node.bounds()?;
+                if !inside(&(rect.x0, rect.y0, rect.x1, rect.y1), &card, scale) {
+                    return None;
+                }
+                let bounds = Bounds {
+                    origin: gpui::point(
+                        gpui::px((rect.x0 / scale) as f32),
+                        gpui::px((rect.y0 / scale) as f32),
+                    ),
+                    size: gpui::size(
+                        gpui::px(((rect.x1 - rect.x0) / scale) as f32),
+                        gpui::px(((rect.y1 - rect.y0) / scale) as f32),
+                    ),
+                };
+                let label = node.label().map(ToString::to_string).unwrap_or_default();
+                Some((label, node.is_expanded(), bounds))
+            })
+            .collect()
+    })
+}
+
+fn row_is_open(test: &mut AgentsTest, row: usize) -> bool {
+    let rows = card_rows(test);
+    let Some(bounds) = rows.get(row) else {
+        return false;
+    };
+    row_nodes(test).iter().any(|(_, expanded, node_bounds)| {
+        *expanded == Some(true)
+            && node_bounds.top() >= bounds.top()
+            && node_bounds.bottom() <= bounds.bottom()
+    })
+}
+
+fn click_card_row(test: &mut AgentsTest, row: usize) {
+    let rows = card_rows(test);
+    let bounds = rows.get(row).copied().expect("a row of the card");
+    let position = bounds.left_center() + gpui::point(gpui::px(4.), gpui::px(0.));
+    test.cx.simulate_click(position, gpui::Modifiers::none());
+    test.cx.run_until_parked();
+    test.draw();
+}
+
+fn diff_card_count(test: &mut AgentsTest) -> usize {
+    test.draw();
+    test.cx
+        .debug_bounds_with_prefix("diff-card")
+        .into_iter()
+        .filter(|(name, _)| name.as_str() == "diff-card")
+        .count()
+}
+
+fn press_enter(test: &mut AgentsTest) {
+    test.cx.simulate_keystrokes("enter");
+    test.cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").expect("the key is known"),
+    });
+    test.cx.run_until_parked();
+    test.draw();
+}
+
+fn timeline_of(test: &mut AgentsTest) -> gpui::Entity<crate::thread_view::TestTimeline> {
+    test.view.read_with(&test.cx, |this, _| {
+        this.active_session()
+            .expect("a session is active")
+            .view
+            .read_with(&test.cx, |view, _| view.timeline.clone())
+    })
+}
+
 fn card_rows(test: &mut AgentsTest) -> Vec<Bounds<Pixels>> {
     test.draw();
     let mut rows: Vec<Bounds<Pixels>> = test
@@ -464,4 +541,190 @@ async fn outside_a_repository_a_reported_deletion_is_labelled_deleted(cx: &mut T
     let joined = texts_in_card(&mut test).join(" ");
     assert!(joined.contains("gone.txt"), "the deleted file: {joined}");
     assert!(joined.contains("Deleted"), "labelled deleted: {joined}");
+}
+
+#[gpui::test]
+async fn a_note_only_row_has_no_toggle_and_no_diff_card(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (mut test, directory) = open_session(&fixture.app, cx).await;
+    let binary = directory.join("data.bin");
+    std::fs::write(&binary, [0u8, 159, 146, 150]).expect("the file is written");
+    git(&directory, &["add", "data.bin"]);
+    git(&directory, &["commit", "-m", "add the binary file"]);
+
+    send_turn(&mut test, "change a binary").await;
+    std::fs::write(&binary, [0u8, 1, 2, 3, 4]).expect("the file is written");
+    answer(&mut test, "Done.");
+    finish_turn(&mut test).await;
+    wait_for_card(&mut test).await;
+
+    let joined = texts_in_card(&mut test).join(" ");
+    assert!(joined.contains("Not a text file"), "the note: {joined}");
+    for (label, expanded, _) in row_nodes(&mut test) {
+        if label.contains("data.bin") {
+            assert_eq!(expanded, None, "a note-only row is no disclosure: {label}");
+        }
+    }
+    click_card_row(&mut test, 0);
+    assert_eq!(diff_card_count(&mut test), 0, "no empty diff card");
+    let joined = texts_in_card(&mut test).join(" ");
+    assert!(
+        joined.contains("Not a text file"),
+        "the note stays: {joined}"
+    );
+}
+
+#[gpui::test]
+async fn a_row_unfolds_and_folds_the_diff_of_its_file(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (mut test, directory) = open_session(&fixture.app, cx).await;
+    send_turn(&mut test, "change one file").await;
+    let edited = directory.join("keyboard.txt");
+    std::fs::write(&edited, "line one\nline two 🎉\n").expect("the file is written");
+    answer(&mut test, "Done.");
+    finish_turn(&mut test).await;
+    wait_for_card(&mut test).await;
+
+    assert_eq!(card_rows(&mut test).len(), 1, "one row in the card");
+    assert!(!row_is_open(&mut test, 0), "the row starts folded");
+    assert_eq!(diff_card_count(&mut test), 0, "no diff while folded");
+
+    click_card_row(&mut test, 0);
+    assert!(row_is_open(&mut test, 0), "the shelled row unfolds");
+    assert_eq!(diff_card_count(&mut test), 1, "the diff is drawn");
+    let unfolded = texts_in_card(&mut test).join(" ");
+    assert!(
+        unfolded.contains("line two 🎉"),
+        "the turn's added line: {unfolded}"
+    );
+
+    click_card_row(&mut test, 0);
+    assert!(!row_is_open(&mut test, 0), "a second click folds it");
+    assert_eq!(diff_card_count(&mut test), 0, "the diff is gone");
+}
+
+#[gpui::test]
+async fn two_rows_can_be_unfolded_at_the_same_time(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (mut test, directory) = open_session(&fixture.app, cx).await;
+    send_turn(&mut test, "change two files").await;
+    std::fs::write(directory.join("first.txt"), "first turn line\n").expect("the file is written");
+    std::fs::write(directory.join("second.txt"), "second turn line\n")
+        .expect("the file is written");
+    answer(&mut test, "Done.");
+    finish_turn(&mut test).await;
+    wait_for_card(&mut test).await;
+    assert_eq!(card_rows(&mut test).len(), 2, "one row per file");
+
+    click_card_row(&mut test, 0);
+    click_card_row(&mut test, 1);
+    assert_eq!(diff_card_count(&mut test), 2, "both diffs are drawn");
+    let unfolded = texts_in_card(&mut test).join(" ");
+    assert!(unfolded.contains("first turn line"), "first: {unfolded}");
+    assert!(unfolded.contains("second turn line"), "second: {unfolded}");
+
+    click_card_row(&mut test, 0);
+    assert_eq!(
+        diff_card_count(&mut test),
+        1,
+        "folding one leaves the other"
+    );
+}
+
+#[gpui::test]
+async fn after_a_later_change_the_unfolded_diff_is_still_that_of_its_turn(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (mut test, directory) = open_session(&fixture.app, cx).await;
+    send_turn(&mut test, "change one file").await;
+    let edited = directory.join("frozen.txt");
+    std::fs::write(&edited, "turn line\n").expect("the file is written");
+    answer(&mut test, "Done.");
+    finish_turn(&mut test).await;
+    wait_for_card(&mut test).await;
+
+    click_card_row(&mut test, 0);
+    assert_eq!(diff_card_count(&mut test), 1);
+
+    std::fs::write(&edited, "later hand edit 🎉\n").expect("the file is written");
+    test.cx.run_until_parked();
+    test.draw();
+    let shown = texts_in_card(&mut test).join(" ");
+    assert!(shown.contains("turn line"), "the turn's line: {shown}");
+    assert!(
+        !shown.contains("later hand edit"),
+        "not the later text: {shown}"
+    );
+}
+
+#[gpui::test]
+async fn a_row_unfolds_with_the_keyboard(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (mut test, directory) = open_session(&fixture.app, cx).await;
+    send_turn(&mut test, "change one file").await;
+    let edited = directory.join("keyboard.txt");
+    std::fs::write(&edited, "line one\nline two 🎉\n").expect("the file is written");
+    answer(&mut test, "Done.");
+    finish_turn(&mut test).await;
+    wait_for_card(&mut test).await;
+
+    assert_eq!(card_rows(&mut test).len(), 1, "one row in the card");
+    assert!(!row_is_open(&mut test, 0), "the row starts folded");
+    assert_eq!(
+        diff_card_count(&mut test),
+        0,
+        "no diff is drawn while folded"
+    );
+
+    // Put the keyboard on the transcript and scroll the card's entry into
+    // view so its row is painted and therefore a tab stop.
+    test.draw();
+    let timeline_bounds = test.expect_bounds("thread-timeline");
+    test.cx.simulate_click(
+        timeline_bounds.left_center() + gpui::point(gpui::px(3.), gpui::px(0.)),
+        gpui::Modifiers::none(),
+    );
+    test.cx.run_until_parked();
+    let timeline = timeline_of(&mut test);
+    let row_count = timeline.read_with(&test.cx, |timeline, _| timeline.keys_len_for_test());
+    timeline.update(&mut test.cx, |timeline, cx| {
+        timeline.scroll_to_row_for_test(row_count.saturating_sub(1), cx);
+    });
+    test.cx.run_until_parked();
+    test.draw();
+
+    let focuses = timeline.read_with(&test.cx, |timeline, _| timeline.turn_file_focuses());
+    let (row_focus, name_focus) = focuses
+        .into_iter()
+        .next()
+        .expect("the card row has focus handles");
+    let mut on_row = false;
+    for _ in 0..40 {
+        test.cx.update(|window, cx| window.focus_next(cx));
+        test.cx.run_until_parked();
+        test.draw();
+        let focused = test.cx.update(|window, cx| window.focused(cx));
+        if focused.as_ref() == Some(&row_focus) {
+            on_row = true;
+            break;
+        }
+        if focused.as_ref() == Some(&name_focus) {
+            break;
+        }
+    }
+    assert!(on_row, "Tab reaches the card row itself");
+
+    press_enter(&mut test);
+    assert!(row_is_open(&mut test, 0), "Enter unfolds the row");
+    assert_eq!(diff_card_count(&mut test), 1, "the diff is drawn");
+
+    press_enter(&mut test);
+    assert!(
+        !row_is_open(&mut test, 0),
+        "Enter on the row folds it again"
+    );
+    assert_eq!(
+        diff_card_count(&mut test),
+        0,
+        "the diff is gone once folded"
+    );
 }

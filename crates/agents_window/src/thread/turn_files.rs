@@ -130,6 +130,15 @@ impl AgentThread {
             .is_some_and(|task| task.is_ready())
     }
 
+    /// The stamp of the entry at `end` on screen, for naming the card that
+    /// hangs on it without trusting its index.
+    pub(crate) fn shown_turn_stamp(&self, end: usize) -> Option<u64> {
+        if self.stored_tail.is_some() {
+            return None;
+        }
+        self.entries.turn_stamp(end)
+    }
+
     /// The files the turn that ended at `end` changed, once worked out,
     /// and the folder they were worked out in.
     pub(crate) fn turn_files(&self, end: usize) -> (Option<PathBuf>, &[ComputedDiff]) {
