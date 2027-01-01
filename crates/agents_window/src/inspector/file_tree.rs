@@ -23,10 +23,10 @@ mod render;
 mod rows;
 mod search;
 pub(super) mod selection;
+mod size;
 mod tree_display;
 mod tree_filter;
 mod tree_settings;
-mod tree_width;
 
 use deleted_files::DeletedFiles;
 pub(super) use folder_listings::{
@@ -46,9 +46,9 @@ pub(crate) use rows::{
 };
 #[cfg(test)]
 pub(crate) use rows::{TreeEntry, sort_entries, total_line_counts};
-pub(crate) use tree_width::load_tree_width;
+pub(crate) use size::load_tree_width;
 #[cfg(test)]
-pub(crate) use tree_width::{TREE_WIDTH, TREE_WIDTH_KEY, TREE_WIDTH_SAVE_DELAY};
+pub(crate) use size::{TREE_WIDTH, TREE_WIDTH_KEY, TREE_WIDTH_SAVE_DELAY};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ChangeEntry {
@@ -351,11 +351,11 @@ impl FileTree {
     }
 
     pub(super) fn tree_width_now(&self, panel_width: Pixels, cx: &App) -> Pixels {
-        tree_width::TreeWidth::at(panel_width, cx)
+        size::TreeWidth::at(panel_width, cx)
     }
 
     pub(super) fn set_tree_width(&mut self, width: Option<Pixels>, cx: &mut Context<Inspector>) {
-        tree_width::TreeWidth::choose(width, cx);
+        size::TreeWidth::choose(width, cx);
     }
 
     pub(super) fn load_visible_children(

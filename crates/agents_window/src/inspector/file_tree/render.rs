@@ -369,7 +369,7 @@ impl Inspector {
         cx: &mut Context<Self>,
     ) {
         let panel_width = self.width(window);
-        let width = super::tree_width::clamped_tree_width(
+        let width = super::size::clamped_tree_width(
             event.bounds.right() - event.event.position.x,
             panel_width,
         );
