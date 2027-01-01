@@ -275,7 +275,8 @@ class AgentOutcomesTests(Reports):
         second = "The round didn't pass: verdict FAIL. ### Review: FAIL a | b 🙂"
         push = "Push it and run the checks"
         empty = "Find the round that passed"
-        jobs = [job(61, f"Round 1 / {push}"), job(62, f"Round 2 / {push}"), job(63, "Merge", "failure", empty)]
+        second_round = job(62, f"Round 2 / {push}") | {"started_at": "2026-12-31T19:05:00Z"}
+        jobs = [job(61, f"Round 1 / {push}"), second_round, job(63, "Merge", "failure", empty)]
         exit_code = note("Process completed with exit code 5.", "failure")
         cases = [
             ("both rounds", {"61": note(first), "62": note(second), "63": exit_code}, jobs, "a \\| b 🙂", [first, empty]),

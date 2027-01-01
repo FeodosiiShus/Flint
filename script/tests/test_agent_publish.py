@@ -398,6 +398,8 @@ exec "{shutil.which('git')}" "$@"
     def test_a_round_that_does_not_pass_says_why(self):
         history = ("\n### Review: PASS\n\nProof: no bug\n\n### Answer\n\nfixed 100%\n\n"
                    "### Review: FAIL\nThe caret jumps 🙂\nin `editor.rs`.\n\nProof: none\n")
+        # The reviewers began on it, so its checks ran, and nobody waits for those of a change that failed.
+        self.artifact("candidate-issue-1-1-1-1", "new\n")
         self.artifact("agent-task-issue-1-1", "new\n", verdict="FAIL", history=history)
         self.publish("failure")
         said = self.report()
