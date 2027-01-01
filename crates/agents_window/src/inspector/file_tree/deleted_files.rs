@@ -94,10 +94,6 @@ impl DeletedFiles {
         }
     }
 
-    pub(in crate::inspector) fn insert_for_test(&mut self, path: PathBuf) {
-        self.files.insert(path);
-    }
-
     pub(in crate::inspector) fn children_in(
         &self,
         directory: &Path,
