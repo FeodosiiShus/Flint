@@ -34,6 +34,8 @@ mod map_lookup_then_insert;
 mod notify_in_render;
 mod owned_string_into_shared;
 mod render_helpers;
+mod string_error;
+mod string_state;
 mod too_many_fields;
 mod too_many_methods;
 mod too_many_optional_fields;
@@ -45,6 +47,8 @@ use entity_update_in_render::ENTITY_UPDATE_IN_RENDER;
 use map_lookup_then_insert::MAP_LOOKUP_THEN_INSERT;
 use notify_in_render::NOTIFY_IN_RENDER;
 use owned_string_into_shared::OWNED_STRING_INTO_SHARED;
+use string_error::STRING_ERROR;
+use string_state::STRING_STATE;
 use too_many_fields::TOO_MANY_FIELDS;
 use too_many_methods::TOO_MANY_METHODS;
 use too_many_optional_fields::TOO_MANY_OPTIONAL_FIELDS;
@@ -75,6 +79,8 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
         MAP_LOOKUP_THEN_INSERT,
         NOTIFY_IN_RENDER,
         OWNED_STRING_INTO_SHARED,
+        STRING_ERROR,
+        STRING_STATE,
         TOO_MANY_FIELDS,
         TOO_MANY_METHODS,
         TOO_MANY_OPTIONAL_FIELDS,
@@ -88,6 +94,8 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
     lint_store.register_late_pass(|_| Box::new(map_lookup_then_insert::MapLookupThenInsert));
     lint_store.register_late_pass(|_| Box::new(notify_in_render::NotifyInRender));
     lint_store.register_late_pass(|_| Box::new(owned_string_into_shared::OwnedStringIntoShared));
+    lint_store.register_late_pass(|_| Box::new(string_error::StringError));
+    lint_store.register_late_pass(|_| Box::new(string_state::StringState));
     lint_store.register_late_pass(|_| Box::new(too_many_fields::TooManyFields));
     lint_store.register_late_pass(|_| Box::new(too_many_methods::TooManyMethods));
     lint_store.register_late_pass(|_| Box::new(too_many_optional_fields::TooManyOptionalFields));
