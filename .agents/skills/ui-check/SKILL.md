@@ -64,3 +64,5 @@ script/ui-check test --flint target/debug/flint
 After a failure, `target/ui-tests/<test>` holds a picture of the window, its tree and the log. A picture that differs is saved as `.new.png` and `.diff.png` next to the expected one.
 
 Don't repeat a test until it passes: find out what it didn't wait for.
+
+No check runs these tests yet. `gh workflow run ui-check.yml --ref <branch>` runs them on GitHub's Ubuntu runners, three times on a cold build and three times on the saved build of `main` (about a quarter of the crates are compiled again), ten times each. The durations of the steps are the measurement, and a run with a failed test keeps pictures, trees and logs as an artifact.

@@ -4,9 +4,6 @@ name: UI check
 # nothing and writes no cache. The durations of the steps are the measurement.
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - ci/ui-check-measure
 
 permissions:
   contents: read
