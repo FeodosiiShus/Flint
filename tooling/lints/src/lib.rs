@@ -638,7 +638,7 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/ui-tests.lock");
         if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            std::fs::create_dir_all(dir).expect("failed to create UI test lock directory");
         }
         let file = std::fs::OpenOptions::new()
             .create(true)
@@ -652,7 +652,12 @@ mod tests {
         loop {
             match locked.try_lock() {
                 Ok(()) => break,
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(50))
+                }
+                Err(std::fs::TryLockError::Error(error)) => {
+                    panic!("failed to lock UI test lock file: {error}")
+                }
             }
         }
         (lock, locked)
