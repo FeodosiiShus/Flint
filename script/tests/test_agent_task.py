@@ -710,6 +710,25 @@ fn no_test() {}"""
         self.assertIn("Say what happens to the draft.", self.left["history.md"])
         self.assertEqual(patch, "", "nothing half-done goes on")
 
+    def test_a_writer_that_gives_up_before_its_first_edit_is_asked_once_whether_that_is_a_reason(self):
+        # One read two files and gave a task of the usual size back after 46 seconds, because it was "beyond a single change".
+        gives_up = 'echo "$FAKE_STOPS" > "$AGENT_TASK_WORK/stopped.md"\n'
+        first = 'if [ "$(grep -c "^write$" "$FAKE_STAGES")" = 1 ]; then ' + gives_up
+        cases = [
+            ("it does the task then", first + 'else echo done > code; fi', ["write", "write", *WHOLE.split()], "PASS\n"),
+            ("it stays with it", gives_up, ["write", "write"], "STOPPED\n"),
+            ("it only takes the reason back", first + "fi", ["write", "write"], "STOPPED\n"),
+        ]
+        for name, writes, expected, verdict in cases:
+            with self.subTest(name):
+                result, stages, patch = self.run_task(FAKE_STOPS="Too many places 🙂, слишком много.", FAKE_WRITES=writes)
+                self.assertEqual(stages, expected, result.stderr)
+                self.assertEqual(self.left["verdict"], verdict, result.stderr)
+                self.assertIn("Too many places 🙂, слишком много.", self.prompts["write"])
+                self.assertEqual("+done" in patch, verdict == "PASS\n")
+                if verdict == "STOPPED\n":
+                    self.assertIn("Too many places 🙂", self.left["history.md"])
+
     def test_a_writer_that_gives_up_with_red_tests_leaves_its_work_to_the_others(self):
         result, stages, patch = self.run_task(
             review="FAIL", FAKE_STOPS="The push 🙂 isn't finished.", FAKE_WRITES=f"""

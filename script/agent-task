@@ -715,6 +715,26 @@ no_more_fixes() {
     [ "$fixes" -ge "$((${MOST_FIXES:-3} + not_counted))" ] || [ "$SECONDS" -ge "${LAST_FIX:-2700}" ]
 }
 
+# Whether the writer has changed nothing in the project.
+untouched() {
+    git diff --quiet "$base" && [ -z "$(git ls-files --others --exclude-standard)" ]
+}
+
+# A writer that gives the task back without an edit has to say once more that it has one of the two reasons
+# that count. One did so after 46 seconds with a task of the usual size, because it was "beyond a single change".
+give_up_twice() {
+    local reason left="$((${WRITE_LIMIT:-1500} - SECONDS + writing_since))"
+    if [ ! -s "$stopped" ] || [ -s "$red" ] || [ "$left" -lt 60 ] || ! untouched; then return; fi
+    reason="$(cat "$stopped")"
+    rm "$stopped"
+    echo "=== The writer gives up without an edit and is asked once more"
+    ask write "$left" "You gave the task back without changing anything and wrote this:
+$reason
+
+Only two reasons count. Either the task leaves open something that users would notice and that neither its text nor the code answers: then name the question. Or it needs more than about 800 changed lines: then count them file by file and name the parts. Many places, difficult code or strict limits are no reason, and a list of places is done one after the other. If you have one of the two, write it into ${stopped} again and end. If not, do the task now: write the change with its tests, and ${summary}. For a bug also ${cause}."
+    if [ ! -s "$stopped" ] && untouched; then echo "$reason" > "$stopped"; fi
+}
+
 conflicts=""
 if [ -s "${AGENT_TASK_WORK}/conflicts" ]; then
     conflicts="The branch conflicts with main, and the marks of git are in the code. Keep what both sides want, \`git diff ${AGENT_TASK_SINCE}\` shows yours. The files:
@@ -725,10 +745,12 @@ fi
 before=""
 if [ "${GO_ON:-false}" != "true" ]; then
     rm -f "$stopped" "$cause"
+    writing_since="$SECONDS"
     ask write "${WRITE_LIMIT:-1500}" "Write the change with its tests, and ${summary}. For a bug also ${cause}.
 If the task can't be done as it is, write only ${stopped}.
 
 ${conflicts}"
+    give_up_twice
     # One ran out of time with one of three tests red and called that a task that can't be done. 32 minutes of
     # work were thrown away, which the next stages could have finished.
     if [ -s "$stopped" ] && [ -s "$red" ]; then
