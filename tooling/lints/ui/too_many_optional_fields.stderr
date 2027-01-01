@@ -1,0 +1,46 @@
+warning: struct FourOptional has 4 optional fields, limit 3: group what is present or absent together into types of their own
+  --> $DIR/too_many_optional_fields.rs:13:8
+   |
+LL | struct FourOptional {
+   |        ^^^^^^^^^^^^
+   |
+   = note: requested on the command line with `--force-warn too-many-optional-fields`
+
+warning: struct FourOptionalAlias has 4 optional fields, limit 3: group what is present or absent together into types of their own
+  --> $DIR/too_many_optional_fields.rs:21:8
+   |
+LL | struct FourOptionalAlias {
+   |        ^^^^^^^^^^^^^^^^^
+
+warning: struct FourOptionalTuple has 4 optional fields, limit 3: group what is present or absent together into types of their own
+  --> $DIR/too_many_optional_fields.rs:28:8
+   |
+LL | struct FourOptionalTuple(Option<u8>, Maybe<u8>, Option<u8>, AlsoMaybe<u8>);
+   |        ^^^^^^^^^^^^^^^^^
+
+warning: variant ManyOptionalVariants::StructVariant has 4 optional fields, limit 3: group what is present or absent together into types of their own
+  --> $DIR/too_many_optional_fields.rs:31:5
+   |
+LL |     StructVariant {
+   |     ^^^^^^^^^^^^^
+
+warning: variant ManyOptionalVariants::TupleVariant has 4 optional fields, limit 3: group what is present or absent together into types of their own
+  --> $DIR/too_many_optional_fields.rs:37:5
+   |
+LL |     TupleVariant(Option<u8>, Option<u8>, Maybe<u8>, Option<u8>),
+   |     ^^^^^^^^^^^^
+
+warning: struct GenericOptional has 4 optional fields, limit 3: group what is present or absent together into types of their own
+  --> $DIR/too_many_optional_fields.rs:41:8
+   |
+LL | struct GenericOptional<T> {
+   |        ^^^^^^^^^^^^^^^
+
+warning: struct SixOptional has 6 optional fields, limit 3: group what is present or absent together into types of their own
+  --> $DIR/too_many_optional_fields.rs:48:8
+   |
+LL | struct SixOptional {
+   |        ^^^^^^^^^^^
+
+warning: 7 warnings emitted
+

@@ -57,6 +57,20 @@ export const CODE_RULES = [
     fix: "Use `checked_sub` or `saturating_duration_since` instead of subtracting a duration directly.",
   },
   {
+    name: "too_many_fields",
+    tool: "dylint",
+    tests: false,
+    scope: "item",
+    fix: "Group what belongs together into types of their own, or list a `#[repr(C)]` type whose layout is dictated from outside in `REPR_C_EXCEPTIONS` in the lint.",
+  },
+  {
+    name: "too_many_optional_fields",
+    tool: "dylint",
+    tests: false,
+    scope: "item",
+    fix: "Group what is present or absent together into types of their own.",
+  },
+  {
     name: "disguised_indexing",
     tool: "dylint",
     tests: false,
